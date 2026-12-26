@@ -33,7 +33,7 @@ This domain owns the bundled reading Skill, CLI import/lookup help and output, h
 
 Read these only when your task matches - not by default.
 
-- Changing import identity, mixed records, continuation across forks or Memory preview validation -> `external-history/imports.md`
+- Changing import identity, mixed records, persisted provenance, first continuation (including forks) or Memory preview validation -> `external-history/imports.md`
 - Changing a reader, format, paging, discovery, Unicode handling or source limit -> `external-history/source-formats.md`
 - Changing import/lookup guidance or the environment-transition reminder -> `external-history/agent-facing-text.md`
 - Changing persisted imported messages, lineage or creation atomicity -> `sessions.md`

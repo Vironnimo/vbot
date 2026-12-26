@@ -1,6 +1,6 @@
 # Statistics report sections
 
-Field-level contracts of `StatisticsService.report` sections (`core/statistics/_sections/`). The root map `statistics.md` owns the section API and the domain invariants, `statistics/reconcile-and-aggregates.md` the aggregate tier; this file owns what each section returns, the report-wide shapes, the diagnostics heuristics and which WebUI tab asks which section. The WebUI panels and `vbot statistics` read these fields, so a rename breaks both. The WebUI shows total tokens without estimate markers and breaks out estimated calls per Model in Diagnostics.
+Field-level contracts of `StatisticsService.report` sections (`core/statistics/_sections/`). The root map `statistics.md` owns the section API and the domain invariants, `statistics/reconcile-and-aggregates.md` the aggregate tier; this file owns what each section returns, the report-wide shapes, the diagnostics heuristics and which WebUI tab asks which section. The WebUI panels and `vbot statistics` read these fields, so a rename breaks both. The WebUI shows token totals without estimate markers. Diagnostics counts calls with estimated tokens per Model.
 
 The RPC route is `server/rpc/statistics_methods.py`. A module per section in
 `core/statistics/_sections/` supplies the builders. The server validates
@@ -17,22 +17,38 @@ Report-wide rules:
 - **Series** (overview and usage `series`, runs `daily`, errors `daily`) have one point per bucket, and `window.bucket` names the bucket: `hour` for a window of at most 48 hours (an open `until` counts to the end of the current hour), else `day` (also all-time). A day point is keyed `date` and folds hours into local dates of the IANA `timezone` (`zoneinfo`, DST-correct); an hour point is keyed `hour_start`, the canonical UTC timestamp of the hour, and the WebUI labels it in the Settings zone, including the UTC offset for repeated hours. Dense series fill empty buckets with zeros (sparse Usage below). An all-time series starts at the first active hour, an open end runs to the current hour. A zone with a half-hour offset gets its day boundary at the containing UTC hour. The `daily` names stay for hour buckets too. Errors' `by_hour` uses local hours of day.
 - **Money** is summed as integer nano-USD and converted to USD floats once. `null` means unknown, never 0: a cost is null when calls exist and none is priced, a Run's cost when every one of its requests is unpriced. The WebUI applies the same rule when combining days into weeks and months. Days without calls contribute no pricing evidence. An active period with zero or unknown cost still shows its trend data table. Cost rankings put the highest known cost first, unknown cost last, then calls and key.
 - **Percentiles** are nearest-rank over `agg_runs` rows (exact; durations and costs of finished Runs only) and approximate for Tools (the histogram's nearest-rank sample placed geometrically inside its bucket, clamped to the bucket and the Tool's `max_ms`).
-- **Shared shapes.** `_sections/common.py` defines `Totals.json` and RunRow (`ReportContext.run_row`). Use the counter rules in `statistics.md` -> Conventions. `unreported_calls` counts requests missing either token counter (known partial counters still count in their own buckets), `failed_calls` counts ledger requests whose status is neither `completed` nor `started`, `cost_usd` = reported + estimated (disjoint calls), the reported/estimated/uncached amounts are null without a call of their source, and each of `list_cost_usd` and `allowance_usd` sums calls with that figure and is null without one, and `avg_duration_ms` is the rounded mean ledger request duration over the `duration_calls` calls that have one (`usage.md` -> Failures), null without any. Every per-Session row (RunRow, top Session, recent call, cache rows and recent Compaction checkpoints) carries `session_title` (the current listing title, `null` when untitled) next to `agent_id`/`session_id`.
-- **Output measurements:** `speed_by_basis` lists the available `streaming`, historical `effective` (throughput including wait), and `provider` (native decode) groups, in that order. Each returns `{basis, calls, estimated_calls, tokens, window_ms, output_tokens_per_second}`. Within each basis, divide summed tokens by summed seconds and round to one decimal. The scalar rate, `speed_*` totals and `estimated_speed_calls` describe the same streaming samples as the Chat footer. Legacy stream windows (`output`, `answer` or unspecified basis) carry no weight. Reconstruction pairs a completed historical Chat ledger duration with its retained Assistant entry by call id. The import confirms the output count is measured, matches, and belongs to a complete response without evidence of a wire repair. Historical Tool results marked `tool_call_truncated` or `tool_call_rejected` identify an incomplete or unsafe Provider response and exclude both rates even when the Assistant lacks an interruption flag. It retains that evidence in the ledger across later Session deletion. The last output arrival alone is insufficient. See `chat/usage.md` under Output speed. `first_token_calls` counts observed first-token times independently of speed. `avg_first_token_ms` is their rounded mean. The totals and each breakdown in the Usage section also carry exact nearest-rank `first_token_p50_ms` and `first_token_p95_ms`, null without observations. Other Totals retain the mean and coverage. A Provider row can combine multiple Models and workloads.
+- **Shared shapes.** `_sections/common.py` defines `Totals.json` and RunRow
+  (`ReportContext.run_row`). See `statistics.md` -> Conventions for token
+  accounting and the title precedence used for `session_title` on every
+  per-Session row. An untitled Session has a null title.
+  `unreported_calls` counts requests missing either token counter. Known
+  partial counters still contribute. `failed_calls` excludes `completed`
+  and `started`. The rounded mean `avg_duration_ms` covers only the
+  `duration_calls` timed requests and is null without any (`usage.md` -> Failures).
+- **Cost evidence.** `cost_usd` sums reported and estimated amounts from
+  disjoint calls. Each subtotal is null without a call of that source.
+  `uncached_cost_usd` is null without estimates and zero when estimates
+  exist but no catalog-priced amount is exposed to missing cache counters
+  (`statistics/cost-accounting.md`). List price and allowance each sum
+  only calls reporting that figure and are null without one.
+- **Output measurements:** `speed_by_basis` lists the available `streaming`, historical `effective` (throughput including wait), and `provider` (native decode) groups, in that order. Within each basis, divide summed tokens by summed seconds and round to one decimal. The scalar rate, `speed_*` totals and `estimated_speed_calls` describe the same streaming samples as the Chat footer. Legacy stream windows (`output`, `answer` or unspecified basis) carry no weight. Reconstruction pairs a completed historical Chat ledger duration with its retained Assistant entry by call id. The import confirms the output count is measured, matches, and belongs to a complete response without evidence of a wire repair. Historical Tool results marked `tool_call_truncated` or `tool_call_rejected` identify an incomplete or unsafe Provider response and exclude both rates even when the Assistant lacks an interruption flag. It retains that evidence in the ledger across later Session deletion. The last output arrival alone is insufficient. See `chat/usage.md` under Output speed. `first_token_calls` counts observed first-token times independently of speed. `avg_first_token_ms` is their rounded mean. The totals and each breakdown in the Usage section also carry exact nearest-rank `first_token_p50_ms` and `first_token_p95_ms`, null without observations. Other Totals retain the mean and coverage. A Provider row can combine multiple Models and workloads.
 
 ## Section semantics
 
 - **overview** compares totals and Run outcomes with the previous window.
-  User Run figures include p50/p90 duration and cost and median time to
-  first visible text. Count active Session addresses with a Run or request.
+  Only Runs of origin `user` contribute to `user_runs`, including duration
+  and cost p50/p90 and median time to first visible text. Count active
+  Session addresses with a Run or request.
   Active Agents exclude Extension actors and standalone requests.
   The origin breakdown includes background requests and counts Run starts.
   Top Agents and Models rank five by cost. Model rows include cache figures.
-  Insights appear only when their condition holds. Thresholds are at least
-  25% uncached share of estimated value, 5% cancelled share of request cost
-  (in-window requests even for earlier Runs), 60% held by the top 10% of
-  at least ten priced Runs, 20 failed attempts in an hour, 100 iterations
-  in a Run, or 25% rejection across at least 20 Tool calls.
+  The cancelled cost insight requires at least 5% of in-window request
+  spend to come from cancelled Runs, including Runs that started earlier.
+  A Tool triggers the rejection insight at 25% or more rejections across
+  at least 20 calls to that Tool. Other insights require at least 25%
+  uncached share of estimated value, 60% of spend held by the top 10% of
+  at least ten priced Runs, 20 failed attempts in an hour or 100 iterations
+  in one Run.
 - **activity** lists local dates with Runs or requests in ascending order.
   Only a user's Run (`user` or `channel` origin) makes a day active.
   Count User messages, Sessions and Agents only for those Runs. Token
@@ -44,8 +60,28 @@ Report-wide rules:
   day (earlier date wins ties) and top listed Session have the most user
   Runs. The longest Run is a finished user Run. Missing records and
   favorites are null.
-- **usage** - `totals`, `breakdowns` by `agent`, `model`, `provider` (Model key before the first `/`), `project` (`""` for Identity usage), `origin` and ledger `kind`, each every row by cost as `{key, ...Totals, runs, sessions}`; the `series` of Totals plus `runs` (the Runs that started in the bucket); `top_runs` and `top_sessions` (50 by cost); `recent_calls` (50 newest) with the stored cost object, `duration_ms`, `failure_class`, `http_status`, `estimated_tokens` and `retrospective` (a catalog-priced call without a saved price snapshot). A row's `runs` counts in-window Runs touching the key (once per Model, Provider and kind the Run used; Agent, Project and Session counts cover listed Sessions only), `sessions` the Session addresses with in-window requests; a row can show Runs without in-window calls. Standalone requests get no fabricated Session or Agent: an empty agent key and null `session_id`/`session_title`.
-- **runs** - status `totals`; `by_origin` and `agents` with outcomes, duration and cost percentiles, averages of Tool calls and Model steps (agents add Tool time and change stats); their `cost_usd` sums Run costs (each in-window Run's own requests, whenever made), so it leaves out requests outside any indexed Run that overview `by_origin` and the usage `origin` breakdown count; `duration_buckets` (inclusive edges 10 s ... 1 h plus `null`, finished Runs); `daily` outcomes per series bucket; `longest`, `costliest`, `most_steps` (25 RunRows each); `cancelled` (`runs`, `cost_usd`, `wait_p50_ms`); `errors` (`total` error records, `failed_attempts` from the ledger, `[{key, count}]` by kind, Provider, Model and Agent, `daily`, `by_hour` for all 24 local hours); `previous` (status `totals` and the user-origin `duration_p50_ms`/`duration_p90_ms` of the previous window, null without one).
+- **usage** ranks all breakdown rows by cost. A Provider key is the Model
+  prefix before the first slash. Identity usage has an empty Project key.
+  Count an in-window Run once per Model, Provider and request kind used.
+  Run counts by Agent, Project and Session cover listed Sessions only.
+  A series bucket counts Run starts. A breakdown counts Session addresses
+  with in-window requests, so a key can have Runs but no calls in that
+  window. Standalone requests have an empty Agent key and null Session id
+  and title. Show the top 50 Runs and Sessions by cost and the 50 newest
+  requests. Recent calls keep the cost object and failure evidence.
+  `retrospective` identifies catalog pricing without a saved price snapshot.
+- **runs** counts outcomes by start bucket. Tool call and Model step
+  averages by origin and Agent cover all in-window Runs. Agent rows also
+  sum Tool time and file changes. Run costs include each selected Run's
+  requests whenever made. Overview and Usage also count requests outside
+  any indexed Run.
+  Duration buckets include finished Runs up to each inclusive edge from
+  10 seconds through one hour. A null edge covers longer Runs. Rankings
+  by duration, cost and Model steps return up to 25 Runs each. Cancellation
+  wait is the median duration of cancelled Runs. Error totals count Session
+  error records, separate from failed ledger attempts. Hour-of-day counts
+  include all 24 local hours. The previous window supplies outcome counts
+  and duration p50/p90 for origin `user`, or null without a comparison.
 - **tools** ranks Tools by call count and reports latency p50/p95 from the
   histogram, share of total Tool time and top five rejection codes. Rejections
   by code and Agent use the saved Result's `ok:false`, which need not
@@ -57,10 +93,33 @@ Report-wide rules:
   recent activity. Only the first 25 groups are returned. Check
   `total_groups` and `groups_truncated` before treating the participant
   selection as complete (`statistics/group-usage.md` -> Extension activity).
-- **diagnostics** - `compactions` (`CompactionsSection`, `_compactions.py`: checkpoint counts and Strategy breakdowns, paired before/after context estimates, non-shrinking checkpoints, duration, intervals in saved Chat Model steps, recurrence within two steps, first subsequent measured input (it includes new request content, so it is no estimator-error measurement), latest 50 checkpoints; missing evidence stays null, an earlier checkpoint outside the window may establish the interval and a later request the next input; legacy count/reclaim fields remain for the CLI), `cache` (`lowest_hit_rate_sessions`: 20 Sessions with >= 2 turns with Usage (`turns`), worst first; `suspected_breaks`: evaluated and suspected turns plus the 20 largest read shortfalls), `data_quality` per Model, `failed_attempts` (`total`; the 10 worst hours with `[{key, count}]` Models, Agents and `classes`; `by_class`, most failures first, as `{key, count, duration_calls, avg_duration_ms, providers, models, http_statuses}` with each list the top 5 `[{key, count}]` and `http_statuses` keyed by the status as text. A failure key is the `failure_class` of a `failed` call, `unknown` for one recorded without it, and the status itself for `cancelled` and `interrupted`, so keys and `total` cover the same calls), `runaway_runs` (<= 50 RunRows: >= 100 iterations or cost >= 20x the median positive Run cost), `open_runs` (in-window Runs still `running`), and `roles` (`chat_messages_by_role`: every user record and Assistant steps with non-blank text; `session_records_by_role`: all ten stored roles zero-filled, including `history_edit`).
+- **diagnostics** ranks up to 50 runaway Runs by cost. A Run qualifies at
+  100 iterations or 20 times the median positive Run cost. Visible message
+  counts include every User record and only Assistant steps with nonblank
+  text. Session record counts include every stored role, zero-filled,
+  including `history_edit`.
 
 ## Diagnostics heuristics
 
+- `_compactions.py` groups checkpoints by Strategy and uses paired Context
+  estimates to identify non-shrinking checkpoints. Duration statistics use
+  timed checkpoints only. Missing evidence stays null. Intervals count
+  saved Chat Model steps since the previous checkpoint, which can predate
+  the window. Recurrence means at most two steps. Only the first Chat step
+  after a checkpoint and before the next one can supply measured input,
+  even after the window. It includes new request content and cannot
+  measure estimator error. Return the latest 50 checkpoints and preserve
+  the CLI's count and reclaim fields.
+- Cache hit rates rank the worst 20 Sessions with at least two turns with
+  Usage and positive total input. Suspected breaks include the 20 largest
+  read shortfalls alongside the evaluated and suspected turn counts.
+- Failed attempts cover the same calls as `failed_calls`. Use the recorded
+  failure class for `failed`, or `unknown` when absent. Use the status
+  itself for `cancelled` and `interrupted`. Rank the worst ten hours by
+  failures, newer first on ties, with Model, Agent and class breakdowns.
+  Rank classes by failure count. Only timed failures enter mean duration.
+  Keep the top five Providers, Models and HTTP statuses per class. Status
+  keys are strings.
 - Suspected cache breaks compare consecutive saved Chat turns using the last physical request of each turn (`last_request_usage` when present). The baseline sums the available measured cache reads and writes from the previous request and is capped at its measured input when available. When both cache counters are missing, the baseline is unknown, and an absent current read skips the comparison. A reported current read below half the baseline is an incident, including a reported zero. Estimated input and output do not supply cache evidence. Independent measured cache counters remain usable. It skips baselines below 2048 tokens, first turns, checkpoint/takeover boundaries, Assistant records without Usage, unidentified Models, Model switches and gaps over 300 seconds. Incidents expose `previous_input_tokens` (null when unmeasured) and `cache_baseline_tokens` and rank by the shortfall from the baseline. Reconcile judges each turn against its predecessor in the whole Session (`_rollups.judged_cache_turns_sql`), including before the report window. Auxiliary requests never enter the judgement.
 - `diagnostics.open_runs` counts canonical Run records still `running` from admission. Startup recovery settles Runs a stopped process left running as `interrupted` (`sessions.md`).
 - Error attribution proxies to the Model of the latest saved Chat step before the error in its Session (`unknown` when none).

@@ -79,14 +79,9 @@ Artifact ids start with `img_`, `aud_`, `vid_` or `mus_` plus 12 lowercase base3
 
 When response entries omit their MIME type, local result metadata uses the `output_format` from the final request payload or multipart form, including values supplied through `extra_options`. Artifact extensions therefore match that effective format.
 
-`generate_artifacts()` persists each returned image directly into its explicit `output_dir`. An `output_format` of `svg` maps to `image/svg+xml` and a `.svg` filename when response entries omit MIME metadata; explicit response MIME still takes precedence (`test_image_providers.py::test_generate_decodes_every_image_with_its_media_type`; the `.svg` filename in `test_image.py::test_generate_artifacts_stores_each_image_in_the_caller_owned_directory`):
+`generate_artifacts()` persists each returned image directly into its explicit `output_dir`. An `output_format` of `svg` maps to `image/svg+xml` and a `.svg` filename when response entries omit MIME metadata; explicit response MIME still takes precedence (`test_image_providers.py::test_generate_decodes_every_image_with_its_media_type` and `test_image.py::test_generate_artifacts_stores_each_image_in_the_caller_owned_directory`).
 
-```text
-<caller-owned-root>/image-gen/
-  a1b2c3d4....png
-```
-
-Artifact ids use `img_` plus 12 lowercase base32 characters, and exclusive file creation retries an id collision rather than overwriting an existing file. The filename extension is inferred from the result media type (`png`, `jpg`, `webp`, `gif`, `bmp`, `svg`, fallback `png`), not from provider filenames. The image Tool owns root selection: Identity Agents always use `<Workspace>/image-gen/`, also in a Session working in a Project; Project Agents use `<Project cwd>/image-gen/`. Chat file presentation uses the ordinary signed `/api/files/` path when an Assistant references the returned absolute path, so image generation needs no image-specific HTTP endpoint or central copy.
+The filename extension is inferred from the result media type (`png`, `jpg`, `webp`, `gif`, `bmp`, `svg`, fallback `png`), not from provider filenames. The image Tool owns root selection: Identity Agents always use `<Workspace>/image-gen/`, also in a Session working in a Project; Project Agents use `<Project cwd>/image-gen/`. Chat file presentation uses the ordinary signed `/api/files/` path when an Assistant references the returned absolute path, so image generation needs no image-specific HTTP endpoint or central copy.
 
 ## Agent-facing text
 

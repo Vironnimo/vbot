@@ -65,7 +65,7 @@ Read these only when your task matches - not by default.
 - Composing manifest-declared usage documents under `resources/extensions/` into `vbot-docs` -> `skills/loading.md`
 - Installing or building the public SDKs, including standalone consumers and Python contracts -> `sdk/python/README.md` and `webui/extension-sdk/README.md` (repository-relative)
 - Adding or changing hooks, Command/Tool/Recall/Prompt capabilities, page declarations, channel interactions, callback deadlines, detached work, reserved prefixes, collisions or handler payloads -> `extensions/capabilities.md`
-- Changing discovery, manifests, `config_documents` validators, records, settings schemas, secret handling, visibility, enable/disable, startup/shutdown, the managed dependency site, or full reload, or bumping `API_VERSION` -> `extensions/management.md`
+- Changing discovery, manifests, `config_documents` validators, records, settings schemas, secret handling, visibility, Provider or Channel registrations, management operations, live Tool catalogs, enable/disable, startup/shutdown, the managed dependency site, full reload or `API_VERSION` -> `extensions/management.md`
 - Changing private Session Tool grants, owner-bound Services, Resources, subscriptions, execution groups, Decisions, notifications, prompt inspection, Session lifetime, receipts, Tool payloads, OAuth or Computer routing -> `extensions/host.md`
 - Changing how an Extension opens, migrates, snapshots, restores or unregisters its databases -> `extensions/databases.md`
 - Changing Computer Use, its Tools, the access mode and app approvals, screenshots and coordinates, the desktop target, or desktop input -> `extensions/computer-use.md`

@@ -4,7 +4,7 @@ The `secrets.list|set|unset` RPCs (`server/rpc/secret_methods.py`) that manage t
 
 Use `CREDENTIAL_NAME_PATTERN` in `core/secrets/store.py` (Storage's `ENV_KEY_PATTERN`) for RPC, CLI and imported credential names. `ENTRY_NAME_PATTERN` also permits OAuth token ids, so it is too broad. `credential_name_key` folds to uppercase on Windows. When several spellings coexist, `fold_credential_names` prefers the all-uppercase spelling, otherwise the first sorted spelling.
 
-`secret_methods.py` serializes them with the Provider key and Settings mutations (`_settings_mutation_lock`). Logs name the credential and its effective source only.
+`secret_methods.py` serializes them with the Provider key and Settings mutations (`_settings_mutation_lock`). Log only the credential name and effective source. Omit Provider Account suffixes (`../secrets.md` -> Conventions).
 
 - `secrets.list {}` -> `{state, reason, credentials: [{name, configured, source, damaged}]}`: every stored name (`entry_names`, damaged ones included). `configured` is whether the Runtime resolves a non-blank value; `source` is `process_environment`, `data_dir` or `null` (Runtime precedence, `runtime.md`).
 - `secrets.set {name, value}` -> `{name, configured, source, changed}`; `secrets.unset {name}` -> `{name, configured, source, removed}`. On Windows both act on every case spelling of the name. Only a change reloads the Runtime credentials and publishes `resource_changed` for `data_store` and `providers`. A process-environment value outlives `unset` (`source` stays `process_environment`).

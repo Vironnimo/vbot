@@ -6,7 +6,7 @@ Debug Mode captures Provider exchanges and original speech uploads with their ou
 
 `core/debug/` owns the two capture formats, redaction, storage, privacy and retention. Storage owns the local paths on the server under `<data_dir>/artifacts/debug/`. Settings owns `debug.enabled` and logging a toggle at INFO. Runtime protects retained artifacts on startup even when capture is disabled. Keep the Debug tree private to its owner on POSIX.
 
-Both stores use one process-wide `debug-traces` ordered worker. Capture hands off without waiting for the durable write. Reads and clears queued later observe earlier submissions across store instances. Runtime drains the worker at shutdown. Keep disk I/O, Settings reads for the Debug RPCs and body decoding off the Event Loop.
+Both stores use one process-wide `debug-traces` ordered worker. Automatic Provider and speech captures queue their writes without waiting for publication. Reads and clears queued later observe earlier submissions across store instances. Runtime drains the worker at shutdown. Keep disk I/O, Settings reads for the Debug RPCs and body decoding off the Event Loop.
 
 ## Trace contract (hard)
 
@@ -32,4 +32,4 @@ Runtime injects `SpeechDebugStore` into `SpeechService`. Speech has independent 
 - Changing how traces are written, counted, cached, pruned or cleared, or the Debug tree's file modes (`store.py`, `_privacy.py`) -> `debug/trace-store.md`
 - Changing speech capture (`speech.py`), `debug.speech_recording_limit`, speech RPCs or the audio route -> `debug/speech-recordings.md`
 - Changing Settings -> Debug, inspection, invalidations or export -> `debug/webui-inspection.md`
-- Changing worker pools or the shared `debug-traces` ordered worker -> `runtime/workers.md`
+- Using or changing worker pools or the shared `debug-traces` ordered worker -> `runtime/workers.md`

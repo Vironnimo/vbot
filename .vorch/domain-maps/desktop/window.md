@@ -60,7 +60,7 @@ A Windows Desktop Client (`cli/application.md`) has no local server, WebUI build
 
 A failed daily file rollover leaves the Desktop running. The next record retries opening the day's log.
 
-`desktop/_logging.py` attaches the `vbot.*` logger tree to daily files under `<config-dir>/logs/` in the server's format. Voice logs each actual state change (`Voice state: <state> (<error_code>)`), listener starts, readiness changes, and command outcomes with codes and ids; unchanged states stay silent. Dictation logs starts, ends, lengths, and failure codes. Logs never contain transcripts. This is Desktop-local because a Desktop Client has no server `data_dir`. Fatal errors of native libraries (WebView2 through .NET, PortAudio, the wake word and speech models) go to `<config-dir>/logs/desktop-crash.log` through the shared stdlib crash-file primitive (`logging/pipeline.md` -> Crash logs).
+`desktop/_logging.py` attaches the `vbot.*` logger tree to daily files under `<config-dir>/logs/` in the server's format. Voice logs each actual state change (`Voice state: <state> (<error_code>)`), listener starts, readiness changes, and command outcomes with codes and ids; unchanged states stay silent. Dictation logs starts, ends, lengths, and failure codes. Logs never contain transcripts. Fatal errors of native libraries (WebView2 through .NET, PortAudio, the wake word and speech models) go to `<config-dir>/logs/desktop-crash.log` through the shared stdlib crash-file primitive (`logging/pipeline.md` -> Crash logs).
 
 ## Tests
 

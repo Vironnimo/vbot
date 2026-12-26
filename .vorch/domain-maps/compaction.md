@@ -27,7 +27,7 @@ All consumers, including Run coordination and server projections, use this norma
 
 ## Cross-Domain Contracts
 
-- Automatic Compaction evaluates immediately before each needed Agent Model request, after input delivery, notes, request hooks and media preparation. A final answer alone triggers none. A user request from the context card runs inside that same active Run, including at a safe boundary after an answer (`compaction/run-coordination.md` -> Context-card requests).
+- Automatic Compaction evaluates immediately before each needed Agent Model request, after input delivery, notes, request hooks and media preparation. A final answer alone triggers none. A user request from the context card runs inside the active Run. Only Summary+Tail can run after a final answer (`compaction/run-coordination.md` -> Context-card requests).
 - Manual `/compact` starts a dedicated active Session Run and refuses concurrent work. Accessors can subscribe immediately. Both paths use the shared started/completed/aborted lifecycle (`compaction/run-coordination.md` -> Run events).
 - Keep the admitted Agent, Model route, Tool access, Working Project identity and cwd fixed across refresh. Apply the Session's current Agent Secret visibility to every Model attempt through Chat's `model_facing_request` (`secrets/agent-secrets.md` -> Masking).
 - Soft compaction is a Chat host operation at the Run's first request boundary when no token Compaction runs. It can start a new epoch without a checkpoint. Never apply its cleanup rules to a checkpoint's projected request (GLOSSARY -> Soft compaction, `compaction/soft-compaction.md`).

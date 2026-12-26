@@ -70,7 +70,7 @@ Read these only when your task matches - not by default.
 
 - Sharing this computer, native capabilities, Extension declarations, grants, reconnects or cleanup -> `desktop/computer-sharing.md`
 - Launch target, `--open-session`, waiting, probing, Connection screen, remembered servers or server switches -> `desktop/connection.md`
-- Window startup, Win32 bindings, single instance, launch handoff, config directory, title, icons, sizing, zoom, taskbar badge, DPI, system actions, settings store or logs -> `desktop/window.md`
+- Window startup, Win32 bindings, single instance, launch handoff, config directory, title, icons, sizing, zoom, taskbar badge, DPI, context menu, system actions, settings store or logs -> `desktop/window.md`
 - Bridge calls, capability discovery, page policy, confirmations, errors or page pushes -> `desktop/bridge.md`
 - Desktop Voice or shared speech core, including imports, callbacks, microphone locks, capture, echo, ducking, models, calibration, routing, commands, mock mode and dependencies -> `desktop/voice.md`
 - Live voice, phrase action, shortcut, Live hold, secure origins, autoplay or microphone permission -> `desktop/live-voice.md`

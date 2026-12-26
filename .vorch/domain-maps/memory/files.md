@@ -16,4 +16,4 @@ An exact duplicate add returns the existing entry. When an edit by id or text wo
 
 ## Mutation log
 
-For each changed file the backend logs one INFO line under the file lock. Include Agent, Project, scope, actor (`rpc`, `tool` or default `internal`), resulting entry count and character delta. Never include entry text. A duplicate add or unchanged replacement produces no mutation log (`tests/core/memory/test_memory.py`). Revision storage and recovery follow `memory/history.md`.
+For each changed file the backend logs one INFO line under the file lock. Include Agent, Project, scope, actor (`rpc`, `extension`, `tool` or default `internal`), resulting entry count and character delta. Never include entry text. A duplicate add or unchanged replacement produces no mutation log (`tests/core/memory/test_memory.py`). Revision storage and recovery follow `memory/history.md`.

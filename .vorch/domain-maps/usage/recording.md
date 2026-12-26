@@ -31,33 +31,27 @@ A failed stream with no reported evidence leaves counters unknown.
 
 ## Settlement and enrichment
 
-- `finish(id, usage, status=..., failure=..., input_estimate=None)` stores known canonical counters,
-  their per-field estimate provenance and a cost snapshot, returning Usage with
-  `usage_call_id`. Missing counters remain absent. Provider-reported cost takes
-  precedence over catalog valuation. Recording does not infer token quantities
-  for media. A physical request can report 0 through 1,000,000,000 tokens per
-  counter. A missing or invalid counter leaves the previous value and its
-  estimate flag together. Valid siblings and Provider charges
-  survive. Local costs are revalued with the saved rates. The same bound applies
-  to the speed token count; timing fields retain their signed SQLite integer range.
-  A verified sum across physical requests can exceed the bound: only that field
-  carries `request_token_parts`, whose bounded integers must sum to its exact
-  value. A final-attempt snapshot alone cannot establish the earlier parts.
-  Group and report totals sum the known counters without applying the request limit.
-  Besides counters, flags and cost it keeps only Chat's validated
-  output `speed` (`chat/usage.md` -> Output speed) and the request outcome
-  (`usage.md` -> Failures). Other producer metadata such as `context_usage` returns to the
-  caller unpersisted. Chat captures the duration at the response boundary, then settles
-  the outcome, completed counters, speed, cost and input calibration in a single write.
-  Small plain Usage payloads normalize immediately. Larger or nonstandard payloads
-  normalize on a database worker before the write.
-- `update(id, usage, *, input_estimate=None)` enriches the same call without
-  changing its outcome. On either operation, with `input_estimate=(model, estimate)` a measured
-  input in the merged Usage also teaches the calibration in the same write
-  transaction. A physical request teaches at most one accepted sample, even if
-  its settlement or enrichment is retried after restart. When Usage carries `last_request_usage`,
-  only that final physical attempt's measured input teaches calibration; an
-  empty or partial snapshot never falls back to aggregate attempt counters.
+- A physical request can report 0 through 1,000,000,000 tokens per counter.
+  A missing or invalid counter preserves its prior value and estimate flag.
+  Valid siblings and Provider charges survive. The same bound applies to
+  the speed token count. Timing fields retain their signed SQLite integer range.
+  A sum across physical requests can exceed the bound only with
+  `request_token_parts` for that field. Its bounded integers must sum to
+  the exact value. A final-attempt snapshot alone cannot establish the
+  earlier parts. Group and report totals have no per-request limit.
+- Chat captures duration at the response boundary and settles the outcome,
+  completed counters, validated `speed` (`chat/usage.md` -> Output speed),
+  cost and input calibration in one write. Other producer metadata such as
+  `context_usage` returns to the caller unpersisted. Small plain Usage
+  payloads normalize immediately. Larger or nonstandard payloads normalize
+  on a database worker before the write.
+- With `input_estimate=(model, estimate)`, `finish` and `update` take the
+  measured input from merged Usage. A physical request teaches at most one
+  accepted sample, even across retries after restart. If Usage carries
+  `last_request_usage`, only that final physical attempt's measured input
+  qualifies. An empty or partial snapshot never falls back to aggregate
+  counters.
+- Revalue local costs with the saved rates during enrichment.
   Cumulative Live Voice reports replace counters instead of adding repeated
   snapshots. Token-only or estimated-cost updates keep an existing
   Provider-reported charge. A newer actual charge replaces it across scalar
@@ -69,7 +63,6 @@ A failed stream with no reported evidence leaves counters unknown.
   when a producer supplies an unknown amount because the counters are incomplete.
   Enrichment and history import preserve additional stored cost fields and
   keep the full rate snapshot when reusing it.
-  Completion without new Usage retains earlier measurements.
   A Decision request uses its endpoint price or a Provider charge; Chat catalog
   prices never fill an unknown Decision price during enrichment.
 

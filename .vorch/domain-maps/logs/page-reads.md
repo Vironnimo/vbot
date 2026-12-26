@@ -16,7 +16,7 @@ Each entry's `offset` points to its first byte. The header supplies `timestamp`,
 
 ## Bounded page reads
 
-A page read walks backwards from its end in a range that starts at 64 KiB and doubles until it holds a page, reaches the file start, or reaches `LOG_READ_MAX_BYTES` (4 MiB); a page cut by that cap sets `next_before` to its oldest parsed entry, and a capped range without any entry start becomes one `unknown` entry so paging always advances. `LOG_PAGE_ENTRIES = 500` keeps a page at a few hundred KiB of JSON and milliseconds of parsing while covering several screens, and it bounds what any reset or append carries.
+A page read walks backwards from its end in a range that starts at 64 KiB and doubles until it holds a page, reaches the file start, or reaches `LOG_READ_MAX_BYTES` (4 MiB); a page cut by that cap sets `next_before` to its oldest parsed entry, and a capped range without any entry start becomes one `unknown` entry so paging always advances. `LOG_PAGE_ENTRIES` counts only visible entries. The byte cap applies to the source range. Serialized JSON can be larger because `raw` repeats the text in the parsed fields.
 
 When an oversized entry crosses the byte cap, a UTF-8 character straddling the cut stays entirely on the older page. The newer fragment starts at the next character boundary and carries `fragment: true`. The CLI reports a fragmented read even if the filters excluded the fragment, because its header and level can be on an older page.
 

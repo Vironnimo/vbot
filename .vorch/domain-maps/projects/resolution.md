@@ -89,15 +89,13 @@ Tool and Skill access are no fallback chain: the Project's Skill selection is a 
 
 A Project Agent's `project_memory_enabled` selection defaults to true and a Boolean per-Agent override can disable it; resolution and effective-config provenance expose that choice. The separate Project-wide `memory_enabled` switch remains the outer gate for rendering and Tool access (`memory.md`), without changing the Agent's personal `memory_prompt_mode: off` or giving it a Workspace.
 
-Without a vBot Tool override, effective Tool policy is:
+Without a vBot Tool override, start from the explicit Profile Tool list, even when empty. Only an omitted list (`AgentProfile.allowed_tools` is `None`) selects vBot's fixed working set `SHIPPED_AGENT_TOOLS` through `AgentResolver.default_tool_access`. The shared `defaults.agent.tool_access` is a creation template. Changing it leaves existing Team members untouched (user decision 2026-12-06, `test_resolver_config_agent.py::test_repository_member_without_tool_list_uses_fixed_shipped_tools`).
 
-```text
-(Profile allowlist, or vBot's fixed working set SHIPPED_AGENT_TOOLS when it names none) - Profile denials
-```
+Within that selection, apply the Profile's Tool rules in order. The last matching rule wins for each Tool. Then subtract explicit Profile denials (`_resolution_values.py` -> `profile_tool_access`, `test_sources.py::test_opencode_named_exceptions_keep_other_targets_and_skills_denied`). The resulting `selected` policy still permits followers and Session Grants such as `message_parent` and an Extension's private Tools. Unavailable Profiles cannot run. See `scanning.md` -> Translation and access.
 
-A definition that names no Tools (`AgentProfile.allowed_tools` is `None`) uses vBot's fixed working set (`SHIPPED_AGENT_TOOLS`, via `AgentResolver.default_tool_access`; user decision 2026-12-06: `defaults.agent.tool_access` is a creation template only and does not alter existing Repository Agents live, while per-member Project overrides customize individual Team members; `test_resolver_config_agent.py::test_repository_member_without_tool_list_uses_fixed_shipped_tools`). An explicit Profile allowlist ignores it. `apply_patch` is the edit capability (its followers `edit` and `write` are not configurable, `tools/edit.md`); `background_tasks` follows `bash` and `subagent` and needs no entry (`tools/shell.md`).
+`apply_patch` is the edit capability (its followers `edit` and `write` are not configurable, `tools/edit.md`); `background_tasks` follows `bash` and `subagent` and needs no entry (`tools/shell.md`).
 
-With `overrides.<agent_id>.tool_access`, that vBot Tool Access Policy is the effective Tool policy as stored. It fully replaces repository denials and may re-enable a repo-denied Tool or add any other Tool; there is no Project Tool ceiling (user decision 2026-10-29: Permission Rules bound what Tools may do). `mode: all` means every configurable Tool; Identity-only Tools stay unavailable because a Team member has no Workspace (`tools/access-policy.md`). `selected` may narrow it to exactly one or zero named Tools, and `none` disables every direct and automatic activation path. Automatic companions may follow an active lead and absolute `denied` names apply after every activation source. Keep foreign permission parsing in adapters and this final policy construction in the resolver (`_project_agent_tool_access` for a Team member and `_participant_tool_access` for a temporary participant, `_resolution_values.py`).
+With `overrides.<agent_id>.tool_access`, that vBot Tool Access Policy is the effective Tool policy as stored. It replaces the full repository Tool selection, including denials, so it can re-enable a repo-denied Tool or add any other Tool. There is no Project Tool ceiling (user decision 2026-10-29: Permission Rules bound what Tools may do). `mode: all` means every configurable Tool; Identity-only Tools stay unavailable because a Team member has no Workspace (`tools/access-policy.md`). `selected` may narrow it to exactly one or zero named Tools, and `none` disables every direct and automatic activation path. Automatic companions may follow an active lead and absolute `denied` names apply after every activation source. Keep foreign permission parsing in adapters and this final policy construction in the resolver (`_project_agent_tool_access` for a Team member and `_participant_tool_access` for a temporary participant, `_resolution_values.py`).
 
 Effective Skills are:
 
@@ -105,13 +103,13 @@ Effective Skills are:
 discovered Project Skills - explicitly disabled Project Skills - {"*"}
 ```
 
+Project Skill Selection excludes each name in `skills_project_disabled` across all active Skill Sources of that Project before name collisions resolve (`core/skills/runtime.py` -> `_disabled_project_packages`). Another Source in that Project cannot supply a disabled name. For the separate package-level disable requirement see `skills/policy.md` -> Disables, exclusions and shares.
+
 The `"*"` sentinel is configuration syntax, never an effective Skill name. Project Agents see only these active Project Skills (further narrowed by Profile Skill rules), never bundled or global vBot Skills (user decision 2026-12-06).
 
 The same exact effective names form the temporary Skill grant when an Identity Session works in a Project (its Working Project) or through explicitly loaded Project Context. Runtime layers those names into the Identity-scoped `SkillRegistry.always_allowed` set beside the Agent's private Skills, so neither an empty personal `allowed_skills` nor its `excluded_skills` can prevent the Agent or its Self-Subagent from using what the Project requires; the persisted Agent configuration is not mutated.
 
 Effective additional Agent targets are the current Project Team, excluding the calling Agent, filtered by the repository Agent's ordered `AgentTargetRule` list, with the last matching rule winning. No target rules means every other Team member; a result with no members means self-only, not that either Sub-Agent Tool is unavailable. When a Sub-Agent Tool is available, the resolver projects these additional targets into the synthesized config Agent's root `tools.subagent.allowed_agents` block; Tool availability remains owned by the effective `tool_access`, and disabling the Tool omits that runtime block without altering the repository target rules that will be applied again when the Tool returns. A Project Agent cannot address an Identity Agent or another Project even if its source policy is broad, because Project scope is the hard outer boundary.
-
-Imported allowlists (including empty) and denials select the Agent's own Tools as an ordinary `selected` policy, so followers and the Session's grants (`message_parent`, an Extension's private Tools) still activate; how foreign settings become Tools is in `scanning.md` -> Translation and access. Unavailable Profiles cannot run. Explicit vBot overrides replace import restrictions.
 
 Profile Skill rules narrow the effective Skills. Permitted available preloads include Skill instruction bodies in the Agent body, using existing `skill_content` framing and the origin directory. Missing, unavailable or oversized Skills are not loaded. Ordinary Agent-body prompt pins keep this stable during the Prompt Epoch.
 
@@ -156,6 +154,4 @@ Preview and persisted temporary Agent resolution check the selected Project thro
 - Resolved Agent contracts and Session Agent overrides: `core/projects/_runtime_agent.py`
 - Tool and Skill policy, scalar fallback and effective provenance: `core/projects/_resolution_values.py`
 - Model usability and Connection gating: `ModelConfigurationChecker` in `core/projects/_model_configuration.py` (public imports remain available through `core.projects` and `resolver.py`)
-- Project entity and override contract: `core/projects/projects.py`
-- Repository inputs: `core/projects/sources/`
 - Primary tests: `tests/core/projects/test_resolver_config_chains.py` (resolution chains and effective-config provenance), `tests/core/projects/test_resolver_config_agent.py`, `tests/core/projects/test_resolver_connections.py`, and `tests/core/projects/test_resolver_scan_identity.py` (scan findings, Identity resolution, Working Project resolution, prompt and Skill scopes); RPC codes for missing addresses: `tests/server/rpc/test_address_resolution_errors.py`

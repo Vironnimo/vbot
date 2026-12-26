@@ -11,7 +11,11 @@ Admission and running file-change updates leave the history revision unchanged. 
 ## Index reads
 
 Standalone `StatisticsService` instances without an injected index own a
-private index. Without a recorder they rely on saved Session Usage.
+private index handle for the same data directory. Without a recorder,
+Statistics skips ledger reconciliation. Saved Session Usage can supply
+a Run's totals when it lacks ledger requests (see Run requests). Only
+ledger requests supply global request totals.
+
 The `statistics` database writer runs reconciliation and aggregation in
 one transaction. Aggregation uses a savepoint on the writer because it
 creates temporary tables. A fresh `ReportContext` per attempt prevents

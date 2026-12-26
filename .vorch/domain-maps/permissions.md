@@ -75,10 +75,10 @@ This domain owns the refusal texts (`PermissionRefusal.message` and `watch_messa
 
 Read when the task matches.
 
-- Wiring boundaries, Ceiling persistence, Session Grants, `limits_writes` and where each owner stores, resolves or applies the rules -> `permissions/wiring.md`
+- Wiring boundaries, checker interfaces, Ceiling persistence, Session Grants, `limits_writes` and where each owner stores, resolves or applies the rules -> `permissions/wiring.md`
 - SSH Full Access requirement -> `computers/ssh.md`
 - Changing pending approvals, per-call grants, Session Grants, rejection suppression, approval RPC/UI or a review requiring human consent -> `permissions/approvals.md`
-- Changing how shell command lines are analyzed or checked (CommandPlan, PowerShell helper, path tiers, cwd tracking, Shell(...) patterns, the checker's decision order) -> `permissions/commands.md`
+- Changing checker entry points or how shell command lines are analyzed or checked (CommandPlan, PowerShell helper, path tiers, cwd tracking, Shell(...) patterns, the checker's decision order) -> `permissions/commands.md`
 - Rule language, profiles, presets, resolution, host and URL checks, layer descriptions or editor data -> `permissions/rule-language.md`
 - Changing path checks, protected locations, data-directory grants, links, subtree and glob accesses, `refusable_below`, `readable_entries` or platform differences -> `permissions/paths.md`
 - Changing, adding or deleting a sentence of a refusal, a command-check reason or hint, the Cron watch refusal, the `core:permissions` System Prompt block or a permission Run failure -> `permissions/agent-facing-text.md`

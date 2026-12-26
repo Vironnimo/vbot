@@ -20,9 +20,9 @@ A Git checkout running vBot from source for development and tests, including a W
 
 - `cli/main.py` exposes `cli.main.run` with injectable operations. `cli/parser.py` composes the grammar and `_commands.py` tries installation dispatch before loading the selected area's dispatcher. The area's `*_management.py` builds RPC parameters and formats results. It checks CLI input shape and can reject a local no-op before dispatch.
 - Help and parse errors must load no HTTP, database, Settings or Session stack. Keep parser and output imports light. Take choices and bounds from import-free leaves such as `core/channels/_choices.py` and load `httpx` and `psutil` only where needed (`tests/cli/test_startup.py`).
-- Use `vbot <area> <command> [target] [options]`, with nested groups when needed. Primary identifiers are positional, secondary parameters are flags. Only explicit aliases execute. Never apply a suggested correction automatically. Reject abbreviated options and contradictory changes before dispatch. Bare groups and `vbot help [path]` show help without effects.
+- Use `vbot <area> <command> [target] [options]`, with nested groups when needed. Primary identifiers are positional, secondary parameters are flags. Only explicit aliases execute. Never apply a suggested correction automatically. Reject abbreviated options and contradictory changes before dispatch. Bare groups in text mode and `vbot help [path]` show help without effects.
 - Pass `agent@project` unchanged to the RPC for Session and Automation targets and `chat --agent`. The server parses the address once with `core.projects.parse_agent_address`. Display Project Agents in address form. Bare names identify Identity Agents. `session link-channel` takes only a bare Agent id.
-- `cli/rpc_client.py` wraps `/api/rpc` responses in `RpcPayload`. Preserve the original `RpcFailure` in `CommandResult.failure` across composite actions and candidate lookups. Delivery evidence concerns only that RPC. An earlier step may already have succeeded. Retain its outcome and never replay a failed transport request.
+- `cli/rpc_client.py` wraps `/api/rpc` responses in `RpcPayload`. Preserve the original `RpcFailure` in `CommandResult.failure` across composite actions and candidate lookups. Delivery evidence concerns only that RPC. An earlier step may already have succeeded. Retain its outcome. The shared transport never retries on delivery uncertainty. For deduplicated message retries see `cli/chat.md` -> Run following.
 - Use `cli/_server_target.py` for address resolution, probes and local listener matching. `cli/server_client.py` alone attaches credentials for RPC, Run streams, TUI, tray and Device commands (`cli/server-access.md`). The server decides access (`access.md`).
 - The App Agent and restricted shell use the same parsed commands, bound to the serving instance. When adding commands that read files or change access, cover the review of the actual operands before effects (`cli/app_agent.py`, `cli/_shell_cli.py`, `permissions/approvals.md`).
 
@@ -39,8 +39,8 @@ A Git checkout running vBot from source for development and tests, including a W
 - Keep target resolution shared. Do not import the `server` package. Explicit host/port and `--url` are mutually exclusive. A Run ignores ambient `VBOT_SERVER_URL`. Damaged Settings must not silently redirect inferred targets to the installed instance.
 - All CLI HTTP, including probes and the updater, disables proxy and `.netrc` environment trust (`trust_env=False`) to prevent diversion of credential-bearing requests. Use `verify=ssl_context_for(url)` (`runtime/outbound-tls.md`).
 - A quick probe timeout cannot establish absence. Identify vBot by the `/health` contract in `server.md`. For startup, update and restore use `server_management.classify_server`. Start only on `absent`. Stop only the local process identified by the target's control record (PID and creation time). See `cli/server-lifecycle.md` -> Health outcomes and process control.
-- Keep secrets out of output and logs. Channel tokens, `data-store secrets set` and `agent-secrets` values and secret Extension operation input come from stdin or a hidden prompt, never argv. `provider set-key <id> <api-key>` accepts a direct value for Agents configuring local instances. Custom Provider save also accepts `--api-key`. `extensions set` accepts a positional secret field value or `--stdin`. Pass these only to the intended RPC. Prefer stdin to avoid shell history and process listings.
-- `cli/_input.py` decodes secret stdin as UTF-8 with optional BOM and strips trailing CR/LF. Decode errors fail normally, without legacy code page fallback.
+- Never log secrets or echo submitted credentials. For intentional disclosure see `cli/agent-secrets.md` -> Values and `cli/agent-commands.md` -> Automations. Channel tokens, `data-store secrets set` and `agent-secrets` values and secret Extension operation input come from stdin or a hidden prompt, never argv. `provider set-key <id> <api-key>` accepts a direct value for Agents configuring local instances. Custom Provider save also accepts `--api-key`. `extensions set` accepts a positional secret field value or `--stdin`. Pass these only to the intended RPC. Prefer stdin to avoid shell history and process listings.
+- The default secret reader in `cli/_input.py` decodes UTF-8 stdin with an optional BOM and strips trailing CR/LF. Text Agent Secrets preserve line endings (`cli/agent-secrets.md` -> Values). Decode errors fail normally, without legacy code page fallback.
 
 ## Agent-facing text
 
@@ -50,7 +50,7 @@ This domain owns the bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`) a
 
 Read when the task matches.
 
-- Adding a command, changing shared parsing, aliases, help, output modes, progress or recovery -> `cli/commands.md`
+- Adding a command, changing shared parsing, aliases, help, output modes, progress, recovery, catalogue paging or continuations -> `cli/commands.md`
 - `server start|stop|restart|status` without an installation, health probes or process classification (also for installations and snapshot restore), stop and kill behavior, lifecycle logging, `home` or `desktop` -> `cli/server-lifecycle.md`
 - Target selection, port and URL resolution, RPC timeout and failure handling, connection credentials, Device sign-ins or `vbot devices` (approve, pair, logout) -> `cli/server-access.md`
 - `vbot data-store` (status, snapshots, incidents, unregister, config backups, secrets) -> `cli/data-store.md`
@@ -64,6 +64,6 @@ Read when the task matches.
 - the `provider`, `model`, `task-model`, `channel`, `extensions` (including management operations), `prompt`, `log`, `config`, `doctor`, `tool`, `debug`, `activity`, `recall`, `performance` or `statistics` commands -> `cli/system-commands.md`
 - full-screen terminal conversations, shared setup, Textual interactions, terminal transport or TUI recovery -> `cli/tui.md`
 - optional service provisioning and lifecycle (`service`) -> `cli/application/services.md`
-- the installers, packages and their CI publication, update channels, durable update operations, Autostart or the systemd unit, uninstall, the tray, or extra dependency environments -> `cli/application.md`
+- `application`, installers, packages and their CI publication, update channels, durable updates, rollback, Autostart, the systemd unit, uninstall, the tray or extra dependency environments -> `cli/application.md`
 - External history reads, imports and continuation -> `external-history.md`
 - Changing CLI refusals, recovery text or the bundled `vbot-docs` Skill -> `cli/agent-facing-text.md`

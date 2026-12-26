@@ -8,13 +8,7 @@
 
 Rename moves the directory and retargets live and archived global Session addresses. Runtime coordinates other references and recovery, so an interrupted rename converges on the old or new identity (`runtime/agent-rename.md`). Delete archives the Agent. The store moves the directory into the Archive Entry and compensates a failed Session commit by moving it back. Restore may target another id. The private Skill files follow the directory but an external Workspace stays in place (`agent/lifecycle.md`, `archive.md`).
 
-## Terms
-
-Identity Agent kinds and conversation visibility (Chat, Helper and Private) are in GLOSSARY -> Agent and GLOSSARY -> Placement. Owner proof and Sub-Agent targeting belong to `agent/placement.md`.
-
-### Rooting
-
-Another name for the Default Project (GLOSSARY -> Default Project, `agent/configuration.md` -> Fields).
+For Agent kinds and the Chat, Helper and Private roles see GLOSSARY -> Agent and GLOSSARY -> Placement. Owner proof and Sub-Agent targeting belong to `agent/placement.md`.
 
 ## Data Model
 
@@ -22,7 +16,7 @@ Another name for the Default Project (GLOSSARY -> Default Project, `agent/config
 
 - `id` must match the directory exactly and changes only through coordinated rename. An id with different case is missing, a stored id disagreeing with its directory is a configuration error.
 - Empty Model choices and null temperature, top_p or thinking effort have no own override. `get`, roster reads and mutation results apply live `defaults.agent` without writing them back. Run-local Model fallback never changes the saved choices (`chat/run-execution.md`).
-- `root_project_id` selects the Default Project for new Sessions. Without one, a new Session by default works in the Workspace. Never infer it from that path. Changing it leaves existing Working Projects, Workspace, private Skills, prompts, permissions and Sub-Agent addressing alone.
+- `root_project_id` selects the Default Project for new Sessions (GLOSSARY -> Default Project, `agent/configuration.md` -> Fields). Without one, a new Session by default works in the Workspace. Never infer it from that path. Changing it leaves existing Working Projects, Workspace, private Skills, prompts, permissions and Sub-Agent addressing alone.
 - `current_session_id` is empty or a live personal chat. An empty selection represents a new conversation. No read or repair creates a Session. The pointer and SQLite history share no transaction, so loads for ordinary reads, updates and renames verify it. Repair respects pending archive and Agent Takeover cleanup (`agent/configuration.md` -> Fields).
 
 ## Built-in Agents
@@ -56,7 +50,7 @@ This domain owns the description drafting prompt (`AGENT_DESCRIPTION_SYSTEM_PROM
 
 - Changing Placement, Private/Helper targeting, owner proof, transitions or selection visibility -> `agent/placement.md`
 - Changing Agent ids, `agent.json` fields, validation or surfaces (including description drafts, Models, Workspace relocation, current-Session repair, Tool settings, Skills and the Librarian switch), or roster order -> `agent/configuration.md`
-- Changing snapshot admission, locks, creation, rename, archive, restore, recovery, bootstrap, lifecycle guards or SOUL.md editing -> `agent/lifecycle.md`
+- Changing snapshot admission, locks, creation, rename, delete guards, archive, restore, recovery, bootstrap, lifecycle guards or SOUL.md editing -> `agent/lifecycle.md`
 - Changing delegation grants, their binding, retirement or restoration -> `agent/delegation.md`
 - Changing built-in capabilities, lifecycle refusals, visibility, creation, app profiles, Librarian Skill subject or Live Agents -> `agent/builtin-agents.md`
 - Changing Extension temporary Agents, configuration snapshots, resolution, group execution or deletion -> `agent/temporary-agents.md`

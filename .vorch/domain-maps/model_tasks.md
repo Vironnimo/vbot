@@ -30,7 +30,7 @@ Reported counters and costs survive unusable results, artifact failures and Sess
 
 ## Conventions
 
-For a new task, register it in `constants.SUPPORTED_TASK_TYPES`, ensure discovery exposes the right capabilities, add any needed option fields, implement the service and wire client, and route to its task reference here. Keep result types independent of service imports and public exports lazy so the standalone speech worker can import its engine in isolation.
+Register new tasks in `constants.SUPPORTED_TASK_TYPES` and link their task references here. Keep result types independent of service imports and public exports lazy so the standalone speech worker can import its engine in isolation.
 
 ## Constraints & Gotchas
 
@@ -45,7 +45,7 @@ Read these only when your task matches - not by default.
 - Binding persistence, target equality, fallback validation, retries, cooldowns or replay boundaries -> `model_tasks/fallbacks.md`
 - Option schemas and their fields (`options_by`, `server_path`, Provider passthrough, `extra_options`), target eligibility, Account selection, labels and selection facts, or the `task_model.*` binding RPCs -> `model_tasks/options.md`
 - STT or TTS execution, local speech engines, managed STT, or the speech endpoints -> `model_tasks/speech.md`
-- Image understanding or generation execution, image wire clients, or the shared media artifact ids and files -> `model_tasks/image.md`
+- Image understanding eligibility or execution, image generation, image wire clients, or the shared media artifact ids and files -> `model_tasks/image.md`
 - Image or video per-call choices, image wires and size translation, image Settings fields, or which Models count as media targets -> `model_tasks/media-profiles.md`
 - Text embedding execution, Provider embedding wires, local embedding Models, or `text_embedding` target facts -> `model_tasks/embeddings.md`
 - Video generation -> `model_tasks/video.md`; music generation -> `model_tasks/music.md`

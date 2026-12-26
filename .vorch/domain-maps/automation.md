@@ -4,7 +4,7 @@ Programmatic Runs, scheduling, background reviews and Librarian Skill curation i
 
 ## Overview
 
-An Automation starts an Agent on a schedule, calendar event, email, webhook, task from a program or server startup. `CronService` owns the catalog at `cron/jobs.json`, trigger execution, Run settings and destinations. The WebUI, `automation.*` RPCs and `vbot automation` share it. The `cron` Tool can read user Automations and manage time, calendar, email and webhook triggers.
+An Automation starts an Agent on a schedule, calendar event, email, webhook, task from a program or server startup. `CronService` stores Automations as `CronJob` records in `cron/jobs.json` and owns trigger execution, Run settings and destinations. The WebUI, `automation.*` RPCs and `vbot automation` share that catalog. The `cron` Tool can read user Automations and manage time, calendar, email and webhook triggers.
 
 Two kinds of jobs stay outside user management. A system-owned startup job continues an update in its Session. An Extension-owned trigger calls its owner's handler without starting an Agent Run (`automation/cron.md` -> Extension triggers).
 

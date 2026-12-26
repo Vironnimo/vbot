@@ -5,7 +5,7 @@ The Kotlin app in `android/` is a vBot Accessor and a phone capability host for 
 ## Overview
 
 - `MainActivity` owns native connection and settings screens, App Lock, incoming shares and one WebView. The server supplies the WebUI (`webui.md`). There is no local Runtime, Agent, bundled VPN or cloud relay.
-- `VBotApplication` owns the active server and its native sockets independently of WebView navigation. A server switch deactivates the old connection and clears browser state while keeping other saved sign-ins. Only the user can enable background access through `LinkService`. App Lock protects the UI without changing these permissions.
+- `VBotApplication` owns the active server and its native sockets independently of WebView navigation. A server switch deactivates the old connection and clears browser state while keeping other saved sign-ins. Only the user can enable background access through `LinkService`. App Lock protects the UI across all saved servers without changing background permissions.
 - `PhoneSettings` owns local consent per server. `phone/PhoneActions` implements native phone Tool operations. The Computer registry owns registration, Agent grants and routing (`computers.md`). A phone cannot be the execution target of a Session.
 
 ## Data Model

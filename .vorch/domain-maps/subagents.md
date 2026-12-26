@@ -59,7 +59,7 @@ This domain owns the Sub-Agent role block (`resources/prompts/subagent_role.md`,
 
 - Changing `run` or `send` admission, target resolution, limits, cancellation during admission, Session creation, titles, settings, Agent Secret passing, Computer or Skill ceilings -> `subagents/delegation.md`
 - Changing answer selection, recovery, reply targets, Parent framing, `message_parent`, delivery notices, activity files or Session activity queries -> `subagents/forwarding.md`
-- Changing tree reads, `background_tasks`, stop controls, `chat.work`, inspection, `subagent.tree` or Sub-Agent events -> `subagents/tree-control.md`
+- Changing tree reads, `background_tasks`, stop controls including `subagent.stop`, `chat.work`, inspection, `subagent.tree` or Sub-Agent events -> `subagents/tree-control.md`
 - Changing Tool definitions, call syntax, display or the `tool:subagent` block -> `tools/subagent.md`
 - Changing delivery coalescing, persistence or wake behavior -> `automation/completion-delivery.md`
 - Changing how the Model receives a Sub-Agent role, System Reminder or Tool result -> `model-communication.md`

@@ -140,7 +140,7 @@ This domain owns the backends' Agent-facing search texts in `core/recall/`: the 
 ## References
 
 - Changing Passage windows, refresh, restore, attribution, literal FTS, Embedding space pinning, KNN limits or damage recovery -> `recall/passage-index.md`
-- Changing semantic indexing triggers, batching, failures, backoff, skips, status events, rebuilds or logs -> `recall/semantic-indexing.md`
+- Changing semantic indexing triggers, batching, failures, backoff, skips, Embedding space changes, status events, rebuilds or logs -> `recall/semantic-indexing.md`
 - Changing backend selection, reload or shutdown, canonical history reads, freshness, archive eviction or startup cleanup -> `recall/lifecycle.md`
 - Changing Message or Passage ranking, candidate limits, KNN filtering, fusion, degradation or continuations -> `recall/backends.md`
 - Changing `session_search` arguments, permissions, result shaping or excerpt caps -> `tools/session_search.md`

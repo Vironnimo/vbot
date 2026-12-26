@@ -10,7 +10,7 @@ The Runtime supplies a callback for `debug.trace_limit` (default 50, maximum 500
 
 ## Store mechanics
 
-Every store operation in the process, across adapter instances, runs on one dedicated trace thread (the `debug-traces` `OrderedWorker`, `runtime/workers.md`) in submission order, never on the Event Loop (a save fsyncs two files: seconds on a busy disk). A capture is handed off without waiting; a read or clear queued later observes it, so a listing refreshed after a terminal Run includes that Run's traces. The worker counts outstanding hand-offs across both stores. At `MAX_PENDING_CAPTURES` (32), another Provider capture is dropped with a WARNING. Runtime shutdown awaits `drain_debug_traces()`.
+A listing refreshed after a terminal Run sees the traces submitted before it on the shared `OrderedWorker` (`debug.md` -> Overview). Saving a trace syncs two files to disk. At `MAX_PENDING_CAPTURES` (32) outstanding hand-offs across both stores, another automatic Provider capture is dropped with a WARNING. Runtime shutdown awaits `drain_debug_traces()`.
 
 Trace files and the index use atomic replacement. A save replaces each lone UTF-16 surrogate with U+FFFD, since a Provider's JSON can decode to one that UTF-8 cannot write. Index publication precedes pruning. An unreadable or malformed index refuses saves before any cleanup; listings remain empty until it is readable and valid again, and explicit clear remains available. After a failed write, cleanup runs only when the index can still be read and validated: previously published captures stay protected, and an uncertain new capture stays until the next successful save can classify it.
 

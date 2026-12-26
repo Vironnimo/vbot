@@ -1,10 +1,10 @@
 # Development: Python version
 
-The one supported CPython version, the files that run on older interpreters, and what a version change must move together. Summary: `.vorch/PROJECT.md` -> Python version.
+The one supported CPython version, the files that run on older interpreters, and what a version change must move together.
 
 ## Supported version and pins
 
-vBot supports exactly one CPython minor version, the one its packages bundle (currently 3.14, `scripts/package_build.PYTHON_VERSION`). Development checkouts, mypy and every CI job use it too; there is no compatibility floor and no matrix across versions. Changing it is one deliberate commit that moves every pin together: `requires-python` and mypy's `python_version` in `pyproject.toml`, `PYTHON_VERSION` (the Windows builder's runtime check and the Linux runtime layout), the python-build-standalone runtime in `scripts/linux/python.lock.json`, all five runtime dependency locks (regenerated with `--python-version` and checked to resolve with `--only-binary :all:`) and their three test overlays (`development/dependencies.md`), every workflow's and `.github/actions/*`'s `python-version`, and the setup documentation. `tests/scripts/test_package_build.py` fails while one of them disagrees.
+Development checkouts, mypy and the static and backend CI jobs use the packaged CPython minor version (`scripts/package_build.PYTHON_VERSION`, `.vorch/PROJECT.md` -> Python version). Changing it is one deliberate commit that moves every pin together: `requires-python` and mypy's `python_version` in `pyproject.toml`, `PYTHON_VERSION` (the Windows builder's runtime check and the Linux runtime layout), the python-build-standalone runtime in `scripts/linux/python.lock.json`, all five runtime dependency locks (regenerated with `--python-version` and checked to resolve with `--only-binary :all:`) and their three test overlays (`development/dependencies.md`), every workflow's and `.github/actions/*`'s `python-version`, and the setup documentation. `tests/scripts/test_package_build.py` fails while one of them disagrees.
 
 Windows package builds and their backend CI tests request the latest stable patch of the supported minor version available to `actions/setup-python`. A local Windows deploy bundles the development interpreter, which needs a separate upgrade (Interpreter and SQLite below).
 

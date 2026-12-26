@@ -9,7 +9,6 @@ Read this reference when changing the persisted Project shape, the Project order
 `project.json` is a Generation 1 JSON document (`format_version` 5, unknown fields kept on update, never overwritten after a failed load; contract in `json-documents.md`; older versions below). Besides `format_version`, a hand-edited persisted file requires `project_id` and `cwd` (they identify the Project Anchor and its repository). Every other field is optional and defaults during load. An override object holding only unknown fields loads as an empty entry that overrides nothing and keeps those fields on every write. The persisted contract contains:
 
 - Identity and location: stable `project_id`, normalized repository `cwd`, optional user-facing `display_name` (missing, `null`, or blank falls back to `project_id`), and optional `created_at` / `updated_at` (missing values default to the current UTC timestamp).
-- Runtime defaults: `default_agent`, `default_model`, `default_temperature`, `default_thinking_effort`, and `default_top_p` (written only when set).
 - Discovery: ordered `sources` entries (`id`, `enabled`, optional repository-relative `agent_paths` patterns; a Skill folder Source is `folder:<path>` without `agent_paths`, `scanning.md` -> Ownership and inputs; older versions keep unknown ids inert), `model_mappings` from repository wishes to usable vBot Models. Unknown nested fields survive the guarded writer.
 - `context_commands`: shell lines a new Session in the Project runs before its first Model request (`chat/context-commands.md`); optional, written only when non-empty, set through `project.set`; `project.add` stores the default list of a new Project.
 - Instructions: the switches `auto_instructions` (load the main instruction file) and `folder_instructions` (folder instruction notes), both on by default and written only when `false`, and `auto_load`, the additional files loaded after the main file. A converted Project whose `auto_load` still names the formerly seeded `AGENTS.md` loads it once, deduplicated against the main file.
@@ -19,7 +18,7 @@ Read this reference when changing the persisted Project shape, the Project order
 
 Stored Team Compaction Policies follow the same rules as Runs (`compaction.md` -> Policy Resolution). A null means inheritance. The Project reader fills partial Policies and ignores fields their Trigger or Strategy does not use before an unrelated edit rebuilds every override. New overrides still require a complete Policy.
 
-Project defaults are fallback inputs shared by its Agents. Overrides target one current Team member and take precedence during resolution; they are not edits to the repository Agent file.
+Project defaults are fallback inputs shared by its Agents. The writer omits `default_top_p` when unset. Overrides target one current Team member and take precedence during resolution; they are not edits to the repository Agent file.
 
 The named additive `project_sources_v1` backfill keeps Generation 1. An existing Project gets its previous Agent and Skill Sources first and active; other already-present Sources start off. For an OpenCode Project, `agent_paths` preserves the old reader's top-level Markdown scope, so newly supported JSON and nested definitions do not change its Team on open; the old Claude reader already walked `.claude/agents/`, so a Claude Project needs no limit. Those definitions remain visible in the scan report; removing the Source's path selection explicitly adopts them. The retired raw field is read only by this initializer and preserved as an unknown field. Loading does not rewrite the file. The next material configuration mutation or explicit Source refresh persists the list. Agent ids, overrides and Session addresses do not change; later discoveries use the normal collision-safe activation rule.
 
@@ -113,7 +112,7 @@ Do not move these product-level guards into a low-level filesystem helper or cal
 
 Project configuration reuses canonical owners:
 
-- Model usability -> `ModelConfigurationChecker` in `core/projects/resolver.py`, consuming Models, Providers, and credential usability. `is_configured` remains the fallback/scan query; `require_configured` is the mutation guard and preserves a precise diagnostic when a known Model is pinned to a forbidden Connection.
+- Model usability -> `ModelConfigurationChecker` (`projects/resolution.md` -> Source & Tests), consuming Models, Providers, and credential usability. `is_configured` remains the fallback/scan query; `require_configured` is the mutation guard and preserves a precise diagnostic when a known Model is pinned to a forbidden Connection.
 - Temperature and thinking effort -> the validators exported by `core/settings/`.
 - Compaction policy -> `core/settings/normalizers.py`.
 - Identifier safety and addresses -> `core/projects/paths.py` and `core/projects/address.py`.

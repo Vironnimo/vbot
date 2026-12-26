@@ -25,7 +25,7 @@ A concrete path has the same effective value, source, default, type and lifecycl
 
 ### `base`
 
-`settings.update` and `task_model.update` accept the caller's view of edited sections in the update's shape. `base` can name only sections in the update. Inside the transaction compare effective values only for leaves the update changes and the caller supplied in `base`. A conflict rejects the whole write with `settings_conflict` naming the paths. Omitted leaves are unguarded. Without `base`, including `settings.patch` and `task_model.patch_options`, writes are last-writer-wins within the paths they change (`settings/sections.md` -> `base` plumbing).
+`settings.update` and `task_model.update` accept the caller's view of edited sections in the update's shape. `base` can name only sections in the update. Inside the transaction apply the same section rules to the update and `base`. Reject the entire write with `settings_conflict` naming the paths where the update would change an effective value that differs from the caller's view. Omitted keys in sparse sections of `base` are unguarded. For replacement sections, send the complete section in `base` too. Without `base`, including `settings.patch` and `task_model.patch_options`, writes are last-writer-wins within the paths they change (`settings/sections.md` -> `base` plumbing).
 
 ### File reads
 

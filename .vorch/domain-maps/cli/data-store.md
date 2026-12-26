@@ -1,6 +1,6 @@
 # Data Store Commands
 
-Supplementary to `cli.md`. The complete data-store grammar belongs to `cli/_parser_data_store.py`; `cli/parser.py` composes it with the other areas. Covers `vbot data-store` (`cli/data_store_management.py`), the operator surface of the database kernel (`database.md`): `status`, `snapshot`, `incident`, `unregister`, `config-backup`, `convert` and `secrets`, including when they work on the local data directory instead of through the server.
+`vbot data-store` (`cli/data_store_management.py`) exposes the database kernel (`database.md`) to operators. This file covers when commands can use the local data directory instead of the server. `cli/_parser_data_store.py` owns the grammar.
 
 Offline mutations share `core.utils.server_control.offline_data_change`: after stopping the selected target, restores, conversions and Secret Store resets check live server claims on every port of the same data directory and hold a server-admission lock through mutation and verification. Local credential writes and unregister use the same guard after their initial reachability check. A second server or competing offline operation refuses before mutation; new server claims cannot enter during it. The guard releases before any restart, and a missing data root stays missing. Coverage: `tests/cli/test_data_store.py`, `tests/core/utils/test_server_control.py`.
 

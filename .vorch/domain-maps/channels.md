@@ -38,7 +38,7 @@ A conversation's anchor is its stable derived Session id. Its pointer selects th
 
 ## Interactive messages
 
-Use `core/extensions/interactions.py` for neutral buttons and taps. Extension-handled taps bypass the engine after access checks (`extensions/capabilities.md`). The runtime reserves `run` for Agent wake-ups and `chk` for checklist toggles without a Run. See `channels/interactive-messages.md` for durable origin binding and one-shot claims.
+Use `core/extensions/interactions.py` for neutral buttons and taps. Extension-handled taps bypass the engine after access checks (`extensions/capabilities.md`).
 
 ## Conventions
 
@@ -65,7 +65,7 @@ Read these only when your task matches - not by default.
 - Session routing, anchor encoding, conversation pointers, database workers, FIFO capacity, ingress, Commands, `/new` navigation and chat-id migration -> `channels/conversation-routing.md`
 - Changing group response gating, group roles and access, the group Tool ceiling, or observed or quoted context -> `channels/groups.md`
 - Changing how Run answers and other replies reach the platform: Run relay, owed replies and restart recovery, reply threading, send retries or `possibly_delivered` -> `channels/reply-delivery.md`
-- Changing buttons, Run-button bindings, taps or checklists -> `channels/interactive-messages.md`
+- Buttons, durable Run-button bindings, one-shot claims or reserved tap prefixes (`run` for Agent wake-ups, `chk` for checklist toggles) -> `channels/interactive-messages.md`
 - Changing Slack Socket Mode, Mattermost, WhatsApp pairing/bridge, their shared transport I/O, or the socket receipt window -> `channels/network-platforms.md`
 - Changing the Discord Gateway adapter (message-content intent, history backfill, thread routing, attachments, typing, replies, send limits) -> `channels/discord.md`
 - Changing the Telegram adapter (setup links, polling and its inbox, update parsing, media ingestion, typing indicator, button-tap completion, Telegram send behavior) -> `channels/telegram.md`

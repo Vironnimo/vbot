@@ -47,7 +47,7 @@ A window phrase such as "this week" accepted by the `calendar` Tool (`calendar/t
 
 - Runtime injects the application zone from Settings (`server.timezone`). `set_timezone` changes it live and wakes subscribed jobs. All-day dates and date bounds use that zone. The WebUI takes Today, navigation, the default event date and agenda window from `calendar.window.system_timezone`.
 - A timed event accepts an IANA zone and defaults to the application zone at creation (user decision 2026-10-30). The series keeps its zone across Settings changes. Recurrence follows local wall time across DST. Changing the event zone keeps local clock times. Preserve exact endpoints when they distinguish two instants at the same wall time.
-- Windows are half-open in UTC. A date bound includes the entire local day, including the `to` date. A timestamp with an offset selects its instant.
+- Windows are half-open in UTC. The `to` date of `calendar.window` and the end date of a `when` range include the whole local day. In the `calendar` Tool a date in `time_max` excludes that day (`tools/calendar.md`). A timestamp with an offset selects its instant.
 
 ## References
 

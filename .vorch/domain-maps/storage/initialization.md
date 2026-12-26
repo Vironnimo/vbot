@@ -11,7 +11,7 @@ Keep these boundaries when choosing a location (`../storage.md` -> Canonical lay
 - The kernel owns the data-store marker (`DataDirectoryLayout.data_store_marker_path`) and creates its own roots on demand (`database.md`). `archive/` holds Archive Entry payloads (`archive.md`). A directory converted from vBot 0.4.4 or earlier can contain unread `pre-generation-1/` originals including old credentials. Never fall back to them.
 - The global Skill history and archive live beside the writable Skill home (`skill-history.jsonl` and `skill-archive/`), created on demand (`skills.md`). Disposable composed Skill documentation (`artifacts/skill-docs/`) and prepared attachment images (`artifacts/prepared-images/`) are also on demand, separate from the installation, Skill home and Session deliveries (`skills/loading.md`, `attachments/store-internals.md`).
 - Local speech and embedding engines use durable `speech-engines/` and `embedding-engines/` roots created by explicit setup (`model_tasks/speech.md`, `model_tasks/embeddings.md`). The checkout server's `vbot` goes under `bin/`. The PowerShell host cache lives outside the data directory (`tools/shell.md`).
-- The CLI creates `recovery-reports/` on demand and keeps the newest ten reports (`cli/system-commands.md`).
+- The CLI creates `recovery-reports/` on demand and owns report retention (`cli/system-commands.md`).
 
 ## Root publication
 

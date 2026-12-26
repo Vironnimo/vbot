@@ -20,7 +20,7 @@ A Skill in one Identity Agent's private home. Another Agent needs an explicit sh
 
 ### Disabled Skill
 
-A package the user turned off for everyone. Other packages of the same name remain eligible (`skills/policy.md` -> Disables, exclusions and shares).
+A package the user turned off for everyone through Skill Policy. Other packages of the same name remain eligible (`skills/policy.md` -> Disables, exclusions and shares).
 
 ### Agent Skill Exclusion
 
@@ -64,7 +64,7 @@ Private-home changes invalidate the owner's and shared receivers' registries acr
 
 - A package may be invalid (cannot load), unavailable (loads but required conditions fail) or available. Ordinary metadata warnings and optional requirements never gate activation. Malformed requirements can invalidate a package.
 - Policy selectors use visible names. Activation stamps the exact `SkillPackageRef` (source, package directory name, location) as internal `skill_package` metadata on a trigger note or Tool Result. Statistics counts that exact package (`statistics/skill-usage.md`). Keep the stamp out of Provider and Compaction requests and public payloads.
-- Skill Policy records disabled packages and shares. A malformed policy yields read diagnostics and an empty effective policy without breaking startup. Mutations refuse to replace it (`skills/policy.md`).
+- Skill Policy records disabled packages and shares. An invalid policy produces diagnostics without blocking startup. Mutations refuse to replace it. Read fallback depends on which part failed (`skills/policy.md` -> File).
 
 ## Interfaces
 
@@ -77,7 +77,7 @@ Use cached `Runtime.skills_for(project_id, identity_agent_id=None)` for the effe
 - Resolve duplicate names first-found-wins, with diagnostics for rejected duplicates. Precedence is **own > Project > shared > global > bundled**. Shared layers admit individual packages, never the owner's entire home. Disabled packages drop out before claiming a name.
 - For an Identity Agent, enabled private Skills are always allowed unless excluded. An active Project Context grants its effective Skill names independently of personal exclusions. Shared and global packages get no such grant. The ordinary allowlist matches exact names, ignores unknown names, grants all with `["*"]` or missing/`None`, and grants none with `[]`. Personal exclusions subtract from this grant.
 - For Team members, apply both the Project-derived allowlist and the live `for_project_team()` view. A global or bundled namesake cannot take over after a Project Skill disappears. Identity Agents and temporary Agents keep their mixed pool. Owned execution can independently cap even private and Project grants (`skills/loading.md` -> Owned selection views). Built-in app profiles select exact bundled packages (`agent/builtin-agents.md`).
-- A disallowed dependency makes its dependent Skill unavailable. `skill` and `skill_manage` follow Tool Access Policy independently of owning a Skill. `skill_manage` requires an Identity Agent.
+- Disallowed Skills cannot satisfy dependencies. A failed dependency check blocks activation only when it leaves a required condition unmet. `skill` and `skill_manage` follow Tool Access Policy independently of owning a Skill. `skill_manage` requires an Identity Agent.
 
 ## Constraints & Gotchas
 
@@ -92,7 +92,7 @@ This domain owns the Skill System Prompt blocks (`core:skills`, `core:skill_main
 - Changing `skill_manage` targets, repair, patching, publication, merges, background guards, hints or the bundled `skill-writing` rules shared with prompts and briefs -> `skills/skill-manage.md`
 - Changing authoring, invalidation, notifications or write RPCs -> `skills/authoring.md`
 - Changing `policy.json`, package disables, exclusions or shares -> `skills/policy.md`
-- Changing scan order, caching, catalogs, metadata, environment checks, bundled scripts, Playwright setup or `vbot-docs` composition -> `skills/loading.md`
+- Changing scan order, caching, catalogs, autocomplete, failed Skill triggers, metadata, environment checks, bundled scripts, Playwright setup or `vbot-docs` composition -> `skills/loading.md`
 - Changing package installation, source resolution, limits or replacement -> `skills/installation.md`
 - Changing inventory, inspection, manager availability or the Project scan preview -> `skills/manager.md`
 - Changing the bundled `pdf` Skill -> `skills/pdf-skill.md`

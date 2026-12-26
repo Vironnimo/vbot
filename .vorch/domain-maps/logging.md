@@ -4,7 +4,7 @@ Cross-cutting policy for what vBot writes to its application logs and at which l
 
 ## Overview
 
-Use a per-module `vbot.<domain>` logger. The server's `LogManager` writes daily files in the format the viewer parses (`logs.md`). For output locations, level selection, crash logs and retention, see `logging/pipeline.md`.
+The server's `LogManager` writes daily files in the format the viewer parses (`logs.md`). For output locations, level selection, crash logs and retention, see `logging/pipeline.md`.
 
 Treat a deviation from this policy as a finding. Check an existing line against the purpose below before changing its level or removing it.
 
@@ -26,7 +26,6 @@ An operator reading the default log must be able to reconstruct which version an
 - **One event, one line.** A "started" plus "completed" pair for one short operation is merged into the outcome line; the start moves to DEBUG.
 - **Log at the owner.** A mutation logs in the core owner that performs it, so RPC, Tool, command and CLI paths are all covered; when more than one path can cause the change, an `actor=` field (for example `rpc`, `tool`, `command`, `agent=<id>`) says which one did; a single-path owner omits it. The RPC layer does not add a second line.
 - **Transitions, not repetitions.** A persistent condition (unreachable server, invalid configuration file, missing include, unsupported SQLite build) logs once when it starts and once when it ends - not on every read, build, poll or attempt. Retry loops log attempts at DEBUG and the final outcome once. Track such conditions with `core/utils/log_conditions.py` (`LoggedConditions`, bounded) rather than a private warn-once set. Events that outsiders can repeat at will, such as refused requests at the server edge, log the first occurrence per reason and then one summary line per interval (`access.md`).
-- In tests, check observable behavior such as the exclusion of external ids. Avoid assertions on exact wording (`development/testing.md` -> Assertions and timing).
 
 ## Never log
 
@@ -42,4 +41,4 @@ asyncio Task names follow the same rules: they appear in asyncio's own log lines
 
 ## References
 
-- Choosing a log destination or configuring the process log level, changing the formatter, Session-id pseudonymization, retention, third-party or uvicorn routing, console logging (`VBOT_LOG_STDIO`) or crash logging, or diagnosing an end without a stop line -> `logging/pipeline.md`
+- Choosing a log destination or configuring the process log level, changing process lifecycle logging, the formatter, Session-id pseudonymization, retention, third-party or uvicorn routing, console logging (`VBOT_LOG_STDIO`) or crash logging, or diagnosing an end without a stop line -> `logging/pipeline.md`

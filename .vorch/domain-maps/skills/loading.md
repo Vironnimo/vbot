@@ -16,7 +16,7 @@ Status and path-resolution failures follow the same diagnostic boundary as reads
 
 A `skill_directories` entry that points directly to a package uses that configured directory as its disable location. Shared and individually scanned bundled packages retain their containing home.
 
-Project and Identity registries exclude `skills_project_disabled` packages at each Project root before resolving names. A personal wildcard or explicit grant can then select a lower-priority source but cannot reactivate the Project package. The same `SkillScan` supplies the Project pool for the manager and the saved SSH catalog. Project-local disables stay in the pool as inactive choices. When a Project source resolves to the same Skill home as a configured folder, its Skill Policy disables remove those packages from the Project pool too.
+Project and Identity registries apply Project Skill Selection before resolving names (`projects/resolution.md` -> Effective Capabilities). A personal wildcard or explicit grant can then select a lower-priority source but cannot reactivate the Project package. The same `SkillScan` supplies the Project pool for the manager and the saved SSH catalog. Project-local disables stay in the pool as inactive choices. When a Project source resolves to the same Skill home as a configured folder, its Skill Policy disables remove those packages from the Project pool too.
 
 An Identity Agent with exclusions always resolves such a scoped registry; the per-(Project, Agent) cache entry is reused only while it carries the Agent's current `excluded_skills` and live share bindings, so `agent.update` or a hand edit of `agent.json` needs no explicit invalidation (`test_runtime_skills.py`).
 
@@ -55,7 +55,9 @@ Access to this exact bundled `vbot-docs` package permits shell use of the vBot C
 
 ## Catalog rendering
 
-Autocomplete offers available, allowed Skills under `$`. Slash commands take precedence over same-named Skills, so a shadowed Skill shortcut uses `$name` (`server/rpc/catalog_methods.py`). Unknown dollar names in prose stay silent. Leading unknown slash names get a System Reminder (`chat/request-building.md` -> Skills and prompt-cache stability).
+Autocomplete offers available, allowed Skills under `$`. Slash commands take precedence over same-named Skills, so a shadowed Skill shortcut uses `$name` (`server/rpc/catalog_methods.py`). For trigger recognition and unknown names see `chat/request-building.md` -> Skills and prompt-cache stability.
+
+A known but disallowed or unavailable Skill gives a System Reminder instead of activation, even with a dollar trigger. An unavailable Skill reports the reason (`core/chat/_skill_activation.py`, `tests/core/chat/test_chat_loop_skills.py::test_unmatched_skill_trigger_adds_one_reminder_instead_of_content`).
 
 `core/skills/skills.py::format_skill_catalog_entries` renders prompt-facing metadata as origin headings with one `- name: description` line per Skill inside an `<available_skills>` boundary (`core/prompts/_formatting.py` wraps it for the `core:skills` block, `prompts.md`) - the same text as the `skill` Tool's no-argument list and the shape of the new-Skill System Reminder:
 

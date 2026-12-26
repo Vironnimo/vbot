@@ -16,7 +16,6 @@ This domain owns speech wire payloads and runtime artifacts; it does not own tas
 - `SpeechService.synthesize_artifact(text) -> SpeechArtifact` - calls `synthesize()` and persists one runtime artifact under the Runtime-injected canonical path `<data_dir>/artifacts/speech/`. Recognized response media types take precedence over the requested format for playback and storage. `audio/wav`, `audio/x-wav` and `audio/wave` produce `.wav`.
 - Both synthesis methods accept an optional async `on_audio(SpeechAudioChunk)` callback. Chunks contain mono PCM16 little-endian `audio` bytes and `sample_rate_hz`; they arrive before the complete result and do not replace the final result/artifact. Playback consumers own presentation and cancellation.
 - `SpeechService.get_artifact(artifact_id) -> SpeechArtifact` - accepts bounded safe opaque IDs, reads the sidecar, recomputes `file_path`, and verifies the audio blob exists.
-- `ProviderSpeechClient.transcribe(...)` / `ProviderSpeechClient.synthesize(...)` - small speech-specific HTTP clients built from runtime provider config, connection auth, credentials, and the target model ID.
 - `LocalSpeechExecutor.transcribe(...)` dispatches to registered local engines and `synthesize(...)` to local TTS engines. `SpeechService.close/aclose` stop admission of both tasks and own playback and local worker/model cleanup. Async shutdown drains background binding checks, including superseded preload checks, before closing the engines.
 
 `SpeechService.playbacks` owns transient playback resources through the internal

@@ -16,7 +16,7 @@ Where the rule library is wired in: which owner stores rule sets, resolves them,
 - Paths beyond the Tool target (listings, suggestions, search roots, instruction files, MCP roots, file references): `permissions/paths.md` -> Paths beyond the Tool target.
 - Shell: `bash`/`powershell` check every call before launch and run it in a confined environment (`tools/shell.md` -> Permission Rules).
 - Cron watch checks of a job with a ceiling: the command and URL at every check and when the `cron` Tool saves the watch (`automation/cron-watch.md`).
-- Web Tools: `web_fetch` and `web_search` follow only Tool access, without rules or approvals (`permissions/approvals.md` -> User decisions); Shell and `analyze_image` keep the rules.
+- Web Tools and `analyze_image` -> `permissions.md` -> Interfaces.
 - Portal: `open` checks `http://localhost:<port>/` before any listener or probe (`tools/portal.md` -> Permission Rules).
 - Terminal: `start` (program, folder), lines submitted at an integrated shell prompt, and `attach`/`status` only for terminals started under the same or narrower rules (`tools/terminal.md` -> Permission Rules).
 - Restricted Session Recall reads stay in the caller's Agent and, with inherited ceilings, its tree (`tools/session_search.md`). `peer_session` applies no permission boundary; the recipient acts with its own rights (`tools/peer_session.md`).

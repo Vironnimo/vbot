@@ -21,7 +21,7 @@ Startup resolves Access/TLS again under its server control claim before writing 
 
 ## Data directory access record
 
-Use atomic writers with `owner_only=True` for both access records, the local token and the server control record. `core/utils/owner_only.py` sets permissions before content is written (POSIX `0600`, protected Windows DACL for the current user and `SYSTEM`).
+Use atomic writers with `owner_only=True` for `access/server.json`, `access/devices.json`, the local token and the server control record. `core/utils/owner_only.py` sets permissions before content is written (POSIX `0600`, protected Windows DACL for the current user and `SYSTEM`).
 
 - Generation 1 document `access/server.json` (kind `access_server`, `json-documents.md`), owner-only, fields `{host, mode, allow_networks, allow_hosts, public_url, trusted_proxies, tls_cert, tls_key}`. `vbot server start|restart` and scheduled restarts pass only `--host/--port/--data-dir`, so the record keeps the mode; the CLI retargets its start to the recorded bind host (`cli/server-lifecycle.md` -> Commands).
 

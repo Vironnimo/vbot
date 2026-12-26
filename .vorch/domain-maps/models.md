@@ -51,7 +51,7 @@ Store only reported facts in frozen, Provider-scoped `metadata`, never secrets, 
 
 ## Capabilities & Tasks
 
-Input task tags follow the assembled modalities. Other tags can designate dedicated Provider routes. An Override's explicit `task_types` replaces the whole list (`models/assembly.md` -> Task derivation). Task Models consume `capabilities.task_options` to build option schemas (`model_tasks/options.md`).
+Input task tags follow the assembled modalities. Other tags can designate dedicated Provider routes. For explicit `task_types` Overrides see `models/assembly.md` -> Task derivation. Task Models consume `capabilities.task_options` to build option schemas (`model_tasks/options.md`).
 
 ## Constraints & Gotchas
 

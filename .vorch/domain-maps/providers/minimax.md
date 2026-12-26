@@ -28,7 +28,7 @@ MiniMax owns three Connections behind one Adapter: global and China API/Token Pl
 - Unknown MiniMax model ids fall back to generic OpenAI-compatible normalization instead of being dropped.
 - The bundled subscription Connection exposes only `MiniMax-M2.7` and `MiniMax-M2.7-highspeed`; M3, M3.1 Flash and older M2.x releases remain direct-key only in vBot. MiniMax's current Anthropic-compatible API documentation lists M3 and M3.1-Flash-Preview too (read 2026-10-15), but API support does not establish this browser-login subscription's entitlement.
 - Known MiniMax entries carry an output ceiling (`max_output_tokens`) set to MiniMax's **recommended** allowance, not its hard max: M2.x = 65,536, M3/M3.1 Flash = 131,072 (override records; the file's `_comment` keeps the rationale). MiniMax publishes both a recommended and a hard-max value per model (M2.x hard max 204,800 - which equals the context window; M3/M3.1 Flash hard max 524,288); vBot pins the recommended value because the M2.x hard max equals the context window, so defaulting the output allowance to it would collide with any non-trivial prompt and 400. A caller can still request more explicitly (up to the hard max). Source: https://platform.minimax.io/docs/api-reference/text-chat-openai.
-- Runtime effect: the shared OpenAI-compatible base defaults the output allowance to this ceiling when the caller sends no explicit output limit (see `providers/request-policy.md` -> Request limits and context), so a MiniMax turn is no longer capped at the flat 8,192 `minimax.json` config default - reasoning models truncated there because the split thinking trace counts toward the same allowance.
+- Without an explicit output limit the shared OpenAI-compatible base uses this ceiling (`providers/request-policy.md` -> Request limits and context). Budget for the split thinking trace within the same allowance as the answer.
 
 ## Reasoning
 
@@ -38,7 +38,7 @@ MiniMax owns three Connections behind one Adapter: global and China API/Token Pl
 - Known M2.x Models use the `minimax_split` dialect: `thinking` is dropped (those models reason by default).
 - For the explicit M2/M3 profiles, the adapter defaults `reasoning_split: true` whenever reasoning is active (M2.x always; M3 unless thinking is disabled), retaining their established `reasoning_details` capture and replay. A caller-set `reasoning_split` is left alone; catalog reasoning-unsupported strips it. New Models use the current separately returned trace by default; the shared codec captures readable `reasoning_content` as well as opaque `reasoning_details` when present.
 - Non-streaming responses with `reasoning_details` expose their text as visible `reasoning` while preserving the original details in `reasoning_meta`.
-- Reasoning replay inherits the shared `full_history` default for known and unknown Models unless an explicit top-level override narrows it, on key Connections with the inherited `meta_preferred` fidelity, so the OpenAI wire replays captured `reasoning_details` without duplicating the visible plaintext; on the subscription Connection with the Messages default `meta_only`, so the Messages wire round-trips complete signed `thinking` blocks. `MiniMaxAdapter.estimate_request_input_tokens()` estimates the rendering of the wire the profile selects, so the subscription's output allowance and Context budget count exactly the Messages request (since 2026-10-03; before, the Chat Completions rendering was counted, which over-counted readable reasoning). **Neither path has been probed against the live MiniMax API in this environment**; wire behavior is pinned by unit tests and live verification remains deferred in `.vorch/FLAGGED.md`.
+- Reasoning replay inherits the shared `full_history` default for known and unknown Models unless an explicit top-level override narrows it, on key Connections with the inherited `meta_preferred` fidelity, so the OpenAI wire replays captured `reasoning_details` without duplicating the visible plaintext; on the subscription Connection with the Messages default `meta_only`, so the Messages wire round-trips complete signed `thinking` blocks. `MiniMaxAdapter.estimate_request_input_tokens()` estimates the rendering of the wire the profile selects, so the subscription's output allowance and Context budget count exactly the Messages request. Wire behavior is covered by local tests. Live replay on either Connection remains unverified.
 
 ## Subscription OAuth
 
@@ -49,13 +49,12 @@ MiniMax owns three Connections behind one Adapter: global and China API/Token Pl
 
 ## Usage Probe (`token_plan/remains`)
 
-The MiniMax usage fetcher in `core/providers/usage.py` (see `providers/usage.md`). **Blind, best-effort** - implemented from openclaw's verified field names, not yet live-verified (no credentials in this environment):
+The MiniMax usage fetcher in `core/providers/usage.py` delegates parsing to `core/providers/_usage_parsers.py` (`providers/usage.md`).
 
 - `GET <connection.base_url>/token_plan/remains` on `minimax:api-key`, with `Authorization: Bearer <api key>`.
-- Expected body: `model_remains[]`. The fetcher picks the first chat entry with a positive total and a remaining count whose `model_name` starts `minimax-m` case-insensitively, derives `used_percent = (total - remaining) / total`, then projects the interval label and reset time from known candidate fields.
+- From `model_remains[]`, take both counters from the first entry with a positive total, a remaining count and a `model_name` starting with `minimax-m` (case-insensitive). The percentage used is `100 * (total - remaining) / total`, clamped to 0-100. Use that entry for the interval label and reset time too.
 - A body that is not a usable `model_remains` list, or has no qualifying chat model, produces snapshot error "Unsupported response shape", never a crash.
-- **Caveat:** MiniMax misnames "usage" vs "remaining"; the remaining-count key is an
-  assumption pinned only by unit tests until live-verified - flagged in `.vorch/FLAGGED.md`.
+- The parser treats `current_interval_usage` as a remaining count when `current_interval_remain_count` is absent. This interpretation is tested locally but unverified against live responses (`_MINIMAX_REMAINING_KEYS` in `_usage_types.py`, `tests/core/providers/test_usage.py`).
 
 ## Constraints & Gotchas
 

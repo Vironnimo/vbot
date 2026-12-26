@@ -860,15 +860,13 @@ Every parsed source and destination is preflighted together before the first ope
   UTF-8 is refused without guessing a legacy encoding. New text holding a NUL character
   (an Add, or an Update's result) fails `binary_file` with the `nul_text`
   wording: only binary files hold it, and source code writes its escape
-  sequence, such as `\x00`. The binary-file wording offered Delete File and Move
-  File for a file an Add was creating (Sessions, 2026-09). BOM, surviving context bytes,
-  existing EOF newline state, and file permissions are preserved. Lines are
-  delimited like `read` (LF, CRLF, lone CR only; U+2028 and similar separators
-  are line content). New lines adopt the style most of the file's lines end
-  with (`fuzzy_match.dominant_line_ending`; a tie goes to CRLF, then LF), else
-  LF; a stray CRLF or lone CR in an LF file no longer sets the ending of every
-  added or replacing line. An Add of a new file ends all its lines as most lines
-  of its text do. Explicit no-newline markers apply only at EOF.
+  sequence, such as `\x00`.
+  BOM, surviving context bytes, existing EOF newline state and file
+  permissions are preserved. As in `read`, only LF, CRLF and lone CR delimit
+  lines. U+2028 and similar separators are line content. New lines adopt the
+  dominant line ending of the file, or of the supplied text for a new file
+  (`fuzzy_match.dominant_line_ending`). Ties favor CRLF, then LF. The fallback
+  is LF. Explicit no-newline markers apply only at EOF.
   Binary files may be moved or deleted without text decoding.
 - Writes reuse `atomic_write_bytes`; its optional `mode` carries source
   permission bits to a move destination. Replacing an existing Windows file

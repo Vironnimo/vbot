@@ -46,7 +46,7 @@ Sessions keeps bindings and receipts separate from open metadata. Extensions own
 
 ## Interfaces
 
-- For blocking Session work use `ChatSessionManager.run_async(function, ...)` on the Session database's worker pool. Keep non-database work on its own pool. Neither `asyncio.to_thread` nor a caller's private pool should carry Session database work (`database.md`).
+- Use `ChatSessionManager.run_async(function, ...)` for direct blocking Session database work. Keep other work on its own pool. The kernel allows exceptions to database worker routing only where the owner documents them (`database.md` -> Interfaces, `statistics.md` -> Interfaces, `archive/purge-and-retention.md` -> Purge order).
 - `ChatSession` is a path-free handle. `load` reads the own audit and `load_active` the current view. `load_since(cursor)` returns both deltas or `None` when a rebuild is needed (`sessions/history-api.md`). `get`/`get_async` capture the live `generation_id` during the presence check. Chat passes it to Run admission. Address-only handles have no generation expectation.
 - `write_lock(address)` protects ordered Chat boundaries and whole move, fork and archive operations. Keep Provider latency and other unbounded work outside this context-reentrant lock (`sessions/history-api.md` -> Write lock).
 - Use `list_summaries_page` for bounded Accessor reads. There is no full-metadata listing. Rely on SQL for Recall visibility, never classify metadata in Python (`sessions/lists-and-metadata.md`).
@@ -75,11 +75,11 @@ Read these only when your task matches - not by default.
 - Forks, moves, history edits, deletion, review-fork lifecycle, which entries a view holds -> `sessions/lineage.md`
 - Message search, the FTS indexes, their upkeep, rebuild or status health, canonical searchable text (`search_content.py`) -> `sessions/search.md`
 - Accessor input acceptance, Queue recovery, temporary bindings, owned Runs, group titles, discovery, delivery, Note, Extension Tool or command receipts -> `sessions/owned-execution.md`
-- Store modules, tables, indexes, named migrations, write budgets, snapshot facts, bootstrap, offline inspection, `vbot-docs` script -> `sessions/storage.md`
+- Store modules, tables, indexes, named migrations, space reclamation, payload compression, protected Tool data, write budgets, snapshot facts, bootstrap, offline inspection or the `vbot-docs` script -> `sessions/storage.md`
 - Run admission, settlement (`finish_run`) or restart recovery, stored Run membership, Tool call storage, Stream drafts, change statistics, completion activity, read marks or notification policy -> `sessions/runs.md`
 - History appends and reads, operator inspection, cursors, Chat History snapshot, Compaction commit, reply targets, deferred Notes, Skill cache, write lock -> `sessions/history-api.md`
 - Session creation and lookup, lists, summaries, batched reads, metadata keys (including Task input provenance), prompt-state APIs, Recall visibility or Ephemeral Sessions -> `sessions/lists-and-metadata.md`
-- Working Project binding, rename retargeting, Sub-Agent links, Session archive and the archive ledger, archive scope membership, restore provenance or paired Agent/Project changes -> `sessions/ownership.md`
+- Working Project binding, standalone SSH working directories, rename retargeting, Sub-Agent links, Session archive and the archive ledger, archive scope membership, restore provenance or paired Agent/Project changes -> `sessions/ownership.md`
 - Session or group title generation, the title parser or title callbacks -> `sessions/titles.md`
 - Reading or importing another coding agent's conversation, imported-message provenance, and atomic initial history -> `external-history.md`
 - Selecting a channel for a Model notification, including a persisted Note or System Reminder -> `model-communication.md`

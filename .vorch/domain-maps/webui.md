@@ -37,8 +37,8 @@ The WebUI is vBot's Svelte Accessor. It presents server-owned state and sends us
 
 - Vitest aliases exactly `svelte/reactivity` to its client implementation: the default Node export has plain, non-reactive `Set`/`Map`. Component tests use this shared resolution instead of per-file mocks.
 - In WebUI code, ESLint forbids a mutable `Map` in Svelte derived contexts (`svelte/prefer-svelte-reactivity`, enabled by the Svelte plugin's recommended config in `webui/eslint.config.js`) - group with plain objects.
-- Debug inspection and probes require Debug Mode; Settings -> Debug remains available while it is off.
-- Only the Chat timeline scrolls Chat; native `title` attributes are not product help; `reasoning_meta` never leaks into rendering or client persistence; untrusted content renders only through safe text/Markdown/media paths, and attachment paths never become filesystem addressing.
+- Use shared tooltips or `InfoHint` for product help. Keep native `title` attributes out of the markup.
+- Keep `reasoning_meta` out of rendering and client persistence. Render untrusted content only through safe text, Markdown or media paths. Never use attachment paths for filesystem addressing.
 - Import `t` directly from `lib/i18n.js`. Use statically visible keys, one literal call per branch or table entry. Reserve `tOr` for composed keys from server codes. Keep shell and Chat text available before management views load (`webui/i18n.md`).
 
 ## References
@@ -47,16 +47,17 @@ Read when the task matches.
 
 - Adding text, placeholders, catalog entries, composed keys or Extension translations -> `webui/i18n.md`
 - Adding or changing editable settings, existing-record forms, save controls, input handling, or editor-replacing navigation (including Extension pages) -> `webui/autosave.md`
-- Using or changing shared controls, including Button and EmptyState snippets/callbacks, ContextMenu, PathField, DataTable, date/time fields, LazyContent, SortableList, Modal, MediaLightbox, Dropdown, Model pickers and default choices -> `webui/shared-controls.md`
+- Using or changing shared controls, including form fields, selection, feedback, tabs, keyboard behavior, snippets and callbacks, menus, dialogs, tables, lists, MediaLightbox, lazy loading, Model pickers and default choices -> `webui/shared-controls.md`
 - Extension contribution surfaces, shared UI preferences and browser-layout migration, page host/client, frame bridge, page routes and layers, invalidations, services, Settings search, Run streams and page styles -> `webui/extension-pages.md`
 - Live voice control, call media/owner socket, UI requests from a Live call, or spoken Run updates -> `model_tasks/live.md`
 - The Terminals view: xterm rendering, Terminal sockets, geometry, dictation -> `tools/terminal.md`
 - Sidebar rows/groups, configuration pages, shared appearance, first paint, contrast or redesign -> relevant sections of `webui/design.md` (current state plus explicit user requirements)
 - Finding the owning file/component/controller/style/test -> `webui/source-map.md`
-- App startup, the access gate and browser pairing, navigation, time zone, connection/reconnect, global events, recovery incidents, invalidation, transport contracts -> `webui/app-shell.md`
-- Chat selection/Sessions/history/streaming/Queue/timeline/composer/attachments/speech -> `webui/chat.md`
+- App startup, the access gate and browser pairing, navigation, Desktop context menu and clipboard, time zone, connection/reconnect, global events, recovery incidents, invalidation, transport contracts -> `webui/app-shell.md`
+- Chat selection/Sessions/history/streaming/Queue/timeline/composer/attachments/speech or HTML and file previews -> `webui/chat.md`
 - Quick Chat popup, per-window drafts and native screenshots -> `desktop/quick-chat.md`
 - Settings, Providers and Model pickers, Extensions, the New Tools dialog, Skills view, Agents, onboarding, appearance, channels, Desktop Voice, Access & devices, named credentials, credential texts, Agent Secrets -> `webui/settings.md`
+- Debug settings, turning capture on or off, trace and speech inspection, Model Probe or export -> `debug/webui-inspection.md`
 - Logs tab, selection, filtering, paging or reconnect -> `logs/webui-tab.md`
 - Projects management view/discovery/scans/Team rows/overrides -> `webui/projects.md`
 - The Settings Archive page (retention, archived items, entry sub-pages) or the delete dialogs' permanent option -> `webui/archive.md`

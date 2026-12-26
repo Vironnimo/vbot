@@ -15,7 +15,7 @@ Each check has a readable log in `.git/vbot-push-logs/checks/`. Rotation records
 `ci.yml` combines static, authorship, backend and WebUI checks. Backend jobs run the full pytest suite on Linux x64 and ARM64 and across Windows x64 shards. `.github/actions/packaged-python` uses the Linux standalone runtime from `scripts/linux/python.lock.json` or Windows CPython with `scripts/windows/sqlite.lock.json`. This keeps the database journal policy aligned with installations independently of the runner's own SQLite.
 
 - A newer `main-build.yml` run cancels the older run's CI and package jobs. A publication already underway finishes. The signed packages publish to the rolling `main-build` prerelease only when checks and packages pass.
-- `release.yml` validates the version's changelog before building packages. In parallel with the builds, `scripts/release_gate.py` looks for a completed `main-build` run of the dispatched commit in which every CI job succeeded, explicitly including `ci / verified`. One such run suffices. If none passed, a pending CI can still finish. The gate fails when all runs failed or were cancelled, or when no run appeared within ten minutes (`tests/scripts/test_release_gate.py`).
+- `release.yml` validates the version's changelog before building packages. In parallel with the builds, `scripts/release_gate.py` looks for a completed `main-build` run of the dispatched commit in which every CI job succeeded, explicitly including `ci / verified`. One such run suffices even if its main-channel package jobs failed or were cancelled. If no run has passed and a CI verdict is pending, the gate waits. It fails when every matching run's CI has failed, been cancelled or finished incomplete, or when no run appeared within ten minutes (`tests/scripts/test_release_gate.py`).
 - A documentation-only push ignored by `main-build.yml` needs a manual dispatch for that commit before release. The release input `hotfix` skips this gate and the release-only Windows smokes. It does not skip building either platform's package.
 
 ## Backend shards
@@ -30,7 +30,7 @@ The WSL suite runs alongside WebUI in four sequential CI-style shards with up to
 
 ## CI provisioning
 
-Before pytest, CI provisions the pinned ripgrep and Himalaya executables and the token estimation encodings. Linux x64 installs the PDF Skill's pinned Playwright Chromium headless shell, with an absolute runner-temp `PLAYWRIGHT_BROWSERS_PATH` visible from isolated test homes. Runners with `pwsh` warm the command parser before the parallel suite to keep cold starts and requests within their deadlines. Windows primes `clang-cl` because the first native host build takes 20-30 s. CI reports isolated diagnostic retries and keeps the original failure blocking publication even when a retry passes.
+Worktrees, push checks, CI and package builds provision the pinned ripgrep and Himalaya executables through `cli.search_runtime` and `cli.himalaya_runtime`. Before pytest, CI also provisions the token estimation encodings. Linux x64 installs the PDF Skill's pinned Playwright Chromium headless shell, with an absolute runner-temp `PLAYWRIGHT_BROWSERS_PATH` visible from isolated test homes. Runners with `pwsh` warm the command parser before the parallel suite to keep cold starts and requests within their deadlines. Windows primes `clang-cl` because the first native host build takes 20-30 s. CI reports isolated diagnostic retries and keeps the original failure blocking publication even when a retry passes.
 
 ## Pages publication
 

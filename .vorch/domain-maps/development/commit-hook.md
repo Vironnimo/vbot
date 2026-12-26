@@ -10,7 +10,7 @@ Group each diagnostic note with the error it follows and omit standalone `annota
 
 Staging WebUI package files or the lint or formatting configuration selects `npm run lint` and `npm run format:check` over every source. This includes bundled Extension pages. Staged source edits alone select the affected files.
 
-`scripts/_webui_packages.py` checks the manifest against its lock and installed packages against that lock. A staged manifest or lock that leaves them inconsistent blocks until `npm install` in `webui/` updates the lock. Restore installed packages with `npm ci` there. Missing local frontend tools can produce a skipped frontend check, distinct from an installed package mismatch.
+`scripts/_webui_packages.py` checks the manifest against its lock and installed packages against that lock. A staged manifest or lock that leaves them inconsistent blocks until `npm install` in `webui/` updates the lock. For missing tools and the separate installed-package check see `.vorch/PROJECT.md` -> Commit hook.
 
 ## Map checks
 

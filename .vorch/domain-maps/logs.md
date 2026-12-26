@@ -23,7 +23,7 @@ Server startup builds one `app.state.log_viewer` with directories anchored at co
 
 ## Constraints & Gotchas
 
-- Page reads always advance. The 500-entry and 4 MiB page limits also bound each reset and append. A reader can receive fewer than 500 visible entries and still have older pages.
+- Page reads always advance. Each page, reset or append covers at most 500 visible entries and 4 MiB of source bytes. A reader can receive fewer than 500 visible entries and still have older pages.
 - Read cursors are stateless, reusable across subscribers and valid across server restarts. A stale cursor can trigger stream reset even though backward paging with it would fail.
 - One ref-counted watcher per file serves all subscribers. An overflowing subscriber receives a reset in place of its backlog. A watcher that dies ends its streams so clients read again and reconnect.
 - Keep watcher state and event fan-out on the Event Loop. Run listings, stats, file reads, parsing and cursor digests on the dedicated `log-viewer` pool, including frequent per-tick metadata checks.
@@ -32,4 +32,4 @@ Server startup builds one `app.state.log_viewer` with directories anchored at co
 
 - Changing log sources, catalog ordering, parsing, entry fields, page limits or backward paging through `log.read` -> `logs/page-reads.md`
 - Changing the `/ws/logs` protocol, watchfiles polling, tail advance, subscriber queues, watcher lifecycle or read cursors -> `logs/live-stream.md`
-- Changing the WebUI Logs tab's selection, filtering, bounded window, paging, mounting or reconnect -> `logs/webui-tab.md`
+- Changing the WebUI Logs tab's rendering, selection, filtering, bounded window, paging, mounting or reconnect -> `logs/webui-tab.md`

@@ -15,11 +15,11 @@ Targeting, credential selection, RPC delivery and Device management for `cli.md`
 
 ## RPC responses and failures
 
-`cli/rpc_client.py` posts `{ method, params }` to `/api/rpc` and normalizes the response into `RpcPayload`. The default timeout is 10 s. CLI and TUI use unbounded reads for `_LONG_RUNNING_METHODS` (including Model refresh, snapshot creation, Skill installation, archiving, restore and purge), `data_store.status` with `verify_search: true` and requests containing `ssh_directory`. Connect, write and pool timeouts stay bounded.
+`cli/rpc_client.py` posts `{ method, params }` to `/api/rpc` and normalizes the response into `RpcPayload`. CLI RPCs default to 10 s. The TUI (`cli/tui/transport.py`) allows 30 s for ordinary reads and reports failures through `ClientError`. Both use unbounded reads for `_LONG_RUNNING_METHODS` (including Model refresh, snapshot creation, Skill installation, archiving, restore and purge), `data_store.status` with `verify_search: true` and requests containing `ssh_directory`. Connect, write and pool timeouts stay at 10 s.
 
 - Success requires HTTP 200, boolean `ok: true` and an object result. An RPC failure requires boolean `ok: false` and string error code and message, even for a non-200 response. Escape displayed controls and indent message continuations.
 - `RpcFailure` retains the method, code, HTTP status, error `data` when supplied and the delivery state. Valid error envelopes are `responded`. Connection and pool setup failures are `not_sent`. Other transport failures and malformed responses are `unknown`, since the operation could have taken effect.
-- Transport failures report `rpc_method`, `server` and `request_state` with the potential consequences and recovery guidance. Never expose exception text or raw request or response bodies. Do not retry on delivery uncertainty (`tests/cli/test_rpc_client.py`). Credential refresh after a definite 401 is separate.
+- Transport failures report `rpc_method`, `server` and `request_state` with the potential consequences and recovery guidance. Never expose exception text or raw request or response bodies. `rpc_call` returns delivery uncertainty to the caller without retrying (`tests/cli/test_rpc_client.py`). The deduplicated retry in `cli/chat.md` -> Run following belongs to the command. Credential refresh after a definite 401 is separate.
 
 ## Credentials (`cli/server_client.py`)
 

@@ -18,7 +18,7 @@ Archive Entry and Run Admission Guard are shared terms in `.vorch/GLOSSARY.md`.
 The files held by one Archive Entry (Payload layout and data snapshots).
 
 ### Purge
-Permanent deletion of the entry and its remaining contents (`archive/purge-and-retention.md`). The Agent, Project and Session delete RPCs archive the live resource first.
+Permanent deletion of the entry and its remaining contents (`archive/purge-and-retention.md`).
 
 ### Retention period
 How long an entry can rest before becoming eligible for automatic purge (Retention). The period may be unlimited.

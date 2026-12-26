@@ -6,7 +6,7 @@
 
 - `POST /api/rpc` accepts `application/json` with `{method, params?}`. An RPC answer is `{ok:true,result}` or `{ok:false,error:{code,message,data?}}`. Clients branch on stable codes, never message text. Optional `data` supplies structured facts for an Accessor's own wording. HTTP refusals before dispatch can lack an RPC envelope. Unexpected dispatch failures reach HTTP as a generic 500 `internal_error` envelope, without exception details (`server/http.md`).
 - `GET /api/runs/{id}/events` streams one Run over SSE, including deltas. The shared `/ws` socket carries only server push (lifecycle summaries, reconnect state, presence, `resource_changed`). Never accept commands there or bridge SSE-only deltas. Replay is process-local and bounded. A finished Run retains only its settled ending. Earlier content comes from live delivery or durable Session history (`server/events-and-reconnect.md`).
-- Logs (`/ws/logs`), Terminals (`/ws/terminals/{id}`) and native execution have dedicated sockets (`logs.md`, `server/events-and-reconnect.md`, `computers.md`). Attachments, images, speech and Skill archives travel by dedicated HTTP routes. Browser media recovery belongs to `webui/chat.md` -> Browser media transfers. Signed file URLs, previews and Extension pages use `server/browser-capabilities.md`.
+- Logs (`/ws/logs`), Terminals (`/ws/terminals/{id}`) and native execution have dedicated sockets (`logs.md`, `server/events-and-reconnect.md`, `computers.md`). Attachments, images, speech and Skill archives travel by dedicated HTTP routes. `_media_transfers.py` binds media recovery tickets to the caller and retains results. Browser retries follow `webui/chat.md` -> Browser media transfers. Signed file URLs, previews and Extension pages use `server/browser-capabilities.md`.
 - `GET /health` returning HTTP 200 with body exactly `{"status":"ok"}` identifies a vBot listener to CLI and Desktop. Never expose the private, per-process shutdown credential there, in RPC, logs or other responses. `server/main.py` owns the single INFO start and stop lines and the failure statuses on which supervisors must suppress restart (`server/process-lifecycle.md`).
 
 ## Source routing
@@ -33,7 +33,7 @@ The HTTP stack is optional. App construction reports missing dependencies (`_htt
 
 Read when the task matches.
 
-- HTTP ingress limits, upload spools, speech streaming, JSON negotiation, compression, typed RPC errors and worker projections -> `server/http.md`
+- HTTP ingress limits, upload spools, speech streaming, Task inputs, Cron webhooks and their base URL, JSON negotiation, compression, typed RPC errors or worker projections including the Prompt editor and Skills -> `server/http.md`
 - Changing Settings, Connection, Task Model, Extension, Skill or Agent RPC serialization, lock order or cancellation settlement -> `server/mutation-locks.md`
 - Shared `/ws` events, reconnect/epoch replay, presence, `resource_changed`, serialized publication and callback read leases, Run bridging, SSE replay, WebSocket send/receive pumps, log-socket handoff -> `server/events-and-reconnect.md`
 - Native `/ws/computers` command connection -> `computers.md`

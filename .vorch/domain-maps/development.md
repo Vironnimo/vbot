@@ -9,7 +9,7 @@ This domain owns the commit and push checks, CI gates, dependency locks and test
 
 ## Interpreter and SQLite
 
-Match the packaged interpreter's SQLite journal policy for tests and performance measurements (`database/connections.md` -> Journal policy). Windows requires the pinned DLL, Linux a WAL-safe build. Setup after Python installation or upgrade and mismatch checks are in `development/python-version.md` -> Interpreter and SQLite. Worktrees, push checks, CI and packaging provision the locked native programs via `cli.search_runtime` and `cli.himalaya_runtime`.
+Match the packaged interpreter's SQLite journal policy for tests and performance measurements (`database/connections.md` -> Journal policy). Setup after Python installation or upgrade and mismatch checks are in `development/python-version.md` -> Interpreter and SQLite.
 
 ## Dependencies
 
@@ -39,5 +39,5 @@ Local pytest runs across checkouts share a machine-wide pool in `tests/cpu_pool.
 - Changing Python dependencies, lockfiles, test environments or their caches -> `development/dependencies.md`
 - Writing or changing tests, fixtures, isolation, timing, worker counts or core scheduling -> `development/testing.md`
 - Setting up SQLite, changing Python versions or pins, or using newer syntax or standard-library names in the speech worker or a bundled Skill script -> `development/python-version.md`
-- Changing the push check, logs, WSL, CI provisioning, shards, release gates or Pages -> `development/push-and-ci.md`
+- Changing the push check, logs, WSL, provisioning of native programs, CI setup, shards, release gates or Pages -> `development/push-and-ci.md`
 - Changing Worktree tooling, the load suite, the Tool lab replay or the reasoning replay probe -> `development/harness-scripts.md`

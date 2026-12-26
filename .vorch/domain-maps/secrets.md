@@ -62,7 +62,7 @@ The store creates its data key on first write and never rotates it in place. Win
 
 `Runtime.agent_secrets` and `Runtime.secret_requests` serve in-memory reads. Run blocking writes and Secret Source calls off the Event Loop. Session grants require the full `SessionAddress`. Sub-Agents use only Secrets bound or passed to their Session (`passed_only`).
 
-Only sink substitution, the shell environment and explicit `agent_secrets.reveal` can expose concealed values for use. Agent-visible outputs show a reference the recipient can use or `[redacted]`. `agent_secrets.*` is distinct from `secrets.*`. Changes publish `resource_changed` with kind `agent_secrets`.
+Only sink substitution, the shell environment and explicit `agent_secrets.reveal` can expose concealed values for use. Masked text shows a reference the recipient can use or `[redacted]`. See `secrets/agent-secrets.md` -> Masking for the limits on short values and image pixels. `agent_secrets.*` is distinct from `secrets.*`. Changes publish `resource_changed` with kind `agent_secrets`.
 
 ## States
 

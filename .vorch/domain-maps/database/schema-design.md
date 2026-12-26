@@ -6,7 +6,7 @@ Design rules for every Generation 1 table and later addition in a kernel databas
 
 Both kernel tables are STRICT. `PRAGMA application_id` comes from `APPLICATION_IDS`, one per owner family with a shared id for Extensions. `canonical_database_path` maps core names to hyphenated filenames (`provider_usage` -> `provider-usage.db`) and `ext.<owner>.<name>` to `extension-data/<owner>/<name>.db`.
 
-- The format generation is stored three times: `PRAGMA user_version`, `kernel_meta.format_generation` and the database's marker entry; generation 1 is current.
+- `PRAGMA user_version` and `kernel_meta.format_generation` record the format generation (currently 1). Registered canonical databases also record it in the data-store marker.
 - `kernel_meta` holds `database_id`, `database_name`, `format_generation`, `created_at`, `created_by_version`, and `projection_version` for disposable databases.
 - Applied data migrations are recorded only in the Migration ledger `kernel_migrations` (one row per migration: `name`, `applied_at`, `applied_by_version`, `breaks_older`), never in ad-hoc version keys in owner tables.
 

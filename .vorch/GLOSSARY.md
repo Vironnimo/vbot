@@ -6,7 +6,7 @@ vBot terms shared across domains. The linked maps own their contracts.
 The participant vBot runs in a Session, providing identity, instructions, Model, Tools and Skills (`agent.md`). Not the coding agent working on this repository or a background process.
 
 - An Identity Agent has stored configuration, a Workspace and personal Memory.
-- A Project Agent is a Team member resolved from the repository without a Workspace or personal Memory (`projects/resolution.md`, Config Agent in code).
+- A Project Agent is a Team member resolved from the repository without a Workspace or personal Memory (`projects/resolution.md`).
 - A Built-in Agent is an Identity Agent vBot maintains and hides, such as the Librarian (`agent.md` -> Built-in Agents).
 - A Temporary Agent is managed by an Extension (`agent/temporary-agents.md`).
 
@@ -50,7 +50,7 @@ A persisted conversation with its Message history, owned by one Agent at a time 
 One incarnation of a Session address (`sessions.md` -> Storage Contract). Reusing the address after archiving creates a new generation. Not a history revision or format generation.
 
 ## Current view
-The history a Session shows and uses for Model context, combining its own active entries with the history visible at its fork point (`sessions/lineage.md` -> Views).
+The history a Session shows and uses for Model context, combining its own active entries with the history it still inherits through lineage (`sessions/lineage.md` -> Views).
 
 ## Own audit
 The Session's own entries from its fork point, including superseded ones and excluding inherited or materialized prefixes (`sessions/lineage.md` -> Views).
@@ -74,7 +74,7 @@ One execution with a durable identity in a Session, from the initiating request 
 A temporary block on new Runs in a Session, Agent or Project scope during a change such as archiving (`runs/queue-and-admission.md` -> Guard scopes). Not a cancellation or storage lock.
 
 ## Silent answer
-An Assistant answer of exactly `[SILENT]`, retained for the Model without delivery, marking or forwarding (`runs/events.md` -> Silent answer). Distinct from an empty answer.
+An Assistant answer of exactly `[SILENT]` after trimming whitespace, retained for the Model without delivery, marking or forwarding (`runs/events.md` -> Silent answer). Distinct from an empty answer.
 
 ## Queue
 A Session's ordered waiting messages and Run requests (`runs.md`). Not a background job system or Provider queue.
@@ -101,7 +101,7 @@ Work or a held result expected to start a Run without user input (`activity.md`)
 Moving an existing Session with its id and history to another Agent via `/agent` (`chat/commands.md`). Handoff (`/handoff`) starts a fresh Session with a summary.
 
 ## Accessor
-A client interface to vBot through the server, such as WebUI, Desktop, Android, CLI or Channels (`server.md`). Not a Provider Adapter.
+A client interface to vBot via the server API (`server.md`) or a Channel in the kernel (`channels.md`). Not a Provider Adapter.
 
 ## Access Mode
 The host's choice of server admission and sign-in policy (`access.md`). Distinct from an Agent's Tool access and the server's startup mode.
@@ -140,7 +140,7 @@ Starting a new prompt epoch with cleaned Context when the Provider prompt cache 
 A named function vBot offers an Agent during a Run, with a description, JSON Schema and access policy (`tools.md`). Not a tool of the coding agent's harness.
 
 ## On-demand Tool
-An allowed, callable Tool whose full definition stays out of the Model's Tool list until loaded (`tools/load_tools.md`). Distinct from a deferred Tool.
+An allowed, callable Tool whose definition the Agent can request separately from the pinned Tool list (`tools/load_tools.md`). Distinct from a deferred Tool.
 
 ## Session Grant
 In Tool selection, a capability Chat derives for one Session (`tools/access-policy.md`). In Permission Rules, extra access the user grants that Session when approving a Tool call (`permissions/approvals.md` -> Session Grants).
@@ -176,7 +176,7 @@ A registered repository with Sources, Team, defaults, Skills and Team overrides 
 A Project's vBot-owned data directory with its configuration and durable identity (`projects/configuration.md` -> Anchor Layout). Distinct from the repository.
 
 ## Working Project
-The Project supplying a Session's working directory, Skills and Project Context for its lifetime (`sessions/ownership.md`). An Identity Agent's Session can work in a Project while its addressing Project remains empty.
+The Project supplying a Session's working directory, Skills and Project Context (`sessions/ownership.md`). An Identity Agent's Session can work in a Project while its addressing Project remains empty.
 
 ## SSH working directory
 An operator-selected remote host and directory for a Session's file and process Tools, chosen directly or through its Working Project (`computers/ssh.md`).

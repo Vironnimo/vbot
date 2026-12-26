@@ -57,7 +57,7 @@ Agent and Project filters include recovered payloads even without member Session
 
 Private Agent records must match the entry's recorded member trees before their roster positions can be restored. Invalid member metadata marks that entry `payload_invalid` in both listing and restore checks. Other entries remain available.
 
-`list(filters, cursor=, limit=)` pages entries newest first as `ArchiveListing` (label, `restorable` and `not_restorable_reason` from cheap facts and payload presence checks, `purge_at`, `may_hold_user_folders`, `accepts_target_id`: an Agent or Project entry, or a `session` entry of one Session and its review forks, `_restore.accepts_target_id`; the entry's `session_count` counts every member, its `review_fork_count` the members that are review forks of another member) in an `ArchivePage` that carries `retention_days` and `retention_unknown` (the period cannot be read; then `retention_days` and every `purge_at` are `None`); `show(entry_id, session_limit=, session_offset=)` adds a page of member Sessions (each marked `review_fork`), the payload state (`present`, `missing`, `unavailable`, `none`), the full restore check and `user_folders`, the trees the `user_folders` fact names.
+`list` checks restore eligibility using only recorded facts and payload presence. `_restore.accepts_target_id` allows another target id for an Agent, a Project or a single Session with its review forks. `show` adds the full restore check, a page of members, protected folder trees and the payload state (`present`, `missing`, `unavailable` or `none` for entries without trees). See `archive/rpcs.md` -> Read and restore for pagination and response fields.
 
 ## Workspace handling
 

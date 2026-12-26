@@ -36,7 +36,7 @@ When older whole exchanges were omitted, the Summary Model receives a reminder d
 
 ## Checkpoint content
 
-The checkpoint stores the framed summary in `content`, its canonical `projection`, Policy and Strategy provenance, before/after Context counts and a cumulative `compacted_token_count`. Both strategies add only newly compacted content, excluding prior checkpoint notes.
+The checkpoint stores the framed summary in `content`, its canonical `projection`, the Strategy id in both `compaction_policy` and `compaction_strategy`, before/after Context counts and a cumulative `compacted_token_count`. Both strategies add only newly compacted content, excluding prior checkpoint notes.
 
 The Projection drops `[tool-change]`, `[prompt-block-change]`, `[effort-change]` and earlier `[compaction-skills]` notes. Only the ending epoch's active Skills produce a names-only `[compaction-skills]` reminder. Retained Skill Results become instruction-free digests and already compacted Results keep their digest unchanged (`tests/core/compaction/test_compaction_engine.py`). The next epoch starts with pins from the projected request (`compaction/run-coordination.md` -> Prompt refresh).
 

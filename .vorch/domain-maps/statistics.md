@@ -36,8 +36,8 @@ All sections use the same half-open window, aligned to UTC hours except for
 the exact measurement start. Report and Run activity RPC bounds require
 explicit offsets. The IANA timezone controls presentation and local dates,
 never a missing offset. Series use UTC hours up to 48 hours and local dates
-otherwise. Run activity uses exact overlap instead of report buckets
-(`statistics/report-sections.md`).
+otherwise. Run activity uses exact overlap instead of report buckets.
+For section fields and selection rules see `statistics/report-sections.md`.
 
 ## Interfaces
 

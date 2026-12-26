@@ -2,7 +2,7 @@
 
 The server measures its work continuously. Operators can inspect recent activity, compare History Windows across restarts, record a timeline on demand or take a Heap Census.
 
-For manual measurements outside the server, test suites and CI, read `scripts/README-perf.md` first. Use `scripts/perf_load.py` for load tests and `scripts/perf_bench.py` for hot paths. Verify an optimization with `--compare` against a baseline from the same machine.
+For manual measurements outside the server, test suites and CI, read `scripts/README-perf.md` first. Verify an optimization with `--compare` against a baseline from the same machine.
 
 ## Overview
 
