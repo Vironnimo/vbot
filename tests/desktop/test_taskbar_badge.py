@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -39,6 +40,44 @@ def test_the_badge_shows_the_count_until_it_is_removed() -> None:
     assert [label for label, _ in shown] == ["1", "9", "9+", "", "3", ""]
     # No badge has no description for assistive technology either.
     assert [bool(description) for _, description in shown] == [True, True, True, False, True, False]
+
+
+def test_failed_native_updates_can_be_retried_with_the_same_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts: list[int | None] = []
+
+    def overlay(_handle: int, icon: int | None, _description: str | None) -> None:
+        attempts.append(icon)
+        if len(attempts) in (1, 3):
+            raise OSError("shell unavailable")
+
+    native = SimpleNamespace(
+        IsDisposed=False,
+        IsHandleCreated=True,
+        Handle=SimpleNamespace(ToInt64=lambda: 1),
+        DeviceDpi=96,
+        BeginInvoke=lambda callback: callback(),
+    )
+    monkeypatch.setattr(taskbar_badge.sys, "platform", "win32")
+    monkeypatch.setitem(taskbar_badge.sys.modules, "System", SimpleNamespace(Action=lambda f: f))
+    monkeypatch.setattr(taskbar_badge, "_overlay_setter", lambda: overlay)
+    monkeypatch.setattr(taskbar_badge, "_badge_icon", lambda *_: 7)
+    monkeypatch.setattr(
+        taskbar_badge, "win32_library", lambda _: SimpleNamespace(DestroyIcon=lambda _: None)
+    )
+    apply = taskbar_badge.bind_window_badge(SimpleNamespace(native=native))
+    assert apply is not None
+    badge = TaskbarBadge()
+    badge.attach(apply)
+    bridge = _bridge(badge)
+
+    for count in (2, 0):
+        with pytest.raises(BridgeError, match="badge_unavailable"):
+            bridge.setTaskbarBadge(count)
+        assert bridge.setTaskbarBadge(count) == {"count": count}
+        assert bridge.setTaskbarBadge(count) == {"count": count}
+    assert attempts == [7, 7, None, None]
 
 
 @pytest.mark.parametrize("value", [-1, 1.5, "3", True, None, [3]])
