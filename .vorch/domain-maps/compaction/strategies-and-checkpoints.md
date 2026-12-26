@@ -1,6 +1,6 @@
 # Compaction Strategies and Checkpoints
 
-How the Compaction Engine (`core/compaction/compaction.py`, `_tail.py`, `_model_request.py`) builds one checkpoint: the Model call and its target, both Strategies, Tail selection, checkpoint content, the User quote, summary acceptance and Usage recording. The checkpoint contract, the epoch endings and Policy resolution are in `compaction.md`.
+`core/compaction/compaction.py` selects a Strategy, executes its plan through `_model_request.py` and accounts for Usage. `_strategies.py` plans the Model input and retained messages with `_tail.py`. `_checkpoint.py` frames the summary and validates the Projection and reclaim floor. The checkpoint contract, the epoch endings and Policy resolution are in `compaction.md`.
 
 ## Model call
 
