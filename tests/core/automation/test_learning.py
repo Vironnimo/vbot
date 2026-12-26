@@ -387,6 +387,25 @@ def test_undo_takes_back_every_change_with_the_callers_provenance(
     assert agent.learning.of_run(AGENT_ID, OTHER).summary.undone is False
 
 
+def test_an_unreadable_undo_report_still_signals_writes(
+    agent: _Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent.skills.create(agent.home, "deploy", skill_document("deploy"), writer=REVIEW_SKILLS)
+    read = agent.skills.recorded_revisions
+
+    def read_until_undone(home: Path) -> Any:
+        if not (home / "deploy").is_dir():
+            raise SkillAuthoringError("History unavailable after undo")
+        return read(home)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agent.skills, "recorded_revisions", read_until_undone)
+        with pytest.raises(LearningUndoFailedError):
+            agent.learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace)
+    assert agent.learning.of_run(AGENT_ID, REVIEW).summary.undone
+    assert not agent.learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace).skills_changed
+
+
 def test_shared_skill_changes_keep_their_owner_across_reload_and_undo(agent: _Agent) -> None:
     review(agent)
     shared = agent.shared_home()

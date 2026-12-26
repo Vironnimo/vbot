@@ -132,13 +132,15 @@ async def _send_streaming_model_request(
     reduction = 0
     omitted_exchanges = 0
     overflow_error: ProviderContextOverflowError | None = None
+    rejected_estimate: int | None = None
+    rejected_messages: list[dict[str, Any]] | None = None
     retry_note: dict[str, Any] | None = None
 
     def with_retry_note(request: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [*request, retry_note] if retry_note is not None else request
 
     def reduce_request(
-        characters: int, omit_old_exchanges: bool
+        characters: int, omit_old_exchanges: bool, rejected_tokens: int
     ) -> tuple[OverflowProjection, _ModelRequestInput, bool]:
         def estimate(request: Sequence[dict[str, Any]]) -> int:
             return estimate_wire_request_input_tokens(
@@ -148,16 +150,18 @@ async def _send_streaming_model_request(
                 tools=request_options.get("tools"),
             )
 
-        initial = (
-            original_estimate if original_estimate is not None else estimate(original_messages)
-        )
+        initial = original_estimate
         capacity = _reported_input_capacity(adapter, model_id, request_options)
-        target = round(initial * OVERFLOW_TARGET_RATIO)
 
         def within_target(request: Sequence[dict[str, Any]]) -> bool:
+            nonlocal initial
+            if initial is None:
+                initial = estimate(original_messages)
             tokens = estimate([*request, retry_note] if retry_note is not None else request)
-            return tokens <= target and (
-                capacity is None or round(tokens * estimate_factor) <= capacity
+            return (
+                tokens < rejected_tokens
+                and tokens <= round(initial * OVERFLOW_TARGET_RATIO)
+                and (capacity is None or round(tokens * estimate_factor) <= capacity)
             )
 
         projected = smaller_compaction_request(
@@ -177,7 +181,9 @@ async def _send_streaming_model_request(
         return (
             projected,
             counted,
-            capacity is None or counted.budget.tokens <= capacity,
+            counted.estimated < rejected_tokens
+            and projected.messages != rejected_messages
+            and (capacity is None or counted.budget.tokens <= capacity),
         )
 
     budget = (
@@ -188,6 +194,7 @@ async def _send_streaming_model_request(
     try:
         async with budget:
             transient_retries = 0
+            rebuild = False
             while True:
                 _check_request_active(budget)
                 if refresh_projection is not None:
@@ -196,44 +203,42 @@ async def _send_streaming_model_request(
                         original_messages, fresh_tools = fresh
                         if "tools" in request_options:
                             request_options = {**request_options, "tools": fresh_tools}
+                        original_estimate = None
+                        rebuild = True
+                if rebuild:
+                    # A visibility change or retry note must still fit any
+                    # learned limit and beat the last rejected request's size.
+                    if reduction:
+                        assert rejected_estimate is not None
+                        while True:
+                            projected, counted, fits = await COMPACTION_WORKERS.run(
+                                reduce_request,
+                                OVERFLOW_TOOL_CHARACTERS[reduction - 1],
+                                reduction == len(OVERFLOW_TOOL_CHARACTERS),
+                                rejected_estimate,
+                            )
+                            if fits:
+                                break
+                            if reduction == len(OVERFLOW_TOOL_CHARACTERS):
+                                assert overflow_error is not None
+                                raise overflow_error
+                            reduction += 1
+                        messages = projected.messages
+                        omitted_exchanges = projected.omitted_exchanges
+                    else:
+                        messages = with_retry_note(original_messages)
                         counted = await COMPACTION_WORKERS.run(
                             _model_request_input_budget,
                             adapter,
                             model_id,
-                            original_messages,
+                            messages,
                             request_options.get("tools"),
                             factor=estimate_factor,
                         )
-                        original_estimate = counted.estimated
-                        messages = original_messages
-                        if reduction:
-                            # Fresh visibility can make the selected view too
-                            # large again. Fit the new projection before sending.
-                            while True:
-                                projected, counted, fits = await COMPACTION_WORKERS.run(
-                                    reduce_request,
-                                    OVERFLOW_TOOL_CHARACTERS[reduction - 1],
-                                    reduction == len(OVERFLOW_TOOL_CHARACTERS),
-                                )
-                                if fits:
-                                    break
-                                if reduction == len(OVERFLOW_TOOL_CHARACTERS):
-                                    assert overflow_error is not None
-                                    raise overflow_error
-                                reduction += 1
-                            messages = projected.messages
-                            omitted_exchanges = projected.omitted_exchanges
-                        elif retry_note is not None:
-                            messages = with_retry_note(messages)
-                            counted = await COMPACTION_WORKERS.run(
-                                _model_request_input_budget,
-                                adapter,
-                                model_id,
-                                messages,
-                                request_options.get("tools"),
-                                factor=estimate_factor,
-                            )
-                        input_estimate, recovery_budget = counted.estimated, counted.budget
+                        if retry_note is None:
+                            original_estimate = counted.estimated
+                    input_estimate, recovery_budget = counted.estimated, counted.budget
+                    rebuild = False
                 try:
                     scope = (
                         request_input_budget(model_id, recovery_budget)
@@ -262,16 +267,7 @@ async def _send_streaming_model_request(
                     _check_request_active(budget)
                     if not _has_text_content(response) and retry_note is None:
                         retry_note = system_reminder_request_message(EMPTY_SUMMARY_RETRY_NOTE)
-                        messages = with_retry_note(messages)
-                        counted = await COMPACTION_WORKERS.run(
-                            _model_request_input_budget,
-                            adapter,
-                            model_id,
-                            messages,
-                            request_options.get("tools"),
-                            factor=estimate_factor,
-                        )
-                        input_estimate, recovery_budget = counted.estimated, counted.budget
+                        rebuild = True
                         continue
                     if remember_plain and isinstance(adapter, ProviderAdapter):
                         adapter.wire.remember_route(model_id, "stream")
@@ -284,36 +280,21 @@ async def _send_streaming_model_request(
                     plain = True
                     remember_plain = isinstance(error, ProviderRouteStreamingUnsupportedError)
                 except ProviderContextOverflowError as error:
-                    overflow_error = error
-                    while reduction < len(OVERFLOW_TOOL_CHARACTERS):
-                        characters = OVERFLOW_TOOL_CHARACTERS[reduction]
-                        reduction += 1
-                        projected, counted, fits = await COMPACTION_WORKERS.run(
-                            reduce_request,
-                            characters,
-                            reduction == len(OVERFLOW_TOOL_CHARACTERS),
-                        )
-                        previous_estimate = input_estimate
-                        if previous_estimate is None:
-                            previous_estimate = await COMPACTION_WORKERS.run(
-                                estimate_wire_request_input_tokens,
-                                adapter,
-                                messages,
-                                model_id=model_id,
-                                tools=request_options.get("tools"),
-                            )
-                        if (
-                            fits
-                            and projected.messages != messages
-                            and counted.estimated < previous_estimate
-                        ):
-                            messages = projected.messages
-                            input_estimate = counted.estimated
-                            recovery_budget = counted.budget
-                            omitted_exchanges = projected.omitted_exchanges
-                            break
-                    else:
+                    if reduction == len(OVERFLOW_TOOL_CHARACTERS):
                         raise
+                    overflow_error = error
+                    rejected_messages = messages
+                    rejected_estimate = input_estimate
+                    if rejected_estimate is None:
+                        rejected_estimate = await COMPACTION_WORKERS.run(
+                            estimate_wire_request_input_tokens,
+                            adapter,
+                            messages,
+                            model_id=model_id,
+                            tools=request_options.get("tools"),
+                        )
+                    reduction += 1
+                    rebuild = True
                 except Exception as error:
                     if transient_retries >= MODEL_REQUEST_ATTEMPTS - 1 or not getattr(
                         error, "retryable", False
@@ -431,7 +412,6 @@ async def _stream_attempt(
             stream_failed = False
             try:
                 summary_characters = 0
-                model_output = False
                 async for delta in iter_with_chunk_timeout(
                     source,
                     timeout_seconds=chunk_timeout_seconds,
@@ -448,7 +428,6 @@ async def _stream_attempt(
                     _check_request_active(budget)
                     if kind in ("heartbeat", "usage"):
                         continue
-                    model_output = True
                     if kind == "content_delta" and isinstance(delta.get("text"), str):
                         summary_characters += len(delta["text"])
                         if summary_characters > MAX_SUMMARY_CHARACTERS:
@@ -478,7 +457,7 @@ async def _stream_attempt(
                         )
         except ProviderStreamingUnsupportedError as error:
             _check_request_active(budget)
-            if model_output:
+            if accumulator.has_model_output:
                 raise CompactionIncompleteError(
                     "Summary stream failed after Model output"
                 ) from error

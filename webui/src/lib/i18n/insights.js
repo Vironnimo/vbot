@@ -564,7 +564,7 @@ export default Object.freeze({
   'statistics.chart.metric.tokens': 'Tokens',
   'statistics.chart.segment.estimated': 'Estimated cost',
   'statistics.chart.segment.failed': 'Failed',
-  'statistics.chart.segment.finished': 'Finished',
+  'statistics.chart.segment.nonfailed': 'Not failed',
   'statistics.chart.segment.input': 'Input',
   'statistics.chart.segment.output': 'Output',
   'statistics.chart.segment.reported': 'Provider-reported',

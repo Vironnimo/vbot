@@ -6,9 +6,11 @@ import json
 from typing import Any
 
 from cli._pagination import list_result
+from cli.formatting import inline_text
 from cli.permission_notes import permission_notes
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
+from core.config_validation import decode_json_document_for_update
 
 PERMISSION_RULES_DEFAULT_PATH = "defaults.agent.permission_rules"
 
@@ -88,7 +90,7 @@ def config_describe(instance: ServerInstance, path: str) -> CommandResult:
     if not isinstance(setting, dict):
         return CommandResult(
             ok=False,
-            message=f"RPC result missing settings metadata: {path}",
+            message=f"RPC result missing settings metadata: {inline_text(path)}",
             instance=instance,
         )
     return CommandResult(
@@ -114,7 +116,7 @@ def config_get(
     if not isinstance(setting, dict) or "value" not in setting:
         return CommandResult(
             ok=False,
-            message=f"RPC result missing settings value: {path}",
+            message=f"RPC result missing settings value: {inline_text(path)}",
             instance=instance,
         )
     message = _format_setting_details(setting) if details else _json_value(setting["value"])
@@ -174,7 +176,7 @@ def config_patch(instance: ServerInstance, operations: list[dict[str, Any]]) -> 
     lines.append(f"restart_required: {'yes' if restart_required else 'no'}")
     return CommandResult(
         ok=True,
-        message="\n".join(lines),
+        message="\n".join(inline_text(line) for line in lines),
         instance=instance,
         attention=("Settings saved; restart required for pending values",)
         if restart_required
@@ -197,12 +199,28 @@ def coerce_config_value(raw: str) -> Any:
         return raw
 
 
+def parse_setting_value(raw: str, *, allow_text: bool = True) -> Any:
+    """Reject lossy or unencodable Settings mutations before calling the RPC."""
+
+    if allow_text:
+        value = coerce_config_value(raw)
+        if isinstance(value, dict | list):
+            # Keep the duplicate-key check outside the syntax fallback. A repeated
+            # format_version also raises JSONDecodeError but must never become text.
+            decode_json_document_for_update(raw)
+    else:
+        value = decode_json_document_for_update(raw)
+    # Python accepts non-finite numbers and lone surrogate escapes on input.
+    json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return value
+
+
 def _format_catalog_entry(entry: dict[str, Any]) -> str:
     path = str(entry.get("path", "<unknown>"))
     metadata = [str(entry.get("type", "unknown")), str(entry.get("application", "unknown"))]
     if "source" in entry:
         metadata.append(f"source={entry['source']}")
-    return f"{path}{_value_suffix(entry)} ({', '.join(metadata)})"
+    return inline_text(f"{path}{_value_suffix(entry)} ({', '.join(metadata)})")
 
 
 def _value_suffix(entry: dict[str, Any]) -> str:
@@ -231,7 +249,7 @@ def _format_setting_details(setting: dict[str, Any]) -> str:
         if field not in setting:
             continue
         lines.append(f"{field}: {_plain_or_json(setting[field])}")
-    return "\n".join(lines)
+    return "\n".join(inline_text(line) for line in lines)
 
 
 def _plain_or_json(value: Any) -> str:

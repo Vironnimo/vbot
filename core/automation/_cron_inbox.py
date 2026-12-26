@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -35,7 +36,7 @@ from core.automation._cron_jobs import (
     CronStorageError,
     _parse_utc_timestamp,
 )
-from core.utils.atomic import atomic_write_text
+from core.utils.atomic import AtomicWriteSyncError, atomic_write_text, sync_directory
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
@@ -352,6 +353,10 @@ class CronInbox[Item: InboxItem]:
                 return "refused", None
             if duplicate:
                 return "duplicate", state
+            # Duplicates and setup pings need no further Run. A new arrival
+            # must have room for a Run before we acknowledge it or save its key.
+            if make is not None and not self._owner._execution.can_queue_arrival(job_id):
+                return "refused", None
             updated = state.copy()
             updated.binding = self._binding(job_id)
             if make is not None:
@@ -504,6 +509,9 @@ def read_state[Item: InboxItem](
     path = state_path(directory, job_id)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
+        # Escaped lone surrogates and nonfinite numbers can pass json.loads
+        # but cannot round-trip through a finite UTF-8 inbox or Run payload.
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         return _parse_state(kind, payload, job_id)
     except FileNotFoundError:
         return InboxState(job_id)
@@ -522,7 +530,12 @@ def write_state(directory: Path, job_id: str, payload: dict[str, Any]) -> None:
     serialized = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     try:
         directory.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, serialized)
+        try:
+            atomic_write_text(path, serialized)
+        except AtomicWriteSyncError:
+            # The file is already visible. Retry just the missing directory
+            # flush before asking a sender to repeat a published delivery.
+            sync_directory(directory)
     except OSError as error:
         raise CronStorageError(f"Cannot write {path}: {error}") from error
 
@@ -571,6 +584,8 @@ def _parse_state[Item: InboxItem](
         raise ValueError("binding must be text or null")
     parsed = [kind.parse_item(item) for item in items]
     assert isinstance(next_seq, int) and isinstance(dropped, int)
+    if any(left.seq >= right.seq for left, right in pairwise(parsed)):
+        raise ValueError("arrival sequence numbers must strictly increase")
     if any(item.seq >= next_seq for item in parsed):
         raise ValueError("an item's seq is not below next_seq")
     state = InboxState(

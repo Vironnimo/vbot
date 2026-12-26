@@ -141,6 +141,26 @@ class NativeSession:
             )
             self._end_notified = True
 
+    def _process_failure(self, error: Exception) -> ProviderError:
+        # Both query and receive can fail with private SDK diagnostics.
+        # A native rejection owns recovery even if the process then dies.
+        restore_rejected = (
+            self._restore is not None
+            and not self.ready.done()
+            and isinstance(error, self._result_error)
+        )
+        return ProviderError(
+            "Claude Code did not load the restored conversation."
+            if restore_rejected
+            else "Claude Code's local process stopped unexpectedly.",
+            retryable=(
+                isinstance(error, self._process_error)
+                and not restore_rejected
+                and not self._visible_output
+                and not self._native_failure
+            ),
+        )
+
     async def _run(self) -> None:
         failure: Exception | None = None
         try:
@@ -183,25 +203,7 @@ class NativeSession:
         except asyncio.CancelledError:
             pass
         except Exception as error:
-            # SDK errors can contain request text or credentials; expose only this boundary.
-            # Native failure diagnostics already own recovery, even when the
-            # CLI dies before publishing its terminal Result.
-            restore_rejected = (
-                self._restore is not None
-                and not self.ready.done()
-                and isinstance(error, self._result_error)
-            )
-            failure = ProviderError(
-                "Claude Code did not load the restored conversation."
-                if restore_rejected
-                else "Claude Code's local process stopped unexpectedly.",
-                retryable=(
-                    isinstance(error, self._process_error)
-                    and not restore_rejected
-                    and not self._visible_output
-                    and not self._native_failure
-                ),
-            )
+            failure = self._process_failure(error)
         finally:
             self.closed = True
             if not self.ready.done():
@@ -342,7 +344,13 @@ class NativeSession:
                 message["uuid"] = self.prompt_uuid
             yield message
 
-        await self.client.query(messages())
+        try:
+            await self.client.query(messages())
+        except Exception as error:
+            failure = self._process_failure(error)
+        else:
+            return
+        raise failure
 
     def begin_step(self) -> None:
         self.prompt_uuid = None
@@ -476,7 +484,7 @@ class Entry:
             # Reuse the original transcript even after multiple retries.
             cache.retain(self.resume.session_id)
             return self.resume
-        if not result_ids and not self.assistant_uuid:
+        if not self.assistant_uuid:
             return None
         path = cache.transcript(self.native_id)
         if path is None:
@@ -485,7 +493,7 @@ class Entry:
             through = checkpoint(
                 path,
                 session_id=self.native_id,
-                assistant_uuid=None if result_ids else self.assistant_uuid,
+                assistant_uuid=self.assistant_uuid,
                 prompt_uuid=prompt_uuid if result_ids else None,
                 result_ids=result_ids,
             )
@@ -588,7 +596,7 @@ class ClaudeAgentSessions:
             if epoch != self._epoch:
                 raise ProviderError("Claude Agent was closed during discovery.", retryable=False)
             pending = PendingTools([])
-            await self._make_space(wait=False)
+            await self._make_space()
             if epoch != self._epoch:
                 raise ProviderError("Claude Agent was closed during discovery.", retryable=False)
             native = self._factory(options(sdk, path), pending, sdk)
@@ -669,7 +677,7 @@ class ClaudeAgentSessions:
             path = await SDK_POOL.run(self._executable)
             if epoch != self._epoch:
                 return
-            await self._make_space(wait=False)
+            await self._make_space()
             if epoch != self._epoch:
                 return
             client_options = options(
@@ -967,7 +975,7 @@ class ClaudeAgentSessions:
                     config.resume = entry.resume.session_id
                     config.resume_session_at = entry.resume.through
             self._require_active(conversation, entry)
-            await self._make_space()
+            await self._make_space(request=(conversation, entry))
             self._require_active(conversation, entry)
             native = self._factory(config, pending, sdk, restore=None if entry.resume else plan)
             entry.session = native
@@ -1117,14 +1125,19 @@ class ClaudeAgentSessions:
                 self._closing.add(cleanup)
                 cleanup.add_done_callback(self._closing.discard)
 
-    async def _make_space(self, *, wait: bool = True) -> None:
-        if not wait and self._admission.locked():
+    async def _make_space(
+        self, *, request: tuple[Conversation | None, Entry] | None = None
+    ) -> None:
+        # Only inference can wait for capacity or displace parked Tools.
+        if request is None and self._admission.locked():
             raise ClaudeAgentBusyError()
         try:
             async with asyncio.timeout(CAPACITY_WAIT_SECONDS):
-                async with self._admission:
-                    while True:
-                        if self._closed:
+                while True:
+                    async with self._admission:
+                        if request is not None:
+                            self._require_active(*request)
+                        elif self._closed:
                             raise ProviderError("Claude Agent is closed.", retryable=False)
                         if len(self._temporary) < MAX_SESSIONS:
                             return
@@ -1134,7 +1147,7 @@ class ClaudeAgentSessions:
                                 for key, entry in self._entries.items()
                                 if entry.session is not None
                                 and not entry.requests
-                                and (wait or not entry.pending_ids)
+                                and (request is not None or not entry.pending_ids)
                             ),
                             None,
                         )
@@ -1142,11 +1155,15 @@ class ClaudeAgentSessions:
                             await settle_before_cancelling(
                                 self._retire(candidate, self._entries[candidate])
                             )
+                            if len(self._temporary) < MAX_SESSIONS:
+                                return
                             continue
-                        if not wait:
+                        if request is None:
                             raise ClaudeAgentBusyError()
                         self._capacity_changed.clear()
-                        await self._capacity_changed.wait()
+                    # Every waiting Session must be able to notice its own
+                    # close, even if another request is ahead of it.
+                    await self._capacity_changed.wait()
         except TimeoutError as error:
             raise ClaudeAgentBusyError() from error
 
@@ -1203,6 +1220,7 @@ class ClaudeAgentSessions:
     async def _remove(self, conversation: Conversation) -> None:
         entry = self._entries.pop(conversation, None)
         if entry:
+            self._capacity_changed.set()
             if entry.requests and entry.session:
                 entry.session.abort()
             async with entry.lock:

@@ -280,7 +280,8 @@ async def test_start_polls_as_the_resolved_bot_and_stop_drains_before_shutdown(
 
     assert builder.received_token == "runtime-token"
     assert isinstance(builder.received_rate_limiter, telegram_ext.AIORateLimiter)
-    assert rate_limiter_options == [{"max_retries": 3}]
+    # The engine must see the first flood refusal to release its durable send claim.
+    assert rate_limiter_options == [{"max_retries": 0}]
     # The bot's and the getUpdates requests verify with the shared TLS context; a
     # default client would parse the CA bundle again for each.
     assert isinstance(builder.received_request, telegram.request.HTTPXRequest)
@@ -869,7 +870,7 @@ async def test_sensitive_updates_stay_unconfirmed_until_admission(
     adapter, _, trigger, bot = make_adapter(
         tmp_path, monkeypatch, allowed_chat_ids=[-12345], running=False
     )
-    bot.delete_message = AsyncMock()
+    bot.delete_message = AsyncMock(side_effect=[telegram.error.RetryAfter(3), True])
     original = adapter._dispatch_update
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -903,9 +904,49 @@ async def test_sensitive_updates_stay_unconfirmed_until_admission(
         release.set()
         assert (await application.next_poll())["offset"] == 40
         trigger.assert_not_awaited()
-        assert bot.delete_message.await_count == 1
+        first, retry = bot.delete_message.await_args_list
+        assert first == retry
     finally:
         release.set()
+        await adapter.stop()
+        await task
+
+
+@pytest.mark.asyncio
+async def test_returning_bot_skips_work_already_admitted_before_a_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = channel_state(tmp_path)
+    inbox = store.telegram_inbox("tg-assistant", _BOT, "original-owner")
+    answered = [_text_update(31, "before checkpoint"), _text_update(32, "after checkpoint")]
+    inbox.receive([TelegramInput(u.update_id, u.to_json()) for u in answered])
+    assert await TelegramInboxClaim(inbox, (31,)).settle()
+    inbox.checkpoint((31, 32))
+    assert await TelegramInboxClaim(inbox, (32,)).settle()
+
+    # The replacement's first checkpoint overwrites the Channel offset before
+    # Telegram saw the old bot's next getUpdates. It will offer both IDs again.
+    other = store.telegram_inbox("tg-assistant", _OTHER_BOT, "original-owner")
+    other.activate()
+    other.receive([TelegramInput(1, None)])
+    assert await TelegramInboxClaim(other, (1,)).settle()
+    other.checkpoint((1,))
+
+    trigger = AsyncMock(side_effect=lambda *_args, **_kwargs: make_completed_run(output_text="ok"))
+    adapter, _, _, bot = make_adapter(
+        tmp_path, monkeypatch, allowed_chat_ids=[12345], trigger_run=trigger, running=False
+    )
+    application = _FakeApplication(bot, _IDENTITY)
+    _install_ptb(monkeypatch, application)
+    task = await _start(adapter, application)
+    try:
+        assert (await application.next_poll())["offset"] == 0
+        application.responses.put_nowait([*answered, _text_update(33, "new")])
+        assert (await application.next_poll())["offset"] == 34
+        await drain_chat_queue(adapter, 12345)
+        assert [call.args[1] for call in trigger.await_args_list] == ["new"]
+        assert inbox.pending() == []
+    finally:
         await adapter.stop()
         await task
 

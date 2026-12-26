@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -417,17 +418,21 @@ async def test_an_undeliverable_tap_is_acknowledged_silently(
     await adapter.stop()
 
 
-@pytest.mark.parametrize(
-    "dispatcher", [_RecordingDispatcher(answer=False), None], ids=["unanswered", "no-dispatcher"]
-)
+@pytest.mark.parametrize("dispatch", ["unanswered", "no-dispatcher", "failed"])
 async def test_an_unanswered_tap_still_gets_one_acknowledgement(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dispatcher: _RecordingDispatcher | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dispatch: str
 ) -> None:
+    dispatcher = None
+    if dispatch == "unanswered":
+        dispatcher = _RecordingDispatcher(answer=False)
+    elif dispatch == "failed":
+        dispatcher = AsyncMock(side_effect=RuntimeError)
     adapter, _sessions, _trigger, bot = make_adapter(
         tmp_path, monkeypatch, allowed_chat_ids=[12345], interaction_dispatcher=dispatcher
     )
 
-    await adapter._handle_callback_query(make_callback_update(data="poll:yes"), None)
+    with pytest.raises(RuntimeError) if dispatch == "failed" else contextlib.nullcontext():
+        await adapter._handle_callback_query(make_callback_update(data="poll:yes"), None)
 
     bot.answer_callback_query.assert_awaited_once_with(
         callback_query_id="cb1", text=None, show_alert=False

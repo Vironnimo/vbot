@@ -14,11 +14,8 @@ from core.channels.adapter import ConversationFacts, DeliveryProgress, FileData,
 from core.channels.config import ChannelError
 from core.utils.tls import shared_ssl_context
 
-# Web API methods that only read, sent as POST like every Slack method: a failed
-# one cannot have changed the chat, so it is retried.
-_READ_METHODS = frozenset(
-    {"auth.test", "apps.connections.open", "conversations.info", "files.info"}
-)
+_GET_METHODS = frozenset({"conversations.info", "files.info"})
+_READ_METHODS = _GET_METHODS | {"auth.test", "apps.connections.open"}
 
 
 class SlackChannelAdapter(NetworkChannelAdapter):
@@ -34,12 +31,19 @@ class SlackChannelAdapter(NetworkChannelAdapter):
         self, method: str, payload: dict[str, Any], *, app_token: bool = False
     ) -> dict[str, Any]:
         write = method not in _READ_METHODS
+        # Slack ignores JSON arguments on the lookup and upload allocation endpoints.
+        if method in _GET_METHODS:
+            arguments = {"params": payload}
+        elif method == "files.getUploadURLExternal":
+            arguments = {"data": payload}
+        else:
+            arguments = {"json": payload}
         result = await self.request(
-            "POST",
+            "GET" if method in _GET_METHODS else "POST",
             f"https://slack.com/api/{method}",
             write=write,
-            json=payload,
             headers={"Authorization": f"Bearer {self._app_token if app_token else self._token}"},
+            **arguments,
         )
         if not isinstance(result, dict) or not isinstance(result.get("ok"), bool):
             raise self.invalid_response(write=write)
@@ -92,13 +96,18 @@ class SlackChannelAdapter(NetworkChannelAdapter):
     async def target_facts(self, target: str) -> ConversationFacts:
         if not target.isalnum():
             raise ChannelError("Slack target must be a channel or DM id")
-        info = (await self.api("conversations.info", {"channel": target}))["channel"]
+        info = (await self.api("conversations.info", {"channel": target})).get("channel")
+        if not isinstance(info, dict) or not isinstance(info.get("is_im"), bool):
+            raise self.invalid_response(write=False)
+        peer = info.get("user") if info["is_im"] else target
+        if not isinstance(peer, str) or not peer.strip():
+            raise self.invalid_response(write=False)
         return ConversationFacts(
             platform=self.platform,
             channel_id=self._config.id,
             chat_id=target,
-            user_id=info.get("user") or target,
-            kind="direct" if info.get("is_im") else "group",
+            user_id=peer,
+            kind="direct" if info["is_im"] else "group",
             access_scope_id=target,
         )
 
@@ -140,7 +149,8 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                         "name": f.get("name"),
                         "size": f.get("size"),
                     }
-                    for f in event.get("files", [])
+                    for f in event.get("files") or []
+                    if isinstance(f, dict)
                 ],
             },
         )

@@ -122,6 +122,21 @@ def test_live_overlay_keeps_each_stored_message_at_its_own_position() -> None:
             ("assistant_output", "same"),
         ]
 
+    # Only the last of two identical Steers is editable. Windowing keeps
+    # the same Run-local occurrence and must not mutate the live snapshot.
+    steer = {**user, "id": "repeated-steer", "content": "updated request"}
+    for sequence in (6, 7):
+        active.emit("user_message_persisted", {"message": steer, "queue_item_id": str(sequence)})
+        messages.append({**steer, "history_run_id": active.id, "history_sequence": sequence})
+    messages[-1]["editable"] = True
+    snapshot = timeline.capture_run_timeline(active)
+    assert snapshot is not None
+    for limit in (1, 2):
+        result = project_timeline_history({"messages": messages}, snapshot, child_limit=limit)
+        row = next(item for item in result["items"] if item["type"] == "assistant_run")
+        assert [child["message"] for child in row["items"][1:]] == messages[-limit:]
+    assert "history_sequence" not in json.dumps(snapshot)
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("live", [False, True])

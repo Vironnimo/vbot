@@ -23,6 +23,7 @@ from core.projects import AgentOverrides
 from core.runs import (
     ActiveRunError,
     Run,
+    RunAdmissionBlockedError,
     RunCancelledError,
     RunContinuationSource,
     RunKind,
@@ -33,6 +34,7 @@ from core.sessions import (
     AutoResumeRecoverySnapshot,
     ChatSessionManager,
     ClosedTerminalRecord,
+    IdleActiveGoalCandidate,
     SessionAddress,
     SessionNotFoundError,
     SkippedSubAgentResume,
@@ -122,7 +124,7 @@ class AutoResumePlan:
     skipped_children_by_parent: dict[SessionAddress, tuple[SkippedSubAgentResume, ...]]
     closed_terminals_by_session: dict[SessionAddress, tuple[ClosedTerminalRecord, ...]]
     keep_active_goal_addresses: frozenset[SessionAddress]
-    idle_goals_to_continue: tuple[SessionAddress, ...]
+    idle_goals_to_continue: tuple[IdleActiveGoalCandidate, ...]
 
     @classmethod
     def empty(cls) -> AutoResumePlan:
@@ -159,11 +161,11 @@ def build_plan(snapshot: AutoResumeRecoverySnapshot) -> AutoResumePlan:
         candidate.address for candidate in snapshot.candidates if candidate.has_active_goal
     }
     keep_active_goals.update(resuming_parents)
-    idle_goals_to_continue: list[SessionAddress] = []
+    idle_goals_to_continue: list[IdleActiveGoalCandidate] = []
     for idle_goal in snapshot.idle_active_goals:
         keep_active_goals.add(idle_goal.address)
         if not idle_goal.has_pending_wake and idle_goal.address not in resuming_parents:
-            idle_goals_to_continue.append(idle_goal.address)
+            idle_goals_to_continue.append(idle_goal)
 
     return AutoResumePlan(
         candidates=snapshot.candidates,
@@ -419,11 +421,16 @@ class AutoResumeCoordinator:
                 await asyncio.gather(*(run_one(candidate) for candidate in others))
 
             if self._goal_service is not None and not self._closed:
-                for address in plan.idle_goals_to_continue:
+                for goal in plan.idle_goals_to_continue:
+                    address = goal.address
                     if address in excluded:
                         continue
                     try:
-                        await self._goal_service.continue_after_restart(address)
+                        await self._goal_service.continue_after_restart(
+                            address, generation_id=goal.generation_id
+                        )
+                    except SessionNotFoundError:
+                        continue
                     except Exception:
                         _LOGGER.warning(
                             "Failed to continue idle active goal after restart "
@@ -525,15 +532,17 @@ class AutoResumeCoordinator:
                 run, _ = await self._start_resume(candidate, message, RunKind.SUBAGENT)
             else:
                 run = await self._start_session_resume(candidate, message)
-        except ActiveRunError:
-            _LOGGER.debug(
-                "Auto-Resume skipped for busy Session (agent=%s session=%s run=%s)",
-                address.agent_id,
-                address.session_id,
-                candidate.run_id,
-            )
-            return False
-        except Exception:
+        except Exception as error:
+            if isinstance(error, ActiveRunError) and not isinstance(
+                error, RunAdmissionBlockedError
+            ):
+                _LOGGER.debug(
+                    "Auto-Resume skipped for busy Session (agent=%s session=%s run=%s)",
+                    address.agent_id,
+                    address.session_id,
+                    candidate.run_id,
+                )
+                return False
             _LOGGER.warning(
                 "Auto-Resume failed to start Run (agent=%s session=%s run=%s)",
                 address.agent_id,
@@ -542,7 +551,20 @@ class AutoResumeCoordinator:
                 exc_info=True,
             )
             if candidate.has_active_goal and self._goal_service is not None:
-                await self._goal_service.pause_after_failed_resume(address)
+                try:
+                    await self._goal_service.pause_after_failed_resume(
+                        address, generation_id=candidate.generation_id
+                    )
+                except SessionNotFoundError:
+                    pass
+                except Exception:
+                    # A failed pause must not abort recovery for unrelated Sessions.
+                    _LOGGER.warning(
+                        "Failed to pause goal after Auto-Resume failure (agent=%s session=%s)",
+                        address.agent_id,
+                        address.session_id,
+                        exc_info=True,
+                    )
             return False
         finally:
             # Selection drained the checkpoints. Until admission, this is

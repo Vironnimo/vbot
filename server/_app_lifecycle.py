@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast
@@ -13,6 +15,7 @@ from weakref import WeakValueDictionary
 from core.runs import ChatRunManager
 from core.sessions import SessionAddress
 from core.tools.command_manager import CommandNotFoundError
+from core.utils.config import DEFAULT_HOST
 from core.utils.log_viewer import LogViewer
 from core.utils.workers import cancel_and_wait
 from server._bind import ServerBindState
@@ -78,6 +81,7 @@ def _initialize_app_state(
     app: FastAPIType,
     runtime: Runtime,
     *,
+    runtime_bindings: ExitStack,
     server_bind: ServerBindState,
     server_hosts: Callable[[], tuple[str, ...]] | None = None,
     log_viewer: LogViewer,
@@ -89,6 +93,7 @@ def _initialize_app_state(
     runtime.set_extension_notification_publisher(
         lambda notification: app.state.event_bus.publish(EXTENSION_NOTIFICATION_EVENT, notification)
     )
+    runtime_bindings.callback(runtime.set_extension_notification_publisher, None)
     runtime.set_extension_change_publisher(
         lambda owner, resource, ids, revision: publish_resource_changed(
             app.state,
@@ -101,9 +106,11 @@ def _initialize_app_state(
             },
         )
     )
+    runtime_bindings.callback(runtime.set_extension_change_publisher, None)
     runtime.set_new_tools_publisher(
         lambda: publish_resource_changed(app.state, RESOURCE_KIND_NEW_TOOLS)
     )
+    runtime_bindings.callback(runtime.set_new_tools_publisher, None)
     app.state.usage_unsubscribe = runtime.provider_usage.subscribe_observations(
         lambda observation: app.state.event_bus.publish(PROVIDER_USAGE_OBSERVED_EVENT, observation)
     )
@@ -118,13 +125,13 @@ def _initialize_app_state(
     ).add_approvals_changed_callback(
         lambda snapshot: app.state.event_bus.publish("permissions_approvals", snapshot)
     )
-    app.state.run_event_bridge_unsubscribe = _register_run_event_bridge(app.state)
+    _register_run_event_bridge(app.state)
     app.state.session_activity_bridge_unsubscribe = _register_session_activity_bridge(app.state)
-    app.state.session_title_bridge_unsubscribe = _register_session_title_bridge(app.state)
+    _register_session_title_bridge(app.state)
     app.state.session_completion_read_bridge_unsubscribe = _register_session_completion_read_bridge(
         app.state
     )
-    app.state.cron_change_bridge_unsubscribe = _register_cron_change_bridge(app.state)
+    _register_cron_change_bridge(app.state)
     app.state.calendar_change_bridge_unsubscribe = _register_calendar_change_bridge(app.state)
     app.state.archive_change_bridge_unsubscribe = _register_archive_change_bridge(app.state)
     app.state.skill_change_bridge_unsubscribe = _register_skill_change_bridge(app.state)
@@ -171,8 +178,36 @@ def _initialize_app_state(
     runtime.set_server_port(
         server_bind["listen_port"], listen_host=server_bind["listen_host"], own_hosts=server_hosts
     )
+    runtime_bindings.callback(runtime.set_server_port, None, listen_host=DEFAULT_HOST)
     app.state.live_calls = _build_live_call_registry(app.state)
-    app.state.extension_services_unbind = bind_application_services(app.state, METHODS)
+    runtime_bindings.callback(bind_application_services(app.state, METHODS))
+
+
+def _event_unsubscribers(state: Any) -> Iterator[Callable[[], None]]:
+    """Detach only the subscriptions reached before a startup failure or normal shutdown."""
+    for field in (
+        "usage_unsubscribe",
+        "approvals_bridge_unsubscribe",
+        "run_event_bridge_unsubscribe",
+        "session_title_bridge_unsubscribe",
+        "session_completion_read_bridge_unsubscribe",
+        "cron_change_bridge_unsubscribe",
+        "calendar_change_bridge_unsubscribe",
+        "archive_change_bridge_unsubscribe",
+        "skill_change_bridge_unsubscribe",
+        "model_catalog_change_bridge_unsubscribe",
+        "external_status_change_bridge_unsubscribe",
+        "terminal_change_bridge_unsubscribe",
+        "computer_change_bridge_unsubscribe",
+        "portal_change_bridge_unsubscribe",
+        "command_status_bridge_unsubscribe",
+        "recall_index_status_bridge_unsubscribe",
+    ):
+        unsubscribe = getattr(state, field, None)
+        if unsubscribe is not None:
+            setattr(state, field, None)
+            yield unsubscribe
+    yield partial(_unregister_session_activity_bridge, state)
 
 
 def _build_live_call_registry(state: Any) -> LiveCallRegistry:
@@ -207,20 +242,21 @@ async def _shutdown_live_calls(state: Any, logger: logging.Logger) -> None:
 
 
 def _register_run_event_bridge(state: Any) -> Callable[[], None]:
+    subscriptions = ExitStack()
+    state.run_event_bridge_unsubscribe = subscriptions.close
     runs = _app_chat_runs(state)
-    unbind_runs = runs.add_run_started_callback(lambda run: bridge_run_to_event_bus(state, run))
-    unbind_queue = runs.add_queue_changed_callback(
-        lambda address: publish_resource_changed(
-            state, RESOURCE_KIND_QUEUE, scope=session_resource_scope(address)
-        ),
-        owner_changes_only=True,
+    subscriptions.callback(
+        runs.add_run_started_callback(lambda run: bridge_run_to_event_bus(state, run))
     )
-
-    def unsubscribe() -> None:
-        unbind_queue()
-        unbind_runs()
-
-    return unsubscribe
+    subscriptions.callback(
+        runs.add_queue_changed_callback(
+            lambda address: publish_resource_changed(
+                state, RESOURCE_KIND_QUEUE, scope=session_resource_scope(address)
+            ),
+            owner_changes_only=True,
+        )
+    )
+    return subscriptions.close
 
 
 def _start_statistics_warmup(state: Any) -> asyncio.Task[None]:
@@ -245,17 +281,6 @@ async def _warm_statistics_index(service: Any) -> None:
         )
 
 
-def _unregister_run_event_bridge(state: Any) -> None:
-    approvals_unsubscribe = state.approvals_bridge_unsubscribe
-    if approvals_unsubscribe is not None:
-        approvals_unsubscribe()
-    state.approvals_bridge_unsubscribe = None
-    unsubscribe = state.run_event_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.run_event_bridge_unsubscribe = None
-
-
 def _register_session_activity_bridge(state: Any) -> Any:
     """Publish each Session activity change after the Run events that caused it."""
     activity = session_activity_service(state)
@@ -270,15 +295,17 @@ def _register_session_activity_bridge(state: Any) -> Any:
 
 def _unregister_session_activity_bridge(state: Any) -> None:
     unsubscribe = getattr(state, "session_activity_bridge_unsubscribe", None)
-    if unsubscribe is not None:
-        unsubscribe()
     state.session_activity_bridge_unsubscribe = None
-    for pending in getattr(state, "session_activity_publications", {}).values():
-        for task in pending:
-            task.cancel()
+    try:
+        if unsubscribe is not None:
+            unsubscribe()
+    finally:
+        for pending in getattr(state, "session_activity_publications", {}).values():
+            for task in pending:
+                task.cancel()
 
 
-def _register_session_title_bridge(state: Any) -> Any:
+def _register_session_title_bridge(state: Any) -> None:
     """Publish Session changes the Runtime makes on its own: titles, goals and plans."""
 
     def publish(address: SessionAddress) -> None:
@@ -290,32 +317,21 @@ def _register_session_title_bridge(state: Any) -> Any:
         extra = {"history": "appended"} if history else {}
         publish_session_changed(state, address, **extra)
 
-    unsubscribers = [state.runtime.chat_sessions.add_title_changed_callback(publish)]
+    subscriptions = ExitStack()
+    state.session_title_bridge_unsubscribe = subscriptions.close
+    subscriptions.callback(state.runtime.chat_sessions.add_title_changed_callback(publish))
     try:
         goals = state.runtime.goals
     except AttributeError, RuntimeError:
         goals = None  # A Runtime without goals, such as a test double.
     if goals is not None:
-        unsubscribers.append(goals.add_changed_callback(publish_goal))
+        subscriptions.callback(goals.add_changed_callback(publish_goal))
     try:
         plans = state.runtime.plans
     except AttributeError, RuntimeError:
         plans = None  # A Runtime without plans, such as a test double.
     if plans is not None:
-        unsubscribers.append(plans.add_changed_callback(publish))
-
-    def unsubscribe() -> None:
-        for remove in unsubscribers:
-            remove()
-
-    return unsubscribe
-
-
-def _unregister_session_title_bridge(state: Any) -> None:
-    unsubscribe = state.session_title_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.session_title_bridge_unsubscribe = None
+        subscriptions.callback(plans.add_changed_callback(publish))
 
 
 def _register_session_completion_read_bridge(state: Any) -> Any:
@@ -332,14 +348,7 @@ def _register_session_completion_read_bridge(state: Any) -> Any:
     return state.runtime.chat_sessions.add_completion_read_callback(read)
 
 
-def _unregister_session_completion_read_bridge(state: Any) -> None:
-    unsubscribe = state.session_completion_read_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.session_completion_read_bridge_unsubscribe = None
-
-
-def _register_cron_change_bridge(state: Any) -> Any:
+def _register_cron_change_bridge(state: Any) -> None:
     """Publish Cron changes, and the failure alerts of jobs that deliver to vBot."""
     cron_service = state.runtime.cron_service
 
@@ -355,38 +364,20 @@ def _register_cron_change_bridge(state: Any) -> Any:
             },
         )
 
-    unsubscribers = [
+    subscriptions = ExitStack()
+    state.cron_change_bridge_unsubscribe = subscriptions.close
+    subscriptions.callback(
         cron_service.add_changed_callback(
             lambda: publish_resource_changed(state, RESOURCE_KIND_CRON)
-        ),
-        cron_service.add_failure_alert_callback(publish_failure_alert),
-    ]
-
-    def unsubscribe() -> None:
-        for remove in unsubscribers:
-            remove()
-
-    return unsubscribe
-
-
-def _unregister_cron_change_bridge(state: Any) -> None:
-    unsubscribe = state.cron_change_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.cron_change_bridge_unsubscribe = None
+        )
+    )
+    subscriptions.callback(cron_service.add_failure_alert_callback(publish_failure_alert))
 
 
 def _register_calendar_change_bridge(state: Any) -> Any:
     return state.runtime.calendar_service.add_changed_callback(
         lambda: publish_resource_changed(state, RESOURCE_KIND_CALENDAR)
     )
-
-
-def _unregister_calendar_change_bridge(state: Any) -> None:
-    unsubscribe = state.calendar_change_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.calendar_change_bridge_unsubscribe = None
 
 
 def _register_archive_change_bridge(state: Any) -> Any:
@@ -396,13 +387,6 @@ def _register_archive_change_bridge(state: Any) -> Any:
     )
 
 
-def _unregister_archive_change_bridge(state: Any) -> None:
-    unsubscribe = state.archive_change_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.archive_change_bridge_unsubscribe = None
-
-
 def _register_skill_change_bridge(state: Any) -> Any:
     """Publish Skill changes an Agent makes through its Skill authoring Tool."""
     return state.runtime.add_skill_changed_callback(
@@ -410,32 +394,11 @@ def _register_skill_change_bridge(state: Any) -> Any:
     )
 
 
-def _unregister_skill_change_bridge(state: Any) -> None:
-    unsubscribe = state.skill_change_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.skill_change_bridge_unsubscribe = None
-
-
 def _register_model_catalog_change_bridge(state: Any) -> Any:
     """Publish automatic catalog changes and successful startup restores."""
     return state.runtime.add_model_catalog_changed_callback(
         lambda: publish_resource_changed(state, RESOURCE_KIND_MODELS)
     )
-
-
-def _unregister_model_catalog_change_bridge(state: Any) -> None:
-    unsubscribe = state.model_catalog_change_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.model_catalog_change_bridge_unsubscribe = None
-
-
-def _unregister_external_status_change_bridge(state: Any) -> None:
-    unsubscribe = state.external_status_change_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.external_status_change_bridge_unsubscribe = None
 
 
 def _register_terminal_change_bridge(state: Any) -> Any:
@@ -460,33 +423,12 @@ def _register_computer_change_bridge(state: Any) -> Any:
     return state.runtime.computers.subscribe(changed)
 
 
-def _unregister_computer_change_bridge(state: Any) -> None:
-    unsubscribe = state.computer_change_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.computer_change_bridge_unsubscribe = None
-
-
-def _unregister_terminal_change_bridge(state: Any) -> None:
-    unsubscribe = state.terminal_change_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.terminal_change_bridge_unsubscribe = None
-
-
 def _register_portal_change_bridge(state: Any) -> Any:
     return state.runtime.portals.subscribe(
         lambda address: publish_resource_changed(
             state, RESOURCE_KIND_PORTALS, scope=session_resource_scope(address)
         )
     )
-
-
-def _unregister_portal_change_bridge(state: Any) -> None:
-    unsubscribe = state.portal_change_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.portal_change_bridge_unsubscribe = None
 
 
 def _register_command_status_bridge(state: Any) -> Any:
@@ -525,26 +467,12 @@ def _register_command_status_bridge(state: Any) -> Any:
     return commands.add_changed_callback(forward)
 
 
-def _unregister_command_status_bridge(state: Any) -> None:
-    unsubscribe = state.command_status_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.command_status_bridge_unsubscribe = None
-
-
 def _register_recall_index_status_bridge(state: Any) -> Any:
     def forward(status: Any) -> None:
         state.activity.set_recall_status(status.to_dict())
         publish_recall_index_status(state, status)
 
     return state.runtime.recall.add_index_status_listener(forward)
-
-
-def _unregister_recall_index_status_bridge(state: Any) -> None:
-    unsubscribe = state.recall_index_status_bridge_unsubscribe
-    if unsubscribe is not None:
-        unsubscribe()
-    state.recall_index_status_bridge_unsubscribe = None
 
 
 def _app_chat_runs(state: Any) -> ChatRunManager:

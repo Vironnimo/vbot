@@ -57,6 +57,15 @@
 
   let pendingMemoryResponse = $state(null);
 
+  // Only edits and deletions depend on the displayed positions. New
+  // entry drafts stay mounted even when the list above them changes.
+  let holdEntries = $derived(
+    Boolean(editingMemory || deletingMemory || memoryMutation),
+  );
+  let revertDisabled = $derived(
+    holdEntries || Boolean(memoryDrafts.project.trim()),
+  );
+
   // Entry ids are positions. A fresh list can confirm the version we
   // opened, but it cannot reassign the draft to a newer occupant.
   let editChanged = $derived(
@@ -69,15 +78,16 @@
   let historyRefresh = $state(0);
 
   let memoryRequestId = 0;
+  let mutationRequestId = 0;
 
   let lastMemoriesRefreshToken = null;
 
   // The closed row shows the entry count, so the entries load with the
-  // owner; opening the row reads them again.
+  // owner; opening the row reads them again. Changing owners remounts
+  // this editor. A live Agent rename keeps it and its open draft.
   $effect(() => {
     if (!(projectId || agentId)) return;
     untrack(() => {
-      memoriesLoaded = false;
       void loadAgentMemoryEntries({ showLoading: false });
     });
   });
@@ -109,7 +119,7 @@
       if (destroyed || requestId !== memoryRequestId) {
         return;
       }
-      if (memoriesLoaded && memoryEditorBusy()) {
+      if (memoriesLoaded && holdEntries) {
         pendingMemoryResponse = result;
       } else {
         applyMemoryResponse(result);
@@ -137,9 +147,17 @@
     };
   }
 
+  function beginMemoryMutation(action) {
+    mutationRequestId = ++memoryRequestId;
+    memoriesLoading = false;
+    memoryMutation = action;
+    memoryError = '';
+  }
+
   function applyMemoryMutation(result) {
-    // Reads begun while the write was pending may still hold the old list.
-    // The completed mutation supersedes them, including delayed failures.
+    // An overlapping read can predate this write or include an even
+    // newer one. Supersede it and settle the ordering with a fresh read.
+    const readOverlapped = memoryRequestId !== mutationRequestId;
     memoryRequestId += 1;
     memoriesLoading = false;
     memoryError = '';
@@ -151,6 +169,7 @@
     }
     applyMemoryResponse(result);
     memoriesLoaded = true;
+    if (readOverlapped) void loadAgentMemoryEntries({ showLoading: false });
   }
 
   function normalizeMemoryEntries(entries, scope) {
@@ -169,17 +188,6 @@
 
   function memoryEntries(scope) {
     return Array.isArray(memoriesByScope[scope]) ? memoriesByScope[scope] : [];
-  }
-
-  function memoryEditorBusy() {
-    return Boolean(
-      editingMemory ||
-      deletingMemory ||
-      memoryMutation ||
-      memoryDrafts.agent.trim() ||
-      memoryDrafts.user.trim() ||
-      memoryDrafts.project.trim(),
-    );
   }
 
   function memoryScopeActive(scope) {
@@ -218,13 +226,10 @@
   async function addMemoryEntry(scope) {
     const ownerId = projectId || agentId;
     const content = memoryDrafts[scope]?.trim();
-    if (!ownerId || !content || memoryMutation) {
+    if (!ownerId || !content || holdEntries) {
       return;
     }
-    memoryRequestId += 1;
-    memoriesLoading = false;
-    memoryMutation = `add:${scope}`;
-    memoryError = '';
+    beginMemoryMutation(`add:${scope}`);
     try {
       const result = await (projectId
         ? addProjectMemory(ownerId, content)
@@ -289,10 +294,7 @@
     if (!ownerId || !edit || !content || editChanged || memoryMutation) {
       return;
     }
-    memoryRequestId += 1;
-    memoriesLoading = false;
-    memoryMutation = `replace:${edit.scope}:${edit.id}`;
-    memoryError = '';
+    beginMemoryMutation(`replace:${edit.scope}:${edit.id}`);
     try {
       const result = await (projectId
         ? replaceProjectMemory(
@@ -343,11 +345,8 @@
     if (!ownerId || !target || memoryMutation) {
       return;
     }
-    memoryRequestId += 1;
-    memoriesLoading = false;
     deletingMemory = null;
-    memoryMutation = `remove:${target.scope}:${target.id}`;
-    memoryError = '';
+    beginMemoryMutation(`remove:${target.scope}:${target.id}`);
     try {
       const result = await (projectId
         ? removeProjectMemory(ownerId, target.id, entryMutationOptions(target))
@@ -383,12 +382,9 @@
   // The history panel can unmount while a revert is in flight or when
   // the committed result requires a fresh list. Keep the write here.
   async function revertMemoryRevision(revision) {
-    if (!projectId || memoryEditorBusy()) return;
-    memoryRequestId += 1;
-    memoriesLoading = false;
+    if (!projectId || revertDisabled) return;
     pendingMemoryResponse = null;
-    memoryMutation = 'revert';
-    memoryError = '';
+    beginMemoryMutation('revert');
     try {
       const result = await revertProjectMemory(projectId, revision);
       if (destroyed) return;
@@ -419,7 +415,7 @@
     }
   });
   $effect(() => {
-    if (!pendingMemoryResponse || memoryEditorBusy()) {
+    if (!pendingMemoryResponse || holdEntries) {
       return;
     }
     const response = pendingMemoryResponse;
@@ -576,7 +572,7 @@
               variant="secondary"
               onClick={() => addMemoryEntry(scope)}
               loading={memoryMutation === `add:${scope}`}
-              disabled={Boolean(editingMemory) || !memoryDrafts[scope].trim()}
+              disabled={holdEntries || !memoryDrafts[scope].trim()}
             >
               {t('memory.add')}
             </Button>
@@ -588,7 +584,7 @@
       <ProjectMemoryHistory
         {projectId}
         refreshToken={`${refreshToken}:${historyRefresh}`}
-        disabled={memoryEditorBusy()}
+        disabled={revertDisabled}
         onRevert={revertMemoryRevision}
       />
     {/if}

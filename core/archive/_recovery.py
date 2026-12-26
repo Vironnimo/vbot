@@ -326,19 +326,22 @@ def _adopt_orphan_payloads(services: ArchiveServices) -> bool:
                 with suppress(OSError):
                     child.rmdir()
                 continue
-            mtime = child.stat().st_mtime
-        except OSError as error:
+            # A filesystem timestamp may lie outside the platform's datetime
+            # range. Leave just this directory for the next recovery attempt.
+            archived_at = format_canonical_timestamp(
+                datetime.fromtimestamp(child.stat().st_mtime, UTC)
+            )
+            ref = ledger.adopt_payload(
+                child.name,
+                kind,
+                subject_id=subject_id,
+                archived_at=archived_at,
+                trees=trees,
+                facts=facts,
+            )
+        except (OSError, OverflowError, ValueError) as error:
             _unreadable(child, error)
             continue
-        archived_at = format_canonical_timestamp(datetime.fromtimestamp(mtime, UTC))
-        ref = ledger.adopt_payload(
-            child.name,
-            kind,
-            subject_id=subject_id,
-            archived_at=archived_at,
-            trees=trees,
-            facts=facts,
-        )
         _LOGGER.warning(
             "Archive payload without an entry adopted (entry=%s kind=%s)", ref.entry_id, kind
         )
@@ -346,7 +349,7 @@ def _adopt_orphan_payloads(services: ArchiveServices) -> bool:
     return adopted
 
 
-def _unreadable(path: Path, error: OSError) -> None:
+def _unreadable(path: Path, error: OSError | OverflowError | ValueError) -> None:
     _LOGGER.warning(
         "Archive payload not adopted; it cannot be read and is retried at the next start "
         "(path=%s): %s",

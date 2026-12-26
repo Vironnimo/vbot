@@ -482,11 +482,10 @@ def chat_history_snapshot(
         # to the visible Run boundaries in this same database snapshot; a
         # client never joins partial children or overwrites a newer Run tail
         # with an older page. The requested record limit is a soft boundary.
-        keys = {
-            int(row["run_key"])
-            for row in (batch.rows[0], batch.rows[-1])
-            if row["run_key"] is not None
-        }
+        # Standalone notices (for example a goal change) can fall between
+        # records of the same Run, including at either edge of this page.
+        run_keys = [int(row["run_key"]) for row in batch.rows if row["run_key"] is not None]
+        keys = {run_keys[0], run_keys[-1]} if run_keys else set()
         floor = int(batch.rows[0]["seq"])
         ceiling = int(batch.rows[-1]["seq"]) + 1
         for key in keys:

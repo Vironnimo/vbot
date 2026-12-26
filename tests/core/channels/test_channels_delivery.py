@@ -30,7 +30,7 @@ from core.chat import ReplySurface
 from core.database import DatabaseUnavailableError
 from core.extensions import InteractionButton
 from core.runs import ASSISTANT_OUTPUT_EVENT, Run, RunAdmissionBlockedError, RunKind, RunStatus
-from core.sessions import ChatSessionManager, SessionAddress
+from core.sessions import ChatSessionManager, SessionAddress, SessionNotFoundError
 from tests.core.channels.channels_test_support import (
     BlockingAdapter,
     make_config,
@@ -269,22 +269,20 @@ async def test_completion_run_relays_to_persisted_channel_target(
 ) -> None:
     sessions = ChatSessionManager(tmp_path, maintain_search=False)
     session_id = "ch-tg-assistant-12345"
-    sessions.create("assistant", session_id=session_id)
-    sessions.set_metadata(
-        SessionAddress(project_id=None, agent_id="assistant", session_id=session_id),
-        {
-            "last_reply_target": {
-                "channel_id": "tg-assistant",
-                "platform_target": "12345",
-                "thread_id": "77",
-            }
-        },
+    target = {"channel_id": "tg-assistant", "platform_target": "12345", "thread_id": "77"}
+    session = sessions.create(
+        "assistant", session_id=session_id, metadata={"last_reply_target": target}
     )
     adapter = BlockingAdapter()
     service = await start_with_adapter(tmp_path, monkeypatch, adapter, chat_sessions=sessions)
     engine = service._connections.active_engine("tg-assistant")
     connect(engine, adapter)
-    run = Run(run_id="completion-run", agent_id="assistant", session_id=session_id)
+    run = Run(
+        run_id="completion-run",
+        agent_id="assistant",
+        session_id=session_id,
+        expected_session_generation_id=session.generation_id,
+    )
     run.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": "Done."}})
     run.mark_completed("Done.")
     surface = ReplySurface.channel(
@@ -295,12 +293,23 @@ async def test_completion_run_relays_to_persisted_channel_target(
     try:
         await service.relay_completion_run(run, surface)
         await settle_replies(engine)
+        sessions.set_metadata(
+            session.address, {"last_reply_target": {**target, "platform": "discord"}}
+        )
+        with pytest.raises(ChannelConfigError):
+            await service.relay_completion_run(run, surface)
+        sessions.set_metadata(session.address, {"last_reply_target": target})
         # A platform change saves the replacement config before draining this engine.
         service._storage.save(replace(make_config(), platform="discord"))
         with pytest.raises(ChannelConfigError):
             await service.relay_completion_run(
                 run, replace(surface, platform="discord", platform_display_name="Discord")
             )
+        service._storage.save(make_config())
+        sessions.delete(session.address)
+        sessions.create("assistant", session_id=session_id, metadata={"last_reply_target": target})
+        with pytest.raises(SessionNotFoundError):
+            await service.relay_completion_run(run, surface)
     finally:
         await service.aclose()
         service.close()

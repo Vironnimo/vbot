@@ -24,6 +24,14 @@ _PERCENTILES = (("p50_ms", 0.50), ("p90_ms", 0.90), ("p99_ms", 0.99))
 _MIDPOINT_FACTOR = math.sqrt(BUCKET_FACTOR)
 
 
+def parse_finite_float(value: str) -> float:
+    """Reject non-JSON constants and overflowing exponents when reading diagnostics."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Performance measurements must be finite")
+    return number
+
+
 def bucket_index(ms: float) -> int:
     """Return the histogram bucket for one non-negative duration."""
     if ms < MIN_BUCKET_MS:
@@ -151,8 +159,8 @@ class MetricRegistry:
 
     def observe(self, name: str, ms: float) -> bool:
         """Add one duration; return False when a new name exceeds the cap."""
-        if not ms >= 0.0:
-            # Negative (clock skew) and NaN durations carry no usable timing.
+        if not 0.0 <= ms < math.inf:
+            # Negative (clock skew) and non-finite durations carry no usable timing.
             ms = 0.0
         index = bucket_index(ms)
         with self._lock:

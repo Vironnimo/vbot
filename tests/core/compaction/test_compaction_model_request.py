@@ -212,6 +212,7 @@ _TOOL_CALL = {
         ("summary_tail", _PARTIAL, True, "stop"),
         ("summary_tail", _MARKERS_ONLY, False, "stop"),
         ("continuation", _MARKERS_ONLY, False, "stop"),
+        ("continuation", f"{_MARKERS_ONLY}\n\n{_MARKERS_ONLY}", False, "stop"),
     ],
     ids=[
         "truncated",
@@ -221,6 +222,7 @@ _TOOL_CALL = {
         "tool-attempt-with-stop",
         "summary-tail-markers-only",
         "continuation-markers-only",
+        "continuation-repeated-empty-frames",
     ],
 )
 async def test_compaction_accepts_only_a_completed_text_summary(
@@ -949,13 +951,18 @@ async def test_compaction_recovers_remote_overflow_after_the_adapter_learns_a_sm
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fresh_prefix_size", [1600, 6000])
-async def test_compaction_refits_reduced_request_after_projection_refresh(
-    fresh_prefix_size: int,
+@pytest.mark.parametrize(
+    ("fresh_prefix_size", "capacity"),
+    [(1600, 4800), (6000, 4800), (10_000, None), (None, 4800)],
+    ids=["fits", "no-room", "unknown-limit", "empty-stop-retry"],
+)
+async def test_compaction_refits_reduced_request_after_input_changes(
+    fresh_prefix_size: int | None,
+    capacity: int | None,
 ) -> None:
-    capacity = 4800
     rejection = ProviderContextOverflowError("context rejected")
     submitted: list[int] = []
+    retry_note = system_reminder_request_message(model_request.EMPTY_SUMMARY_RETRY_NOTE)
 
     class RestrictedInputAdapter:
         def input_token_limit(self, _model: str) -> int | None:
@@ -964,7 +971,10 @@ async def test_compaction_refits_reduced_request_after_projection_refresh(
         def estimate_request_input_tokens(
             self, messages: list[dict[str, Any]], *, model_id: str, tools: Any = None
         ) -> int:
-            return sum(len(row.get("content", "")) for row in messages)
+            # The retry note costs enough to overflow the first reduced view.
+            return sum(
+                1000 if row == retry_note else len(row.get("content", "")) for row in messages
+            )
 
         async def stream(
             self, messages: list[dict[str, Any]], **options: Any
@@ -974,6 +984,11 @@ async def test_compaction_refits_reduced_request_after_projection_refresh(
             )
             if len(submitted) == 1:
                 raise rejection
+            if fresh_prefix_size is None and len(submitted) == 2:
+                yield {"type": "finish", "reason": "stop"}
+                return
+            if fresh_prefix_size is None:
+                assert messages[-1] == retry_note
             yield {"type": "content_delta", "text": "Summary"}
             yield {"type": "finish", "reason": "stop"}
 
@@ -985,7 +1000,7 @@ async def test_compaction_refits_reduced_request_after_projection_refresh(
     ]
 
     def refresh_projection() -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
-        if submitted:
+        if submitted and fresh_prefix_size is not None:
             return ([{"role": "system", "content": "y" * fresh_prefix_size}, *messages], [])
         return None
 
@@ -995,14 +1010,17 @@ async def test_compaction_refits_reduced_request_after_projection_refresh(
         {"model_id": "model"},
         refresh_projection=refresh_projection,
     )
-    if fresh_prefix_size > capacity:
+    if capacity is not None and fresh_prefix_size is not None and fresh_prefix_size > capacity:
         with pytest.raises(ProviderContextOverflowError) as failure:
             await operation
         assert failure.value is rejection
         assert len(submitted) == 1
     else:
         assert (await operation)["content"] == "Summary"
-        assert len(submitted) == 2 and submitted[1] <= capacity
+        assert len(submitted) == (3 if fresh_prefix_size is None else 2)
+        assert max(submitted[1:]) < submitted[0]
+        if capacity is not None:
+            assert max(submitted[1:]) <= capacity
 
 
 @pytest.mark.asyncio
@@ -1347,6 +1365,9 @@ async def test_completed_summary_retries_only_before_model_output(partial):
     async def stream(messages, **options):
         attempts.append("stream")
         yield {"type": "heartbeat"}
+        yield {"type": "provider_retry", "delay_seconds": 0}
+        yield {"type": "usage_limit_warning"}
+        yield {"type": "model_progress"}
         if partial:
             yield {"type": "reasoning_meta", "reasoning_meta": {"reasoning_items": [{"id": "r"}]}}
         raise cutoff

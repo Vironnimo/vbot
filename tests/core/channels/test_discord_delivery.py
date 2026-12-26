@@ -39,6 +39,14 @@ class _FakeServerError(Exception):
     pass
 
 
+class ClientConnectionError(Exception):
+    __module__ = "aiohttp.client_exceptions"
+
+
+class _FakeDisconnectError(ClientConnectionError):
+    pass
+
+
 class _FakeHTTPError(Exception):
     def __init__(self, status: int, retry_after: float | None = None, *, headers=None) -> None:
         super().__init__(f"http {status}")
@@ -168,6 +176,7 @@ async def test_upload_fits_a_copy_only_after_413_and_expires_on_a_guild_limit_ch
     # Model a stale 10 MiB SDK tier and a real 20 MiB limit on a small scale.
     monkeypatch.setattr(discord_uploads, "_DEFAULT_FILE_LIMIT", 2000)
     guild = SimpleNamespace(id=1, filesize_limit=1000)
+    actual_limit = 2000
     target = FakeChannel(100, guild=guild)
     harness = make_adapter(tmp_path, target=target)
     original = io.BytesIO()
@@ -186,7 +195,7 @@ async def test_upload_fits_a_copy_only_after_413_and_expires_on_a_guild_limit_ch
         data = upload.fp.read()
         attempts.append((upload.filename, data))
         assert payload["content"] == "map"
-        if len(data) > max(guild.filesize_limit, 2000):
+        if len(data) > actual_limit:
             raise _FakeHTTPError(413)
 
     monkeypatch.setattr(target, "send", send)
@@ -194,7 +203,10 @@ async def test_upload_fits_a_copy_only_after_413_and_expires_on_a_guild_limit_ch
         await harness.adapter.send("map", "100", files=[file])
         await harness.adapter.send("map", "100", files=[file])
         await harness.adapter.send("map", "100", files=[medium])
-        guild.filesize_limit = 8192
+        # The SDK still underestimates the new limit. A change at the standard
+        # floor must discard the learned budget and try the original again.
+        guild.filesize_limit = 2000
+        actual_limit = 8192
         await harness.adapter.send("map", "100", files=[file])
         assert [name for name, _ in attempts] == [
             "map.bmp",
@@ -298,6 +310,7 @@ async def test_uncached_target_lookup_can_retry_transient_failure(tmp_path: Path
         # After a connection error or server fault a posted message may already be
         # visible, so only a target lookup repeats.
         (TimeoutError("gateway timeout"), True, False, None, True),
+        (_FakeDisconnectError("connection interrupted"), True, False, None, True),
         (_FakeServerError("gateway unavailable"), True, False, None, True),
         (_FakeHTTPError(403), False, False, None, False),
         (_FakeHTTPError(500), True, False, None, True),
@@ -307,6 +320,7 @@ async def test_uncached_target_lookup_can_retry_transient_failure(tmp_path: Path
     ],
     ids=[
         "timeout",
+        "disconnect",
         "server-error",
         "http-403",
         "http-500",
@@ -335,6 +349,8 @@ async def test_sdk_failures_are_classified_for_retry(
 
     assert failure.value.retryable is lookup_retryable
     assert failure.value.retry_after == (retry_after if lookup_retryable else None)
+    assert str(error) not in str(failure.value)
+    assert str(error) in failure.value.user_message
     # A permanent lookup failure names the unusable target instead.
     assert isinstance(failure.value, ChannelConfigError) is not lookup_retryable
 
@@ -348,6 +364,8 @@ async def test_sdk_failures_are_classified_for_retry(
     assert posts.await_count == (1 + MAX_RETRIES if post_retryable else 1)
     assert failure.value.possibly_delivered is post_maybe_shown
     assert failure.value.retry_after == retry_after
+    assert str(error) not in str(failure.value)
+    assert str(error) in failure.value.user_message
     await h.adapter.stop()
 
 

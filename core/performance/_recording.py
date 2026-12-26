@@ -19,7 +19,7 @@ from itertools import batched
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from core.performance._metrics import HistogramData, MetricRegistry
+from core.performance._metrics import HistogramData, MetricRegistry, parse_finite_float
 from core.utils.atomic import atomic_write_stream, atomic_write_text
 from core.utils.file_status import exists_strict
 from core.utils.ids import is_safe_id, new_id
@@ -35,6 +35,7 @@ SUMMARY_SUFFIX = ".summary.json"
 STOPPED_REQUESTED = "requested"
 STOPPED_MAX_SECONDS = "max_seconds"
 _ENCODE_CHUNK_EVENTS = 1000
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _SUMMARY_FIELDS = (
     "recording_id",
     "label",
@@ -180,26 +181,25 @@ class Recording:
         if not self._closed:
             self.metrics.observe(metric, ms)
 
-    def count(self, name: str, amount: int) -> None:
-        if not self._closed:
-            self.metrics.add(name, amount)
-
     def merge(self, metric: str, data: HistogramData) -> None:
         if not self._closed:
             self.metrics.merge(metric, data)
 
-    def add_instant(
+    def count(
         self,
-        track: str,
+        name: str,
+        amount: int,
+        track: str | None,
         at: float,
         *,
-        name: str,
         category: str,
         args: dict[str, Any] | None,
     ) -> None:
-        """Emit one process-scoped instant event on ``track``."""
+        """Keep the count and its optional instant event in the same Recording."""
         with self._lock:
-            if not self._accepts_events():
+            if self._closed or not self.metrics.add(name, amount):
+                return
+            if track is None or not self._accepts_events():
                 return
             pid = self._track(track).pid
             self._append(("i", pid, 0, self._ts(at), None, name, category, args))
@@ -345,7 +345,7 @@ def write_recording(recording: Recording, directory: Path, *, keep: int) -> dict
     """Write the trace and summary of a closed recording, prune, and return its result."""
     if recording.stopped_perf is None or recording.stopped_reason is None:
         raise RuntimeError("Recording must be closed before it is written")
-    duration_seconds = round(recording.stopped_perf - recording.started_perf, 3)
+    duration_seconds = recording.stopped_perf - recording.started_perf
     summary = recording.summary()
     trace_path = directory / f"{recording.recording_id}{TRACE_SUFFIX}"
     summary_path = directory / f"{recording.recording_id}{SUMMARY_SUFFIX}"
@@ -356,7 +356,7 @@ def write_recording(recording: Recording, directory: Path, *, keep: int) -> dict
         "label": recording.label,
         "started_at": _iso(recording.started_at),
         "stopped_at": _iso(recording.started_at + timedelta(seconds=duration_seconds)),
-        "duration_seconds": duration_seconds,
+        "duration_seconds": round(duration_seconds, 3),
         "event_count": recording.event_count,
         "truncated": recording.truncated,
         "stopped_reason": recording.stopped_reason,
@@ -367,7 +367,7 @@ def write_recording(recording: Recording, directory: Path, *, keep: int) -> dict
         summary_path,
         json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False, default=str) + "\n",
     )
-    prune_recordings(directory, keep=keep)
+    prune_recordings(directory, keep=keep, published=recording.recording_id)
     result = {name: document[name] for name in _SUMMARY_FIELDS}
     result["trace_path"] = _public_path(trace_path)
     result["summary"] = summary
@@ -388,9 +388,14 @@ def list_recordings(directory: Path, *, limit: int) -> list[dict[str, Any]]:
     return entries
 
 
-def prune_recordings(directory: Path, *, keep: int) -> None:
-    """Delete every recording file pair beyond the newest ``keep`` recordings."""
-    for recording_id, paths, _entry in _newest_first(directory)[keep:]:
+def prune_recordings(directory: Path, *, keep: int, published: str | None = None) -> None:
+    """Keep the published pair and fill the remaining slots newest first."""
+    entries = _newest_first(directory)
+    if published is not None:
+        # A clock correction or tied timestamps can otherwise prune the path
+        # we are about to return from stop.
+        entries.sort(key=lambda entry: entry[0] != published)
+    for recording_id, paths, _entry in entries[keep:]:
         for path in paths:
             try:
                 path.unlink(missing_ok=True)
@@ -419,7 +424,7 @@ def _newest_first(directory: Path) -> list[tuple[str, list[Path], dict[str, Any]
         recording_id = _recording_id_for(path.name)
         if recording_id is not None:
             groups.setdefault(recording_id, []).append(path)
-    ranked: list[tuple[datetime, str, list[Path], dict[str, Any] | None]] = []
+    ranked: list[tuple[int, str, list[Path], dict[str, Any] | None]] = []
     for recording_id, paths in groups.items():
         summary_path = directory / f"{recording_id}{SUMMARY_SUFFIX}"
         read = (
@@ -428,11 +433,13 @@ def _newest_first(directory: Path) -> list[tuple[str, list[Path], dict[str, Any]
             else None
         )
         if read is None:
-            modified = max(_mtime_ns(path) for path in paths) / 1_000_000_000
-            ranked.append((datetime.fromtimestamp(modified, UTC), recording_id, paths, None))
+            # Some file times predate the platform's datetime.fromtimestamp range.
+            modified_ns = max(_mtime_ns(path) for path in paths)
+            ranked.append((modified_ns, recording_id, paths, None))
         else:
             started_at, entry = read
-            ranked.append((started_at, recording_id, paths, entry))
+            started_us = (started_at - _EPOCH) // timedelta(microseconds=1)
+            ranked.append((started_us * 1000, recording_id, paths, entry))
     ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return [(recording_id, paths, entry) for _, recording_id, paths, entry in ranked]
 
@@ -467,7 +474,11 @@ def _event_object(event: _Event) -> dict[str, Any]:
 def _read_summary(path: Path, recording_id: str) -> tuple[datetime, dict[str, Any]] | None:
     """Return a summary's start instant and list entry, or ``None`` when unreadable."""
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
+        document = json.loads(
+            path.read_text(encoding="utf-8"),
+            parse_float=parse_finite_float,
+            parse_constant=parse_finite_float,
+        )
         if (
             isinstance(document, dict)
             and document.get("recording_id") == recording_id

@@ -458,6 +458,15 @@ _REVIEWS: dict[str, tuple[tuple[str, ...], RunKind]] = {
         pytest.param(
             (3, 10), None, {"iteration_count": 4}, "success", (1, 4), None, id="below-thresholds"
         ),
+        pytest.param(
+            None,
+            (2, 4),
+            {"iteration_count": 3, "tool_call_names": {"memory"}},
+            "success",
+            (0, 4),
+            None,
+            id="disabled-memory-write-resets-only-memory",
+        ),
         # Turns reset (memory reviewed); Iterations keep accumulating (skill not due).
         pytest.param(
             (2, 100),
@@ -561,7 +570,7 @@ _REVIEWS: dict[str, tuple[tuple[str, ...], RunKind]] = {
     ],
 )
 async def test_run_end_accounting_follows_the_review_cadence(
-    intervals: tuple[int, int],
+    intervals: tuple[int, int] | None,
     counters: tuple[int, int] | None,
     run: dict[str, Any],
     outcome: str,
@@ -569,9 +578,12 @@ async def test_run_end_accounting_follows_the_review_cadence(
     brief: str | None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    service, sessions, loop = _make_service(
-        memory_turn_interval=intervals[0], skill_model_step_interval=intervals[1]
-    )
+    if intervals is None:
+        service, sessions, loop = _make_service(enabled=False)
+    else:
+        service, sessions, loop = _make_service(
+            memory_turn_interval=intervals[0], skill_model_step_interval=intervals[1]
+        )
     caplog.set_level(logging.DEBUG, logger="vbot.automation.reflection")
     loop.final_content = "Saved: the user's partner is called model-output-sentinel."
     if counters is not None:
@@ -579,6 +591,7 @@ async def test_run_end_accounting_follows_the_review_cadence(
             REFLECTION_COUNTERS_META_KEY: {
                 "turns_since_memory_review": counters[0],
                 "iterations_since_skill_review": counters[1],
+                "future_field": {"value": 7},
             }
         }
 
@@ -591,6 +604,8 @@ async def test_run_end_accounting_follows_the_review_cadence(
         "turns_since_memory_review": expected[0],
         "iterations_since_skill_review": expected[1],
     }
+    if counters is not None:
+        assert sessions.metadata["s1"][REFLECTION_COUNTERS_META_KEY]["future_field"] == {"value": 7}
     if brief is None:
         assert loop.started == []
         return

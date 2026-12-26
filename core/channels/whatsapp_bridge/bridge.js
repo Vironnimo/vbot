@@ -31,8 +31,23 @@ function fail(reason) {
   process.exit(1);
 }
 let authWrites = Promise.resolve();
+let closing = false;
+async function closeBridge(code) {
+  if (closing) return;
+  closing = true;
+  account = null;
+  // Ending the socket can itself emit another close or credential update.
+  if (code === 0) socket.end(undefined);
+  let pending;
+  do {
+    pending = authWrites;
+    await pending;
+  } while (pending !== authWrites);
+  process.exit(code);
+}
 socket.ev.on('creds.update', () => { authWrites = authWrites.then(saveCreds).catch(() => { emit({ event: 'failed', reason: 'credential_write_failed' }); process.exit(1); }); });
 socket.ev.on('connection.update', async update => {
+  if (closing) return;
   if (update.qr) emit({ event: 'qr', image: await QRCode.toDataURL(update.qr, { width: 320, margin: 2 }) });
   if (update.connection === 'open') {
     const key = accountKey(state.creds.me, socket.user);
@@ -43,11 +58,9 @@ socket.ev.on('connection.update', async update => {
     }
   }
   if (update.connection === 'close') {
-    account = null;
     const loggedOut = update.lastDisconnect?.error?.output?.statusCode === DisconnectReason.loggedOut;
     emit({ event: 'closed', reason: loggedOut ? 'logged_out' : 'disconnected' });
-    await authWrites;
-    process.exit(loggedOut ? 2 : 1);
+    await closeBridge(loggedOut ? 2 : 1);
   }
 });
 
@@ -144,4 +157,4 @@ input.on('line', line => {
     }
   });
 });
-input.on('close', () => { socket.end(undefined); process.exit(0); });
+input.on('close', () => closeBridge(0));

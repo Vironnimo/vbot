@@ -349,6 +349,11 @@ def test_malformed_tool_arguments_become_a_rejected_call() -> None:
             {"input_tokens": 1_000_000_000},
             id="oversized-output-has-no-derived-speed",
         ),
+        pytest.param(
+            {"eval_count": 10, "eval_duration": 10**320},
+            {"output_tokens": 10},
+            id="invalid-duration-preserves-output",
+        ),
         pytest.param({}, None, id="no-counters-no-usage"),
     ],
 )
@@ -406,7 +411,8 @@ async def test_ndjson_stream_yields_reasoning_content_usage_and_finish() -> None
     ("arguments", "arguments_delta"),
     [
         pytest.param({"city": "Berlin"}, '{"city":"Berlin"}', id="whole-object-serialized"),
-        pytest.param("{broken", '"{broken"', id="malformed-preserved-for-chat-rejection"),
+        pytest.param('{"city":"Berlin"}', '{"city":"Berlin"}', id="already-encoded-object"),
+        pytest.param("{broken", "{broken", id="malformed-preserved-for-chat-rejection"),
     ],
 )
 @respx.mock
@@ -414,27 +420,25 @@ async def test_ndjson_stream_yields_reasoning_content_usage_and_finish() -> None
 async def test_streamed_tool_call_arrives_whole_with_tool_finish(
     arguments: Any, arguments_delta: str
 ) -> None:
+    message = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"id": "call_1", "function": {"name": "get_weather", "arguments": arguments}}
+        ],
+    }
     respx.post(LOCAL_CHAT_URL).mock(
         return_value=ndjson(
-            {
-                "message": {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": [
-                        {
-                            "id": "call_1",
-                            "function": {"name": "get_weather", "arguments": arguments},
-                        }
-                    ],
-                },
-                "done": False,
-            },
+            {"message": message, "done": False},
             {"message": {"content": ""}, "done": True, "done_reason": "stop"},
         )
     )
 
-    deltas = [d async for d in local_adapter().stream(SAMPLE_MESSAGES, model_id="ministral-3:8b")]
-
+    async with local_adapter() as adapter:
+        deltas = [d async for d in adapter.stream(SAMPLE_MESSAGES, model_id="ministral-3:8b")]
+        completed = adapter.normalize_response(
+            {"message": message, "done": True, "done_reason": "stop"}
+        )
     assert deltas[0] == {
         "type": "tool_call_delta",
         "id": "call_1",
@@ -442,6 +446,10 @@ async def test_streamed_tool_call_arrives_whole_with_tool_finish(
         "arguments_delta": arguments_delta,
     }
     assert deltas[-1] == {"type": "finish", "reason": "tool_calls"}
+    accumulator = StreamingAccumulator()
+    for delta in deltas:
+        accumulator.add_delta(delta)
+    assert accumulator.finalize_assistant_fields().tool_calls == completed["tool_calls"]
 
 
 @pytest.mark.parametrize(
@@ -463,20 +471,28 @@ async def test_completed_response_and_stream_share_fail_closed_terminal_outcome(
 ) -> None:
     message: dict[str, Any] = {"role": "assistant", "content": "answer"}
     if has_tool_calls:
-        message["tool_calls"] = [{"id": "call_1", "function": {"name": "status", "arguments": {}}}]
+        message["tool_calls"] = [
+            {"id": f"call_{n}", "function": {"name": "status", "arguments": {}}} for n in range(2)
+        ]
     response = {"message": message, "done": True, "done_reason": done_reason}
-    adapter = local_adapter()
     respx.post(LOCAL_CHAT_URL).mock(return_value=ndjson(response))
-
-    normalized = adapter.normalize_response(response)
     accumulator = StreamingAccumulator()
-    async for delta in adapter.stream(SAMPLE_MESSAGES, model_id="ministral-3:8b"):
-        accumulator.add_delta(delta)
+    async with local_adapter() as adapter:
+        normalized = adapter.normalize_response(response)
+        incomplete = adapter.normalize_response({**response, "done": False})
+        async for delta in adapter.stream(SAMPLE_MESSAGES, model_id="ministral-3:8b"):
+            accumulator.add_delta(delta)
+            if delta["type"] != "finish":
+                assert accumulator.take_completed_tool_calls() == []
     streamed = accumulator.finalize_assistant_fields()
 
     assert normalized["terminal_outcome"] == expected
     assert streamed.finish_reason == expected
     assert streamed.tool_calls == normalized["tool_calls"]
+    assert accumulator.take_completed_tool_calls() == (
+        streamed.tool_calls if expected == "tool_calls" else []
+    )
+    assert incomplete["terminal_outcome"] == "unknown"
 
 
 @pytest.mark.parametrize("batched", [False, True])
@@ -499,18 +515,21 @@ async def test_native_stream_idless_calls_survive_chat_accumulation(batched: boo
     )
     accumulator = StreamingAccumulator()
 
-    adapter = local_adapter()
-    async for delta in adapter.stream(SAMPLE_MESSAGES, model_id="ministral-3:8b"):
-        accumulator.add_delta(delta)
+    early = []
+    async with local_adapter() as adapter:
+        async for delta in adapter.stream(SAMPLE_MESSAGES, model_id="ministral-3:8b"):
+            accumulator.add_delta(delta)
+            if delta["type"] != "finish":
+                early.extend(accumulator.take_completed_tool_calls())
+        completed = adapter.normalize_response({"message": {"tool_calls": calls}})
 
     fields = accumulator.finalize_assistant_fields()
     normalized = fields.tool_calls
     assert normalized is not None
+    assert early == normalized[:-1]
     # Explicit ids can collide with a previous or future positional fallback.
     assert len({call["id"] for call in normalized}) == len(calls)
-    assert (
-        normalized == adapter.normalize_response({"message": {"tool_calls": calls}})["tool_calls"]
-    )
+    assert normalized == completed["tool_calls"]
     assert [(call["name"], call["arguments"]) for call in normalized] == [
         ("read", {"path": "a"}),
         ("search", {"q": "b"}),

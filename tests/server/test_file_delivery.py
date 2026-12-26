@@ -930,7 +930,9 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
     ]
 
 
-def test_saved_html_grants_only_its_own_document_and_never_reopens_source(tmp_path: Path) -> None:
+def test_saved_html_grants_only_its_own_document_and_never_reopens_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     runtime = StubRuntime(tmp_path / "data", StubAdapter())
     (tmp_path / "data").mkdir(exist_ok=True)
     link_directory(tmp_path / "alias", tmp_path / "data")
@@ -956,6 +958,14 @@ def test_saved_html_grants_only_its_own_document_and_never_reopens_source(tmp_pa
         assert "https:" not in response.headers["content-security-policy"]
         with pytest.raises(ValueError):
             delivery.open_preview(url)
+
+        def truncate_before_open(path: Path) -> VerifiedFile:
+            path.write_bytes(b"short")
+            return open_canonical_file(path)
+
+        with monkeypatch.context() as changed:
+            changed.setattr("server.file_delivery.open_canonical_file", truncate_before_open)
+            assert client.get(url).status_code == 404
         Path(record.file_path).unlink()
         assert client.get(url).status_code == 404
         unavailable = delivery.project_message(message)
@@ -1152,6 +1162,24 @@ def test_tool_media_play_from_signed_urls_that_keep_their_kind(tmp_path: Path) -
         beyond = client.get(item["url"], headers={"Range": f"bytes={size}-"})
         assert beyond.status_code == 416
         assert beyond.headers["content-range"] == f"bytes */{size}"
+        suffix = client.get(item["url"], headers={"Range": f"bytes=-{size + 1}"})
+        assert suffix.status_code == 206 and suffix.content == full.content
+        assert suffix.headers["content-range"] == f"bytes 0-{size - 1}/{size}"
+        mixed = client.get(item["url"], headers={"Range": f"bytes=0-3,{size}-"})
+        assert mixed.status_code == 206 and mixed.content == response.content
+        assert client.get(item["url"], headers={"Range": "bytes=4-3"}).status_code == 400
+
+        # A replacement can preserve both size and mtime. A client resuming
+        # the old file must start over instead of appending different bytes.
+        stamp = video.stat().st_mtime_ns
+        replacement = video.with_name("replacement.mp4")
+        replacement.write_bytes(full.content[:-1] + b"X")
+        os.utime(replacement, ns=(stamp, stamp))
+        replacement.replace(video)
+        for validator in (full.headers["etag"], full.headers["last-modified"]):
+            resumed = client.get(item["url"], headers={"Range": "bytes=4-", "If-Range": validator})
+            assert resumed.status_code == 200 and resumed.content == video.read_bytes()
+            assert resumed.headers["etag"] != full.headers["etag"]
 
 
 @pytest.mark.parametrize(
@@ -1243,14 +1271,14 @@ def test_capability_responses_follow_the_open_file_across_an_editor_save(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("end", ["complete", "send_failure", "opening_cancelled"])
+@pytest.mark.parametrize("end", ["complete", "send_failure", "opening_cancelled", "disconnect"])
 async def test_capability_response_owns_its_handle_across_asgi_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str
 ) -> None:
     app = FastAPI()
     register_file_routes(app)
     file = tmp_path / "notes.txt"
-    file.write_bytes(b"draft")
+    file.write_bytes(b"draft" if end != "disconnect" else bytes(1024 * 1024))
     delivery = FileDelivery()
     app.state.file_delivery = delivery
     url = _only_file_url(delivery.project_message(_assistant_payload(file))["content"])
@@ -1266,6 +1294,7 @@ async def test_capability_response_owns_its_handle_across_asgi_exit(
     }
     loop = asyncio.get_running_loop()
     started = asyncio.Event()
+    disconnected = asyncio.Event()
     release = threading.Event()
     handles: list[VerifiedFile] = []
     sent: list[MutableMapping[str, Any]] = []
@@ -1279,12 +1308,15 @@ async def test_capability_response_owns_its_handle_across_asgi_exit(
         return handle
 
     async def receive() -> dict[str, Any]:
-        raise AssertionError("Unexpected request-body read")
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
 
     async def send(message: MutableMapping[str, Any]) -> None:
         if end == "send_failure" and message["type"] == "http.response.body":
             raise OSError("Browser disconnected")
         sent.append(message)
+        if end == "disconnect" and message["type"] == "http.response.body":
+            disconnected.set()
 
     monkeypatch.setattr("server.file_delivery.open_canonical_file", delayed_open)
     if end == "opening_cancelled":
@@ -1305,6 +1337,11 @@ async def test_capability_response_owns_its_handle_across_asgi_exit(
     elif end == "send_failure":
         with pytest.raises(OSError):
             await app(scope, receive, send)
+    elif end == "disconnect":
+        await app(scope, receive, send)
+        assert disconnected.is_set()
+        assert sent[-1]["more_body"]
+        assert sum(len(message.get("body", b"")) for message in sent) < file.stat().st_size
     else:
         await app(scope, receive, send)
         assert [message["type"] for message in sent] == [

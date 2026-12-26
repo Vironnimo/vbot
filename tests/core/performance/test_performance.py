@@ -241,7 +241,7 @@ async def test_recording_requests_are_validated(tmp_path: Path, kwargs: dict) ->
 
 
 @pytest.mark.asyncio
-async def test_spans_are_emitted_only_within_one_recording(
+async def test_measurements_are_emitted_only_within_one_recording(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service = _service(tmp_path)
@@ -249,8 +249,16 @@ async def test_spans_are_emitted_only_within_one_recording(
     monkeypatch.setattr(performance_module, "perf_counter", lambda: now)
     before = measure("test.before", track="t")
     before.__enter__()
-    now += 1
-    service.start_recording()
+    reserve = performance_module.new_recording_id
+
+    def delayed_id(*args: Any, **kwargs: Any) -> str:
+        nonlocal now
+        now += 1
+        return reserve(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(performance_module, "new_recording_id", delayed_id)
+        assert service.start_recording()["elapsed_seconds"] == 0
     now += 1
     before.__exit__(None, None, None)
     across = measure("test.across", track="t")
@@ -260,16 +268,39 @@ async def test_spans_are_emitted_only_within_one_recording(
     record_span("test.late", 90.0, ended=98.0, track="t")
     record_span("test.overlap", 100.0, ended=101.5)
     record_span("test.boundary", 101.0, ended=101.5, track="t")
-    first = await service.stop_recording()
-    now += 1
-    service.start_recording()
+    # Switch captures after the worker has counted the occurrence but before
+    # the public count() call returns.
+    recording = service._recording
+    assert recording is not None
+    add = recording.count
+    counted, release = threading.Event(), threading.Event()
+
+    def pause_after_count(*args: Any, **kwargs: Any) -> None:
+        add(*args, **kwargs)
+        counted.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(recording, "count", pause_after_count)
+    worker = threading.Thread(target=count, args=("test.counter",), kwargs={"track": "t"})
+    worker.start()
+    try:
+        assert counted.wait(5)
+        first = await service.stop_recording()
+        now += 1
+        service.start_recording()
+    finally:
+        release.set()
+        worker.join()
     across.__exit__(None, None, None)
     record_span("test.untracked", now)
     second = await service.stop_recording()
 
     assert [span["name"] for span in _complete_spans(first)] == ["test.inside", "test.boundary"]
     assert set(first["summary"]["metrics"]) == {"test.inside", "test.boundary"}
+    assert first["summary"]["counters"] == {"test.counter": 1}
+    assert [e["name"] for e in _trace_events(first) if e["ph"] == "i"] == ["test.counter"]
     assert _complete_spans(second) == []
+    assert not any(e["ph"] == "i" for e in _trace_events(second))
     assert set(second["summary"]["metrics"]) == {"test.untracked"}
     process_metrics = await _metrics(service)
     assert process_metrics["test.late"]["sum_ms"] == 8000
@@ -571,7 +602,18 @@ async def test_heap_census_counts_types_by_generation_and_reports_growth(
     service = _service(tmp_path)
     monkeypatch.setattr(CensusProbe, "__module__", "census_probe.sample.fixture")
     probe = f"{CensusProbe.__module__}.CensusProbe"
-    generations: list[list[Any]] = [[CensusProbe()], [], [CensusProbe(), []]]
+
+    class GuardedType(type):
+        @override
+        def __getattribute__(cls, name: str) -> Any:
+            if name == "__module__":
+                raise AssertionError("The heap census must not run metaclass hooks")
+            return super().__getattribute__(name)
+
+    class Nested(metaclass=GuardedType):
+        __module__ = "nested_probe"
+
+    generations: list[list[Any]] = [[CensusProbe()], [Nested()], [CensusProbe(), []]]
 
     def list_generation(generation: int) -> list[Any]:
         # A collection between listings could move a probe into a generation
@@ -600,8 +642,8 @@ async def test_heap_census_counts_types_by_generation_and_reports_growth(
     assert first["previous_taken_at"] is None and first["growth"] == []
     assert all(row["change"] is None for row in first["types"] + first["modules"])
     assert second["previous_taken_at"] == first["taken_at"]
-    assert [entry["objects"] for entry in second["generations"]] == [3, 0, 2]
-    assert second["tracked"] == 5
+    assert [entry["objects"] for entry in second["generations"]] == [3, 1, 2]
+    assert second["tracked"] == 6
     assert {"objects", "collections", "collected", "uncollectable"} <= set(second["generations"][0])
     grown = {row["name"]: row for row in second["growth"]}
     # Each tracked object is counted exactly once.
@@ -609,3 +651,4 @@ async def test_heap_census_counts_types_by_generation_and_reports_growth(
     # Modules group types by their first two package segments.
     modules = {row["name"]: row for row in second["modules"]}
     assert modules["census_probe.sample"]["change"] == 2
+    assert modules["nested_probe"] == {"name": "nested_probe", "count": 1, "change": 0}

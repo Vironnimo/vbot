@@ -47,13 +47,20 @@ class _HistoryLine(NamedTuple):
     content: str
     # A wrapped row keeps its trailing spaces: its text continues on the next row.
     wrapped: bool = False
+    wrap_padding: bool = False
 
     @property
     def text(self) -> str:
-        if "\x1b" not in self.content:
-            return self.content
-        plain = _without_sgr(self.content)
+        plain = _without_sgr(self.content) if "\x1b" in self.content else self.content
+        if self.wrap_padding:
+            return plain.removesuffix(" ")
         return plain if self.wrapped else plain.rstrip()
+
+
+def _wrapped_extent(line: Any, columns: int) -> tuple[int, bool]:
+    """Count painted columns before a wrap, excluding space added by a later resize."""
+    end = min(columns, max(line.keys(), default=-1) + 1)
+    return end, end > 0 and line[end - 1].wrap_padding
 
 
 class TerminalEmulator:
@@ -279,13 +286,20 @@ class TerminalEmulator:
         default = screen.default_char
         for row in range(self.rows):
             line = screen.buffer[row]
-            cells = [
-                (column, line[column]) for column in range(self.columns) if line[column] != default
-            ]
+            cells: list[tuple[int, _Cell]] = []
+            for column, char in sorted(line.items()):
+                if column >= self.columns:
+                    break
+                cell = cast(_Cell, char)
+                if cell.wrap_padding:
+                    # A painted filler and a printed space look the same.
+                    cell = cell._replace(wrap_padding=False)
+                if cell != default:
+                    cells.append((column, cell))
             if cells:
                 digest.update(repr((row, cells)).encode("utf-8"))
                 if not has_styles:
-                    has_styles = any(cast(_Cell, cell).has_visible_style() for _, cell in cells)
+                    has_styles = any(cell.has_visible_style() for _, cell in cells)
         return digest.hexdigest(), has_styles
 
     def model_window(
@@ -577,19 +591,26 @@ class TerminalEmulator:
         for y in range(screen.lines):
             line = screen.buffer[y]
             continues = bool(getattr(line, "wrapped", False))
-            rows.append((_render_buffer_line(line, screen.columns, strip=not continues), continues))
+            columns = screen.columns
+            if continues:
+                columns, padding = _wrapped_extent(line, columns)
+                columns -= padding
+            rows.append((_render_buffer_line(line, columns, strip=not continues), continues))
         while rows and not rows[-1][0].strip():
             rows.pop()
         return rows
 
     def _remember_line(self, line: Any) -> None:
         continues = bool(getattr(line, "wrapped", False))
-        screen = self._screen
+        columns = self._screen.columns
+        padding = False
+        if continues:
+            columns, padding = _wrapped_extent(line, columns)
         if any(cell.has_visible_style() for cell in line.values()):
-            content = _ansi_row(line, screen.columns, {}, strip=not continues)
+            content = _ansi_row(line, columns, {}, strip=not continues)
         else:
-            content = _render_buffer_line(line, screen.columns, strip=not continues)
-        self._history.append(_HistoryLine(self._next_line, content, continues))
+            content = _render_buffer_line(line, columns, strip=not continues)
+        self._history.append(_HistoryLine(self._next_line, content, continues, padding))
         # Cells are immutable, but the screen can still mutate their row.
         self._history_cells.append(copy.copy(line))
         self._next_line += 1
@@ -614,7 +635,7 @@ class TerminalEmulator:
         # Otherwise a token drawn on the fresh screen can appear glued to old text.
         if self._history and self._history[-1].wrapped:
             last = self._history[-1]
-            self._history[-1] = last._replace(content=last.content.rstrip(), wrapped=False)
+            self._history[-1] = _HistoryLine(last.number, last.content.rstrip())
             if self._history_cells:
                 self._history_cells[-1].wrapped = False
         # Everything drawn on a cleared screen is new: after input, the

@@ -95,5 +95,8 @@ def _read_stdin_utf8(*, preserve_newlines: bool = False) -> str:
             raise ValueError("Pipe the input into this command when using --json.")
     buffer = getattr(stdin, "buffer", None)
     raw_value = stdin.read() if buffer is None else buffer.read()
-    text = raw_value.decode("utf-8-sig") if isinstance(raw_value, bytes) else str(raw_value)
+    if not isinstance(raw_value, str | bytes):
+        raise OSError("Standard input is unavailable. Pipe the input into this command.")
+    text = raw_value.decode("utf-8") if isinstance(raw_value, bytes) else raw_value
+    text = text.removeprefix("\ufeff")
     return text if preserve_newlines else text.rstrip("\r\n")

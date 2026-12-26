@@ -312,6 +312,9 @@ async def harness(channel_data_directory: Path, monkeypatch: pytest.MonkeyPatch)
         ),
         (_ME, _PASS, {"Auto-Submitted": "auto-replied"}, False, False),
         (_ME, _PASS, {"Precedence": "list"}, False, False),
+        (_ME, _PASS, {"Precedence": "bulk (mailing list)"}, False, False),
+        (_ME, _PASS, {"Auto-Submitted": "no", "auto-submitted": "auto-replied"}, False, False),
+        (_ME, _PASS, {"Precedence": "normal", "precedence": "list"}, False, False),
         ("stranger@example.com", _PASS, {}, False, False),
     ],
     ids=[
@@ -332,6 +335,9 @@ async def harness(channel_data_directory: Path, monkeypatch: pytest.MonkeyPatch)
         "untrusted-before-trusted",
         "auto-reply",
         "list",
+        "bulk-with-comment",
+        "duplicate-auto-submitted",
+        "duplicate-precedence",
         "not-allowed",
     ],
 )
@@ -387,7 +393,9 @@ async def test_no_configured_authentication_server_trusts_no_sender(harness: Har
     "invalid",
     [
         "charset",
+        "invalid_codec",
         "date",
+        "duplicate_date",
         "missing_zone",
         "bad_zone",
         "two_zones",
@@ -401,10 +409,13 @@ async def test_invalid_mail_metadata_does_not_block_later_mail(
     harness: Harness, invalid: str
 ) -> None:
     raw = make_mail(sender="stranger@example.com")
-    if invalid == "charset":
-        raw = raw.replace(b'charset="utf-8"', b"charset=x-vbot-unknown")
+    if invalid in {"charset", "invalid_codec"}:
+        charset = b"x-vbot-unknown" if invalid == "charset" else b"idna"
+        raw = raw.replace(b'charset="utf-8"', b"charset=" + charset)
     elif invalid == "date":
         raw = raw.replace(b"Tue, 27 Oct 2026 10:00:00 +0100", b"Fri, 31 Dec 9999 23:59:59 -1200")
+    elif invalid == "duplicate_date":
+        raw = b"Date: Tue, 27 Oct 2026 11:00:00 +0100\r\n" + raw
     else:
         suffix = {
             "missing_zone": b"",
@@ -419,7 +430,7 @@ async def test_invalid_mail_metadata_does_not_block_later_mail(
     await harness.deliver(raw)
     await harness.deliver(make_mail(message_id="<following@example.com>"))
     assert harness.sink.mails[0].text == "Hello"
-    if invalid != "charset":
+    if invalid not in {"charset", "invalid_codec"}:
         assert harness.sink.mails[0].sent_at is None
     assert len(harness.engine.inbound) == 1
     assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 3)
@@ -524,6 +535,8 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
     assert anonymous.sent_at == invoice.sent_at
     assert anonymous.mailbox_reference == MailboxReference(account_key, 1, 4)
     assert duplicate.mailbox_reference == MailboxReference(account_key, 1, 5)
+    assert duplicate.message_id.endswith(f"@{_CHANNEL}.vbot.invalid>")
+    assert duplicate.receipt_aliases == ("<other@example.org>",)
 
     single = BytesParser(policy=policy.default).parsebytes(
         make_mail(message_id="<scan@example.com>")
@@ -717,6 +730,22 @@ async def test_old_inbox_cursors_replay_unreceipted_uids_only(harness: Harness) 
     await harness.clock.tick()
     assert [facts.message_id for facts, _, _ in harness.engine.inbound] == ["<m1@example.com>"]
     assert harness.state.email.watermark(_CHANNEL, "Inbox") == MailboxWatermark(_ACCOUNT, 1, 3)
+
+
+@pytest.mark.asyncio
+async def test_malformed_message_ids_do_not_merge_different_mails(harness: Harness) -> None:
+    raw = make_mail().replace(b"<m1@example.com>", b"<unknown>")
+    await harness.state.record_received(_CHANNEL, "<legacy>")
+    harness.inbox.add(raw.replace(b"<unknown>", b"<legacy>"))
+    harness.inbox.add(raw)
+    await harness.deliver(raw.replace(b"Hello", b"Another mail"))
+    # Replaying the same UIDs must still deduplicate both mails.
+    harness.state.email.save_watermark(_CHANNEL, "INBOX", MailboxWatermark(_ACCOUNT, 1, 1))
+    await harness.clock.tick()
+    assert [text for _, text, _ in harness.engine.inbound] == [
+        "Subject: Plan\n\nHello",
+        "Subject: Plan\n\nAnother mail",
+    ]
 
 
 @pytest.mark.asyncio
@@ -961,8 +990,46 @@ async def test_replies_thread_and_own_mails_are_skipped(harness: Harness) -> Non
 
     with pytest.raises(ChannelError, match="Buttons"):
         await harness.adapter.send("Pick", _ME, buttons=[[("Yes", "yes")]])
-    with pytest.raises(ChannelConfigError, match="email address"):
-        await harness.adapter.send("Hi", "12345")
+
+
+@pytest.mark.asyncio
+async def test_email_target_identifies_one_recipient(harness: Harness) -> None:
+    await harness.adapter.send("Hi", "mailto:Me%2Btag@Example.com")
+    for invalid in (
+        "12345",
+        "mailto:me@example.com?subject=Hi",
+        "mailto:me@example.com%3Fsubject=Hi",
+        "mailto:me%FF@example.com",
+        "mailto:me%0Atag@example.com",
+    ):
+        with pytest.raises(ChannelConfigError):
+            await harness.adapter.send("Hi", invalid)
+    assert [mail["To"] for mail in harness.sent] == ["me+tag@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_imap_copy_before_smtp_confirmation_never_starts_an_automation(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = asyncio.get_running_loop()
+    copy: asyncio.Future[bytes] = loop.create_future()
+    release = threading.Event()
+
+    def send(settings: EmailSettings, password: str, message: EmailMessage) -> None:
+        loop.call_soon_threadsafe(copy.set_result, message.as_bytes())
+        assert release.wait(5)
+
+    monkeypatch.setattr(harness.adapter, "_send_mail", send)
+    sending = asyncio.create_task(harness.adapter.send("Self-mail", _SETTINGS.address))
+    try:
+        async with asyncio.timeout(2):
+            harness.inbox.add(await copy)
+            await harness.deliver(make_mail(sender="other@example.org"))
+            assert [mail.sender for mail in harness.sink.mails] == ["other@example.org"]
+            assert not harness.engine.inbound
+    finally:
+        release.set()
+        await sending
 
 
 @pytest.mark.asyncio
@@ -1119,11 +1186,13 @@ async def test_idle_downgrade_receives_mail_and_probes_again(
 
 class FakeImapClient:
     capabilities = ("IMAP4REV1", "IDLE")
-    size = 10
+    size = 5
 
     def __init__(self, host: str, port: int, **_kwargs: Any) -> None:
         self.commands: list[tuple[Any, ...]] = []
         self.closed = False
+        self.search: list[bytes | None] = [b"7"]
+        self.body: list[Any] = [(b"7 (UID 7 BODY[] {5}", b"mail!"), b")"]
         FakeImapClient.last = self
 
     def login(self, username: str, password: str) -> None:
@@ -1145,10 +1214,12 @@ class FakeImapClient:
         self.commands.append(("UID", command, *args))
         if command == "SEARCH":
             # "8:*" names the newest mail even when none is above 7.
-            return "OK", [b"7"]
+            return "OK", self.search
         if args[1] == "(RFC822.SIZE)":
             return "OK", [b"7 (UID 7 RFC822.SIZE %d)" % self.size]
-        return "OK", [(b"7 (UID 7 BODY[] {5}", b"mail!"), b")"]
+        if args[1] == "(BODY.PEEK[HEADER])":
+            return "OK", [(b"7 (BODY[HEADER] {5}", b"mail!"), b" UID 7)"]
+        return "OK", self.body
 
     def logout(self) -> None:
         pass
@@ -1176,20 +1247,36 @@ def test_imap_mailbox_reads_without_changing_the_mailbox(monkeypatch: pytest.Mon
     with pytest.raises(IdleRejectedError):
         mailbox.idle(15)
     assert mailbox.status("Entwürfe") == FolderStatus(uid_validity=3, uid_next=8)
+    monkeypatch.setattr(
+        FakeImapClient.last, "status", lambda *_: ("OK", [b"INBOX (UIDNEXT 0 UIDVALIDITY 3)"])
+    )
+    with pytest.raises(ChannelError) as error:
+        mailbox.status("INBOX")
+    assert error.value.retryable
     assert mailbox.select("Entwürfe") == 3
     assert mailbox.uids_after(7) == []
+    FakeImapClient.last.search = [b""]
+    assert mailbox.uids_after(7) == []
+    for invalid in (None, b"8 0", b"8 4294967296"):
+        FakeImapClient.last.search = [invalid]
+        with pytest.raises(ChannelError) as error:
+            mailbox.uids_after(7)
+        assert error.value.retryable
     assert mailbox.fetch(7) == (b"mail!", False)
     FakeImapClient.size = 60 * 1024 * 1024
     try:
         assert mailbox.fetch(7) == (b"mail!", True)
     finally:
-        FakeImapClient.size = 10
+        FakeImapClient.size = 5
 
     commands = FakeImapClient.last.commands
     assert ("SELECT", '"Entw&APw-rfe"', True) in commands
     fetched = [command[3] for command in commands if command[:2] == ("UID", "FETCH")]
     assert fetched == ["(RFC822.SIZE)", "(BODY.PEEK[])", "(RFC822.SIZE)", "(BODY.PEEK[HEADER])"]
     assert not any("STORE" in command for command in commands)
+    FakeImapClient.last.size = 11
+    FakeImapClient.last.body = [rb'7 (BODY[] "UID 9 \"yes\"" UID 7)']
+    assert mailbox.fetch(7) == (b'UID 9 "yes"', False)
 
 
 @pytest.mark.usefixtures("imap_client")
@@ -1198,7 +1285,27 @@ def test_imap_mailbox_reads_without_changing_the_mailbox(monkeypatch: pytest.Mon
     [
         pytest.param(("NO", [b"temporary lookup failure"]), None, id="size-refused"),
         pytest.param(("OK", [b"7 (UID 7)"]), None, id="size-missing"),
+        pytest.param(("OK", [b"7 (UID 8 RFC822.SIZE 5)"]), None, id="size-other-uid"),
         pytest.param(("OK", [None]), None, id="message-gone"),
+        pytest.param(("OK", [b"7 (UID 7 RFC822.SIZE 5)"]), ("OK", [None]), id="moved-after-size"),
+        pytest.param(
+            ("OK", [b"7 (UID 7 RFC822.SIZE 5)"]), ("OK", [b"7 (UID 7)"]), id="body-missing"
+        ),
+        pytest.param(
+            ("OK", [b"7 (UID 7 RFC822.SIZE 5)"]),
+            ("OK", [(b"7 (BODY[] {5}", b"mail!"), b" UID 8)"]),
+            id="body-other-uid",
+        ),
+        pytest.param(
+            ("OK", [b"7 (UID 7 RFC822.SIZE 5)"]),
+            ("OK", [(b"7 (UID 7 BODY[] {5}", b"ma"), b")"]),
+            id="body-truncated",
+        ),
+        pytest.param(
+            ("OK", [b"7 (UID 7 RFC822.SIZE 5)"]),
+            ("OK", [(b"7 (UID 7 BODY[HEADER] {5}", b"mail!"), b")"]),
+            id="body-wrong-section",
+        ),
         pytest.param(
             ("OK", [b"7 (UID 7 RFC822.SIZE 5)"]), ("NO", [(b"meta", b"mail!")]), id="body-refused"
         ),
@@ -1220,7 +1327,7 @@ def test_imap_checks_size_and_requires_a_successful_body_response(
         return body_reply
 
     monkeypatch.setattr(FakeImapClient.last, "uid", fetch)
-    if size_reply == ("OK", [None]):
+    if ("OK", [None]) in (size_reply, body_reply):
         assert mailbox.fetch(7) == (b"", False)
     else:
         with pytest.raises(ChannelError) as raised:

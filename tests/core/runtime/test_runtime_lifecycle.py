@@ -1064,6 +1064,36 @@ async def test_runtime_shutdown_stops_subagent_forwarding_before_cancelling_runs
     assert "cancelled" in Path(activity_path).read_text(encoding="utf-8").lower()
 
 
+@pytest.mark.parametrize("async_close", [False, True])
+def test_shutdown_callbacks_cannot_restart_or_close_the_same_runtime(
+    config: Config, monkeypatch: pytest.MonkeyPatch, async_close: bool
+) -> None:
+    runtime = Runtime(config)
+    released = Mock()
+
+    def close() -> None:
+        with pytest.raises(RuntimeError):
+            runtime.stop()
+        with pytest.raises(RuntimeError):
+            runtime.start()
+        with pytest.raises(RuntimeError):
+            asyncio.run(runtime.aclose())
+
+    async def aclose() -> None:
+        with pytest.raises(RuntimeError):
+            await runtime.aclose()
+
+    monkeypatch.setattr(runtime, "_speech", SimpleNamespace(close=close, aclose=aclose))
+    monkeypatch.setattr(runtime, "_keep_awake", SimpleNamespace(close=released))
+    monkeypatch.setattr(shutdown_module, "drain_debug_traces", AsyncMock())
+    if async_close:
+        asyncio.run(runtime.aclose())
+    else:
+        runtime.stop()
+    released.assert_called_once_with()
+    runtime.stop()
+
+
 # Every shutdown step in dependency order, named after the recording services below.
 _ASYNC_SHUTDOWN = (
     "extension_runtime.quiesce",
@@ -1201,8 +1231,17 @@ class _ShutdownFailureLog(logging.Handler):
             "terminals": TerminalManagerError,
         },
         {"speech": asyncio.CancelledError},
+        {"logging": asyncio.CancelledError},
+        {"shutdown_log": OSError},
     ],
-    ids=["one-early-step", "terminal-trees", "several-steps", "cancelled-step"],
+    ids=[
+        "one-early-step",
+        "terminal-trees",
+        "several-steps",
+        "cancelled-step",
+        "cancelled-logging",
+        "shutdown-log",
+    ],
 )
 async def test_runtime_shutdown_runs_every_step_before_reporting_failures(
     config: Config,
@@ -1214,6 +1253,8 @@ async def test_runtime_shutdown_runs_every_step_before_reporting_failures(
     events: list[object] = []
     service = partial(_recording_service, events=events, failures=failures)
     runtime = Runtime(config)
+    if "shutdown_log" in failures:
+        runtime.logger = Mock(debug=Mock(side_effect=failures["shutdown_log"]))
     fakes: dict[str, object] = {
         "_token_store": service("provider_tokens"),
         "_extension_host_factory": SimpleNamespace(
@@ -1279,15 +1320,16 @@ async def test_runtime_shutdown_runs_every_step_before_reporting_failures(
 
     # An already-cancelled child is a failed step too. Independent services still close.
     expected: list[object] = []
-    for call in (_ASYNC_SHUTDOWN if async_close else _SYNC_SHUTDOWN)[:-1]:
+    if "shutdown_log" in failures:
+        expected.append(("shutdown_log", failures["shutdown_log"]))
+    for call in _ASYNC_SHUTDOWN if async_close else _SYNC_SHUTDOWN:
         expected.append(call)
         failure = failures.get(label := call.partition(".")[0])
         if failure is not None:
             expected.append((label, failure))
-    expected.append("logging.close")
     assert events == expected
     if not errors:
-        assert raised.value.__cause__ is failures["speech"]
+        assert raised.value.__cause__ is next(iter(failures.values()))
     elif len(errors) == 1:
         assert raised.value is errors[0]
     else:

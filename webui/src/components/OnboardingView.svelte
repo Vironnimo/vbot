@@ -28,6 +28,7 @@
     createModelCatalogLoader,
     filterModelSelectOptions,
     parseModelSelectionValue,
+    selectModelValue,
   } from '$lib/modelSelection.js';
   import {
     CORE_ONBOARDING_STEPS,
@@ -71,6 +72,7 @@
   let settingsError = $state('');
   let step = $state('provider');
   let activeAgentId = $state('');
+  let setupReadError = $state('');
   let setupError = $state('');
   let transitioning = $state(false);
   let observedSetup = null;
@@ -93,6 +95,7 @@
   let chosenModel = $state(null);
   // Wait for the initial Agent read before suggesting a Provider and Model.
   let savedAgentModel = $state(null);
+  let agentCreatedAt;
   let showAllModels = $state(false);
   let onlyFree = $state(false);
   let assigning = $state(false);
@@ -162,8 +165,11 @@
         };
       }),
   );
+  let filterFreeModels = $derived(
+    connectedProvider === 'openrouter' && onlyFree,
+  );
   let modelOptions = $derived(
-    onlyFree
+    filterFreeModels
       ? allModelOptions.filter((option) =>
           parseModelSelectionValue(option.value).model.endsWith(':free'),
         )
@@ -212,6 +218,7 @@
     if (!shared || shared === observedSetup) return;
     observedSetup = shared;
     setupRevision += 1;
+    setupReadError = '';
     untrack(() => {
       pendingSharedSetup = shared;
     });
@@ -221,6 +228,8 @@
     if (
       !pendingSharedSetup ||
       transitioning ||
+      autosave.saving ||
+      autosave.prompt ||
       assigning ||
       modalScope ||
       fieldFocused
@@ -228,10 +237,20 @@
       return;
     const shared = pendingSharedSetup;
     pendingSharedSetup = null;
-    untrack(() => applySetup(shared.step, shared.agent_id || targetAgentId));
+    untrack(() => {
+      const revision = setupRevision;
+      const apply = () => {
+        if (!disposed && revision === setupRevision)
+          applySetup(shared.step, shared.agent_id || targetAgentId);
+      };
+      // A step change from another client can also replace an editor.
+      if (step === shared.step) apply();
+      else void autosave.requestTransition(apply);
+    });
   });
 
   function applySetup(next, agentId) {
+    setupReadError = '';
     const changedAgent = agentId !== (activeAgentId || targetAgentId);
     if (changedAgent) {
       modelRequest += 1;
@@ -242,6 +261,7 @@
       connections = [];
       preferredProviderId = '';
       savedAgentModel = null;
+      agentCreatedAt = undefined;
       chosenModel = null;
       onlyFree = false;
       showAllModels = false;
@@ -274,14 +294,15 @@
   });
 
   async function loadInitialSetup() {
-    const request = setupRevision;
+    const request = ++setupRevision;
+    setupReadError = '';
     const isCurrent = () =>
       !disposed && !initialSetup && request === setupRevision;
     try {
       const state = await getSetup();
       if (isCurrent()) pendingSharedSetup = state;
     } catch (error) {
-      if (isCurrent()) setupError = error.message;
+      if (isCurrent()) setupReadError = error.message;
     }
   }
 
@@ -347,6 +368,18 @@
     });
   }
 
+  // Main-menu navigation also replaces the editors. Keep the destination
+  // inside the autosave transition so Retry can resume it.
+  export function leaveFor(open) {
+    return finish(
+      () => {
+        onDismiss();
+        return open();
+      },
+      { saveSelection: false },
+    );
+  }
+
   async function finish(callback = onDismiss, { saveSelection = true } = {}) {
     if (transitioning || assigning || disposed) return;
     return autosave.requestTransition(async () => {
@@ -365,8 +398,7 @@
         setupRevision += 1;
         pendingSharedSetup = null;
         onSetupChange(result);
-        callback();
-        return true;
+        return callback() ?? true;
       } catch (error) {
         if (!disposed) setupError = error.message;
         return false;
@@ -470,8 +502,7 @@
         getAgent(agentId),
       ]);
       if (!result || !isCurrent()) return;
-      savedAgentModel =
-        typeof agent?.model === 'string' ? agent.model.trim() : '';
+      adoptAgent(agent);
       reconcileModelChoice();
     } catch (error) {
       if (isCurrent())
@@ -479,6 +510,19 @@
     } finally {
       if (isCurrent()) loadingModels = false;
     }
+  }
+
+  function adoptAgent(agent) {
+    if (agentCreatedAt && agentCreatedAt !== agent.created_at) {
+      // The same id can now refer to a different Agent.
+      preferredProviderId = '';
+      chosenModel = '';
+      onlyFree = false;
+      showAllModels = false;
+      assignError = t('onboarding.model.reviewSelection');
+    }
+    agentCreatedAt = agent.created_at;
+    savedAgentModel = agent.model?.trim() ?? '';
   }
 
   function reconcileModelChoice() {
@@ -524,16 +568,33 @@
         assignError = t('onboarding.model.reviewSelection');
         return false;
       }
+      const currentModel = current.model?.trim() ?? '';
+      if (
+        (agentCreatedAt && current.created_at !== agentCreatedAt) ||
+        (currentModel !== savedAgentModel && currentModel !== model)
+      ) {
+        adoptAgent(current);
+        assignError = t('onboarding.model.reviewSelection');
+        return false;
+      }
       const baseline = createAgentFormValues(current);
+      // An untouched suggestion must not pin an inherited Model or its route.
+      const unchanged =
+        chosenModel === null &&
+        (currentModel === parseModelSelectionValue(model).model ||
+          selectModelValue(currentModel, allModelOptions) === model);
       const result = normalizeAgentForm(
-        { ...baseline, model },
+        unchanged ? baseline : { ...baseline, model },
         { mode: AGENT_FORM_MODE_EDIT, initialValues: baseline },
       );
       if (!result.isValid) {
         assignError = t('onboarding.model.assignError');
         return false;
       }
-      await updateAgent(result.payload);
+      await updateAgent({
+        ...result.payload,
+        ...(current.created_at && { expected_incarnation: current.created_at }),
+      });
       return !disposed;
     } catch (error) {
       if (!disposed)
@@ -597,7 +658,8 @@
               <button
                 type="button"
                 aria-current={step === id ? 'step' : undefined}
-                disabled={assigning ||
+                disabled={step === id ||
+                  assigning ||
                   transitioning ||
                   (id === 'model' && !connectedProvider)}
                 onclick={() =>
@@ -618,7 +680,10 @@
         </ol>
       </nav>
 
-      <div class="onboarding-panel">
+      <div
+        class="onboarding-panel"
+        inert={transitioning && (step === 'components' || step === 'services')}
+      >
         <header class="onboarding-step-header">
           <h3
             class="onboarding-step-title"
@@ -635,6 +700,17 @@
         {#if setupError}<Banner variant="error" role="alert"
             >{setupError}</Banner
           >{/if}
+
+        {#if setupReadError}
+          <Banner variant="error" role="alert">
+            {setupReadError}
+            <Button
+              variant="secondary"
+              disabled={transitioning}
+              onClick={loadInitialSetup}>{t('onboarding.retry')}</Button
+            >
+          </Banner>
+        {/if}
 
         {#if settingsError}
           <Banner variant="error" role="alert">
@@ -801,7 +877,7 @@
                 disabled={assigning || transitioning}
                 placeholder={t('onboarding.model.placeholder')}
                 searchPlaceholder={t('onboarding.model.searchPlaceholder')}
-                emptyLabel={onlyFree
+                emptyLabel={filterFreeModels
                   ? t('onboarding.model.noFree')
                   : t('onboarding.model.searchEmpty')}
                 ariaLabel={t('onboarding.model.label')}

@@ -8,6 +8,7 @@ double; their own contracts live in ``tests/core/runtime/test_runtime_shared_ski
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import threading
@@ -21,7 +22,7 @@ import httpx
 import pytest
 import respx
 
-from core.agents import AgentNotFoundError
+from core.agents import AgentNotFoundError, AgentStore
 from core.skills import SkillPolicyError
 from core.skills._history import SkillHistory, SkillRevision
 from core.skills.authoring import SkillAuthoringService
@@ -216,9 +217,30 @@ async def test_authoring_writes_the_scope_and_refreshes_it_live(tmp_path: Path, 
     provenance = SkillRegistry.load(root).get("demo").metadata["vbot"]
     listed = await rpc_result(state, "skill.read", scope=scope)
     # A document without a description is accepted with a warning; the body describes it.
+    document = package / "SKILL.md"
+    original = document.read_text(encoding="utf-8")
+    inspected = hashlib.sha256(original.encode()).hexdigest()
+    document.write_bytes(original.replace("\n", "\r\n").encode())
     edited = await rpc_result(
-        state, "skill.update", scope=scope, name="demo", content="---\nname: demo\n---\n\nbody\n"
+        state,
+        "skill.update",
+        scope=scope,
+        name="demo",
+        content="---\nname: demo\n---\n\nbody\n",
+        expected_content_revision=inspected,
     )
+    saved = document.read_text(encoding="utf-8")
+    assert edited["content_revision"] == hashlib.sha256(saved.encode()).hexdigest()
+    stale = await rpc_error(
+        state,
+        "skill.update",
+        scope=scope,
+        name="demo",
+        content=original,
+        expected_content_revision=inspected,
+    )
+    assert stale["code"] == "invalid_request" and "changed" in stale["message"]
+    assert document.read_text(encoding="utf-8") == saved
     edited_description = SkillRegistry.load(root).get("demo").description
     await rpc_result(
         state,
@@ -513,6 +535,36 @@ async def test_skill_revert_reports_conflicts_and_resumes_the_pending_revisions(
 
 
 @pytest.mark.asyncio
+async def test_private_skill_writes_stay_with_the_selected_agent(
+    tmp_path: Path, current_format_data_directory: None
+) -> None:
+    state = _state(tmp_path)
+    state.runtime.agents = agents = AgentStore(tmp_path)
+    try:
+        original = agents.create("builder")
+        with agents.archive_files("builder", tmp_path / "archived"):
+            pass
+        replacement = agents.create("builder")
+        scope = "agent:builder"
+        for method, arguments in (
+            ("skill.create", {"name": "demo", "content": _skill_md()}),
+            ("skill.set_pinned", {"name": "demo", "pinned": True}),
+            ("skill.install", {"source": str(_package(tmp_path, "another"))}),
+        ):
+            stale = await rpc_error(
+                state, method, scope=scope, **arguments, expected_incarnation=original.created_at
+            )
+            assert stale["code"] == "agent_not_found"
+            await rpc_result(
+                state, method, scope=scope, **arguments, expected_incarnation=replacement.created_at
+            )
+        assert resource_changes(state) == [{"kind": "skills"}] * 3
+        assert state.runtime.invalidated == ["builder", "builder"]
+    finally:
+        agents.close()
+
+
+@pytest.mark.asyncio
 async def test_install_preview_writes_and_refreshes_nothing(tmp_path: Path) -> None:
     state = _state(tmp_path)
     source = _package(tmp_path)
@@ -570,6 +622,20 @@ async def test_install_preview_writes_and_refreshes_nothing(tmp_path: Path) -> N
             False,
         ),
         # Installation flags are checked before the source is read.
+        (
+            "skill.install",
+            {"scope": "global", "source": _REMOTE_SOURCE, "expected_incarnation": "stale"},
+            "invalid_request",
+            "",
+            False,
+        ),
+        (
+            "skill.install",
+            {"scope": "agent:builder", "source": _REMOTE_SOURCE, "expected_incarnation": None},
+            "invalid_request",
+            "expected_incarnation",
+            False,
+        ),
         (
             "skill.install",
             {"scope": "agent:ghost", "source": _REMOTE_SOURCE},

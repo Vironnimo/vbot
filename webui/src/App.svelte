@@ -358,6 +358,7 @@
   let appController;
 
   let terminalsView = $state();
+  let onboardingView = $state();
 
   // Settings is unmounted when another main view opens. Keep its reading
   // anchor in the long-lived App shell so a normal tab return resumes exactly
@@ -564,6 +565,8 @@
         ? navigator.navigate('cron', [])
         : navigator.open(viewId);
     if (setup.onboardingActive) {
+      if (onboardingView) return onboardingView.leaveFor(open);
+      // Still loading the guide, or its import failed.
       return setup
         .dismissOnboarding()
         .then(open)
@@ -978,6 +981,7 @@
       <LazyContent load={loadOnboardingView}>
         {#snippet children(Component)}
           <Component
+            bind:this={onboardingView}
             {providerAuthEvent}
             {modelsRefreshToken}
             initialSetup={setup.state}

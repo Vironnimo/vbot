@@ -74,14 +74,6 @@ def _is_reasoning_item(item: Any) -> bool:
     return isinstance(item, Mapping) and item.get("type") == "reasoning"
 
 
-def _function_call_id(item: Mapping[str, Any]) -> str:
-    call_id = _non_empty_string_or_none(item.get("call_id"))
-    if call_id is not None:
-        return call_id
-    item_id = _non_empty_string_or_none(item.get("id"))
-    return item_id if item_id is not None else "tool_call_0"
-
-
 def _function_mapping(item: Mapping[str, Any]) -> Mapping[str, Any] | None:
     function = item.get("function")
     return function if isinstance(function, Mapping) else None

@@ -799,9 +799,10 @@ class ArchiveService:
     ) -> PurgeOutcome:
         """Delete entries permanently: their Sessions, payload trees and the entries.
 
-        Give ``entry_ids`` or ``all_matching``. With ``entry_ids``, an unknown id
-        refuses the whole call with ``ArchiveEntryNotFoundError`` and an entry
-        that is neither ``archived`` nor ``purging`` with ``ArchiveEntryBusyError``,
+        Give ``entry_ids`` or ``all_matching``. Giving both raises ``ValueError``.
+        An unknown id in ``entry_ids`` refuses the whole call with
+        ``ArchiveEntryNotFoundError`` and an entry that is neither ``archived``
+        nor ``purging`` with ``ArchiveEntryBusyError``,
         before anything is deleted; ``all_matching`` skips such entries and keeps
         ``archived`` entries that may hold the user's folders, reported as kept:
         only naming one deletes it. Recorded
@@ -815,6 +816,8 @@ class ArchiveService:
         between that check and the purge is reported skipped (still held, nothing
         deleted) or gone (no longer in the archive).
         """
+        if entry_ids and all_matching is not None:
+            raise ValueError("Specify either archive entry ids or a bulk purge filter")
         entries, kept = await self._services.sessions.run_async(
             self._purge_targets, entry_ids, all_matching
         )

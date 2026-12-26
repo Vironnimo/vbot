@@ -8,7 +8,7 @@ import logging
 import os
 import re
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Mapping
-from contextlib import aclosing, asynccontextmanager, contextmanager
+from contextlib import ExitStack, aclosing, asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast, override
 
@@ -32,6 +32,7 @@ from core.utils.version import is_packaged_app
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 from server._app_lifecycle import (
     _app_chat_runs,
+    _event_unsubscribers,
     _fire_extension_startup,
     _initialize_app_state,
     _shutdown_device_flow_engine,
@@ -43,21 +44,6 @@ from server._app_lifecycle import (
     _shutdown_statistics_warmup,
     _start_speech_preload,
     _start_statistics_warmup,
-    _unregister_archive_change_bridge,
-    _unregister_calendar_change_bridge,
-    _unregister_command_status_bridge,
-    _unregister_computer_change_bridge,
-    _unregister_cron_change_bridge,
-    _unregister_external_status_change_bridge,
-    _unregister_model_catalog_change_bridge,
-    _unregister_portal_change_bridge,
-    _unregister_recall_index_status_bridge,
-    _unregister_run_event_bridge,
-    _unregister_session_activity_bridge,
-    _unregister_session_completion_read_bridge,
-    _unregister_session_title_bridge,
-    _unregister_skill_change_bridge,
-    _unregister_terminal_change_bridge,
 )
 from server._bind import ServerBindState, _resolve_server_bind, _runtime_config
 from server._computer_socket import serve_computer_socket
@@ -257,6 +243,7 @@ def create_app(
         from server._log_sources import build_log_viewer
 
         server_logger = logging.getLogger("vbot.server.app")
+        runtime_bindings = ExitStack()
         state_initialized = False
         access_started = False
         log_viewer = None
@@ -269,6 +256,7 @@ def create_app(
             _initialize_app_state(
                 app,
                 app_runtime,
+                runtime_bindings=runtime_bindings,
                 server_bind=resolved_server_bind,
                 server_hosts=access_service.server_hosts,
                 log_viewer=log_viewer,
@@ -342,15 +330,26 @@ def create_app(
 
             async def close() -> None:
                 services_stopped_cleanly = True
+                closing = asyncio.current_task()
+                interrupted: asyncio.CancelledError | None = None
 
                 @contextmanager
                 def cleanup_step() -> Iterator[None]:
-                    nonlocal services_stopped_cleanly
+                    nonlocal services_stopped_cleanly, interrupted
                     try:
                         yield
-                    except Exception:
+                    except (Exception, asyncio.CancelledError) as error:
                         services_stopped_cleanly = False
-                        server_logger.exception("Server application cleanup failed")
+                        # A cancelled child is a failed step. Defer cancellation of
+                        # cleanup itself until every owner and on_stopped have run.
+                        if (
+                            isinstance(error, asyncio.CancelledError)
+                            and closing is not None
+                            and closing.cancelling()
+                        ):
+                            interrupted = error
+                        else:
+                            server_logger.exception("Server application cleanup failed")
 
                 try:
                     server_logger.debug("Server application stopping")
@@ -372,27 +371,9 @@ def create_app(
                             await app.state.activity.aclose()
                         with cleanup_step():
                             await app.state.update_availability.aclose()
+                    for unsubscribe in _event_unsubscribers(app.state):
                         with cleanup_step():
-                            app.state.usage_unsubscribe()
-                        for unregister in (
-                            _unregister_run_event_bridge,
-                            _unregister_session_activity_bridge,
-                            _unregister_session_title_bridge,
-                            _unregister_session_completion_read_bridge,
-                            _unregister_cron_change_bridge,
-                            _unregister_calendar_change_bridge,
-                            _unregister_archive_change_bridge,
-                            _unregister_skill_change_bridge,
-                            _unregister_model_catalog_change_bridge,
-                            _unregister_external_status_change_bridge,
-                            _unregister_terminal_change_bridge,
-                            _unregister_computer_change_bridge,
-                            _unregister_portal_change_bridge,
-                            _unregister_command_status_bridge,
-                            _unregister_recall_index_status_bridge,
-                        ):
-                            with cleanup_step():
-                                unregister(app.state)
+                            unsubscribe()
                     if log_viewer is not None:
                         with cleanup_step():
                             await _shutdown_log_viewer(log_viewer, server_logger)
@@ -413,13 +394,17 @@ def create_app(
                         with cleanup_step():
                             await access_service.close()
                 finally:
-                    runtime_stopped_cleanly = await _shutdown_runtime(app_runtime)
-                    if state_initialized:
-                        with cleanup_step():
-                            app.state.extension_services_unbind()
+                    runtime_stopped_cleanly = False
+                    with cleanup_step():
+                        runtime_stopped_cleanly = await _shutdown_runtime(app_runtime)
+                    # Extensions can still publish while their Runtime is closing.
+                    with cleanup_step():
+                        runtime_bindings.close()
                     if on_stopped is not None:
                         with cleanup_step():
                             on_stopped(runtime_stopped_cleanly and services_stopped_cleanly)
+                if interrupted is not None:
+                    raise interrupted
 
             await settle_before_cancelling(close())
 

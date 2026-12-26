@@ -26,7 +26,6 @@ from core.providers._responses_values import (
     RESPONSES_ERROR_EVENTS,
     RESPONSES_INCOMPLETE_EVENTS,
     _function_call_arguments,
-    _function_call_id,
     _function_call_name,
     _joined_or_none,
     _non_empty_string_or_none,
@@ -130,6 +129,51 @@ class _ReasoningPart:
         return visible
 
 
+@dataclass(eq=False)
+class _StreamCall:
+    """One Tool Call, even when its call_id arrives after its first fragment."""
+
+    call_id: str | None
+    item_id: str | None
+    fallback_id: str
+    slot: int | None
+    finished: bool = False
+    name: str = ""
+    arguments: StringIO = field(default_factory=StringIO)
+    arguments_started: bool = False
+    pending_replay: bool = False
+    emitted_id: str | None = None
+
+    @property
+    def id(self) -> str:
+        return self.call_id or self.item_id or self.fallback_id
+
+    def identity(self) -> dict[str, Any]:
+        # Chat tracks provisional Calls by slot and adopts the Provider id
+        # while the Call is pending, even on a fragment with no new arguments.
+        if self.slot is not None:
+            return {"id": self.id, "slot": self.slot}
+        return {"id": self.id}
+
+    def record_snapshot(self, snapshot: str) -> str:
+        """Only an extension can add bytes. Never append a restated JSON value."""
+        if not snapshot.startswith(self.arguments.getvalue()):
+            return ""
+        suffix = snapshot[self.arguments.tell() :]
+        self.arguments.write(suffix)
+        return suffix
+
+    def append_arguments(self, delta: str) -> str:
+        # Only the first delta can restate an output_item.added snapshot.
+        # Later fragments can repeat any bytes, even a complete JSON value.
+        first = not self.arguments_started
+        self.arguments_started = True
+        if first and delta.startswith(self.arguments.getvalue()):
+            return self.record_snapshot(delta)
+        self.arguments.write(delta)
+        return delta
+
+
 @dataclass
 class ResponsesStreamState:
     """State needed to normalize one Responses SSE stream."""
@@ -146,13 +190,11 @@ class ResponsesStreamState:
     on_metadata_headers: Callable[[Iterable[tuple[str, object]]], None] | None = None
     on_error_status: HttpErrorStatusHandler | None = None
     classify_rejection: RejectionClassifier | None = None
-    tool_call_ids_by_output_index: dict[int, str] = field(default_factory=dict)
-    item_id_to_call_id: dict[str, str] = field(default_factory=dict)
-    tool_call_order: list[str] = field(default_factory=list)
-    emitted_tool_names: dict[str, str] = field(default_factory=dict)
-    emitted_tool_arguments: dict[str, StringIO] = field(default_factory=dict)
-    pending_replay_arguments: set[str] = field(default_factory=set)
-    started_tool_argument_deltas: set[str] = field(default_factory=set)
+    tool_calls: list[_StreamCall] = field(default_factory=list)
+    calls_by_index: dict[int, _StreamCall] = field(default_factory=dict)
+    calls_by_item: dict[str, _StreamCall] = field(default_factory=dict)
+    calls_by_id: dict[str, _StreamCall] = field(default_factory=dict)
+    incomplete_calls: set[_StreamCall] = field(default_factory=set)
     emitted_output_text: StringIO = field(default_factory=StringIO)
     output_sections: dict[tuple[int | None, int], StringIO] = field(default_factory=dict)
     open_output_section: tuple[int | None, int] | None = None
@@ -174,18 +216,12 @@ class ResponsesStreamState:
     def normalized_response(self) -> dict[str, Any]:
         """Return canonical assistant fields accumulated across the SSE stream."""
         tool_calls: list[dict[str, Any]] = []
-        known_tool_ids = [
-            *self.tool_call_order,
-            *self.emitted_tool_names,
-            *self.emitted_tool_arguments,
-        ]
-        for position, tool_call_id in enumerate(dict.fromkeys(known_tool_ids)):
-            arguments = self.emitted_tool_arguments.get(tool_call_id)
+        for position, call in enumerate(self.tool_calls):
             tool_calls.extend(
                 normalize_tool_call_candidates(
-                    tool_call_id=tool_call_id,
-                    name=self.emitted_tool_names.get(tool_call_id),
-                    arguments=arguments.getvalue() if arguments is not None else None,
+                    tool_call_id=call.id,
+                    name=call.name,
+                    arguments=call.arguments.getvalue() or None,
                     fallback_id=f"tool_call_{position}",
                 )
             )
@@ -299,7 +335,14 @@ def normalize_responses_stream_event(
     """
 
     event_type = _event_type(event_name, event_data)
+    defer_calls = bool(state.incomplete_calls)
     deltas = _stream_event_deltas(event_type, event_data, state)
+    if defer_calls or (state.tool_calls and state.completed_response is not None):
+        # A later fragment cannot confirm an explicitly unfinished Call.
+        # Fragments from a terminal snapshot must also wait for its outcome.
+        for delta in deltas:
+            if delta["type"] in {"tool_call_delta", "content_delta", "reasoning_delta"}:
+                delta["defer_tool_calls"] = True
     if any(delta["type"] != "reasoning_meta" for delta in deltas):
         held, state.held_reasoning_meta = state.held_reasoning_meta, []
         state.silent_reasoning_items = 0
@@ -676,6 +719,51 @@ def _snapshot_reasoning_deltas(
     return deltas
 
 
+def _stream_call(
+    state: ResponsesStreamState,
+    *,
+    index: int | None,
+    item_id: str | None,
+    call_id: str | None,
+) -> _StreamCall:
+    """Match fragments and snapshots, including a late Provider call_id."""
+    call = state.calls_by_id.get(call_id) if call_id else None
+    if call is None and item_id:
+        call = state.calls_by_item.get(item_id)
+        if call is None and not call_id:
+            call = state.calls_by_id.get(item_id)
+    if call is None and index is not None:
+        indexed = state.calls_by_index.get(index)
+        if indexed is not None and (
+            (not item_id or not indexed.item_id or item_id == indexed.item_id)
+            and (not call_id or not indexed.call_id)
+        ):
+            call = indexed
+    if call is None:
+        position = index if index is not None else len(state.tool_calls)
+        call = _StreamCall(
+            call_id=call_id,
+            item_id=item_id,
+            fallback_id=f"tool_call_{position}",
+            slot=None if call_id else len(state.tool_calls),
+        )
+        state.tool_calls.append(call)
+    if item_id:
+        call.item_id = item_id
+        state.calls_by_item[item_id] = call
+    if call_id and (not call.call_id or call.call_id == call_id):
+        call.call_id = call_id
+        state.calls_by_id[call_id] = call
+    if index is not None:
+        state.calls_by_index[index] = call
+    return call
+
+
+def _sole_pending_call_index(state: ResponsesStreamState) -> int | None:
+    indices = [index for index, call in state.calls_by_index.items() if not call.finished]
+    return indices[0] if len(indices) == 1 else None
+
+
 def _function_arguments_delta(
     event_data: Mapping[str, Any],
     state: ResponsesStreamState,
@@ -685,40 +773,33 @@ def _function_arguments_delta(
     delta = event_data.get("arguments" if snapshot else "delta")
     if not isinstance(delta, str) or not delta:
         return []
-    arguments_delta: str | None
+    index = _output_index(event_data, state)
+    item_id = _non_empty_string_or_none(event_data.get("item_id"))
+    call_id = _non_empty_string_or_none(event_data.get("call_id"))
+    if index is None and not item_id and not call_id:
+        index = _sole_pending_call_index(state)
     if snapshot:
         # A completed argument string can fill a gap on an existing item.
         # It neither declares a new Call nor authorizes dispatch on its own.
-        index = _output_index(event_data, state)
         item = state.output_items_by_index.get(index) if index is not None else None
         if not item or item.get("type") != "function_call":
             return []
-        tool_call_id = _function_call_id(item)
         if "item_id" in event_data and event_data["item_id"] != item.get("id"):
             return []
-        if "call_id" in event_data and event_data["call_id"] != tool_call_id:
+        if "call_id" in event_data and item.get("call_id") and call_id != item["call_id"]:
             return []
-        arguments_delta = _record_tool_argument_snapshot(tool_call_id, delta, state)
-        if arguments_delta is None:
-            return []
-    else:
-        tool_call_id = _stream_tool_call_id(event_data, state)
-        # Only an initial item snapshot may overlap the first argument event.
-        # Subsequent delta events are fragments, even when their bytes happen to
-        # equal (or start with) everything accumulated so far.
-        if tool_call_id in state.started_tool_argument_deltas:
-            state.emitted_tool_arguments[tool_call_id].write(delta)
-            arguments_delta = delta
-        else:
-            arguments_delta = _first_tool_argument_delta(tool_call_id, delta, state)
-            state.started_tool_argument_deltas.add(tool_call_id)
+    if index is None and not item_id and not call_id:
+        index = 0
+    call = _stream_call(state, index=index, item_id=item_id, call_id=call_id)
+    arguments_delta = call.record_snapshot(delta) if snapshot else call.append_arguments(delta)
     # If no newer item snapshot arrives, replay uses these streamed arguments.
-    state.pending_replay_arguments.add(tool_call_id)
-    if arguments_delta is None:
+    call.pending_replay = True
+    if not arguments_delta and call.emitted_id == call.id:
         return []
+    call.emitted_id = call.id
     result: dict[str, Any] = {
         "type": "tool_call_delta",
-        "id": tool_call_id,
+        **call.identity(),
         "name_delta": "",
         "arguments_delta": arguments_delta,
     }
@@ -737,7 +818,7 @@ def _output_item_event_deltas(
     item = event_data.get("item")
     if not isinstance(item, Mapping):
         return []
-    item_index = _record_stream_output_item(event_data, item, state)
+    item_index = _record_stream_output_item(event_data, item, state, item_done=item_done)
     if item_done and item.get("type") == "message":
         event_data = {**event_data, "output_index": item_index}
         # A later item can start streaming before the response's final
@@ -763,85 +844,47 @@ def _output_item_event_deltas(
         return reasoning_deltas
     if item.get("type") != "function_call":
         return []
-    tool_call_id = _function_call_id(item)
-    state.pending_replay_arguments.discard(tool_call_id)
-    _remember_stream_tool_call_id(event_data, tool_call_id, state)
-    item_own_id = _non_empty_string_or_none(item.get("id"))
-    if item_own_id is not None and item_own_id != tool_call_id:
-        state.item_id_to_call_id[item_own_id] = tool_call_id
+    call = _stream_call(
+        state,
+        index=item_index,
+        item_id=_non_empty_string_or_none(item.get("id")),
+        call_id=_non_empty_string_or_none(item.get("call_id")),
+    )
+    call.finished |= item_done
+    call.pending_replay = False
     deltas: list[dict[str, Any]] = []
     name = _function_call_name(item)
     arguments = _function_call_arguments(item)
     name_delta = ""
-    arguments_delta: str | None = None
-    if isinstance(name, str) and name and tool_call_id not in state.emitted_tool_names:
-        name_delta = name
-        state.emitted_tool_names[tool_call_id] = name
+    arguments_delta = ""
+    if name and not call.name:
+        name_delta = call.name = name
     # A structured value is a whole snapshot. An initial {} can be a
     # placeholder for text still to come, so wait for the final item.
     if arguments is not None and not isinstance(arguments, str) and (item_done or backfill):
         arguments = _serialize_tool_arguments(arguments)
     if isinstance(arguments, str) and arguments:
-        arguments_delta = _record_tool_argument_snapshot(tool_call_id, arguments, state)
-    if name_delta or arguments_delta:
+        arguments_delta = call.record_snapshot(arguments)
+    # Even a completed empty attempt needs a correlated rejection in Chat.
+    if name_delta or arguments_delta or ((item_done or backfill) and call.emitted_id != call.id):
+        call.emitted_id = call.id
         tool_delta: dict[str, Any] = {
             "type": "tool_call_delta",
-            "id": tool_call_id,
+            **call.identity(),
             "name_delta": name_delta,
-            "arguments_delta": arguments_delta or "",
+            "arguments_delta": arguments_delta,
         }
         if (item_done or backfill) and arguments_delta:
             tool_delta["streamed"] = False
         deltas.append(tool_delta)
-    if item_done and item.get("status") == "completed":
-        deltas.append({"type": "tool_call_done", "id": tool_call_id})
+    if (item_done or backfill) and item.get("status") == "completed":
+        state.incomplete_calls.discard(call)
+        if item_done:
+            deltas.append({"type": "tool_call_done", **call.identity()})
+    elif item_done and "status" in item:
+        # Advancing past an explicitly unfinished Call cannot release it.
+        state.incomplete_calls.add(call)
     return deltas
-
-
-def _first_tool_argument_delta(
-    tool_call_id: str,
-    delta: str,
-    state: ResponsesStreamState,
-) -> str | None:
-    """Reconcile a call's first argument event with its initial item snapshot.
-
-    ``output_item.added`` may already carry the start of the arguments. The
-    first delta event then either restates that start, possibly with more, or
-    continues it as an ordinary fragment.
-    """
-
-    parts = state.emitted_tool_arguments.get(tool_call_id)
-    if parts is not None and not delta.startswith(parts.getvalue()):
-        parts.write(delta)
-        return delta
-    return _record_tool_argument_snapshot(tool_call_id, delta, state)
-
-
-def _record_tool_argument_snapshot(
-    tool_call_id: str,
-    snapshot: str,
-    state: ResponsesStreamState,
-) -> str | None:
-    """Return the part of a whole-arguments snapshot that no delta has emitted yet.
-
-    Output items carry a call's arguments as a whole: ``output_item.added`` their
-    start (often nothing), ``output_item.done`` and the terminal output the
-    complete text. A snapshot that extends the emitted arguments contributes its
-    missing suffix. Any other snapshot adds nothing: it restates the emitted
-    arguments, possibly spelled differently (whitespace, escaping, key order),
-    and appended it would turn one call into consecutive argument values that
-    expand into duplicate sibling calls. Emitted deltas cannot be taken back,
-    so where a snapshot contradicts them the streamed arguments stand.
-    """
-
-    parts = state.emitted_tool_arguments.get(tool_call_id)
-    if parts is None:
-        parts = state.emitted_tool_arguments[tool_call_id] = StringIO()
-    if not snapshot.startswith(parts.getvalue()):
-        return None
-    suffix = snapshot[parts.tell() :]
-    parts.write(suffix)
-    return suffix or None
 
 
 def _completed_event_deltas(
@@ -863,7 +906,10 @@ def _completed_event_deltas(
     state.completed_response = dict(response)
     deltas: list[dict[str, Any]] = []
     completed_output_items = _response_output_items(response.get("output"))
-    output_items = completed_output_items or _ordered_stream_output_items(state)
+    # Retained snapshots keep their real output indices, including gaps.
+    # Replaying a compacted list must not create additional id-less Calls.
+    retained_items = {} if completed_output_items else _ordered_stream_output_items(state)
+    output_items = completed_output_items or list(retained_items.values())
     content = _joined_or_none(_extract_output_text_parts(output_items))
     emitted = state.emitted_output_text.getvalue()
     # A nonempty response_output supersedes canonical Assistant text on replay.
@@ -900,7 +946,8 @@ def _completed_event_deltas(
     if usage is not None:
         state.usage = dict(usage)
         deltas.append({"type": "usage", **usage})
-    for output_index, item in enumerate(output_items):
+    tool_items = enumerate(output_items) if completed_output_items else retained_items.items()
+    for output_index, item in tool_items:
         if item.get("type") == "function_call":
             deltas.extend(
                 _output_item_event_deltas(
@@ -909,12 +956,6 @@ def _completed_event_deltas(
                     backfill=True,
                 )
             )
-    if _stream_has_tool_calls(state):
-        # These fragments and the finish arrived together. Moving from one
-        # fragment to the next cannot confirm an earlier call's completion.
-        for delta in deltas:
-            if delta["type"] in {"tool_call_delta", "content_delta", "reasoning_delta"}:
-                delta["defer_tool_calls"] = True
     deltas.append({"type": "finish", "reason": _responses_finish_reason(response, state)})
     return deltas
 
@@ -934,18 +975,19 @@ def _with_streamed_messages(
     }
 
     if terminal:
-        # Insert only missing message slots. The terminal items stay verbatim
-        # and must still agree with every observed snapshot at its original index.
+        # Keep the terminal slots aligned with every observed snapshot.
         slots: list[Mapping[str, Any] | None] = list(items)
         anchors: dict[int, Mapping[str, Any]] = dict(state.output_items_by_index)
         for position in sorted(sections):
             # The terminal message can add metadata or finish an empty
             # placeholder. Match the text and identity before inserting a gap.
             slot = slots[position] if position < len(slots) else None
-            if slot is not None and _matches_text_slot(slot, sections[position], position, state):
-                anchors[position] = slot
-                del sections[position]
-                continue
+            if slot is not None:
+                matched = _match_text_slot(slot, sections[position], position, state)
+                if matched is not None:
+                    slots[position] = anchors[position] = matched
+                    del sections[position]
+                    continue
             observed = anchors.get(position)
             if observed is not None:
                 if observed.get("type") != "message":
@@ -997,38 +1039,59 @@ def _with_streamed_messages(
     return replay
 
 
-def _matches_text_slot(
+def _match_text_slot(
     slot: Mapping[str, Any],
     text: str,
     position: int,
     state: ResponsesStreamState,
-) -> bool:
-    if (
-        slot.get("type") != "message"
-        or "".join(_message_output_text_parts(slot.get("content"))) != text
-    ):
-        return False
+) -> Mapping[str, Any] | None:
+    if slot.get("type") != "message":
+        return None
     slot_id = slot.get("id")
-    observed = state.output_items_by_index.get(position)
-    if observed is not None:
-        if observed.get("type") != "message":
-            return False
-        observed_text = "".join(_message_output_text_parts(observed.get("content")))
-        if observed_text and observed_text != text:
-            return False
-        if observed.get("id") and observed["id"] != slot_id:
-            return False
     # A sibling can have exactly the same text and its own known index.
-    return not any(
+    if any(
         index != position and (item == slot or (slot_id and item.get("id") == slot_id))
         for index, item in state.output_items_by_index.items()
-    )
+    ):
+        return None
+    observed = state.output_items_by_index.get(position)
+    observed_text = ""
+    if observed is not None:
+        if observed.get("type") != "message":
+            return None
+        observed_text = "".join(_message_output_text_parts(observed.get("content")))
+        if not text.startswith(observed_text):
+            return None
+        if observed.get("id") and observed["id"] != slot_id:
+            return None
+    content = slot.get("content")
+    terminal_text = "".join(_message_output_text_parts(content))
+    if terminal_text == text:
+        return slot
+    # A partial terminal snapshot can shorten even the same message. Require
+    # its identity and a prefix before restoring the missing text in place.
+    if not (
+        slot_id and observed and observed.get("id") == slot_id and text.startswith(terminal_text)
+    ):
+        return None
+    if observed_text == text:
+        return {**slot, "content": observed["content"]}
+    if not content:
+        return {**slot, "content": [{"type": "output_text", "text": text}]}
+    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], Mapping):
+        block = content[0]
+        if block.get("type") in ("output_text", "text", "refusal"):
+            field_name = "refusal" if block["type"] == "refusal" else "text"
+            return {**slot, "content": [{**block, field_name: text}]}
+    return None
 
 
 def _record_stream_output_item(
     event_data: Mapping[str, Any],
     item: Mapping[str, Any],
     state: ResponsesStreamState,
+    *,
+    item_done: bool,
 ) -> int:
     output_index = event_data.get("output_index")
     if isinstance(output_index, int) and not isinstance(output_index, bool) and output_index >= 0:
@@ -1042,6 +1105,18 @@ def _record_stream_output_item(
                 state.output_items_by_index[existing_index] = dict(item)
                 return existing_index
     next_index = max(state.output_items_by_index, default=-1) + 1
+    if item_done and item.get("type") == "function_call":
+        # A gateway may omit both the index and ids on the opening item.
+        pending = _sole_pending_call_index(state)
+        if pending is not None:
+            call = state.calls_by_index[pending]
+            name = _function_call_name(item)
+            if (
+                not call.item_id
+                and not call.call_id
+                and (not call.name or not name or call.name == name)
+            ):
+                next_index = pending
     if item.get("type") == "message":
         # Match a final snapshot to a delta-only slot even when preceding
         # indices are missing. Never collapse two completed sibling messages.
@@ -1065,19 +1140,19 @@ def _record_stream_output_item(
     return next_index
 
 
-def _ordered_stream_output_items(state: ResponsesStreamState) -> list[Mapping[str, Any]]:
-    items: list[Mapping[str, Any]] = []
+def _ordered_stream_output_items(state: ResponsesStreamState) -> dict[int, Mapping[str, Any]]:
+    items: dict[int, Mapping[str, Any]] = {}
     for index in sorted(state.output_items_by_index):
         item = state.output_items_by_index[index]
         if item.get("type") == "function_call":
-            call_id = _function_call_id(item)
-            if call_id in state.pending_replay_arguments:
-                arguments = state.emitted_tool_arguments[call_id].getvalue()
+            call = state.calls_by_index[index]
+            if call.pending_replay:
+                arguments = call.arguments.getvalue()
                 item = {**item, "arguments": arguments}
                 function = item.get("function")
                 if isinstance(function, Mapping):
                     item["function"] = {**function, "arguments": arguments}
-        items.append(item)
+        items[index] = item
     return items
 
 
@@ -1111,15 +1186,9 @@ def _responses_finish_reason(
     state: ResponsesStreamState | None = None,
 ) -> TerminalOutcome:
     return responses_terminal_outcome(
-        response, has_tool_calls=state is not None and _stream_has_tool_calls(state)
-    )
-
-
-def _stream_has_tool_calls(state: ResponsesStreamState) -> bool:
-    return bool(
-        state.tool_call_ids_by_output_index
-        or state.emitted_tool_names
-        or state.emitted_tool_arguments
+        response,
+        has_tool_calls=state is not None and bool(state.tool_calls),
+        has_incomplete_calls=state is not None and bool(state.incomplete_calls),
     )
 
 
@@ -1311,46 +1380,3 @@ def _is_integer(value: Any) -> bool:
 def _responses_error_payload(event_data: Mapping[str, Any]) -> Mapping[str, Any]:
     response = event_data.get("response")
     return response if isinstance(response, Mapping) else event_data
-
-
-def _stream_tool_call_id(event_data: Mapping[str, Any], state: ResponsesStreamState) -> str:
-    call_id = _non_empty_string_or_none(event_data.get("call_id"))
-    if call_id is not None:
-        _record_tool_call_order(call_id, state)
-        return call_id
-    item_id = _non_empty_string_or_none(event_data.get("item_id"))
-    if item_id is not None:
-        canonical_id = state.item_id_to_call_id.get(item_id)
-        if canonical_id:
-            return canonical_id
-    output_index = event_data.get("output_index")
-    if isinstance(output_index, int):
-        existing_id = state.tool_call_ids_by_output_index.get(output_index)
-        if existing_id:
-            _record_tool_call_order(existing_id, state)
-            return existing_id
-        generated_id = f"tool_call_{output_index}"
-        state.tool_call_ids_by_output_index[output_index] = generated_id
-        _record_tool_call_order(generated_id, state)
-        return generated_id
-    if item_id is not None:
-        _record_tool_call_order(item_id, state)
-        return item_id
-    _record_tool_call_order("tool_call_0", state)
-    return "tool_call_0"
-
-
-def _remember_stream_tool_call_id(
-    event_data: Mapping[str, Any],
-    tool_call_id: str,
-    state: ResponsesStreamState,
-) -> None:
-    output_index = event_data.get("output_index")
-    if isinstance(output_index, int):
-        state.tool_call_ids_by_output_index[output_index] = tool_call_id
-    _record_tool_call_order(tool_call_id, state)
-
-
-def _record_tool_call_order(tool_call_id: str, state: ResponsesStreamState) -> None:
-    if tool_call_id not in state.tool_call_order:
-        state.tool_call_order.append(tool_call_id)

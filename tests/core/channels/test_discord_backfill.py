@@ -129,11 +129,13 @@ async def test_mention_receives_earlier_posts_in_order(tmp_path: Path, observe: 
     await h.adapter.stop()
 
 
-async def test_history_failure_still_processes_triggering_message(tmp_path: Path) -> None:
+async def test_history_failure_still_processes_triggering_message(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
 
     def fail_history(**_kwargs: Any) -> Any:
-        raise PermissionError("missing read message history")
+        raise PermissionError("cannot fetch external-chat-identifier")
 
     channel.history = fail_history  # type: ignore[method-assign]
     h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
@@ -142,6 +144,7 @@ async def test_history_failure_still_processes_triggering_message(tmp_path: Path
     await h.drain()
 
     h.trigger.assert_awaited_once()
+    assert "external-chat-identifier" not in caplog.text
     await h.adapter.stop()
 
 

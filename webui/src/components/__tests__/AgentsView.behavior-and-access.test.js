@@ -161,10 +161,8 @@ describe('AgentsView behavior and access', () => {
     helperToggle.click();
     flushSync();
     await advanceAutosave();
-    expect(getAgentUpdateCalls()[0][1].tools.subagent.allowed_agents).toEqual([
-      '*',
-      'helper',
-    ]);
+    expect(helperToggle.getAttribute('aria-checked')).toBe('true');
+    expect(getAgentUpdateCalls()[0][1].subagent_allow).toEqual(['*', 'helper']);
   });
 
   it('sends custom system prompt toggle changes from the agent detail pane', async () => {
@@ -184,6 +182,7 @@ describe('AgentsView behavior and access', () => {
 
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       custom_system_prompt_enabled: true,
     });
   });
@@ -266,6 +265,7 @@ describe('AgentsView behavior and access', () => {
 
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       memory_prompt_mode: 'agent',
       librarian_enabled: false,
       project_memory_enabled: false,
@@ -304,7 +304,9 @@ describe('AgentsView behavior and access', () => {
     expect(getButton(ADD_MEMORY()).disabled).toBe(true);
 
     const agentScope = memoryScopeNamed(AGENT_MEMORY());
-    memoryScopeNamed(USER_PROFILE());
+    const userScope = memoryScopeNamed(USER_PROFILE());
+    typeInto(userScope.querySelector('textarea'), 'Profile draft');
+    const addProfile = getButtonWithin(userScope, ADD_MEMORY());
     typeInto(
       agentScope.querySelector('textarea[aria-label="New Agent Memory entry"]'),
       'Still editable while inactive.',
@@ -312,12 +314,66 @@ describe('AgentsView behavior and access', () => {
     const addButton = getButtonWithin(agentScope, ADD_MEMORY());
     expect(addButton.disabled).toBe(false);
     addButton.click();
+    flushSync();
+    expect(addProfile.disabled).toBe(true);
     await waitForText('Still editable while inactive.');
+    expect(addProfile.disabled).toBe(false);
+    expect(userScope.querySelector('textarea').value).toBe('Profile draft');
     expect(rpcParams('memory.add')).toEqual({
       agent_id: 'alpha',
       scope: 'agent',
       content: 'Still editable while inactive.',
     });
+  });
+
+  it('keeps a Memory draft accessible when a rename reveals the entry was removed', async () => {
+    const original = createAgentsRpcMock({
+      memories: { agent: [{ id: 1, content: 'Original entry' }], user: [] },
+    });
+    rpcMock.mockImplementation((method, params) =>
+      method === 'memory.list' && params.agent_id === 'renamed'
+        ? {
+            agent_id: 'renamed',
+            scope_versions: { agent: 'removed', user: 'initial' },
+            scopes: { agent: [], user: [] },
+          }
+        : original(method, params),
+    );
+    let notifyRename;
+    mountedComponent = mount(AgentsView, {
+      target: document.body,
+      props: {
+        subscribeAgentRenames: (listener) => {
+          notifyRename = listener;
+        },
+      },
+    });
+    await waitForElement('button[aria-label="Manage Memory entries"]');
+    getButtonByAriaLabel(t('memory.manage')).click();
+    await waitForText('Original entry');
+    const scope = memoryScopeNamed(AGENT_MEMORY());
+    getButtonWithin(scope, t('common.edit')).click();
+    flushSync();
+    const draft = scope.querySelector(
+      'textarea[aria-label="Edit Memory entry"]',
+    );
+    typeInto(draft, 'Unsaved draft');
+    const add = scope.querySelector(
+      'textarea[aria-label="New Agent Memory entry"]',
+    );
+    typeInto(add, 'New entry');
+
+    notifyRename('alpha', 'renamed');
+    await flushAsyncUpdates();
+    expect(draft.isConnected).toBe(true);
+    expect(draft.value).toBe('Unsaved draft');
+    expect(getButtonWithin(scope, t('common.save')).disabled).toBe(true);
+    getButtonWithin(scope, t('common.cancel')).click();
+    flushSync();
+    expect(scope.querySelector('.agents-view__memory-entry')).toBeNull();
+    expect(add.isConnected).toBe(true);
+    expect(add.value).toBe('New entry');
+    expect(getButtonWithin(scope, ADD_MEMORY()).disabled).toBe(false);
   });
 
   it('adds, edits, and deletes Memory entries from the expanded Agent editor', async () => {
@@ -391,6 +447,7 @@ describe('AgentsView behavior and access', () => {
 
     expect(rpcParams('memory.replace')).toEqual({
       agent_id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       scope: 'agent',
       entry_id: 1,
       content: 'Keep releases focused.',
@@ -403,6 +460,7 @@ describe('AgentsView behavior and access', () => {
     });
     expect(rpcParams('memory.remove')).toEqual({
       agent_id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       scope: 'agent',
       entry_id: 1,
       expected_scope_version: 'after-edit',
@@ -451,6 +509,7 @@ describe('AgentsView behavior and access', () => {
     expect(getAgentUpdateCalls()).toHaveLength(1);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       compaction_policy: effectivePolicy,
     });
 
@@ -500,6 +559,7 @@ describe('AgentsView behavior and access', () => {
     expect(getAgentUpdateCalls()).toHaveLength(1);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       tool_access: { mode: 'all', denied: ['subagent'] },
     });
   });
@@ -539,6 +599,7 @@ describe('AgentsView behavior and access', () => {
     expect(getAgentUpdateCalls()).toHaveLength(1);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       tool_loading: { always_loaded: ['bash', 'subagent'] },
     });
   });
@@ -666,9 +727,8 @@ describe('AgentsView behavior and access', () => {
     expect(getAgentUpdateCalls()).toHaveLength(1);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
-      tools: {
-        subagent: { allowed_agents: ['builder@vbot'] },
-      },
+      expected_incarnation: baseAgent().created_at,
+      subagent_allow: ['builder@vbot'],
     });
   });
 
@@ -716,10 +776,8 @@ describe('AgentsView behavior and access', () => {
       expect(getAgentUpdateCalls()).toHaveLength(1);
       expect(getAgentUpdateCalls()[0][1]).toEqual({
         id: 'alpha',
-        tools: {
-          bash: { allowed_env: ['TEST_GROUP_ACCESS'] },
-          subagent: { allowed_agents: expected },
-        },
+        expected_incarnation: baseAgent().created_at,
+        subagent_allow: expected,
       });
     },
   );
@@ -755,7 +813,7 @@ describe('AgentsView behavior and access', () => {
     flushSync();
     expect(count.textContent).toContain('2/2');
     await advanceAutosave();
-    expect(getAgentUpdateCalls()[0][1].tools.subagent.allowed_agents).toEqual([
+    expect(getAgentUpdateCalls()[0][1].subagent_allow).toEqual([
       'worker',
       'builder@vbot',
       'builder@demo',
@@ -794,7 +852,7 @@ describe('AgentsView behavior and access', () => {
     identityAll.click();
     flushSync();
     await advanceAutosave();
-    expect(getAgentUpdateCalls()[0][1].tools.subagent.allowed_agents).toEqual([
+    expect(getAgentUpdateCalls()[0][1].subagent_allow).toEqual([
       'missing@retired',
     ]);
   });
@@ -816,7 +874,7 @@ describe('AgentsView behavior and access', () => {
     identityAll.click();
     flushSync();
     await advanceAutosave();
-    expect(getAgentUpdateCalls()[0][1].tools.subagent.allowed_agents).toEqual([
+    expect(getAgentUpdateCalls()[0][1].subagent_allow).toEqual([
       'builder@vbot',
       'builder@demo',
       'worker',
@@ -902,6 +960,7 @@ describe('AgentsView behavior and access', () => {
     await waitForCondition(() => getAgentUpdateCalls().length === 1, 100);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       excluded_skills: ['warning-skill'],
     });
   });
@@ -930,6 +989,7 @@ describe('AgentsView behavior and access', () => {
     await waitForCondition(() => getAgentUpdateCalls().length === 1, 100);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       allowed_skills: ['retired-skill'],
     });
   });

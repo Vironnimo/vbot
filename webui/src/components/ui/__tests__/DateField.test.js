@@ -194,6 +194,32 @@ describe('DateField', () => {
     expect(spaced(input.value)).toBe('Sun, Nov 1, 2026');
   });
 
+  it('keeps focus on a selectable day across partial months and range limits', async () => {
+    const input = render({ min: '2026-09-25', max: '2026-10-03' });
+    input.focus();
+    press(input, 'ArrowDown');
+    await settle();
+    const first = day('Friday, September 25, 2026');
+    expect(document.activeElement).toBe(first);
+    expect(
+      panel().querySelector('[aria-label="Previous month"]').disabled,
+    ).toBe(true);
+    press(first, 'ArrowLeft');
+    await settle();
+    expect(document.activeElement).toBe(first);
+    press(first, 'PageDown');
+    await settle();
+    const last = day('Saturday, October 3, 2026');
+    expect(document.activeElement).toBe(last);
+    expect(panel().querySelector('[aria-label="Next month"]').disabled).toBe(
+      true,
+    );
+    press(last, 'ArrowDown');
+    await settle();
+    press(document.activeElement, 'Enter');
+    expect(changes).toEqual(['2026-10-03']);
+  });
+
   it('closes on Escape without a change and claims the key', async () => {
     const input = render();
     input.focus();

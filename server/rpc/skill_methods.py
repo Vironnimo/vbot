@@ -49,7 +49,7 @@ from core.skills import (
     SkillWriteResult,
 )
 from core.skills._packages import PackageError
-from core.skills._sources import SkillSource, load_reviewed_source
+from core.skills._sources import SkillSource, load_reviewed_source, load_source
 from core.skills.policy import SkillPackageRef
 from core.statistics.skills import SkillActivationUse
 from core.utils.logging import get_logger
@@ -195,6 +195,8 @@ async def _write(
         "warnings": list(result.warnings),
         "revision": result.revision,
     }
+    if result.content_revision is not None:
+        response["content_revision"] = result.content_revision
     if result.archive_id is not None:
         response["archive_id"] = result.archive_id
     return response
@@ -237,12 +239,17 @@ async def _skill_create(state: Any, params: JsonObject) -> JsonObject:
         lambda root: state.runtime.skill_authoring.create(
             root, name, content, writer=writer, source=source
         ),
+        params=params,
     )
 
 
 async def _validated_install(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("skill.install"), "skill.install")
     scope = await _SKILL_READ_WORKERS.run(_validated_scope, state, params)
+    if scope == _GLOBAL_SCOPE and "expected_incarnation" in params:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, "An Agent incarnation requires a private Skill scope."
+        )
     source = _required_string(params, "source")
     path = _required_string(params, "path") if "path" in params else None
     ref = _required_string(params, "ref") if "ref" in params else None
@@ -282,26 +289,36 @@ async def _skill_install(
     writer = _writer()
 
     def install() -> Any:
-        with agent_profile_guard(
-            state.runtime.agents,
-            scope.removeprefix(_AGENT_SCOPE_PREFIX),
-            {"expected_incarnation": expected_incarnation}
-            if expected_incarnation is not None
-            else {},
-        ):
+        owner = scope.removeprefix(_AGENT_SCOPE_PREFIX)
+        binding = (
+            _package_binding(params)
+            if expected_incarnation is None
+            else {"expected_incarnation": expected_incarnation}
+        )
+
+        def publish(package: str | SkillSource) -> Any:
             return state.runtime.skill_authoring.install(
                 _scope_root(state, scope),
-                prepared if prepared is not None else source,
+                package,
                 **options,
                 archive=archive,
                 writer=writer,
             )
 
+        with agent_profile_guard(state.runtime.agents, owner, binding):
+            if prepared is not None or archive is not None or not binding:
+                return publish(prepared if prepared is not None else source)
+        # Reject stale destinations before acquiring a source, but never hold
+        # the Agent store lock across a download. Check again at publication.
+        bundle = load_source(source, ref=options["ref"])
+        with agent_profile_guard(state.runtime.agents, owner, binding):
+            return publish(bundle)
+
     try:
         result = await _SKILL_READ_WORKERS.run(install)
     except AgentNotFoundError as error:
         raise RpcError(RPC_ERROR_AGENT_NOT_FOUND, str(error)) from error
-    except (SkillAuthoringError, OSError) as error:
+    except (SkillAuthoringError, PackageError, OSError) as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
     if result.operation in {"installed", "replaced", "unchanged"}:
         await _invalidate_scope(state, scope)
@@ -319,7 +336,9 @@ async def _skill_install(
 async def _skill_install_cli(state: Any, params: JsonObject) -> JsonObject:
     """Acquire a remote package with live approval before taking Skill mutation locks."""
     _reject_unsupported(
-        params, rpc_request_fields("skill.install") | {"token"}, "skill.install_cli"
+        params,
+        (rpc_request_fields("skill.install") - {"expected_incarnation"}) | {"token"},
+        "skill.install_cli",
     )
     token = _required_string(params, "token")
     install_params = {key: value for key, value in params.items() if key != "token"}
@@ -380,11 +399,16 @@ async def _skill_update(state: Any, params: JsonObject) -> JsonObject:
     name = _required_string(params, "name")
     content = _required_string(params, "content")
     source = _optional_string(params, "source")
+    expected = (
+        _required_string(params, "expected_content_revision")
+        if "expected_content_revision" in params
+        else None
+    )
     return await _write(
         state,
         scope,
         lambda root: state.runtime.skill_authoring.edit(
-            root, name, content, writer=writer, source=source
+            root, name, content, writer=writer, source=source, expected_content_revision=expected
         ),
         params=params,
     )
@@ -412,6 +436,7 @@ async def _skill_set_pinned(state: Any, params: JsonObject) -> JsonObject:
         scope,
         lambda root: state.runtime.skill_authoring.set_pinned(root, name, pinned, writer=writer),
         refresh=False,
+        params=params,
     )
 
 

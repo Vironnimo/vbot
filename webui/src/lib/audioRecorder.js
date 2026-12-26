@@ -62,12 +62,15 @@ function formatFailure(error) {
 }
 
 function audioExtensionFromMimeType(mimeType) {
-  const container = mimeType.split(';')[0];
+  const container = mimeType.split(';')[0].trim().toLowerCase();
   if (container === 'audio/ogg') {
     return 'ogg';
   }
   if (container === 'audio/mp4') {
     return 'm4a';
+  }
+  if (['audio/wav', 'audio/wave', 'audio/x-wav'].includes(container)) {
+    return 'wav';
   }
   return 'webm';
 }
@@ -155,7 +158,7 @@ export async function createAudioRecorder(options = {}) {
     };
     native.addEventListener('start', confirm);
     native.addEventListener('dataavailable', (event) => {
-      if (native === recorder && event.data?.size > 0) {
+      if (native === recorder && !released && event.data?.size > 0) {
         confirm();
         chunks.push(event.data);
       }
@@ -163,7 +166,11 @@ export async function createAudioRecorder(options = {}) {
     native.addEventListener(
       'stop',
       () => {
-        if (native === recorder) finish();
+        if (native !== recorder || released) return;
+        // A zero-byte recording can never be transcribed, even on retry.
+        if (!chunks.length)
+          recordingError = new Error(t('audioRecording.failed'));
+        finish();
       },
       { once: true },
     );

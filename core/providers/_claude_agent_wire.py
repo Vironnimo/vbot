@@ -291,9 +291,10 @@ def native_messages(
                 call_id = str(call.get("id") or "")
                 native_id = call_id
                 if not _NATIVE_ID.fullmatch(native_id) or native_id in used_ids:
-                    native_id = f"toolu_vbot_{len(used_ids)}"
-                    while native_id in used_ids:
-                        native_id += "_"
+                    # Appending a character per collision can exceed the wire limit.
+                    suffix = len(used_ids)
+                    while (native_id := f"toolu_vbot_{suffix}") in used_ids:
+                        suffix += 1
                 used_ids.add(native_id)
                 open_calls.setdefault(call_id, []).append(native_id)
                 arguments = call.get("arguments")
@@ -416,13 +417,10 @@ def write_transcript(
     return parent
 
 
-def _remember_count(counters: JsonObject, key: str, value: int) -> None:
+def _remember_count(counters: JsonObject, key: str, value: object) -> None:
     # A bad snapshot cannot displace a valid reading or prevent a later correction.
-    previous = request_token_count(counters.get(key))
-    if previous is None:
-        counters[key] = value
-    elif request_token_count(value) is not None:
-        counters[key] = max(previous, value)
+    if (count := request_token_count(value)) is not None:
+        counters[key] = max(counters.get(key, 0), count)
 
 
 def _http_error_status(value: Any) -> int | None:
@@ -641,13 +639,15 @@ class StreamState:
             return None
         counters = self._usage_by_message.setdefault(self.message_id, {})
         for key, value in raw.items():
-            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            if key == "output_tokens_details":
+                if isinstance(value, dict):
+                    _remember_count(
+                        counters.setdefault(key, {}),
+                        "thinking_tokens",
+                        value.get("thinking_tokens"),
+                    )
+            else:
                 _remember_count(counters, key, value)
-            elif key == "output_tokens_details" and isinstance(value, dict):
-                thinking = value.get("thinking_tokens")
-                if isinstance(thinking, int) and not isinstance(thinking, bool) and thinking >= 0:
-                    saved = counters.setdefault(key, {})
-                    _remember_count(saved, "thinking_tokens", thinking)
         normalized = extract_anthropic_usage({"usage": counters})
         if normalized is None:
             return None

@@ -26,8 +26,6 @@ import {
   buildCreateCronPayload,
   buildUpdateCronPayload,
   CRON_STATUS_ACTIVE,
-  CRON_STATUS_COMPLETED,
-  CRON_STATUS_MISSED,
 } from '$lib/cronView.js';
 import { useAutosaveContext, createDebouncedAutosave } from '$lib/autosave.js';
 import { t } from '$lib/i18n.js';
@@ -37,13 +35,17 @@ import {
   disableCronJob,
   enableCronJob,
   retryCronDelivery,
-  acknowledgeCronAlert,
+  markCronRead,
   convertCronToReminder,
   deleteCronJob,
   getCronWebhookSecret,
   rotateCronWebhookSecret,
 } from '$lib/api.js';
-import { cronSessionError, describeCron } from './presentation.js';
+import {
+  cronSessionError,
+  describeCron,
+  isTerminalJob,
+} from './presentation.js';
 import { automationPlace } from './navigation.js';
 
 // The place segment of a new job's form; any other segment is a job id.
@@ -303,11 +305,20 @@ export function createCronEditor(context) {
   }
 
   function applyPendingJobs() {
-    if (pendingJobsResult) {
-      applyCronListResponse(context.viewState, pendingJobsResult);
-      pendingJobsResult = null;
-    }
+    if (pendingJobsResult) applyJobs(pendingJobsResult);
   }
+
+  function applyJobs(result) {
+    pendingJobsResult = null;
+    applyCronListResponse(context.viewState, result);
+    if (!isCreating && selectedJob && !submittingForm && !isDirty)
+      reconcileForm(selectedJob, savedValues);
+  }
+
+  // An edit can also end by typing the original value again.
+  $effect(() => {
+    if (!isCreating && !isDirty && !submittingForm) untrack(applyPendingJobs);
+  });
 
   function renameAgent(oldId, newId) {
     pendingSave?.renameAgent(oldId, newId);
@@ -335,6 +346,100 @@ export function createCronEditor(context) {
     if (repeat === savedValues.repeat) return;
     if (!cronRepeatChanged(formValues, savedValues)) formValues.repeat = repeat;
     formBaseline = JSON.stringify({ ...savedValues, repeat });
+  }
+
+  // Compare the same normalized values as autosave. Only replace a control
+  // when the server actually changed its value and the user did not edit it
+  // during the request. Amount and unit, for instance, must move together.
+  function reconcileForm(job, submitted) {
+    const current = JSON.parse(cronFormFingerprint(formValues));
+    const savedForm = createCronFormValues(
+      job,
+      context.viewState.systemTimezone,
+    );
+    const binding = applySavedCronSession(
+      formValues,
+      submitted,
+      job,
+      context.viewState.agents,
+    );
+    if (
+      Object.keys(binding).some((key) => binding[key] !== submitted[key]) ||
+      savedForm.schedule_type !== submitted.schedule_type
+    )
+      forgetSecret();
+    formBaseline = cronFormFingerprint({ ...savedForm, ...binding });
+    const saved = savedValues;
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    function adopt(keys, fields = keys) {
+      if (
+        keys.every((key) => same(current[key], submitted[key])) &&
+        keys.some((key) => !same(saved[key], submitted[key]))
+      )
+        for (const field of fields) formValues[field] = savedForm[field];
+    }
+    for (const key of [
+      'name',
+      'prompt',
+      'notification_policy',
+      'permission_rules',
+    ])
+      adopt([key]);
+    adopt(
+      ['delivery'],
+      [
+        'delivery_kind',
+        'delivery_channel_id',
+        'delivery_platform',
+        'delivery_platform_target',
+        'delivery_thread_id',
+      ],
+    );
+    adopt(['watch'], ['watch_kind', 'watch_target', 'watch_always']);
+    adopt(['email'], ['email_channel_id', 'email_senders', 'email_subject']);
+    adopt(
+      [
+        'schedule_type',
+        'startup_mode',
+        'cron_expression',
+        'interval_seconds',
+        'run_at',
+        'event_id',
+        'event_time',
+      ],
+      [
+        'schedule_type',
+        'startup_mode',
+        'frequency',
+        'cron_expression',
+        'time',
+        'minute',
+        'weekdays',
+        'month_day',
+        'interval_unit',
+        'interval_value',
+        'run_at',
+        'event_id',
+        'event_title',
+        'event_edge',
+        'event_direction',
+        'event_amount',
+        'event_unit',
+      ],
+    );
+    if (
+      current.repeat !== saved.repeat &&
+      !cronRepeatChanged(current, submitted)
+    )
+      formValues.repeat = saved.repeat;
+    for (const key of ['model', 'thinking_effort']) {
+      if (current.run_overrides[key] === submitted.run_overrides[key])
+        formValues[`${key}_override`] = savedForm[`${key}_override`];
+    }
+    formValues.original_run_at = savedForm.original_run_at;
+    formValues.system_timezone = savedForm.system_timezone;
+    formValues.original_run_overrides = savedForm.original_run_overrides;
+    formValues.original_permission_rules = savedForm.original_permission_rules;
   }
 
   function updateFormField(fieldName, value) {
@@ -453,7 +558,7 @@ export function createCronEditor(context) {
       selectedJob &&
       cronFormFingerprint({
         ...formValues,
-        notification_policy: selectedJob.notification_policy,
+        notification_policy: savedValues.notification_policy,
       }) === formBaseline;
     if (submittingForm || (!onlyPolicyChanged && !validateFormValues())) {
       return false;
@@ -463,7 +568,14 @@ export function createCronEditor(context) {
     const submitted = JSON.parse(cronFormFingerprint(formValues));
     pendingSave = trackCronRequest(submitted);
     const creating = isCreating;
+    const submittedForm = formValues;
     const createRevision = context.navigation.revision;
+    const stillEditing = () =>
+      !context.destroyed &&
+      formValues === submittedForm &&
+      (creating
+        ? isCreating && context.navigation.revision === createRevision
+        : !isCreating && selectedJobId === submittedForm.id);
     submittingForm = true;
     formErrorMessage = '';
 
@@ -478,12 +590,7 @@ export function createCronEditor(context) {
         context.showToast(t('cron.messages.created'));
       } else {
         const updated = await updateCronJob(
-          onlyPolicyChanged
-            ? {
-                id: selectedJobId,
-                notification_policy: formValues.notification_policy,
-              }
-            : buildUpdateCronPayload(formValues, savedValues),
+          buildUpdateCronPayload(formValues, savedValues),
         );
         // A failed or superseded list refresh must not restore the old binding.
         if (!context.destroyed && updated?.id === targetJobId) {
@@ -501,11 +608,8 @@ export function createCronEditor(context) {
       // A newer external refresh may finish before our own read returns.
       pendingJobsResult = null;
       await context.loadJobs({ silent: true });
-      if (
-        context.destroyed ||
-        (creating && context.navigation.revision !== createRevision)
-      )
-        return true;
+      // A released save may finish after another Automation has opened.
+      if (!stillEditing()) return true;
       applyPendingJobs();
       isCreating = false;
       if (targetJobId) selectedJobId = targetJobId;
@@ -520,33 +624,7 @@ export function createCronEditor(context) {
       if (creating && savedJob) {
         selectJobNow(savedJob);
       } else if (savedJob) {
-        const savedForm = createCronFormValues(
-          savedJob,
-          context.viewState.systemTimezone,
-        );
-        formBaseline = cronFormFingerprint({
-          ...savedForm,
-          ...applySavedCronSession(
-            formValues,
-            submitted,
-            savedJob,
-            context.viewState.agents,
-          ),
-        });
-        if (!cronRepeatChanged(formValues, submitted))
-          formValues.repeat = savedValues.repeat;
-        // A Once time in a DST gap comes back shifted forward. Adopt that
-        // clock unless it was edited again while the save was in flight.
-        if (
-          savedForm.schedule_type === CRON_SCHEDULE_TYPE_ONCE &&
-          formValues.run_at === submitted.run_at
-        )
-          formValues.run_at = savedForm.run_at;
-        formValues.original_run_at = savedForm.original_run_at;
-        formValues.system_timezone = savedForm.system_timezone;
-        formValues.original_run_overrides = savedJob.run_overrides ?? {};
-        formValues.original_permission_rules =
-          savedJob.permission_rules ?? null;
+        reconcileForm(savedJob, submitted);
       } else {
         formBaseline = JSON.stringify(submitted);
       }
@@ -554,7 +632,10 @@ export function createCronEditor(context) {
         context.navigation.replace([targetJobId, 'settings']);
       return true;
     } catch (error) {
-      formErrorMessage = `${t('cron.errors.save')} ${context.errorMessageText(error, t('common.unknown'))}`;
+      if (stillEditing())
+        formErrorMessage = `${t('cron.errors.save')} ${context.errorMessageText(error, t('common.unknown'))}`;
+      else if (!context.destroyed)
+        context.showToast(t('cron.errors.save'), 'error', error);
       return false;
     } finally {
       pendingSave = null;
@@ -646,10 +727,11 @@ export function createCronEditor(context) {
   }
 
   async function acknowledgeAlert(job) {
-    if (!job?.id || mutatingJobId) return;
+    if (!job?.id || !job.unread_alert?.at || mutatingJobId) return;
     mutatingJobId = job.id;
     try {
-      await acknowledgeCronAlert(job.id);
+      // A newer alert may already be waiting while the list refreshes.
+      await markCronRead(job.id, { alert_at: job.unread_alert.at });
       await context.loadJobs({ silent: true });
     } catch (error) {
       context.showToast(t('cron.alert.acknowledgeError'), 'error', error);
@@ -659,13 +741,7 @@ export function createCronEditor(context) {
   }
 
   async function toggleJob(job) {
-    if (
-      !job?.id ||
-      job.status === CRON_STATUS_COMPLETED ||
-      job.status === CRON_STATUS_MISSED
-    ) {
-      return;
-    }
+    if (!job?.id || isTerminalJob(job)) return;
 
     mutatingJobId = job.id;
 
@@ -699,7 +775,7 @@ export function createCronEditor(context) {
       convertingJobId = job.id;
       try {
         const { job: converted } = await convertCronToReminder(job.id);
-        if (!context.destroyed && selectedJobId === job.id)
+        if (!context.destroyed && !isCreating && selectedJobId === job.id)
           selectJobNow(converted);
         await context.loadJobs({ silent: true, external: true });
         context.showToast(t('calendar.converted'));
@@ -737,7 +813,7 @@ export function createCronEditor(context) {
       context.showToast(t('cron.messages.deleted'));
       await context.loadJobs({ silent: true });
       // Removing the selected job returns to Overview.
-      if (selectedJobId === job.id) {
+      if (!isCreating && selectedJobId === job.id) {
         selectedJobId = '';
         context.navigation.replace([]);
       }
@@ -749,16 +825,22 @@ export function createCronEditor(context) {
   }
   return {
     convertToReminder,
+    get executionDisabled() {
+      // Terminal history still accepts notification policy changes.
+      return isCreating ? submittingForm : isTerminalJob(selectedJob);
+    },
     get convertingSelected() {
       return convertingSelected;
     },
     renameAgent,
     refreshRepeat,
+    applyJobs,
     applyPendingJobs,
     get selectedJobId() {
       return selectedJobId;
     },
     set selectedJobId(value) {
+      if (value !== selectedJobId) forgetSecret();
       selectedJobId = value;
     },
     get isCreating() {

@@ -10,6 +10,8 @@ Orphan adoption skips linked `archive/` and `entries/` roots and inspects only r
 
 ## Actions per state
 
+An orphan with an unreadable or out-of-range modification time stays on disk for a later attempt. Adoption continues with the remaining directories.
+
 | Found | Action |
 |---|---|
 | archived Sessions without membership (an older vBot after a downgrade) | adopted as `session`/`owner_group` entries, WARNING |

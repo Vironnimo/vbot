@@ -278,6 +278,7 @@ async def test_client_reports_merge_known_webui_names_into_the_sink_and_recordin
     events = json.loads(Path(stopped["trace_path"]).read_text(encoding="utf-8"))["traceEvents"]
     reports = [event for event in events if event["name"] == "webui.reports"]
     assert [event["args"]["rpcs"] for event in reports] == [2, 1]
+    assert [event["args"]["invalidations"] for event in reports] == [2, 1]
 
 
 @pytest.mark.asyncio
@@ -378,6 +379,11 @@ async def test_recording_start_while_active_and_stop_while_idle_are_rejected(
         (
             "performance.client_report",
             {"histograms": {"webui.rpc": {**_client_histogram(5.0), "sum_ms": 10**400}}},
+        ),
+        (
+            "performance.client_report",
+            # Individually finite but two reports would overflow the process histogram.
+            {"histograms": {"webui.rpc": _client_histogram(1e308)}},
         ),
         (
             "performance.client_report",

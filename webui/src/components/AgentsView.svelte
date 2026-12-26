@@ -19,10 +19,7 @@
     reorderAgents,
     skillInventory,
   } from '$lib/api.js';
-  import {
-    provideAgentProfileBinding,
-    agentProfileParams,
-  } from '$lib/agentProfileBinding.js';
+  import { agentProfileParams } from '$lib/agentProfileBinding.js';
   import { buildAgentTargetCatalog } from '$lib/agentForm.js';
   import { permanentDeleteNotice } from '$lib/archiveView.js';
   import { useAutosaveContext } from '$lib/autosave.js';
@@ -97,7 +94,6 @@
   // continue to name the original identity even while the host is replacing it.
   const boundProfile = untrack(() => profile);
   const profileBinding = () => boundProfile;
-  provideAgentProfileBinding(profileBinding);
   let explicitAgent = $state(null);
   let relatedAgents = $state([]);
   let profileTargetError = $state('');
@@ -264,24 +260,34 @@
     listProjects,
   });
 
+  // A partial read may omit an open editor's Agent. Keep the editor and its
+  // draft, without publishing the missing row as part of the new roster.
+  let unlistedAgent = $state(null);
   let selectedAgent = $derived(
     boundProfile
       ? explicitAgent
-      : (agents.find((agent) => agent.id === selectedAgentId) ?? null),
+      : (agents.find((agent) => agent.id === selectedAgentId) ??
+          (unlistedAgent?.id === selectedAgentId ? unlistedAgent : null)),
   );
   // The editor's key: a new number whenever the shown Agent changes, except
   // when it changes because that Agent's id was renamed, so the open editor
   // and its unsaved draft stay. Plain variables, read and written only here.
-  let editorKeyState = { agentId: null, key: 0 };
+  let editorKeyState = { agentId: null, incarnation: null, key: 0 };
   let pendingEditorRename = null;
   let editorKey = $derived.by(() => {
     const agentId = selectedAgent?.id ?? '';
-    if (agentId !== editorKeyState.agentId) {
+    const incarnation = selectedAgent?.created_at;
+    if (
+      agentId !== editorKeyState.agentId ||
+      incarnation !== editorKeyState.incarnation
+    ) {
       const renamed =
+        incarnation === editorKeyState.incarnation &&
         pendingEditorRename?.oldId === editorKeyState.agentId &&
         pendingEditorRename?.newId === agentId;
       editorKeyState = {
         agentId,
+        incarnation,
         key: renamed ? editorKeyState.key : editorKeyState.key + 1,
       };
       pendingEditorRename = null;
@@ -393,7 +399,15 @@
   function followAgentRename(oldId, newId, replayActiveRuns) {
     if (!oldId || !newId || oldId === newId) return;
     if (selectedAgentId === oldId) {
-      pendingEditorRename = { oldId, newId };
+      pendingEditorRename = {
+        oldId:
+          pendingEditorRename?.newId === oldId
+            ? pendingEditorRename.oldId
+            : oldId,
+        newId,
+      };
+      if (unlistedAgent?.id === oldId)
+        unlistedAgent = { ...unlistedAgent, id: newId };
       selectedAgentId = newId;
     }
     if (identityAgentRename(oldId, newId, replayActiveRuns).hasBoth(agents))
@@ -580,8 +594,16 @@
       if (destroyed || requestId !== agentListRequestId) {
         return;
       }
+      const previousAgent = selectedAgent;
       agents = Array.isArray(result?.agents) ? result.agents : [];
       agentsIncomplete = result?.complete === false;
+      unlistedAgent =
+        !boundProfile &&
+        agentsIncomplete &&
+        previousAgent &&
+        !agents.some((agent) => agent.id === previousAgent.id)
+          ? previousAgent
+          : null;
       agentOrderRevision = Number.isInteger(result?.order_revision)
         ? result.order_revision
         : 0;
@@ -633,9 +655,16 @@
 
     const previousAgents = agents;
     agents = agentIds.map((agentId) => agentsById.get(agentId));
+    const optimisticOrder = agents;
     isReordering = true;
     try {
       const result = await reorderAgents(agentIds, agentOrderRevision);
+      // A concurrent save, rename or roster read published newer rows. Do
+      // not replace them with the reorder's snapshot or its rollback.
+      if (agents !== optimisticOrder) {
+        pendingAgentReload = true;
+        return;
+      }
       agents = Array.isArray(result?.agents) ? result.agents : agents;
       agentOrderRevision = Number.isInteger(result?.order_revision)
         ? result.order_revision
@@ -644,17 +673,17 @@
       if (rosterLoading) pendingAgentReload = true;
       notifyAgentsChanged();
     } catch (error) {
-      agents = previousAgents;
+      if (agents === optimisticOrder) agents = previousAgents;
       onToast({
         title: viewErrorMessage(error, t('agents.order.saveError')),
         variant: 'error',
       });
-      await loadAgents({ notify: false, showLoading: false });
+      pendingAgentReload = true;
     } finally {
       isReordering = false;
       if (pendingAgentReload) {
         pendingAgentReload = false;
-        await loadAgents({ notify: false, showLoading: false });
+        await loadAgents({ showLoading: false });
       }
     }
   }
@@ -668,6 +697,7 @@
   }
 
   function applyAgentSelection(agentId) {
+    if (unlistedAgent && unlistedAgent.id !== agentId) unlistedAgent = null;
     selectedAgentId = agentId;
     const agent = agents.find((item) => item.id === agentId) ?? null;
     if (agent) {
@@ -677,8 +707,18 @@
   }
 
   function handleAgentUpdated(nextAgent, options = {}) {
-    if (boundProfile && nextAgent.id === boundProfile.agentId)
-      explicitAgent = nextAgent;
+    if (destroyed) return;
+    const current = boundProfile
+      ? explicitAgent
+      : (agents.find((agent) => agent.id === nextAgent.id) ?? unlistedAgent);
+    if (
+      !current ||
+      current.id !== nextAgent.id ||
+      current.created_at !== nextAgent.created_at
+    )
+      return;
+    if (boundProfile) explicitAgent = nextAgent;
+    if (unlistedAgent === current) unlistedAgent = nextAgent;
     agents = agents.map((agent) =>
       agent.id === nextAgent.id ? nextAgent : agent,
     );
@@ -687,8 +727,9 @@
     if (options.notifySelection !== false && selectedAgentId === nextAgent.id) {
       onAgentSelected?.(nextAgent);
     }
-    // A roster captured before this write may still be in flight.
-    if (rosterLoading && !destroyed)
+    // A roster captured before this write may arrive on either side of
+    // its response. Read again after both have settled.
+    if (rosterLoading || options.refresh)
       void loadAgents({ notify: false, showLoading: false });
   }
 
@@ -855,7 +896,7 @@
         {systemPromptOpen}
         onOpenSystemPrompt={() => navigation.navigate([SYSTEM_PROMPT_PLACE])}
         {isLoading}
-        {isReordering}
+        isReordering={isReordering || agentsIncomplete}
         onSelect={(agentId) => navigation.navigate([agentId])}
         onCreate={openCreateModal}
         onReorder={handleAgentsReordered}
@@ -888,6 +929,9 @@
         {#key editorKey}
           <AgentEditor
             agent={selectedAgent}
+            unavailable={Boolean(
+              unlistedAgent && selectedAgent === unlistedAgent,
+            )}
             standaloneProfile={Boolean(boundProfile)}
             {agents}
             onPlacementChanged={() => loadAgents({ showLoading: false })}

@@ -400,6 +400,46 @@ async def test_a_mail_that_cannot_be_stored_raises_and_is_taken_on_the_next_hand
 
 
 @pytest.mark.asyncio
+async def test_final_email_batch_does_not_strand_new_mail_or_duplicate_other_jobs(
+    tmp_path: Path,
+) -> None:
+    service, trigger = _service(tmp_path)
+    final = await _email_job(service, remaining_runs=1)
+    ongoing = await _email_job(service)
+    taken, admit = asyncio.Event(), asyncio.Event()
+
+    async def start(*_args: Any, **_kwargs: Any) -> Any:
+        taken.set()
+        await admit.wait()
+
+        async def wait() -> Any:
+            # The Channel retries after the last Run has spent its budget.
+            await service.accept_mail(_mail(2))
+            return SimpleNamespace(content="[SILENT]")
+
+        return SimpleNamespace(id="final", session_id="session", wait=wait)
+
+    trigger.trigger_run.side_effect = start
+    await service.accept_mail(_mail())
+    fire = asyncio.create_task(
+        service._execution._trigger_job_run(service.get_job(final), inbox=True)
+    )
+    try:
+        await asyncio.wait_for(taken.wait(), timeout=_TIMEOUT_SECONDS)
+        await service.accept_mail(_mail())
+        with pytest.raises(CronStorageError):
+            await service.accept_mail(_mail(2))
+        admit.set()
+        assert (await fire).succeeded
+        assert _state(service, final)["mails"] == []
+        assert [row["text"] for row in _state(service, ongoing)["mails"]] == ["Mail 1", "Mail 2"]
+    finally:
+        admit.set()
+        await fire
+        await service.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("old_waiting", [False, True])
 async def test_changing_email_channel_discards_old_mail_and_keeps_receiving(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old_waiting: bool

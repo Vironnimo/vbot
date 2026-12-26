@@ -82,7 +82,11 @@ async def test_sends_only_to_the_self_chat_with_media(
             await adapter.send("hello", "self", files=[valid, oversized])
         assert not error.value.possibly_delivered and not error.value.retryable
         assert bridge.requests == []
-        await adapter.send("hello", "self", files=[valid])
+        # Another outbound message must not separate the caption from its file.
+        await asyncio.gather(
+            adapter.send("hello", "self", files=[valid]),
+            adapter.send("later", "self"),
+        )
         assert bridge.requests == [
             {
                 "action": "send",
@@ -96,6 +100,13 @@ async def test_sends_only_to_the_self_chat_with_media(
                 "target": "self",
                 "file": {"name": "note.txt", "mimetype": "text/plain", "data": "dGVzdA=="},
                 "id": "2",
+                "account": bridge.account,
+            },
+            {
+                "action": "send",
+                "target": "self",
+                "text": "later",
+                "id": "3",
                 "account": bridge.account,
             },
         ]
@@ -242,15 +253,20 @@ async def test_bridge_failures_preserve_delivery_uncertainty(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["queued", "draining", "partial"])
+@pytest.mark.parametrize("stage", ["send_queue", "write_queue", "draining", "response", "partial"])
 async def test_bridge_timeout_only_retries_a_wholly_unsent_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
     adapter = make_adapter(tmp_path, "whatsapp", connected=False).adapter
-    bridge = FakeBridge()
+    bridge = FakeBridge(answer=stage != "response")
+    monkeypatch.setattr(bridge, "kill", bridge.stdout.feed_eof, raising=False)
     listener = await start_bridge(adapter, bridge, monkeypatch)
-    if stage == "draining":
+    if stage == "send_queue":
+        monkeypatch.setattr(adapter._send_lock, "acquire", AsyncMock(side_effect=TimeoutError))
+    elif stage == "draining":
         bridge.stdin.drain = AsyncMock(side_effect=TimeoutError)
+    elif stage == "response":
+        monkeypatch.setattr("core.channels.whatsapp._BRIDGE_TIMEOUT", 0)
     else:
         failures = [None, TimeoutError] if stage == "partial" else [TimeoutError]
         monkeypatch.setattr(adapter._write_lock, "acquire", AsyncMock(side_effect=failures))
@@ -258,10 +274,20 @@ async def test_bridge_timeout_only_retries_a_wholly_unsent_message(
     try:
         with pytest.raises(ChannelError) as error:
             await adapter.send("hello", "self", files=[FileData("test.txt", "text/plain", b"x")])
-        assert error.value.retryable is (stage == "queued")
-        assert error.value.possibly_delivered is (stage != "queued")
-        assert len(bridge.requests) == (0 if stage == "queued" else 1)
+        unsent = stage in {"send_queue", "write_queue"}
+        assert error.value.retryable is unsent
+        assert error.value.possibly_delivered is not unsent
+        assert len(bridge.requests) == (0 if unsent else 1)
         assert adapter._pending == {}
+        if stage in {"draining", "response"}:
+            # The old write remains uncertain. The serial bridge must restart so
+            # the next send cannot queue behind the hung command indefinitely.
+            with pytest.raises(ChannelError) as disconnected:
+                await asyncio.wait_for(listener, timeout=2)
+            assert disconnected.value.retryable
+            assert not adapter.connection_status()["connected"]
+        else:
+            assert adapter.connection_status()["connected"]
     finally:
         await stop_bridge(adapter, listener)
 
@@ -345,6 +371,7 @@ async def test_drain_failure_retrieves_pending_disconnect_error(
             await queued
         assert first.value.possibly_delivered
         assert not second.value.possibly_delivered
+        assert second.value.retryable
         assert len(bridge.requests) == 1
         gc.collect()
         assert unhandled == []
@@ -353,7 +380,7 @@ async def test_drain_failure_retrieves_pending_disconnect_error(
         await stop_bridge(adapter, listener, written, queued)
 
 
-def test_bridge_gate_real_javascript() -> None:
+def test_bridge_gate_real_javascript(tmp_path: Path) -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js is required for the WhatsApp bridge tests")
@@ -363,7 +390,40 @@ def test_bridge_gate_real_javascript() -> None:
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     bridge = Path(__file__).parents[3] / "core/channels/whatsapp_bridge/bridge.js"
-    parsed = subprocess.run(
-        [node, "--check", str(bridge)], capture_output=True, text=True, timeout=30
+    # Run the real entry point with closed stdin and a socket that publishes
+    # credentials while disconnecting. No WhatsApp installation is needed.
+    for source in bridge.parent.glob("*.js"):
+        shutil.copyfile(source, tmp_path / source.name)
+    (tmp_path / "package.json").write_text('{"type":"module"}')
+    for package in ("pino", "qrcode", "@whiskeysockets/baileys"):
+        module = tmp_path / "node_modules" / package
+        module.mkdir(parents=True)
+        (module / "package.json").write_text('{"type":"module","main":"index.js"}')
+        (module / "index.js").write_text("export default () => ({});")
+    (tmp_path / "node_modules/@whiskeysockets/baileys/index.js").write_text("""
+        import { EventEmitter } from 'node:events';
+        import { appendFile } from 'node:fs/promises';
+        export const DisconnectReason = {}, downloadMediaMessage = null,
+            normalizeMessageContent = null, generateMessageIDV2 = null;
+        export const useMultiFileAuthState = () => ({
+            state: {}, saveCreds: () => appendFile('saved', 'x')
+        });
+        export function makeWASocket() {
+            const ev = new EventEmitter();
+            return { ev, end() {
+                ev.emit('creds.update');
+                ev.emit('connection.update', {connection: 'close'});
+                ev.emit('creds.update');
+            }};
+        }
+    """)
+    stopped = subprocess.run(
+        [node, "bridge.js", "state", "1024"],
+        cwd=tmp_path,
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=10,
     )
-    assert parsed.returncode == 0, parsed.stderr
+    assert stopped.returncode == 0, stopped.stderr
+    assert (tmp_path / "saved").read_text() == "xx"

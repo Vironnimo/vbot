@@ -61,7 +61,7 @@ class SessionSearchRequest:
 
     @property
     def tool_inclusive(self) -> bool:
-        return self.roles is None or "tool" in self.roles
+        return not self.timeline_only and (self.roles is None or "tool" in self.roles)
 
     def since_timestamp(self) -> str | None:
         return None if self.since is None else canonical_timestamp(self.since)

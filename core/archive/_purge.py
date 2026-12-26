@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import TYPE_CHECKING
 
 from core.archive._operations import (
@@ -68,8 +69,8 @@ class _StoppedError(Exception):
     """A stop request ended a purge between two steps."""
 
 
-class _ProtectedEntryError(Exception):
-    def __init__(self, kept: KeptEntry) -> None:
+class _IneligibleEntryError(Exception):
+    def __init__(self, kept: KeptEntry | None = None) -> None:
         self.kept = kept
 
 
@@ -106,9 +107,14 @@ def kept_for_bulk(entry: ArchiveEntry) -> KeptEntry | None:
     return None
 
 
-def _check_bulk_claim(entry: ArchiveEntry) -> None:
+type Eligibility = Callable[[ArchiveEntry], bool]
+
+
+def _check_bulk_claim(entry: ArchiveEntry, *, eligible: Eligibility | None) -> None:
     if kept := kept_for_bulk(entry):
-        raise _ProtectedEntryError(kept)
+        raise _IneligibleEntryError(kept)
+    if eligible is not None and not eligible(entry):
+        raise _IneligibleEntryError
 
 
 def purge_entries(
@@ -118,7 +124,7 @@ def purge_entries(
     reason: str,
     actor: str,
     stopping: threading.Event | None = None,
-    should_claim: Callable[[ArchiveEntry], bool] | None = None,
+    read_eligibility: Callable[[], Eligibility] | None = None,
     bulk: bool = False,
 ) -> PurgeOutcome:
     """Purge ``entries`` one after another; one that does not finish is reported pending.
@@ -129,9 +135,9 @@ def purge_entries(
     pending stays ``purging`` and is continued later. An entry another operation
     holds is skipped unchanged, and one that is no longer in the archive is
     reported gone. When ``stopping`` is set, the purge ends before the next
-    Session or file it would delete. ``should_claim`` can recheck eligibility
-    just before the claim, after importing Usage and finishing cleanup. A bulk purge keeps entries
-    that may hold the user's own folders, checked inside the claim transaction.
+    Session or file it would delete. A bulk purge checks user folders and
+    sweep eligibility on the current row inside the claim transaction.
+    Read the policy after import and cleanup, outside the Session writer.
     """
     ledger = services.sessions.archive_ledger
     usage_import = ("usage_import", services.data_dir)
@@ -166,14 +172,15 @@ def purge_entries(
     for entry in entries:
         try:
             cleanup_session_secrets(services, entry)
-            if should_claim is not None and not should_claim(entry):
-                continue
             if bulk:
-                claimed.append(ledger.begin_purge(entry.entry_id, check=_check_bulk_claim))
+                eligible = read_eligibility() if read_eligibility is not None else None
+                check = partial(_check_bulk_claim, eligible=eligible)
+                claimed.append(ledger.begin_purge(entry.entry_id, check=check))
             else:
                 claimed.append(ledger.begin_purge(entry.entry_id))
-        except _ProtectedEntryError as error:
-            kept.append(error.kept)
+        except _IneligibleEntryError as error:
+            if error.kept is not None:
+                kept.append(error.kept)
         except ArchiveEntryNotFoundError:
             # Another operation deleted or restored it first: an expected outcome.
             _LOGGER.debug("Archive entry gone before its purge (entry=%s)", entry.entry_id)

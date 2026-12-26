@@ -71,6 +71,19 @@ async function sendRpc(envelope, options) {
     });
   }
 
+  let body;
+  try {
+    body = JSON.stringify(envelope);
+  } catch (cause) {
+    // Callers can recover an interrupted write. A local encoding failure
+    // never reached the server, so it must not start that recovery.
+    throw new ApiClientError(
+      RPC_ERROR_INVALID_CLIENT_REQUEST,
+      'RPC request must be JSON-serializable',
+      { method, cause },
+    );
+  }
+
   let response;
   try {
     response = await fetchFunction(
@@ -81,7 +94,7 @@ async function sendRpc(envelope, options) {
           'content-type': 'application/json',
           ...(options.headers ?? {}),
         },
-        body: JSON.stringify(envelope),
+        body,
         signal: options.signal,
       },
     );
@@ -110,10 +123,14 @@ async function sendRpc(envelope, options) {
       fallbackMessage: `RPC request failed with HTTP ${response.status}`,
     });
   }
-  if (!isPlainObject(payload) || typeof payload.ok !== 'boolean') {
+  if (
+    !isPlainObject(payload) ||
+    typeof payload.ok !== 'boolean' ||
+    (payload.ok && !Object.hasOwn(payload, 'result'))
+  ) {
     throw new ApiClientError(
       RPC_ERROR_RESPONSE,
-      'RPC response must include an ok flag',
+      'RPC response must include an ok flag and a result on success',
       {
         method,
         status: response.status,
@@ -144,15 +161,21 @@ export function normalizeRpcError(error, options = {}) {
 async function readRpcPayload(response, method) {
   try {
     return await response.json();
-  } catch (error) {
+  } catch (cause) {
+    // Fetch resolves as soon as headers arrive. The body can still fail.
+    if (cause?.name === 'TypeError' || cause?.name === 'AbortError') {
+      throw new ApiClientError(
+        RPC_ERROR_NETWORK,
+        'RPC response was interrupted',
+        { method, status: response.status, cause },
+      );
+    }
+    // Proxies and HTTP guards can answer without an RPC envelope.
+    if (!response.ok) return null;
     throw new ApiClientError(
       RPC_ERROR_RESPONSE,
       'RPC response body must be valid JSON',
-      {
-        method,
-        status: response.status,
-        cause: error,
-      },
+      { method, status: response.status, cause },
     );
   }
 }

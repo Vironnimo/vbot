@@ -22,7 +22,7 @@
     eventUnitOptions,
     eventEdgeOptions,
   } from './presentation.js';
-  import { dateKeyInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
+  import { formatDateKey } from '$lib/dateTimePrefs.svelte.js';
   import TextField from '../ui/TextField.svelte';
   import DateField from '../ui/DateField.svelte';
   import TimeField from '../ui/TimeField.svelte';
@@ -49,6 +49,7 @@
   });
   // Choosing email preselects the Agent's only email Channel.
   function chooseFrequency(frequency) {
+    if (frequency === editor.formValues.frequency) return;
     editor.updateSchedule({ frequency });
     if (
       editor.isEmailSchedule &&
@@ -110,7 +111,7 @@
   let runAtDate = $derived((editor.formValues.run_at ?? '').slice(0, 10));
   let runAtTime = $derived((editor.formValues.run_at ?? '').slice(11, 16));
   function updateRunAt({ date = runAtDate, time = runAtTime }) {
-    const day = date || dateKeyInApplicationZone();
+    const day = date || formatDateKey(new Date(), systemTimezone);
     editor.updateFormField('run_at', `${day}T${time || DEFAULT_RUN_TIME}`);
   }
   // The edited event time in words, from the form's event time fields.
@@ -147,11 +148,13 @@
             value={editor.formValues.schedule_type}
             options={triggers}
             ariaLabel={t('cron.form.frequency')}
-            disabled={editor.isCreating && editor.submittingForm}
+            disabled={editor.executionDisabled}
             triggerClass="cron-dropdown"
             listClass="cron-dropdown-list"
-            onValueChange={(kind) =>
-              chooseFrequency(kind === 'cron' ? CRON_FREQUENCY_DAILY : kind)}
+            onValueChange={(kind) => {
+              if (kind !== editor.formValues.schedule_type)
+                chooseFrequency(kind === 'cron' ? CRON_FREQUENCY_DAILY : kind);
+            }}
           />
         </div>
       </div>
@@ -179,7 +182,7 @@
               value={editor.formValues.frequency}
               options={scheduleFrequencies}
               ariaLabel={t('automation.recurrence')}
-              disabled={editor.isCreating && editor.submittingForm}
+              disabled={editor.executionDisabled}
               triggerClass="cron-dropdown"
               listClass="cron-dropdown-list"
               onValueChange={chooseFrequency}
@@ -202,7 +205,7 @@
               value={editor.formValues.event_id}
               options={eventOptions}
               ariaLabel={t('cron.form.event')}
-              disabled={editor.submittingForm}
+              disabled={editor.executionDisabled}
               placeholder={t('automation.chooseEvent')}
               onValueChange={(event_id) =>
                 editor.updateSchedule({
@@ -229,7 +232,7 @@
               value={editor.formValues.event_direction}
               options={eventDirections}
               ariaLabel={t('cron.eventTime.when')}
-              disabled={editor.submittingForm}
+              disabled={editor.executionDisabled}
               triggerClass="cron-dropdown"
               listClass="cron-dropdown-list"
               onValueChange={(event_direction) =>
@@ -240,7 +243,7 @@
               value={editor.formValues.event_edge}
               options={eventEdges}
               ariaLabel={t('cron.eventTime.edge')}
-              disabled={editor.submittingForm}
+              disabled={editor.executionDisabled}
               triggerClass="cron-dropdown"
               listClass="cron-dropdown-list"
               onValueChange={(event_edge) =>
@@ -267,7 +270,7 @@
                 step="1"
                 value={editor.formValues.event_amount}
                 ariaLabel={t('cron.eventTime.amount')}
-                disabled={editor.submittingForm}
+                disabled={editor.executionDisabled}
                 onInput={(event_amount) =>
                   editor.updateSchedule({ event_amount })}
               />
@@ -276,7 +279,7 @@
                 value={editor.formValues.event_unit}
                 options={eventUnits}
                 ariaLabel={t('cron.eventTime.unit')}
-                disabled={editor.submittingForm}
+                disabled={editor.executionDisabled}
                 triggerClass="cron-dropdown"
                 listClass="cron-dropdown-list"
                 onValueChange={(event_unit) =>
@@ -294,6 +297,7 @@
             <Dropdown
               id="cron-startup-mode"
               value={editor.formValues.startup_mode}
+              disabled={editor.executionDisabled}
               ariaLabel={t('automation.startupMode')}
               options={[
                 { value: 'once', label: t('automation.nextStart') },
@@ -324,7 +328,7 @@
                 placeholder={t('cron.email.channelPlaceholder')}
                 ariaLabel={t('cron.email.channel')}
                 disabled={emailChannelOptions.length === 0 ||
-                  (editor.isCreating && editor.submittingForm)}
+                  editor.executionDisabled}
                 triggerClass="cron-dropdown"
                 listClass="cron-dropdown-list"
                 onValueChange={(next) =>
@@ -344,7 +348,7 @@
                 id="cron-job-email-senders"
                 value={editor.formValues.email_senders}
                 placeholder={t('cron.email.sendersPlaceholder')}
-                disabled={editor.isCreating && editor.submittingForm}
+                disabled={editor.executionDisabled}
                 onInput={(next) =>
                   editor.updateFormField('email_senders', next)}
               />
@@ -362,7 +366,7 @@
                 id="cron-job-email-subject"
                 value={editor.formValues.email_subject}
                 placeholder={t('cron.email.subjectPlaceholder')}
-                disabled={editor.isCreating && editor.submittingForm}
+                disabled={editor.executionDisabled}
                 onInput={(next) =>
                   editor.updateFormField('email_subject', next)}
               />
@@ -397,9 +401,10 @@
               <DateField
                 id="cron-job-run-at"
                 value={runAtDate}
+                today={formatDateKey(new Date(), systemTimezone)}
                 placeholder={t('dateField.choose')}
                 required
-                disabled={editor.isCreating && editor.submittingForm}
+                disabled={editor.executionDisabled}
                 onChange={(date) => updateRunAt({ date })}
               />
               <TimeField
@@ -408,7 +413,7 @@
                 value={runAtTime}
                 placeholder={t('cron.form.time')}
                 required
-                disabled={editor.isCreating && editor.submittingForm}
+                disabled={editor.executionDisabled}
                 onChange={(time) => updateRunAt({ time })}
               />
             </div>
@@ -432,7 +437,7 @@
                 min="1"
                 step="1"
                 value={editor.formValues.interval_value}
-                disabled={editor.isCreating && editor.submittingForm}
+                disabled={editor.executionDisabled}
                 onInput={(interval_value) =>
                   editor.updateSchedule({ interval_value })}
               />
@@ -441,7 +446,7 @@
                 value={editor.formValues.interval_unit}
                 options={intervalUnits}
                 ariaLabel={t('cron.form.intervalUnit')}
-                disabled={editor.isCreating && editor.submittingForm}
+                disabled={editor.executionDisabled}
                 triggerClass="cron-dropdown"
                 listClass="cron-dropdown-list"
                 onValueChange={(interval_unit) =>
@@ -472,7 +477,7 @@
                 code
                 value={editor.formValues.cron_expression}
                 placeholder={t('cron.form.cronExpressionPlaceholder')}
-                disabled={editor.isCreating && editor.submittingForm}
+                disabled={editor.executionDisabled}
                 onInput={(cron_expression) =>
                   editor.updateSchedule({ cron_expression })}
               />
@@ -497,7 +502,7 @@
                   max="59"
                   step="1"
                   value={editor.formValues.minute}
-                  disabled={editor.isCreating && editor.submittingForm}
+                  disabled={editor.executionDisabled}
                   onInput={(minute) => editor.updateSchedule({ minute })}
                 />
               </div>
@@ -526,7 +531,7 @@
                       )}
                       aria-label={weekday.long}
                       data-testid={`cron-weekday-${weekday.day}`}
-                      disabled={editor.isCreating && editor.submittingForm}
+                      disabled={editor.executionDisabled}
                       onclick={() => editor.toggleWeekday(weekday.day)}
                     >
                       {weekday.short}
@@ -557,7 +562,7 @@
                   max="31"
                   step="1"
                   value={editor.formValues.month_day}
-                  disabled={editor.isCreating && editor.submittingForm}
+                  disabled={editor.executionDisabled}
                   onInput={(month_day) => editor.updateSchedule({ month_day })}
                 />
               </div>
@@ -581,7 +586,7 @@
                   id="cron-job-time"
                   value={editor.formValues.time}
                   required
-                  disabled={editor.isCreating && editor.submittingForm}
+                  disabled={editor.executionDisabled}
                   onChange={(time) => editor.updateSchedule({ time })}
                 />
               </div>

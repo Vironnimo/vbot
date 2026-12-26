@@ -169,6 +169,17 @@ def _run_state(run: Run, projection: RunTimeline) -> JsonObject:
     }
 
 
+def _with_stored_message(item: JsonObject, stored_messages: dict[str, JsonObject]) -> JsonObject:
+    """Match the Run-local occurrence before using the public Message id."""
+    stored = stored_messages.get(item["id"])
+    if stored is None:
+        return item
+    message = item.get("message") or {}
+    if stored["id"] != message.get("id") or stored["role"] != message.get("role"):
+        return item
+    return {**item, "message": {**message, **stored}}
+
+
 def project_timeline_history(
     history_response: JsonObject,
     active_run_snapshot: JsonObject | None = None,
@@ -233,19 +244,24 @@ def project_timeline_history(
         positions = [index for index, item in enumerate(items) if item.get("run_id") == run_id]
         position = positions[0] if positions else len(items)
         stored_messages = {
-            items[index]["id"]: items[index]["message"]
+            row["id"]: row["message"]
             for index in positions
-            if items[index]["type"] == "message"
+            for row in (items[index], *items[index].get("items", ()))
+            if row["type"] in {"message", "user_message"}
         }
         captured = active_run_snapshot["items"]
         if child_limit:
             captured = window_timeline_items(captured, child_limit)
         live_items = []
         for item in remove_opaque_provider_metadata(captured, file_delivery=file_delivery):
-            stored = stored_messages.get(item["id"])
-            if stored is not None and stored["id"] == (item.get("message") or {}).get("id"):
-                item = {**item, "message": {**item["message"], **stored}}
-            live_items.append(item)
+            if item["type"] == "assistant_run" and stored_messages:
+                item = {
+                    **item,
+                    "items": [
+                        _with_stored_message(child, stored_messages) for child in item["items"]
+                    ],
+                }
+            live_items.append(_with_stored_message(item, stored_messages))
         items = [item for item in items if item.get("run_id") != run_id]
         items[position:position] = live_items
         response["timeline_sequence"] = active_run_snapshot["sequence"]

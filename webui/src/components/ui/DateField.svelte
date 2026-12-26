@@ -94,18 +94,18 @@
     return dateInRange(day, { min, max });
   }
 
-  // The picker starts on the field's date, else on today kept within bounds.
-  function startDay() {
-    if (isDateValue(value)) return value;
-    if (min && currentDay < min) return min;
-    if (max && currentDay > max) return max;
-    return currentDay;
+  // Keep the grid's single Tab stop on a selectable day, including when
+  // the field's date is outside a newly restricted range.
+  function boundedDay(day) {
+    if (min && day < min) return min;
+    if (max && day > max) return max;
+    return day;
   }
 
   async function openPicker({ focusGrid = false } = {}) {
     if (disabled) return;
     if (!open) {
-      focusDay = startDay();
+      focusDay = boundedDay(isDateValue(value) ? value : currentDay);
       open = true;
       await tick();
       positionPanel();
@@ -150,9 +150,16 @@
     closePicker({ restoreFocus: true });
   }
 
-  function showMonth(step) {
+  function monthTarget(step) {
     const next = addMonths(shownDay, step);
-    if (!isDateValue(next)) return;
+    if (!isDateValue(next)) return '';
+    const day = boundedDay(next);
+    return day.slice(0, 7) === next.slice(0, 7) ? day : '';
+  }
+
+  function showMonth(step) {
+    const next = monthTarget(step);
+    if (!next) return;
     focusDay = next;
     const gridFocused = panelElement?.contains(document.activeElement);
     if (gridFocused) focusActiveDay();
@@ -160,7 +167,7 @@
 
   function moveFocus(next) {
     if (!isDateValue(next)) return;
-    focusDay = next;
+    focusDay = boundedDay(next);
     focusActiveDay();
   }
 
@@ -367,7 +374,7 @@
         class="date-field__step"
         tabindex="-1"
         ariaLabel={t('dateField.previousMonth')}
-        disabled={!isDateValue(addMonths(shownDay, -1))}
+        disabled={!monthTarget(-1)}
         tooltip={t('dateField.previousMonth')}
         onClick={() => showMonth(-1)}
       >
@@ -391,7 +398,7 @@
         class="date-field__step"
         tabindex="-1"
         ariaLabel={t('dateField.nextMonth')}
-        disabled={!isDateValue(addMonths(shownDay, 1))}
+        disabled={!monthTarget(1)}
         tooltip={t('dateField.nextMonth')}
         onClick={() => showMonth(1)}
       >

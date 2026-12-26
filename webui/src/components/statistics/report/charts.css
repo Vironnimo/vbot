@@ -1,7 +1,7 @@
 /* Series fills, shared by chart segments and legend swatches. */
 .stats-view .stats-fill--reported,
 .stats-view .stats-fill--input,
-.stats-view .stats-fill--finished,
+.stats-view .stats-fill--nonfailed,
 .stats-view .stats-fill--errors {
   background: var(--stats-reported);
 }

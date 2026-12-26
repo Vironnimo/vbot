@@ -917,6 +917,39 @@ describe('PathField', () => {
     localStorage.clear();
   });
 
+  it('lets an explicit path win over fallback while the initial folder loads', async () => {
+    const opening = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    const listDirectory = vi.fn().mockReturnValueOnce(opening.promise);
+    render({ value: '/missing', listDirectory });
+    document.querySelector('.path-field__browse').click();
+    await settle();
+    press(document.querySelector('.path-browser [role="listbox"]'), 'l', {
+      ctrlKey: true,
+    });
+    await settle();
+    const path = document.querySelector('.path-browser__path');
+    type(path, '/new');
+    listDirectory.mockImplementation(({ path }) =>
+      path === '/new'
+        ? entered.promise
+        : Promise.resolve({ path, separator: '/', entries: [] }),
+    );
+    press(path, 'Enter');
+    await settle();
+    opening.reject(listingFailure('not_found'));
+    await settle();
+    expect(document.activeElement).toBe(path);
+    entered.resolve({ path: '/new', separator: '/', entries: [] });
+    await settle();
+    expect(document.querySelector('.path-browser__path')).toBeNull();
+    expect(
+      document
+        .querySelector('.path-browser [aria-current="location"]')
+        .textContent.trim(),
+    ).toBe('new');
+  });
+
   it('opens a typed or pasted path from the trail', async () => {
     const listDirectory = fakeServer({
       places: { path: '', entries: [dir('C:/')] },
@@ -953,6 +986,28 @@ describe('PathField', () => {
         row.textContent.trim(),
       ),
     ).toEqual(['C:\\']);
+
+    // A late response cannot replace a newer edit or reopen a canceled path.
+    const replaced = Promise.withResolvers();
+    listDirectory.mockReturnValueOnce(replaced.promise);
+    type(path(), 'C:\\work');
+    press(path(), 'Enter');
+    type(path(), 'C:\\other');
+    type(path(), 'C:\\work');
+    replaced.resolve({ path: 'C:/work', separator: '\\', entries: [] });
+    await settle();
+    expect(path().value).toBe('C:\\work');
+    expect(crumbs()).toEqual([]);
+
+    const canceled = Promise.withResolvers();
+    listDirectory.mockReturnValueOnce(canceled.promise);
+    press(path(), 'Enter');
+    press(path(), 'Escape');
+    canceled.resolve({ path: 'C:/work', separator: '\\', entries: [] });
+    await settle();
+    expect(crumbs()).toEqual(['Places']);
+    press(list, 'l', { ctrlKey: true });
+    await settle();
 
     // A file opens its folder with the file highlighted.
     type(path(), 'C:\\work\\notes.md');

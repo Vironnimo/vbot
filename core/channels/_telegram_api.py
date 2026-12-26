@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import timedelta
 from importlib import import_module
 from typing import Any
 
 import httpx
 
+from core.channels.adapter import retry_send_part
 from core.channels.config import ChannelError
 from core.extensions import (
     InteractionButton,
@@ -31,6 +33,18 @@ _EXTERNAL_ID_PATTERN = re.compile(r"-?\d{6,}")
 
 # httpx failures raised before a request reached Telegram, so a write can repeat.
 _UNSENT_REQUEST_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
+async def _telegram_write[T](
+    channel_id: str, method: Callable[..., Awaitable[T]], /, **payload: Any
+) -> T:
+    """Retry a single write only when Telegram cannot have applied it."""
+
+    async def attempt() -> T:
+        with _telegram_error_boundary(channel_id, write=True):
+            return await method(**payload)
+
+    return await retry_send_part(attempt)
 
 
 class _TelegramInteractionResponder:
@@ -64,10 +78,13 @@ class _TelegramInteractionResponder:
         self.answered = False
 
     async def answer(self, text: str | None = None, *, alert: bool = False) -> None:
-        with _telegram_error_boundary(self._channel_id):
-            await self._bot.answer_callback_query(
-                callback_query_id=self._callback_id, text=text, show_alert=alert
-            )
+        await _telegram_write(
+            self._channel_id,
+            self._bot.answer_callback_query,
+            callback_query_id=self._callback_id,
+            text=text,
+            show_alert=alert,
+        )
         self.answered = True
 
     async def edit(
@@ -81,20 +98,13 @@ class _TelegramInteractionResponder:
         markup = self._reply_markup
         if buttons is not None:
             markup = _buttons_to_markup(buttons) if buttons else None
-        with _telegram_error_boundary(self._channel_id):
-            if text is not None:
-                await self._bot.edit_message_text(
-                    text=text,
-                    chat_id=self._chat_id,
-                    message_id=self._message_id,
-                    reply_markup=markup,
-                )
-            elif buttons is not None:
-                await self._bot.edit_message_reply_markup(
-                    chat_id=self._chat_id,
-                    message_id=self._message_id,
-                    reply_markup=markup,
-                )
+        target = {"chat_id": self._chat_id, "message_id": self._message_id, "reply_markup": markup}
+        if text is not None:
+            await _telegram_write(
+                self._channel_id, self._bot.edit_message_text, text=text, **target
+            )
+        elif buttons is not None:
+            await _telegram_write(self._channel_id, self._bot.edit_message_reply_markup, **target)
         self._reply_markup = markup
         if buttons is not None and self._on_keyboard_edit is not None:
             self._on_keyboard_edit(buttons)
@@ -279,14 +289,6 @@ def _tls_kwargs() -> dict[str, Any]:
     return {"verify": shared_ssl_context()}
 
 
-def _bot_request() -> Any:
-    """Build PTB's general Bot API request with vBot's TLS context."""
-    # PTB's ApplicationBuilder default for the bot: 256 pooled connections.
-    return _load_telegram_request().HTTPXRequest(
-        connection_pool_size=256, httpx_kwargs=_tls_kwargs()
-    )
-
-
 async def _read_updates(bot: Any, *, timeout: int, **options: Any) -> tuple[Any, ...]:
     # PTB's get_updates logs the entire batch on parse errors, including setup
     # links and credentials. Use the same transport and decoder without that log.
@@ -307,36 +309,69 @@ async def _read_updates(bot: Any, *, timeout: int, **options: Any) -> tuple[Any,
         raise ChannelError("Unexpected response from Telegram. Try again later.") from None
 
 
-def _observed_polling_request(health: _PollingHealth) -> Any:
-    """Build PTB's default ``getUpdates`` request, reporting each poll to ``health``."""
+def _bot_request(*, health: _PollingHealth | None = None, channel_id: str | None = None) -> Any:
+    """Use PTB's HTTP client without logging malformed response bodies."""
     httpx_request: Any = _load_telegram_request().HTTPXRequest
     telegram_error = _load_telegram_error()
     timed_out: Any = telegram_error.TimedOut
     retry_after: Any = telegram_error.RetryAfter
+    network_error: Any = telegram_error.NetworkError
 
-    class _ObservedPollingRequest(httpx_request):  # type: ignore[misc]
+    class _TelegramRequest(httpx_request):  # type: ignore[misc]
+        @staticmethod
+        def parse_json_payload(payload: bytes) -> dict[str, Any]:
+            # PTB logs the entire body on JSON errors. A truncated success
+            # response can hold both a private message and a pairing link.
+            try:
+                data = json.loads(payload)
+                if isinstance(data, dict):
+                    return data
+            except ValueError, RecursionError:
+                pass
+            raise network_error("Invalid server response")
+
         async def _request_wrapper(self, *args: Any, **kwargs: Any) -> bytes:
             # PTB interprets Telegram's retry_after payload above do_request and
             # produces the flood-control wait that the poller honors.
             try:
                 payload: bytes = await super()._request_wrapper(*args, **kwargs)
             except retry_after as error:
-                health.failed(error)
+                if health is not None:
+                    health.failed(error)
+                elif channel_id is not None:
+                    # Even with retries disabled PTB's limiter logs each refusal
+                    # as an exhausted failure. Give it directly to the Channel.
+                    text = _loggable_telegram_error_text(telegram_error, error)
+                    raise _classify_telegram_error(
+                        channel_id, telegram_error, error, text
+                    ) from None
                 raise
             return payload
 
         async def do_request(self, *args: Any, **kwargs: Any) -> tuple[int, bytes]:
-            started_at = health.clock()
+            started_at = health.clock() if health is not None else 0.0
             try:
                 code, payload = await super().do_request(*args, **kwargs)
             except timed_out as error:
-                health.failed(error)
+                if health is not None:
+                    health.failed(error)
                 raise
-            health.responded(code, started_at)
+            if health is not None:
+                health.responded(code, started_at)
+            if not 200 <= code < 300:
+                # PTB also embeds an undecodable error body in the exception.
+                # Keep the HTTP status so rejected tokens and writes still
+                # follow their usual classification.
+                try:
+                    self.parse_json_payload(payload)
+                except network_error:
+                    payload = b"{}"
             return code, payload
 
-    # PTB's ApplicationBuilder default for getUpdates: one pooled connection.
-    return _ObservedPollingRequest(connection_pool_size=1, httpx_kwargs=_tls_kwargs())
+    # PTB's default connection pools: one for getUpdates, 256 for the bot.
+    return _TelegramRequest(
+        connection_pool_size=1 if health is not None else 256, httpx_kwargs=_tls_kwargs()
+    )
 
 
 def _load_telegram_error() -> Any:

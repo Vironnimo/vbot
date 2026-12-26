@@ -291,6 +291,16 @@ describe('statisticsView charts', () => {
       trendColumns(costs, 'cost', 'week').columns.map(({ total }) => total),
     ).toEqual([null, 0, 0]);
     expect(trendColumns(costs, 'cost', 'month').columns[0].total).toBe(0);
+    const [week] = rollupSeries(
+      [
+        { date: '2026-09-01', cost_usd: 0.003, reported_cost_usd: 0.003 },
+        { date: '2026-09-02', cost_usd: 0.022, reported_cost_usd: 0.022 },
+      ],
+      'week',
+    );
+    expect(week.cost_usd).toBe(0.025);
+    expect(week.reported_cost_usd).toBe(0.025);
+    expect(formatCost(week.cost_usd)).toBe('$0.03');
     expect([30, 121, 401].map(autoGranularity)).toEqual([
       'day',
       'week',
@@ -313,9 +323,15 @@ describe('statisticsView charts', () => {
     expect(nanoCost.scaleMax).toBeGreaterThanOrEqual(2e-9);
     expect(formatChartTick(nanoCost.scaleMax, 'cost', 'en')).toMatch(/[1-9]/);
     // Count axes keep whole ticks: an integer maximum and midpoint.
-    expect(
-      trendColumns([{ date: '2026-09-01', runs: 13 }], 'runs').scaleMax,
-    ).toBe(20);
+    const runs = trendColumns(
+      [{ date: '2026-09-01', runs: 13, failed_runs: 2 }],
+      'runs',
+    );
+    expect(runs.scaleMax).toBe(20);
+    expect(runs.columns[0].segments).toEqual([
+      { id: 'nonfailed', value: 11 },
+      { id: 'failed', value: 2 },
+    ]);
     expect(
       trendColumns([{ date: '2026-09-01', runs: 1 }], 'runs').scaleMax,
     ).toBe(2);
@@ -472,6 +488,12 @@ describe('statisticsView labels and tooltips', () => {
     });
     expect(Object.keys(byLabel(cost))).toHaveLength(3);
     expect(costTooltip({ cost_usd: 0 })).toBe('');
+    expect(callCostLabel({ cost: { amount_usd: 0.0000002 } })).toBe(
+      '$0.0000002',
+    );
+    expect(callCostLabel({ cost: { amount_usd: 1e-10 } })).toBe(
+      '<$0.000000001',
+    );
     const go = { list_cost_usd: 0.015, allowance_usd: 0 };
     const totals = costTooltip({ cost_usd: 0, ...go });
     expect(totals.title).toBe('$0.00');

@@ -47,6 +47,7 @@ def register_upload_routes(app: FastAPIType) -> None:
             "dry_run",
             "return_choices",
             "expected_sha256",
+            "expected_incarnation",
         }:
             raise HTTPException(status_code=422, detail="Unsupported Skill upload parameters")
         for key in ("replace", "dry_run", "return_choices"):

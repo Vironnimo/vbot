@@ -233,12 +233,22 @@ def test_a_modifier_pressed_while_publishing_the_transcript_prevents_paste(
     assert scheduler.pending == []
 
 
-@pytest.mark.parametrize("copied_at", ["before-publishing", "after-publishing", "modifier-check"])
+@pytest.mark.parametrize(
+    "copied_at", ["failed-snapshot", "before-publishing", "after-publishing", "modifier-check"]
+)
 def test_a_copy_around_publication_is_preserved_and_not_pasted(
     copied_at: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     host, scheduler = FakeHost(), Scheduler()
     write = host.write_clipboard_text
+
+    if copied_at == "failed-snapshot":
+
+        def busy_snapshot() -> tuple[str, int]:
+            write("new copy")
+            raise OSError("clipboard busy")
+
+        monkeypatch.setattr(host, "read_clipboard_snapshot", busy_snapshot)
 
     def publish(text: str, *, expected_sequence: int) -> int | None:
         if copied_at == "before-publishing":
@@ -295,7 +305,8 @@ def test_cancellation_preserves_the_clipboard_and_never_pastes(
     elif during == "clipboard-check":
 
         def clipboard_sequence() -> int:
-            cancel.set()
+            if host.sequence > 1:
+                cancel.set()
             return host.sequence
 
         monkeypatch.setattr(host, "clipboard_sequence", clipboard_sequence)

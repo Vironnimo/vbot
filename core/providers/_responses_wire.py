@@ -364,7 +364,7 @@ def _safe_response_output_items(
         position += len(group)
 
     safe_items: list[dict[str, Any]] = []
-    for item in response_output:
+    for index, item in enumerate(response_output):
         if item.get("type") != "function_call":
             safe_items.append(_replay_item(item))
             continue
@@ -374,7 +374,7 @@ def _safe_response_output_items(
         if explicit_id is not None:
             matched = remaining.pop(explicit_id, None)
         else:
-            matched = remaining.pop("tool_call_0", None)
+            matched = remaining.pop(f"tool_call_{index}", None)
             if matched is None and unkeyed_positions:
                 matched = remaining.pop(unkeyed_positions.pop(0), None)
         if matched is None:

@@ -22,7 +22,6 @@ const deleteCronJobMock = vi.fn();
 const enableCronJobMock = vi.fn();
 const disableCronJobMock = vi.fn();
 const retryCronDeliveryMock = vi.fn();
-const acknowledgeCronAlertMock = vi.fn();
 
 vi.mock('svelte', async () => {
   return import('../../../node_modules/svelte/src/index-client.js');
@@ -38,7 +37,6 @@ vi.mock('$lib/api.js', () =>
     enableCronJob: (...args) => enableCronJobMock(...args),
     disableCronJob: (...args) => disableCronJobMock(...args),
     retryCronDelivery: (...args) => retryCronDeliveryMock(...args),
-    acknowledgeCronAlert: (...args) => acknowledgeCronAlertMock(...args),
   }),
 );
 
@@ -66,7 +64,6 @@ describe('CronView', () => {
     enableCronJobMock.mockReset();
     disableCronJobMock.mockReset();
     retryCronDeliveryMock.mockReset();
-    acknowledgeCronAlertMock.mockReset();
 
     rpcMock.mockImplementation(createAgentListRpcMock());
     listCronJobsMock.mockResolvedValue({ jobs: [] });
@@ -76,7 +73,6 @@ describe('CronView', () => {
     enableCronJobMock.mockResolvedValue({ ok: true });
     disableCronJobMock.mockResolvedValue({ ok: true });
     retryCronDeliveryMock.mockResolvedValue({ ok: true });
-    acknowledgeCronAlertMock.mockResolvedValue({ ok: true });
   });
 
   afterEach(async () => {
@@ -408,7 +404,9 @@ describe('CronView', () => {
     const job = cronJob({ id: 'job-history', name: 'Daily review' });
     listCronJobsMock.mockResolvedValue({ jobs: [job] });
     const runs = Array.from({ length: 7 }, (_, i) => ({
-      run_id: `run-${7 - i}`,
+      // Run ids are unique per Session. History can span many Sessions.
+      run_key: 7 - i,
+      run_id: 'run-1',
       session_id: `session-${7 - i}`,
       agent_id: 'coder',
       project_id: 'work',
@@ -756,16 +754,18 @@ describe('CronView', () => {
 
   it('opens Overview with its numbers, timeline, week ahead and paged Runs', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-10-24T12:00:00Z'));
+    // Even with yesterday on the client the Overview uses server time.
+    vi.setSystemTime(new Date('2026-10-23T12:00:00Z'));
+    const jobId = 'constructor';
     listCronJobsMock.mockResolvedValue({
       jobs: [
-        cronJob({ id: 'job-first', name: 'Morning digest', status: 'active' }),
+        cronJob({ id: jobId, name: 'Morning digest', status: 'active' }),
         cronJob({ id: 'job-quiet', name: 'Quiet one', status: 'paused' }),
       ],
       system_timezone: 'UTC',
     });
     const run = (run_key, status, started_at, extra = {}) => ({
-      schedule_id: 'job-first',
+      schedule_id: jobId,
       run_key,
       run_id: `run-${run_key}`,
       agent_id: 'coder',
@@ -823,21 +823,21 @@ describe('CronView', () => {
               }),
               run(8, 'interrupted', '2026-10-24T06:00:00Z'),
             ],
-            fires: [{ job_id: 'job-first', fire_at: '2026-10-24T18:00:00Z' }],
+            fires: [{ job_id: jobId, fire_at: '2026-10-24T18:00:00Z' }],
           },
           upcoming: {
             until: '2026-10-31T12:00:00.000000Z',
             days: [
               {
                 date: '2026-10-25',
-                job_id: 'job-first',
+                job_id: jobId,
                 first_fire_at: '2026-10-25T06:00:00Z',
                 count: 500,
                 capped: true,
               },
               {
                 date: '2026-10-24',
-                job_id: 'job-first',
+                job_id: jobId,
                 first_fire_at: '2026-10-24T18:00:00Z',
                 count: 1,
               },
@@ -976,10 +976,10 @@ describe('CronView', () => {
     flushSync();
     expect(panels.map((panel) => panel.hidden)).toEqual([true, false]);
     expect(
-      document.querySelector('[data-testid="cron-toggle-job-first"]'),
+      document.querySelector(`[data-testid="cron-toggle-${jobId}"]`),
     ).toBeTruthy();
     expect(
-      document.querySelector('[data-testid="cron-delete-job-first"]'),
+      document.querySelector(`[data-testid="cron-delete-${jobId}"]`),
     ).toBeTruthy();
     expect(document.getElementById('cron-job-prompt').value).toBe(
       'Default cron prompt',
@@ -1212,10 +1212,10 @@ describe('CronView', () => {
     flushSync();
     buttonByText(t('common.save')).click();
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
-    expect(updateCronJobMock.mock.calls[0][0]).toMatchObject({
+    expect(document.getElementById('cron-job-event')).toBeTruthy();
+    expect(updateCronJobMock.mock.calls[0][0]).toEqual({
+      id: 'job-active',
       name: 'Call doctor',
-      schedule_type: 'event',
-      event_id: 'evt-reminder',
     });
 
     // A completed job can no longer be switched on or off.
@@ -1324,12 +1324,7 @@ describe('CronView', () => {
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
     expect(updateCronJobMock).toHaveBeenCalledWith({
       id: 'job-created',
-      name: 'Morning digest',
       prompt: 'Prepare updated digest',
-      schedule_type: 'cron',
-      cron_expression: '0 6 * * *',
-      notification_policy: 'all',
-      watch: null,
     });
   });
 
@@ -1387,6 +1382,8 @@ describe('CronView', () => {
     );
     flushSync();
     expect(document.getElementById('cron-job-expression')).toBeNull();
+    // Reselecting the trigger must not reset Weekly to Daily.
+    chooseOption('cron-job-frequency', t('automation.recurringSchedule'));
     expect(
       document.querySelector('.cron-schedule-preview').textContent,
     ).toContain('30 8 * * 1,3');
@@ -1438,7 +1435,7 @@ describe('CronView', () => {
     };
 
     edit('name', 'Updated');
-    job = { ...job, name: 'Updated' };
+    job = { ...job, name: 'Updated', prompt: 'Changed in Calendar' };
     updateCronJobMock.mockResolvedValueOnce(job);
     const olderList = Promise.withResolvers();
     listCronJobsMock.mockReturnValueOnce(olderList.promise);
@@ -1450,7 +1447,18 @@ describe('CronView', () => {
     await waitForCondition(() => listCronJobsMock.mock.calls.length === 3);
     olderList.resolve({ jobs: [beforeRun] });
     await waitForCondition(() => repeat().value === '2');
-    expect(updateCronJobMock.mock.calls[0][0]).not.toHaveProperty('repeat');
+    expect(updateCronJobMock.mock.calls[0][0]).toEqual({
+      id: job.id,
+      name: 'Updated',
+    });
+    expect(inputById('cron-job-prompt').value).toBe(job.prompt);
+    expect(document.querySelector('.save-status button')).toBeNull();
+
+    job = { ...job, prompt: 'Changed again' };
+    props.cronRefreshToken++;
+    await waitForCondition(
+      () => inputById('cron-job-prompt').value === job.prompt,
+    );
     expect(document.querySelector('.save-status button')).toBeNull();
 
     edit('name', 'Renamed');
@@ -1584,12 +1592,7 @@ describe('CronView', () => {
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
     expect(updateCronJobMock).toHaveBeenCalledWith({
       id: 'job-once',
-      name: 'Default scheduled run',
       prompt: 'Updated once prompt',
-      schedule_type: 'once',
-      run_at: storedRunAt,
-      notification_policy: 'all',
-      watch: null,
     });
   });
 
@@ -1637,6 +1640,31 @@ describe('CronView', () => {
     expect(inputById(id).value).toContain('4:00');
   });
 
+  it('uses the Automation timezone for a Once time entered before its date', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-01T23:30:00Z'));
+    const job = cronJob();
+    listCronJobsMock.mockResolvedValue({
+      jobs: [job],
+      system_timezone: 'Europe/Berlin',
+    });
+    mountView({ navigation: createStandaloneNavigation([job.id, 'settings']) });
+    await waitForCondition(() => document.getElementById('cron-job-frequency'));
+    chooseOption('cron-job-frequency', t('cron.frequency.once'));
+    const time = inputById('cron-job-run-at-time');
+    time.value = '10:30';
+    time.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
+    expect(updateCronJobMock).toHaveBeenCalledWith({
+      id: job.id,
+      schedule_type: 'once',
+      run_at: '2027-01-02T10:30',
+      repeat: 1,
+    });
+  });
+
   it('names the event of an event job and saves only its timing', async () => {
     let stored = cronJob({
       id: 'job-event',
@@ -1652,7 +1680,7 @@ describe('CronView', () => {
       // The Calendar changed the location while we were editing the time.
       stored = {
         ...stored,
-        event_offset_minutes: -45,
+        event_offset_minutes: -60,
         working_project_id: 'elsewhere',
       };
       return stored;
@@ -1673,7 +1701,7 @@ describe('CronView', () => {
     expect(document.getElementById('cron-job-frequency')).toBeTruthy();
     expect(document.getElementById('cron-job-repeat')).toBeNull();
 
-    inputById('cron-job-event-amount').value = '45';
+    inputById('cron-job-event-amount').value = '60';
     inputById('cron-job-event-amount').dispatchEvent(
       new Event('input', { bubbles: true }),
     );
@@ -1683,13 +1711,7 @@ describe('CronView', () => {
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
     expect(updateCronJobMock).toHaveBeenCalledWith({
       id: 'job-event',
-      name: 'Default scheduled run',
-      prompt: 'Default cron prompt',
-      schedule_type: 'event',
-      event_id: 'evt-1',
-      event_time: 'start - 45m',
-      notification_policy: 'all',
-      watch: null,
+      event_time: 'start - 60m',
     });
     await waitForCondition(() =>
       document
@@ -1747,10 +1769,13 @@ describe('CronView', () => {
       document.querySelector('[data-testid="cron-unread-alert"] button');
     await waitForCondition(() => !alert().disabled);
     alert().click();
-    await waitForCondition(
-      () => acknowledgeCronAlertMock.mock.calls.length === 1,
+    await waitForCondition(() =>
+      rpcMock.mock.calls.some(([method]) => method === 'automation.mark_read'),
     );
-    expect(acknowledgeCronAlertMock).toHaveBeenCalledWith('job-done');
+    expect(rpcMock).toHaveBeenCalledWith('automation.mark_read', {
+      id: 'job-done',
+      alert_at: '2026-05-14T10:06:00.000000Z',
+    });
   });
 
   it('explicitly repairs a completed Once job’s platform-blocked delivery without changing its job or uncertain messages', async () => {
@@ -1923,7 +1948,6 @@ describe('CronView', () => {
     expect(updateCronJobMock).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'job-app',
-        notification_policy: 'all',
         delivery: {
           kind: 'chat',
           channel_id: 'tg-alpha',
@@ -2024,25 +2048,44 @@ describe('CronView', () => {
     document.getElementById('cron-job-email-channel').click();
     flushSync();
 
-    inputById('cron-job-email-senders').value = 'ann@example.com, @partner.org';
+    inputById('cron-job-email-senders').value =
+      'Ann@example.com, ann@example.com, @partner.org';
     inputById('cron-job-email-senders').dispatchEvent(
       new Event('input', { bubbles: true }),
     );
     flushSync();
+    const saved = cronJob({
+      id: 'job-app',
+      schedule_type: 'email',
+      cron_expression: null,
+      email: {
+        channel_id: 'mail-alpha',
+        senders: ['ann@example.com', '@partner.org'],
+      },
+    });
+    listCronJobsMock.mockResolvedValue({ jobs: [saved] });
+    updateCronJobMock.mockResolvedValueOnce(saved);
     buttonByText(t('common.save')).click();
     await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
     expect(updateCronJobMock).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'job-app',
         schedule_type: 'email',
+        trigger_base: { email: null },
         email: {
           channel_id: 'mail-alpha',
-          senders: ['ann@example.com', '@partner.org'],
+          senders: ['Ann@example.com', 'ann@example.com', '@partner.org'],
         },
       }),
     );
     expect(updateCronJobMock.mock.calls[0][0]).not.toHaveProperty(
       'cron_expression',
+    );
+    await waitForCondition(() =>
+      document.querySelector('.save-status__text--saved'),
+    );
+    expect(inputById('cron-job-email-senders').value).toBe(
+      'ann@example.com, @partner.org',
     );
   });
 
@@ -2304,6 +2347,29 @@ describe('CronView', () => {
     );
     expect(navigation.place).toEqual(['job-two']);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Leaving while a save finishes in the background must not let the
+    // response select its old job or overwrite the new job's form.
+    await navigation.navigate(['job-two', 'settings']);
+    flushSync();
+    const pending = Promise.withResolvers();
+    updateCronJobMock.mockReturnValueOnce(pending.promise);
+    const name = inputById('cron-job-name');
+    name.value = 'Saving in background';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 2);
+    coordinator.releaseRunningSaves();
+    await navigation.navigate(['job-one', 'settings']);
+    flushSync();
+    jobs[1].name = 'Saving in background';
+    pending.resolve(jobs[1]);
+    await waitForCondition(() => !coordinator.hasPending());
+    expect(
+      buttonByTestId('cron-item-job-one').getAttribute('aria-current'),
+    ).toBe('page');
+    expect(inputById('cron-job-prompt').value).toBe('Unsaved draft');
   });
 
   it('shows a contextual retry state when cron.list fails', async () => {
@@ -2360,6 +2426,17 @@ describe('CronView', () => {
     expect(
       document.querySelector('[data-testid="cron-toggle-job-completed"]'),
     ).toBeNull();
+    expect(inputById('cron-job-prompt').disabled).toBe(true);
+    expect(inputById('cron-job-name').disabled).toBe(true);
+    expect(inputById('cron-job-frequency').disabled).toBe(true);
+    expect(inputById('cron-job-delivery').disabled).toBe(true);
+    chooseOption('cron-notification-policy', t('notifications.muted'));
+    buttonByText(t('common.save')).click();
+    await waitForCondition(() => updateCronJobMock.mock.calls.length === 1);
+    expect(updateCronJobMock).toHaveBeenCalledWith({
+      id: 'job-completed',
+      notification_policy: 'muted',
+    });
   });
 
   it('deletes a job only after confirming the dialog', async () => {
@@ -2434,6 +2511,7 @@ function confirmDialog(label) {
 
 function createAgentListRpcMock(agents = defaultAgents(), channels = []) {
   return async (method) => {
+    if (method === 'automation.mark_read') return { marked_read: 0 };
     if (method === 'automation.runs' || method === 'automation.recent_runs')
       return { runs: [], next_before: null };
     if (method === 'automation.overview') return emptyOverview();

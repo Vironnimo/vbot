@@ -89,16 +89,18 @@ export function formatCost(value, locale = 'en') {
   return format.format(amount);
 }
 
-/** A USD amount to the micro-dollar, for tooltips and single Model calls. */
+/** Keep the report's nano-USD precision for tooltips and single Model calls. */
 export function formatCostExact(value, locale = 'en') {
   const amount = finite(value);
   if (amount === null) return EM_DASH;
-  return numberFormat(locale, {
+  const format = numberFormat(locale, {
     style: 'currency',
     currency: 'USD',
     minimumFractionDigits: 2,
-    maximumFractionDigits: 6,
-  }).format(amount);
+    maximumFractionDigits: 9,
+  });
+  if (amount > 0 && amount < 1e-9) return `<${format.format(1e-9)}`;
+  return format.format(amount);
 }
 
 /** A ratio (0.25) as a percentage with one decimal; a dash when unknown. */

@@ -83,7 +83,7 @@
     >
   {/if}
   <ul aria-busy={loading}>
-    {#each rows as run (run.run_id)}
+    {#each rows as run (run.run_key)}
       <li>
         <button
           class="cron-run"

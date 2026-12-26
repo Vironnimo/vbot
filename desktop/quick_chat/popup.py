@@ -12,6 +12,7 @@ import logging
 import secrets
 import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import CancelledError, Future
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -94,11 +95,14 @@ class QuickChat:
     def _request(self, hwnd: int, target: QuickChatTarget) -> None:
         if self._closing or not self._capturing.acquire(blocking=False):
             return
-        # X cancels even a screenshot that is still rendering in another process.
+        # X cancels a rendering for this popup. Retirement of the previous
+        # target's popup must not cancel the first capture for its replacement.
         original = self._popup
 
         def deliver(image: Capture | None) -> None:
-            if self._popup is original:
+            if self._popup is original or (
+                self._popup is None and original is not None and original._target is not target
+            ):
                 self._show(target, hwnd, image)
 
         def capture() -> None:
@@ -132,13 +136,16 @@ class QuickChat:
         if not self._popup:
             popup = QuickChatBridge(
                 target,
-                self.settings.target,
+                lambda: None if self._closing else self.settings.target(),
                 self._permissions,
                 self._system_actions,
-                self._open_session,
+                self._page_events,
+                self._focus_main,
                 self._closed,
             )
             popup._create(self._webview, hwnd)
+            if popup._closed:
+                return
             self._popup = popup
             # A server switch during creation could not schedule retirement:
             # the new popup was not visible to _changed yet.
@@ -149,26 +156,6 @@ class QuickChat:
 
     def _closed(self) -> None:
         self._popup = None
-
-    def _open_session(self, agent: str, session: str, origin: str) -> bool:
-        # Called from a bridge worker. Keep the popup open when the main WebUI
-        # is reloading or no longer shows this server.
-        request = self._page_events.request_open_session(agent, session, origin)
-        while not self._closing and self._permissions.document_is_current():
-            try:
-                handled = request.result(timeout=3)
-            except TimeoutError:
-                # Only a queued handoff can time out. Once dispatched, the page
-                # can still accept it. Wait for its answer while this popup lives.
-                if request.cancel():
-                    return False
-                continue
-            if not handled or self._closing or not self._permissions.document_is_current():
-                return False
-            self._focus_main()
-            return True
-        request.cancel()
-        return False
 
 
 @_reject_with_error_codes
@@ -181,14 +168,17 @@ class QuickChatBridge:
         current: Callable[[], QuickChatTarget | None],
         permissions: PagePermissions,
         system_actions: DesktopSystemActions,
-        open_session: Callable[[str, str, str], bool],
+        main_events: PageEventDispatcher,
+        focus_main: Callable[[], None],
         closed: Callable[[], None],
     ) -> None:
         self._target = target
         self._current = current
         self._permissions = permissions
         self._system_actions = system_actions
-        self._open_session = open_session
+        self._main_events = main_events
+        self._focus_main = focus_main
+        self._handoff: Future[bool] | None = None
         self._on_closed = closed
         self._events = PageEventDispatcher()
         self._window: Any = None
@@ -225,12 +215,12 @@ class QuickChatBridge:
         self._events.attach_window(self._window)
         form = self._window.native
         try:
-            self._strip = PreviewStrip(form, lambda key: self._remove([key]))
-            form.MinimizeBox = False
-            form.MaximizeBox = False
             form.Activated += self._activate
             form.Deactivate += self._deactivate
             form.FormClosed += self._dispose
+            self._strip = PreviewStrip(form, lambda key: self._remove([key]))
+            form.MinimizeBox = False
+            form.MaximizeBox = False
             if hwnd:
                 self._place(form, hwnd)
         except Exception:
@@ -252,6 +242,7 @@ class QuickChatBridge:
 
     def _dispose(self, *_: Any) -> None:
         self._closed = True
+        self._retire_handoff()
         self._images.clear()
         self._approved.clear()
         self._approval_current = None
@@ -277,9 +268,17 @@ class QuickChatBridge:
         self._inactive = True
         self._hide_if_inactive()
 
-    def _hide_if_inactive(self) -> None:
-        if self._inactive and not self._closed and not self._pinned and not self._consent.locked():
+    def _hide_if_inactive(self, *, pin_changed: bool = False) -> None:
+        if (
+            self._inactive
+            and not self._closed
+            and not self._pinned
+            and not self._consent.locked()
+            and self._window.native.Visible
+        ):
             self._hide()
+        elif pin_changed:
+            self._publish()
 
     def _hide(self) -> None:
         form = self._window.native
@@ -288,6 +287,7 @@ class QuickChatBridge:
             self._publish()
 
     def _show(self, image: Capture | None) -> None:
+        self._retire_handoff()
         form = self._window.native
         if image is None:
             self._error = "unavailable"
@@ -362,7 +362,7 @@ class QuickChatBridge:
 
         def pin() -> bool:
             self._window.native.TopMost = self._pinned = pinned
-            self._publish()
+            self._hide_if_inactive(pin_changed=True)
             return pinned
 
         return self._gui(pin)
@@ -458,12 +458,47 @@ class QuickChatBridge:
             raise BridgeError("quick_chat_invalid")
         self._gui(lambda: self._remove(ids))
 
+    def _retire_handoff(self) -> None:
+        request, self._handoff = self._handoff, None
+        if request is not None:
+            request.cancel()
+
     def quickChatOpen(self, agent: str, session: str) -> bool:  # noqa: N802
         if not is_session_link_part(agent) or not is_session_link_part(session):
             raise BridgeError("quick_chat_invalid")
-        if not self._gui(lambda: self._window.native.Visible):
+
+        def begin() -> Future[bool] | None:
+            # Register on the GUI thread so a close or another invocation can
+            # cancel a queued request as soon as it supersedes this one.
+            if not self._window.native.Visible:
+                return None
+            self._handoff = self._main_events.request_open_session(
+                agent, session, self._target.origin
+            )
+            return self._handoff
+
+        request = self._gui(begin)
+        if request is None:
             return False
-        if not self._open_session(agent, session, self._target.origin):
-            return False
-        self._gui(self._hide)
-        return True
+
+        def current() -> bool:
+            return self._handoff is request and self._permissions.document_is_current()
+
+        while current():
+            try:
+                handled = request.result(timeout=3)
+            except CancelledError:
+                return False
+            except TimeoutError:
+                # Only a queued handoff can time out. Once dispatched, the page
+                # can still accept it. Wait while this invocation is current.
+                if request.cancel():
+                    return False
+                continue
+            if not handled or not current():
+                return False
+            self._focus_main()
+            self._gui(lambda: self._hide() if self._handoff is request else None)
+            return True
+        request.cancel()
+        return False

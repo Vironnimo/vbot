@@ -26,7 +26,7 @@ from core.sessions._search_events import SearchSource, release_changes, source_s
 from core.sessions._search_postings import (
     INDEX_TOKENIZERS,
     SearchDocument,
-    index_text,
+    index_payloads,
     rank_totals_digest,
     verify_postings,
 )
@@ -54,7 +54,7 @@ from core.utils.file_status import is_file_strict
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
 
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 _APPLICATION_ID = APPLICATION_IDS["session_search"]
 _BATCH_SIZE = 256
 _BATCH_TEXT_BYTES = 2 * 1024 * 1024
@@ -181,8 +181,13 @@ def _read_projection(connection: sqlite3.Connection, *, schema: str = "main") ->
             or not state.generation
             or not isinstance(state.history_id, str)
             or not state.history_id
+            or not isinstance(state.token, str)
             or not all(
-                type(value) is int and value >= 0
+                value is None or (isinstance(value, str) and bool(value))
+                for value in (state.standard_rank_revision, state.trigram_rank_revision)
+            )
+            or not all(
+                type(value) is int and 0 <= value <= _END_OF_REVISION
                 for value in (
                     state.target,
                     state.scanned,
@@ -197,7 +202,13 @@ def _read_projection(connection: sqlite3.Connection, *, schema: str = "main") ->
             or (state.has_trigram and not isinstance(state.trigram_rank_totals, str))
             or (
                 state.revision is not None
-                and (state.revision != state.base_revision or state.scanned != state.target)
+                and (
+                    type(state.revision) is not int
+                    or state.revision != state.base_revision
+                    or state.revision != state.delta_revision
+                    or state.delta_entry != _END_OF_REVISION
+                    or state.scanned != state.target
+                )
             )
         ):
             raise ValueError("invalid projection state")
@@ -390,19 +401,15 @@ def _apply_rows(
             )
         if fingerprint is not None and row is not None:
             content, search_text, _ = row
-            payload = (
-                key,
-                index_text(content),
-                index_text(search_text),
-            )
+            tokens, trigrams = index_payloads(key, content, search_text)
             connection.execute(
-                f"INSERT INTO {FTS_TABLE} (rowid, content, search_text) VALUES (?, ?, ?)", payload
+                f"INSERT INTO {FTS_TABLE} (rowid, content, search_text) VALUES (?, ?, ?)", tokens
             )
             if fingerprint[1]:
                 connection.execute(
                     f"INSERT INTO {FTS_TRIGRAM_TABLE} (rowid, content, search_text) "
                     "VALUES (?, ?, ?)",
-                    payload,
+                    trigrams,
                 )
                 trigram_changed = True
             connection.execute(
@@ -567,6 +574,19 @@ def _coverage_documents(canonical: sqlite3.Connection) -> Iterator[SearchDocumen
 def _coverage(
     canonical: sqlite3.Connection, derived: sqlite3.Connection, state: _Projection
 ) -> bool:
+    tables = [FTS_TABLE, FTS_TRIGRAM_TABLE] if state.has_trigram else [FTS_TABLE]
+    # Missing FTS5 tables (including shadow tables) are proved damage. Detect
+    # them before a failed coverage query can look like a transient read error.
+    required = {
+        table + suffix
+        for table in tables
+        for suffix in ("", "_data", "_idx", "_docsize", "_config")
+    }
+    required.add("search_document_fingerprints")
+    if not required.issubset(
+        name for (name,) in derived.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
+    ):
+        return False
     keys = (
         (key, _document_fingerprint(content, search_text), trigram and state.has_trigram)
         for key, content, search_text, trigram in _coverage_documents(canonical)
@@ -577,7 +597,6 @@ def _coverage(
     for key, stored in zip_longest(keys, projected):
         if key != stored:
             return False
-    tables = [FTS_TABLE, FTS_TRIGRAM_TABLE] if state.has_trigram else [FTS_TABLE]
     for table in tables:
         where = "WHERE trigram = 1 " if table == FTS_TRIGRAM_TABLE else ""
         expected = derived.execute(

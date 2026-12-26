@@ -55,9 +55,10 @@
   // The week's Automation cost: undefined while it loads, null when unknown.
   let cost = $state(remembered ? remembered.cost : undefined);
   let costRequest = 0;
+  let requestedCostSince;
   // Server time minus local time at the last fetch, so the timeline's now
   // follows the server's clock between fetches.
-  let skew = remembered?.skew ?? 0;
+  let skew = $state(remembered?.skew ?? 0);
   let clock = $state(Date.now());
   let runs = $state(remembered?.runs ?? []);
   let nextBefore = $state(remembered?.nextBefore ?? null);
@@ -72,6 +73,7 @@
 
   const locale = $derived(activeLocaleTag());
   const now = $derived(clock + skew);
+  const costSince = $derived(weekAgoHour(now).toISOString());
   const jobsById = $derived(
     Object.fromEntries(jobs.map((job) => [job.id, job])),
   );
@@ -84,7 +86,7 @@
   const upcoming = $derived(upcomingDays(overview?.upcoming.days, jobsById));
   const runDays = $derived(
     runsByDay(
-      runs.filter((run) => jobsById[run.schedule_id]),
+      runs.filter((run) => Object.hasOwn(jobsById, run.schedule_id)),
       timezone,
     ),
   );
@@ -137,6 +139,10 @@
       skew = Number.isFinite(serverNow) ? serverNow - clock : 0;
       overview = result;
       overviewError = '';
+      // The first Statistics read runs in parallel and may have assumed
+      // a different hour if this device's clock disagrees with the server.
+      if (visibility.visible && requestedCostSince !== costSince)
+        void loadCost();
     } catch (failure) {
       if (!disposed) overviewError = failure.message;
     }
@@ -144,9 +150,10 @@
 
   async function loadCost() {
     const request = ++costRequest;
+    requestedCostSince = costSince;
     try {
       const report = await getStatisticsReport({
-        since: weekAgoHour(now).toISOString(),
+        since: costSince,
         sections: ['runs'],
       });
       if (!disposed && request === costRequest)

@@ -404,9 +404,22 @@ def _entries(*embeddings: Any, indices: tuple[Any, ...] = (0, 1)) -> dict[str, A
     ("response", "error_type", "retryable"),
     [
         pytest.param(httpx.Response(401, text="Unauthorized"), ProviderAuthError, False, id="401"),
-        pytest.param(httpx.Response(200, json=["nope"]), ProviderError, False, id="not-an-object"),
+        pytest.param(
+            httpx.Response(200, json=["private-echo"]), ProviderError, False, id="not-an-object"
+        ),
         # A 200 without data is transient unless it carries a definitive error.
-        pytest.param(httpx.Response(200, json={"data": []}), ProviderError, True, id="empty-data"),
+        pytest.param(
+            httpx.Response(200, json={"data": [], "input": ["private-echo"]}),
+            ProviderError,
+            True,
+            id="empty-data",
+        ),
+        pytest.param(
+            httpx.Response(200, json={"error": {"message": {"input": "private-echo"}}}),
+            ProviderError,
+            False,
+            id="malformed-error",
+        ),
         pytest.param(
             httpx.Response(200, json=_entries([0.1], indices=(0,))),
             ProviderError,
@@ -534,6 +547,7 @@ async def test_unusable_response_fails_and_only_transient_ones_are_retried(
 
     assert type(raised.value) is error_type
     assert raised.value.retryable is retryable
+    assert "private-echo" not in str(raised.value)
     assert route.call_count == (MAX_RETRIES + 1 if retryable else 1)
 
 

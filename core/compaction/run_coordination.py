@@ -530,17 +530,19 @@ class CompactionRunCoordinator:
                 context_window = await self._host.run_transform(
                     self._host.resolve_context_window, agent, target
                 )
-            if context_window is None and not provider_overflow:
-                if forced:
-                    run.emit(COMPACTION_ABORTED_EVENT, {"reason": "context_window_unavailable"})
-                    return current_state
-                return await self._soft_compact(
-                    context, target, current_state, continuation_request_messages, allow_soft
-                )
             input_limit = target.adapter.input_token_limit(target.model_id)
             capacity = (
                 context_capacity(context_window, input_limit) if context_window else input_limit
             )
+            if capacity is None and not provider_overflow:
+                if forced:
+                    run.emit(COMPACTION_ABORTED_EVENT, {"reason": "context_window_unavailable"})
+                    return current_state
+                # An uncatalogued Model can still reach an absolute token limit.
+                if settings.trigger != TRIGGER_INPUT_TOKENS and settings.max_input_tokens is None:
+                    return await self._soft_compact(
+                        context, target, current_state, continuation_request_messages, allow_soft
+                    )
 
             current_request_messages = continuation_request_messages or messages
             accounting = getattr(context, "context_usage", None) or RequestContextUsage()

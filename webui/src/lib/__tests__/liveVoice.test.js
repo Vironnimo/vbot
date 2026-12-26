@@ -168,6 +168,19 @@ describe('Live voice startup', () => {
 });
 
 describe('Live voice generation guards', () => {
+  it('cancels pending ICE gathering immediately on Stop', async () => {
+    vi.useFakeTimers();
+    const f = liveFixture();
+    f.peer.iceGatheringState = 'gathering';
+    const started = f.controller.start();
+    await flush();
+    f.controller.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    await started;
+    expect(f.api.startLiveCall).not.toHaveBeenCalled();
+    expect(f.onNotice).not.toHaveBeenCalled();
+  });
+
   it('discards a microphone grant that arrives after Stop', async () => {
     const f = liveFixture();
     const grant = deferred();
@@ -460,6 +473,35 @@ describe('Live voice relay media', () => {
 });
 
 describe('stopping Live voice', () => {
+  it('keeps waiting for closed if the WebRTC answer fails after Stop', async () => {
+    const f = liveFixture();
+    const answer = deferred();
+    f.peer.setRemoteDescription.mockReturnValue(answer.promise);
+    const started = f.controller.start();
+    await flush();
+    f.controller.stop();
+    answer.reject(new Error('late answer failure'));
+    await started;
+    expect(f.state.phase).toBe('closing');
+    f.frame({ type: 'closed', reason: 'stopped' });
+    expect(f.state.closeReason).toBe('stopped');
+    expect(f.onNotice).not.toHaveBeenCalled();
+    expect(f.api.stopLiveCall).toHaveBeenCalledExactlyOnceWith('call-1');
+  });
+
+  it('cancels scheduled reattachment on Stop between attempts', async () => {
+    vi.useFakeTimers();
+    const f = liveFixture();
+    await f.goLive();
+    f.socket().handlers.onClose({}, 'lost');
+    f.controller.stop();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(f.api.openLiveCallSocket).toHaveBeenCalledOnce();
+    expect(f.api.stopLiveCall).toHaveBeenCalledExactlyOnceWith('call-1');
+    expect(f.onNotice).not.toHaveBeenCalled();
+    expect(f.state.phase).toBe('off');
+  });
+
   it('releases the microphone at once and closes the call after its closed frame', async () => {
     const f = liveFixture();
     await f.goLive();
@@ -942,9 +984,11 @@ describe('Live voice media and connection failures', () => {
     const silent = f.socket();
     await vi.advanceTimersByTimeAsync(59000);
     expect(f.api.openLiveCallSocket).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(11000);
+    await vi.advanceTimersByTimeAsync(1500);
     expect(silent.close).toHaveBeenCalledOnce();
     expect(f.api.openLiveCallSocket).toHaveBeenCalledTimes(2);
+    f.socket().handlers.onOpen();
+    await vi.advanceTimersByTimeAsync(9500);
     expect(f.onNotice).not.toHaveBeenCalled();
   });
 
@@ -971,20 +1015,21 @@ describe('Live voice media and connection failures', () => {
     },
   );
 
-  it('ends the call when the socket cannot be reattached in time', async () => {
+  it.each([
+    ['the new socket never opens', 1],
+    ['retries keep disconnecting', 15],
+  ])('ends the call after eight seconds when %s', async (_scenario, losses) => {
     vi.useFakeTimers();
     const f = liveFixture();
     await f.goLive();
-    for (
-      let attempt = 0;
-      attempt < 20 && !f.onNotice.mock.calls.length;
-      attempt += 1
-    ) {
+    for (let attempt = 0; attempt < losses; attempt += 1) {
       f.socket().handlers.onClose();
       await vi.advanceTimersByTimeAsync(500);
     }
-    await flush();
-    expect(f.api.openLiveCallSocket).toHaveBeenCalledTimes(17);
+    await vi.advanceTimersByTimeAsync(7999 - 500 * losses);
+    expect(f.state.phase).toBe('live');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.socket().close).toHaveBeenCalledOnce();
     expect(f.onNotice).toHaveBeenCalledExactlyOnceWith({
       code: 'connection_lost',
       severity: 'error',

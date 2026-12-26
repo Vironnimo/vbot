@@ -652,6 +652,36 @@ async def test_stop_of_a_subagent_stops_its_tree_and_an_idle_one_is_no_failure(
 # --- stop --------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["cancel", "revoke"])
+async def test_a_stop_rechecks_access_after_reading_the_tree(
+    tasks: Tasks, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    read = False
+
+    async def tree(caller: SessionAddress, *, strict: bool) -> Sequence[SubAgentState]:
+        nonlocal read
+        read = True
+        return [tasks.subagents.child]
+
+    monkeypatch.setattr(tasks.subagents, "subagents", tree)
+    context = dataclasses.replace(
+        tasks.context(),
+        cancel_check_hook=lambda: read and change == "cancel",
+        tool_denial_resolver=lambda name: (
+            "denied" if read and change == "revoke" and name == SUBAGENT else None
+        ),
+    )
+    stop = {"action": "stop", "id": "sub_child"}
+    result = await dispatch_as_executor(
+        tasks.registry, context, stop, [BACKGROUND_TASKS_TOOL_NAME, SUBAGENT]
+    )
+    assert read and not tasks.subagents.stopped
+    assert error(result)["code"] == (
+        "cancelled_by_user" if change == "cancel" else "task_not_found"
+    )
+
+
 @pytest.mark.parametrize("owner", [OWNER, CHILD], ids=["own", "subagent"])
 @pytest.mark.asyncio
 async def test_stop_stops_a_command_and_tells_its_session_when_an_ancestor_stopped_it(
@@ -1188,18 +1218,36 @@ async def test_group_only_access_routes_visible_results_and_keeps_other_tasks_pr
     assert data(status)["command_id"] == command
 
     async def broken(context: ToolContext, arguments: JsonObject) -> JsonObject:
-        if structured:
+        if failure_mode == "envelope":
             return tool_failure("unavailable", "private detail", retryable=True)
+        if failure_mode == "cancel":
+            current = asyncio.current_task()
+            assert current is not None
+            current.cancel()
+            await asyncio.sleep(0)
+        if failure_mode == "malformed":
+            return {}
+        if "fields" in arguments:
+            arguments["fields"].clear()
+        arguments.update(action="stop", id="etr_other")
         raise OSError("private detail")
 
     tasks.registry.register(
-        "broken", "group", {"type": "object"}, lambda _c, _a: {}, background_tasks=broken
+        "broken",
+        "group",
+        {"type": "object"},
+        lambda _c, _a: {},
+        background_tasks=broken,
+        extension="broken",
     )
-    for failure_mode in ("envelope", "exception"):
-        structured = failure_mode == "envelope"
+    for failure_mode in ("envelope", "cancel", "malformed", "exception"):
         listing = data(await tasks.call({"action": "list"}, tools=("broken", *group)))
         assert [item["id"] for item in listing["tasks"]] == ["etr_active"]
         assert any("broken" in note for note in listing["notes"])
+        if failure_mode != "envelope":
+            read = {"action": "read", "id": "res_saved", "fields": ["title"]}
+            assert data(await tasks.call(read, tools=("broken", *group))) == {"value": 42}
+            assert requests[-1] == {"action": "read", "id": "res_saved", "fields": ["title"]}
         for visible_tools in (("broken",), ("broken", SHELL_TOOL_NAME)):
             args = {"action": "list"}
             result = await tasks.call(args, tools=visible_tools, owner=CHILD, programmatic=True)
@@ -1228,6 +1276,85 @@ async def test_group_only_access_routes_visible_results_and_keeps_other_tasks_pr
     allowed = [BACKGROUND_TASKS_TOOL_NAME, *group, SUBAGENT, "later"]
     result = await dispatch_as_executor(tasks.registry, context, {"action": "list"}, allowed)
     assert revoked and data(result)["tasks"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", ["caller", "run", "user"])
+async def test_cancelling_a_group_lookup_drains_it_and_skips_the_other_groups(
+    tasks: Tasks, cancel: str
+) -> None:
+    started = asyncio.Event()
+    resume = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def lookup(context: ToolContext, arguments: JsonObject) -> None:
+        started.set()
+        try:
+            await resume.wait()
+            await context.revalidate_permissions()
+        except asyncio.CancelledError:
+            # Even a callback that handles its own cancellation cannot resume dispatch.
+            if cancel == "run":
+                raise
+        finally:
+            finished.set()
+
+    async def later(context: ToolContext, arguments: JsonObject) -> None:
+        pytest.fail("Dispatched a stop after cancellation")
+
+    for name, handler in (("first", lookup), ("later", later)):
+        tasks.registry.register(
+            name, "group", {"type": "object"}, lambda _c, _a: {}, background_tasks=handler
+        )
+    context = dataclasses.replace(
+        tasks.context(),
+        cancellation_hook=lambda: cancel == "run" and resume.is_set(),
+        cancel_check_hook=lambda: cancel == "user" and resume.is_set(),
+    )
+    allowed = [BACKGROUND_TASKS_TOOL_NAME, "first", "later"]
+    stop = {"action": "stop", "id": "etr_task"}
+    call = asyncio.create_task(dispatch_as_executor(tasks.registry, context, stop, allowed))
+    await started.wait()
+    if cancel == "caller":
+        call.cancel()
+    else:
+        resume.set()
+    if cancel == "user":
+        assert error(await call)["code"] == "cancelled_by_user"
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    assert finished.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_skips_retired_groups_and_withholds_a_revoked_owners_result(
+    tasks: Tasks,
+) -> None:
+    revoked: set[str] = set()
+
+    async def first(context: ToolContext, arguments: JsonObject) -> None:
+        tasks.registry.unregister("retired")
+
+    async def serving(context: ToolContext, arguments: JsonObject) -> JsonObject:
+        revoked.add("serving")
+        return tool_success({"private": True})
+
+    async def forbidden(context: ToolContext, arguments: JsonObject) -> None:
+        pytest.fail("A retired group received the stop or the stop was replayed")
+
+    groups = {"first": first, "retired": forbidden, "serving": serving, "third": forbidden}
+    for name, handler in groups.items():
+        tasks.registry.register(
+            name, "group", {"type": "object"}, lambda _c, _a: {}, background_tasks=handler
+        )
+    context = dataclasses.replace(
+        tasks.context(), tool_denial_resolver=lambda name: "denied" if name in revoked else None
+    )
+    allowed = [BACKGROUND_TASKS_TOOL_NAME, *groups]
+    stop = {"action": "stop", "id": "etr_task"}
+    result = await dispatch_as_executor(tasks.registry, context, stop, allowed)
+    assert revoked and error(result)["code"] == "task_unavailable"
 
 
 @pytest.mark.asyncio

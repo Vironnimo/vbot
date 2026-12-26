@@ -17,12 +17,13 @@ fields (``_shell_results``).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 
-from core.extensions._callback_tasks import extension_task_context
 from core.permissions import PermissionBoundary
 from core.sessions import SessionAddress
 from core.tools._background_tasks_arguments import (
@@ -63,6 +64,7 @@ from core.tools._shell_results import (
     silence_note,
     stop_call,
 )
+from core.tools._tool_context import ToolApprovalCancelledError
 from core.tools._tool_display import display_notice, display_results
 from core.tools.availability import TOOL_ACTIVATION_FOLLOWS
 from core.tools.command_manager import (
@@ -78,6 +80,7 @@ from core.tools.tools import (
     ToolContext,
     ToolDisplay,
     ToolDisplayPart,
+    ToolNotFoundError,
     ToolRegistry,
     tool_failure,
     tool_success,
@@ -236,8 +239,11 @@ class BackgroundTasksTool:
                 )
                 unavailable = True
                 tree = _Tree((), {caller: None})
+        # Resolving the tree may outlive the Run, the call or its process access.
+        await context.revalidate_permissions(force_refresh=context.ssh_directory is not None)
+        if not _can_manage_processes(context):
+            tree = _Tree((), {})
         if context.ssh_directory is not None:
-            await context.revalidate_permissions(force_refresh=True)
             tree = replace(
                 tree,
                 ssh_host=context.ssh_directory.host,
@@ -322,6 +328,16 @@ class BackgroundTasksTool:
         ]
         return await self._registry.list_ready_tools(groups) if groups else []
 
+    def _current_group(self, group: Tool, context: ToolContext) -> bool:
+        """A previous lookup may have outlived a grant or the registration itself."""
+        try:
+            current = self._registry.get(group.name)
+        except ToolNotFoundError:
+            return False
+        return current._dispatch_identity is group._dispatch_identity and context.can_call(
+            group.name
+        )
+
     async def _ask_group(
         self, group: Tool, context: ToolContext, request: JsonObject
     ) -> tuple[JsonObject | None, bool]:
@@ -330,13 +346,34 @@ class BackgroundTasksTool:
         Groups come from Extensions. A broken one must not hide the commands,
         Sub-Agents and results of the others.
         """
-        assert group.background_tasks is not None
+        from core.extensions._callbacks import invoke_extension_handler
+
+        async def ask() -> JsonObject | None:
+            if context.is_cancelled() or not self._current_group(group, context):
+                return None
+            if context.was_cancelled_by_user():
+                raise ToolApprovalCancelledError
+            assert group.background_tasks is not None
+            # A failing group must not change the action, target or fields of the next lookup.
+            return await group.background_tasks(context, deepcopy(request))
+
         try:
-            with extension_task_context(group.extension):
-                return await group.background_tasks(context, request), False
-        except Exception:
+            result = await invoke_extension_handler(
+                ask, extension_name=group.extension or f"tool:{group.name}"
+            )
+            if result is not None:
+                result = self._registry.validate_result(BACKGROUND_TASKS_TOOL_NAME, result)
+        except Exception as error:
+            # The isolated callback may itself have observed the Run's cancellation.
+            if context.is_cancelled():
+                raise asyncio.CancelledError from None
+            if isinstance(error, ToolApprovalCancelledError) and context.was_cancelled_by_user():
+                raise
             _LOGGER.exception("background work of %s could not be read", group.name)
             return None, True
+        if context.is_cancelled():
+            raise asyncio.CancelledError
+        return result, False
 
     async def _saved_task(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
         request: JsonObject = {
@@ -352,12 +389,14 @@ class BackgroundTasksTool:
             contract.validate_arguments(request)
         failed: list[str] = []
         for group in await self._task_groups(context):
-            if not context.can_call(group.name):
-                continue
             result, broken = await self._ask_group(group, context, request)
             if broken:
                 failed.append(group.name)
             if result is not None:
+                if not self._current_group(group, context):
+                    # The owner already handled this id. Never repeat its stop elsewhere.
+                    failed.append(group.name)
+                    break
                 if result["ok"] and (ignored := arguments.get(NO_EFFECT_FIELDS)):
                     notes = _no_effect_notes(ignored, shown="output")
                     result["data"]["notes"] = [*notes, *result["data"].get("notes", [])]
@@ -545,11 +584,9 @@ class BackgroundTasksTool:
     # list
 
     async def _list(self, caller: SessionAddress, tree: _Tree, context: ToolContext) -> JsonObject:
-        candidates: list[tuple[str, JsonObject]] = []
+        candidates: list[tuple[Tool, JsonObject]] = []
         failed: list[str] = []
         for group in await self._task_groups(context):
-            if not context.can_call(group.name):
-                continue
             result, broken = await self._ask_group(group, context, {"action": "list"})
             match result:
                 case None if not broken:
@@ -558,7 +595,7 @@ class BackgroundTasksTool:
                 case {"ok": True, "data": {"tasks": list(tasks)}}:
                     for row in tasks:
                         if isinstance(row, dict) and isinstance(row.get("_source_tool", ""), str):
-                            candidates.append((group.name, row))
+                            candidates.append((group, row))
                         elif group.name not in failed:
                             failed.append(group.name)
                 case _:
@@ -570,9 +607,9 @@ class BackgroundTasksTool:
         shown = tree.subagents if context.programmatic else tree.subagents[:_SUBAGENT_ROWS_SHOWN]
         rows = [_subagent_fields(item, local_files=tree.ssh_host is None) for item in shown]
         rows.extend(_command_row(report, tree.sessions[report.owner]) for report in reports)
-        for group_name, row in candidates:
+        for group, row in candidates:
             source = row.get("_source_tool")
-            if context.can_call(group_name) and (source is None or context.can_call(source)):
+            if self._current_group(group, context) and (source is None or context.can_call(source)):
                 rows.append({key: value for key, value in row.items() if key != "_source_tool"})
         data: JsonObject = {"tasks": rows}
         notes: list[str] = []

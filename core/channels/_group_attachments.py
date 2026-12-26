@@ -47,6 +47,12 @@ async def group_content_has_key(
         if store is None:
             raise ValueError("Cannot inspect the group attachment without its store")
         record = store.get(block.attachment_id)
+        if _has_key(record.filename):
+            return True
+        # The adapter can supply a generic type for a stored text file.
+        # Also keep checking anything Chat will render as text.
+        if not (record.media_type.startswith("text/") or block.media_type.startswith("text/")):
+            return False
         with Path(record.file_path).open(encoding="utf-8") as source:
             return any(_has_key(line) for line in source)
 
@@ -55,10 +61,6 @@ async def group_content_has_key(
             return True
         if isinstance(block, (MediaBlock, FileBlock)) and _has_key(block.filename):
             return True
-        if (
-            isinstance(block, FileBlock)
-            and block.media_type.startswith("text/")
-            and await _ATTACHMENT_WORKERS.run(file_has_key, block)
-        ):
+        if isinstance(block, FileBlock) and await _ATTACHMENT_WORKERS.run(file_has_key, block):
             return True
     return False

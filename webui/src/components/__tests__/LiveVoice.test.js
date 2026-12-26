@@ -226,6 +226,42 @@ describe('sidebar Live control', () => {
     expect(caption().textContent).toBe('Hi');
   });
 
+  it('keeps activity visible when its button moves between phone and sidebar', async () => {
+    simulateController();
+    render();
+    toggle().click();
+    await settle();
+    const activity = button(t('live.activity.show'));
+    const rect = vi.spyOn(activity, 'getBoundingClientRect');
+    try {
+      vi.stubGlobal('innerWidth', 390);
+      rect.mockReturnValue({ top: 8, bottom: 28, left: 266, right: 286 });
+      activity.click();
+      flushSync();
+      const style = panel().style;
+      expect(parseFloat(style.top)).toBeGreaterThan(28);
+      expect(
+        parseFloat(style.top) + parseFloat(style.maxHeight),
+      ).toBeLessThanOrEqual(window.innerHeight);
+      expect(
+        parseFloat(style.left) + parseFloat(style.width),
+      ).toBeLessThanOrEqual(window.innerWidth);
+
+      vi.stubGlobal('innerWidth', 1280);
+      rect.mockReturnValue({ top: 680, bottom: 700, left: 170, right: 190 });
+      window.dispatchEvent(new Event('resize'));
+      flushSync();
+      expect(parseFloat(style.left)).toBeGreaterThan(190);
+      expect(style.top).toBe('');
+      expect(
+        parseFloat(style.bottom) + parseFloat(style.maxHeight),
+      ).toBeLessThanOrEqual(window.innerHeight);
+    } finally {
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows what was said and done, with links into the app', async () => {
     simulateController();
     const onToast = vi.fn();

@@ -159,10 +159,22 @@ def test_letters_follow_the_active_keyboard_layout(tmp_path: Path) -> None:
     controller.stop()
 
 
-def test_changing_the_combination_replaces_the_registration(tmp_path: Path) -> None:
-    controller, created = _controller(tmp_path)
+def test_changing_the_combination_replaces_the_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pressed = threading.Event()
+    controller, created = _controller(tmp_path, on_press=pressed.set)
     controller.update({"enabled": True})
     controller.start()
+    api = created[0]
+    post = api.post
+
+    def queue_press_before_quit(thread_id: int, message: int, wparam: int) -> bool:
+        if message == hotkey.WM_QUIT:
+            api.messages.put((hotkey.WM_HOTKEY, hotkey.HOTKEY_ID))
+        return post(thread_id, message, wparam)
+
+    monkeypatch.setattr(api, "post", queue_press_before_quit)
 
     status = controller.update({"key": "KeyL", "shift": True})
 
@@ -170,6 +182,7 @@ def test_changing_the_combination_replaces_the_registration(tmp_path: Path) -> N
     assert status["hotkey"]["key"] == "KeyL"
     assert len(created) == 2
     assert created[0].unregistered.wait(timeout=2)
+    assert not pressed.is_set()
     assert created[1].registrations()[0][1] & hotkey.MOD_SHIFT
     controller.stop()
     assert created[1].unregistered.wait(timeout=2)
@@ -378,8 +391,9 @@ def test_a_held_combination_reports_its_release_and_escape_while_held(
         controller.stop()
 
 
+@pytest.mark.parametrize("claim_error", [0, hotkey.ERROR_HOTKEY_ALREADY_REGISTERED])
 def test_escape_is_claimed_only_while_armed_and_survives_a_new_combination(
-    tmp_path: Path,
+    tmp_path: Path, claim_error: int
 ) -> None:
     escapes: list[int] = []
     escape = (hotkey.ESCAPE_HOTKEY_ID, hotkey.MOD_NOREPEAT, hotkey.VK_ESCAPE)
@@ -387,15 +401,20 @@ def test_escape_is_claimed_only_while_armed_and_survives_a_new_combination(
     controller.update({"enabled": True})
     controller.start()
 
+    created[0].register_error = claim_error
     controller.arm_escape(True)
     _wait(lambda: escape in created[0].registrations())
-    created[0].messages.put((hotkey.WM_HOTKEY, hotkey.ESCAPE_HOTKEY_ID))
+    if claim_error:
+        # Another app owns Escape. No WM_HOTKEY arrives and no key is being held.
+        created[0].down.add(hotkey.VK_ESCAPE)
+    else:
+        created[0].messages.put((hotkey.WM_HOTKEY, hotkey.ESCAPE_HOTKEY_ID))
     _wait(lambda: escapes == [1])
     assert created[0].thread_ids["register"] != threading.get_native_id()
 
     controller.update({"key": "KeyL"})
-    assert escape in created[1].registrations()
-    assert ("unregister", hotkey.ESCAPE_HOTKEY_ID) in created[0].calls
+    _wait(lambda: escape in created[1].registrations())
+    assert (("unregister", hotkey.ESCAPE_HOTKEY_ID) in created[0].calls) == (not claim_error)
 
     controller.arm_escape(False)
     _wait(lambda: ("unregister", hotkey.ESCAPE_HOTKEY_ID) in created[1].calls)

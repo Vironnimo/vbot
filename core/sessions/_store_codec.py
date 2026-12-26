@@ -14,7 +14,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatMessageValidationError, ChatSessionError
-from core.sessions import _store_attachments, _store_fts, _store_tool_invocations, _store_values
+from core.sessions import (
+    _store_attachments,
+    _store_fts,
+    _store_lineage,
+    _store_tool_invocations,
+    _store_values,
+)
 from core.sessions._store_compression import decode_payload, pack_payload
 from core.sessions._types import JsonObject, ToolResultFacts, ToolResultPayload
 from core.sessions.errors import SessionStoreCorruptError
@@ -509,7 +515,7 @@ def link_tool_result(
     facts: ToolResultFacts | None,
 ) -> None:
     """Attach one stored Tool result to the single open call it answers."""
-    clauses = ["c.call_id = ?", "e.session_key = ?"]
+    clauses = ["c.call_id = ?", "e.session_key = ?", _store_lineage.own_current()]
     values: list[Any] = [message.tool_call_id, session_key]
     if run_key is not None:
         clauses.append("e.run_key = ?")
@@ -519,16 +525,23 @@ def link_tool_result(
         values.append(assistant_message_id)
     rows = connection.execute(
         "SELECT c.call_key, c.result_entry_key, c.name, e.run_key, "
-        "(e.seq >= COALESCE(s.fork_point_seq, 0) AND COALESCE(r.inherited, 0) = 0) AS own_call "
+        "(e.run_key IS NULL OR (r.status = 'running' AND r.inherited = 0)) AS can_link, "
+        "e.seq >= COALESCE(s.fork_point_seq, 0) AS own_call "
         "FROM tool_calls AS c JOIN entries AS e ON e.entry_key = c.entry_key "
         "JOIN sessions AS s ON s.session_key = e.session_key "
         "LEFT JOIN runs AS r ON r.run_key = e.run_key WHERE " + " AND ".join(clauses),
         values,
     ).fetchall()
-    if len(rows) != 1:
+    if len(rows) != 1 or not rows[0]["can_link"] or rows[0]["name"] != message.name:
         raise ChatSessionError("Tool result must identify exactly one stored invocation")
     if rows[0]["result_entry_key"] is not None:
         raise ChatSessionError("Tool invocation already has a result")
+    if run_key is None and rows[0]["run_key"] is not None:
+        # Even an unbound append must give History and the invocation ledger
+        # the same Run. Otherwise Run reads lose the Result they just accepted.
+        connection.execute(
+            "UPDATE entries SET run_key = ? WHERE entry_key = ?", (rows[0]["run_key"], entry_key)
+        )
     call_key = int(rows[0]["call_key"])
     timing, timing_extra, _present = _timing_fields(message.timing)
     connection.execute(

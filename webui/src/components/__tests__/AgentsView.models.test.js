@@ -162,8 +162,11 @@ describe('AgentsView models', () => {
     expect(temperature.getAttribute('aria-invalid')).toBe('true');
 
     // Correcting to the saved value needs no RPC, but clears stale feedback.
-    setTextInputValue('agent-temperature', '0.1');
+    setTextInputValue('agent-temperature', '0,10');
     flushSync();
+    expect(
+      document.querySelector('.agent-detail-footer .save-status button'),
+    ).toBeNull();
     expect(temperature.getAttribute('aria-invalid')).not.toBe('true');
     expect(
       document.querySelector('.agent-detail-pane [role="alert"]'),
@@ -358,6 +361,7 @@ describe('AgentsView models', () => {
 
     expect(await submitAndReadUpdate()).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       name: 'Alpha Prime',
     });
   });
@@ -646,6 +650,7 @@ describe('AgentsView models', () => {
     expect(topP.value).toBe('0.95');
     expect(await submitAndReadUpdate()).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       temperature: null,
       top_p: 0.95,
     });

@@ -34,7 +34,7 @@
       value={values.watch_kind}
       options={watchKinds}
       ariaLabel={t('cron.form.watch')}
-      disabled={editor.isCreating && editor.submittingForm}
+      disabled={editor.executionDisabled}
       triggerClass="cron-dropdown"
       listClass="cron-dropdown-list"
       onValueChange={(next) => editor.updateFormField('watch_kind', next)}
@@ -66,7 +66,7 @@
         placeholder={isCommand
           ? t('cron.form.watchCommandPlaceholder')
           : t('cron.form.watchUrlPlaceholder')}
-        disabled={editor.isCreating && editor.submittingForm}
+        disabled={editor.executionDisabled}
         onInput={(next) => editor.updateFormField('watch_target', next)}
       />
     </div>
@@ -83,7 +83,7 @@
         value={values.watch_always ? 'always' : 'on_change'}
         options={watchRuns}
         ariaLabel={t('cron.form.watchRuns')}
-        disabled={editor.isCreating && editor.submittingForm}
+        disabled={editor.executionDisabled}
         triggerClass="cron-dropdown"
         listClass="cron-dropdown-list"
         onValueChange={(next) =>

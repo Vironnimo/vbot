@@ -39,7 +39,7 @@ def test_search_without_trigram_support_keeps_word_and_substring_semantics(
     def standard_only(connection: sqlite3.Connection) -> None:
         connection.execute(
             f"CREATE VIRTUAL TABLE IF NOT EXISTS {FTS_TABLE} USING fts5("
-            "content, search_text, content='', contentless_delete=1, tokenize='unicode61')"
+            "content, search_text, content='', contentless_delete=1, tokenize='ascii')"
         )
 
     monkeypatch.setattr(_store_fts, "_ensure_tables", standard_only)
@@ -65,7 +65,11 @@ def test_timeline_any_term_keeps_matches_of_each_alternative(manager: ChatSessio
     session.append_many([ChatMessage.user("needle"), ChatMessage.user("an alternative")])
     _ready(manager)
 
-    for query, method in (("needle alternative", "fts"), ("needle an", "scan")):
+    for query, method, roles in (
+        ("needle alternative", "fts", ("user", "assistant")),
+        ("needle an", "scan", ("user", "assistant")),
+        ("needl ltern", "fts", None),
+    ):
         result = manager.search_messages(
             query,
             project_id=None,
@@ -73,7 +77,7 @@ def test_timeline_any_term_keeps_matches_of_each_alternative(manager: ChatSessio
             session_id=session.id,
             match_mode="any_term",
             timeline_only=True,
-            roles=("user", "assistant"),
+            roles=roles,
         )
         assert {hit.text for hit in result.hits} == {"needle", "an alternative"}
         assert result.method == method
@@ -176,6 +180,10 @@ def test_short_fts_terms_keep_their_own_word_boundaries(manager: ChatSessionMana
         ("symbol", "C#"),
         ("long", "ADB premigrations"),
         ("other", "ADB"),
+        ("emoji", "Plan🤖AI🧠"),
+        ("combining", "e\u0301AI"),
+        ("punctuated", "🤖A"),
+        ("nul", "null\0term exemplar"),
     ):
         manager.create("agent", session_id=owner).append(ChatMessage.user(text))
 
@@ -187,6 +195,11 @@ def test_short_fts_terms_keep_their_own_word_boundaries(manager: ChatSessionMana
         ("#", "all_terms", "scan", {"short", "symbol"}),
         ("DB #", "all_terms", "fts", {"short"}),
         ("DB #", "any_term", "scan", {"mixed", "short", "symbol"}),
+        ("AI", "all_terms", "fts", {"emoji", "combining"}),
+        ("🤖A", "all_terms", "fts", {"punctuated"}),
+        ("null\0term", "all_terms", "scan", {"nul"}),
+        ("null\0term exemplar", "all_terms", "fts", {"nul"}),
+        ("null\0term AI", "any_term", "scan", {"nul", "emoji", "combining"}),
     ]
     for indexed in (False, True):
         if indexed:
@@ -202,6 +215,7 @@ def test_short_fts_terms_keep_their_own_word_boundaries(manager: ChatSessionMana
             case = (query, mode, indexed)
             assert result.method == (method if indexed else "scan"), case
             assert {hit.address.session_id for hit in result.hits} == expected, case
+    assert manager.is_fts_available() and manager.fts_health().available
 
 
 def test_healthy_fts_null_result_does_not_fall_back_to_canonical_scan(
@@ -314,8 +328,9 @@ def test_session_delete_and_history_edit_keep_exact_search_coverage(
     }
 
 
+@pytest.mark.parametrize("missing", ["entries_fts", "entries_fts_docsize"])
 def test_damaged_sidecar_does_not_block_canonical_deletion(
-    manager: ChatSessionManager, tmp_path: Path
+    manager: ChatSessionManager, tmp_path: Path, missing: str
 ) -> None:
     doomed = manager.create("agent", session_id="doomed")
     kept = manager.create("agent", session_id="kept")
@@ -325,9 +340,10 @@ def test_damaged_sidecar_does_not_block_canonical_deletion(
     _ready(manager)
     path = tmp_path / "session-search.db"
     with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute("DROP TABLE entries_fts")
-        connection.execute("DROP TABLE entries_fts_trigram")
+        connection.execute(f"DROP TABLE {missing}")
 
+    assert manager.fts_health().state == "degraded"
+    assert not manager.is_fts_available()
     manager.delete(doomed.address)
     assert not manager.exists(doomed.address)
     assert kept.load_active() == [message]
@@ -399,8 +415,12 @@ def test_search_rebuilds_an_incompatible_disposable_version(
         assert [hit.message_id for hit in result.hits] == [message.id]
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("scanned", "not an integer"), ("standard_rank_revision", 123), ("delta_entry", 2**64)],
+)
 def test_malformed_sidecar_progress_cannot_hide_canonical_matches(
-    manager: ChatSessionManager, tmp_path: Path
+    manager: ChatSessionManager, tmp_path: Path, field: str, value: object
 ) -> None:
     message = ChatMessage.user("canonical fallback phrase")
     manager.create("agent", session_id="malformed").append(message)
@@ -409,7 +429,7 @@ def test_malformed_sidecar_progress_cannot_hide_canonical_matches(
         state = json.loads(
             connection.execute("SELECT state_json FROM search_projection").fetchone()[0]
         )
-        state["scanned"] = "not an integer"
+        state[field] = value
         connection.execute("UPDATE search_projection SET state_json = ?", (json.dumps(state),))
 
     assert not manager.is_fts_available()

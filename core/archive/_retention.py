@@ -267,32 +267,39 @@ def _purge_if_due(services: ArchiveServices, entry_id: str, stopping: threading.
     entry = services.sessions.archive_ledger.entry(entry_id)
     if entry is None:
         return False
+    ephemeral = _is_ephemeral_expiry(entry)
 
-    def still_due(candidate: ArchiveEntry) -> bool:
+    def read_eligibility() -> _purge.Eligibility:
+        if ephemeral:
+            return _is_ephemeral_expiry
         try:
             days = services.retention_days()
         except ArchiveRetentionUnknownError:
-            return False
-        ends = purge_at(candidate, days)
-        return ends is not None and ends <= format_canonical_timestamp(services.clock())
+            days = None
+        now = format_canonical_timestamp(services.clock())
 
-    should_claim = None
+        def still_due(candidate: ArchiveEntry) -> bool:
+            ends = purge_at(candidate, days)
+            return ends is not None and ends <= now
+
+        return still_due
+
     if entry.state == ARCHIVE_STATE_PURGING:
         reason = REASON_RESUMED
-    elif _is_ephemeral_expiry(entry):
+    elif ephemeral:
         reason = "ephemeral"
     else:
-        if not still_due(entry):
+        due = read_eligibility()
+        if not due(entry):
             return False
         reason = REASON_RETENTION
-        should_claim = still_due
     outcome = _purge.purge_entries(
         services,
         [entry],
         reason=reason,
         actor=ACTOR,
         stopping=stopping,
-        should_claim=should_claim,
+        read_eligibility=None if reason == REASON_RESUMED else read_eligibility,
         # A sweep is a bulk deletion even when it claims one entry at a time.
         # Check the current row for protected user folders inside the transaction.
         bulk=True,

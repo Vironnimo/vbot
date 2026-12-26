@@ -106,7 +106,8 @@ class TelegramInbox:
                 (int(row[0]), row[1], bool(row[2]))
                 for row in connection.execute(
                     "SELECT update_id, payload, handled FROM channel_telegram_inbox "
-                    "WHERE channel_id = ? AND bot_id = ? AND (owner = ? OR handled = 1) "
+                    "WHERE channel_id = ? AND bot_id = ? "
+                    "AND ((owner = ? AND handled = 0) OR (handled = 1 AND checkpointed = 0)) "
                     "ORDER BY admission_order",
                     (self.channel, self.bot, self.owner),
                 )
@@ -164,10 +165,13 @@ class TelegramInbox:
                 f"AND bot_id = ? AND update_id IN ({placeholders})",
                 (*params, *update_ids),
             )
+            # The next getUpdates confirms this batch upstream. A replacement
+            # bot can overwrite the Channel's offset before that call succeeds,
+            # so keep this bot's receipts until Telegram offers a later batch.
             connection.execute(
                 "DELETE FROM channel_telegram_inbox WHERE channel_id = ? AND bot_id = ? "
-                "AND handled = 1 AND checkpointed = 1",
-                params,
+                "AND handled = 1 AND checkpointed = 1 AND update_id < ?",
+                (*params, min(update_ids)),
             )
 
         self.database.write(write)
@@ -192,11 +196,9 @@ class TelegramInboxClaim:
         if count != len(self.ids):
             return False
         connection.execute(
-            f"UPDATE channel_telegram_inbox SET handled = 1, payload = NULL WHERE {predicate}",
+            "UPDATE channel_telegram_inbox SET handled = 1, payload = NULL, "
+            f"reply_target = NULL, reply_thread = NULL WHERE {predicate}",
             params,
-        )
-        connection.execute(
-            f"DELETE FROM channel_telegram_inbox WHERE {predicate} AND checkpointed = 1", params
         )
         return True
 

@@ -8,6 +8,7 @@
 import { SvelteMap } from 'svelte/reactivity';
 
 import { getStatisticsReport } from './api.js';
+import { onAccessLoss } from './api/accessLoss.js';
 
 const EMPTY_ENTRY = Object.freeze({
   report: null,
@@ -47,6 +48,19 @@ export function requestStatisticsReport(query, { force = false } = {}) {
   return getStatisticsReport(query.params()).then(
     (report) => {
       if (latestRequest.get(key) !== token) return;
+      // The server reads the shared start independently for each report.
+      // It may have changed (or been cleared) after this key was selected.
+      if (
+        query.range === 'period' &&
+        report.measurement_period?.started_at !== query.periodStartedAt
+      ) {
+        entries.set(key, {
+          report: current.report,
+          error: { periodChanged: true },
+          loading: false,
+        });
+        return;
+      }
       entries.set(key, { report, error: null, loading: false });
     },
     (error) => {
@@ -61,8 +75,10 @@ export function requestStatisticsReport(query, { force = false } = {}) {
   );
 }
 
-/** Forgets every cached report (tests start from an empty cache). */
+/** Drop both cached reports and pending replies from the previous login. */
 export function clearStatisticsReports() {
   entries.clear();
   latestRequest.clear();
 }
+
+onAccessLoss(clearStatisticsReports);

@@ -145,10 +145,9 @@ class DiscordChannelAdapter(ChannelAdapter):
             await client.close()
         except Exception as error:
             _LOGGER.warning(
-                "Discord adapter close failed (channel=%s): %s",
+                "Discord adapter close failed (channel=%s error_type=%s)",
                 self._config.id,
-                error,
-                exc_info=(type(error), error, error.__traceback__),
+                type(error).__name__,
             )
 
     @override
@@ -252,7 +251,7 @@ class DiscordChannelAdapter(ChannelAdapter):
             attachments = _message_attachments(message)
             if content := _rendered_content(message):
                 blocks.append(TextBlock(type="text", text=content))
-        group = getattr(message, "guild", None) is not None
+        group = _is_guild_message(message)
         for attachment in attachments:
             description = getattr(attachment, "description", None)
             if isinstance(description, str) and description.strip():
@@ -260,7 +259,7 @@ class DiscordChannelAdapter(ChannelAdapter):
                     raise GroupAttachmentKeyError(_snowflake_string(getattr(message, "id", None)))
                 quoted = json.dumps(description, ensure_ascii=False)
                 blocks.append(TextBlock(type="text", text=f"[media description] {quoted}"))
-            record = await self._store_inbound_attachment(attachment, message)
+            record = await self._store_inbound_attachment(attachment, message, group=group)
             blocks.extend(content_blocks_for_attachment(record))
         return blocks
 
@@ -273,9 +272,9 @@ class DiscordChannelAdapter(ChannelAdapter):
             return await fetch_message(int(message_id))
         except Exception as error:
             _LOGGER.debug(
-                "Discord replied-to message unavailable (channel=%s): %s",
+                "Discord replied-to message unavailable (channel=%s error_type=%s)",
                 self._config.id,
-                error,
+                type(error).__name__,
             )
             return None
 
@@ -344,20 +343,46 @@ class DiscordChannelAdapter(ChannelAdapter):
         if author is None or bool(getattr(author, "bot", False)):
             return
 
-        conversation = self._conversation_facts(message)
-        if conversation is None:
-            return
-        if not self._is_message_allowed(message, conversation):
-            self._record_denied_inbound(conversation, message)
+        channel = getattr(message, "channel", None)
+        chat_id = _snowflake_string(getattr(channel, "id", None))
+        if chat_id is None:
             return
 
-        content = _message_content(message)
-        rendered = _rendered_content(message)
-        attachments = _message_attachments(message)
-        if rendered is None and not attachments:
-            return
+        async with self._message_lock(chat_id):
+            # An uncached guild channel arrives as a PartialMessageable. Its guild
+            # can be None and it carries no thread parent. Resolve both before access.
+            guild_id = getattr(channel, "guild_id", None)
+            if guild_id is not None:
+                try:
+                    channel = await self._lookup_channel(int(chat_id))
+                except ChannelError as error:
+                    _LOGGER.warning(
+                        "Discord group lookup failed (channel=%s error_type=%s)",
+                        self._config.id,
+                        type(error).__name__,
+                    )
+                    return
+                if (
+                    self._stopping
+                    or getattr(getattr(channel, "guild", None), "id", None) != guild_id
+                ):
+                    return
+            conversation = self._conversation_facts(message, channel)
+            if conversation is None:
+                return
+            if (
+                chat_id not in self._allowed_chat_ids
+                and conversation.access_scope_id not in self._allowed_chat_ids
+            ):
+                self._record_denied_inbound(conversation, channel)
+                return
 
-        async with self._message_lock(conversation.chat_id):
+            content = _message_content(message)
+            rendered = _rendered_content(message)
+            attachments = _message_attachments(message)
+            if rendered is None and not attachments:
+                return
+
             quote_source = None
             reference = _local_reply(message)
             if conversation.kind == "group" and reference is not None:
@@ -376,9 +401,16 @@ class DiscordChannelAdapter(ChannelAdapter):
                     conversation = replace(conversation, is_reply_to_bot=True)
                 else:
                     quote_source = message
+            if self._stopping:
+                return
             self._remember_conversation(conversation)
             should_backfill = self._should_backfill(conversation, content)
-            observed_context = await self._backfill_history(message) if should_backfill else []
+            observed_context = (
+                await self._backfill_history(message, channel) if should_backfill else []
+            )
+            # A Gateway operation can finish normally while stop drains its callbacks.
+            if self._stopping:
+                return
 
             if attachments:
                 # Keep the caption even if the only attachment fails to download.
@@ -424,14 +456,9 @@ class DiscordChannelAdapter(ChannelAdapter):
         return self._engine.should_respond(conversation, (content,))
 
     async def _backfill_history(
-        self, triggering_message: Any
+        self, triggering_message: Any, channel: Any
     ) -> list[tuple[ConversationFacts, str]]:
-        channel = getattr(triggering_message, "channel", None)
-        target_id = _snowflake_string(getattr(channel, "id", None))
-        if channel is None or target_id is None:
-            return []
-
-        seen_ids = self._seen_message_ids(target_id)
+        seen_ids = self._seen_message_ids(str(channel.id))
         observed: list[tuple[ConversationFacts, str]] = []
         bot_id = self._effective_bot_id()
         try:
@@ -450,30 +477,28 @@ class DiscordChannelAdapter(ChannelAdapter):
                     continue
 
                 body = _observed_message_body(message)
-                conversation = self._conversation_facts(message)
+                conversation = self._conversation_facts(message, channel)
                 if body is None or conversation is None:
                     continue
                 observed.append((conversation, body))
         except Exception as error:
             _LOGGER.warning(
-                "Discord history backfill failed (channel=%s): %s",
+                "Discord history backfill failed (channel=%s error_type=%s)",
                 self._config.id,
-                error,
-                exc_info=(type(error), error, error.__traceback__),
+                type(error).__name__,
             )
             return []
 
         return list(reversed(observed))
 
-    def _conversation_facts(self, message: Any) -> ConversationFacts | None:
-        channel = getattr(message, "channel", None)
+    def _conversation_facts(self, message: Any, channel: Any) -> ConversationFacts | None:
         author = getattr(message, "author", None)
         chat_id = _snowflake_string(getattr(channel, "id", None))
         user_id = _snowflake_string(getattr(author, "id", None))
         if chat_id is None or user_id is None:
             return None
 
-        guild = getattr(message, "guild", None)
+        guild = getattr(channel, "guild", None)
         parent_id = _snowflake_string(getattr(channel, "parent_id", None))
         message_id = _snowflake_string(getattr(message, "id", None))
         return ConversationFacts(
@@ -513,27 +538,17 @@ class DiscordChannelAdapter(ChannelAdapter):
             kind="direct" if guild is None else "group",
         )
 
-    def _is_message_allowed(
-        self,
-        message: Any,
-        conversation: ConversationFacts,
-    ) -> bool:
-        if conversation.chat_id in self._allowed_chat_ids:
-            return True
-        parent_id = _snowflake_string(getattr(getattr(message, "channel", None), "parent_id", None))
-        return parent_id is not None and parent_id in self._allowed_chat_ids
-
     @override
     def denied_chats(self) -> list[DeniedChatFacts]:
         return self._denied_chat_log.entries()
 
-    def _record_denied_inbound(self, conversation: ConversationFacts, message: Any) -> None:
+    def _record_denied_inbound(self, conversation: ConversationFacts, channel: Any) -> None:
         """Record an allowlist-denied inbound message for status/discovery surfaces.
 
         External identifiers and display names stay in channel status only. The first
         denial per chat logs at info; repeats stay at debug.
         """
-        display_name = self._denied_chat_display_name(conversation, message)
+        display_name = self._denied_chat_display_name(conversation, channel)
         is_new_chat = self._denied_chat_log.record(
             chat_id=conversation.chat_id,
             kind=conversation.kind,
@@ -550,12 +565,11 @@ class DiscordChannelAdapter(ChannelAdapter):
     def _denied_chat_display_name(
         self,
         conversation: ConversationFacts,
-        message: Any,
+        channel: Any,
     ) -> str | None:
         if conversation.kind == "group":
-            channel = getattr(message, "channel", None)
             channel_name = getattr(channel, "name", None)
-            guild_name = getattr(getattr(message, "guild", None), "name", None)
+            guild_name = getattr(getattr(channel, "guild", None), "name", None)
             parts = [
                 part.strip()
                 for part in (guild_name, channel_name)
@@ -576,8 +590,7 @@ class DiscordChannelAdapter(ChannelAdapter):
 
     # -- Outbound helpers -------------------------------------------------------------
 
-    async def _resolve_target(self, platform_target: str) -> Any:
-        target_id = _parse_platform_target(platform_target)
+    async def _lookup_channel(self, target_id: int) -> Any:
         client = self._require_client()
         target = client.get_channel(target_id)
         if target is None:
@@ -586,12 +599,16 @@ class DiscordChannelAdapter(ChannelAdapter):
             except Exception as error:
                 classified = _classify_discord_send_error(error)
                 if classified.retryable:
-                    raise classified from error
+                    raise classified from None
                 # Resolution errors reach logs; the caller already knows its target.
                 raise ChannelConfigError(
-                    f"Cannot resolve the Discord platform_target: {error}"
-                ) from error
+                    f"Discord target lookup failed ({_error_label(error)})",
+                    user_message=f"Cannot resolve the Discord platform_target: {error}",
+                ) from None
+        return target
 
+    async def _resolve_target(self, platform_target: str) -> Any:
+        target = await self._lookup_channel(_parse_platform_target(platform_target))
         if not callable(getattr(target, "send", None)):
             raise ChannelConfigError("Discord platform_target is not a message channel")
         self._remember_conversation(self._conversation_facts_for_target(target))
@@ -694,7 +711,7 @@ class DiscordChannelAdapter(ChannelAdapter):
                 payload["files"] = discord_files
             await target.send(**payload)
         except Exception as error:
-            raise _classify_discord_send_error(error, write=True) from error
+            raise _classify_discord_send_error(error, write=True) from None
         finally:
             for discord_file in discord_files:
                 discord_file.close()
@@ -724,7 +741,9 @@ class DiscordChannelAdapter(ChannelAdapter):
             await indicator.__aenter__()
         except Exception as error:
             _LOGGER.debug(
-                "Discord typing indicator unavailable (channel=%s): %s", self._config.id, error
+                "Discord typing indicator unavailable (channel=%s error_type=%s)",
+                self._config.id,
+                type(error).__name__,
             )
             yield
             return
@@ -736,10 +755,12 @@ class DiscordChannelAdapter(ChannelAdapter):
                 await indicator.__aexit__(None, None, None)
             except Exception as error:
                 _LOGGER.debug(
-                    "Discord typing indicator close failed (channel=%s): %s", self._config.id, error
+                    "Discord typing indicator close failed (channel=%s error_type=%s)",
+                    self._config.id,
+                    type(error).__name__,
                 )
 
-    async def _store_inbound_attachment(self, attachment: Any, message: Any) -> Any:
+    async def _store_inbound_attachment(self, attachment: Any, message: Any, *, group: bool) -> Any:
         attachment_store = self._attachment_store
         if attachment_store is None:
             raise ChannelError("Attachment store is not configured for Discord channels")
@@ -761,7 +782,7 @@ class DiscordChannelAdapter(ChannelAdapter):
             attachment_store,
             filename.strip(),
             payload,
-            group=getattr(message, "guild", None) is not None,
+            group=group,
             message_id=_snowflake_string(getattr(message, "id", None)),
         )
 
@@ -861,6 +882,14 @@ def _message_attachments(message: Any) -> tuple[Any, ...]:
     return tuple(attachments)
 
 
+def _is_guild_message(message: Any) -> bool:
+    # Attachments and resolved quotes keep their original Gateway channel.
+    return (
+        getattr(message, "guild", None) is not None
+        or getattr(getattr(message, "channel", None), "guild_id", None) is not None
+    )
+
+
 def _message_author_id(message: Any) -> str | None:
     return _snowflake_string(getattr(getattr(message, "author", None), "id", None))
 
@@ -940,6 +969,15 @@ class _DiscordPayloadTooLargeError(ChannelError):
     """Discord refused the whole request with HTTP 413."""
 
 
+def _error_label(error: Exception) -> str:
+    """Keep SDK diagnostics free of platform response text and external ids."""
+    label = f"error_type={type(error).__name__}"
+    status = getattr(error, "status", None)
+    if type(status) is int and 100 <= status <= 599:
+        label += f" status={status}"
+    return label
+
+
 def _classify_discord_send_error(error: Exception, *, write: bool = False) -> ChannelError:
     """Translate one raw discord.py failure into a retry-classified error.
 
@@ -950,10 +988,19 @@ def _classify_discord_send_error(error: Exception, *, write: bool = False) -> Ch
     posted, and discord.py has already repeated those itself. Only a write that
     Discord answered with a 4xx status certainly posted nothing.
     """
-    channel_error = ChannelError(f"Discord send failed: {error}")
     if isinstance(error, ChannelError):
         return error
-    if isinstance(error, OSError):
+    channel_error = ChannelError(
+        f"Discord send failed ({_error_label(error)})",
+        user_message=f"Discord send failed: {error}",
+    )
+    # discord.py also propagates its HTTP transport's failures that are not
+    # OSErrors, including a server disconnect before the response arrives.
+    if isinstance(error, OSError) or any(
+        base.__module__.startswith("aiohttp.")
+        and base.__name__ in {"ClientConnectionError", "ClientPayloadError"}
+        for base in type(error).__mro__
+    ):
         channel_error.retryable = not write
         channel_error.possibly_delivered = write
         return channel_error
@@ -981,7 +1028,9 @@ def _classify_discord_send_error(error: Exception, *, write: bool = False) -> Ch
         channel_error.possibly_delivered = write
         return channel_error
     if status == 413 and write:
-        return _DiscordPayloadTooLargeError(str(channel_error))
+        return _DiscordPayloadTooLargeError(
+            str(channel_error), user_message=channel_error.user_message
+        )
     channel_error.possibly_delivered = write and status >= 500
     if status == 429 or (status >= 500 and not write):
         channel_error.retryable = True

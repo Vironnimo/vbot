@@ -31,7 +31,6 @@
     CRON_STATUS_ACTIVE,
     CRON_STATUS_COMPLETED,
     applyAgentListResponse,
-    applyCronListResponse,
     buildCronAgentDropdownOptions,
     buildCronAgentOptions,
     createCronViewState,
@@ -367,8 +366,7 @@
         editor.pendingJobsResult = result;
         return;
       }
-      editor.pendingJobsResult = null;
-      applyCronListResponse(viewState, result);
+      editor.applyJobs(result);
       jobsLoaded = true;
     } catch (error) {
       if (destroyed || request !== jobsRequest) {

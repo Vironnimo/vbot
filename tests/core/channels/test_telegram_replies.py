@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import traceback
 from collections.abc import Callable
 from pathlib import Path
@@ -13,11 +14,14 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 import telegram
+import telegram.ext as telegram_ext
+import telegram.request
 from telegram.error import BadRequest, ChatMigrated, NetworkError, RetryAfter, TimedOut
 
 from core.channels import ChannelError
+from core.channels._telegram_api import _bot_request
 from core.channels._telegram_transport import TelegramTransport
-from core.channels.adapter import FileData, ReplyPlanFacts, RouteFacts
+from core.channels.adapter import FileData, ReplyPlanFacts, RouteFacts, owed_reply_attempt
 from core.channels.telegram import (
     TELEGRAM_CAPTION_LIMIT,
     TELEGRAM_MESSAGE_LIMIT,
@@ -280,7 +284,7 @@ async def test_a_send_failing_after_a_delivered_part_is_possibly_delivered(
     if with_files:
         # A message over the caption limit goes out as text before the files.
         message = "a" * (TELEGRAM_CAPTION_LIMIT + 1)
-        bot.send_document.side_effect = rejected
+        bot.send_document.side_effect = [RetryAfter(3), rejected]
         files = [FileData("notes.txt", "text/plain", b"notes")]
     else:
         message = "a" * TELEGRAM_MESSAGE_LIMIT + "b"
@@ -292,6 +296,9 @@ async def test_a_send_failing_after_a_delivered_part_is_possibly_delivered(
 
     # A certain rejection of a later part still leaves the first part visible.
     assert raised.value.possibly_delivered is True
+    if with_files:
+        bot.send_message.assert_awaited_once()
+        assert bot.send_document.await_count == 2
     await adapter.stop()
 
 
@@ -388,6 +395,39 @@ async def test_send_errors_name_no_telegram_chat_id(
 
     assert "1234567890" not in "".join(traceback.format_exception(raised.value))
     await adapter.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 503, 401, 429])
+async def test_telegram_http_failures_preserve_owed_delivery_status_and_privacy(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, status: int
+) -> None:
+    # A truncated post may have been delivered. A rejected token is definitive.
+    body = (
+        b'{"ok":false,"parameters":{"retry_after":120}}'
+        if status == 429
+        else b'{"ok":true,"result":{"text":"private-body'
+    )
+    response = AsyncMock(return_value=(status, body))
+    monkeypatch.setattr(telegram.request.HTTPXRequest, "do_request", response)
+    async with _bot_request(channel_id="test") as request:
+        bot = telegram_ext.ExtBot(
+            "1:fake",
+            request=request,
+            get_updates_request=request,
+            rate_limiter=telegram_ext.AIORateLimiter(max_retries=0),
+        )
+        transport = TelegramTransport("test", lambda: bot, None)
+        with owed_reply_attempt(), pytest.raises(ChannelError) as raised:
+            await transport.send_text("12345", "hi")
+
+    response.assert_awaited_once()
+    assert raised.value.possibly_delivered == (status in (200, 503))
+    assert raised.value.retryable == (status == 429)
+    assert raised.value.retry_after == (120 if status == 429 else None)
+    assert "private-body" not in caplog.text
+    assert "private-body" not in "".join(traceback.format_exception(raised.value))
+    assert all(record.levelno < logging.ERROR for record in caplog.records)
 
 
 def test_messages_split_by_telegram_utf16_length_without_breaking_characters() -> None:
@@ -495,7 +535,7 @@ _PDF2 = _file("d.pdf", "application/pdf")
     ("message", "files", "thread_id", "expected"),
     [
         ("caption", [_PNG], "42", [("send_photo", [("a.png", "caption")])]),
-        ("caption", [_PDF], None, [("send_document", [("c.pdf", "caption")])]),
+        ("caption", [_PDF], "1", [("send_document", [("c.pdf", "caption")])]),
         (
             # Photos and documents cannot share a media group.
             "caption",
@@ -563,7 +603,7 @@ async def test_files_are_sent_as_photos_documents_or_media_groups(
             # Every part of the message lands in the same forum topic, if any.
             assert (payload["chat_id"], payload.get("message_thread_id")) == (
                 -10001,
-                None if thread_id is None else int(thread_id),
+                None if thread_id in (None, "1") else int(thread_id),
             )
             sent.append((method, payload))
 

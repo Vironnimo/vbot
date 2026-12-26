@@ -34,6 +34,7 @@
     // The saved Agent and the whole roster, for a Helper's "Used by" row;
     // `agents` below is the delegation roster.
     agent = null,
+    standaloneProfile = false,
     placementAgents = [],
     onPlacementChanged = async () => {},
     agents = [],
@@ -66,7 +67,7 @@
   let showUsedBy = $derived(
     Boolean(agent && !agent.builtin && !agent.extension_owner) &&
       agentPlacement(agent).kind === 'helper' &&
-      !profileBinding?.(),
+      !standaloneProfile,
   );
   let caller = $derived(
     agents.find((agent) => agent.id === formValues.id) ?? formValues,

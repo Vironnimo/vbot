@@ -200,6 +200,8 @@
       }
       historyGeneration += 1;
       activityGeneration += 1;
+      historyLoading = false;
+      historyError = '';
       historyReport = {
         generated_at: new Date().toISOString(),
         samples: [],
@@ -329,6 +331,9 @@
           class:active={range === value}
           aria-pressed={range === value}
           onclick={() => {
+            if (range === value) return;
+            // Only a refresh of the same range can retain its snapshots.
+            historyReport = null;
             historyNotice = '';
             selectedIntervalId = null;
             range = value;
@@ -359,10 +364,12 @@
     <Banner variant="success" aria-live="polite">{historyNotice}</Banner>
   {/if}
 
-  {#if historyLoading && historyReport === null}
-    <p class="limit-history__loading">
-      {t('statistics.limits.historyLoading')}
-    </p>
+  {#if historyReport === null}
+    {#if historyLoading}
+      <p class="limit-history__loading">
+        {t('statistics.limits.historyLoading')}
+      </p>
+    {/if}
   {:else if historySummary.samples === 0}
     <EmptyState
       density="compact"

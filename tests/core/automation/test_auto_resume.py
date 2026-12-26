@@ -549,11 +549,11 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("scenario", ["normal", "deferred", "replaced", "moved"])
 async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_when_skipped(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    deferred: bool,
+    scenario: str,
 ) -> None:
     sessions = _make_sessions(tmp_path)
     run_manager = ChatRunManager(persistence=sessions)
@@ -607,6 +607,7 @@ async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_
         )
 
         plan = coordinator.prepare(enabled=True)
+        deferred = scenario == "deferred"
         with monkeypatch.context() as startup:
             if deferred:
 
@@ -634,13 +635,57 @@ async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_
         assert (await goal_service.goal(idle_goal))["status"] == "active"  # type: ignore[index]
         assert (await goal_service.goal(skipped_goal))["status"] == "paused"  # type: ignore[index]
 
+        if scenario == "normal":
+            # The Channel delivery can wait for an adapter reconnect. Startup
+            # must finish admission while the Goal service still owns the relay.
+            delivery_started = asyncio.Event()
+            delivery_cancelled = asyncio.Event()
+
+            async def deliver(_run: Run, _surface: ReplySurface) -> None:
+                delivery_started.set()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    delivery_cancelled.set()
+
+            goal_service.set_run_relay(deliver)
+            sessions.get(idle_goal).add_note(
+                ReplySurface.channel(
+                    platform="telegram", platform_display_name="Telegram", channel_id="test"
+                ).to_note_content()
+            )
+        if scenario == "moved":
+            # Losing the failed resume target must not abort idle Goal recovery.
+            await sessions.move(resuming_goal, SessionAddress(None, "other", "moved"))
+        if scenario == "replaced":
+            replacement = {"objective": "New goal", "status": "active", "turns": 0, "max_turns": 4}
+            for address in (resuming_goal, idle_goal):
+                await sessions.move(address, SessionAddress(None, "other", address.session_id))
+                sessions.create(
+                    address.agent_id,
+                    address.session_id,
+                    metadata={SESSION_GOAL_META_KEY: replacement},
+                )
+
         coordinator.activate()
-        await coordinator.wait_until_idle()
+        async with asyncio.timeout(2):
+            await coordinator.wait_until_idle()
+            if scenario == "normal":
+                await delivery_started.wait()
+                assert not delivery_cancelled.is_set()
+                await goal_service.aclose()
+                assert delivery_cancelled.is_set()
 
         started_sessions = {c["session_id"] for c in chat_loop.calls}
-        assert "ses_goal_resume" in started_sessions
-        assert "ses_goal_idle" in started_sessions
-        assert "ses_goal_skipped" not in started_sessions
+        if scenario == "replaced":
+            assert not started_sessions
+            for address in (resuming_goal, idle_goal):
+                assert await goal_service.goal(address) == replacement
+                assert not sessions.get(address).load_active()
+        else:
+            assert ("ses_goal_resume" in started_sessions) == (scenario != "moved")
+            assert "ses_goal_idle" in started_sessions
+            assert "ses_goal_skipped" not in started_sessions
     finally:
         await coordinator.aclose()
         await goal_service.aclose()

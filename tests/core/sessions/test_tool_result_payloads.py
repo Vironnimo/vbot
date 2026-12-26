@@ -113,6 +113,54 @@ async def test_forks_read_inherited_payloads_even_after_the_ancestor_is_deleted(
         assert await _load(manager, fork.address, "res_one", owner="swarm") is None
 
 
+@pytest.mark.asyncio
+async def test_detachment_copies_only_the_declaration_when_an_edit_cut_off_its_result(manager):
+    source = manager.create("agent")
+    run = source.start_run("run-one")
+    declaration = ChatMessage.assistant(
+        model="test",
+        content=None,
+        tool_calls=[ToolCall(id="call", name="mcp_example", arguments={})],
+    )
+    steer = ChatMessage.user("steer")
+    run.append_many([declaration, steer])
+    result = ChatMessage.tool(
+        tool_call_id="call",
+        name="mcp_example",
+        content="receipt",
+        tool_display={"summary": "detail"},
+    )
+    run.append_many(
+        [result],
+        tool_results={"call": ToolResultFacts("completed", True, payloads=(_payload("res_one"),))},
+    )
+    complete_run(run, _summary("run-one"))
+    child = await manager.fork(source.address)
+    child.apply_edit(steer.id, [ChatMessage.user("replacement")])
+    before = child.load_active()
+    assert await _load(manager, child.address, "res_one") is None
+    manager.delete(source.address)
+    assert child.load_active() == before
+    assert await manager.tool_result_payload_by_id_async("res_one", owner_name="mcp") is None
+    with manager.database.read() as connection:
+        assert tuple(
+            connection.execute(
+                "SELECT status, result_ok, display_json FROM tool_calls "
+                "JOIN tool_call_payloads USING(call_key)"
+            ).fetchone()
+        ) == ("interrupted", None, None)
+        assert connection.execute("SELECT COUNT(*) FROM tool_result_payloads").fetchone()[0] == 0
+    # Earlier copies could retain a payload even without a linked Result.
+    manager.database.write(
+        lambda db: db.execute(
+            "INSERT INTO tool_result_payloads (payload_id, call_key, owner_name, created_at, "
+            "payload_json) SELECT 'res_one', call_key, 'mcp', "
+            "'2026-09-19T10:00:00.000000Z', '{}' FROM tool_calls"
+        )
+    )
+    assert await manager.tool_result_payload_by_id_async("res_one", owner_name="mcp") is None
+
+
 @pytest.mark.parametrize(
     "payloads",
     [

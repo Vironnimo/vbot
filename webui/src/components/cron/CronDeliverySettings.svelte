@@ -122,7 +122,7 @@
             value={values.delivery_kind}
             options={deliveryKinds}
             ariaLabel={t('cron.form.delivery')}
-            disabled={editor.isCreating && editor.submittingForm}
+            disabled={editor.executionDisabled}
             triggerClass="cron-dropdown"
             listClass="cron-dropdown-list"
             onValueChange={chooseKind}
@@ -150,8 +150,7 @@
               options={channelOptions}
               placeholder={t('cron.form.deliveryChannelPlaceholder')}
               ariaLabel={t('cron.form.deliveryChannel')}
-              disabled={channelOptions.length === 0 ||
-                (editor.isCreating && editor.submittingForm)}
+              disabled={channelOptions.length === 0 || editor.executionDisabled}
               triggerClass="cron-dropdown"
               listClass="cron-dropdown-list"
               onValueChange={chooseChannel}
@@ -177,7 +176,7 @@
               list="cron-job-delivery-chats"
               value={values.delivery_platform_target}
               placeholder={t('cron.form.deliveryChatPlaceholder')}
-              disabled={editor.isCreating && editor.submittingForm}
+              disabled={editor.executionDisabled}
               onInput={(next) => updateTarget('delivery_platform_target', next)}
             />
             <datalist id="cron-job-delivery-chats">
@@ -204,7 +203,7 @@
               code
               value={values.delivery_thread_id}
               placeholder={t('cron.form.deliveryThreadPlaceholder')}
-              disabled={editor.isCreating && editor.submittingForm}
+              disabled={editor.executionDisabled}
               onInput={(next) => updateTarget('delivery_thread_id', next)}
             />
           </div>

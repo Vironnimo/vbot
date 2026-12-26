@@ -28,6 +28,7 @@ _ORDERED_ITEM = re.compile(r"^( {0,3})([0-9]{1,9})([.)])(?=[ \t]|$)")
 class _Fence:
     opener: str
     marker: str
+    start: int
 
     def closes(self, line: str) -> bool:
         stripped = line.lstrip(" ")
@@ -198,6 +199,14 @@ def _next_chunk(
         cut, resume = _choose_cut(rest, budget, measure, keep_opener=code_fences and not prefix)
         body = prefix + rest[:cut]
         fence = _open_fence(body) if code_fences else None
+        if (
+            fence is not None
+            and fence.start > len(prefix)
+            and fence.start + len(fence.opener) == len(body)
+        ):
+            # A cut on the opener itself would post an empty block and
+            # repeat the opener's newline as the first line of code.
+            return body[: fence.start].rstrip("\r\n"), rest[fence.start - len(prefix) :], None
         closing = "\n" + fence.marker if fence is not None else ""
         if measure(closing) <= reserve:
             if fence is not None:
@@ -271,14 +280,14 @@ def _grapheme_cut(text: str, end: int) -> int:
 
 def _open_fence(text: str) -> _Fence | None:
     fence: _Fence | None = None
+    offset = 0
     for line in text.split("\n"):
         if fence is not None:
             if fence.closes(line):
                 fence = None
-            continue
-        match = _FENCE_OPEN.match(line)
-        if match is not None:
-            fence = _Fence(opener=line, marker=match.group(1))
+        elif match := _FENCE_OPEN.match(line):
+            fence = _Fence(opener=line, marker=match.group(1), start=offset)
+        offset += len(line) + 1
     return fence
 
 

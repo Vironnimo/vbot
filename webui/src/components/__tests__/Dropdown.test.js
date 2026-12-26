@@ -4,12 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 
 import { init } from '../../lib/i18n.js';
+import { reactiveProps } from './reactiveProps.support.svelte.js';
 
 vi.mock('svelte', async () => {
   return import('../../../node_modules/svelte/src/index-client.js');
 });
 
 const { default: Dropdown } = await import('../Dropdown.svelte');
+const { default: SearchableDropdown } =
+  await import('../SearchableDropdown.svelte');
 const { TOOLTIP_SHOW_DELAY_MS } = await import('../../lib/tooltip.js');
 
 describe('Dropdown', () => {
@@ -134,6 +137,53 @@ describe('Dropdown', () => {
       expect.objectContaining({ value: 'c' }),
     );
   });
+
+  it.each([
+    ['simple', Dropdown],
+    ['searchable', SearchableDropdown],
+  ])(
+    'keeps the %s picker keyboard target valid through option and disabled changes',
+    async (_name, Picker) => {
+      const onOpenChange = vi.fn();
+      const props = reactiveProps({
+        options: [{ value: 'unavailable', disabled: true }, 'alpha', 'beta'],
+        value: 'beta',
+        disabled: false,
+        onOpenChange,
+      });
+      mountedComponent = mount(Picker, { target: document.body, props });
+      flushSync();
+      const trigger = document.querySelector('button');
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+      );
+      flushSync();
+      const control = document.querySelector('[aria-activedescendant]');
+      expect(
+        document
+          .getElementById(control.getAttribute('aria-activedescendant'))
+          .textContent.trim(),
+      ).toBe('alpha');
+      props.options = ['delta', 'epsilon', 'zeta'];
+      flushSync();
+      expect(control.hasAttribute('aria-activedescendant')).toBe(false);
+      control.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }),
+      );
+      flushSync();
+      expect(
+        document
+          .getElementById(control.getAttribute('aria-activedescendant'))
+          .textContent.trim(),
+      ).toBe('zeta');
+
+      props.disabled = true;
+      flushSync();
+      expect(document.querySelector('[role="listbox"]')).toBeNull();
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
+    },
+  );
 
   it('moves the active option with typeahead and cycles on a repeated letter', async () => {
     let now = 1_000;

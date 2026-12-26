@@ -212,3 +212,4 @@ class SkillWriteResult:
     # The recorded history revision, ``None`` when nothing was recorded.
     revision: int | None = None
     archive_id: str | None = None
+    content_revision: str | None = None

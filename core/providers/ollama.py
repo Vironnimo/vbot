@@ -532,7 +532,8 @@ class OllamaAdapter(ProviderAdapter):
             "tool_calls": _extract_ollama_tool_calls(message.get("tool_calls")),
         }
         normalized["terminal_outcome"] = _normalize_ollama_done_reason(
-            response.get("done_reason"), has_tool_calls=bool(normalized["tool_calls"])
+            response.get("done_reason") if response.get("done", True) is True else None,
+            has_tool_calls=bool(normalized["tool_calls"]),
         )
         usage = _extract_ollama_usage(response)
         if usage is not None:
@@ -664,7 +665,6 @@ class OllamaAdapter(ProviderAdapter):
         reasoning_fields = self._reasoning_fields(model_id)
         observed_reasoning_field = False
         tool_call_ids: set[str] = set()
-        seen_done = False
         try:
             async for line in iter_stream_lines(response):
                 if not line.strip():
@@ -676,6 +676,10 @@ class OllamaAdapter(ProviderAdapter):
                 if error_message:
                     raise _native_reply_error(error_message)
 
+                # All fragments of the final line arrive with its outcome. Moving
+                # past a pending Call here cannot authorize it before the finish.
+                done = parsed.get("done") is True
+                terminal = {"defer_tool_calls": True} if done else {}
                 message = parsed.get("message")
                 if isinstance(message, dict):
                     found = _find_ollama_reasoning(message, reasoning_fields)
@@ -683,26 +687,28 @@ class OllamaAdapter(ProviderAdapter):
                         if not observed_reasoning_field:
                             self.wire.observe_reasoning_field(model_id, found[0])
                             observed_reasoning_field = True
-                        yield {"type": "reasoning_delta", "text": found[1]}
+                        yield {"type": "reasoning_delta", "text": found[1], **terminal}
                     content = message.get("content")
                     if isinstance(content, str) and content:
-                        yield {"type": "content_delta", "text": content}
+                        yield {"type": "content_delta", "text": content, **terminal}
                     for call_id, function in _ollama_tool_calls(
                         message.get("tool_calls"), tool_call_ids
                     ):
                         name = function.get("name")
                         arguments = function.get("arguments")
+                        if not isinstance(arguments, str):
+                            arguments = json.dumps(
+                                arguments if arguments is not None else {}, separators=(",", ":")
+                            )
                         yield {
                             "type": "tool_call_delta",
                             "id": call_id,
                             "name_delta": name if isinstance(name, str) else "",
-                            "arguments_delta": json.dumps(
-                                arguments if arguments is not None else {}, separators=(",", ":")
-                            ),
+                            "arguments_delta": arguments,
+                            **terminal,
                         }
 
-                if parsed.get("done") is True:
-                    seen_done = True
+                if done:
                     usage = _extract_ollama_usage(parsed)
                     if usage is not None:
                         yield {"type": "usage", **usage}
@@ -712,9 +718,8 @@ class OllamaAdapter(ProviderAdapter):
                             parsed.get("done_reason"), has_tool_calls=bool(tool_call_ids)
                         ),
                     }
-                    break
-            if not seen_done:
-                raise NetworkError("Stream ended without a done chunk")
+                    return
+            raise NetworkError("Stream ended without a done chunk")
         except httpx.TimeoutException as exc:
             raise wrap_network_error(exc) from exc
         except httpx.TransportError as exc:

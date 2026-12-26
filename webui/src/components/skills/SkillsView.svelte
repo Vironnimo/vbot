@@ -40,6 +40,7 @@
   import { filterArchivedSkills, withSkillUsage } from './skillRecords.js';
   import {
     ARCHIVED_COLLECTION,
+    bindSkillOwners,
     filterSkills,
     LIBRARY_SCOPES,
     OVERVIEW,
@@ -89,6 +90,7 @@
   let policyDiagnostics = $state(remembered?.policyDiagnostics ?? []);
   let loading = $state(true);
   let loaded = $state(Boolean(remembered));
+  let fresh = $state(false);
   let loadError = $state('');
   let usage = $state(remembered?.usage ?? null);
   let usageError = $state(false);
@@ -120,6 +122,7 @@
 
   let inventoryVersion = 0;
   let usageVersion = 0;
+  let usageInventoryVersion = 0;
   let inspectVersion = 0;
   let disposed = false;
   let pendingInstallSelection = null;
@@ -243,6 +246,7 @@
   }
 
   function changeScope(next) {
+    menu = null;
     overviewOpener = null;
     scope = next;
     page = 0;
@@ -256,7 +260,9 @@
   let placeApplied = Promise.resolve();
   $effect(() => {
     const [collectionKey = '', skillId = ''] = navigation.place;
-    const ready = loaded;
+    // A remembered inventory can open a known page, but its omissions
+    // cannot invalidate a link to a package or collection added since.
+    const ready = fresh;
     untrack(() => {
       placeApplied = applyPlace(collectionKey, skillId, ready);
     });
@@ -294,10 +300,10 @@
       if (selectedId !== null) await returnToCollection(selected);
       return;
     }
-    if (!ready || selectedId === skillId) return;
+    if (selectedId === skillId) return;
     const entry = inventory.find((item) => item.id === skillId);
     if (entry) await openSkill(entry);
-    else navigation.replace([collectionKey]);
+    else if (ready) navigation.replace([collectionKey]);
   }
 
   // Opening a package page is a step; its back controls go up to the
@@ -398,24 +404,32 @@
     leaveSkill();
   }
 
+  function inspectedPackage(entry) {
+    return (
+      inspected?.id === entry.id &&
+      inspected.ownerBinding?.expected_incarnation ===
+        entry.ownerBinding?.expected_incarnation
+    );
+  }
+
   async function inspect(entry, quiet) {
     const version = ++inspectVersion;
-    if (!quiet) {
-      inspectLoading = true;
-      inspectError = '';
-    }
+    inspectLoading = true;
+    inspectError = '';
     try {
-      const result = await inspectSkill(entry.id);
+      const result = await inspectSkill(entry.id, entry.ownerBinding);
       if (!disposed && version === inspectVersion) {
-        inspected = result;
+        inspected = { ...result, ownerBinding: entry.ownerBinding };
         inspectError = '';
         if (!quiet && entry.status === 'last_scanned') {
           await loadInventory(entry.id);
         }
       }
     } catch (error) {
-      if (!disposed && version === inspectVersion && !quiet)
+      if (!disposed && version === inspectVersion) {
+        inspected = null;
         inspectError = error.message;
+      }
     } finally {
       if (!disposed && version === inspectVersion) inspectLoading = false;
     }
@@ -423,11 +437,11 @@
 
   async function openSkill(entry, focus = true) {
     pendingInstallSelection = null;
-    const quiet = inspected?.id === entry.id && !focus;
+    const quiet = !focus && inspectedPackage(entry);
     if (!selected) returnScrollTop = collectionScroller()?.scrollTop ?? null;
     if (isLibrary) lastOpenedId = entry.id;
     selectedId = entry.id;
-    if (inspected?.id !== entry.id) inspected = null;
+    if (!quiet) inspected = null;
     if (focus) {
       contentTab = pendingContentTab ?? 'instructions';
       pendingContentTab = null;
@@ -468,18 +482,25 @@
     try {
       const result = await skillInventory();
       if (disposed || version !== inventoryVersion) return;
-      inventory = Array.isArray(result?.skills) ? result.skills : [];
+      agents = Array.isArray(result?.agents) ? result.agents : [];
+      inventory = bindSkillOwners(
+        Array.isArray(result?.skills) ? result.skills : [],
+        agents,
+      );
       archived = Array.isArray(result?.archived) ? result.archived : [];
       unavailableArchives = result?.unavailable_archives ?? [];
-      agents = Array.isArray(result?.agents) ? result.agents : [];
       projects = Array.isArray(result?.projects) ? result.projects : [];
       staleShared = result?.stale_shared ?? [];
       policyDiagnostics = result?.policy_diagnostics ?? [];
       loaded = true;
+      fresh = true;
       overviewVersion = version;
+      if (usageInventoryVersion !== version) usage = null;
       remember();
-      if (scope !== 'directories' && !collection)
+      if (scope !== 'directories' && !collection) {
         navigation.replace([OVERVIEW]);
+        return;
+      }
       const installedEntry =
         pendingInstallSelection &&
         inventory.find(
@@ -498,8 +519,9 @@
       } else if (selectedId) {
         const entry = inventory.find((item) => item.id === selectedId);
         if (!entry) navigation.replace([scope]);
-        else if (!actions.editing && entry.id !== alreadyInspectedId)
-          void openSkill(entry, false);
+        // The dialog owns its draft separately. Refresh the underlying page
+        // even while it is open so Cancel cannot restore obsolete text.
+        else if (entry.id !== alreadyInspectedId) void openSkill(entry, false);
       }
     } catch (error) {
       if (!disposed && version === inventoryVersion)
@@ -519,10 +541,17 @@
       if (!Array.isArray(result?.usage))
         throw new Error('Invalid Skill usage response');
       usage = result.usage;
+      usageInventoryVersion = version;
       if (loaded) remember();
     } catch {
-      if (!disposed && version === inventoryVersion && request === usageVersion)
+      if (
+        !disposed &&
+        version === inventoryVersion &&
+        request === usageVersion
+      ) {
+        usage = null;
         usageError = true;
+      }
     }
   }
 
@@ -597,7 +626,13 @@
     showSkill(entry);
     await tick();
     await placeApplied;
-    if (selectedId === entry.id) await actions.startEdit(entry);
+    if (
+      !disposed &&
+      !inspectLoading &&
+      selectedId === entry.id &&
+      inspectedPackage(entry)
+    )
+      await actions.startEdit(entry);
   }
 
   const menuActions = {
@@ -627,18 +662,29 @@
   }
 
   function openAgentMenu(item, event, toggle) {
+    const agent = scopeAgent;
     openMenu(
       event,
       agentRowMenu(
         item,
-        { agentName: collection?.label ?? '', entry: packageOf(item), toggle },
+        {
+          agentName: collection?.label ?? '',
+          entry: packageOf(item),
+          toggle: (on) => {
+            if (
+              scopeAgent?.id === agent.id &&
+              scopeAgent.incarnation === agent.incarnation
+            )
+              toggle(on);
+          },
+        },
         menuActions,
       ),
     );
   }
 
   function openProjectMenu(_groupId, item, event) {
-    const project = scopeProject;
+    const projectId = scopeProject.project_id;
     openMenu(
       event,
       projectRowMenu(
@@ -646,7 +692,11 @@
         {
           projectName: collection?.label ?? '',
           entry: packageOf(item),
-          toggle: (on) => actions.updateProjectSkills(project, [item.name], on),
+          toggle: (on) => {
+            // Preserve other names changed while the menu was open.
+            if (scopeProject?.project_id === projectId)
+              actions.updateProjectSkills(scopeProject, [item.name], on);
+          },
         },
         menuActions,
       ),
@@ -913,17 +963,19 @@
             />
           {:else if scopeAgent}
             <div class="skills-panel-scroll">
-              <LibrarianSection
-                agent={scopeAgent}
-                {inventory}
-                {archived}
-                busy={actions.busy}
-                onOpenHistory={openHistory}
-                onOpenArchived={openArchived}
-                onRevertPass={actions.requestRevertPass}
-                {onOpenSession}
-                {onToast}
-              />
+              {#key scopeAgent.incarnation}
+                <LibrarianSection
+                  agent={scopeAgent}
+                  {inventory}
+                  {archived}
+                  busy={actions.busy}
+                  onOpenHistory={openHistory}
+                  onOpenArchived={openArchived}
+                  onRevertPass={actions.requestRevertPass}
+                  {onOpenSession}
+                  {onToast}
+                />
+              {/key}
               <AgentSkillsPanel
                 agent={scopeAgent}
                 access={skillAccessOf(scopeAgent)}

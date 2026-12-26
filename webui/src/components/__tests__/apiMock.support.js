@@ -205,8 +205,8 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
     inspectSkill: (id, binding) => call('skill.inspect', { id, ...binding }),
     setSkillDisabled: (id, disabled, binding) =>
       call('skill.set_disabled', { id, disabled, ...binding }),
-    setSkillPinned: (scope, name, pinned) =>
-      call('skill.set_pinned', { scope, name, pinned }),
+    setSkillPinned: (scope, name, pinned, binding) =>
+      profileCall('skill.set_pinned', { scope, name, pinned }, binding),
     skillHistory: (scope, name, limit) =>
       call('skill.history', { scope, name, limit }),
     revertSkillRevisions: (scope, revisions, binding) =>

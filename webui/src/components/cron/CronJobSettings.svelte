@@ -298,7 +298,7 @@
                   id="cron-job-name"
                   value={editor.formValues.name}
                   placeholder={t('cron.form.namePlaceholder')}
-                  disabled={editor.isCreating && editor.submittingForm}
+                  disabled={editor.executionDisabled}
                   onInput={(value) => editor.updateFormField('name', value)}
                 />
               </div>
@@ -320,7 +320,7 @@
                   value={editor.formValues.prompt}
                   rows={8}
                   placeholder={t('cron.form.promptPlaceholder')}
-                  disabled={editor.isCreating && editor.submittingForm}
+                  disabled={editor.executionDisabled}
                   onInput={(value) => editor.updateFormField('prompt', value)}
                 />
               </div>
@@ -344,7 +344,10 @@
               <InfoHint text={t('notifications.scheduleHelp')} />
             </label>
           </div>
-          <div class="s-row-control">
+          <div
+            class="s-row-control"
+            inert={editor.isCreating && editor.submittingForm}
+          >
             <NotificationPolicySelect
               id="cron-notification-policy"
               value={editor.formValues.notification_policy}

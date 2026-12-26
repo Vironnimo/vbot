@@ -202,7 +202,11 @@ def test_normalize_response_maps_text_reasoning_tool_calls_and_usage() -> None:
         "id": "resp_1",
         "output": [
             reasoning_item,
-            {"type": "message", "content": [{"type": "output_text", "text": "Done."}]},
+            {"type": []},
+            {
+                "type": "message",
+                "content": [{"type": {}}, {"type": "output_text", "text": "Done."}],
+            },
             _function_call("call_1", "search", '{"q":"docs"}'),
         ],
         "usage": {"input_tokens": 11, "output_tokens": 7},
@@ -269,6 +273,25 @@ _SEARCH_CALL = {"id": "call_1", "name": "search", "arguments": {"q": "docs"}}
             _function_call("call_1", "search", '{"q":"docs"}'),
             [_SEARCH_CALL],
             id="collapsed-single-output-item",
+        ),
+        pytest.param(
+            [
+                _SUMMARY_ITEM,
+                {"type": "function_call", "name": "read", "arguments": "{}"},
+                {"type": "function_call", "name": "search", "arguments": '{"q":"docs"}'},
+                {"type": "function_call", "call_id": "broken"},
+            ],
+            [
+                {"id": "tool_call_1", "name": "read", "arguments": {}},
+                {**_SEARCH_CALL, "id": "tool_call_2"},
+                {
+                    "id": "broken",
+                    "name": "invalid_tool_call",
+                    "arguments": {},
+                    "rejection": "malformed_tool_call",
+                },
+            ],
+            id="idless-calls-and-empty-attempt-keep-their-positions",
         ),
         pytest.param(
             [
@@ -371,10 +394,14 @@ def test_normalize_response_extracts_tool_calls(
 
     assert [_call_facts(call) for call in tool_calls] == expected_calls
     accumulator = StreamingAccumulator()
-    for delta in decode_responses_sse([_completed({"output": output})]):
+    state = ResponsesStreamState()
+    for delta in decode_responses_sse([_completed({"output": output})], state):
         accumulator.add_delta(delta)
     streamed = accumulator.finalize_assistant_fields().tool_calls or []
     assert [_call_facts(call) for call in streamed] == expected_calls
+    assert [
+        _call_facts(call) for call in state.normalized_response()["tool_calls"]
+    ] == expected_calls
 
 
 @pytest.mark.parametrize(
@@ -416,6 +443,34 @@ def test_normalize_response_terminal_outcome_guards_incomplete_calls(
     assert accumulator.take_completed_tool_calls() == (
         calls if outcome == TERMINAL_OUTCOME_TOOL_CALLS else []
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [("incomplete", TERMINAL_OUTCOME_OUTPUT_TRUNCATED), ("completed", TERMINAL_OUTCOME_UNKNOWN)],
+)
+def test_an_unfinished_item_does_not_start_when_the_next_call_arrives(
+    status: str, outcome: str
+) -> None:
+    calls = [
+        _function_call("first", "write", "{}", status="incomplete"),
+        _function_call("second", "read", "{}", status="completed"),
+    ]
+    lines = [
+        sse_event("response.output_item.done", {"output_index": index, "item": item})
+        for index, item in enumerate(calls)
+    ]
+    response: dict[str, Any] = {"status": status, "output": calls}
+    if status == "incomplete":
+        response["incomplete_details"] = {"reason": "max_output_tokens"}
+    lines.append(sse_event(f"response.{status}", {"response": response}))
+    accumulator = StreamingAccumulator()
+    for delta in decode_responses_sse(lines):
+        accumulator.add_delta(delta)
+        assert accumulator.take_completed_tool_calls() == []
+    normalized = normalize_responses_response(response)
+    assert accumulator.finish_reason == normalized["terminal_outcome"] == outcome
+    assert accumulator.finalize_assistant_fields().tool_calls == normalized["tool_calls"]
 
 
 # ---------------------------------------------------------------------------
@@ -1515,23 +1570,62 @@ def test_endless_reasoning_items_without_output_end_the_response(runaway: bool) 
         assert kept == ids
 
 
-def test_stream_tool_call_accumulates_into_a_valid_chat_tool_call() -> None:
-    lines = [
-        _added(
-            _function_call("call_1", "tool", "", id="fc_1", function={"name": "bash"}),
-            output_index=0,
+@pytest.mark.parametrize(
+    ("lines", "call_id"),
+    [
+        pytest.param(
+            [
+                _added(
+                    _function_call("call_1", "tool", "", id="fc_1", function={"name": "bash"}),
+                    output_index=0,
+                ),
+                _arguments('{"command":"pwd"}', item_id="fc_1"),
+                _completed({}),
+            ],
+            "call_1",
+            id="item-id",
         ),
-        _arguments('{"command":"pwd"}', item_id="fc_1"),
-        _completed({}),
-    ]
+        pytest.param(
+            [
+                _added({"type": "function_call", "id": "fc_1", "name": "bash"}, output_index=0),
+                _arguments('{"command":"pwd"}', item_id="fc_1"),
+                _completed({"output": [_PLACEHOLDER_BASH_ITEM]}),
+            ],
+            "call_1",
+            id="late-call-id",
+        ),
+        pytest.param(
+            [
+                _added({"type": "function_call", "name": "bash"}, output_index=4),
+                _arguments('{"command":"pwd"}'),
+                sse_event(
+                    "response.output_item.done",
+                    {
+                        "item": {
+                            "type": "function_call",
+                            "name": "bash",
+                            "arguments": '{"command":"pwd"}',
+                        }
+                    },
+                ),
+                _completed({"output": []}),
+            ],
+            "tool_call_4",
+            id="sparse-slot-without-ids",
+        ),
+    ],
+)
+def test_stream_tool_call_accumulates_into_a_valid_chat_tool_call(
+    lines: list[str], call_id: str
+) -> None:
     accumulator = StreamingAccumulator()
-
-    for delta in decode_responses_sse(lines):
+    state = ResponsesStreamState()
+    for delta in decode_responses_sse(lines, state):
         accumulator.add_delta(delta)
 
-    assert accumulator.finalize_assistant_fields().tool_calls == [
-        {"id": "call_1", "name": "bash", "arguments": {"command": "pwd"}}
-    ]
+    expected = [{"id": call_id, "name": "bash", "arguments": {"command": "pwd"}}]
+    assert accumulator.finalize_assistant_fields().tool_calls == expected
+    assert state.normalized_response()["tool_calls"] == expected
 
 
 @pytest.mark.parametrize(

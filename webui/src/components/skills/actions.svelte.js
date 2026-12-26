@@ -3,6 +3,8 @@ import { reflectionUndoErrorText } from '$lib/chatTimelinePresentation.js';
 import {
   agentDisplayName,
   createSkillDocument,
+  selectedSkillScope,
+  skillDestination,
   skillDeleteConfirmText,
 } from './skillsView.js';
 import {
@@ -42,7 +44,7 @@ export function createSkillActions(context) {
   // Create dialog: a target scope (global pool or an Agent's private home)
   // plus the name/description/instructions draft.
   let showCreateModal = $state(false);
-  let createScope = $state(GLOBAL_SCOPE);
+  let createDestination = $state({ scope: GLOBAL_SCOPE });
   let newName = $state('');
   let newDescription = $state('');
   let newContent = $state('');
@@ -64,7 +66,11 @@ export function createSkillActions(context) {
   let purgeTarget = $state(null);
 
   let createDisabled = $derived(
-    busy || !newName.trim() || !newDescription.trim() || !newContent.trim(),
+    busy ||
+      !createScope ||
+      !newName.trim() ||
+      !newDescription.trim() ||
+      !newContent.trim(),
   );
 
   let scopeOptions = $derived([
@@ -74,11 +80,15 @@ export function createSkillActions(context) {
     },
     ...context.agents.map((agent) => ({
       value: `agent:${agent.id}`,
+      incarnation: agent.incarnation,
       label: t('settings.skills.scopeAgent', {
         name: agent.name || agent.id,
       }),
     })),
   ]);
+  let createScope = $derived(
+    selectedSkillScope(createDestination, scopeOptions),
+  );
 
   // `recover(error)` may take over a failure instead of the error toast.
   async function run(request, failure, success = null, recover = null) {
@@ -102,7 +112,7 @@ export function createSkillActions(context) {
   }
 
   function openCreateModal(scope = GLOBAL_SCOPE) {
-    createScope = scope;
+    createDestination = skillDestination(scope, scopeOptions);
     newName = '';
     newDescription = '';
     newContent = '';
@@ -116,12 +126,16 @@ export function createSkillActions(context) {
     newContent = '';
   }
 
+  function packageBinding(entry) {
+    return context.ownerBinding?.(entry.owner_id) ?? entry.ownerBinding;
+  }
+
   async function createSkill() {
     if (createDisabled) return;
     await run(
       async () => {
         await createSkillRequest({
-          scope: createScope,
+          ...createDestination,
           name: newName.trim(),
           content: createSkillDocument(newName, newDescription, newContent),
         });
@@ -136,13 +150,13 @@ export function createSkillActions(context) {
   // caller shows this package, otherwise read from the server first.
   async function startEdit(entry) {
     if (busy || !entry.editable_scope) return;
-    const ownerBinding = context.ownerBinding?.(entry.owner_id);
-    let content =
-      context.inspected?.id === entry.id ? context.inspected.content : null;
-    if (content === null) {
+    const ownerBinding = packageBinding(entry);
+    let inspected =
+      context.inspected?.id === entry.id ? context.inspected : null;
+    if (inspected?.content == null) {
       busy = true;
       try {
-        content = (await inspectSkill(entry.id, ownerBinding)).content;
+        inspected = await inspectSkill(entry.id, ownerBinding);
       } catch (error) {
         context.onToast({
           title: `${t('skills.readError')} ${error.message}`,
@@ -158,8 +172,9 @@ export function createSkillActions(context) {
       name: entry.name,
       shared: entry.shared,
       ownerBinding,
+      contentRevision: inspected.content_revision,
     };
-    editContent = content;
+    editContent = inspected.content;
   }
 
   function closeEditModal() {
@@ -173,15 +188,19 @@ export function createSkillActions(context) {
     const content = editContent;
     await run(
       async () => {
-        await updateSkill({
+        const saved = await updateSkill({
           scope: target.scope,
           name: target.name,
           content,
+          expected_content_revision: target.contentRevision,
           ...target.ownerBinding,
         });
         // The response saved this snapshot, not text entered while it ran or
         // a different editing visit to the same package.
-        if (editing === target && editContent === content) closeEditModal();
+        if (editing !== target) return;
+        if (editContent === content) closeEditModal();
+        else if (saved?.content_revision)
+          target.contentRevision = saved.content_revision;
       },
       () => t('settings.skills.contentSaveError'),
       () => t('settings.skills.saved'),
@@ -203,12 +222,7 @@ export function createSkillActions(context) {
   // The off switch of this one package, for every Agent and Project.
   function setDisabled(entry, disabled) {
     return run(
-      () =>
-        setSkillDisabled(
-          entry.id,
-          disabled,
-          context.ownerBinding?.(entry.owner_id),
-        ),
+      () => setSkillDisabled(entry.id, disabled, packageBinding(entry)),
       () => t('skills.toggleError'),
       () =>
         disabled
@@ -222,7 +236,12 @@ export function createSkillActions(context) {
     const patch = accessPatch(skillAccessOf(agent), next);
     if (!Object.keys(patch).length) return Promise.resolve(true);
     return run(
-      () => updateAgent({ id: agent.id, ...patch }),
+      () =>
+        updateAgent({
+          id: agent.id,
+          expected_incarnation: agent.incarnation,
+          ...patch,
+        }),
       () => t('skills.accessError'),
     );
   }
@@ -258,7 +277,13 @@ export function createSkillActions(context) {
   function setPinned(entry, pinned) {
     if (!entry.editable_scope) return Promise.resolve(false);
     return run(
-      () => setSkillPinned(entry.editable_scope, entry.name, pinned),
+      () =>
+        setSkillPinned(
+          entry.editable_scope,
+          entry.name,
+          pinned,
+          packageBinding(entry),
+        ),
       () => t('skills.pin.error'),
       () =>
         pinned
@@ -267,13 +292,17 @@ export function createSkillActions(context) {
     );
   }
 
-  function requestRevert({ editable_scope: scope, name }, revision) {
+  function requestRevert(
+    { editable_scope: scope, name, ownerBinding },
+    revision,
+  ) {
     if (busy || !scope) return;
     revertTarget = {
       scope,
       name,
       revisions: [revision.id],
-      expected_incarnation: revision.expected_incarnation,
+      expected_incarnation:
+        revision.expected_incarnation ?? ownerBinding?.expected_incarnation,
       merged: revision.reason === 'absorbed',
       created: revision.kind === 'create',
       later: null,
@@ -432,7 +461,7 @@ export function createSkillActions(context) {
       scope: entry.editable_scope,
       name: entry.name,
       message: skillDeleteConfirmText(entry, context.agents),
-      ownerBinding: context.ownerBinding?.(entry.owner_id),
+      ownerBinding: packageBinding(entry),
     };
   }
 
@@ -471,7 +500,7 @@ export function createSkillActions(context) {
       return createScope;
     },
     set createScope(value) {
-      createScope = value;
+      createDestination = skillDestination(value, scopeOptions);
     },
     get newName() {
       return newName;

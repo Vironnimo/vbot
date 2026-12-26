@@ -131,14 +131,15 @@ class _Sink:
             recording.observe(metric, ms)
         return True
 
-    def count(self, name: str, amount: int) -> bool:
+    def count(self, name: str, amount: int, track: str | None, args: dict[str, Any] | None) -> None:
         if not self.metrics.add(name, amount):
             self.drop()
-            return False
+            return
         recording = self.recording
         if recording is not None:
-            recording.count(name, amount)
-        return True
+            recording.count(
+                name, amount, track, perf_counter(), category=_category(name), args=args
+            )
 
     def merge(self, metric: str, data: HistogramData) -> None:
         if not self.metrics.merge(metric, data):
@@ -331,13 +332,7 @@ def count(
     With ``track`` and an active recording, the occurrence also becomes an
     instant event named ``metric``.
     """
-    if not _SINK.count(metric, amount) or track is None:
-        return
-    recording = _SINK.recording
-    if recording is not None:
-        recording.add_instant(
-            track, perf_counter(), name=metric, category=_category(metric), args=args
-        )
+    _SINK.count(metric, amount, track, args)
 
 
 def measure(
@@ -582,15 +577,17 @@ class PerformanceService:
         """Start the single active recording on the running Event Loop."""
         _validate_recording_request(label, max_seconds)
         loop = asyncio.get_running_loop()
-        started_perf = perf_counter()
         with _SINK.lock:
             if _SINK.recording is not None:
                 raise RecordingActiveError("A performance recording is already active")
             reserved = set(self._finishing.values())
             if self._failed_recording is not None:
                 reserved.add(self._failed_recording.recording_id)
+            recording_id = new_recording_id(self._recordings_dir, reserved=reserved)
+            # File checks can take time. Start both clocks only once the id is available.
+            started_perf = perf_counter()
             recording = Recording(
-                recording_id=new_recording_id(self._recordings_dir, reserved=reserved),
+                recording_id=recording_id,
                 label=replace_lone_surrogates(label) if label is not None else None,
                 max_seconds=max_seconds,
                 max_events=self._max_recording_events,

@@ -19,7 +19,8 @@ import difflib
 import hashlib
 import itertools
 import json
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from datetime import tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -117,6 +118,10 @@ class WatchBaseline:
     changed_at: str | None = None
     execution_target: str | None = None
 
+    def protected(self, masker: SecretMasker) -> WatchBaseline:
+        """Refresh masking without changing the fingerprint of the original check."""
+        return replace(self, output=masker.mask(self.output)[:WATCHED_OUTPUT_MAX_CHARS])
+
 
 def watch_execution_target(job: CronJob) -> str | None:
     """Fingerprint the command's execution target; URL checks have no working directory."""
@@ -200,7 +205,12 @@ def compare(
 ) -> WatchComparison:
     """Normalize a check's output and diff it from ``baseline``; CPU work for a worker."""
     digest = output_digest(normalize_output(raw_output))
-    output = normalize_output(masker.mask(raw_output))
+    # Mask before clipping, and again if whitespace normalization exposed a
+    # previously unmatched multiline value.
+    masked = masker.mask(raw_output)
+    output = normalize_output(masked)
+    if output != masked:
+        output = masker.mask(output)[:WATCHED_OUTPUT_MAX_CHARS]
     if baseline is None or baseline.digest == digest:
         return WatchComparison(output, digest)
     hunks = itertools.islice(
@@ -363,11 +373,11 @@ def _parse_baseline(payload: Any, job_id: str) -> WatchBaseline:
             raise ValueError("changed_at must be a timestamp or null")
         _parse_utc_timestamp(changed_at, field_name="changed_at")
     comparison_hash = payload.get("comparison_hash", digest)
-    if not isinstance(comparison_hash, str) or len(comparison_hash) != 64:
+    if not isinstance(comparison_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", comparison_hash):
         raise ValueError("invalid comparison hash")
     execution_target = payload.get("execution_target")
     if execution_target is not None and (
-        not isinstance(execution_target, str) or len(execution_target) != 64
+        not isinstance(execution_target, str) or not re.fullmatch(r"[0-9a-f]{64}", execution_target)
     ):
         raise ValueError("invalid execution target")
     return WatchBaseline(

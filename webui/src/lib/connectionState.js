@@ -61,20 +61,15 @@ export function connect(state, handlers = {}) {
   try {
     connection = subscribeServerEvents(
       {
-        onOpen: () => {
-          state.status = CONNECTION_STATUS_CONNECTED;
-          transportOf(state).reconnectAttempt = 0;
-          handlers.onStatusChange?.();
-          _armHeartbeatWatchdog(state);
-        },
+        onOpen: () => _armHeartbeatWatchdog(state),
         onClose: (event) => {
-          _clearHeartbeatWatchdog(state);
           _cleanup(state);
           state.status = CONNECTION_STATUS_DISCONNECTED;
-          handlers.onStatusChange?.();
           // A refused credential or client stays refused: the access gate
           // takes over instead of a reconnect.
           if (!accessLossFromClose(event)) _scheduleReconnect(state, handlers);
+          // A status handler may disconnect or start its own connection.
+          handlers.onStatusChange?.();
         },
         onEvent: (event) => {
           if (typeof event?.type !== 'string' || !event.type) return;
@@ -99,6 +94,11 @@ export function connect(state, handlers = {}) {
                   ? event.last_sequence
                   : 0;
             }
+            // Even a refused socket opens before the access guard sends its
+            // close code. Only the hello confirms recovery to the shell.
+            state.status = CONNECTION_STATUS_CONNECTED;
+            transportOf(state).reconnectAttempt = 0;
+            handlers.onStatusChange?.();
             handlers.onEvent?.(event);
             notifyServerReady();
             return;
@@ -121,9 +121,9 @@ export function connect(state, handlers = {}) {
     );
   } catch (error) {
     state.status = CONNECTION_STATUS_DISCONNECTED;
+    _scheduleReconnect(state, handlers);
     handlers.onStatusChange?.();
     handlers.onError?.(error);
-    _scheduleReconnect(state, handlers);
     return;
   }
 

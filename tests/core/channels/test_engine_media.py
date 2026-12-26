@@ -13,7 +13,7 @@ import core.channels._conversation_content as content_module
 from core.attachments import AttachmentStore, AttachmentTooLargeError
 from core.channels.adapter import QuotedMessageFacts, content_blocks_for_attachment
 from core.chat import MessageSender
-from core.chat.content_blocks import ContentBlock, MediaBlock, TextBlock
+from core.chat.content_blocks import ContentBlock, FileBlock, MediaBlock, TextBlock
 from core.runs import RunKind
 from core.sessions import SessionAddress
 
@@ -141,13 +141,15 @@ async def test_a_wake_word_caption_triggers_group_media_with_its_sender(tmp_path
     await engine.stop()
 
 
-@pytest.mark.parametrize("source", ["album", "quote"])
+@pytest.mark.parametrize("source", ["album", "quote", "generic-file"])
 async def test_group_refuses_keys_in_uploaded_or_quoted_text_files(
     tmp_path: Path, source: str
 ) -> None:
     key = "ghp_" + ("AbCdEf0123456789" * 3)[:36]
     record = AttachmentStore(tmp_path).store("config.env", ("comment\n" * 2100 + key).encode())
     blocks = content_blocks_for_attachment(record)
+    if source == "generic-file":
+        blocks = [FileBlock("file", record.id, record.filename, "application/octet-stream")]
     transport = FakeTransport(
         media_builder=AsyncMock(side_effect=[[_BLOCK], blocks]),
         quoted_builder=AsyncMock(return_value=QuotedMessageFacts("51", "Alice", blocks, "9")),

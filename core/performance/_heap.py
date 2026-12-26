@@ -38,6 +38,7 @@ class HeapCensus:
     frozen: int
     collections: tuple[dict[str, int], ...]
     types: dict[str, int]
+    modules: dict[str, int]
 
 
 def take_census() -> HeapCensus:
@@ -62,8 +63,19 @@ def take_census() -> HeapCensus:
         # Drop the references at once so the objects can be freed again.
         del objects
     types: Counter[str] = Counter()
+    modules: Counter[str] = Counter()
     for key, count in by_type.items():
-        types[type_name(custom[key] if isinstance(key, int) else key)] += count
+        kind = custom[key] if isinstance(key, int) else key
+        # Read type metadata directly without running a custom metaclass's
+        # attribute hooks. A qualified name may itself contain several dots.
+        module = vars(type)["__module__"].__get__(kind)
+        qualname = vars(type)["__qualname__"].__get__(kind)
+        if isinstance(module, str) and module:
+            types[f"{module}.{qualname}"] += count
+            modules[".".join(module.split(".")[:_MODULE_SEGMENTS])] += count
+        else:
+            types[qualname] += count
+            modules["?"] += count
     return HeapCensus(
         taken_at=taken_at,
         duration_ms=(perf_counter() - started) * 1000.0,
@@ -71,6 +83,7 @@ def take_census() -> HeapCensus:
         frozen=gc.get_freeze_count(),
         collections=tuple(dict(stats) for stats in gc.get_stats()),
         types=dict(types),
+        modules=dict(modules),
     )
 
 
@@ -91,14 +104,7 @@ def _list_generations() -> list[list[Any]]:
 def census_result(census: HeapCensus, previous: HeapCensus | None, *, top: int) -> dict[str, Any]:
     """Return the public census projection, with changes since ``previous``."""
     previous_types = None if previous is None else previous.types
-    modules: Counter[str] = Counter()
-    for name, count in census.types.items():
-        modules[_module_group(name)] += count
-    previous_modules: Counter[str] | None = None
-    if previous_types is not None:
-        previous_modules = Counter()
-        for name, count in previous_types.items():
-            previous_modules[_module_group(name)] += count
+    previous_modules = None if previous is None else previous.modules
     growth: list[dict[str, Any]] = []
     if previous_types is not None:
         changes = {
@@ -123,25 +129,9 @@ def census_result(census: HeapCensus, previous: HeapCensus | None, *, top: int) 
         ],
         "frozen": census.frozen,
         "types": _top_rows(census.types, previous_types, top),
-        "modules": _top_rows(modules, previous_modules, top),
+        "modules": _top_rows(census.modules, previous_modules, top),
         "growth": growth,
     }
-
-
-def type_name(kind: type) -> str:
-    """Return ``module.qualname`` of one type."""
-    module = getattr(kind, "__module__", None)
-    qualname = getattr(kind, "__qualname__", None) or getattr(kind, "__name__", "?")
-    if not isinstance(module, str) or not module:
-        return str(qualname)
-    return f"{module}.{qualname}"
-
-
-def _module_group(name: str) -> str:
-    # Group by package, e.g. ``core.runs`` or ``asyncio.events``; the type's
-    # own name is the last segment and never part of the group.
-    segments = name.split(".")[:-1] or ["?"]
-    return ".".join(segments[:_MODULE_SEGMENTS])
 
 
 def _top_rows(

@@ -125,7 +125,7 @@ def _is_pro_allowance_exhausted(detail: str) -> bool:
 
     try:
         body = json.loads(detail.removeprefix("429 "))
-    except json.JSONDecodeError:
+    except ValueError, RecursionError:
         return False
     error = body.get("error") if isinstance(body, dict) else None
     if not isinstance(error, dict) or error.get("type") != "api_error":

@@ -25,7 +25,7 @@ Tracks (one Perfetto process each, only inside a Recording; histograms ignore th
 
 ## External histograms and client reports
 
-Client histograms must have distinct bucket indexes, extremes in the first and last occupied buckets and a sum achievable after counting each extreme. Validation allows floating-point rounding in the browser's logarithms and running sum.
+Client histograms must have distinct bucket indexes, extremes in the first and last occupied buckets and a sum achievable after counting each extreme. Each duration is bounded by JavaScript's `Number.MAX_SAFE_INTEGER` milliseconds to keep process totals finite. Validation allows floating-point rounding in the browser's logarithms and running sum.
 
 - `merge_histogram(metric, histogram)` adds durations measured outside the process, already sorted into this module's buckets: `ExternalHistogram(count, total_ms, min_ms, max_ms, buckets)` maps a bucket index (`bucket_index`: 10% log steps from 0.01 ms to one hour, 0 for underflow, 208 for overflow) to its count and raises `ValueError` when the data cannot come from such observations. It has no track and no span.
 - Client-reported names are fixed server-side sets or derived from contract registries (`resource_changed` kinds, registered RPC methods, fixed page reasons), so a client cannot grow the metric set.

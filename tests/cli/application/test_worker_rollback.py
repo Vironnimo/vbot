@@ -209,14 +209,27 @@ def _newer_data(data_dir: Path, monkeypatch: pytest.MonkeyPatch):
     return spec, extra
 
 
-@pytest.mark.parametrize("fallback", ["healthy", "verification-fails", "normal-start-fails"])
+@pytest.mark.parametrize(
+    "fallback",
+    [
+        "healthy",
+        "verification-fails",
+        "normal-start-fails",
+        "verification-spawn-fails",
+        "normal-spawn-fails",
+    ],
+)
 def test_incompatible_return_preserves_current_data_and_the_retained_recovery_point(
-    switched, monkeypatch, fallback
+    switched, monkeypatch, fallback, recovery_reports
 ):
     install, data_dir, point = switched
     spec, extra = _newer_data(data_dir, monkeypatch)
 
     def start(_install, *, version_id=None, verification=False, **_kw):
+        if version_id == "rel_new" and fallback == (
+            "verification-spawn-fails" if verification else "normal-spawn-fails"
+        ):
+            raise PermissionError("test launch refusal")
         try:
             open_database(notes_spec(data_dir) if version_id == "rel_old" else spec).close()
         except DatabaseFormatError:
@@ -235,6 +248,11 @@ def test_incompatible_return_preserves_current_data_and_the_retained_recovery_po
     assert f"rollback --restore-data {point.data_snapshot} --yes" in (
         result.message if fallback == "healthy" else result.error
     )
+    if fallback.endswith("spawn-fails"):
+        trigger = "update" if fallback == "verification-spawn-fails" else "server_start"
+        assert recovery_reports == [(data_dir, trigger)]
+        assert "test launch refusal" in result.error
+        assert str(data_dir / "recovery-reports" / "report.md") in result.error
     assert install.version().name == "rel_new"
     assert stored_bodies(spec) == ["before the update", "after the update"]
     assert stored_bodies(extra) == ["a newer database"]

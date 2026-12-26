@@ -516,6 +516,26 @@ async def test_new_process_resumes_canonical_history_as_native_turns(
                 **client.request_context_kwargs(agent_id="a", session_id="defective"),
             )
         assert len(FakeNative.instances) == 1
+
+        # The prior Calls occupy every valid underscore suffix of the
+        # replacement id. The next id must still fit and match its Result.
+        ids = ["toolu_vbot_52" + "_" * i for i in range(52)] + ["call|bad"]
+        await collect(
+            client,
+            [
+                *MESSAGES,
+                {"role": "assistant", "tool_calls": [{"id": i, "name": "echo"} for i in ids]},
+                *[{"role": "tool", "tool_call_id": i, "content": "ok"} for i in ids],
+            ],
+            tools=TOOLS,
+            **client.request_context_kwargs(agent_id="a", session_id="collisions"),
+        )
+        restored = FakeNative.instances[-1].restore
+        assert restored is not None
+        calls, results = restored.transcript[-2:]
+        wire_ids = [block["id"] for block in calls["content"]]
+        assert len(set(wire_ids)) == len(ids) and max(map(len, wire_ids)) <= 64
+        assert wire_ids == [block["tool_use_id"] for block in results["content"]]
     finally:
         await native_registry.aclose()
 
@@ -1765,10 +1785,17 @@ async def test_sdk_estimates_require_adjacent_comparable_result_boundaries(
 
 
 @pytest.mark.parametrize(
-    "initial,later,expected", [(8, 2, 8), (1_000_000_001, 2, 2), (8, 1_000_000_001, 8)]
+    "initial,later,expected",
+    [
+        ({"thinking_tokens": 8}, {"thinking_tokens": 2}, 8),
+        ({"thinking_tokens": 1_000_000_001}, {"thinking_tokens": 2}, 2),
+        ({"thinking_tokens": 8}, {"thinking_tokens": 1_000_000_001}, 8),
+        (1, {"thinking_tokens": 2}, 2),
+        ({"thinking_tokens": 8}, 1, 8),
+    ],
 )
 def test_repeated_reasoning_usage_snapshots_cannot_reduce_measured_consumption(
-    initial: int, later: int, expected: int
+    initial: object, later: object, expected: int
 ) -> None:
     state = StreamState({}, subscription=True)
     state.consume(
@@ -1780,7 +1807,7 @@ def test_repeated_reasoning_usage_snapshots_cannot_reduce_measured_consumption(
                 usage={
                     "input_tokens": 10,
                     "output_tokens": 20,
-                    "output_tokens_details": {"thinking_tokens": initial},
+                    "output_tokens_details": initial,
                 },
             )
         )
@@ -1791,7 +1818,7 @@ def test_repeated_reasoning_usage_snapshots_cannot_reduce_measured_consumption(
                 content=[],
                 model="opus",
                 message_id="last",
-                usage={"output_tokens_details": {"thinking_tokens": later}},
+                usage={"output_tokens_details": later},
             )
         )
     )

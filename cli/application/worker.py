@@ -50,6 +50,7 @@ from cli.application.state import (
 )
 from cli.recovery_report import attach_recovery_report, report_sentence
 from cli.rpc_client import rpc_call
+from cli.server_management import UNRESPONSIVE_SERVER_MESSAGE, CommandResult
 from core.database import (
     DatabaseError,
     DatabaseSpec,
@@ -430,7 +431,7 @@ def _interrupted_restore(install: Installation, operation: Operation) -> str | N
 def _restore_previous_server(install: Installation, operation: Operation) -> bool:
     """Return the server to how the interrupted update found it; ``False`` when unsafe.
 
-    A candidate verification server that answers is stopped. The previous server is
+    An answering verification server of either version is stopped. The previous server is
     started again only when none of it is alive, so a busy one is never duplicated; a
     living one keeps running. A verification server that does not answer is left
     alone and the operation needs attention instead.
@@ -449,6 +450,17 @@ def _restore_previous_server(install: Installation, operation: Operation) -> boo
             "before trying again",
         )
         return False
+    elif candidate == "foreign" and operation.phase == "activating":
+        # A failed candidate is followed by a verification start of the
+        # previous version. That child can also outlive the worker.
+        fallback = processes.server_state(
+            install, version_id=operation.previous_version, verification=True
+        )
+        if fallback == "running":
+            require_ok(processes.stop(install, initiator="update"))
+        elif fallback == "unresponsive":
+            operation.transition(install, "needs_attention", UNRESPONSIVE_SERVER_MESSAGE)
+            return False
     if not operation.server_was_running:
         return True
     previous = processes.server_state(install, version_id=operation.previous_version)
@@ -459,6 +471,38 @@ def _restore_previous_server(install: Installation, operation: Operation) -> boo
     if previous == "absent":
         require_ok(processes.start(install, version_id=operation.previous_version, breakaway=False))
     return True
+
+
+def _start_previous_server(
+    install: Installation, operation: Operation, data_note: str, *, verification: bool
+) -> None:
+    """Keep rollback evidence even if launching the previous server itself fails."""
+    try:
+        result = processes.start(
+            install,
+            version_id=operation.previous_version,
+            verification=verification,
+            breakaway=False,
+        )
+    except (ApplicationError, OSError) as exc:
+        result = attach_recovery_report(
+            CommandResult(ok=False, message=str(exc), instance=processes.target(install)),
+            trigger="update" if verification else "server_start",
+        )
+    else:
+        if result.ok:
+            return
+        if verification:
+            # A verification start writes no report itself: here no version starts.
+            result = attach_recovery_report(result, trigger="update")
+            raise ApplicationError(
+                f"Candidate and previous version could not open the data. {data_note} "
+                f"Recovery needs attention.{report_sentence(result)}"
+            )
+    raise ApplicationError(
+        f"The current version could not restart: {result.message}. "
+        f"{data_note}{report_sentence(result)}"
+    )
 
 
 def recover_interrupted(install: Installation, operation: Operation) -> bool:
@@ -850,32 +894,17 @@ def _execute(
                     f"--restore-data {rollback_point.data_snapshot} --yes."
                 )
             # Old code is not run against the data without a probe.
-            previous = operation.previous_version
-            old_check = processes.start(
-                install, version_id=previous, verification=True, breakaway=False
+            _start_previous_server(install, operation, data_note, verification=True)
+            require_ok(processes.stop(install, initiator="update"))
+            if operation.server_was_running:
+                _start_previous_server(install, operation, data_note, verification=False)
+            operation.transition(
+                install,
+                "rolled_back",
+                f"Candidate startup failed. {data_note} "
+                "The previous version startup was verified and kept",
             )
-            if old_check.ok:
-                require_ok(processes.stop(install, initiator="update"))
-                if operation.server_was_running:
-                    restarted = processes.start(install, version_id=previous, breakaway=False)
-                    if not restarted.ok:
-                        raise ApplicationError(
-                            f"The current version could not restart: {restarted.message}. "
-                            f"{data_note}{report_sentence(restarted)}"
-                        ) from exc
-                operation.transition(
-                    install,
-                    "rolled_back",
-                    f"Candidate startup failed. {data_note} "
-                    "The previous version startup was verified and kept",
-                )
-                return
-            # A verification start writes no report itself: here no version starts.
-            old_check = attach_recovery_report(old_check, trigger="update")
-            raise ApplicationError(
-                f"Candidate and previous version could not open the data. {data_note} "
-                f"Recovery needs attention.{report_sentence(old_check)}"
-            ) from exc
+            return
         else:
             # From here on the snapshot is stale: it is never restored automatically.
             require_ok(processes.stop(install, initiator="update"))

@@ -138,6 +138,9 @@ WEATHER_TOOL = {
         ),
         pytest.param(429, "[]", ProviderRateLimitError, True, 4, id="non-object-body"),
         pytest.param(
+            429, '{"error":' + "9" * 5000 + "}", ProviderRateLimitError, True, 4, id="decoder-limit"
+        ),
+        pytest.param(
             403,
             json.dumps(
                 {

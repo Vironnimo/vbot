@@ -243,7 +243,7 @@ async def _chat_run_result(state: Any, params: JsonObject) -> JsonObject:
                 {
                     "status": result.summary.status,
                     "timing": result.summary.timing,
-                    "model": result.assistant.model if result.assistant else None,
+                    "model": result.latest_model,
                     "completion_reason": result.summary.completion_reason,
                 }
                 if include_live and result
@@ -362,6 +362,11 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
             from server.timeline import capture_run_timeline
 
             live_timeline = capture_run_timeline(active_run_object)
+        context_usage = (
+            active_run_object.terminal_payload_extras.get("context_usage")
+            if active_run_object is not None
+            else None
+        )
         active_run = (
             await _run_response(
                 active_run_object,
@@ -433,11 +438,6 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
         # a slice, but these always cover the full transcript.
         response["session_usage"] = history.session_usage
         response["run_usage"] = history.run_usage
-        context_usage = (
-            active_run_object.terminal_payload_extras.get("context_usage")
-            if active_run_object is not None
-            else None
-        )
         # Present (possibly null) whenever it was read; an absent field keeps
         # the caller's value.
         if not isinstance(context_usage, dict):

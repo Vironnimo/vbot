@@ -357,10 +357,12 @@ class DictationController:
             with self._lock:
                 self._switching = False
 
-    def _shortcut_failed(self) -> None:
+    def _cancel_active_take(self) -> bool:
         with self._lock:
-            cancelled = self._take is not None and self._take.cancel()
-        if cancelled:
+            return self._state != STATE_IDLE and self._take is not None and self._take.cancel()
+
+    def _shortcut_failed(self) -> None:
+        if self._cancel_active_take():
             self._play(CUE_FAILED)
 
     def _changing_shortcut(self, enabled: bool) -> None:
@@ -421,9 +423,7 @@ class DictationController:
             take.finish_requested.set()
 
     def _on_escape(self) -> None:
-        with self._lock:
-            take = self._take
-        if take is not None and take.cancel():
+        if self._cancel_active_take():
             logger.info("Dictation cancelled")
             self._play(CUE_CANCEL)
 
@@ -466,13 +466,16 @@ class DictationController:
             failure = ERROR_DICTATION_FAILED
         finally:
             self._hotkey.arm_escape(False)
+            with self._lock:
+                self._state = STATE_IDLE
+                # A read or a request already in flight can fail after cancellation.
+                if take.cancelled.is_set():
+                    failure = None
+                elif failure is not None:
+                    self._remember_failure_locked(failure)
             if failure is not None:
                 logger.warning("Dictation ended without inserting text: %s", failure)
                 self._play(CUE_FAILED)
-            with self._lock:
-                self._state = STATE_IDLE
-                if failure is not None:
-                    self._remember_failure_locked(failure)
             try:
                 self._announce_recording(False)
             finally:
@@ -602,7 +605,8 @@ class DictationController:
                 # An end requested before the start cue (a tap) drops the take.
                 if take.finish_requested.is_set() and end_at is None:
                     if not has_audio:
-                        self._play(CUE_CANCEL)
+                        if self._cancel_active_take():
+                            self._play(CUE_CANCEL)
                         raise _Cancelled
                     end_at = self._clock() + TAIL_SECONDS
                 if buffered is None:
@@ -653,7 +657,8 @@ class DictationController:
             capture.join(_CAPTURE_JOIN_SECONDS)
         if seconds < MIN_RECORDING_SECONDS:
             logger.info("Dictation too short (%.2f s); dropped", seconds)
-            self._play(CUE_CANCEL)
+            if self._cancel_active_take():
+                self._play(CUE_CANCEL)
             raise _Cancelled
         last = cutter.finish()
         if last is not None:

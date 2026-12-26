@@ -23,7 +23,7 @@ An explicit Provider Context rejection before output can trigger one recovery ev
 
 - Policy reuse: Within a Run, automatic decisions reuse the settings resolved for the Run's Agent object until the Sessions `metadata_revision` or the Storage `settings_revision` changes (`run_coordination.py::_run_compaction_settings`, `test_chat_loop_compaction_admission.py`): a Session override or a global change saved through vBot applies to the next decision without a per-step Session read, while an external edit of `settings.json` applies once some Settings load notices it, at the latest at the next Run. The Agent level stays fixed for the Run.
 
-- A negotiable local load size does not trigger Compaction before a later request has been sized.
+- If a Model has no catalog entry and reports no window, an Adapter input limit still supplies the capacity for a ratio trigger. Even without either value, automatic Compaction evaluates an absolute token trigger or the optional token cap of a ratio trigger. A negotiable local load size does not trigger Compaction before a later request has been sized.
 
 ## Context-card requests
 

@@ -1365,13 +1365,16 @@ describe('ChatTimeline Tools', () => {
       const current = () =>
         viewer.querySelector('.media-lightbox__caption a').getAttribute('href');
       expect(row.open).toBe(false);
-      expect(viewer.querySelector('video[controls]').getAttribute('src')).toBe(
-        '/api/files/clip.token',
-      );
+      const video = viewer.querySelector('video[controls]');
+      expect(video.getAttribute('src')).toBe('/api/files/clip.token');
       next.click();
       flushSync();
       expect(current()).toBe('/api/files/cat.token');
       expect(viewer.querySelector('video')).toBeNull();
+      expect(video.hasAttribute('src')).toBe(false);
+      for (const method of playback)
+        expect(method.mock.instances).toContain(video);
+      const cat = viewer.querySelector('img');
       next.click();
       flushSync();
       expect(current()).toBe('/api/attachments/att_0123456789ab');
@@ -1379,6 +1382,10 @@ describe('ChatTimeline Tools', () => {
       next.click();
       flushSync();
       expect(current()).toBe('/api/files/frame.token');
+      // A delayed error from the previous image must leave this one alone.
+      cat.dispatchEvent(new Event('error'));
+      flushSync();
+      expect(viewer.querySelector('img')?.getAttribute('src')).toBe(current());
       expect(
         viewer.querySelector('.media-lightbox__caption').textContent,
       ).toContain(t('chat.toolMedia.source'));

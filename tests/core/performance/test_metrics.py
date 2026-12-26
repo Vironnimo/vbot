@@ -63,14 +63,15 @@ def test_percentiles_are_clamped_to_observed_extremes() -> None:
     assert summaries["huge"]["p50_ms"] == MAX_BUCKET_MS * 2
 
 
-def test_negative_and_nan_durations_count_as_zero() -> None:
+def test_negative_and_nonfinite_durations_count_as_zero() -> None:
     registry = MetricRegistry(max_names=10)
     registry.observe("clock", -5.0)
     registry.observe("clock", math.nan)
+    registry.observe("clock", math.inf)
 
     summary = registry.histogram_summaries()["clock"]
 
-    assert summary["count"] == 2
+    assert summary["count"] == 3
     assert summary["sum_ms"] == 0.0
     assert summary["max_ms"] == 0.0
 

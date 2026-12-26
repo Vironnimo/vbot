@@ -1600,6 +1600,7 @@ async def test_history_includes_the_active_run_descriptor(
     )
 
     async def execute(run: Any) -> str:
+        run.terminal_payload_extras["context_usage"] = {"tokens": 110, "estimated": True}
         run.emit("assistant_output", {"message": answer.to_dict()})
         run.emit(
             "tool_call_result",
@@ -1607,6 +1608,7 @@ async def test_history_includes_the_active_run_descriptor(
         )
         started.set()
         await release.wait()
+        run.terminal_payload_extras["context_usage"] = {"tokens": 230, "estimated": False}
         return "done"
 
     active_run = await history.state.chat_runs.start(session.address, execute)
@@ -1642,6 +1644,7 @@ async def test_history_includes_the_active_run_descriptor(
         await active_run.wait()
     assert projected
     assert projected_answers == ([] if child_limit else [answer.id])
+    assert result["context_usage"] == {"tokens": 110, "estimated": True}
 
     descriptor = result["active_run"]
     assert descriptor["run_id"] == active_run.id

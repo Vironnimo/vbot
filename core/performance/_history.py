@@ -20,7 +20,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from core.performance._metrics import HistogramData
+from core.performance._metrics import HistogramData, parse_finite_float
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.timestamps import parse_timestamp
@@ -230,7 +230,9 @@ def _day_files(directory: Path) -> list[tuple[date, Path]]:
 
 def _parse_window(line: bytes) -> tuple[datetime, datetime, dict[str, Any]] | None:
     try:
-        record = json.loads(line.decode("utf-8"))
+        record = json.loads(
+            line.decode("utf-8"), parse_float=parse_finite_float, parse_constant=parse_finite_float
+        )
         started_at = parse_timestamp(record["started_at"])
         ended_at = parse_timestamp(record["ended_at"])
     except ValueError, TypeError, KeyError, RecursionError:

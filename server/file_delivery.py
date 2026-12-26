@@ -1214,7 +1214,7 @@ class FileDelivery:
             record = self._attachment(claims["attachment_id"])
             if record is None or record.filename != claims.get("filename"):
                 return None
-            return self._open_original_file(Path(record.file_path), filename=record.filename)
+            return self._open_original_file(Path(record.file_path), attachment=record)
         path = self._local_path(claims)
         return self._open_original_file(path) if path is not None else None
 
@@ -1280,10 +1280,15 @@ class FileDelivery:
         return f"{payload}.{signature}"
 
     @staticmethod
-    def _open_original_file(path: Path, *, filename: str | None = None) -> OpenedFile | None:
+    def _open_original_file(
+        path: Path, *, attachment: AttachmentRecord | None = None
+    ) -> OpenedFile | None:
         try:
             handle = open_canonical_file(path)
             try:
+                if attachment is not None and handle.status.st_size != attachment.size_bytes:
+                    raise ValueError("Attachment changed before delivery")
+                filename = attachment.filename if attachment is not None else None
                 return OpenedFile(
                     _original_presentation(handle, filename=filename),
                     handle,

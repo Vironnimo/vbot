@@ -248,6 +248,7 @@ class _EmulatorStream(pyte.Stream):
     ) -> None:
         self._respond = respond
         self._on_error = on_error
+        self._after_text = False
         self.pending_ansi = ""
         super().__init__(screen)
 
@@ -272,6 +273,7 @@ class _EmulatorStream(pyte.Stream):
                 if match is not None:
                     end = match.end()
                     draw(data[offset:end])
+                    self._after_text = True
                     offset = end
                     continue
                 part = data[offset]
@@ -327,6 +329,7 @@ class _EmulatorStream(pyte.Stream):
     def reset_parser(self) -> None:
         """Start reading again as if at the start of plain text."""
         self.pending_ansi = ""
+        self._after_text = False
         self._initialize_parser()
 
     @override
@@ -373,9 +376,13 @@ class _EmulatorStream(pyte.Stream):
                 char = yield True
             else:
                 char, pending = pending, None
+            # REP is meaningful only immediately after printable text. Capture
+            # that fact across a split CSI, then consume it for any control.
+            after_text, self._after_text = self._after_text, False
             if char == "\x1b":
                 char = yield None
                 while char == "\x1b" or char in controls:
+                    after_text = False
                     if char != "\x1b":
                         controls[char]()
                     char = yield None
@@ -451,7 +458,7 @@ class _EmulatorStream(pyte.Stream):
                     elif " " <= char <= "/":
                         intermediates = (intermediates + char)[:4]
                     elif "@" <= char <= "~":
-                        if valid:
+                        if valid and (char != "b" or after_text):
                             values.append(max(value, 0))
                             groups.append(values)
                             self._dispatch_csi(
@@ -464,6 +471,7 @@ class _EmulatorStream(pyte.Stream):
                             )
                         break
                     elif char in controls:
+                        after_text = False
                         controls[char]()
                     elif char == "\x1b" or "\x80" <= char <= "\x9f":
                         pending = char
@@ -510,6 +518,7 @@ class _EmulatorStream(pyte.Stream):
                 handler()
             elif char >= " " and not "\x7f" <= char <= "\x9f":
                 draw(char)
+                self._after_text = True
 
     @staticmethod
     def _dispatch_csi(
@@ -549,6 +558,10 @@ class _EmulatorStream(pyte.Stream):
         if final == "m":
             listener.set_renditions(groups)
             return
+        if final in "hl":
+            # pyte stores DEC private modes as shifted integers. An unknown
+            # ANSI mode such as 96 must not alias DECCOLM (3 << 5).
+            params = tuple(mode for mode in params if mode in (pyte.modes.IRM, pyte.modes.LNM))
         handler = csi_dispatch.get(final)
         if handler is not None:
             handler(*params)

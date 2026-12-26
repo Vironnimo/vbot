@@ -43,7 +43,6 @@
   let selectedAgent = $derived(cronAgentSelection(values, agents));
   let address = $derived(parseAgentAddress(selectedAgent));
   let existing = $derived(values.session_mode === 'existing');
-  let busy = $derived(editor.isCreating && editor.submittingForm);
   // The fixed Session's summary, from the Session picker.
   let session = $state(null);
   let advanced = $state(false);
@@ -136,7 +135,7 @@
         <div class="s-row-control">
           <SearchableDropdown
             id="cron-form-agent"
-            disabled={busy}
+            disabled={editor.executionDisabled}
             value={selectedAgent}
             options={agentOptions}
             ariaLabel={t('cron.form.agent')}
@@ -149,7 +148,7 @@
         {values}
         baseline={editor.savedValues}
         {projects}
-        disabled={busy}
+        disabled={editor.executionDisabled}
         onChange={editor.updateFormField}
         bind:selectedSession={session}
       />
@@ -197,7 +196,7 @@
             >
             <ModelPicker
               id="cron-run-model"
-              disabled={busy}
+              disabled={editor.executionDisabled}
               {catalog}
               value={values.model_override}
               inheritedValue={inherited('model')}
@@ -221,7 +220,7 @@
                 fill
                 value={effortValue}
                 options={effortOptions}
-                disabled={busy}
+                disabled={editor.executionDisabled}
                 ariaLabelledby="cron-run-effort-label"
                 onChange={(value) =>
                   editor.updateFormField('thinking_effort_override', value)}
@@ -244,7 +243,7 @@
               min="1"
               step="1"
               value={values.repeat}
-              disabled={busy}
+              disabled={editor.executionDisabled}
               placeholder={t('cron.form.repeatPlaceholder')}
               onInput={(next) => editor.updateFormField('repeat', next)}
             />
@@ -265,7 +264,7 @@
             agentId={values.agent_id}
             cronJob
             inset
-            disabled={busy}
+            disabled={editor.executionDisabled}
             idPrefix="cron-permission-rules"
             onChange={(next) =>
               editor.updateFormField('permission_rules', next)}

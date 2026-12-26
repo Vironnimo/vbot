@@ -20,6 +20,7 @@ from core.providers._claude_agent_sessions import ClaudeAgentSessions, NativeSes
 from core.providers._claude_agent_wire import Restore
 from core.providers._native_agent_wire import Conversation
 from core.providers.errors import ProviderError
+from core.sessions import SessionAddress
 from core.storage import TemporaryFileManager
 from tests.core.providers.claude_agent_test_support import (
     MESSAGES,
@@ -439,7 +440,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "visible_carrier", [None, "block_start", "assistant", "prior_step", "native_error"]
+    "visible_carrier", [None, "block_start", "assistant", "prior_step", "native_error", "query"]
 )
 async def test_native_process_crashes_retry_only_before_current_step_output(
     tmp_path: Path, visible_carrier: str | None
@@ -458,7 +459,15 @@ async def test_native_process_crashes_retry_only_before_current_step_output(
                 "models": [],
             }
 
+        async def query(self, messages: Any) -> None:
+            raise sdk.ProcessError("Synthetic private diagnostic", exit_code=1)
+
+        async def interrupt(self) -> None:
+            raise sdk.ProcessError("Already stopped", exit_code=1)
+
         async def receive_messages(self) -> Any:
+            if visible_carrier == "query":
+                await asyncio.Future()
             if visible_carrier == "block_start":
                 yield {
                     "type": "stream_event",
@@ -488,6 +497,13 @@ async def test_native_process_crashes_retry_only_before_current_step_output(
         native.begin_step()
     try:
         await native.start()
+        if visible_carrier == "query":
+            with pytest.raises(ProviderError) as failure:
+                await native.send([{"type": "text", "text": "start"}])
+            assert failure.value.retryable
+            assert "private diagnostic" not in str(failure.value)
+            assert failure.value.__context__ is None
+            return
         while True:
             event = await native.events.get()
             if isinstance(event, ProviderError):
@@ -605,7 +621,7 @@ async def test_login_checks_share_a_fresh_run_only_for_the_same_executable(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("resolution", ["release", "cancel", "timeout"])
+@pytest.mark.parametrize("resolution", ["release", "cancel", "timeout", "close"])
 async def test_full_active_pool_waits_cancellably_and_wakes_when_a_request_completes(
     native_registry: ClaudeAgentSessions, monkeypatch: pytest.MonkeyPatch, resolution: str
 ) -> None:
@@ -650,6 +666,13 @@ async def test_full_active_pool_waits_cancellably_and_wakes_when_a_request_compl
             second.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await second
+        elif resolution == "close":
+            async with asyncio.timeout(1):
+                await registry.close_sessions({SessionAddress(None, "a", "second")})
+            with pytest.raises(ProviderError) as closed:
+                await second
+            assert not closed.value.retryable
+            assert not FakeNative.instances[0].closed
         elif resolution == "timeout":
             with pytest.raises(sessions_module.ClaudeAgentBusyError) as error:
                 await second

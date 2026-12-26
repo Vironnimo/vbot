@@ -38,7 +38,7 @@ def test_skill_archive_upload_previews_installs_and_replaces_in_each_scope(
     app = create_app(runtime=Runtime(initialized_runtime_config, safe_startup_mode="test"))
 
     with TestClient(app) as client:
-        app.state.runtime.agents.create("reader", "Reader")
+        reader = app.state.runtime.agents.create("reader", "Reader")
         for scope, root in [
             ("global", tmp_path / "data" / "skills"),
             ("agent:reader", tmp_path / "data" / "agents" / "reader" / "skills"),
@@ -53,8 +53,13 @@ def test_skill_archive_upload_previews_installs_and_replaces_in_each_scope(
                 return {"status": response.status_code, **response.json()}
 
             preview = upload(package(), dry_run="true")
+            if scope == "agent:reader":
+                assert upload(package(), expected_incarnation="stale")["status"] == 400
+                binding = {"expected_incarnation": reader.created_at}
+            else:
+                binding = {}
             previewed_nothing = not (root / "demo").exists()
-            installed = upload(package(), expected_sha256=str(preview["sha256"]))
+            installed = upload(package(), expected_sha256=str(preview["sha256"]), **binding)
             inventory = client.post("/api/rpc", json={"method": "skill.inventory"}).json()
             unchanged = upload(package())
             stale_replace = upload(
@@ -90,6 +95,7 @@ def test_rejected_skill_uploads_leave_no_skill(
     rejections = [
         ({"scope": "agent:missing"}, package(), 400),
         ({"scope": "project:example"}, package(), 400),
+        ({"scope": "global", "expected_incarnation": "reader"}, package(), 400),
         ({"scope": "global", "replace": "yes"}, package(), 422),
         ({"scope": "global", "source": "C:/anything"}, package(), 422),
         ({"scope": "global"}, package(unsafe=True), 400),

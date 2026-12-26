@@ -102,7 +102,6 @@ class _EmulatorScreen(pyte.Screen):
         self._primary_state: dict[str, Any] | None = None
         self._alternate_modes: set[int] = set()
         self._private_modes: set[int] = set()
-        self._last_graphic = ""
         # xterm's palette is terminal-wide and survives a hard reset and buffer switches.
         self.colors = VisualColors()
         self._drawing = False
@@ -140,7 +139,7 @@ class _EmulatorScreen(pyte.Screen):
         self.margins = None
         self.cursor.attrs = self.default_char
         self.mode.difference_update({screen_modes.IRM, *(mode << 5 for mode in _SOFT_RESET_MODES)})
-        self.mode.add(screen_modes.DECAWM)
+        self.mode.update({screen_modes.DECAWM, screen_modes.DECTCEM})
         self._private_modes.difference_update(_SOFT_RESET_MODES)
         self.bracketed_paste_enabled = False
         self.charset = 0
@@ -217,20 +216,20 @@ class _EmulatorScreen(pyte.Screen):
 
     @override
     def restore_cursor(self) -> None:
-        # Like xterm, restoring keeps the saved cursor for the next restore.
-        if not self.savepoints:
-            super().restore_cursor()
-            return
-        saved = self.savepoints[-1]
-        self.savepoints = [saved._replace(cursor=copy.copy(saved.cursor))]
-        super().restore_cursor()
-        # pyte always clamps a restored row to the scroll region, even when
-        # origin mode is off and the saved cursor is outside that region.
-        self.cursor.y = saved.cursor.y
-        # Visibility is a terminal mode. ESC 8 restores position and pen only.
+        # xterm keeps the savepoint and the current origin, wrap and visibility
+        # modes. pyte consumes the savepoint and re-enables saved modes.
+        if self.savepoints:
+            saved = self.savepoints[-1]
+            self.cursor = copy.copy(saved.cursor)
+            self.charset = saved.charset
+            self.g0_charset, self.g1_charset = saved.g0_charset, saved.g1_charset
+        else:
+            self.cursor = Cursor(0, 0, self.default_char)
+            self.charset = 0
+            self.g0_charset = self.g1_charset = charsets.LAT1_MAP
         self.cursor.hidden = screen_modes.DECTCEM not in self.mode
+        self.ensure_hbounds()
         self.ensure_vbounds()
-        self.savepoints = [saved]
 
     def _shift_saved_cursor(self, rows: int) -> None:
         """Keep the saved cursor on its line as the screen moves over history."""
@@ -247,6 +246,47 @@ class _EmulatorScreen(pyte.Screen):
         if not private:
             self.restore_cursor()
 
+    @override
+    def set_margins(self, top: int | None = None, bottom: int | None = None) -> None:
+        # DECSTBM defaults to the full viewport, even with margins already set.
+        # Setting a valid region also homes the cursor, including a bare CSI r.
+        super().set_margins(top or 1, bottom or self.lines)
+
+    @override
+    def cursor_position(self, line: int | None = None, column: int | None = None) -> None:
+        # CUP in origin mode clamps to the region instead of ignoring a target
+        # beyond its bottom. With no explicit margins the region is the screen.
+        if self.margins is not None and screen_modes.DECOM in self.mode:
+            line = min(line or 1, self.margins.bottom - self.margins.top + 1)
+        super().cursor_position(line, column)
+
+    @override
+    def cursor_to_line(self, line: int | None = None) -> None:
+        self.cursor_position(line, self.cursor.x + 1)
+
+    @override
+    def cursor_up(self, count: int | None = None) -> None:
+        # A move starting outside the region must not jump back into it.
+        self.ensure_hbounds()
+        top = self.margins.top if self.margins is not None else 0
+        self.cursor.y = max(self.cursor.y - (count or 1), top if self.cursor.y >= top else 0)
+
+    @override
+    def cursor_down(self, count: int | None = None) -> None:
+        self.ensure_hbounds()
+        bottom = self.margins.bottom if self.margins is not None else self.lines - 1
+        self.cursor.y = min(
+            self.cursor.y + (count or 1), bottom if self.cursor.y <= bottom else self.lines - 1
+        )
+
+    @override
+    def tab(self) -> None:
+        # A tab at the right edge preserves the pending wrap. After a resize,
+        # stops to the right of the viewport must not move the cursor off it.
+        if self.cursor.x < self.columns:
+            super().tab()
+            self.ensure_hbounds()
+
     def tab_forward(self, *params: int) -> None:
         """CHT: move forward to the next tab stop, *count* times."""
         for _ in range(min(params[0] if params and params[0] else 1, self.columns)):
@@ -254,8 +294,10 @@ class _EmulatorScreen(pyte.Screen):
 
     def tab_backward(self, *params: int) -> None:
         """CBT: move back to the previous tab stop, *count* times."""
+        if self.cursor.x >= self.columns:
+            return
         for _ in range(min(params[0] if params and params[0] else 1, self.columns)):
-            x = min(self.cursor.x, self.columns - 1)
+            x = self.cursor.x
             self.cursor.x = max((stop for stop in self.tabstops if stop < x), default=0)
 
     @property
@@ -289,8 +331,6 @@ class _EmulatorScreen(pyte.Screen):
         try:
             if data.isascii() and data.isprintable():
                 super().draw(data)
-                if data:
-                    self._last_graphic = data[-1]
             else:
                 self._draw_text(data)
         finally:
@@ -316,7 +356,6 @@ class _EmulatorScreen(pyte.Screen):
         for index, character in enumerate(data):
             width = wcwidth(character)
             if width > 0:
-                self._last_graphic = character
                 if width == 2 and (x == columns - 1 or (x >= columns and not autowrap)):
                     if start < index:
                         super().draw(data[start:index])
@@ -345,7 +384,9 @@ class _EmulatorScreen(pyte.Screen):
             self.cursor.x = self.columns - 1
             return
         if self.cursor.x < self.columns:
-            self.buffer[self.cursor.y][self.cursor.x] = self.cursor.attrs._replace(data=" ")
+            blank = cast(_Cell, self.cursor.attrs._replace(data=" "))
+            line: Any = self.buffer[self.cursor.y]
+            line[self.cursor.x] = blank._replace(wrap_padding=True)
             self.dirty.add(self.cursor.y)
             self.cursor.x = self.columns
         super().draw(character)
@@ -497,6 +538,7 @@ class _EmulatorScreen(pyte.Screen):
 
     @override
     def index(self) -> None:
+        self.ensure_hbounds()
         top, bottom = self.margins or (0, self.lines - 1)
         # Like xterm, only a region that starts at the top row scrolls lines
         # into history; a region lower on the screen discards them.
@@ -506,15 +548,16 @@ class _EmulatorScreen(pyte.Screen):
                 self._shift_saved_cursor(-1)
             self._shift_lines(top, bottom, -1)
         else:
-            self.cursor_down()
+            self.cursor.y = min(self.cursor.y + 1, self.lines - 1)
 
     @override
     def reverse_index(self) -> None:
+        self.ensure_hbounds()
         top, bottom = self.margins or (0, self.lines - 1)
         if self.cursor.y == top:
             self._shift_lines(top, bottom, 1)
         else:
-            self.cursor_up()
+            self.cursor.y = max(self.cursor.y - 1, 0)
 
     def scroll_up(self, *params: int) -> None:
         """SU: scroll the region up, as if the cursor indexed at its bottom."""
@@ -542,14 +585,18 @@ class _EmulatorScreen(pyte.Screen):
         self.cursor.x, self.cursor.y = x, y
 
     def repeat_character(self, *params: int) -> None:
-        """REP: draw the last graphic character again."""
-        if not self._last_graphic:
+        """REP: repeat the preceding glyph, including its combining marks."""
+        line = self.buffer[self.cursor.y]
+        x = self.cursor.x - 1
+        if x > 0 and not line[x].data and _is_wide(line[x - 1].data):
+            x -= 1
+        if x < 0 or not line[x].data:
             return
         count = min(
             params[0] if params and params[0] else 1,
             self.columns * self.lines * _MAX_REPEAT_SCREENS,
         )
-        self.draw(self._last_graphic * count)
+        self.draw(line[x].data * count)
 
     def set_renditions(self, groups: list[list[int]]) -> None:
         """Apply SGR attributes in order, keeping palette indices and underline styles."""
@@ -603,7 +650,6 @@ class _EmulatorScreen(pyte.Screen):
             self.cursor.hidden = screen_modes.DECTCEM not in self.mode
             self.savepoints = []
             self.margins = None
-            self._last_graphic = ""
         if private:
             self._private_modes.update(modes)
             if _BRACKETED_PASTE_MODE in modes:
@@ -692,10 +738,14 @@ class _EmulatorScreen(pyte.Screen):
             for line in self.buffer.values():
                 for x in range(columns, self.columns):
                     line.pop(x, None)
-            self.cursor.x = min(self.cursor.x, columns - 1)
+        elif columns > self.columns:
+            # Continue the existing eight-column grid from its last stop.
+            last = max((x for x in self.tabstops if x < columns), default=0)
+            self.tabstops.update(range(last + 8, columns, 8))
+        self.cursor.x = min(self.cursor.x, columns - 1)
         self.dirty.update(range(lines))
         self.lines, self.columns = lines, columns
-        self.set_margins()
+        self.margins = None
 
     def _capture_state(self) -> dict[str, Any]:
         return {

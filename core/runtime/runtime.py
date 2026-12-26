@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, suppress
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, contextmanager, suppress
 from functools import partial
 from pathlib import Path, PurePosixPath
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
 
 from core.agents.description import suggest_agent_description
@@ -143,6 +144,7 @@ class Runtime(RuntimeServiceGraph):
         # Every name resolved as an environment credential in this process.
         self._resolved_credential_names: set[str] = set()
         self._close_task: asyncio.Task[None] | None = None
+        self._lifecycle_lock = Lock()
         self._starting = False
         # Lives as long as the Runtime: a restart keeps coordinating with a
         # data snapshot that is still copying.
@@ -150,6 +152,17 @@ class Runtime(RuntimeServiceGraph):
         # Lives as long as the Runtime: the server binds its callback URL once.
         self.oauth_redirects = OAuthRedirects()
         self._clear_service_references()
+
+    @contextmanager
+    def _claim_lifecycle(self) -> Iterator[None]:
+        """Reject competing transitions, including re-entry from a shutdown callback."""
+        if not self._lifecycle_lock.acquire(blocking=False):
+            self._ensure_not_starting()
+            raise RuntimeError("Runtime is closing")
+        try:
+            yield
+        finally:
+            self._lifecycle_lock.release()
 
     def _ensure_not_closing(self) -> None:
         if self._close_task is not None and not self._close_task.done():
@@ -161,13 +174,19 @@ class Runtime(RuntimeServiceGraph):
 
     def start(self, *, defer_background: bool = False) -> None:
         """Start the dependency-ordered service graph, cleaning up a failed bootstrap."""
-        with bootstrap(self, defer_background=defer_background) as open_channels:
+        with (
+            self._claim_lifecycle(),
+            bootstrap(self, defer_background=defer_background) as open_channels,
+        ):
             if open_channels is not None:
                 open_channels()
 
     async def start_async(self, *, defer_background: bool = False) -> None:
         """Start the serving graph, opening Channel state off the Event Loop."""
-        with bootstrap(self, defer_background=defer_background) as open_channels:
+        with (
+            self._claim_lifecycle(),
+            bootstrap(self, defer_background=defer_background) as open_channels,
+        ):
             if open_channels is not None:
                 await _RUNTIME_WORKERS.run(open_channels)
 
@@ -471,9 +490,9 @@ class Runtime(RuntimeServiceGraph):
         """
         # A concurrent synchronous stop would release services still needed by
         # the async drain. Only aclose() can join that shutdown.
-        self._ensure_not_starting()
-        self._ensure_not_closing()
-        run_shutdown(self)
+        with self._claim_lifecycle():
+            self._ensure_not_closing()
+            run_shutdown(self)
 
     async def aclose(self) -> None:
         """Shut down like ``stop()``, awaiting drains; concurrent callers share one close.
@@ -481,12 +500,16 @@ class Runtime(RuntimeServiceGraph):
         Caller cancellation propagates only after the shared cleanup settled. A
         later call reports the same outcome without running any step again.
         """
-        self._ensure_not_starting()
-        if self._close_task is None:
-            self._close_task = asyncio.create_task(
-                run_shutdown_async(self), name="runtime-shutdown"
-            )
-        task = self._close_task
+        # Publish the shared task before releasing admission. Other aclose()
+        # callers may join it while its steps are still running.
+        with self._claim_lifecycle():
+            if self._close_task is None:
+                self._close_task = asyncio.create_task(
+                    run_shutdown_async(self), name="runtime-shutdown", eager_start=False
+                )
+            task = self._close_task
+        if task is asyncio.current_task():
+            raise RuntimeError("Runtime shutdown cannot wait for itself")
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError as cancellation:
@@ -515,7 +538,8 @@ class Runtime(RuntimeServiceGraph):
             manager.close()
 
     def _log_shutdown(self) -> None:
-        if self.logger is not None:
+        # The logger remains available to callers after its manager closes.
+        if self._log_manager is not None and self.logger is not None:
             self.logger.debug("Runtime stopped")
 
     def _live_extension_config(self, name: str) -> dict[str, Any]:

@@ -210,6 +210,7 @@ function defaultRpc(method, params) {
     return {
       id: params.id,
       content: `# Instructions\n\ncontent-${params.id}`,
+      content_revision: 'inspected-content',
     };
   return {};
 }
@@ -410,7 +411,11 @@ describe('Skills manager', () => {
       await settle();
       expect(rpcMock).toHaveBeenCalledWith(
         'skill.install',
-        expect.objectContaining({ scope: 'agent:main', return_choices: true }),
+        expect.objectContaining({
+          scope: 'agent:main',
+          expected_incarnation: 'main-stamp',
+          return_choices: true,
+        }),
       );
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(document.querySelector('.skills-content').textContent).toContain(
@@ -536,6 +541,16 @@ describe('Skills manager', () => {
     expect(document.querySelector('#skills-title').textContent.trim()).toBe(
       'Global',
     );
+
+    // If both the Agent collection and the package vanish, the vanished
+    // package must not send us back into the vanished collection.
+    navigation.navigate(['agent:main', 'private']);
+    await settle();
+    agents = [];
+    inventory = [];
+    notifySkillsChanged();
+    await settle();
+    expect(navigation.place).toEqual(['overview']);
   });
 
   it('groups collections into library, Agents and Projects and filters each library source', async () => {
@@ -672,7 +687,7 @@ describe('Skills manager', () => {
     click(controls(rows()[1]).querySelector('[role="switch"]'));
     await settle();
     expect(calls('skill.set_disabled')).toEqual([
-      { id: 'private', disabled: true },
+      { id: 'private', disabled: true, expected_incarnation: 'main-stamp' },
     ]);
     click(button('Delete deploy', list));
     await settle();
@@ -797,23 +812,36 @@ describe('Skills manager', () => {
       await render();
       choose('shared');
       await settle();
+      expect(calls('skill.inspect')).toEqual([
+        { id: 'shared', expected_incarnation: 'main-stamp' },
+      ]);
       click(button('Edit instructions'));
       const dialog = document.querySelector('[role="dialog"]');
       const textarea = dialog.querySelector('textarea');
       input(textarea, 'updated-content-sentinel');
+      // A fresh inventory under a reused Agent id cannot rebind this draft.
+      agents = [{ ...agents[0], incarnation: 'replacement' }, agents[1]];
+      notifySkillsChanged();
+      await settle();
+      expect(calls('skill.inspect').at(-1)).toEqual({
+        id: 'shared',
+        expected_incarnation: 'replacement',
+      });
       click(button('Save', dialog));
       expect(calls('skill.update')).toEqual([
         {
           scope: 'agent:main',
+          expected_incarnation: 'main-stamp',
           name: 'notes',
           content: 'updated-content-sentinel',
+          expected_content_revision: 'inspected-content',
         },
       ]);
       if (editWhileSaving) {
         textarea.focus();
         input(textarea, 'newer-content-sentinel');
       }
-      finishSave({});
+      finishSave({ content_revision: 'saved-content' });
       await settle();
       if (editWhileSaving) {
         expect(document.querySelector('[role="dialog"]')).toBe(dialog);
@@ -825,8 +853,10 @@ describe('Skills manager', () => {
         click(button('Save', dialog));
         expect(calls('skill.update').at(-1)).toEqual({
           scope: 'agent:main',
+          expected_incarnation: 'main-stamp',
           name: 'notes',
           content: 'newer-content-sentinel',
+          expected_content_revision: 'saved-content',
         });
         finishSave({});
         await settle();
@@ -884,16 +914,26 @@ describe('Skills manager', () => {
       'Use for: reports',
       'draft-sentinel',
     ]);
+    agents = [{ ...agents[0], incarnation: 'replacement' }, agents[1]];
+    notifySkillsChanged();
+    await settle();
+    expect(button('Create skill', dialog).disabled).toBe(true);
+    click(fields[0]);
+    await settle();
+    click(document.querySelectorAll('[role="option"]')[1]);
+    await settle();
     click(button('Create skill', dialog));
     finishCreate({});
     await settle();
     expect(rpcMock).toHaveBeenCalledWith('skill.create', {
       scope: 'agent:main',
+      expected_incarnation: 'replacement',
       name: 'new-sentinel',
       content:
         '---\nname: "new-sentinel"\ndescription: "Use for: reports"\n---\n\ndraft-sentinel',
     });
     expect(calls('skill.create')).toHaveLength(2);
+    expect(calls('skill.create')[0].expected_incarnation).toBe('main-stamp');
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
@@ -912,8 +952,16 @@ describe('Skills manager', () => {
     click(button('Toggle skill teach'));
     await settle();
     expect(calls('agent.update')).toEqual([
-      { id: 'main', excluded_skills: ['deploy'] },
-      { id: 'main', excluded_skills: ['teach'] },
+      {
+        id: 'main',
+        expected_incarnation: 'main-stamp',
+        excluded_skills: ['deploy'],
+      },
+      {
+        id: 'main',
+        expected_incarnation: 'main-stamp',
+        excluded_skills: ['teach'],
+      },
     ]);
 
     collection('Reviewer');
@@ -927,6 +975,7 @@ describe('Skills manager', () => {
     // Turning on auto-add keeps the unticked shared Skill off.
     expect(calls('agent.update').at(-1)).toEqual({
       id: 'reviewer',
+      expected_incarnation: 'reviewer-stamp',
       allowed_skills: ['*'],
       excluded_skills: ['notes'],
     });
@@ -938,6 +987,21 @@ describe('Skills manager', () => {
       'teach',
     );
     expect(texts('.skills-crumbs__trail li')).toEqual(['Reviewer', 'teach']);
+    click(button('Back to Reviewer'));
+    await settle();
+    // Unknown saved names do not count as active, but can still be removed
+    // when there are no available Skills left.
+    agents = [agent('reviewer', 'Reviewer', ['gone'], [])];
+    inventory = [];
+    notifySkillsChanged();
+    await settle();
+    click(button('Toggle skill gone'));
+    await settle();
+    expect(calls('agent.update').at(-1)).toEqual({
+      id: 'reviewer',
+      expected_incarnation: 'reviewer-stamp',
+      allowed_skills: [],
+    });
   });
 
   it('saves Project activation from the Project collection', async () => {
@@ -1047,7 +1111,11 @@ describe('Skills manager', () => {
     pick('Turn off for Main');
     await settle();
     expect(calls('agent.update')).toEqual([
-      { id: 'main', excluded_skills: ['deploy'] },
+      {
+        id: 'main',
+        expected_incarnation: 'main-stamp',
+        excluded_skills: ['deploy'],
+      },
     ]);
     expect(button('Actions for teach')).toBeDefined();
     click(button('Actions for deploy'));
@@ -1055,7 +1123,11 @@ describe('Skills manager', () => {
     click(button('Delete', document.querySelector('[role="dialog"]')));
     await settle();
     expect(calls('skill.delete')).toEqual([
-      { scope: 'agent:main', name: 'deploy' },
+      {
+        scope: 'agent:main',
+        name: 'deploy',
+        expected_incarnation: 'main-stamp',
+      },
     ]);
     rightClick(
       document
@@ -1066,7 +1138,12 @@ describe('Skills manager', () => {
       'Turn off for Main',
       ...BUNDLED_PACKAGE_ITEMS('Open skill'),
     ]);
-    key(document.querySelector('.context-menu'), 'Escape');
+    agents = [{ ...agents[0], incarnation: 'replacement' }, agents[1]];
+    notifySkillsChanged();
+    await settle();
+    pick('Turn off for Main');
+    await settle();
+    expect(calls('agent.update')).toHaveLength(1);
     collection('Reviewer');
     key(document.querySelector('[data-item-key="teach"]'), 'ContextMenu');
     expect(menu()[0]).toBe(
@@ -1088,10 +1165,13 @@ describe('Skills manager', () => {
       document.querySelector('[data-item-key="lint"]').closest('.s-check-item'),
     );
     expect(menu()[0]).toBe('Activate in Repo');
+    projects = [{ ...projects[0], skills_project_disabled: ['lint', 'other'] }];
+    notifySkillsChanged();
+    await settle();
     pick('Activate in Repo');
     await settle();
     expect(calls('project.set')).toEqual([
-      { project_id: 'repo', skills_project_disabled: [] },
+      { project_id: 'repo', skills_project_disabled: ['other'] },
     ]);
   });
 
@@ -1117,7 +1197,11 @@ describe('Skills manager', () => {
     click(button('Allow for Main', access));
     await settle();
     expect(calls('agent.update')).toEqual([
-      { id: 'main', excluded_skills: ['teach'] },
+      {
+        id: 'main',
+        expected_incarnation: 'main-stamp',
+        excluded_skills: ['teach'],
+      },
     ]);
     click(button('Back to All skills'));
     await settle();
@@ -1150,8 +1234,16 @@ describe('Skills manager', () => {
     click(button('Allow notes for Reviewer', access));
     await settle();
     expect(calls('agent.update')).toEqual([
-      { id: 'main', excluded_skills: ['notes'] },
-      { id: 'reviewer', allowed_skills: ['teach', 'notes'] },
+      {
+        id: 'main',
+        expected_incarnation: 'main-stamp',
+        excluded_skills: ['notes'],
+      },
+      {
+        id: 'reviewer',
+        expected_incarnation: 'reviewer-stamp',
+        allowed_skills: ['teach', 'notes'],
+      },
     ]);
     click(button('Share with Reviewer', access));
     await settle();
@@ -1211,8 +1303,8 @@ describe('Skills manager', () => {
     finish({});
     await settle();
     expect(calls('skill.set_disabled')).toEqual([
-      { id: 'private', disabled: true },
-      { id: 'private', disabled: true },
+      { id: 'private', disabled: true, expected_incarnation: 'main-stamp' },
+      { id: 'private', disabled: true, expected_incarnation: 'main-stamp' },
     ]);
 
     click(button('Back to All skills'));
@@ -1274,10 +1366,17 @@ describe('Skills manager', () => {
     const dialog = document.querySelector('[role="dialog"]');
     expect(dialog.textContent).toContain('It moves to Archived');
     expect(calls('skill.delete')).toEqual([]);
+    agents = [{ ...agents[0], incarnation: 'replacement' }, agents[1]];
+    notifySkillsChanged();
+    await settle();
     click(button('Delete', dialog));
     await settle();
     expect(calls('skill.delete')).toEqual([
-      { scope: 'agent:main', name: 'notes' },
+      {
+        scope: 'agent:main',
+        name: 'notes',
+        expected_incarnation: 'main-stamp',
+      },
     ]);
   });
   it('shows who created a Skill, its last change and use, and pins it from its page', async () => {
@@ -1324,7 +1423,12 @@ describe('Skills manager', () => {
     click(button('Pin deploy', detail));
     await settle();
     expect(calls('skill.set_pinned')).toEqual([
-      { scope: 'agent:main', name: 'deploy', pinned: true },
+      {
+        scope: 'agent:main',
+        name: 'deploy',
+        pinned: true,
+        expected_incarnation: 'main-stamp',
+      },
     ]);
     expect(button('Pin deploy', detail).getAttribute('aria-pressed')).toBe(
       'true',
@@ -1449,9 +1553,21 @@ describe('Skills manager', () => {
     click(button('Revert together', dialog));
     await settle();
     expect(calls('skill.revert')).toEqual([
-      { scope: 'agent:main', revisions: [2] },
-      { scope: 'agent:main', revisions: [2, 3] },
-      { scope: 'agent:main', revisions: [2, 3] },
+      {
+        scope: 'agent:main',
+        expected_incarnation: 'main-stamp',
+        revisions: [2],
+      },
+      {
+        scope: 'agent:main',
+        expected_incarnation: 'main-stamp',
+        revisions: [2, 3],
+      },
+      {
+        scope: 'agent:main',
+        expected_incarnation: 'main-stamp',
+        revisions: [2, 3],
+      },
     ]);
     expect(onToast).toHaveBeenCalledWith({
       title: 'Revisions 2, 3 reverted.',
@@ -1707,9 +1823,34 @@ describe('Skills manager', () => {
     );
     expect(button('Run now', section()).disabled).toBe(true);
 
+    // The pass can already have finished by the time the start response
+    // arrives. A newer status must win, and the action stays with its Agent.
+    notifySkillsChanged();
+    await settle();
+    let finishStart;
+    const start = () => {
+      rpcMock.mockImplementationOnce(
+        () => new Promise((resolve) => (finishStart = resolve)),
+      );
+      click(button('Run now', section()));
+    };
+    start();
+    notifySkillsChanged();
+    await settle();
+    finishStart({ ...mainStatus, running: true });
+    await settle();
+    expect(button('Run now', section()).disabled).toBe(false);
+    start();
+
     // Another Agent with no pass yet; its Run is refused while it works.
     collection('Reviewer');
     await settle();
+    finishStart({ ...mainStatus, running: true });
+    await settle();
+    expect(onToast).toHaveBeenLastCalledWith({
+      title: t('skills.librarian.started', { name: 'Main' }),
+      variant: 'success',
+    });
     expect(section().textContent).toContain('No pass has run yet.');
     click(button('Run now', section()));
     await settle();
@@ -1959,17 +2100,23 @@ describe('Skills manager', () => {
     expect(document.querySelector('[data-fact="used"]').textContent).toContain(
       '3 sessions',
     );
+    notifySkillsChanged();
+    await settle();
+    expect(document.querySelector('[data-fact="used"]')).toBeNull();
+    pending[3].reject(new Error('usage-unavailable'));
+    await settle();
+    expect(document.querySelector('[data-fact="used"]')).toBeNull();
   });
   it('shows a revisited view its last inventory at once and replaces it with the fresh read', async () => {
     const memory = createViewMemory();
-    const revisit = () => {
+    const revisit = (place = ['all']) => {
       component = mount(ViewMemoryHost, {
         target: document.body,
         props: {
           component: SkillsView,
           memory,
           componentProps: {
-            navigation: createStandaloneNavigation(['all']),
+            navigation: createStandaloneNavigation(place),
             settings: {},
             onToast,
             skillsRefreshToken: 0,
@@ -1989,7 +2136,7 @@ describe('Skills manager', () => {
         ? new Promise((resolve) => pending.push(resolve))
         : defaultRpc(method, params),
     );
-    revisit();
+    revisit(['all', 'arrived']);
     expect(rows()).toHaveLength(4);
     expect(texts('.skills-collection-name')).toContain('Main');
     expect(document.querySelector('.banner')).toBeNull();
@@ -1999,6 +2146,9 @@ describe('Skills manager', () => {
     pending[0](snapshot());
     await settle();
     expect(rows()).toHaveLength(5);
+    expect(document.querySelector('.skills-content').textContent).toContain(
+      'content-arrived',
+    );
   });
   it('keeps the inventory visible after refresh failure and supports retry', async () => {
     await render();
@@ -2032,6 +2182,38 @@ describe('Skills manager', () => {
     expect(
       document.querySelector('.skills-content [role="alert"]').textContent,
     ).toContain('inspect-sentinel');
+    rpcMock.mockImplementation(async (method, params) =>
+      defaultRpc(method, params),
+    );
+    click(button('Retry'));
+    await settle();
+    click(button('Edit instructions'));
+    const textarea = document.querySelector('[role="dialog"] textarea');
+    input(textarea, 'unsaved-draft');
+    rpcMock.mockImplementation(async (method, params) =>
+      method === 'skill.inspect'
+        ? { id: params.id, content: 'new-server-text' }
+        : defaultRpc(method, params),
+    );
+    notifySkillsChanged();
+    await settle();
+    expect(textarea.value).toBe('unsaved-draft');
+    click(button('Cancel', document.querySelector('[role="dialog"]')));
+    await settle();
+    expect(document.querySelector('.skills-content').textContent).toContain(
+      'new-server-text',
+    );
+
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'skill.inspect') throw new Error('refresh-failed');
+      return defaultRpc(method, params);
+    });
+    notifySkillsChanged();
+    await settle();
+    expect(button('Edit instructions').disabled).toBe(true);
+    expect(
+      document.querySelector('.skills-content [role="alert"]').textContent,
+    ).toContain('refresh-failed');
   });
 });
 

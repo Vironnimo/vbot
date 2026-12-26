@@ -29,10 +29,12 @@
 
   function toggleHolder(id, allowed) {
     if (saving) return;
+    const selected = agents.find((candidate) => candidate.id === id);
+    if (!selected) return;
     return autosave.requestTransition(async () => {
       if (saving) return;
       const holder = agents.find((candidate) => candidate.id === id);
-      if (!holder) return;
+      if (!holder || holder.created_at !== selected.created_at) return;
       const next = subagentAllowedAgents(holder.tools).filter(
         (name) => name !== agent.id,
       );
@@ -40,7 +42,11 @@
       saving = true;
       error = '';
       try {
-        await updateAgent({ id, subagent_allow: next });
+        await updateAgent({
+          id,
+          expected_incarnation: holder.created_at,
+          subagent_allow: next,
+        });
         await onChanged();
       } catch (failure) {
         error = failure?.message || t('agents.saveError');

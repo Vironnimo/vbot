@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  compatibleOptions,
   createTaskModelUpdatePayload,
   describeDecisionModel,
   isOptionFieldHidden,
@@ -200,6 +201,10 @@ describe('JSON option fields', () => {
       error: '',
     });
     expect(parseJsonFieldValue('42').value).toBe(42);
+    expect(parseJsonFieldValue('[-1.235000, 0.1, 10e-7, 1.005E+2]')).toEqual({
+      value: [-1.235, 0.1, 0.000001, 100.5],
+      error: '',
+    });
     expect(parseJsonFieldValue('null')).toEqual({ value: null, error: '' });
     // Empty input is a binding without a value, not an error.
     expect(parseJsonFieldValue('')).toEqual({ value: undefined, error: '' });
@@ -218,6 +223,9 @@ describe('JSON option fields', () => {
       'not json at all',
       '[{"seed":9007199254740993}]',
       '{"seed":-9007199254740993}',
+      '9007199254740990.9',
+      '0.100000000000000001',
+      '-1e-330',
       '1e999',
     ]) {
       const result = parseJsonFieldValue(invalid);
@@ -286,6 +294,10 @@ describe('select choices narrowed by another option', () => {
     expect(effortField.options[0]).toEqual({
       value: '',
       label: 'Model default',
+    });
+    expect(compatibleOptions(fields, { effort: '' })).toEqual({ effort: '' });
+    expect(compatibleOptions(fields, { variant: 'luna', effort: '' })).toEqual({
+      variant: 'luna',
     });
     expect(effortField.optionsBy).toEqual({
       field: 'variant',

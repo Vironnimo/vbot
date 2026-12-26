@@ -133,6 +133,9 @@ describe('TimeField', () => {
     expect(spaced(activeOption(input).textContent)).toBe('9:00 AM');
 
     press(input, 'ArrowDown');
+    // A step change moves the highlight with its time, not its old index.
+    props.step = 15;
+    flushSync();
     expect(spaced(activeOption(input).textContent)).toBe('9:30 AM');
 
     expect(press(input, 'Enter', { keyCode: 229 }).defaultPrevented).toBe(
@@ -147,6 +150,14 @@ describe('TimeField', () => {
     expect(enter.defaultPrevented).toBe(true);
     expect(changes).toEqual(['09:30']);
     expect(list()).toBeNull();
+
+    press(input, 'ArrowDown');
+    await settle();
+    props.step = 60;
+    flushSync();
+    expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+    press(input, 'Enter');
+    expect(changes).toEqual(['09:30']);
   });
 
   it('offers times in the requested step and picks a clicked one', async () => {

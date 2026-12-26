@@ -386,6 +386,16 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
     assert partial["last_pass"]["history_incomplete"] is True
     history_path.write_bytes(saved)
 
+    # A reused revision number cannot turn Undo into a change to a person's pin.
+    pin = next(row for row in harness.authoring.recorded_revisions(root) if row.kind == "pin")
+    stale = harness.state()
+    stale["last_pass"]["archived_revisions"][0] = pin.id
+    harness.write_state("main", stale)
+    with pytest.raises(LibrarianStateError):
+        await harness.service.undo("main", last_pass["started_at"])
+    assert harness.authoring.records(root)["old-pinned"].pinned
+    harness.write_state("main", document)
+
     # Aging has no Model Run; its recorded revisions still undo together.
     harness.agents["other"] = harness.agent(name="Other")
     deny_access(harness.home("other").parent)
@@ -546,6 +556,8 @@ async def test_consolidation_runs_the_brief_only_over_changed_candidates(
             assert row["changed"] == 2 and row["merged"] == 1
             assert row["history_incomplete"] is True and row["counts_source"] == "saved_pass"
         assert len(partial["changes"]) == (3 if readable == 2 else 2)
+        with pytest.raises(LibrarianStateError):
+            await harness.service.undo("main", last_pass["started_at"])
     history_path.write_bytes(saved)
     restored = await harness.service.status("main")
     assert restored["changes"] == status["changes"] and restored["last_pass"] == last_pass
@@ -647,6 +659,9 @@ async def test_pass_undo_keeps_aging_and_all_skill_owners_together(
     owner = harness.agents.pop("owner")
     partial = await harness.service.status("main")
     assert partial["last_pass"]["changed"] == 2 and partial["last_pass"]["history_incomplete"]
+    with pytest.raises(LibrarianStateError):
+        await harness.service.undo("main", started_at)
+    assert not (root / "old").exists()
     harness.agents["owner"] = owner
     # Reconstruct counts for passes persisted before shared writes were counted.
     document = harness.state()
@@ -808,7 +823,16 @@ async def test_run_refuses_clearly_and_changes_nothing(
     revisions = len(harness.authoring.history(root))
     harness.now += _LATER
     state = harness.storage.data_dir / "agents" / "main" / "librarian.json"
-    for broken in ("{", json.dumps({"format_version": 1, "first_seen_at": "soon"})):
+    for broken in (
+        "{",
+        json.dumps({"format_version": 1, "first_seen_at": "soon"}),
+        json.dumps(
+            {
+                "format_version": 1,
+                "last_pass": {"trigger": [], "outcome": {}, "consolidation": []},
+            }
+        ),
+    ):
         state.write_text(broken, encoding="utf-8")
         with pytest.raises(LibrarianStateError):
             await harness.service.run("main")
@@ -953,7 +977,14 @@ async def test_a_pass_that_stops_early_is_recorded_and_every_pass_session_stays(
         }
         for day in range(30, 30 + LIBRARIAN_PASS_HISTORY)
     ]
-    harness.write_state("main", {"last_pass": old_passes[0], "earlier_passes": old_passes[1:]})
+    harness.write_state(
+        "main",
+        {
+            "running_pass": {**old_passes[0], "outcome": "interrupted", "future": "running"},
+            "last_pass": {**old_passes[1], "future": "finished"},
+            "earlier_passes": old_passes[2:],
+        },
+    )
 
     def change_web(started: dict[str, Any], run_id: str) -> None:
         writer = SkillWriter(
@@ -968,9 +999,14 @@ async def test_a_pass_that_stops_early_is_recorded_and_every_pass_session_stays(
         status["last_pass"]["started_at"],
         *(record["started_at"] for record in old_passes[:-1]),
     ]
+    # Future fields move with their pass across slots and stay off the wire.
+    state = harness.state()
+    assert "future" not in state["last_pass"]
+    assert [row["future"] for row in state["earlier_passes"][:2]] == ["running", "finished"]
+    assert all("future" not in row for row in status["passes"])
 
     # An error stops a pass: it records itself as failed, and the next scheduled
-    # pass waits a full interval. The Session of the pass before it goes.
+    # pass waits a full interval. The previous pass keeps its Session.
     harness.usage_error = RuntimeError("statistics unavailable")
     status = await harness.run_pass()
     failed = status["last_pass"]
@@ -1022,7 +1058,12 @@ async def test_a_pass_that_stops_early_is_recorded_and_every_pass_session_stays(
     finished = datetime.fromisoformat(interrupted["finished_at"])
     assert datetime.fromisoformat(status["next_due_at"]) == finished + timedelta(days=7)
     path = harness.storage.data_dir / "agents" / "main" / "librarian.json"
-    assert validate_librarian_state_file(path).diagnostics == ()
+    report = validate_librarian_state_file(path)
+    assert report.ok
+    assert [(item.code, item.path) for item in report.diagnostics] == [
+        ("unknown_field", "$.earlier_passes[1].future"),
+        ("unknown_field", "$.earlier_passes[2].future"),
+    ]
     # Every pass keeps its Session, newest first, and the overview lists the passes
     # of every Agent with the Agent they curated.
     assert harness.deleted_sessions == []
@@ -1046,7 +1087,7 @@ async def test_a_pass_that_stops_early_is_recorded_and_every_pass_session_stays(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [OSError, JsonDocumentWriteError])
+@pytest.mark.parametrize("failure", [OSError, JsonDocumentWriteError, AgentNotFoundError])
 async def test_a_progress_write_failure_keeps_the_admitted_consolidation_reserved(
     harness: _Harness, monkeypatch: pytest.MonkeyPatch, failure: type[Exception]
 ) -> None:
@@ -1174,8 +1215,9 @@ async def test_admission_never_curates_a_replacement_agent(
 
 
 @pytest.mark.asyncio
-async def test_shutdown_keeps_aging_changes_in_the_interrupted_pass(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("outcome", ["interrupted", "failed"])
+async def test_a_stopped_pass_keeps_aging_changes(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, outcome: str
 ) -> None:
     root = harness.home("main")
     harness.authoring.create(root, "old", _document("old"), writer=_HUMAN)
@@ -1184,6 +1226,12 @@ async def test_shutdown_keeps_aging_changes_in_the_interrupted_pass(
     release = threading.Event()
     loop = asyncio.get_running_loop()
     original_delete = harness.authoring.delete
+    original_history = harness.authoring.history
+
+    def history(*args: Any, **kwargs: Any) -> Any:
+        if outcome == "failed" and not (root / "old").exists():
+            raise OSError("The post-archive scan failed")
+        return original_history(*args, **kwargs)
 
     def delete(*args: Any, **kwargs: Any) -> Any:
         result = original_delete(*args, **kwargs)
@@ -1192,23 +1240,31 @@ async def test_shutdown_keeps_aging_changes_in_the_interrupted_pass(
         return result
 
     monkeypatch.setattr(harness.authoring, "delete", delete)
+    monkeypatch.setattr(harness.authoring, "history", history)
     pending = asyncio.create_task(harness.service.run("main"))
     try:
         await archived.wait()
-        harness.service.stop()
+        if outcome == "interrupted":
+            harness.service.stop()
     finally:
         release.set()
-    await harness.service.aclose()
+    if outcome == "interrupted":
+        await harness.service.aclose()
     await pending
+    await harness.service.wait_for_pass("main")
 
     status = await harness.service.status("main")
     assert not (root / "old").exists()
-    assert status["last_pass"]["outcome"] == "interrupted"
+    assert status["last_pass"]["outcome"] == outcome
     assert status["last_pass"]["archived"] == 1
     assert [change["skill"] for change in status["changes"]] == ["old"]
     assert status["last_pass"]["archived_revisions"] == [status["changes"][0]["id"]]
     assert harness.changed == ["main"]
     assert harness.started == []
+    if outcome == "failed":
+        await harness.service.undo("main", status["last_pass"]["started_at"])
+        assert (root / "old" / "SKILL.md").is_file()
+        await harness.service.aclose()
 
 
 @pytest.mark.asyncio

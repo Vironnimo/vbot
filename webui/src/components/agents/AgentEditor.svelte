@@ -1,6 +1,6 @@
 <script>
   import {
-    useAgentProfileBinding,
+    provideAgentProfileBinding,
     agentProfileParams,
   } from '$lib/agentProfileBinding.js';
   import { canDeleteAgent } from '$lib/agentPlacement.js';
@@ -42,6 +42,7 @@
   let {
     agent = null,
     standaloneProfile = false,
+    unavailable = false,
     agents = [],
     onPlacementChanged = async () => {},
     // The view deletes this Agent after its confirmation.
@@ -132,7 +133,13 @@
       : {},
   );
 
-  const boundProfile = useAgentProfileBinding();
+  // A rename follows the same Agent. A replacement at its former id must
+  // never receive writes from this editor, even before the roster catches up.
+  const boundProfile = () => ({
+    agentId: agent?.id ?? editorAgentId,
+    expectedIncarnation: initialAgent?.created_at,
+  });
+  provideAgentProfileBinding(boundProfile);
   const autosaveContext = useAutosaveContext();
   const agentSave = createDebouncedAutosave({
     getSnapshot: () => cloneAgentFormValues(formValues),
@@ -155,7 +162,11 @@
   // follows the new id and the unedited id field takes it.
   $effect(() => {
     const savedAgent = agent;
-    if (formMode !== AGENT_FORM_MODE_EDIT || !savedAgent?.id) return;
+    // A roster refresh may echo our write before its response arrives.
+    // Compare newer edits to the submitted draft first, even an undo that
+    // currently equals the old baseline.
+    if (formMode !== AGENT_FORM_MODE_EDIT || !savedAgent?.id || isSaving)
+      return;
     untrack(() => {
       editorAgentId = savedAgent.id;
       adoptSavedAgent(savedAgent);
@@ -260,6 +271,7 @@
     isSaving = true;
     const saveMode = formMode;
     const saveAgentId = result.payload.id;
+    const submittedAgent = agent;
     const draftValues = cloneAgentFormValues(formValues);
     errorMessage = '';
 
@@ -275,7 +287,12 @@
         showAgentToast(t('agents.created'));
         await onAgentCreated(savedAgent.id ?? result.payload.id);
       } else {
-        applySavedAgentUpdate(savedAgent, result.payload, draftValues);
+        applySavedAgentUpdate(
+          savedAgent,
+          result.payload,
+          draftValues,
+          submittedAgent,
+        );
       }
 
       return true;
@@ -295,6 +312,7 @@
   function shouldAutoSaveAgent() {
     if (
       formMode !== AGENT_FORM_MODE_EDIT ||
+      unavailable ||
       isSaving ||
       isDeleting ||
       workspaceDecisionOpen ||
@@ -394,8 +412,13 @@
     };
   }
 
-  function applySavedAgentUpdate(savedAgent, payload, draftValues) {
-    const existingAgent = agent ?? {};
+  function applySavedAgentUpdate(
+    savedAgent,
+    payload,
+    draftValues,
+    submittedAgent,
+  ) {
+    const existingAgent = submittedAgent ?? {};
     const nextAgent = {
       ...existingAgent,
       ...payload,
@@ -403,7 +426,10 @@
       id: savedAgent?.id ?? payload.id ?? existingAgent.id,
     };
 
-    onAgentUpdated(nextAgent, { notifySelection: !destroyed });
+    onAgentUpdated(nextAgent, {
+      notifySelection: !destroyed,
+      refresh: submittedAgent !== agent,
+    });
 
     if (
       destroyed ||
@@ -631,6 +657,9 @@
       {formErrors}
       {fieldError}
     />
+    {#if unavailable}
+      <Banner variant="error" role="alert">{t('agents.loadError')}</Banner>
+    {/if}
     {#if errorMessage}
       <Banner variant="error" role="alert">
         {errorMessage}
@@ -672,6 +701,7 @@
     {#snippet accessSection()}
       <AgentAccessPanel
         {agent}
+        {standaloneProfile}
         {onPlacementChanged}
         placementAgents={agents}
         agents={delegationAgents ?? agents}
@@ -761,7 +791,7 @@
         <SaveStatus
           type="submit"
           saving={isSaving}
-          pending={!formValuesMatch(formValues, editBaselineValues)}
+          pending={agentAutosave.hasChanges()}
         />
       {:else}
         <Button variant="tertiary" type="submit" disabled={isSaving}>

@@ -105,14 +105,14 @@ def checkpoint(
     request to the exact input handed off by vBot. Never use Claude Code's
     trailing interruption message or a partially generated response.
     """
-    if not session_id or not (assistant_uuid or result_ids):
+    if not session_id or not assistant_uuid:
         return None
     if len(set(result_ids)) != len(result_ids):
         return None
     target: str | None = None
     head: str | None = None
     queued: list[str] = []
-    results: list[str] | None = []
+    results: list[str] | None = None
     try:
         if not is_file_strict(path, follow_symlinks=False):
             return None
@@ -138,9 +138,11 @@ def checkpoint(
                     queued.append(attachment.get("source_uuid", ""))
                 continue
             if kind == "assistant":
-                if head == assistant_uuid:
+                if head == assistant_uuid and not result_ids:
                     target = head
-                results = []
+                # A later turn can reuse the same Tool Call ids. Accept only
+                # Results following the Assistant block we actually parked.
+                results = [] if head == assistant_uuid else None
                 queued.clear()
             elif result_ids and results is not None:
                 ids = _result_ids(row["message"]["content"])

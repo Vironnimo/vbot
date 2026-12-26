@@ -1207,6 +1207,10 @@ def test_manager_lists_inspects_and_evaluates_each_same_name_package(
             inspection = runtime.inspect_skill(entry["id"])
             assert inspection["id"] == entry["id"]
             assert f"description: {label}" in inspection["content"]
+            assert (
+                inspection["content_revision"]
+                == hashlib.sha256(inspection["content"].encode()).hexdigest()
+            )
         assert runtime.skills_for(None, "main").availability_for("duplicate").state == "available"
 
         # Turning each package off outranks every other state but keeps the

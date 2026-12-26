@@ -87,7 +87,6 @@
   let activityMetric = $state('runs');
   let usageMetric = $state('cost');
   let recentCallsOpen = $state(false);
-  let extensionsVisible = $state(false);
 
   const locale = $derived(activeLocaleTag());
   const timeZone = $derived(dateTimePrefs.timeZone);
@@ -105,7 +104,9 @@
   const reportKey = $derived(query?.key);
   const entry = $derived(reportKey ? statisticsReport(reportKey) : null);
   const recentCallsQuery = $derived(
-    periodLoaded && reportTab === 'usage' ? selection.query('calls') : null,
+    reportTab === 'usage' && entry?.report?.usage
+      ? selection.query('calls', entry.report.window?.since)
+      : null,
   );
   const recentCallsKey = $derived(recentCallsQuery?.key);
   const recentCallsEntry = $derived(
@@ -113,6 +114,12 @@
   );
   const extensionsQuery = $derived(
     periodLoaded ? selection.query('extensions') : null,
+  );
+  const extensionsEntry = $derived(
+    extensionsQuery ? statisticsReport(extensionsQuery.key) : null,
+  );
+  const extensionsVisible = $derived(
+    extensionsEntry?.report?.extensions?.extensions?.length > 0,
   );
   const activityQuery = $derived(
     periodLoaded && activeTab === 'overview'
@@ -163,9 +170,21 @@
   });
 
   $effect(() => {
-    if (recentCallsOpen && recentCallsKey) {
-      untrack(() => requestStatisticsReport(recentCallsQuery));
+    // Wait for the summary's effective window before fetching its detail.
+    if (recentCallsOpen && recentCallsKey && !entry.loading) {
+      untrack(refreshRecentCalls);
     }
+  });
+
+  // A report can see a changed start before its invalidation arrives.
+  // Read the authoritative period again, since the report may itself be late.
+  const periodChanged = $derived(
+    [entry, activityEntry, extensionsEntry, recentCallsEntry].some(
+      (item) => item?.error?.periodChanged,
+    ),
+  );
+  $effect(() => {
+    if (periodChanged) untrack(() => loadPeriod());
   });
 
   // Show the cached availability while revalidating once per range visit.
@@ -175,13 +194,8 @@
   $effect(() => {
     const selected = extensionsQuery;
     if (!selected) return;
-    const extensions = statisticsReport(selected.key);
-    if (extensions.report) {
-      extensionsVisible =
-        (extensions.report.extensions?.extensions?.length ?? 0) > 0;
-    }
     if (checkedExtensionsKey === selected.key) return;
-    if (!extensions.loading && entry?.loading) {
+    if (!extensionsEntry.loading && entry?.loading) {
       checkedExtensionsKey = null;
       return;
     }
@@ -202,7 +216,6 @@
     if (activityQuery) {
       requestStatisticsReport(activityQuery, { force: true });
     }
-    if (recentCallsOpen) refreshRecentCalls();
   }
 
   function refreshRecentCalls() {
@@ -383,13 +396,7 @@
   {/if}
 
   {#if activityEntry}
-    {#if activityEntry.report?.activity}
-      <ActivityPanel
-        section={activityEntry.report.activity}
-        measurementPeriod={range === 'period'}
-        bind:metric={activityMetric}
-      />
-    {:else if activityEntry.error}
+    {#if activityEntry.error}
       <Banner variant="error" aria-live="polite">
         <span>{errorText(activityEntry.error)}</span>
         <Button
@@ -400,7 +407,15 @@
           {t('common.retry')}
         </Button>
       </Banner>
-    {:else}
+    {/if}
+    {#if activityEntry.report?.activity}
+      <ActivityPanel
+        section={activityEntry.report.activity}
+        generatedAt={activityEntry.report.generated_at}
+        measurementPeriod={range === 'period'}
+        bind:metric={activityMetric}
+      />
+    {:else if !activityEntry.error}
       <StatisticsSkeleton tab="activity" />
     {/if}
   {/if}
@@ -560,7 +575,7 @@
       {:else if !entry.error}
         <StatisticsSkeleton tab={activeTab} />
       {/if}
-    {:else if !periodLoaded && activeTab !== 'limits'}
+    {:else if !periodLoaded && showsReport}
       <StatisticsSkeleton tab={activeTab} />
     {/if}
   </div>

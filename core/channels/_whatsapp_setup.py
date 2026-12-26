@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 from core.channels.config import ChannelError
+from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import new_id
 from core.utils.workers import OwnerWorkerPools
 
@@ -59,13 +61,18 @@ def child_options() -> dict[str, Any]:
 
 
 def reset_pairing(state_dir: Path) -> None:
-    root = (state_dir / "whatsapp").resolve()
-    auth = (root / "auth").resolve()
-    archive = (root / new_id("revoked")).resolve()
-    if auth.parent != root or archive.parent != root:
-        raise ChannelError("Invalid WhatsApp credential directory")
-    if auth.exists():
-        auth.rename(archive)
+    root = state_dir / "whatsapp"
+    auth = root / "auth"
+    try:
+        for directory in (root, auth):
+            status = stat_or_none(directory, follow_symlinks=False)
+            if status is None:
+                return
+            if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+                raise ChannelError("Invalid WhatsApp credential directory")
+        auth.rename(root / new_id("revoked"))
+    except OSError as error:
+        raise ChannelError("Invalid WhatsApp credential directory") from error
 
 
 def _setup_executables() -> tuple[str, Path]:

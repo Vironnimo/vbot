@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from asyncio import Semaphore
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping
@@ -11,7 +12,7 @@ from secrets import token_hex
 from typing import Any, override
 
 from core.utils.canonical_file import VerifiedFile
-from core.utils.file_status import is_file_strict
+from core.utils.file_status import file_revision, is_file_strict
 from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 from server._http_dependencies import (
     FastAPIType,
@@ -22,6 +23,7 @@ from server._http_dependencies import (
     Response,
 )
 from server._image_previews import preview_width, requested_etags, signed_file_preview
+from server._request_bodies import until_disconnect
 from server._response_encoding import (
     ContentCoding,
     encoded_chunks,
@@ -78,6 +80,15 @@ class _CapabilityResponse(Response):  # type: ignore[misc]
 
     @override
     async def __call__(self, scope: Any, receive: Any, send: Send) -> None:
+        # ASGI servers can silently discard sends after a disconnect. Stop
+        # reading the file and release any SSH transport even in that case.
+        try:
+            await until_disconnect(Request(scope, receive), self._serve(scope, receive, send))
+        except HTTPException as exc:
+            if exc.status_code != 499:
+                raise
+
+    async def _serve(self, scope: Any, receive: Any, send: Send) -> None:
         async with self._capacity or nullcontext():
             try:
                 response = await self._prepare(self)
@@ -122,14 +133,38 @@ class _HandleFileResponse(FileResponse):  # type: ignore[misc]
             stat_result=opened.handle.status,
             content_disposition_type=disposition,
         )
+        # Starlette's size and mtime can survive an atomic save. The opened
+        # file's identity must change the validator even when both match.
+        if self._handle.status.st_ino:
+            revision = repr(file_revision(self._handle.status)).encode("ascii")
+            self.headers["ETag"] = f'"{hashlib.sha256(revision).hexdigest()}"'
         if opened.precompressed:
             self.headers["Content-Encoding"] = "gzip"
         if compress is not None:
             self.headers["Content-Encoding"] = compress
             self.headers["ETag"] = f'W/"{self.headers["etag"][1:-1]}-{compress}"'
             del self.headers["content-length"]
+        elif not self._handle.status.st_ino:
+            # SFTP supplies size and whole-second timestamps, no file ID.
+            self.headers["ETag"] = "W/" + self.headers["etag"]
         if "Content-Encoding" in self.headers:
             del self.headers["accept-ranges"]
+
+    @override
+    def _should_use_range(self, http_if_range: str) -> bool:
+        # Neither a weak tag nor a date can distinguish saves in one second.
+        return http_if_range.startswith('"') and http_if_range == self.headers["etag"]
+
+    @classmethod
+    @override
+    def _parse_ranges(cls, range_: str, file_size: int) -> list[tuple[int, int]]:
+        ranges: list[tuple[int, int]] = super()._parse_ranges(range_, file_size)
+        # Starlette represents ends as exclusive and overlong suffixes with
+        # a negative start. Keep satisfiable members of a mixed request and
+        # let its usual 416 handling run if there are none.
+        if any(start == end and start < file_size for start, end in ranges):
+            return []
+        return [(max(0, start), end) for start, end in ranges if start < file_size] or ranges
 
     @override
     async def _handle_simple(self, send: Send, send_header_only: bool, send_pathsend: bool) -> None:

@@ -69,7 +69,6 @@ _SCREEN_STATE_FIELDS = (
     "tabstops",
     "cursor",
     "saved_columns",
-    "_last_graphic",
 )
 _ANSI_COLOR_CODES = {
     "black": 30,
@@ -109,6 +108,8 @@ class _Cell(NamedTuple):
     underline_style: int = 0
     underline_color: str = "default"
     overline: bool = False
+    # A wide glyph skipped the final cell. It is painted but not part of the text.
+    wrap_padding: bool = False
 
     def has_visible_style(self) -> bool:
         return (

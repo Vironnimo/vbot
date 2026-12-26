@@ -350,10 +350,10 @@ class SkillHistory:
                 if folder in checked:
                     continue
                 for file in revision.files:
-                    if file.path == SKILL_DOCUMENT and file.after is not None:
+                    if Path(file.path) == Path(SKILL_DOCUMENT) and file.after is not None:
                         checked.add(folder)
                         if revision.package is None and file.stored:
-                            text = self._stored_text(log, revision.id, SKILL_DOCUMENT)
+                            text = self._stored_text(log, revision.id, file.path)
                             if _document_name(text) == skill:
                                 return folder
                         break
@@ -433,8 +433,14 @@ class SkillHistory:
             if package is None:
                 if lineage is not None and lineage.live:
                     removed, _ = diff_states(lineage.files, {})
-                    digest = lineage.files.get(SKILL_DOCUMENT)
-                    text = self.text(package_name, SKILL_DOCUMENT, digest) if digest else None
+                    text = next(
+                        (
+                            self.text(package_name, path, digest)
+                            for path, digest in lineage.files.items()
+                            if Path(path) == Path(SKILL_DOCUMENT)
+                        ),
+                        None,
+                    )
                     self._append(
                         log,
                         skill=_document_name(text) or skill,
@@ -963,6 +969,8 @@ def _parse_revision(line: bytes) -> SkillRevision | None:
         data = json.loads(line.decode("utf-8"))
         if not isinstance(data, dict) or data.get("v") != _FORMAT_VERSION:
             return None
+        # A new archive reason must not hide the package's lineage or pin.
+        reason = _optional_text(data.get("reason"))
         return SkillRevision(
             id=_integer(data["id"]),
             at=_text(data["at"]),
@@ -981,7 +989,7 @@ def _parse_revision(line: bytes) -> SkillRevision | None:
             created_at=_optional_text(data.get("created_at")),
             pinned=_optional_bool(data.get("pinned")),
             live=_optional_bool(data.get("live")),
-            reason=_optional_member(data.get("reason"), _REASONS),
+            reason=reason if reason in _REASONS else None,
             absorbed_into=_optional_text(data.get("absorbed_into")),
             absorbed_into_package=_optional_text(data.get("absorbed_into_package")),
             archive_id=_optional_text(data.get("archive_id")),
