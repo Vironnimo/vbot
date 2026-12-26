@@ -1265,12 +1265,18 @@ async def test_an_archived_agents_secret_grants_wait_for_its_restore_and_go_with
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("refusal", ["unknown-entry", "busy-entry", "usage-import-fails"])
+@pytest.mark.parametrize(
+    "refusal", ["mixed-targets", "unknown-entry", "busy-entry", "usage-import-fails"]
+)
 async def test_a_refused_purge_deletes_nothing(world: ArchiveWorld, refusal: str) -> None:
     coder = agent_with_session(world, "coder")
     archived = await world.service.archive_agent("coder")
 
-    if refusal == "unknown-entry":
+    if refusal == "mixed-targets":
+        with pytest.raises(ValueError):
+            await world.service.purge([archived.entry_id], all_matching=ArchiveEntryFilter())
+        assert world.usage_imports == []
+    elif refusal == "unknown-entry":
         with pytest.raises(ArchiveEntryNotFoundError, match="arc_missing"):
             await world.service.purge([archived.entry_id, "arc_missing"])
     elif refusal == "busy-entry":

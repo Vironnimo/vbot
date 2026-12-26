@@ -191,6 +191,7 @@ async def test_a_sweep_purges_due_entries_oldest_first_and_keeps_every_other_ent
         "restore",
         "raised-period",
         "disabled-during-usage-import",
+        "reset-during-usage-import",
         "protected-during-usage-import",
         "disabled-during-secret-cleanup",
     ],
@@ -212,12 +213,14 @@ async def test_a_restore_or_retention_change_before_the_claim_wins(
 
     monkeypatch.setattr(_retention, "_due_page", change_after_reading)
 
-    if change in {"disabled-during-usage-import", "protected-during-usage-import"}:
+    if change.endswith("-during-usage-import"):
 
         def import_usage() -> None:
             world.usage_imports.append(None)
             if change == "disabled-during-usage-import":
                 setting.days = None
+            elif change == "reset-during-usage-import":
+                _rest(world, entry_id, 0)
             else:
                 entry = world.entry(entry_id)
                 world.sessions.archive_ledger.update_facts(
@@ -241,7 +244,7 @@ async def test_a_restore_or_retention_change_before_the_claim_wins(
     assert world.entry(entry_id).state == ("restoring" if change == "restore" else "archived")
     assert len(world.session_rows("coder")) == 1
     assert world.payload(entry_id, "agent").is_dir()
-    if change in {"disabled-during-usage-import", "protected-during-usage-import"}:
+    if change.endswith("-during-usage-import"):
         assert world.usage_imports == [None]
     if change == "disabled-during-secret-cleanup":
         assert setting.days is None
@@ -612,7 +615,20 @@ async def test_an_ephemeral_session_whose_purge_is_skipped_is_retried_after_rest
         if record.levelno >= logging.WARNING and "Ephemeral" in record.getMessage()
     ] == ["Could not purge an expired Ephemeral Session"]
 
+    # A retry must still find the expiry intent when it claims the entry.
+    def clear_expiry() -> None:
+        world.sessions.archive_ledger.update_facts(
+            entries[0].entry_key, {"ephemeral_expiry": False}
+        )
+
+    retry = ArchiveService(
+        replace(world.services, import_usage=clear_expiry, retention_days=_Setting(None))
+    )
+    await _sweep_once(retry, timer)
+    assert world.entry(entries[0].entry_id).state == "archived"
+
     # A new service must retry from durable intent, with ordinary retention off.
+    world.sessions.archive_ledger.update_facts(entries[0].entry_key, {"ephemeral_expiry": True})
     await _sweep_once(_service(world, _Setting(None, unknown=retention_unknown)), timer)
     assert not world.sessions.archive_ledger.page(ArchiveEntryFilter()).entries
     assert all(session_id != "first" for session_id, _state in world.session_rows("coder"))

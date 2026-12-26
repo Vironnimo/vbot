@@ -1283,6 +1283,18 @@ async def test_orphan_entry_payloads_are_adopted_and_nothing_else_under_archive(
         pass
     # An unreadable payload never stops the start; it is adopted once it can be read.
     deny_access(archive / "entries" / "arc_locked")
+    bad_time = archive / "entries" / "arc_bad_time"
+    bad_time.mkdir()
+    (bad_time / "notes").write_text("mine", encoding="utf-8")
+    read_stat = Path.stat
+
+    def stat_with_invalid_time(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        status = read_stat(path, *args, **kwargs)
+        if path == bad_time:
+            return os.stat_result((*status[:8], 10**12, status[9]))
+        return status
+
+    monkeypatch.setattr(Path, "stat", stat_with_invalid_time)
     (archive / "entries" / "arc_empty").mkdir()
     broken_configs = set()
     for role in ("agent", "project"):
@@ -1357,4 +1369,5 @@ async def test_orphan_entry_payloads_are_adopted_and_nothing_else_under_archive(
     world.service.recover()
 
     assert world.entry("arc_locked").subject_id == "locked"
+    assert world.entry("arc_bad_time").kind == ARCHIVE_KIND_FILES
     assert world.sessions.archive_ledger.entry("arc_linked") is None

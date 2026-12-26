@@ -8,6 +8,8 @@ A delete with `permanent: true` archives the same way, then purges exactly the e
 
 ## Purge outcomes
 
+`ArchiveService.purge` rejects a nonempty id selection combined with `all_matching` before importing usage or touching entries.
+
 `purge(entry_ids, all_matching=, reason=, actor=)` returns `PurgeOutcome(purged, pending, skipped, gone, kept)`. An unknown id refuses the whole call with `ArchiveEntryNotFoundError` and a non-`archived`/`purging` entry with `ArchiveEntryBusyError` (with the same `reason` and `details` as the restore check, `_restore.busy_error`), before anything is deleted. `all_matching` skips entries in other states and keeps every `archived` entry that may hold the user's folders (see Due computation), reported in `kept` (`KeptEntry`, reason `files` or `user_folders`). A `purging` one is continued. A pending entry (`PendingPurge.reason`: `usage_import_failed` for an entry already `purging`, `stopped` or the failure's exception class) began its deletion and stays `purging`, and the call wakes the retention sweep. An entry another operation took between that check and the claim is `skipped` (`SkippedPurge`, reason `busy` with the state it holds; nothing deleted, never retried) or `gone` (its id: another operation deleted or restored it, which callers count as done); a failed usage import (`usage_import_failed`) or a claim that failed otherwise skips an `archived` entry unchanged with that reason.
 
 ## Bulk delete confirmation
@@ -38,6 +40,8 @@ Confirmations expire after five minutes or when the Archive service restarts. Th
 `purge_at` (`_retention.purge_at`) is `retention_start` plus the period, computed on read, so a changed period applies to existing entries at once and a lowered one makes older entries due at the next sweep. It is `None` with a `null` period, for entries outside the `archived` state, for `recovered` entries and for entries that may hold the user's folders. These include `files` entries, trees marked by the `user_folders` fact, and legacy moved Workspace trees with no recorded original path. The listing flags them as `may_hold_user_folders` and `show` names the recorded folder trees. Purging those entries requires naming their ids. A `backfill` entry's clock starts at its adoption.
 
 ## Sweep
+
+The claim transaction evaluates the current retention start and origin against the period read just outside the Session writer. A retry of an Ephemeral Session deletion must still have its expiry marker when claimed.
 
 An out-of-range retention deadline leaves the entry without a scheduled purge. A malformed user-folder marker or one naming a missing tree protects the whole entry from retention and bulk deletion. When an expiry page fills with Ephemeral Sessions that remain live, the next sweep advances beyond them. Reaching the end starts the walk again. Each Session's expiry is rechecked under its admission guard.
 
