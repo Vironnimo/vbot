@@ -89,7 +89,6 @@ export {
   getDataStoreStatus,
   getApplicationUpdateStatus,
   getApplicationChangelog,
-  createDataSnapshot,
   acknowledgeDataStoreIncident,
   listBackgroundActivity,
   dismissBackgroundActivity,
@@ -115,14 +114,12 @@ export {
   listFiles,
   setProviderKey,
   unsetProviderKey,
-  listCustomProviders,
   saveCustomProvider,
   deleteCustomProvider,
   getProviderUsage,
   getProviderUsageHistory,
   clearProviderUsageHistory,
   listChannels,
-  getChannelStatus,
   startTelegramSetup,
   getPendingTelegramSetup,
   getTelegramSetup,
@@ -244,7 +241,6 @@ export {
 } from './api/management.js';
 export {
   listChatCommands,
-  loadChatRunResult,
   loadChatHistory,
   searchChat,
   loadChatTimeline,
@@ -292,7 +288,6 @@ export {
 } from './api/chat.js';
 export {
   listTerminals,
-  readTerminal,
   startTerminal,
   killTerminal,
   forgetTerminal,
@@ -313,7 +308,6 @@ export {
   deleteCronJob,
   enableCronJob,
   retryCronDelivery,
-  acknowledgeCronAlert,
   disableCronJob,
   getCronWebhookSecret,
   rotateCronWebhookSecret,
@@ -383,7 +377,5 @@ export {
   createServerFile,
   listServerDirectory,
 } from './api/filesystem.js';
-
-export {} from './api/automation.js';
 
 export { resolvePermissionApproval } from './api/management.js';

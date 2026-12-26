@@ -17,10 +17,6 @@ export function listChatCommands(params = {}, options = {}) {
   return rpc('chat.commands', params, options);
 }
 
-export function loadChatRunResult(params, options = {}) {
-  return rpc('chat.run_result', params, options);
-}
-
 export function loadChatHistory(params = {}, options = {}) {
   requirePlainObject(
     params,

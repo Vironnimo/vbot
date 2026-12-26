@@ -377,7 +377,6 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
     previewPrompt: (params) => call('prompt.preview', params),
     setProviderKey: (params) => call('provider.set_key', params),
     unsetProviderKey: (params) => call('provider.unset_key', params),
-    listCustomProviders: () => call('provider.custom_list'),
     saveCustomProvider: (params) => call('provider.custom_save', params),
     deleteCustomProvider: (params) => call('provider.custom_delete', params),
     connectProvider: (providerId, connectionId, account) =>
@@ -405,7 +404,6 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
     getTelegramDirectory: (params) =>
       call('channel.telegram.directory', params),
     revokeTelegramChat: (params) => call('channel.telegram.revoke', params),
-    getChannelStatus: (id) => call('channel.status', { id }),
     getChannelAccess: (id) => call('channel.access.get', { id }),
     setChannelMemberTools: (id, accessScopeId, policy) =>
       call('channel.member_tools.set', {

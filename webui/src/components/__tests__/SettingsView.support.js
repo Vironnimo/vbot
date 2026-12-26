@@ -568,20 +568,6 @@ export function createSettingsRpcMock(options = {}) {
       };
     }
 
-    if (method === 'channel.status') {
-      const status = channelStatuses.get(params.id);
-      if (!status) {
-        throw new Error(`Unknown channel status id: ${params.id}`);
-      }
-
-      return {
-        id: status.id,
-        enabled: status.enabled,
-        running: status.running,
-        denied_chats: status.denied_chats.map((entry) => ({ ...entry })),
-      };
-    }
-
     if (method === 'channel.telegram.directory') {
       return { id: params.id, bot: null, chats: [], error: '' };
     }

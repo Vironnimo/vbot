@@ -293,15 +293,6 @@ export function rebuildRecallIndex(options = {}) {
   return rpc('recall.rebuild_index', {}, options);
 }
 
-export function createDataSnapshot(reason = 'rpc', options = {}) {
-  requireNonEmptyString(
-    reason,
-    'Snapshot reason must be a non-empty string',
-    'data_store.snapshot_create',
-  );
-  return rpc('data_store.snapshot_create', { reason }, options);
-}
-
 export function acknowledgeDataStoreIncident(incidentId, options = {}) {
   requireNonEmptyString(
     incidentId,
@@ -615,10 +606,6 @@ export function unsetProviderKey(params = {}, options = {}) {
   return rpc('provider.unset_key', params, options);
 }
 
-export function listCustomProviders(options = {}) {
-  return rpc('provider.custom_list', {}, options);
-}
-
 export function saveCustomProvider(params = {}, options = {}) {
   requirePlainObject(
     params,
@@ -688,15 +675,6 @@ export function pairWhatsApp(id, reset = false, options = {}) {
 }
 export function selectWhatsAppAccount(id, choice, confirmation, options = {}) {
   return rpc('channel.whatsapp.account', { id, choice, confirmation }, options);
-}
-
-export function getChannelStatus(id, options = {}) {
-  requireNonEmptyString(
-    id,
-    'Channel id must be a non-empty string',
-    'channel.status',
-  );
-  return rpc('channel.status', { id }, options);
 }
 
 export function getChannelAccess(id, options = {}) {
