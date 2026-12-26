@@ -19,6 +19,7 @@ from core.attachments import AttachmentStore, AttachmentTooLargeError
 from core.channels._websocket import ChannelConnection
 from core.channels.config import ChannelError
 from core.chat.content_blocks import TextBlock
+from core.database import DatabaseUnavailableError
 from core.runs import WaitingWorkLimitError
 
 from .engine_test_support import channel_state
@@ -323,7 +324,10 @@ async def test_cancelled_ingress_drains_receipt_write_before_restart(
     async def queue_write(*args: Any, **kwargs: Any) -> Any:
         entered.set()
         await worker_slot.wait()
-        return await write_async(*args, **kwargs)
+        # The first write fails while the adapter is stopping. Its retry
+        # must still persist the receipt before a replacement can start.
+        monkeypatch.setattr(database, "write_async", write_async)
+        raise DatabaseUnavailableError("receipt write unavailable")
 
     if write_started:
         monkeypatch.setattr(database, "write", blocked_write)
