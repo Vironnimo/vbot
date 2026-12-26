@@ -321,7 +321,7 @@ async def test_enrich_job_and_secret_read_rotate() -> None:
 
 
 @pytest.mark.asyncio
-async def test_upcoming_sorts_by_next_fire_and_filters_factory() -> None:
+async def test_upcoming_sorts_the_enriched_jobs_by_next_fire() -> None:
     j1 = _job(
         "j1",
         name="Later",
@@ -351,28 +351,16 @@ async def test_upcoming_sorts_by_next_fire_and_filters_factory() -> None:
             },
         ],
     )
-    other_factory = _job(
-        "j3",
-        factory_id="fac2",
-        triggers=[
-            {
-                "id": "t1",
-                "type": "schedule",
-                "title": "Other",
-                "schedule": "0 7 * * *",
-                "enabled": True,
-            },
-        ],
-    )
-    service = _FakeService([j1, j2, other_factory])
+    service = _FakeService([j1, j2])
     assert service.host is not None and service.host.triggers is not None
     jt = FactoryJobTriggers(service)  # type: ignore[arg-type]
     await jt.sync()
     service.host.triggers.items["job:fac1:j1:t1"]["next_fire_at"] = "2026-11-25T10:00:00Z"
     service.host.triggers.items["job:fac1:j2:t1"]["next_fire_at"] = "2026-11-25T08:00:00Z"
-    service.host.triggers.items["job:fac2:j3:t1"]["next_fire_at"] = "2026-11-25T07:00:00Z"
-
-    upcoming = await jt.upcoming("fac1", limit=10)
+    jobs = jt.enrich_jobs([j1, j2])
+    service.host.triggers.items.clear()
+    upcoming = jt.upcoming(jobs, limit=10)
+    assert jt.upcoming(jobs, limit=1) == upcoming[:1]
     assert upcoming == [
         {
             "job_id": "j2",
