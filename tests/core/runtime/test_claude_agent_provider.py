@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from core.providers import _catalog_refresh
+from core.providers import _catalog_refresh, _catalog_sweeps
 from core.providers.accounts import ConnectionRef
 from core.runtime import Runtime
 from core.sessions import SessionAddress
@@ -271,7 +271,7 @@ async def test_background_login_checks_are_separate_from_hourly_catalog_checks(
         await wake.get()
 
     monkeypatch.setattr(_catalog_refresh, "_external_now", lambda: now[0])
-    monkeypatch.setattr(_catalog_refresh, "_sleep", controlled_sleep)
+    monkeypatch.setattr(_catalog_sweeps, "_sleep", controlled_sleep)
     for _ in range(2):
         await runtime.maybe_refresh_local_catalogs(force=True)
     assert native.probes == 0
@@ -296,13 +296,13 @@ async def test_background_login_checks_are_separate_from_hourly_catalog_checks(
 
             retry.setattr(operations, "_auto_refresh_targets", unavailable)
             task = runtime.start_external_catalog_refresh()
-            assert await sleeps.get() == _catalog_refresh.EXTERNAL_CATALOG_RETRY_SECONDS
+            assert await sleeps.get() == _catalog_sweeps.EXTERNAL_CATALOG_RETRY_SECONDS
             assert native.probes == 0
         wake.put_nowait(None)
     task = runtime.start_external_catalog_refresh()
     assert task is not None
     if busy_path == "unusable":
-        assert await sleeps.get() == _catalog_refresh.EXTERNAL_CATALOG_RETRY_SECONDS
+        assert await sleeps.get() == _catalog_sweeps.EXTERNAL_CATALOG_RETRY_SECONDS
         assert native.probes == 0
         runtime.storage.set_provider_connection_enabled(CONNECTION, True)
         wake.put_nowait(None)
@@ -552,7 +552,7 @@ async def test_invalidated_probe_cannot_restore_readiness_or_throttle_the_next_p
         sleeping.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(_catalog_refresh, "_sleep", hold_background)
+    monkeypatch.setattr(_catalog_sweeps, "_sleep", hold_background)
     runtime.storage.set_provider_connection_enabled(CONNECTION, True)
     runtime.start_external_catalog_refresh()
     await sleeping.wait()
@@ -592,7 +592,7 @@ async def test_native_database_check_remains_due_until_its_catalog_is_published(
         await refresh
     assert runtime.models.list_for_provider(PROVIDER) == []
 
-    await _catalog_refresh.refresh_external_connection(
+    await _catalog_sweeps.refresh_external_connection(
         runtime._provider_operations(), PROVIDER, CONNECTION, force=False
     )
     assert registries[0].probes == 2

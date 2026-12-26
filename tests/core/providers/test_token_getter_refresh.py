@@ -582,6 +582,12 @@ async def test_delayed_refresh_cannot_revive_or_remove_replaced_credentials(
             id="copilot-exchange-missing-token",
         ),
         pytest.param(
+            github_oauth_config(token_exchange=True),
+            COPILOT_TOKEN,
+            httpx.Response(200, json={"token": None, "expires_at": 2000000000}),
+            id="copilot-exchange-null-token",
+        ),
+        pytest.param(
             minimax_oauth_config(),
             expired_token(),
             httpx.Response(200, json={"status": "success"}),

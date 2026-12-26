@@ -1222,7 +1222,7 @@ async def test_model_refresh_db_uses_oauth_token_getter_for_fresh_token(
         refreshed["connection"] = kwargs["credential_connection"]
         return await fake_fetch_model_catalog(provider, refreshed["credential"], **kwargs)
 
-    monkeypatch.setattr("core.providers._catalog_refresh.OAuthTokenGetter", StubOAuthTokenGetter)
+    monkeypatch.setattr("core.providers._catalog_sources.OAuthTokenGetter", StubOAuthTokenGetter)
     monkeypatch.setattr(discovery, "fetch_model_catalog", fake_refresh)
 
     await rpc_result(state, "model.refresh_db", provider_id="github-copilot")

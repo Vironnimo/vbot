@@ -8,14 +8,20 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
-from datetime import UTC, datetime, tzinfo
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from weakref import WeakValueDictionary
 
 from core.debug import DebugTraceStore, ProviderDebugRecorder
 from core.models.models import Model, ModelRegistry
-from core.providers import _catalog_refresh
+from core.providers import (
+    _catalog_refresh,
+    _catalog_sources,
+    _catalog_sweeps,
+    _native_login,
+    _runtime_adapter,
+)
 from core.providers._claude_agent_auth import login_command
 from core.providers._claude_agent_sdk import SDK_POOL, executable
 from core.providers._claude_agent_sessions import ClaudeAgentSessions
@@ -29,10 +35,9 @@ from core.providers.accounts import (
     Account,
     ConnectionRef,
     account_id_from_credential_key,
-    compose_connection_id,
     split_connection_id,
 )
-from core.providers.adapter import ModelLookup, ProviderAdapter, is_local_provider_base_url
+from core.providers.adapter import ProviderAdapter
 from core.providers.adapter_types import ADAPTER_TYPES as ADAPTER_TYPES
 from core.providers.adapter_types import adapter_type_for_config
 from core.providers.credentials import ProviderCredentialResolver
@@ -47,9 +52,6 @@ from core.providers.providers import (
 from core.providers.reasoning import ReasoningIntent
 from core.providers.reasoning_dialects import describe_profile_reasoning
 from core.providers.token_getter import (
-    COPILOT_API_ENDPOINT_EXTRA_KEY,
-    OAuthTokenGetter,
-    StaticTokenGetter,
     TokenGetter,
 )
 from core.providers.token_store import TokenStore
@@ -65,17 +67,13 @@ from core.providers.wire_profiles import (
     wire_profile_files,
 )
 from core.settings.paths import build_effective_settings
-from core.settings.settings import effective_timezone_name
 from core.storage import StorageManager
 from core.utils.errors import ConfigError, StorageError
-from core.utils.logging import get_logger
-from core.utils.timestamps import named_timezone, parse_timestamp
 from core.utils.workers import cancel_and_wait, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.sessions import SessionAddress
 
-_LOGGER = get_logger("providers.runtime")
 #: How old observed Claude subscription windows may get before a report asks for new ones.
 CLAUDE_USAGE_REFRESH_SECONDS = 900.0
 
@@ -122,7 +120,7 @@ class ProviderRuntime:
         self._auto_catalog_started = 0.0
         self._account_catalog_at: dict[Account, tuple[str, float]] = {}
         self._catalog_sources: WeakValueDictionary[
-            tuple[int, int, int, str], _catalog_refresh.CatalogSource
+            tuple[int, int, int, str], _catalog_sources.CatalogSource
         ] = WeakValueDictionary()
         self._local_refresh_at: dict[str, float] = {}
         self._configuration_publication_lock = threading.Lock()
@@ -211,11 +209,11 @@ class ProviderRuntime:
 
         def auth_failed(verified: bool) -> None:
             if sessions is self._claude_sessions:
-                self._native_auth_failed(verified=verified)
+                _native_login.auth_failed(self, verified=verified)
 
         def auth_succeeded(subscription: bool) -> None:
             if sessions is self._claude_sessions:
-                self._native_auth_succeeded(subscription)
+                _native_login.auth_succeeded(self, subscription)
 
         sessions = ClaudeAgentSessions(
             temporary_files=self._storage.temporary_files,
@@ -286,65 +284,7 @@ class ProviderRuntime:
         await previous.aclose()
         for provider_id, provider, connection in self._auto_refresh_targets():
             if provider.adapter == "claude_agent" and connection.type == "external":
-                self._start_external_recheck(provider_id, f"{provider_id}:{connection.id}")
-
-    def _native_auth_failed(self, *, verified: bool) -> None:
-        if self._catalog_refresh_closed:
-            return
-        self._claude_usage.clear()
-        for provider_id, provider, connection in self._auto_refresh_targets():
-            if provider.adapter != "claude_agent" or connection.type != "external":
-                continue
-            key = f"{provider_id}:{connection.id}"
-            previous = self._external_status.get(key, {})
-            if previous.get("status") in {"expired", "logged_out", "auth_rejected"}:
-                continue
-            if verified:
-                self._set_external_status(
-                    key,
-                    {
-                        **previous,
-                        "connected": False,
-                        "status": "auth_rejected",
-                        "message": "Anthropic rejected the Claude Code sign-in.",
-                    },
-                )
-            else:
-                # Retry SDK readiness if it could not authenticate during startup.
-                self._external_refresh_at.pop(key, None)
-            self._start_external_recheck(provider_id, key)
-
-    def _start_external_recheck(self, provider_id: str, key: str) -> None:
-        self._external_login_checked_at.pop(key, None)
-        task = self._external_recheck_tasks.get(key)
-        if self._catalog_refresh_closed or (task is not None and not task.done()):
-            return
-
-        async def check() -> None:
-            try:
-                await self.refresh_external_connection(provider_id, key, status_only=True)
-            except ConfigError:
-                # Disconnect or replacement superseded this observation.
-                return
-
-        task = asyncio.create_task(check(), name="native-login-refresh")
-        self._external_recheck_tasks[key] = task
-        self._track_catalog_refresh(task)
-
-    def _native_auth_succeeded(self, subscription: bool) -> None:
-        if self._catalog_refresh_closed:
-            return
-        for key, previous in tuple(self._external_status.items()):
-            if previous.get("status") not in {"auth_rejected", "login_unverified"}:
-                continue
-            result = {
-                **previous,
-                "connected": True,
-                "status": "ready",
-                "subscription": subscription,
-            }
-            result.pop("message", None)
-            self._set_external_status(key, result)
+                _native_login.start_recheck(self, provider_id, f"{provider_id}:{connection.id}")
 
     def reload_custom_wire_profiles(
         self, custom_providers: Mapping[str, Mapping[str, Any]]
@@ -485,30 +425,8 @@ class ProviderRuntime:
         config, account_id = self._connection_config(
             self._providers.get(connection.provider_id), connection.connection_id
         )
-        return self._prepare_http(
-            connection, config, self._http_account_id(connection.provider_id, config, account_id)
-        )
-
-    def _prepare_http(
-        self, connection: ConnectionRef, config: ConnectionConfig, account_id: str
-    ) -> tuple[TokenGetter, ProviderHTTPTransportScope]:
-        return (
-            self._token_getter(connection, config, account_id),
-            self._http_transports.scope(connection.provider_id, config.id, account_id),
-        )
-
-    def _http_account_id(
-        self, provider_id: str, config: ConnectionConfig, account_id: str | None
-    ) -> str:
-        if config.type == "external":
-            return self._credentials.resolve_account_id(
-                provider_id, config.id, account_id=account_id
-            )
-        if account_id is not None:
-            return account_id
-        if config.type != "none":
-            return self._credentials.resolve_account_id(provider_id, config.id)
-        return DEFAULT_ACCOUNT_ID
+        http = _runtime_adapter.prepare_http(self, connection, config, account_id)
+        return http.token, http.transport
 
     def get_adapter(self, connection: ConnectionRef) -> ProviderAdapter:
         provider_id = connection.provider_id
@@ -523,84 +441,8 @@ class ProviderRuntime:
                 f"Provider connection '{provider_id}:{connection_config.id}' is disabled — "
                 "enable it in Settings → Providers or via the provider CLI"
             )
-        account_id = self._http_account_id(provider_id, connection_config, account_id)
-        token_getter, http_transport = self._prepare_http(connection, connection_config, account_id)
-        adapter_class = adapter_type_for_config(provider_config)
-        if adapter_class is None:
-            raise ConfigError(
-                f"Unknown adapter type '{provider_config.adapter}' for provider '{provider_id}'"
-            )
-
-        from core.providers.claude_agent import ClaudeAgentAdapter
-        from core.providers.github_copilot import GitHubCopilotAdapter
-        from core.providers.lmstudio import LMStudioAdapter
-        from core.providers.ollama import OllamaAdapter
-        from core.providers.openai import OpenAIAdapter
-        from core.providers.opencode_go import OpenCodeGoAdapter
-        from core.providers.openrouter import OpenRouterAdapter
-
-        extra_kwargs: dict[str, Any] = {"http_transport": http_transport}
-        if adapter_class is ClaudeAgentAdapter:
-            extra_kwargs["sessions"] = self._claude_sessions
-            extra_kwargs["connection_id"] = connection_config.id
-        if adapter_class in (OllamaAdapter, LMStudioAdapter):
-            extra_kwargs["local_context_resolver"] = self._local_context_resolver(provider_id)
-        if adapter_class is LMStudioAdapter:
-            extra_kwargs["loaded_context_reporter"] = self._loaded_context_reporter(provider_id)
-            extra_kwargs["has_loaded_context"] = lambda model: self._has_loaded_context(
-                provider_id, model
-            )
-        if adapter_class is OpenRouterAdapter:
-            extra_kwargs["routing"] = self._storage.load_openrouter_routing_settings()
-        if adapter_class in (OpenAIAdapter, OpenCodeGoAdapter):
-            # A Session's Responses socket and continuation outlive the Run's Adapter.
-            extra_kwargs["responses_transports"] = self._responses_transports
-            extra_kwargs["responses_connection"] = (provider_id, connection_config.id)
-            extra_kwargs["responses_account"] = account_id
-
-        base_url = connection_config.base_url
-        if adapter_class is GitHubCopilotAdapter:
-            selected = ConnectionRef(
-                provider_id, compose_connection_id(provider_id, connection_config.id, account_id)
-            )
-            copilot_endpoint = self.get_connection_token_extra(selected).get(
-                COPILOT_API_ENDPOINT_EXTRA_KEY
-            )
-            if copilot_endpoint:
-                base_url = copilot_endpoint
-
-        # Resolve fallible Settings/profile reads before constructing an owned client.
-        from hashlib import sha256
-
-        wire_profiles = self._wire_profiles.bind(provider_id, connection_config.id).for_route(
-            endpoint=sha256((base_url or provider_config.base_url or "").encode()).hexdigest(),
-            account_id=account_id,
-        )
-        display_timezone = self._display_timezone()
-        adapter = cast(Any, adapter_class)(
-            provider_config,
-            token_getter,
-            base_url,
-            connection_config.auth,
-            model_lookup=self._model_lookup(provider_id),
-            debug_recorder=self.debug_recorder(),
-            connection_mode=connection_config.mode,
-            **extra_kwargs,
-        )
-        adapter.bind_wire_profiles(wire_profiles)
-        adapter.bind_availability(provider_config.ensure_available)
-        adapter.local_endpoint = is_local_provider_base_url(base_url or provider_config.base_url)
-        adapter.display_timezone = display_timezone
-        return cast(ProviderAdapter, adapter)
-
-    def _display_timezone(self) -> tzinfo:
-        """The Settings timezone, in which Adapters name Provider-reported times."""
-
-        try:
-            return named_timezone(effective_timezone_name(self._storage.load_settings()))
-        except OSError, ValueError:
-            _LOGGER.warning("Failed to load application timezone", exc_info=True)
-            return UTC
+        http = _runtime_adapter.prepare_http(self, connection, connection_config, account_id)
+        return _runtime_adapter.build_adapter(self, provider_config, connection_config, http)
 
     def get_connection_token_getter(self, connection: ConnectionRef) -> TokenGetter:
         provider_config = self._providers.get(connection.provider_id)
@@ -608,7 +450,7 @@ class ProviderRuntime:
             provider_config,
             connection.connection_id,
         )
-        return self._token_getter(connection, connection_config, account_id)
+        return _runtime_adapter.token_getter(self, connection, connection_config, account_id)
 
     def get_connection_token_extra(self, connection: ConnectionRef) -> Mapping[str, str]:
         provider_config = self._providers.get(connection.provider_id)
@@ -741,35 +583,6 @@ class ProviderRuntime:
         if changed:
             self._notify_external_status_changed()
 
-    def _set_external_status(self, key: str, result: dict[str, Any]) -> None:
-        public: dict[str, Any] = {
-            field: result[field]
-            for field in (
-                "connected",
-                "status",
-                "message",
-                "subscription",
-                "login_command",
-                "login_expires_at",
-            )
-            if field in result
-        }
-        if result.get("status") != "busy":
-            reachable = bool(result.get("connected"))
-            previous = self._connection_reachability.get(key)
-            self._connection_reachability[key] = reachable
-            if previous is True and not reachable:
-                _LOGGER.warning(
-                    "Native Provider connection became unavailable (connection=%s status=%s)",
-                    key,
-                    result.get("status"),
-                )
-            elif previous is False and reachable:
-                _LOGGER.info("Native Provider connection recovered (connection=%s)", key)
-        if self._external_status.get(key) != public:
-            self._external_status[key] = public
-            self._notify_external_status_changed()
-
     async def _probe_external_connection(
         self,
         provider: ProviderConfig,
@@ -785,14 +598,14 @@ class ProviderRuntime:
         key = f"{provider_id}:{connection.id}"
         previous = self._external_status.get(key)
         login = await sessions.probe_login()
-        result = await self._combine_external_login(
+        result = await _native_login.combine_login(
             sessions,
             login,
             previous or {},
             catalog=catalog,
             recheck_rejected=recheck_rejected,
         )
-        usable = await _catalog_refresh.connection_access_workers(self, key).run(
+        usable = await _catalog_sources.connection_access_workers(self, key).run(
             self._credentials.is_usable, provider_id, key
         )
         if (
@@ -803,96 +616,9 @@ class ProviderRuntime:
             or self._external_status.get(key) is not previous
         ):
             raise ConfigError("External Connection changed during login check; retry the check")
-        self._set_external_status(key, result)
+        _native_login.set_status(self, key, result)
         if previous and previous.get("connected") and not result.get("connected"):
             self._forget_claude_usage()
-        return result
-
-    async def _combine_external_login(
-        self,
-        sessions: ClaudeAgentSessions,
-        login: dict[str, Any],
-        previous: dict[str, Any],
-        *,
-        catalog: bool,
-        recheck_rejected: bool,
-    ) -> dict[str, Any]:
-        state = login["status"]
-        previous_state = previous.get("status")
-        details: dict[str, Any] = {
-            field: login[field] for field in ("login_command", "login_expires_at") if field in login
-        }
-        if state == "check_failed":
-            # A local executable error establishes neither sign-out nor recovery.
-            if previous_state in {"auth_rejected", "expired", "logged_out", "login_unverified"}:
-                return {**previous, **details}
-            return {"connected": False, **previous, **login}
-        old_expiry = previous.get("login_expires_at", "")
-        if (
-            state == "logged_out"
-            and old_expiry
-            and parse_timestamp(old_expiry) <= datetime.now(UTC)
-        ):
-            return {
-                **details,
-                "connected": False,
-                "subscription": False,
-                "status": "expired",
-                "login_expires_at": old_expiry,
-            }
-        if state != "logged_in":
-            return {"connected": False, "subscription": False, **login}
-
-        subscription_source = login.get("subscription_source")
-        new_expiry = details.get("login_expires_at", "")
-        renewal = bool(old_expiry and new_expiry > old_expiry)
-        awaiting_inference = previous_state in {"auth_rejected", "login_unverified"} and not renewal
-        if (
-            awaiting_inference
-            and not recheck_rejected
-            and (previous_state == "auth_rejected" or not catalog)
-        ):
-            result = {**previous, **details}
-            if previous_state == "login_unverified" and not new_expiry:
-                result.pop("login_expires_at", None)
-            return result
-        if (
-            not awaiting_inference
-            and not catalog
-            and previous.get("connected")
-            and subscription_source is not None
-            and previous.get("subscription") is subscription_source
-            and old_expiry == new_expiry
-            and previous.get("login_command") == login.get("login_command")
-        ):
-            return {
-                "connected": True,
-                "status": "ready",
-                "subscription": subscription_source,
-                **details,
-            }
-
-        if awaiting_inference and not catalog:
-            result = {**await sessions.probe(check_context=False), **details}
-            result.pop("models", None)
-        else:
-            result = {**await sessions.probe(), **details}
-        if previous_state in {"auth_rejected", "login_unverified"} and result.get("status") in {
-            "busy",
-            "unavailable",
-        }:
-            return dict(previous)
-        if result.get("status") == "busy":
-            return {
-                **result,
-                "connected": previous.get("connected", False),
-                "subscription": previous.get("subscription", False),
-            }
-        if result.get("connected") and awaiting_inference:
-            result.update(
-                status="login_unverified",
-                message="Claude Code reports signed in. Your next Run can confirm the sign-in.",
-            )
         return result
 
     async def refresh_external_connection(
@@ -905,7 +631,7 @@ class ProviderRuntime:
     ) -> dict[str, Any]:
         """Check the user's native login and publish its installation catalog."""
         with self._catalog_operation():
-            return await _catalog_refresh.refresh_external_connection(
+            return await _catalog_sweeps.refresh_external_connection(
                 self,
                 provider_id,
                 connection_id,
@@ -917,11 +643,11 @@ class ProviderRuntime:
     def discovery_credential(
         self, provider_id: str, connection_id: str, connection: ConnectionConfig
     ) -> AbstractAsyncContextManager[tuple[ConnectionConfig, str | TokenGetter]]:
-        return _catalog_refresh.discovery_credential(self, provider_id, connection_id, connection)
+        return _catalog_sources.discovery_credential(self, provider_id, connection_id, connection)
 
     async def maybe_refresh_local_catalogs(self, *, force: bool = False) -> None:
         with self._catalog_operation():
-            await _catalog_refresh.maybe_refresh_local_catalogs(self, force=force)
+            await _catalog_sweeps.maybe_refresh_local_catalogs(self, force=force)
 
     def start_account_catalog_refresh(
         self, provider_id: str | None = None, *, changed_keys: set[str] | None = None
@@ -955,7 +681,7 @@ class ProviderRuntime:
 
         async def refresh() -> None:
             try:
-                await _catalog_refresh.refresh_account_catalogs(
+                await _catalog_sources.refresh_account_catalogs(
                     self,
                     provider_id=provider_id,
                     force=provider_id is not None,
@@ -970,12 +696,11 @@ class ProviderRuntime:
 
     def start_auto_catalog_refresh(self) -> asyncio.Task[None]:
         """Share the startup and picker sweep. Explicit local refreshes only probe local hosts."""
-        now = _catalog_refresh.time.monotonic()
+        now = _catalog_sweeps.time.monotonic()
         if (
             self._auto_catalog_task is not None
             and not self._auto_catalog_task.done()
-            and now - self._auto_catalog_started
-            < _catalog_refresh.LOCAL_CATALOG_REFRESH_TTL_SECONDS
+            and now - self._auto_catalog_started < _catalog_sweeps.LOCAL_CATALOG_REFRESH_TTL_SECONDS
         ):
             return self._auto_catalog_task
         self._auto_catalog_started = now
@@ -996,7 +721,7 @@ class ProviderRuntime:
         return task
 
     def start_external_catalog_refresh(self) -> asyncio.Task[None] | None:
-        return _catalog_refresh.start_external_catalog_refresh(self)
+        return _catalog_sweeps.start_external_catalog_refresh(self)
 
     def start_installation_catalog_restore(self) -> asyncio.Task[None] | None:
         return _catalog_refresh.start_installation_catalog_restore(self)
@@ -1079,13 +804,8 @@ class ProviderRuntime:
             for connection in provider.connections:
                 if not connection.auto_refresh:
                     continue
-                if not (
-                    connection.models_endpoint
-                    or provider.models_endpoint
-                    or connection.type == "external"
-                ):
-                    continue
-                targets.append((provider_id, provider, connection))
+                if _catalog_sources.supports_catalog(connection, provider):
+                    targets.append((provider_id, provider, connection))
         return targets
 
     def debug_recorder(self, *, body_limit: int | None = None) -> ProviderDebugRecorder | None:
@@ -1127,15 +847,6 @@ class ProviderRuntime:
             return self._models.get(provider_id, model_id)
         except KeyError:
             return None
-
-    def _model_lookup(self, provider_id: str) -> ModelLookup:
-        def lookup(model_id: str) -> Model | None:
-            try:
-                return self._models.get(provider_id, model_id)
-            except KeyError:
-                return None
-
-        return lookup
 
     def _local_context_resolver(self, provider_id: str) -> Callable[[str], int | None]:
         def resolve(model_id: str) -> int | None:
@@ -1179,45 +890,6 @@ class ProviderRuntime:
                 )
 
         return report
-
-    def _token_getter(
-        self,
-        connection: ConnectionRef,
-        connection_config: ConnectionConfig,
-        account_id: str | None,
-    ) -> TokenGetter:
-        provider_id = connection.provider_id
-        if connection_config.type == "external":
-            return StaticTokenGetter("")
-        resolved_connection_id = (
-            f"{provider_id}:{connection_config.id}:{account_id}"
-            if account_id is not None
-            else connection.connection_id
-        )
-        if connection_config.type in {"none", "api_key"}:
-            return StaticTokenGetter(
-                self._credentials.get_credentials(provider_id, resolved_connection_id)
-            )
-        if connection_config.type == "oauth":
-            if connection_config.oauth is None:
-                return StaticTokenGetter(
-                    self._credentials.get_credentials(provider_id, resolved_connection_id)
-                )
-            resolved_account_id = account_id
-            if resolved_account_id is None:
-                resolved_account_id = self._credentials.resolve_account_id(
-                    provider_id,
-                    connection_config.id,
-                )
-            return OAuthTokenGetter(
-                self._token_store,
-                Account(provider_id, connection_config.id, resolved_account_id),
-                connection_config.oauth,
-            )
-        raise ConfigError(
-            f"Unknown connection type '{connection_config.type}' for provider '{provider_id}' "
-            f"connection '{connection_config.id}'"
-        )
 
     @staticmethod
     def _connection_config(

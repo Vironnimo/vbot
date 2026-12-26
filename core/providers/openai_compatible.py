@@ -16,22 +16,8 @@ from typing import TYPE_CHECKING, Any, Self, override
 
 import httpx
 
-from core.models.models import Capabilities, Model, ReasoningCapabilities
-from core.providers._chat_completions_catalog import (
-    INPUT_MODALITY_KEYS,
-    OUTPUT_MODALITY_KEYS,
-    _has_image_modality,
-    _positive_int,
-    _read_first_optional_int,
-    _read_first_optional_string_tuple,
-    _read_json_flag,
-    _read_non_empty_string,
-    _read_optional_mapping,
-    _read_optional_non_empty_string,
-    _read_optional_string_set,
-    _read_tools_flag,
-    _supports_reasoning,
-)
+from core.models.models import Model
+from core.providers._chat_completions_catalog import normalize_chat_model as _normalize_chat_model
 from core.providers._chat_completions_constants import (
     _OPENAI_STREAM_REASONING_FIELD_SEEN_STATE_KEY,
     _OPENAI_STREAM_REASONING_FIELDS_STATE_KEY,
@@ -69,9 +55,13 @@ from core.providers._chat_completions_wire import (
     _openai_response_message,
     _selected_thinking_effort,
     _to_openai_assistant_message,
-    _to_openai_message,
+    _to_openai_input_message,
     _to_openai_user_content_part,
 )
+from core.providers._chat_completions_wire import (
+    apply_assistant_replay as _apply_assistant_replay,
+)
+from core.providers._context_limits import positive_token_count as _positive_int
 from core.providers._tool_calls import WIRE_TOOL_CALL_ID_PROFILES, normalize_tool_call_ids
 from core.providers._wire_learning import (
     execute_learning_from_rejections,
@@ -80,7 +70,6 @@ from core.providers._wire_learning import (
 from core.providers.adapter import (
     ModelLookup,
     ProviderAdapter,
-    neutralize_system_reminder_tags,
     project_tool_result_content_fallbacks,
     resolve_request_input_budget,
 )
@@ -110,7 +99,6 @@ from core.providers.providers import (
 from core.providers.reasoning import (
     REASONING_INTENT_OFF,
     REASONING_REPLAY_FIDELITY_META_ONLY,
-    REASONING_REPLAY_FIDELITY_READABLE_ONLY,
     ReasoningIntent,
     ReasoningReplayFidelity,
     remove_reasoning_kwargs,
@@ -240,48 +228,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
     ) -> Model:
         """Normalize a standard OpenAI-compatible ``/models`` entry."""
 
-        architecture = _read_optional_mapping(raw, "architecture")
-        top_provider = _read_optional_mapping(raw, "top_provider")
-        supported_parameters = _read_optional_string_set(raw, "supported_parameters")
-        input_modalities = _read_first_optional_string_tuple(
-            (architecture, raw), INPUT_MODALITY_KEYS
-        )
-        output_modalities = _read_first_optional_string_tuple(
-            (architecture, raw), OUTPUT_MODALITY_KEYS
-        )
-        json_mode = _read_json_flag(raw, top_provider, architecture, supported_parameters)
-
-        model_id = _read_non_empty_string(raw, "id")
-        name = _read_optional_non_empty_string(raw, "name") or model_id
-
-        return Model(
-            model_id=model_id,
-            name=name,
-            capabilities=Capabilities(
-                vision=_has_image_modality(raw, architecture),
-                tools=_read_tools_flag(raw, top_provider, architecture) is not False,
-                json_mode=json_mode is True,
-                reasoning=ReasoningCapabilities(
-                    supported=_supports_reasoning(
-                        raw,
-                        top_provider,
-                        architecture,
-                        supported_parameters,
-                    ),
-                ),
-                input_modalities=input_modalities,
-                output_modalities=output_modalities or ("text",),
-                supported_parameters=tuple(supported_parameters),
-            ),
-            # A window-less endpoint leaves this ``None`` (honest "unknown") —
-            # never a fake ``0`` masquerading as a discovered fact. The read-side
-            # default chain (``resolve_context_window``) fills the gap at use time.
-            context_window=_read_first_optional_int(raw, CONTEXT_WINDOW_KEYS)
-            or _read_first_optional_int(architecture, CONTEXT_WINDOW_KEYS),
-            max_output_tokens=_read_first_optional_int(top_provider, MAX_OUTPUT_TOKEN_KEYS)
-            or _read_first_optional_int(raw, MAX_OUTPUT_TOKEN_KEYS)
-            or _read_first_optional_int(architecture, MAX_OUTPUT_TOKEN_KEYS),
-        )
+        return _normalize_chat_model(raw)
 
     async def _build_headers(self) -> dict[str, str]:
         """Build request headers; keyless connections contribute no auth header."""
@@ -403,62 +350,13 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         profile: WireProfile,
         fidelity: ReasoningReplayFidelity,
     ) -> dict[str, Any]:
-        """Convert an internal assistant message to its wire representation.
-
-        Serialization carries exactly one reasoning class per the adapter's
-        declared :meth:`reasoning_replay_fidelity`: opaque meta when the turn
-        captured it and the declaration allows meta, otherwise the readable
-        text — never both. The readable text rides in the wire profile's
-        ``replay.history_field``; a wire without one never receives readable
-        reasoning. With ``replay.echo_empty_on_tool_calls`` a Tool-call turn
-        that carries no readable reasoning gets an empty carrier.
-        """
         wire = _to_openai_assistant_message(
             message,
             escape_rfl_parameter_end=(
                 profile.request.options.get("escape_rfl_parameter_end") is True
             ),
         )
-        reasoning_meta = message.get("reasoning_meta")
-        if fidelity != REASONING_REPLAY_FIDELITY_READABLE_ONLY and isinstance(
-            reasoning_meta, Mapping
-        ):
-            chunks = reasoning_meta.get("content_chunks")
-            if isinstance(chunks, list) and all(isinstance(item, Mapping) for item in chunks):
-                wire["content"] = [
-                    {
-                        **item,
-                        "refusal": neutralize_system_reminder_tags(item["refusal"]),
-                    }
-                    if item.get("type") == "refusal" and isinstance(item.get("refusal"), str)
-                    else dict(item)
-                    for item in chunks
-                ]
-                return wire
-        replay = profile.replay
-        carrier = replay.history_field
-        if fidelity == REASONING_REPLAY_FIDELITY_META_ONLY or carrier is None:
-            # Strict/block-shaped wires never take a top-level readable field.
-            return wire
-
-        reasoning = message.get("reasoning")
-        readable = isinstance(reasoning, str) and bool(reasoning)
-        if fidelity == REASONING_REPLAY_FIDELITY_READABLE_ONLY:
-            # Wires with no meta class; stray meta keys are stripped defensively.
-            for key in OPENAI_REASONING_META_KEYS:
-                wire.pop(key, None)
-            if readable:
-                wire[carrier] = reasoning
-        elif readable and not any(key in wire for key in OPENAI_REASONING_META_KEYS):
-            # ``meta_preferred``: meta supersedes duplicated plaintext
-            # (OpenRouter's documented contract); readable text stays the
-            # lossless fallback only when no meta was captured.
-            wire[carrier] = reasoning
-        if replay.echo_empty_on_tool_calls and wire.get("tool_calls"):
-            # Some backends reject a historical Tool Call without the carrier,
-            # also when the Model produced no reasoning for it.
-            wire.setdefault(carrier, "")
-        return wire
+        return _apply_assistant_replay(wire, message, profile=profile, fidelity=fidelity)
 
     def _format_messages(
         self, messages: Sequence[Mapping[str, Any]], model_id: str, profile: WireProfile
@@ -471,17 +369,8 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                 wire.append(
                     self._format_assistant_message(message, profile=profile, fidelity=fidelity)
                 )
-            elif message.get("role") == "user" and isinstance(message.get("content"), list):
-                wire.append(
-                    {
-                        "role": "user",
-                        "content": [
-                            self._format_user_content_part(part) for part in message["content"]
-                        ],
-                    }
-                )
             else:
-                wire.append(_to_openai_message(message))
+                wire.append(_to_openai_input_message(message, self._format_user_content_part))
         return wire
 
     def _format_user_content_part(self, part: Any) -> dict[str, Any]:
@@ -649,10 +538,9 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             explicit_value = _positive_int(request_kwargs.get(key))
             if explicit_value is not None:
                 explicit_values.append(explicit_value)
+            else:
+                request_kwargs.pop(key, None)
         explicit_limit = min(explicit_values) if explicit_values else None
-        for key in OUTPUT_LIMIT_PARAMETER_NAMES:
-            if key in request_kwargs and _positive_int(request_kwargs[key]) is None:
-                request_kwargs.pop(key)
 
         tools = request_kwargs.get("tools")
         tool_definitions = tools if isinstance(tools, list) else None

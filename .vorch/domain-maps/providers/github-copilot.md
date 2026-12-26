@@ -15,7 +15,7 @@ GitHub Copilot provider with OAuth Device Flow, endpoint-aware runtime policy, a
 
 - Device Flow scope is `read:user` using GitHub's standard device-code endpoint.
 - After GitHub OAuth, vBot exchanges the GitHub OAuth token for a Copilot API token with `Authorization: Bearer <github_oauth_token>`, `Accept: application/json`, `Copilot-Integration-Id: vscode-chat`, and the minimum current client gate `Editor-Version: vscode/1.128.0`.
-- `TokenStore` persists the Copilot API token as `access_token`, expiry as `expires_at`, and the GitHub OAuth token in `extra.github_oauth_token` so `OAuthTokenGetter` can refresh by repeating the Copilot token exchange. Numeric Unix and ISO-8601 exchange expiries are accepted.
+- `TokenStore` persists the Copilot API token as `access_token`, expiry as `expires_at`, and the GitHub OAuth token in `extra.github_oauth_token` so `OAuthTokenGetter` can refresh by repeating the Copilot token exchange. Login and refresh use the same exchange request and decoder in `token_getter.py`. Both require a nonempty string token and accept numeric Unix and ISO-8601 exchange expiries.
 - Token exchange can return an Account-specific `endpoints.api`. vBot stores only a validated official HTTPS GitHub Copilot/GHE endpoint as `extra.copilot_api_endpoint`, with the exchanged token's `proxy-ep` as fallback. Adapter construction and Connection-scoped discovery each read the endpoint for the Account already chosen for the token getter, even if a default Account becomes available in the meantime. Discovery reads it after the getter refreshes an expiring token. Enterprise and proxied Accounts require this endpoint. An untrusted host is ignored.
 - Do not use GitHub's older `Authorization: token ...` scheme for Copilot exchange.
 

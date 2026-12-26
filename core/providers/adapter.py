@@ -8,18 +8,28 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import ipaddress
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, tzinfo
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast, runtime_checkable
 from typing import Protocol as TypingProtocol
-from urllib.parse import urlparse
 
 from core.models.models import Model
+from core.providers._context_limits import positive_token_count
+from core.providers._request_context import (
+    RequestContextText,
+    estimate_wire_request_input_tokens,
+    is_request_context_message,
+    message_has_image_input,
+    message_image_sizes,
+    request_input_budget,
+    resolve_request_input_budget,
+    session_request_context,
+)
+from core.providers._request_context import current_image_upload as current_image_upload
+from core.providers._request_context import is_local_provider_base_url as is_local_provider_base_url
+from core.providers._request_context import recoverable_body_limit as recoverable_body_limit
+from core.providers._request_context import request_body_recovery as request_body_recovery
 from core.providers._tool_calls import (
     ANTHROPIC_MESSAGES_TOOL_CALL_ID_PROFILE,
     INVALID_TOOL_CALL_NAME,
@@ -53,7 +63,7 @@ from core.providers.http import (
     RequestBodyEncoding,
     classify_http_status,
 )
-from core.providers.providers import RequestInput, curated_output_limit
+from core.providers.providers import curated_output_limit
 from core.providers.reasoning import (
     ReasoningIntent,
     ReasoningReplayFidelity,
@@ -202,192 +212,6 @@ def _cancel_late_close(task: asyncio.Task[None]) -> None:
     _LATE_CLOSES.add(task)
     task.add_done_callback(finished)
     task.cancel()
-
-
-class RequestContextText(str):
-    """Content of a user-role request message that Chat renders as context, not a user turn.
-
-    Chat marks the System Reminders and quoted Channel observations it renders
-    from Session notes with this type, so an Adapter can tell them from the
-    user's own messages (GitHub Copilot's ``x-initiator``). Every string
-    operation returns a plain ``str``, so content rewritten after rendering
-    loses the mark and counts as a user turn again.
-    """
-
-    __slots__ = ()
-
-
-def is_request_context_message(message: Mapping[str, Any]) -> bool:
-    """Return whether ``message`` is Chat-rendered context rather than a user turn."""
-
-    return message.get("role") == "user" and isinstance(message.get("content"), RequestContextText)
-
-
-@dataclass
-class _BodyRecovery:
-    model: str
-    limit: int | None
-    task: asyncio.Task[Any] | None
-    upload: ImageUploadCheck | None
-
-
-_BODY_RECOVERY: ContextVar[_BodyRecovery | None] = ContextVar(
-    "provider_body_recovery", default=None
-)
-
-
-@contextmanager
-def request_body_recovery(
-    model_id: str, limit: int | None, *, upload: ImageUploadCheck | None = None
-) -> Iterator[None]:
-    scoped = _BodyRecovery(model_id, limit, asyncio.current_task() if upload else None, upload)
-    with _BODY_RECOVERY.set(scoped):
-        try:
-            yield
-        finally:
-            # Socket timers and background Tools can outlive the dispatch.
-            # Their inherited context must not keep the Run or its images alive.
-            scoped.upload = None
-            scoped.task = None
-
-
-def recoverable_body_limit(model_id: str) -> int | None:
-    scoped = _BODY_RECOVERY.get()
-    return scoped.limit if scoped and scoped.model == model_id else None
-
-
-def current_image_upload() -> ImageUploadCheck | None:
-    scoped = _BODY_RECOVERY.get()
-    if scoped and scoped.upload and scoped.task is asyncio.current_task():
-        return scoped.upload
-    return None
-
-
-_REQUEST_INPUT_BUDGET: ContextVar[tuple[str, RequestInput] | None] = ContextVar(
-    "provider_request_input_budget", default=None
-)
-
-
-@contextmanager
-def request_input_budget(model_id: str, request_input: RequestInput) -> Iterator[None]:
-    """Scope Chat's complete Context projection to one send, including inner wire routing.
-
-    The projection keeps its measured and estimated parts apart, so the
-    Adapter's output clamp applies the estimation margin to the estimated part
-    only. This local budget never enters request kwargs or a Provider payload.
-    """
-    with _REQUEST_INPUT_BUDGET.set((model_id, request_input)):
-        yield
-
-
-def resolve_request_input_budget(
-    model_id: str, local_estimate: int | Callable[[], int]
-) -> RequestInput:
-    """Use the scoped projection, else a local estimate evaluated only when needed."""
-    budget = _REQUEST_INPUT_BUDGET.get()
-    if budget is not None and budget[0] == model_id:
-        return budget[1]
-    return RequestInput.estimate(local_estimate() if callable(local_estimate) else local_estimate)
-
-
-def message_has_image_input(message: Mapping[str, Any]) -> bool:
-    """Whether the request includes an image block in User input or Tool results."""
-    return next(message_image_sizes(message), None) is not None
-
-
-def message_image_sizes(message: Mapping[str, Any]) -> Iterator[int]:
-    """Base64 length of each Chat image, zero for blocks without inline data."""
-    role = message.get("role")
-    if role == "user":
-        blocks = message.get("content")
-    elif role == "tool":
-        blocks = message.get(TOOL_RESULT_CONTENT_BLOCKS_FIELD)
-    else:
-        return
-    if not isinstance(blocks, list):
-        return
-    for block in blocks:
-        if not isinstance(block, Mapping):
-            continue
-        kind = block.get("type")
-        if kind in ("image", "image_url", "input_image") or (
-            kind == "media" and str(block.get("media_type", "")).startswith("image/")
-        ):
-            data = block.get("base64")
-            yield len(data) if isinstance(data, str) else 0
-
-
-def estimate_wire_request_input_tokens(
-    adapter: Any,
-    messages: Sequence[Mapping[str, Any]],
-    *,
-    model_id: str,
-    tools: Sequence[Mapping[str, Any]] | None = None,
-) -> int:
-    """Estimate one wire request, retaining the generic fallback for test doubles.
-
-    Production Adapters inherit :meth:`ProviderAdapter.estimate_request_input_tokens`.
-    The fallback keeps lightweight duck-typed Adapters used by integration
-    seams on the established Chat Completions estimate until they implement the
-    richer Adapter contract.
-    """
-
-    from core.utils.tokens import estimate_request_input_tokens, split_reported_reasoning
-
-    # Replayed reasoning with a reported count costs that count on every wire.
-    messages, reported = split_reported_reasoning(messages)
-    estimator = getattr(adapter, "estimate_request_input_tokens", None)
-    if callable(estimator):
-        estimated = estimator(messages, model_id=model_id, tools=tools)
-        if isinstance(estimated, int) and not isinstance(estimated, bool) and estimated >= 0:
-            return estimated + reported
-
-    estimated, _ = estimate_request_input_tokens(messages, tools, model_id=model_id)
-    return estimated + reported
-
-
-def is_local_provider_base_url(base_url: str | None) -> bool:
-    """Whether a provider base URL points at a loopback or private-network host.
-
-    Local inference servers (Ollama, llama.cpp, vLLM) answer from such hosts.
-    Matches ``localhost`` and ``*.localhost`` / ``*.local`` names plus loopback,
-    RFC1918 private, and link-local IP literals.
-    """
-    if not base_url:
-        return False
-    host = urlparse(base_url).hostname
-    if not host:
-        return False
-    host = host.lower()
-    if host == "localhost" or host.endswith((".localhost", ".local")):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return address.is_loopback or address.is_private or address.is_link_local
-
-
-def session_request_context(
-    adapter: ProviderAdapter,
-    address: SessionAddress,
-    *,
-    working_project_id: str | None,
-    lineage_id: str,
-    generation_id: str | None,
-    kind: Literal["chat", "compaction"],
-) -> JsonObject:
-    """Build Chat or Compaction request options on the selected Adapter's cache route."""
-    return adapter.request_context_kwargs(
-        agent_id=address.agent_id,
-        session_id=address.session_id,
-        project_id=address.project_id,
-        prompt_cache_affinity_id=adapter.request_cache_affinity(
-            lineage_id, address, working_project_id=working_project_id
-        ),
-        session_generation_id=generation_id,
-        request_kind=kind,
-    )
 
 
 @runtime_checkable
@@ -694,8 +518,12 @@ class ProviderAdapter(ABC):
         return False
 
     # ------------------------------------------------------------------
-    # Reasoning render description
+    # Model limits and request policy
     # ------------------------------------------------------------------
+
+    def _lookup_model_limits(self, model_id: str) -> Model | None:
+        lookup = getattr(self, "_model_lookup", None)
+        return lookup(model_id.split("::", 1)[0]) if lookup is not None else None
 
     def _model_max_output_tokens(self, model_id: str) -> int | None:
         """The model's catalog output ceiling, or ``None`` when it is unknown.
@@ -705,34 +533,14 @@ class ProviderAdapter(ABC):
         namespaces) overrides this.
         """
 
-        lookup = getattr(self, "_model_lookup", None)
-        if lookup is None:
-            return None
-        model = lookup(model_id.split("::", 1)[0])
-        if model is None:
-            return None
-        ceiling = model.max_output_tokens
-        if isinstance(ceiling, int) and not isinstance(ceiling, bool) and ceiling > 0:
-            return ceiling
-        return None
+        model = self._lookup_model_limits(model_id)
+        return positive_token_count(model.max_output_tokens) if model is not None else None
 
     def _model_context_window(self, model_id: str) -> int | None:
         """The Model's catalog context window, or ``None`` when unknown."""
 
-        lookup = getattr(self, "_model_lookup", None)
-        if lookup is None:
-            return None
-        model = lookup(model_id.split("::", 1)[0])
-        if model is None:
-            return None
-        context_window = model.context_window
-        if (
-            isinstance(context_window, int)
-            and not isinstance(context_window, bool)
-            and context_window > 0
-        ):
-            return context_window
-        return None
+        model = self._lookup_model_limits(model_id)
+        return positive_token_count(model.context_window) if model is not None else None
 
     def reported_context_window(self, model_id: str) -> int | None:
         """The Context window the Provider reported for ``model_id`` on this Connection.
