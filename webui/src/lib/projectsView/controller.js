@@ -305,7 +305,19 @@ export function createProjectsController({
     );
   }
 
+  function sameProjectLocation(previous, next) {
+    return (
+      previous &&
+      next &&
+      previous.project_id === next.project_id &&
+      previous.cwd === next.cwd &&
+      previous.ssh_directory?.host === next.ssh_directory?.host
+    );
+  }
+
   function applyProjectList(list) {
+    const previous = selectedProject();
+    const autoLoadDraft = state.autoLoadDraft;
     publishProjectList(list);
     const projectId = resolveProjectId(targetProjectId());
     if (projectId) {
@@ -313,6 +325,10 @@ export function createProjectsController({
         projectId === state.selectedProjectId ? state.expandedMembers : {};
       selectProject(projectId);
       state.expandedMembers = expandedMembers;
+      // A typed additional file is only a path draft until Enter. A list
+      // refresh may keep it only for the repository it belongs to.
+      if (sameProjectLocation(previous, selectedProject()))
+        state.autoLoadDraft = autoLoadDraft;
     } else {
       clearSelectedProject();
     }
@@ -362,6 +378,31 @@ export function createProjectsController({
     }
   }
 
+  // Opening or rescanning a Project can discover and persist new Sources.
+  // Keep the editor and its saved baseline in step with the scan, including
+  // any Sources appended while the user was editing the ordered list.
+  function adoptScannedProject(record) {
+    const current = selectedProject();
+    if (state.editSaving || !sameProjectLocation(current, record)) return;
+    const fresh = normalizeProject(record);
+    current.cwd_exists = fresh.cwd_exists;
+    current.instruction_status = fresh.instruction_status;
+    const previous = JSON.stringify(current.sources);
+    if (JSON.stringify(fresh.sources) === previous) return;
+    const draft = state.editForm.sources;
+    if (JSON.stringify(draft) === previous) {
+      state.editForm.sources = fresh.sources.map((source) => ({ ...source }));
+    } else {
+      const known = new Set(
+        [...current.sources, ...draft].map((source) => source.id),
+      );
+      for (const source of fresh.sources) {
+        if (!known.has(source.id)) draft.push({ ...source });
+      }
+    }
+    current.sources = fresh.sources;
+  }
+
   async function loadScan(projectId, { refresh = false } = {}) {
     const requestId = ++scanRequestId;
     state.scanLoading = true;
@@ -371,6 +412,7 @@ export function createProjectsController({
       if (!active || requestId !== scanRequestId) {
         return false;
       }
+      adoptScannedProject(result?.project);
       applyScan(result?.scan ?? null);
       return true;
     } catch (error) {

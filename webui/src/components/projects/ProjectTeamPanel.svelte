@@ -787,17 +787,19 @@
             </li>
           {/each}
         </ul>
-        {#if projectsState.shadowedTeam.length}
-          <details>
-            <summary>{t('projects.team.shadowed')}</summary>
-            <ul>
-              {#each projectsState.shadowedTeam as member (`${member.source_path}:${member.agent_id}`)}<li
-                >
-                  {member.display_name} · {member.source} · {member.source_path}
-                </li>{/each}
-            </ul>
-          </details>
-        {/if}
+      {/if}
+      {#if !projectsState.scanLoading && projectsState.shadowedTeam.length}
+        <details>
+          <summary>{t('projects.team.shadowed')}</summary>
+          <ul>
+            <!-- Different names in one file can resolve to the same Agent id. -->
+            {#each projectsState.shadowedTeam as member (member)}
+              <li>
+                {member.display_name} · {member.source} · {member.source_path}
+              </li>
+            {/each}
+          </ul>
+        </details>
       {/if}
 
       <div class="s-group">
