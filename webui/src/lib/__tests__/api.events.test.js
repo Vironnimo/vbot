@@ -181,8 +181,9 @@ describe('subscribeRunEvents()', () => {
 describe('subscribeServerEvents()', () => {
   it('connects /ws with the window presence identity and parses JSON events', () => {
     const onEvent = vi.fn();
+    const onClose = vi.fn();
     const connection = subscribeServerEvents(
-      { onEvent },
+      { onEvent, onClose },
       { WebSocket: MockWebSocket, baseUrl: BASE_URL },
     );
 
@@ -192,11 +193,15 @@ describe('subscribeServerEvents()', () => {
     connection.close(1000, 'done');
     connection.close(1000, 'done');
 
+    connection.socket.emit('close', { code: 1000 });
+    connection.socket.emit('message', { data: '{}' });
+
     const url = new URL(connection.socket.url);
     expect(`${url.origin}${url.pathname}`).toBe('wss://localhost:8420/ws');
     expect(url.searchParams.get('connection_id')).toBeTruthy();
     expect(url.searchParams.get('accessor')).toBe('browser');
-    expect(onEvent).toHaveBeenCalledWith(
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onEvent).toHaveBeenCalledExactlyOnceWith(
       { type: 'run_started' },
       expect.any(Object),
     );

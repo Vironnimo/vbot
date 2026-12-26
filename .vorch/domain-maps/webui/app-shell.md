@@ -130,7 +130,7 @@ Places per view (details with each view's map):
 
 ## Server connection and events
 
-For a recovery close of the app-wide WebSocket, keep the close listener installed so reconnect scheduling runs. `lib/connectionState.js` closes the underlying socket for this reason. The wrapper's `close()` removes listeners for an intentional disconnect. An access-loss close hands recovery to the gate (Access gate above).
+For App, Logs and Terminal JSON sockets, `lib/api/events.js` removes listeners on an intentional wrapper `close()`. To recover a stalled app connection, `lib/connectionState.js` calls `socket.close()` directly so the close listener can schedule a reconnect. An access-loss close hands recovery to the gate (Access gate above).
 
 The latest hello owns the pending WebUI build check. A slower response for an earlier hello or a page already torn down cannot change the reload notice or the remembered running version. Startup and Contribution Settings reads share the App setup owner's freshness guard, and Settings, Skills and Contribution saves supersede outstanding reads.
 

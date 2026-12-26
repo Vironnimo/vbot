@@ -160,12 +160,7 @@ export function subscribeRunEvents(sseUrl, handlers = {}, options = {}) {
 }
 
 export function subscribeServerEvents(handlers = {}, options = {}) {
-  const WebSocketClass = options.WebSocket ?? globalThis.WebSocket;
-  if (typeof WebSocketClass !== 'function') {
-    throw new ApiClientError(RPC_ERROR_NETWORK, 'WebSocket is not available');
-  }
-
-  const socket = new WebSocketClass(
+  const { close, socket } = subscribeJsonSocket(handlers, options, () =>
     buildWebSocketUrl(
       options.path ?? WEBSOCKET_ENDPOINT,
       options.baseUrl,
@@ -177,54 +172,12 @@ export function subscribeServerEvents(handlers = {}, options = {}) {
       options.accessor ?? resolveAccessorType(),
     ),
   );
-  const cleanupCallbacks = [];
-  let closed = false;
-
-  addListener(socket, 'open', handlers.onOpen, cleanupCallbacks);
-  addListener(socket, 'error', handlers.onError, cleanupCallbacks);
-  addListener(socket, 'close', reportClosedSocket, cleanupCallbacks);
-  addListener(socket, 'close', handlers.onClose, cleanupCallbacks);
-  addListener(
-    socket,
-    'message',
-    (event) => {
-      const parsed = parseJsonEventData(
-        event.data,
-        WEBSOCKET_ERROR_RESPONSE,
-        'WebSocket event data must be JSON',
-      );
-      if (parsed instanceof ApiClientError) {
-        handlers.onError?.(parsed, event);
-        return;
-      }
-      handlers.onEvent?.(parsed, event);
-    },
-    cleanupCallbacks,
-  );
-
-  const close = (code, reason) => {
-    if (closed) {
-      return;
-    }
-    closed = true;
-    for (const cleanup of cleanupCallbacks) {
-      cleanup();
-    }
-    socket.close(code, reason);
-  };
-
   return { close, socket };
 }
 
 export function subscribeLogEvents(file, handlers = {}, options = {}) {
   requireNonEmptyString(file, 'Log file must be a non-empty string');
-
-  const WebSocketClass = options.WebSocket ?? globalThis.WebSocket;
-  if (typeof WebSocketClass !== 'function') {
-    throw new ApiClientError(RPC_ERROR_NETWORK, 'WebSocket is not available');
-  }
-
-  const socket = new WebSocketClass(
+  const { close, socket } = subscribeJsonSocket(handlers, options, () =>
     buildWebSocketUrlWithParams(
       options.path ?? LOGS_WEBSOCKET_ENDPOINT,
       options.baseUrl,
@@ -234,42 +187,6 @@ export function subscribeLogEvents(file, handlers = {}, options = {}) {
       },
     ),
   );
-  const cleanupCallbacks = [];
-  let closed = false;
-
-  addListener(socket, 'open', handlers.onOpen, cleanupCallbacks);
-  addListener(socket, 'error', handlers.onError, cleanupCallbacks);
-  addListener(socket, 'close', reportClosedSocket, cleanupCallbacks);
-  addListener(socket, 'close', handlers.onClose, cleanupCallbacks);
-  addListener(
-    socket,
-    'message',
-    (event) => {
-      const parsed = parseJsonEventData(
-        event.data,
-        WEBSOCKET_ERROR_RESPONSE,
-        'WebSocket event data must be JSON',
-      );
-      if (parsed instanceof ApiClientError) {
-        handlers.onError?.(parsed, event);
-        return;
-      }
-      handlers.onEvent?.(parsed, event);
-    },
-    cleanupCallbacks,
-  );
-
-  const close = (code, reason) => {
-    if (closed) {
-      return;
-    }
-    closed = true;
-    for (const cleanup of cleanupCallbacks) {
-      cleanup();
-    }
-    socket.close(code, reason);
-  };
-
   return { close, socket };
 }
 
@@ -280,15 +197,41 @@ export function subscribeTerminalEvents(
 ) {
   requireNonEmptyString(terminalId, 'Terminal id must be a non-empty string');
 
+  const { close, socket, isOpen } = subscribeJsonSocket(
+    handlers,
+    options,
+    () => {
+      const path = `${options.path ?? TERMINALS_WEBSOCKET_ENDPOINT}/${encodeURIComponent(terminalId)}`;
+      return buildWebSocketUrlWithParams(path, options.baseUrl);
+    },
+    'Terminal WebSocket event data must be JSON',
+  );
+
+  // Operator requests (`input`, `resize`) travel over the same socket, in
+  // order. Returns false when the socket is not open; nothing was sent.
+  const send = (message) => {
+    if (!isOpen()) {
+      return false;
+    }
+    socket.send(JSON.stringify(message));
+    return true;
+  };
+
+  return { close, send, socket };
+}
+
+function subscribeJsonSocket(
+  handlers,
+  options,
+  buildUrl,
+  invalidJsonMessage = 'WebSocket event data must be JSON',
+) {
   const WebSocketClass = options.WebSocket ?? globalThis.WebSocket;
   if (typeof WebSocketClass !== 'function') {
     throw new ApiClientError(RPC_ERROR_NETWORK, 'WebSocket is not available');
   }
 
-  const path = `${options.path ?? TERMINALS_WEBSOCKET_ENDPOINT}/${encodeURIComponent(terminalId)}`;
-  const socket = new WebSocketClass(
-    buildWebSocketUrlWithParams(path, options.baseUrl),
-  );
+  const socket = new WebSocketClass(buildUrl());
   const cleanupCallbacks = [];
   let closed = false;
 
@@ -303,7 +246,7 @@ export function subscribeTerminalEvents(
       const parsed = parseJsonEventData(
         event.data,
         WEBSOCKET_ERROR_RESPONSE,
-        'Terminal WebSocket event data must be JSON',
+        invalidJsonMessage,
       );
       if (parsed instanceof ApiClientError) {
         handlers.onError?.(parsed, event);
@@ -325,17 +268,8 @@ export function subscribeTerminalEvents(
     socket.close(code, reason);
   };
 
-  // Operator requests (`input`, `resize`) travel over the same socket, in
-  // order. Returns false when the socket is not open; nothing was sent.
-  const send = (message) => {
-    if (closed || socket.readyState !== WEBSOCKET_OPEN) {
-      return false;
-    }
-    socket.send(JSON.stringify(message));
-    return true;
-  };
-
-  return { close, send, socket };
+  const isOpen = () => !closed && socket.readyState === WEBSOCKET_OPEN;
+  return { close, socket, isOpen };
 }
 
 const WEBSOCKET_OPEN = 1;
