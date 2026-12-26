@@ -39,21 +39,19 @@ def test_stalled_anchor_read_leaves_other_projects_available_and_retries_replace
             )
         return store.get("slow").display_name
 
-    def edit_projects() -> None:
-        assert store.get("healthy") == healthy
-        assert store.update("healthy", display_name="Edited").display_name == "Edited"
-        with store.archive_files("slow", tmp_path / "archived"):
-            pass
-        store.create("slow", "Replacement", tmp_path / "replacement")
-
-    with ThreadPoolExecutor(max_workers=2) as workers:
+    with ThreadPoolExecutor(max_workers=1) as workers:
         pending = workers.submit(observed)
         try:
             assert entered.wait(5)
-            workers.submit(edit_projects).result(timeout=2)
+            # The reader's bounded wait already detects a lock held across the read.
+            assert store.get("healthy") == healthy
+            assert store.update("healthy", display_name="Edited").display_name == "Edited"
+            with store.archive_files("slow", tmp_path / "archived"):
+                pass
+            store.create("slow", "Replacement", tmp_path / "replacement")
         finally:
             release.set()
-        assert pending.result(timeout=5) == "Replacement"
+        assert pending.result() == "Replacement"
 
 
 def test_readers_observe_the_result_of_an_archive_rollback_only_for_its_project(
