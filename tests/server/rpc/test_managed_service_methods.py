@@ -22,6 +22,7 @@ from server.rpc.methods import METHODS
 class ServiceStub:
     def __init__(self):
         self.record = {"state": "idle", "installed": False, "port": 18888}
+        self.plan_id = "reviewed"
         self.execute_effect = lambda: None
 
     def read(self):
@@ -32,13 +33,15 @@ class ServiceStub:
         self.record = deepcopy(record)
 
     def status(self, *, active=False):
-        return {**self.record, "plan": {"id": "reviewed"}, "active": active}
+        return {**self.record, "plan": {"id": self.plan_id}, "active": active}
 
     def admit(self, action, *, plan_id, allow_prerequisites):
         self.record.update(action=action, state="running")
 
-    def execute(self, action, *, allow_prerequisites):
+    def execute(self, action, *, plan_id, allow_prerequisites):
         self.execute_effect()
+        if action in {"install", "update"} and plan_id != self.plan_id:
+            raise ActionRequiredError("The runtime target changed")
         self.record["installed"] = action != "remove"
         return self.url(self.record) if action != "remove" else None
 
@@ -108,7 +111,7 @@ async def test_managed_service_restores_previous_search_only_while_owned(service
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cause", ["search_failed", "selection_changed"])
+@pytest.mark.parametrize("cause", ["search_failed", "selection_changed", "target_changed"])
 async def test_managed_service_does_not_overwrite_search_after_failed_check_or_concurrent_change(
     service_state, cause
 ):
@@ -117,13 +120,19 @@ async def test_managed_service_does_not_overwrite_search_after_failed_check_or_c
     def effect():
         if cause == "search_failed":
             raise ActionRequiredError("The test search failed")
+        if cause == "target_changed":
+            service.plan_id = "another-target"
+            return
         raw["web_search"]["provider"] = "tavily"
 
     service.execute_effect = effect
     result = await apply(state, "install")
     assert result["state"] == "action_required"
     assert not patches
-    assert raw["web_search"]["provider"] == ("brave" if cause == "search_failed" else "tavily")
+    assert raw["web_search"]["provider"] == ("tavily" if cause == "selection_changed" else "brave")
+    if cause == "target_changed":
+        assert result["plan"]["id"] == "another-target"
+        assert not result["installed"]
 
 
 @pytest.mark.asyncio
