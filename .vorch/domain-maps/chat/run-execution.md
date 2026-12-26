@@ -12,7 +12,7 @@ Runtime builds one `core/chat/chat.py::ChatLoop` for interactive, RPC, Automatio
 
 `_agentic_progression.py` drives Model and Tool steps. `_model_step.py` prepares Model input and Assistant persistence, `_step_outcomes.py` handles outcomes and `_tool_results.py` commits ordered Results and cancellation settlement. `_request_epoch.py` folds epoch inputs. `_request_tool_catalog.py` owns catalog measurement, Model-route gates, contracts and pins. See `chat/request-building.md` for prompt and history assembly.
 
-One `WireRequestRunner` per loop handles streaming. `_stream_events.py` schedules visible deltas and `_stream_response.py` consumes and finalizes each attempt (`providers.md` -> Interfaces). One `CompactionRunCoordinator` handles manual and automatic Compaction through `ChatCompactionHost` and public Chat projections (`compaction.md` -> Overview).
+One `WireRequestRunner` per loop handles streaming. `_stream_events.py` schedules visible deltas and `_stream_response.py` consumes and finalizes each attempt (`providers.md` -> Interfaces). One `CompactionRunCoordinator` handles manual and automatic Compaction through `ChatCompactionHost` and public Chat projections (`compaction.md` -> Overview). `_manual_compaction.py` materializes the manual request. `_compaction_epoch.py` projects the new request and resolves its pins for the host to commit.
 
 `_accessor_inputs.py` stores and restores Accessor input through Sessions and the Run Queue. `_tool_context.py` carries Run authority, pending payloads and acknowledgments. `_tool_registry.py` runs Extension hooks and emits lifecycle events, with `_tool_result_projection.py` validating envelopes, projecting displays and extracting `read_media` artifacts.
 
