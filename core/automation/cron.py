@@ -692,8 +692,8 @@ class CronService:
         return self._clone_job(self._owned_job(job_id, owner))
 
     def reference_jobs(self) -> list[CronJob]:
-        """Include vBot-owned startup work when protecting its Agent, Project and Session."""
-        self._ensure_jobs_loaded(allow_degraded=True)
+        """Include vBot-owned startup work and refuse checks on an unreadable catalog."""
+        self._ensure_jobs_loaded()
         return [self._clone_job(job) for job in self._jobs.values() if job.owner is None]
 
     def can_retry_run(

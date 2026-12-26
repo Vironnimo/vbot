@@ -562,6 +562,8 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
 
     with caplog.at_level(logging.WARNING):
         loaded = service.list_jobs()
+    assert service.catalog_incomplete
+    assert [job.id for job in service.reference_jobs()] == ["job-one"]
     await service.create_job(
         agent_id="agent-two",
         prompt="New job",
@@ -630,6 +632,8 @@ async def test_unreadable_jobs_file_disables_cron_without_overwriting_it(
     assert service.project_occurrences(start, start + timedelta(days=1)).incomplete
     with pytest.raises(CronStorageError, match=message):
         service.list_jobs(owner="factory")
+    with pytest.raises(CronStorageError, match=message):
+        service.reference_jobs()
     with pytest.raises(CronStorageError, match=message):
         await service.create_job(
             agent_id="agent-one",
