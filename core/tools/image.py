@@ -42,8 +42,11 @@ from core.tools._media_failures import (
     refusal_message,
     unavailable_message,
 )
-from core.tools._media_permissions import preflight_generation, prepare_media_output
-from core.tools._permission_preflight import authorize_accesses
+from core.tools._media_permissions import (
+    authorize_media_accesses,
+    preflight_generation,
+    prepare_media_output,
+)
 from core.tools.arguments import optional_string
 from core.tools.contracts import ToolContractError, compile_tool_contract
 from core.tools.tools import (
@@ -392,7 +395,7 @@ async def _preflight_analyze_image(context: ToolContext, arguments: JsonObject) 
         and (address := image_address(item)) is not None
         and not address.casefold().startswith("data:")
     ]
-    await authorize_accesses(
+    await authorize_media_accesses(
         context, [(path, "read", {}) for path in paths], urls, arguments=arguments
     )
 

@@ -9,13 +9,19 @@ from pathlib import Path
 
 from core.permissions import PermissionDenied
 from core.tools._image_inputs import UnusableImageError, preflight_image_paths
-from core.tools._permission_preflight import authorize_paths
+from core.tools._permission_preflight import authorize_accesses
 from core.tools._tool_context import ToolContext
 from core.tools.arguments import optional_string
 from core.tools.contracts import JsonObject, ToolContractError
 from core.utils.workers import OwnerWorkerPools
 
 _OUTPUT_CHECKS = OwnerWorkerPools[Path](name="media_output_permission", max_workers=1)
+# Rechecks run inside the input and output workers' admission guards, so they
+# cannot share their capacity with either operation.
+authorize_media_accesses = partial(
+    authorize_accesses,
+    path_workers=OwnerWorkerPools[Path](name="media_path_permission", max_workers=1),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,9 +58,10 @@ async def preflight_generation(
                 paths.extend(preflight_image_paths([arguments[name]], name))
     except UnusableImageError:
         return
-    await authorize_paths(
+    await authorize_media_accesses(
         context,
         [(output, "write", {}), *((path, "read", {}) for path in paths)],
+        (),
         arguments=arguments,
     )
 

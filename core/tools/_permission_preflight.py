@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -20,15 +21,20 @@ from core.permissions import (
 from core.permissions.commands.commands import CommandPlan, ShellKind
 from core.tools._tool_context import ToolContext
 from core.tools.contracts import JsonObject, ToolContractError
+from core.utils.workers import OwnerWorkerPools
+
+type _PathRequest = tuple[str | Path, PathAccess, Mapping[str, Any]]
+type _PreparedPath = tuple[Path, PathAccess, dict[str, Any], ApprovalRequirement]
 
 
 async def authorize_accesses(
     context: ToolContext,
-    paths: Sequence[tuple[str | Path, PathAccess, Mapping[str, Any]]],
+    paths: Sequence[_PathRequest],
     urls: Sequence[str],
     *,
     arguments: JsonObject,
     by_program: bool = False,
+    path_workers: OwnerWorkerPools[Path] | None = None,
     reason: str = "Permission Rules",
     cwd: Path | None = None,
 ) -> None:
@@ -37,15 +43,31 @@ async def authorize_accesses(
         return
     computer = context.permission_access.computer_id
 
-    def prepare() -> tuple[
-        list[tuple[Path, PathAccess, dict[str, Any], ApprovalRequirement]],
-        list[ApprovalRequirement],
-        PermissionRefusal | None,
-    ]:
-        prepared: list[tuple[Path, PathAccess, dict[str, Any], ApprovalRequirement]] = []
-        pending: list[ApprovalRequirement] = []
-        first_missing: PermissionRefusal | None = None
-        for raw, access, options in paths:
+    workers = (
+        tuple(path_workers.for_owner(context.effective_cwd / raw) for raw, _, _ in paths)
+        if path_workers is not None
+        else ()
+    )
+    prepared: list[_PreparedPath] = []
+    pending: list[ApprovalRequirement] = []
+    first_missing: PermissionRefusal | None = None
+
+    async def check_targets[T](
+        check: Callable[[Sequence[T], Sequence[str]], None], targets: Sequence[T]
+    ) -> None:
+        if not workers:
+            await run_permission_decision(partial(check, targets, urls))
+            return
+        # Keep one approval in argument order, but isolate each potentially stalled
+        # path from other targets and the shared permission decision pool.
+        for worker, target in zip(workers, targets, strict=True):
+            await worker.run(check, (target,), ())
+        if urls:
+            await run_permission_decision(partial(check, (), urls))
+
+    def prepare(requests: Sequence[_PathRequest], addresses: Sequence[str]) -> None:
+        nonlocal first_missing
+        for raw, access, options in requests:
             path = context.path_target(raw, access=access)
             filtered = bool(options.get("filtered", False))
             opts = {
@@ -66,7 +88,7 @@ async def authorize_accesses(
                 first_missing = first_missing or refusal
                 if identity not in pending:
                     pending.append(identity)
-        for url in urls:
+        for url in addresses:
             refusal = context.permission_access.check_url(url, by_program=by_program)
             if refusal is not None:
                 if refusal.reason != "not_permitted":
@@ -76,12 +98,10 @@ async def authorize_accesses(
                 if requirement not in pending:
                     pending.append(requirement)
 
-        return prepared, pending, first_missing
+    await check_targets(prepare, paths)
 
-    prepared, pending, first_missing = await run_permission_decision(prepare)
-
-    def check_prepared() -> None:
-        for path, access, opts, identity in prepared:
+    def check_prepared(targets: Sequence[_PreparedPath], addresses: Sequence[str]) -> None:
+        for path, access, opts, identity in targets:
             identity_opts = (
                 {**opts, "subtree": True, "filtered": True} if identity.filtered else opts
             )
@@ -95,13 +115,13 @@ async def authorize_accesses(
             refusal = context.permission_access.check_path(path, access, **opts)
             if refusal is not None:
                 raise PermissionDenied(refusal)
-        for url in urls:
+        for url in addresses:
             refusal = context.permission_access.check_url(url, by_program=by_program)
             if refusal is not None:
                 raise PermissionDenied(refusal)
 
     async def recheck() -> None:
-        await run_permission_decision(check_prepared)
+        await check_targets(check_prepared, prepared)
 
     if pending:
         if not await context.authorize(pending, reason=reason, arguments=arguments, cwd=cwd):
@@ -113,7 +133,7 @@ async def authorize_accesses(
 
 async def authorize_paths(
     context: ToolContext,
-    accesses: Sequence[tuple[str | Path, PathAccess, Mapping[str, Any]]],
+    accesses: Sequence[_PathRequest],
     *,
     arguments: JsonObject,
     reason: str = "Permission Rules",

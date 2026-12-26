@@ -50,39 +50,54 @@ def photos(tmp_path: Path) -> Path:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["status", "preflight", "recheck"])
 async def test_slow_image_check_allows_another_session_to_analyze(
-    photos: Path, monkeypatch: pytest.MonkeyPatch
+    photos: Path, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
     slow = (photos / "photos" / "cat.png").resolve()
     entered = asyncio.Event()
     release = threading.Event()
+    checking = threading.Event()
     loop = asyncio.get_running_loop()
-    stat = os.stat
+    boundary = PermissionBoundary.build(
+        normalize_permission_rules({"read": "work_area"}),
+        BoundaryContext(workdir=photos, home=photos / "home", data_dir=photos / "data"),
+    )
 
-    def gated(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-        if path == slow:
+    async def refresh(_force: bool) -> tuple[PermissionBoundary, dict[str, Any]]:
+        checking.set()
+        return boundary, {"computer_id": "server", "allowed_computer_ids": ["server"]}
+
+    owner, operation = (os, "stat") if stage == "status" else (os.path, "realpath")
+    original = getattr(owner, operation)
+
+    def gated(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(path) == str(slow) and (stage != "recheck" or checking.is_set()):
             loop.call_soon_threadsafe(entered.set)
             assert release.wait(5)
-        return stat(path, *args, **kwargs)
+        return original(path, *args, **kwargs)
 
-    async def request(name: str) -> None:
+    async def request(name: str, session: str) -> None:
         result = await analyze(
             photos,
             {"prompt": "Describe it.", "images": [f"photos/{name}"]},
             ImageService(),
-            session_id=name,
+            session_id=session,
+            permissions=boundary,
+            approval_refresh_hook=refresh,
         )
         assert result["ok"]
 
-    monkeypatch.setattr(os, "stat", gated)
-    blocked = asyncio.create_task(request("cat.png"))
+    monkeypatch.setattr(owner, operation, gated)
+    # Two requests for the same path must not occupy both shared decision slots.
+    blocked = [asyncio.create_task(request("cat.png", session)) for session in ("one", "two")]
     try:
         await asyncio.wait_for(entered.wait(), 2)
-        await asyncio.wait_for(request("garden.jpg"), 2)
-        assert not blocked.done()
+        await asyncio.wait_for(request("garden.jpg", "other"), 2)
+        assert all(not task.done() for task in blocked)
     finally:
         release.set()
-        await blocked
+        await asyncio.gather(*blocked)
 
 
 @pytest.mark.asyncio
