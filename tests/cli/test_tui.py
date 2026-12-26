@@ -561,6 +561,9 @@ async def test_input_history_searches_beyond_message_and_draft_previews() -> Non
         draft = {**app.submissions.snapshot(app.conversation), "text": prefix + "Rotbuche"}
         app.submissions.saved_drafts.append(draft)
         app.submissions.history.append(text)
+        editor = app.query_one("#composer", TextArea)
+        editor.load_text("Replace this")
+        editor.select_all()
         await pilot.press("alt+up")
         await pilot.pause()
         picker = app.screen
@@ -576,7 +579,8 @@ async def test_input_history_searches_beyond_message_and_draft_previews() -> Non
             assert [value for _, value in picker.filtered] == matches
         await pilot.press("enter")
         await pilot.pause()
-        assert app.query_one("#composer", TextArea).text == text
+        assert editor.text == text
+        assert editor.selection.is_empty
         assert not server.sent.is_set()
 
 
@@ -1441,19 +1445,32 @@ async def test_send_checkpoint_failure_keeps_input_without_admitting_it(
 ) -> None:
     server = Server()
     app = ConversationApp(server, agent_id="main")
+    saving = asyncio.Event()
+    release = asyncio.Event()
 
     async def failing_checkpoint() -> None:
+        saving.set()
+        await release.wait()
         raise OSError("Unavailable local draft storage")
 
     monkeypatch.setattr(app.submissions, "persist", failing_checkpoint)
     async with app.run_test(size=(100, 35)) as pilot:
         await pilot.pause()
-        app.query_one("#composer", TextArea).load_text("Retain this request")
-        await app.action_send().wait()
+        editor = app.query_one("#composer", TextArea)
+        editor.load_text("Retain this request")
+        worker = app.action_send()
+        await saving.wait()
+        original = app.conversation
+        assert original is not None and original.draft == "Retain this request"
+        editor.load_text("Later input")
+        await app.navigation.open(Conversation("main", session="other"))
+        release.set()
+        await worker.wait()
         assert not server.sent.is_set()
-        assert app.conversation is not None
-        assert app.conversation.draft == "Retain this request"
-        assert not app.conversation.uncertain
+        assert not original.uncertain
+        await app.navigation.previous()
+        assert app.conversation is original
+        assert editor.text == "Later input"
 
 
 @pytest.mark.asyncio
@@ -1529,6 +1546,10 @@ async def test_scoped_rename_move_and_deletion_keep_local_drafts() -> None:
             }
         )
         assert view.available
+        app.submissions.history.append("Private input")
+        await pilot.press("alt+up")
+        await pilot.pause()
+        assert isinstance(app.screen, Picker)
         await app.navigation.resource_changed(
             {
                 "kind": "sessions",
@@ -1541,6 +1562,10 @@ async def test_scoped_rename_move_and_deletion_keep_local_drafts() -> None:
             }
         )
         assert not view.available and app.conversation is not view
+        # The picker was opened for the archived Session.
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.query_one("#composer", TextArea).text == ""
         saved = app.submissions.saved_drafts[-1]
         assert (saved["agent"], saved["session"], saved["text"]) == (
             "worker@project",

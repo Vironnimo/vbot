@@ -728,7 +728,8 @@ class ConversationApp(App[int]):
 
     def action_newline(self) -> None:
         """Shift+Enter and Ctrl+Enter break the line; Enter sends."""
-        self.query_one("#composer", TextArea).insert("\n")
+        editor = self.query_one("#composer", TextArea)
+        editor.replace("\n", *editor.selection, maintain_selection_offset=False)
 
     def _grow_composer(self, editor: TextArea) -> None:
         """Follow the draft's visual lines without keeping empty box rows."""
