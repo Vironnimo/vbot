@@ -781,15 +781,17 @@ class LibrarianService:
         active.base = (await _LIBRARIAN_WORKERS.run(self._read_state, agent_id)).settled()
         await self._write_progress(agent_id, active)
         settings = await _LIBRARIAN_WORKERS.run(self._runtime.storage.load_librarian_settings)
-        # Live automations load Skills by name and record use only when they run.
-        scheduled = self._triggered_skill_names(agent_id)
         receivers = await _LIBRARIAN_WORKERS.run(self._shared_skill_receivers, agent_id)
         if active.usage is None:
             active.usage = await self._skill_usage()
         cutoff = self._clock() - timedelta(days=settings["archive_after_days"])
-        library = await settle_before_cancelling(
-            self._age_and_record(agent_id, active, active.usage, receivers, scheduled, cutoff)
-        )
+        # An Automation can bind a Skill during the usage read. Keep its triggers
+        # stable through the archives, even if shutdown cancels this pass.
+        async with self._runtime.automation_references.lock:
+            scheduled = self._triggered_skill_names(agent_id)
+            library = await settle_before_cancelling(
+                self._age_and_record(agent_id, active, active.usage, receivers, scheduled, cutoff)
+            )
         fingerprint = active.base.consolidation_fingerprint
         error = None
         if not settings["consolidate"]:
