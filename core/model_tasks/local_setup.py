@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
-from core.utils.file_status import is_dir_strict, is_file_strict
+from core.utils.file_status import exists_strict, is_dir_strict, is_file_strict
 from core.utils.logging import get_logger
 from core.utils.model_files import (
     ModelFilesCancelledError,
@@ -82,6 +82,22 @@ SERVER_PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
 # server's interpreter would depend on this release's runtime (or on a development
 # checkout's Python) instead of a uv-managed Python.
 _UV = "import subprocess, sys, uv; sys.exit(subprocess.call([uv.find_uv_bin(), *sys.argv[1:]]))"
+
+
+class _SetupInspectionError(Exception):
+    """Setup cannot safely change the existing environment or pinned model."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _repair_needed(error: str) -> bool:
+    # Each inspection must succeed. A transient failure must not authorize
+    # repair just because a later read might succeed.
+    if error in {"environment_unreadable", "setup_unavailable"}:
+        raise _SetupInspectionError(error)
+    return bool(error)
 
 
 class LocalSetup:
@@ -151,12 +167,15 @@ class LocalSetup:
 
     async def read_status(self) -> dict[str, Any]:
         """Read ready/missing receipts off-loop; live installation progress is in memory."""
+        return await self._read_while_idle(self.status) or self.status()
+
+    async def _read_while_idle[T](self, inspect: Callable[[], T]) -> T | None:
         while self._state in {"idle", "ready"}:
             state, job = self._state, self._task
-            status = await self.read_probe(self.status)
+            result = await self.read_probe(inspect)
             if state == self._state and job is self._task:
-                return status
-        return self.status()
+                return result
+        return None
 
     def status(self, *, log_unavailable: bool = False) -> dict[str, Any]:
         """Return ``{state, phase, error}`` plus ``progress`` while bytes are counted."""
@@ -164,6 +183,13 @@ class LocalSetup:
         state, phase, error, progress = self._state, self._phase, self._error, self._progress
         if state in {"idle", "ready"}:
             error = self._availability_error()
+            if error == "python_missing":
+                # Status also diagnoses whether this release can supply the
+                # recipe. Installation handles a missing interpreter first.
+                try:
+                    self._python_version()
+                except OSError, ValueError, KeyError, StopIteration:
+                    error = "setup_unavailable"
             state = "missing" if error else "ready"
         if log_unavailable:
             reason = error or (state if self.blocks_execution else "")
@@ -222,12 +248,13 @@ class LocalSetup:
         """Why the engine's environment cannot run, or ``""``."""
         if self.directory is None:
             return "environment_missing"
-        try:
-            python_version = self._python_version()
-        except OSError, ValueError, KeyError, StopIteration:
-            # This release's recipe cannot be read; installing fails the same way.
-            return "setup_unavailable"
-        return environment_error(self.directory, self.python, python_version)
+        return environment_error(self.directory, self.python, self._python_version)
+
+    async def _environment_needs_repair(self) -> bool:
+        return _repair_needed(await self._environment_workers.run(self._environment_error))
+
+    async def _model_needs_repair(self) -> bool:
+        return _repair_needed(await self._model_workers.run(self._model_error))
 
     def _model_error(self) -> str:
         """Why the pinned model is not installed, or ``""`` (also without one)."""
@@ -264,18 +291,25 @@ class LocalSetup:
         directory outlives its interpreter.
         """
         assert self.directory is not None
-        error = environment_error(self.directory, self.python, self._python_version())
+        error = self._environment_error()
+        _repair_needed(error)
         if error not in {"python_missing", "python_changed"}:
             return False
-        if self.directory.exists():
+        try:
+            present = exists_strict(self.directory)
+        except OSError as exc:
+            raise _SetupInspectionError("environment_unreadable") from exc
+        if present:
             # A Torch environment holds tens of thousands of files.
             shutil.rmtree(self.directory)
         return True
 
     async def install(self) -> dict[str, Any]:
-        status = await self.read_status()
-        if self._closed or status["state"] in {"installing", "restart_required", "ready"}:
-            return status
+        ready = await self._read_while_idle(self.available)
+        if self._closed or (self.blocks_execution and self._state != "failed"):
+            return await self.read_status()
+        if ready:
+            return {"state": "ready", "phase": self._phase, "error": ""}
         self._state, self._phase, self._error, self._progress = "installing", "checking", "", None
         self._task = asyncio.create_task(self._install(), name=f"local-setup:{self._name}")
         return self.status()
@@ -341,7 +375,13 @@ class LocalSetup:
 
     async def _run_install(self) -> None:
         try:
+            # The model lock is held. Even a missing environment must not
+            # trigger package changes for a model we cannot inspect.
+            if self.model is not None:
+                await self._model_needs_repair()
             await self._perform()
+        except _SetupInspectionError as error:
+            self._fail(error.code)
         except asyncio.CancelledError:
             raise
         except TimeoutError:
@@ -376,6 +416,8 @@ class LocalSetup:
         cancelled = threading.Event()
 
         def fetch() -> None:
+            # Environment setup can take a long time since the initial check.
+            _repair_needed(self._model_error())
             (directory / "verified.json").unlink(missing_ok=True)
             try:
                 # Earlier revisions supply the files a newer one did not change.
@@ -474,6 +516,7 @@ class LocalSetup:
 
     def _begin_environment_install(self) -> dict[str, Any]:
         assert self.directory is not None
+        _repair_needed(self._environment_error())
         (self.directory / "verified.json").unlink(missing_ok=True)
         return self._config()
 
@@ -485,8 +528,8 @@ class LocalSetup:
         version (installed first, for CUDA when a GPU is present) and a pinned
         ``source`` archive that replaces ``source-package``. An environment
         based on another Python is created again. The receipt is removed
-        before anything, even the recipe, is read; the caller verifies and
-        writes it. Returns the device the packages target, or ``None`` after a
+        before changing packages; the caller verifies and writes it.
+        Returns the device the packages target, or ``None`` after a
         reported failure.
         """
         assert self.directory is not None
@@ -703,7 +746,9 @@ class LocalSetup:
                     self._fail("interrupted")
 
 
-def environment_error(directory: Path, python: Path, python_version: str) -> str:
+def environment_error(
+    directory: Path, python: Path, python_version: str | Callable[[], str]
+) -> str:
     """Return why the managed environment in *directory* cannot run, or ``""``.
 
     The environment's ``pyvenv.cfg`` names the Python it is based on: when that
@@ -711,26 +756,31 @@ def environment_error(directory: Path, python: Path, python_version: str) -> str
     required *python_version* (``python_changed``), the environment must be
     created again.
     What cannot be read is ``environment_unreadable``, never missing: a missing
-    Python lets setup delete the environment.
+    Python lets setup delete the environment. Resolve the recipe's version
+    lazily so a broken recipe cannot hide an inaccessible installation.
     """
     try:
-        if not is_file_strict(python):
-            return "python_missing"
+        # Inspect every entry before allowing a rebuild. A missing interpreter
+        # must not hide an unreadable base or receipt in the same tree.
+        has_python = is_file_strict(python)
+        verified = is_file_strict(directory / "verified.json")
         base = _environment_base(directory)
-        if base is not None:
-            home, version = base
-            if not is_dir_strict(home):
-                return "python_missing"
-            if version != python_version:
-                return "python_changed"
-        # This receipt proves that setup finished, not that the installed
-        # packages or application source are identical to today's recipe.
-        # Updates must not revoke a completed setup based on text or hashes.
-        if not is_file_strict(directory / "verified.json"):
-            return "setup_incomplete"
+        if base is not None and not is_dir_strict(base[0]):
+            return "python_missing"
+        if not has_python:
+            return "python_missing"
     except OSError:
         return "environment_unreadable"
-    return ""
+    try:
+        required = python_version() if callable(python_version) else python_version
+    except OSError, ValueError, KeyError, StopIteration:
+        return "setup_unavailable"
+    if base is not None and base[1] != required:
+        return "python_changed"
+    # This receipt proves that setup finished, not that the installed
+    # packages or application source are identical to today's recipe.
+    # Updates must not revoke a completed setup based on text or hashes.
+    return "" if verified else "setup_incomplete"
 
 
 def _environment_base(directory: Path) -> tuple[Path, str] | None:

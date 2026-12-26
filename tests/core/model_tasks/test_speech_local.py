@@ -810,6 +810,11 @@ def test_managed_speech_needs_setup_again_when_its_python_cannot_serve(
     assert setup.status()["error"] == expected
     assert setup.available() is (expected == "")
 
+    if recipe is not None and base == "gone":
+        fresh = LocalSpeechSetup(engine=engine, directory=setup.directory)
+        monkeypatch.setattr(fresh, "_config", MagicMock(side_effect=PermissionError))
+        assert fresh.status()["error"] == "setup_unavailable"
+
 
 @pytest.mark.parametrize("engine", ["", "qwen3-tts", "chatterbox"])
 @pytest.mark.asyncio
@@ -893,22 +898,119 @@ def test_managed_speech_never_runs_during_incomplete_setup(tmp_path: Path, state
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("engine", "denied"),
+    [
+        ("", "base"),
+        ("qwen3-tts", "base"),
+        ("", "receipt"),
+        ("qwen3-tts", "model"),
+        ("qwen3-tts", "recipe"),
+        ("qwen3-tts", "recipe_and_base"),
+    ],
+)
 async def test_managed_speech_reports_filesystem_access_failure(
-    tmp_path: Path, deny_access: Callable[[Path], None]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    engine: str,
+    denied: str,
 ) -> None:
-    setup = LocalSpeechSetup(directory=tmp_path / "stt")
-    current = f"{sys.version_info.major}.{sys.version_info.minor}.0"
+    directory = tmp_path / (engine or "stt")
+    setup = LocalSpeechSetup(
+        engine=engine,
+        directory=directory,
+        model=PinnedModel("owner/model", "revision", ()),
+        models_dir=tmp_path / "models",
+    )
     home = tmp_path / "base" / "python"
     home.mkdir(parents=True)
-    _environment(setup, home=home, version=current)
-    # The base Python cannot be checked, which is not the same as gone.
-    deny_access(home.parent)
+    _environment(setup, home=home, version=f"{_SERVER_PYTHON}.0")
+    marker = directory / "verified.json"
+    marker.write_text("existing environment", encoding="utf-8")
+    assert setup.model_directory is not None
+    setup.model_directory.mkdir(parents=True)
+    model_marker = setup.model_directory / "verified.json"
+    model_marker.write_text("existing model", encoding="utf-8")
+    command = AsyncMock(return_value=0)
+    fetch = MagicMock()
+    monkeypatch.setattr(setup, "_command", command)
+    monkeypatch.setattr("core.model_tasks.local_setup.fetch_model_files", fetch)
+    if denied == "receipt":
+        # Even a genuinely missing interpreter cannot authorize deleting an
+        # environment whose completion receipt cannot be inspected.
+        setup.python.unlink()
+    if denied in {"recipe", "recipe_and_base"}:
+        monkeypatch.setattr(setup, "_config", MagicMock(side_effect=PermissionError))
+        if denied == "recipe_and_base":
+            deny_access(directory / "pyvenv.cfg")
+    else:
+        deny_access({"base": home.parent, "receipt": marker, "model": model_marker}[denied])
 
-    assert setup.status()["error"] == "environment_unreadable"
+    error = "setup_unavailable" if denied == "recipe" else "environment_unreadable"
+    assert setup.status()["error"] == error
     assert not setup.available()
-    # Setup keeps an environment it cannot check instead of deleting it to start over.
-    assert not await setup._environment_needed()
-    assert (tmp_path / "stt" / "verified.json").is_file()
+    await setup.install()
+    assert setup._task is not None
+    await setup._task
+    assert setup.status()["state"] == "failed"
+    assert setup.status()["error"] == error
+    command.assert_not_called()
+    fetch.assert_not_called()
+    monkeypatch.undo()
+    assert marker.read_text(encoding="utf-8") == "existing environment"
+    assert model_marker.read_text(encoding="utf-8") == "existing model"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked", ["environment", "model"])
+async def test_setup_stops_on_a_single_failed_inspection_while_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: str
+) -> None:
+    from core.model_tasks import local_setup
+
+    directory = tmp_path / "stt"
+    setup = LocalSpeechSetup(
+        directory=directory,
+        model=PinnedModel("owner/model", "revision", ()),
+        models_dir=tmp_path / "models",
+    )
+    _environment(setup, home=tmp_path, version=_SERVER_PYTHON)
+    assert setup.model_directory is not None
+    setup.model_directory.mkdir(parents=True)
+    marker = setup.model_directory / "verified.json"
+    config = directory / "pyvenv.cfg"
+    denied = config if blocked == "environment" else marker
+    command, fetch = AsyncMock(return_value=0), MagicMock()
+    monkeypatch.setattr(setup, "_command", command)
+    monkeypatch.setattr(local_setup, "fetch_model_files", fetch)
+
+    checking_environment = failed = False
+    inspect = local_setup.is_file_strict
+
+    def fail_once(path: Path) -> bool:
+        nonlocal checking_environment, failed
+        if path == config:
+            checking_environment = True
+        if checking_environment and path == denied and not failed:
+            failed = True
+            raise PermissionError
+        return inspect(path)
+
+    # Supply the missing receipt after admission. Only the checks under the
+    # installation locks see the transient failure.
+    async with setup._using_environment(directory):
+        await setup.install()
+        marker.write_text("existing model", encoding="utf-8")
+        monkeypatch.setattr(local_setup, "is_file_strict", fail_once)
+    assert setup._task is not None
+    await setup._task
+    assert failed
+    assert setup.status()["error"] == "environment_unreadable"
+    command.assert_not_called()
+    fetch.assert_not_called()
+    assert (directory / "verified.json").is_file()
+    assert marker.read_text(encoding="utf-8") == "existing model"
 
 
 @pytest.mark.asyncio

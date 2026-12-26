@@ -10,7 +10,7 @@ import json
 import os
 import sys
 import threading
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -439,6 +439,65 @@ async def test_setup_installs_the_environment_once_then_each_pinned_model(
 
         assert granite.available()
         assert [call[-2] for call in granite_commands.calls] == ["--prepare"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("denied", ["base", "model", "model_after_repair"])
+async def test_setup_preserves_an_unreadable_installation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    denied: str,
+) -> None:
+    async with running(tmp_path) as executor:
+        install_fake(tmp_path, GRANITE)
+        setup = executor.setup_for("local/granite-embedding-r2")
+        assert setup.directory is not None and setup.model_directory is not None
+        environment = setup.directory / "verified.json"
+        marker = setup.model_directory / "verified.json"
+        marker.write_text("existing model", encoding="utf-8")
+        if denied == "base":
+            home = tmp_path / "base" / "python"
+            home.mkdir(parents=True)
+            (setup.directory / "pyvenv.cfg").write_text(
+                f"home = {home}\nversion = {local_setup.SERVER_PYTHON}\n", encoding="utf-8"
+            )
+            deny_access(home.parent)
+        elif denied == "model":
+            # Status sees the missing interpreter first. A repair must also
+            # inspect the pinned model before changing the shared environment.
+            setup.python.unlink()
+            with monkeypatch.context() as missing_recipe:
+                missing_recipe.setattr(setup, "_config", Mock(side_effect=PermissionError))
+                assert (await setup.read_status())["error"] == "setup_unavailable"
+            deny_access(marker)
+        else:
+            environment.unlink()
+
+        commands = _Commands(setup)
+        fetch = _Fetch(setup)
+
+        async def run(arguments: list[str], **kwargs: Any) -> int:
+            if denied == "model_after_repair" and "--verify" in arguments:
+                deny_access(marker)
+            return await commands(arguments, **kwargs)
+
+        monkeypatch.setattr(setup, "_command", run)
+        monkeypatch.setattr(setup, "_packaged", lambda: True)
+        monkeypatch.setattr(local_setup, "fetch_model_files", fetch)
+        await setup.install()
+        assert setup._task is not None
+        await setup._task
+        assert setup.status()["state"] == "failed"
+        assert setup.status()["error"] == "environment_unreadable"
+        assert not fetch.models
+        if denied == "model_after_repair":
+            assert "--verify" in commands.calls[-1]
+        else:
+            assert not commands.calls
+        monkeypatch.undo()
+        assert environment.is_file()
+        assert marker.read_text(encoding="utf-8") == "existing model"
 
 
 @pytest.mark.asyncio
