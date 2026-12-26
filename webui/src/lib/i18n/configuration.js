@@ -896,6 +896,8 @@ export default Object.freeze({
   'settings.providers.claudeAgent.executableHelp':
     'Path on the vBot server. Leave empty to search PATH and ~/.local/bin. VBOT_CLAUDE_PATH overrides this setting. Install the standalone CLI and run claude auth login; vBot does not use Claude Desktop’s private executable.',
   'settings.providers.claudeAgent.executablePlaceholder': 'Automatic discovery',
+  'settings.providers.claudeAgent.confirmExecutable':
+    'The Claude Code executable changed elsewhere. Review the saved path, then start sign-in or check the login again.',
   'settings.providers.notReachableChipHint':
     'vBot could not reach this Connection’s server at its last check.',
   'settings.providers.notUsableChipHint':
