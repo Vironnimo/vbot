@@ -16,13 +16,31 @@ export const JSON_OPTION_TYPE = 'json';
 // server, which the Settings UI completes and browses there.
 const SERVER_PATH_KINDS = new Set(['directory', 'file', 'any']);
 
-// Large integers can round on parse, or serialize as a different integer.
-// Only trust values beyond the safe range when the source token survives.
+// Compare the decimal digits sent over JSON, ignoring formatting such as
+// trailing zeros and exponent notation. A finite result can still be rounded
+// to a different integer, a shorter fraction or zero.
+function decimalKey(text) {
+  const [mantissa, exponent = '0'] = text.split(/[eE]/);
+  const [whole, fraction = ''] = mantissa.replace(/^[+-]/, '').split('.');
+  const digits = (whole + fraction).replace(/^0+/, '');
+  if (!digits) return '0';
+  const point = Number(exponent) + digits.length - fraction.length;
+  let end = digits.length;
+  while (digits[end - 1] === '0') end--;
+  return `${digits.slice(0, end)}e${point}`;
+}
+
 function exactOptionNumber(value, source) {
+  if (!Number.isFinite(value)) return false;
+  const encoded = String(value);
+  // Outside the safe integer range require the original integer token.
+  if (Math.abs(value) > Number.MAX_SAFE_INTEGER)
+    return /^-?\d+$/.test(source) && encoded === source;
+  // Older JSON.parse implementations lack the reviver's source token.
   return (
-    Number.isFinite(value) &&
-    (Math.abs(value) <= Number.MAX_SAFE_INTEGER ||
-      (/^-?\d+$/.test(source) && String(value) === source))
+    source === undefined ||
+    source === encoded ||
+    decimalKey(source) === decimalKey(encoded)
   );
 }
 
@@ -381,8 +399,16 @@ export function createTaskModelUpdatePayload(bindings, previous) {
         options: normalizeOptionsForPayload(entry.options),
       }));
     }
+    if (!baseline) continue;
+    // Adding then removing the first fallback leaves the binding unchanged.
+    // Keep an explicit [] when clearing a previously configured chain.
+    const saved = baseline[row.taskType];
+    if (!binding.fallbacks?.length && !saved.fallbacks?.length) {
+      delete payload[row.taskType].fallbacks;
+      delete saved.fallbacks;
+    }
     // Clearing and restoring a JSON option can change key order alone.
-    if (baseline && sameSettingsSections(payload, baseline, [row.taskType])) {
+    if (sameSettingsSections(payload, baseline, [row.taskType])) {
       delete payload[row.taskType];
     }
   }
@@ -423,11 +449,10 @@ export function compatibleOptions(fields, options) {
   const kept = {};
   for (const [name, value] of Object.entries(options ?? {})) {
     const field = byName.get(name);
-    if (field && value !== undefined && value !== null && value !== '') {
-      if (optionValueFits(field, value)) {
-        kept[name] = value;
-      }
-    }
+    if (!field || value === undefined || value === null) continue;
+    // A select can explicitly offer '' even with a non-empty schema default.
+    if (value === '' && (field.type !== 'select' || field.required)) continue;
+    if (optionValueFits(field, value)) kept[name] = value;
   }
   for (const field of fields ?? []) {
     if (

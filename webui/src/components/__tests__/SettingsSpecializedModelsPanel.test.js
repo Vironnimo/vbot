@@ -179,12 +179,14 @@ describe('SettingsSpecializedModelsPanel', () => {
       t('settings.specializedModels.numberSyntax'),
     );
     expect(coordinator.hasPending()).toBe(false);
-    edit(seed(), '9007199254740993');
-    expect(seed().getAttribute('aria-invalid')).toBe('true');
-    expect(document.body.textContent).toContain(
-      t('settings.specializedModels.numberInvalid'),
-    );
-    expect(coordinator.hasPending()).toBe(false);
+    for (const rounded of ['9007199254740993', '9007199254740990.9']) {
+      edit(seed(), rounded);
+      expect(seed().getAttribute('aria-invalid')).toBe('true');
+      expect(document.body.textContent).toContain(
+        t('settings.specializedModels.numberInvalid'),
+      );
+      expect(coordinator.hasPending()).toBe(false);
+    }
     edit(extra, '');
     expect(coordinator.hasPending()).toBe(true);
     edit(extra, '{"seed":-9007199254740993}');
@@ -342,6 +344,62 @@ describe('SettingsSpecializedModelsPanel', () => {
     expect(
       api.updateTaskModelSettings.mock.calls[1][0].text_to_speech.fallbacks,
     ).toEqual([{ target: last, options: { voice: 'third' } }]);
+
+    await settle();
+    selectTarget('text_to_speech', 'Last');
+    button('Save').click();
+    await waitForCondition(
+      () => api.updateTaskModelSettings.mock.calls.length === 3,
+    );
+    expect(api.updateTaskModelSettings.mock.calls[2][0].text_to_speech).toEqual(
+      { target: last, options: { voice: 'third' }, fallbacks: [] },
+    );
+  });
+
+  it('waits for a new fallback schema until retry or removal', async () => {
+    const task = 'text_to_speech';
+    const primary = 'test/primary::key';
+    const backup = 'test/backup::key';
+    const coordinator = createAutosaveCoordinator();
+    targetsFor(task, [
+      { id: primary, label: 'Primary' },
+      { id: backup, label: 'Backup' },
+    ]);
+    echoSavedModelTasks();
+    mountPanel(
+      committingProps({
+        taskTypes: [task],
+        settings: {
+          model_tasks: { [task]: { target: primary } },
+        },
+      }),
+      coordinator,
+    );
+    await settle();
+
+    function addBackup() {
+      api.getTaskModelOptions.mockRejectedValueOnce(new Error('offline'));
+      document.getElementById('settings-fallback-text_to_speech').click();
+      flushSync();
+      document.querySelector('[role="option"]').click();
+      flushSync();
+    }
+
+    addBackup();
+    await expect(coordinator.flushPending()).resolves.toBe(false);
+    await settle();
+    expect(api.updateTaskModelSettings).not.toHaveBeenCalled();
+    document.querySelector('[aria-label="Remove fallback Backup"]').click();
+    await settle();
+    expect(coordinator.hasPending()).toBe(false);
+
+    addBackup();
+    await settle();
+    button(t('common.retry')).click();
+    await expect(coordinator.flushPending()).resolves.toBe(true);
+    expect(
+      api.updateTaskModelSettings.mock.calls[0][0][task].fallbacks,
+    ).toEqual([{ target: backup, options: {} }]);
   });
 
   it('updates known Decision Model facts when the selection changes', async () => {

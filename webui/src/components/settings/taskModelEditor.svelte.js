@@ -310,13 +310,13 @@ export function createTaskModelEditor({
     schemaRequests.delete(taskType);
   }
 
-  async function loadSchema(taskType, target, { addingFallback = false } = {}) {
+  async function loadSchema(taskType, target) {
     finishSchemaRead(taskType);
     schemaErrors.delete(taskType);
     if (!target || destroyed) return;
     const request = {
       ...Promise.withResolvers(),
-      change: addingFallback || pendingOptions.has(taskType),
+      change: pendingOptions.has(taskType),
     };
     schemaRequests.set(taskType, request);
     const current = () =>
@@ -420,9 +420,19 @@ export function createTaskModelEditor({
     if (previous.target === target) return;
     onError('');
     markEdit();
+    // A fallback promoted to primary already has its own options. Even an
+    // empty set means that route uses its defaults.
+    const promoted = previous.fallbacks?.find(
+      (entry) => entry.target === target,
+    );
     if (!target) pendingOptions.delete(taskType);
-    else if (!pendingOptions.has(taskType))
-      pendingOptions.set(taskType, previous.options);
+    else if (promoted || !pendingOptions.has(taskType)) {
+      const source = promoted ?? previous;
+      pendingOptions.set(taskType, {
+        target: source.target,
+        options: source.options,
+      });
+    }
     writeBinding(taskType, {
       ...previous,
       target,
@@ -439,16 +449,16 @@ export function createTaskModelEditor({
     return loadNewTargetSchema(taskType, target);
   }
 
-  function carryOptions(taskType, target, previousOptions) {
+  function carryOptions(taskType, target, source) {
     const current = binding(taskType);
     // An option set while the schema loaded wins over the carried ones.
     if (current.target !== target || Object.keys(current.options).length > 0) {
       return;
     }
-    const options = compatibleOptions(
-      schemasByType[taskType] ?? [],
-      previousOptions,
-    );
+    const options =
+      source.target === target
+        ? source.options
+        : compatibleOptions(schemasByType[taskType] ?? [], source.options);
     if (Object.keys(options).length > 0) {
       writeBinding(taskType, { ...current, options });
     }
@@ -560,6 +570,7 @@ export function createTaskModelEditor({
       if (next?.fallbacks?.some((entry) => entry.target === target)) continue;
       const key = fallbackKey(task, target);
       finishSchemaRead(key);
+      pendingOptions.delete(key);
       schemaErrors.delete(key);
       delete schemasByType[key];
       delete optionDrafts[key];
@@ -589,14 +600,15 @@ export function createTaskModelEditor({
       !fallbackOptions(task).some((entry) => entry.value === target)
     )
       return;
+    const entry = { target, options: {} };
     writeBinding(task, {
       ...current,
-      fallbacks: [...(current.fallbacks ?? []), { target, options: {} }],
+      fallbacks: [...(current.fallbacks ?? []), entry],
     });
     markEdit();
-    void loadSchema(fallbackKey(task, target), target, {
-      addingFallback: true,
-    });
+    const key = fallbackKey(task, target);
+    pendingOptions.set(key, entry);
+    void loadSchema(key, target);
   }
 
   function removeFallback(task, target) {
