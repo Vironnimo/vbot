@@ -1362,6 +1362,50 @@ describe('OnboardingView', () => {
     await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1));
     expect(server.state.setup.status).toBe('completed');
   });
+  it.each(['setup.update', 'agent.update', 'setup.finish'])(
+    'opens the last requested menu destination after a pending %s',
+    async (pendingMethod) => {
+      const pending = Promise.withResolvers();
+      const onComplete = vi.fn();
+      const onDismiss = vi.fn();
+      const first = vi.fn();
+      const latest = vi.fn();
+      server.state.connected = true;
+      server.state.setup.step = 'model';
+      rpcMock.mockImplementation(async (method, params) => {
+        if (method === pendingMethod) await pending.promise;
+        return server.rpc(method, params);
+      });
+      mountedComponent = mount(OnboardingView, {
+        target: document.body,
+        props: { onComplete, onDismiss },
+      });
+      const start = () => byText('button', t('onboarding.model.start'));
+      await waitFor(() => expect(start()?.disabled).toBe(false));
+      const action =
+        pendingMethod === 'setup.update'
+          ? byText('button', t('onboarding.model.customize'))
+          : start();
+      action.click();
+      await waitFor(() =>
+        expect(
+          rpcMock.mock.calls.some(([method]) => method === pendingMethod),
+        ).toBe(true),
+      );
+      mountedComponent.leaveFor(first);
+      mountedComponent.leaveFor(latest);
+      expect(latest).not.toHaveBeenCalled();
+      pending.resolve();
+      await waitFor(() => expect(latest).toHaveBeenCalledTimes(1));
+      expect(first).not.toHaveBeenCalled();
+      expect(onComplete).not.toHaveBeenCalled();
+      expect(onDismiss).toHaveBeenCalledTimes(1);
+      expect(
+        rpcMock.mock.calls.filter(([method]) => method === 'setup.finish'),
+      ).toHaveLength(1);
+    },
+  );
+
   it('changes only selected bundled packages and Extension enablement', async () => {
     server.state.setup.step = 'components';
     let disabledSkill = false;
