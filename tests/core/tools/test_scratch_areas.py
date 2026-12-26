@@ -10,12 +10,14 @@ import stat
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, wait
 from pathlib import Path
 
 import pytest
 
 from core.sessions import ChatSessionManager, SessionAddress
 from core.subagents.links import ancestors
+from core.tools import _scratch_owners
 from core.tools import scratch_areas as scratch_module
 from core.tools.scratch_areas import SCRATCH_RETENTION, ScratchAreas, ScratchUnavailableError
 
@@ -464,23 +466,34 @@ async def test_restart_recovers_a_legacy_area_despite_another_unreadable_owner(
         pointer.unlink()
     read = scratch_module._read_state_text
     release = threading.Event()
-    attempted = asyncio.Event()
-    loop = asyncio.get_running_loop()
+    attempted = threading.Event()
+    stalled: set[Future[str | None]] = set()
 
     def read_owner(path: Path) -> str | None:
         if path == before.state_root / broken.area.name / ".owner":
-            loop.call_soon_threadsafe(attempted.set)
+            attempted.set()
             if fault == "stuck":
                 # Keep the read blocked until the recovery assertions have finished.
                 release.wait()
             raise PermissionError("unavailable")
         return read(path)
 
+    def reach_deadline(futures, *, timeout: float):
+        # Simulate the deadline only once the healthy reads have finished.
+        # A busy worker can otherwise lose even the healthy verification read.
+        if fault == "stuck" and isinstance(futures, dict):
+            stalled.update(probe for probe, name in futures.items() if name == broken.area.name)
+            if stalled:
+                attempted.wait()
+        wait(set(futures) - stalled)
+        return wait(futures, timeout=0)
+
     monkeypatch.setattr(scratch_module, "_read_state_text", read_owner)
+    monkeypatch.setattr(_scratch_owners, "wait", reach_deadline)
     restarted = tree.owner()
     try:
         restored = await restarted.folder_for(second)
-        await attempted.wait()
+        assert attempted.is_set()
         assert restored.own == healthy.own
         assert healthy_file.read_text() == "second"
         # An independent cold owner can now use the verified reverse pointer.

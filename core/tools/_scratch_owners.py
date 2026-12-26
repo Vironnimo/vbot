@@ -20,6 +20,13 @@ from core.utils.ids import is_safe_id
 _LOOKUP_SECONDS = 0.5
 
 
+def _ready_result[T](future: Future[T], timeout: float) -> T:
+    """Use the same bounded wait for the inventory, its probes and individual reads."""
+    if not future.done() and not wait((future,), timeout=timeout).done:
+        raise TimeoutError
+    return future.result()
+
+
 class LegacyScratchOwners:
     def __init__(self, root: Path, read: Callable[[Path], str | None]) -> None:
         self._root = root
@@ -43,7 +50,7 @@ class LegacyScratchOwners:
             snapshot = self._snapshot
             deadline = self._deadline
         try:
-            probes = snapshot.result(timeout=max(0, deadline - time.monotonic()))
+            probes = _ready_result(snapshot, max(0, deadline - time.monotonic()))
         except TimeoutError:
             # No inventory yet. Allocating a different area could split a live tree.
             raise OSError(errno.EAGAIN, "Scratch ownership lookup is incomplete") from None
@@ -95,7 +102,7 @@ class LegacyScratchOwners:
         else:
             future = self._probe(name)
         try:
-            return future.result(timeout=_LOOKUP_SECONDS)
+            return _ready_result(future, _LOOKUP_SECONDS)
         except TimeoutError:
             raise OSError(errno.EAGAIN, "Scratch ownership lookup is incomplete") from None
 
