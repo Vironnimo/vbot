@@ -536,25 +536,29 @@ async def test_a_cancelled_close_still_ends_the_call_and_stays_cancelled(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cleanup", ["failure", "timeout"])
+@pytest.mark.parametrize("cleanup", ["failure", "timeout", "failure_during_abort"])
 async def test_transport_cleanup_cannot_prevent_call_completion(
     cleanup: str, monkeypatch: pytest.MonkeyPatch
 ):
-    wire, host = FakeWire(), FakeHost()
+    wire, host = FakeWire(confirm_close=False), FakeHost()
 
     async def close_transport() -> None:
-        if cleanup == "failure":
+        if cleanup != "timeout":
             raise RuntimeError("test socket cleanup failure")
         await asyncio.Event().wait()
 
     monkeypatch.setattr(wire, "aclose", close_transport)
     monkeypatch.setattr(live_call_module, "_TEARDOWN_TIMEOUT_SECONDS", 0.01)
     call, _voice = _call(wire, host)
-    wire.push(WireClosed(reason="client_request", usage=None, confirmed=True))
-
-    await asyncio.wait_for(call.wait_closed(), 1)
-
-    assert host.of_type("closed") == [{"type": "closed", "reason": "client_request", "usage": None}]
+    if cleanup == "failure_during_abort":
+        wire.push(WireStarted(None))
+        await asyncio.wait_for(call.abort(), 1)
+        reason = "aborted"
+    else:
+        wire.push(WireClosed(reason="client_request", usage=None, confirmed=True))
+        await asyncio.wait_for(call.wait_closed(), 1)
+        reason = "client_request"
+    assert host.of_type("closed") == [{"type": "closed", "reason": reason, "usage": None}]
 
 
 @pytest.mark.asyncio
@@ -656,11 +660,15 @@ async def test_new_requests_reach_the_backend_before_earlier_work_finishes():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fatal", [False, True])
-async def test_provider_errors_are_visible_and_fatal_errors_end_the_call(fatal: bool, caplog):
+@pytest.mark.parametrize(("fatal", "disconnect"), [(False, False), (True, False), (True, True)])
+async def test_provider_errors_are_visible_and_fatal_errors_end_the_call(
+    fatal: bool, disconnect: bool, caplog
+):
     wire, host = FakeWire(), FakeHost()
     call, voice = _call(wire, host)
     wire.push(WireStarted(None), WireProblem("probe", "private provider text", fatal=fatal))
+    if disconnect:
+        wire.push(None)
     await _until(lambda: bool(host.of_type("error")))
     assert host.of_type("error") == [{"type": "error", "code": "provider_error", "fatal": fatal}]
     assert "private provider text" not in caplog.text
@@ -696,14 +704,28 @@ async def test_a_request_without_text_waits_for_user_speech_to_settle():
 
 
 @pytest.mark.asyncio
-async def test_a_request_with_text_starts_immediately():
+async def test_a_request_with_text_starts_immediately(monkeypatch):
     wire, host, backend = FakeWire(), FakeHost(), FakeBackend()
     call, _voice = _call(wire, host, backend, user_settle_timeout=30)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def overview() -> str:
+        entered.set()
+        await release.wait()
+        return ""
+
+    monkeypatch.setattr(host, "current_state", overview)
 
     wire.push(
         WireStarted(None), WireCaption("user", "Stop", final=False), WireDelegation("i", "Stop it")
     )
+    await asyncio.wait_for(entered.wait(), 1)
+    # The next utterance belongs to a later request, even during the overview.
+    wire.push(WireCaption("user", "Stop.", final=True), WireCaption("user", "Now", final=False))
+    await _until(lambda: len(host.of_type("caption")) == 3)
+    release.set()
     await asyncio.wait_for(backend.started.wait(), 1)
+    assert backend.requests[0].conversation == "User (still speaking): Stop"
     await call.close()
 
 
@@ -807,15 +829,44 @@ async def test_long_run_excerpts_are_shortened_for_speech():
 
 
 @pytest.mark.asyncio
-async def test_abort_asks_provider_to_close_and_reports_aborted_once():
-    wire, host, backend = FakeWire(confirm_close=False), FakeHost(), FakeBackend()
+async def test_abort_asks_provider_to_close_and_reports_aborted_once(monkeypatch):
+    wire, host, backend = FakeWire(confirm_close=False, relay=True), FakeHost(), FakeBackend()
+    entered, release = asyncio.Event(), asyncio.Event()
+    request_close = wire.request_close
+
+    async def request() -> None:
+        await request_close()
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(wire, "request_close", request)
     call, voice = _call(wire, host, backend)
-    wire.push(WireStarted(None))
+    host.tool_release.clear()
+    slots = live_call_module.MAX_CONCURRENT_DELEGATIONS
+    wire.push(WireStarted(None), *(WireToolCall(str(i), "open", {}) for i in range(slots + 1)))
+    await _until(lambda: len(host.executed) == slots)
 
-    await call.abort()
+    aborting = asyncio.create_task(call.abort())
+    await entered.wait()
+    concurrent = asyncio.create_task(call.abort())
+    host.tool_release.set()
+    call.push_audio(b"aa")
+    call.announce_run(_notice())
+    wire.push(
+        WireToolCall("late", "open", {}),
+        WireDelegation("later", "Open it"),
+        WireAudio("item", b"bb"),
+        WireCaption("user", "Bye", final=True),
+    )
+    await _until(lambda: host.of_type("caption"))
+    release.set()
+    await asyncio.gather(aborting, concurrent)
     await call.abort()
 
-    assert ("close",) in wire.sent
+    assert wire.sent == [("close",)]
+    assert not wire.audio and not host.audio
+    assert len(voice.calls) == slots
+    assert voice.records == [("user", "Bye")]
     assert wire.closed
     assert host.of_type("closed") == [{"type": "closed", "reason": "aborted", "usage": None}]
     assert backend.closed
@@ -1225,8 +1276,8 @@ def test_status_reports_binding_and_media_without_starting_anything():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "offer",
-    ["", "not-sdp", "v=0\r\nm=video", "v=0 m=audio" + "x" * 65536],
-    ids=["empty", "not-sdp", "no-audio", "oversized"],
+    ["", "not-sdp", "v=0\r\nm=video", "v=0 m=audio" + "x" * 65536, OFFER + "\ud800"],
+    ids=["empty", "not-sdp", "no-audio", "oversized", "invalid-unicode"],
 )
 async def test_invalid_offers_are_rejected_before_resolution(offer: str):
     service, chat = _service(FakeModelTasks(configured=False))
@@ -1644,6 +1695,7 @@ async def test_hangup_closes_media_before_draining_the_successful_request(
     await call.close()
     assert wire.closed
     assert saved and saved[0]["ok"] is True
+    assert host.updates[-1]["type"] == "closed"
     assert voice.finished == [None]
     assert backend.closed
 

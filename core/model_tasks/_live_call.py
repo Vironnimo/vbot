@@ -89,7 +89,6 @@ _UPDATES_MAX_CHARS = 4000
 # Records waiting for the voice Session; the oldest are dropped beyond this.
 _RECORD_BACKLOG = 500
 _RECORD_DRAIN_SECONDS = 5.0
-_ANNOUNCED_RUN_IDS = 500
 _ANNOUNCEMENT_EXCERPT_CHARS = 600
 _CAPTION_MAX_CHARS = 1000
 _TEARDOWN_TIMEOUT_SECONDS = 3.0
@@ -205,7 +204,7 @@ class LiveCallSession:
         self._record_ready = asyncio.Event()
         self._recorder: asyncio.Task[None] | None = None
         self._aborter: asyncio.Task[None] | None = None
-        self._announced: deque[str] = deque(maxlen=_ANNOUNCED_RUN_IDS)
+        self._announced: set[str] = set()
         self._usage: JsonObject | None = None
         self._usage_dirty = False
         self._usage_writer: asyncio.Task[None] | None = None
@@ -252,26 +251,40 @@ class LiveCallSession:
             self._set_phase("closing")
             try:
                 async with asyncio.timeout(self._close_timeout):
-                    if await self._send_command(self._wire.request_close):
+                    if await self._send_command(self._wire.request_close, closing=True):
                         await self._done.wait()
             except TimeoutError:
                 _LOGGER.warning("Live call close was not confirmed in time (call=%s)", self._log_id)
             except asyncio.CancelledError:
                 await finish_despite_cancel(self._teardown())
                 raise
-        if not self._done.is_set():
-            await self._teardown()
+            if not self._done.is_set():
+                await self._teardown()
         await self.wait_closed()
 
     async def abort(self) -> None:
-        await self._abort("aborted")
+        if self._begin_abort("aborted"):
+            await self._abort()
+        await self.wait_closed()
 
-    def abort_soon(self) -> None:
+    def abort_soon(self, reason: str = "aborted") -> None:
         """Abort in the background, for a caller that cannot wait."""
-        if self._aborter is None and not self._done.is_set():
+        if self._begin_abort(reason):
             self._aborter = asyncio.create_task(
-                self._abort("aborted"), name=f"live-call-abort:{self._log_id}"
+                self._abort(), name=f"live-call-abort:{self._log_id}"
             )
+            self._aborter.add_done_callback(self._task_done)
+
+    def _begin_abort(self, reason: str) -> bool:
+        # Stop admitting work before the reader can take another buffered
+        # frame or the best-effort close can block on the Provider.
+        if self._abort_reason is not None or self._done.is_set():
+            return False
+        self._abort_reason = reason
+        self._closing = True
+        if not self._finishing:
+            self._set_phase("closing")
+        return True
 
     def push_audio(self, pcm: bytes) -> None:
         if (
@@ -323,7 +336,7 @@ class LiveCallSession:
     def announce_run(self, notice: LiveRunNotice) -> None:
         if notice.run_id in self._announced or self._done.is_set() or self._closing:
             return
-        self._announced.append(notice.run_id)
+        self._announced.add(notice.run_id)
         self._updates.append(notice)
         self._record("note", _render_notice(notice, self._voice.secret_masker))
         if self._phase == "live":
@@ -349,7 +362,7 @@ class LiveCallSession:
         await self._done.wait()
         tasks = [
             task
-            for task in (self._reader, self._watchdog, self._recorder, *self._tasks)
+            for task in (self._reader, self._watchdog, self._recorder, self._aborter, *self._tasks)
             if task is not None
         ]
         current = asyncio.current_task()
@@ -414,7 +427,7 @@ class LiveCallSession:
             )
             self._publish({"type": "error", "code": "provider_error", "fatal": event.fatal})
             if event.fatal:
-                self._spawn(self._abort("provider_error"), name=f"live-call-failure:{self._log_id}")
+                self.abort_soon("provider_error")
         elif isinstance(event, WireConnection):
             self._reconnecting = event.reconnecting
             if self._reconnecting:
@@ -487,6 +500,7 @@ class LiveCallSession:
         if request is None:
             await self._await_user_settled()
         said, self._said = self._said, []
+        partial = self._partial.copy()
         updates, self._updates = self._updates, []
         state = await self._current_state()
         assert self._backend is not None
@@ -494,7 +508,7 @@ class LiveCallSession:
         notices = "\n".join(_render_notice(notice, masker) for notice in updates)
         return BackendRequest(
             request=masker.mask(request) if request else request,
-            conversation=_conversation_text(said, self._partial, masker),
+            conversation=_conversation_text(said, partial, masker),
             updates=masker.guard_slice(notices, -_UPDATES_MAX_CHARS, len(notices)),
             state=masker.mask(state),
             refs=masker.mask(self._host.known_refs()),
@@ -565,6 +579,8 @@ class LiveCallSession:
         self._voice_calls[task] = self._voice.tool_name(name)
         try:
             async with self._delegation_slots:
+                if self._closing:
+                    return None
                 self._set_busy(1)
                 try:
                     async with asyncio.timeout(timeout):
@@ -670,22 +686,20 @@ class LiveCallSession:
         if self._phase == "connecting" and not self._done.is_set():
             # The ended line reports the start timeout; this is detail.
             _LOGGER.debug("Live call media did not connect in time (call=%s)", self._log_id)
-            await self._abort("start_timeout")
+            self.abort_soon("start_timeout")
 
-    async def _abort(self, reason: str) -> None:
-        if not self._done.is_set():
-            self._abort_reason = self._abort_reason or reason
+    async def _abort(self) -> None:
+        if self._phase not in {"closed", "failed"}:
             # Ask the provider to end the call so billing stops, without waiting.
             try:
                 async with asyncio.timeout(_ABORT_CLOSE_TIMEOUT_SECONDS):
-                    await self._send_command(self._wire.request_close)
+                    await self._send_command(self._wire.request_close, closing=True)
             except TimeoutError:
                 pass
             except asyncio.CancelledError:
                 await finish_despite_cancel(self._teardown())
                 raise
             await self._teardown()
-        await self.wait_closed()
 
     async def _teardown(self) -> None:
         for task in list(self._tasks):
@@ -698,8 +712,6 @@ class LiveCallSession:
                 if self._reader is not None:
                     await asyncio.shield(self._reader)
         except TimeoutError, asyncio.CancelledError:
-            if self._reader is not None and self._reader is not asyncio.current_task():
-                self._reader.cancel()
             # Only a cancellation of this task propagates, not the shielded reader's.
             current = asyncio.current_task()
             cancelled = current is not None and current.cancelling() > 0
@@ -709,6 +721,9 @@ class LiveCallSession:
                 self._log_id,
                 type(exc).__name__,
             )
+        # A failed transport close may leave the reader blocked on receive.
+        if self._reader is not None and not self._reader.done():
+            self._reader.cancel()
         # A cancelled closer still ends the call and publishes its final state.
         await self._finish(None)
         if cancelled:
@@ -737,6 +752,7 @@ class LiveCallSession:
             reason = "closed"
         else:
             reason = "connection_lost"
+        self._closing = True
         usage = (closed.usage if closed is not None else None) or self._usage
         failed = reason in _FAILURES
         try:
@@ -871,12 +887,15 @@ class LiveCallSession:
                         type(exc).__name__,
                     )
 
-    async def _send_command(self, send: Callable[[], Awaitable[None]]) -> bool:
-
+    async def _send_command(
+        self, send: Callable[[], Awaitable[None]], *, closing: bool = False
+    ) -> bool:
         if self._done.is_set():
             return False
         try:
             async with self._send_lock:
+                if self._closing and not closing:
+                    return False
                 await send()
             return True
         except WireSendError:
@@ -908,7 +927,7 @@ class LiveCallSession:
     def _set_busy(self, delta: int) -> None:
         was_busy = self._busy > 0
         self._busy += delta
-        if (self._busy > 0) != was_busy and not self._done.is_set():
+        if (self._busy > 0) != was_busy and not self._finishing:
             busy = self._busy > 0
             self._publish({"type": "activity", "busy": busy, "label": "working" if busy else None})
 

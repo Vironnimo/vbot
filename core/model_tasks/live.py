@@ -727,12 +727,17 @@ def _target_media(target: str) -> str | None:
 
 
 def _valid_offer(offer_sdp: object) -> bool:
-    return (
-        isinstance(offer_sdp, str)
-        and offer_sdp.startswith("v=0")
-        and "m=audio" in offer_sdp
-        and len(offer_sdp.encode("utf-8")) <= _MAX_OFFER_BYTES
-    )
+    if (
+        not isinstance(offer_sdp, str)
+        or len(offer_sdp) > _MAX_OFFER_BYTES
+        or not offer_sdp.startswith("v=0")
+        or "m=audio" not in offer_sdp
+    ):
+        return False
+    try:
+        return len(offer_sdp.encode("utf-8")) <= _MAX_OFFER_BYTES
+    except UnicodeEncodeError:
+        return False
 
 
 def _start_failure_code(error: VBotError) -> str:

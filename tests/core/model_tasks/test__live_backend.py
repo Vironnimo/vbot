@@ -268,16 +268,62 @@ async def test_confirmed_effects_are_forwarded_before_the_run_finishes() -> None
 
 
 @pytest.mark.asyncio
-async def test_cancelling_the_last_waiter_stops_its_run() -> None:
+@pytest.mark.parametrize("at_admission", [False, True])
+async def test_cancelling_the_last_waiter_stops_its_run(
+    at_admission: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     backend, chat, *_ = _backend()
     chat.hold = True
+    admitted = asyncio.get_running_loop().create_future()
+    queue = chat.queue_run
+
+    async def enqueue(*args: Any, **kwargs: Any) -> Any:
+        await queue(*args, **kwargs)
+        return SimpleNamespace(future=admitted)
+
+    if at_admission:
+        monkeypatch.setattr(chat, "queue_run", enqueue)
     answer = asyncio.create_task(backend.answer(_prepared(BackendRequest(request="Wait"))))
-    while not backend._outcomes:
+    while not chat.runs:
         await asyncio.sleep(0)
+    if at_admission:
+        admitted.set_result(chat.runs[0])
     answer.cancel()
     with pytest.raises(asyncio.CancelledError):
         await answer
     assert chat.runs[0].cancel_requested
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_outcome_drain_still_releases_the_backend_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend, chat, _, hosts, _ = _backend()
+    chat.hold = True
+    chat.events = [_result("open", _ok("Opened."))]
+    delivering, draining = asyncio.Event(), asyncio.Event()
+
+    async def progress(text: str) -> None:
+        delivering.set()
+        await asyncio.Event().wait()
+
+    async def settled(run: FakeRun) -> None:
+        await run.done.wait()
+        draining.set()
+
+    monkeypatch.setattr("core.model_tasks._live_backend._settled", settled)
+    answer = asyncio.create_task(
+        backend.answer(_prepared(BackendRequest(request="Open")), on_progress=progress)
+    )
+    await delivering.wait()
+    closing = asyncio.create_task(backend.aclose())
+    await draining.wait()
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert hosts.get("backend-1") is None
+    with pytest.raises(asyncio.CancelledError):
+        await answer
 
 
 @pytest.mark.asyncio
