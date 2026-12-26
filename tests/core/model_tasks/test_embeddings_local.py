@@ -467,6 +467,9 @@ async def test_setup_preserves_an_unreadable_installation(
             # Status sees the missing interpreter first. A repair must also
             # inspect the pinned model before changing the shared environment.
             setup.python.unlink()
+            with monkeypatch.context() as missing_recipe:
+                missing_recipe.setattr(setup, "_config", Mock(side_effect=PermissionError))
+                assert (await setup.read_status())["error"] == "setup_unavailable"
             deny_access(marker)
         else:
             environment.unlink()

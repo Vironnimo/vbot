@@ -167,12 +167,15 @@ class LocalSetup:
 
     async def read_status(self) -> dict[str, Any]:
         """Read ready/missing receipts off-loop; live installation progress is in memory."""
+        return await self._read_while_idle(self.status) or self.status()
+
+    async def _read_while_idle[T](self, inspect: Callable[[], T]) -> T | None:
         while self._state in {"idle", "ready"}:
             state, job = self._state, self._task
-            status = await self.read_probe(self.status)
+            result = await self.read_probe(inspect)
             if state == self._state and job is self._task:
-                return status
-        return self.status()
+                return result
+        return None
 
     def status(self, *, log_unavailable: bool = False) -> dict[str, Any]:
         """Return ``{state, phase, error}`` plus ``progress`` while bytes are counted."""
@@ -180,6 +183,13 @@ class LocalSetup:
         state, phase, error, progress = self._state, self._phase, self._error, self._progress
         if state in {"idle", "ready"}:
             error = self._availability_error()
+            if error == "python_missing":
+                # Status also diagnoses whether this release can supply the
+                # recipe. Installation handles a missing interpreter first.
+                try:
+                    self._python_version()
+                except OSError, ValueError, KeyError, StopIteration:
+                    error = "setup_unavailable"
             state = "missing" if error else "ready"
         if log_unavailable:
             reason = error or (state if self.blocks_execution else "")
@@ -295,9 +305,11 @@ class LocalSetup:
         return True
 
     async def install(self) -> dict[str, Any]:
-        status = await self.read_status()
-        if self._closed or status["state"] in {"installing", "restart_required", "ready"}:
-            return status
+        ready = await self._read_while_idle(self.available)
+        if self._closed or (self.blocks_execution and self._state != "failed"):
+            return await self.read_status()
+        if ready:
+            return {"state": "ready", "phase": self._phase, "error": ""}
         self._state, self._phase, self._error, self._progress = "installing", "checking", "", None
         self._task = asyncio.create_task(self._install(), name=f"local-setup:{self._name}")
         return self.status()

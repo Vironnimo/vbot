@@ -810,6 +810,11 @@ def test_managed_speech_needs_setup_again_when_its_python_cannot_serve(
     assert setup.status()["error"] == expected
     assert setup.available() is (expected == "")
 
+    if recipe is not None and base == "gone":
+        fresh = LocalSpeechSetup(engine=engine, directory=setup.directory)
+        monkeypatch.setattr(fresh, "_config", MagicMock(side_effect=PermissionError))
+        assert fresh.status()["error"] == "setup_unavailable"
+
 
 @pytest.mark.parametrize("engine", ["", "qwen3-tts", "chatterbox"])
 @pytest.mark.asyncio
