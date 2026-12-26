@@ -47,7 +47,7 @@ The codes with which Agent-facing text tables name the kind of Agent failure a s
 
 ## Agent-facing text
 
-This domain owns the shared dispatch texts (unknown-Tool, validation and execution-failure messages, the unknown-field note) in `core/tools/tools.py`, `contracts.py`, `_contract_validation.py` and `_tool_results.py`. Before you change, add or delete a sentence of them, read `tools/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add.
+This domain owns the shared dispatch texts (unknown-Tool, validation and execution-failure messages, the unknown-field note) in `core/tools/tools.py`, `_tool_call_diagnostics.py`, `contracts.py`, `_contract_validation.py` and `_tool_results.py`. Before you change, add or delete a sentence of them, read `tools/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add.
 
 ## References
 

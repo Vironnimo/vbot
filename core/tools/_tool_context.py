@@ -1,17 +1,14 @@
-"""Per-call identity, execution-group configuration, and runtime hooks."""
+"""Per-call identity, access checks, display recording and runtime hooks."""
 
 from __future__ import annotations
 
-import asyncio
 import inspect
-import json
-import os
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path, PurePath, PurePosixPath
+from pathlib import Path, PurePosixPath
 from types import MethodType
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from core.computers import normalize_execution
 from core.permissions import (
@@ -20,38 +17,84 @@ from core.permissions import (
     PermissionDenied,
     PermissionGrant,
 )
-from core.runs import RunExecutionOwner, RunKind, is_unattended_run_kind
-from core.runs.run import ApprovalAnswer, ToolBackgroundCallback
+from core.runs import RunExecutionOwner, RunKind
+from core.runs.run import ToolBackgroundCallback
 from core.secrets._references import SecretMasker, map_strings
 from core.skills.policy import SkillPackageRef
-from core.tools._display_diff import (
-    MAX_DISPLAY_DIFF_LINES,
-    display_diff_line_count,
-    display_file_diff,
+from core.tools._display_diff import MAX_DISPLAY_DIFF_LINES
+from core.tools._tool_approvals import ToolApprovalCancelledError as ToolApprovalCancelledError
+from core.tools._tool_approvals import (
+    approval_invocation,
+    ask_for_approval,
+    recheck_authority,
+    refresh_permissions,
+    wait_without_slot,
 )
 from core.tools._tool_display import (
     _normalize_display_fact,
+    display_media,
     display_memory_changes,
     display_notice,
     display_results,
     display_text,
+    record_file_diff,
 )
+from core.tools._tool_execution_config import (
+    ToolApprovalHook,
+    ToolApprovalRefreshHook,
+    ToolApprovalWaitHook,
+    ToolCallHook,
+    ToolCancelCallback,
+    ToolCancelCheckHook,
+    ToolCancellationHook,
+    ToolCancelRegistrationHook,
+    ToolDeliveryReceipt,
+    ToolDeliveryReceiptHook,
+    ToolEarlierCallsHook,
+    ToolEmitHook,
+    ToolLoadHook,
+    ToolNoteHook,
+    ToolReceivedResultsHook,
+    ToolResultPayloadHook,
+    ToolResultPersistedCallback,
+    ToolResultPersistedHook,
+    ToolSkillActivationHook,
+    ToolTurnEndHook,
+    ToolWorkedPathsHook,
+    WorkedPath,
+)
+from core.tools._tool_execution_config import ToolCall as ToolCall
+from core.tools._tool_execution_config import ToolCallCancelCheck as ToolCallCancelCheck
+from core.tools._tool_execution_config import ToolCallCancelRegistrar as ToolCallCancelRegistrar
+from core.tools._tool_execution_config import (
+    ToolCallResultPersistedRegistrar as ToolCallResultPersistedRegistrar,
+)
+from core.tools._tool_execution_config import (
+    ToolCallSkillActivationHook as ToolCallSkillActivationHook,
+)
+from core.tools._tool_execution_config import ToolExecutionConfig as ToolExecutionConfig
+from core.tools._tool_paths import (
+    PathResolveAccess,
+    path_target,
+    resolve_target,
+)
+from core.tools._tool_paths import UnusablePathError as UnusablePathError
+from core.tools._tool_paths import _local_path_text as _local_path_text
+from core.tools._tool_paths import _path_argument as _path_argument
+from core.tools._tool_paths import _windows_name_problem as _windows_name_problem
+from core.tools._tool_paths import is_link_entry as is_link_entry
 from core.tools.change_tracker import ChangeTracker
 from core.tools.contracts import JsonObject, ToolContract, ToolContractError
 from core.tools.model_names import model_tool_name
 from core.tools.tool_loading import TOOL_TRANSPORT_NAMES
-from core.utils.file_status import is_link_status
-from core.utils.paths import file_url_path
 
 if TYPE_CHECKING:
     from core.agents._types import RuntimeDelegationBinding, ScopedDelegationBinding
     from core.chat.messages import ReplySurface
     from core.computers.ssh import SshDirectory
     from core.memory import MemoryPromptMode
-    from core.sessions import SessionToolResultText
     from core.tools._line_diff import TextLineDiff
 
-_DISPLAY_MEDIA_KINDS = ("image", "video", "audio")
 # An allowlist entry that allows every Tool.
 TOOL_ALLOWLIST_WILDCARD = "*"
 
@@ -62,33 +105,6 @@ def builtin_payload_owner(tool_name: str) -> str:
     Extension owners are safe ids without ``:``, so the two kinds never collide.
     """
     return f"tool:{tool_name}"
-
-
-def _path_argument(path: str | Path, *, windows: bool) -> str | Path:
-    """Repair only padding and quoting that cannot be literal in the host grammar."""
-    if windows and isinstance(path, str):
-        text = path.strip()
-        if len(text) >= 2 and text[0] == text[-1] == '"':
-            return text[1:-1]
-        # An outer tab or line break cannot belong to a Windows name. Plain
-        # spaces can, so keep them literal unless part of such invalid padding.
-        # In particular, a trailing space alone must still reach the write guard.
-        padding_chars = " \t\r\n\v\f"
-        text = path.strip(padding_chars)
-        padding = (
-            path[: len(path) - len(path.lstrip(padding_chars))]
-            + path[len(path.rstrip(padding_chars)) :]
-        )
-        if text and any(character in "\t\r\n\v\f" for character in padding):
-            return text
-    # Single quotes are legal on Windows. POSIX also permits double quotes and
-    # backslashes and outer whitespace. Path objects always remain literal.
-    # Existence must not redirect a missing literal to another file.
-    return path
-
-
-class ToolApprovalCancelledError(Exception):
-    """The user cancelled this Tool call while it waited, before it did anything."""
 
 
 class ToolSecretCommitError(Exception):
@@ -103,147 +119,12 @@ class ToolAuthorityUnavailableError(Exception):
         self.result = result
 
 
-class UnusablePathError(ToolContractError):
-    """A path that names no file on this computer, refused before any filesystem access.
-
-    ``reason`` completes "cannot use path X: ..." for callers that name the path
-    in their own sentence, such as the change pipeline.
-    """
-
-    def __init__(self, tool_name: str, path: str, reason: str) -> None:
-        self.reason = reason
-        super().__init__(
-            f'{model_tool_name(tool_name)} was not run: cannot use path "{path}": {reason}.'
-        )
-
-
-_SEPARATOR = re.compile(r"([\\/])")
-_COLON_IN_NAME = (
-    'Windows file and folder names cannot contain ":". Use another character, such as "-"'
-)
-_NO_FULL_PATH = (
-    "it does not lead to a complete path on this computer. Send an absolute path, or one "
-    "relative to the working directory"
-)
-
-
-def _local_path_text(text: str, *, windows: bool) -> str | None:
-    """Return the path a ``file:`` URL names, ``text`` itself when it is no such URL.
-
-    ``None`` for a URL naming a file on another computer. On POSIX ``file:``
-    must be followed by ``/``, since ``file:notes.txt`` is a legal file name there.
-    """
-    if text[:5].casefold() != "file:" or not (windows or text[5:6] == "/"):
-        return text
-    return file_url_path(text)
-
-
-def _names(path: PurePath) -> tuple[str, ...]:
-    return path.parts[1:] if path.anchor else path.parts
-
-
-def _windows_name_problem(text: str, candidate: PurePath, access: PathResolveAccess) -> str | None:
-    """Return why Windows cannot use the names of ``candidate``, or ``None``.
-
-    A ``:`` inside a name makes Windows read the path as another drive's current
-    folder or an alternate data stream; in a folder name it can lead to a file
-    outside the working directory. A final name keeps one for a read, which
-    opens that stream; a change or a working directory could only fail on it.
-    Windows drops the dots and spaces that end a name, so a change refuses such
-    a name and names the path it would change instead; a read just opens it.
-    """
-    if re.match(r'^\s*\[\s*"', text):
-        return "this looks like a list of paths. Send one path as plain text"
-    names = _names(candidate)
-    if any(":" in name for name in names[:-1]) or (access != "read" and names and ":" in names[-1]):
-        return _COLON_IN_NAME
-    if access != "write" or all(name in {".", ".."} or name[-1:] not in " ." for name in names):
-        return None
-    pieces = _SEPARATOR.split(text)
-    kept = [
-        piece if piece in {".", ".."} or _SEPARATOR.fullmatch(piece) else piece.rstrip(" .")
-        for piece in pieces
-    ]
-    if any(piece and not shortened for piece, shortened in zip(pieces, kept, strict=True)):
-        return "Windows file and folder names cannot end with a dot or space. Choose another name"
-    named = "".join(kept)
-    return (
-        "Windows drops the dot or space at the end of a file or folder name, so this path "
-        f'names "{named}". Send "{named}" if you mean that path'
-    )
-
-
-def _drive_relative_problem(text: str, candidate: Path) -> str:
-    """Explain a drive letter without ``/`` after it, as in ``D:notes.txt``."""
-    drive = candidate.drive
-    rest = text[len(drive) :] if text[: len(drive)].casefold() == drive.casefold() else text
-    return (
-        f'"{drive}" needs "/" after it. Send "{drive}/{rest}" for that path on drive {drive}, '
-        f'or "{rest}" for one in the working directory'
-    )
-
-
-def is_link_entry(path: Path) -> bool:
-    """Return whether the final path component is a symbolic link or Windows junction."""
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-    return is_link_status(info)
-
-
-ToolEmitHook = Callable[[str, JsonObject], None | Awaitable[None]]
-ToolCancellationHook = Callable[[], bool]
-# A cancel callback may return an awaitable; the Run awaits it within its
-# cancellation cleanup budget before it ends (``core.runs.Run.request_cancel``).
-ToolCancelCallback = Callable[[], Awaitable[object] | None]
-ToolCancelRegistrationHook = Callable[[ToolCancelCallback], None]
-ToolCancelCheckHook = Callable[[], bool]
-ToolCallCancelRegistrar = Callable[[str, ToolCancelCallback], None]
-ToolCallCancelCheck = Callable[[str], bool]
-ToolNoteHook = Callable[[str], None]
-ToolApprovalHook = Callable[
-    ["ToolContext", str, Sequence[ApprovalRequirement], JsonObject, Path | PurePosixPath | None],
-    Awaitable[ApprovalAnswer],
-]
-ToolApprovalRefreshHook = Callable[[bool], Awaitable[tuple[PermissionBoundary, JsonObject]]]
-ToolApprovalWaitHook = Callable[[Awaitable[Any]], Awaitable[Any]]
-# Given a Tool, how to wait for its unfinished earlier calls; None when there are none.
-ToolEarlierCallsHook = Callable[[str], Callable[[], Awaitable[object]] | None]
-
-
-# (skill_name, wrapped_content, loaded_package) -> newly_activated. The content
-# feeds epoch deduplication; the Tool Result carries the durable activation.
-ToolSkillActivationHook = Callable[[str, str, SkillPackageRef | None], bool]
-ToolCallSkillActivationHook = Callable[[str, str, str, SkillPackageRef | None], bool]
-ToolResultPersistedCallback = Callable[[], None]
-ToolResultPersistedHook = Callable[[ToolResultPersistedCallback], None]
-ToolCallResultPersistedRegistrar = Callable[[str, ToolResultPersistedCallback], None]
-ToolDeliveryReceipt = tuple[str, str, str]
-ToolDeliveryReceiptHook = Callable[[str, ToolDeliveryReceipt], None]
-ToolTurnEndHook = Callable[[str], None]
-# (tool_call_id, registry names) for the Tools a successful ``load_tools`` call
-# loaded; Chat records them with that call's Tool Result.
-ToolLoadHook = Callable[[str, Sequence[str]], None]
-# (tool_call_id, absolute paths) of the files and folders a call worked in;
-# Chat gives the Agent the folder instructions governing them.
-type WorkedPath = Path | tuple[str, str]
-ToolWorkedPathsHook = Callable[[str, Sequence[WorkedPath]], None]
-# (tool_call_id, tool_name, payload) -> payload_id. Chat stages the payload and
-# persists it with this call's Tool Result in the same Session transaction.
-ToolResultPayloadHook = Callable[[str, str, Any], str]
-# The Session's stored Tool Results as the Model received them, newest first; with
-# a canonical timestamp, only those of calls that started after it.
-type ToolReceivedResultsHook = Callable[[str | None], Iterable[SessionToolResultText]]
-# What a Tool does with a path it resolves; see ``ToolContext.resolve_path``.
-type PathResolveAccess = Literal["read", "write", "start_dir", "display"]
 ToolHandler = Callable[["ToolContext", JsonObject], JsonObject | Awaitable[JsonObject]]
 # A group serves its own visible tasks and saved results. None means the id
 # isn't visible in that group, so another group can be asked without disclosure.
 # List rows may carry _source_tool for a final access check after all groups reply.
 ToolBackgroundTasks = Callable[["ToolContext", JsonObject], Awaitable[JsonObject | None]]
 ToolPreflight = Callable[["ToolContext", JsonObject], Awaitable[None]]
-ToolCallHook = Callable[["ToolContext", str, JsonObject, Sequence[Any]], Awaitable[JsonObject]]
 
 
 @dataclass(frozen=True)
@@ -533,26 +414,7 @@ class ToolContext:
         """
         if self.is_cancelled():
             return False
-        if self.approval_hook is None or self.permissions.refuses_approvals:
-            object.__setattr__(self, "approval_unavailable", True)
-            if self.approval_hook is not None:
-                _invocation, display_cwd = self._approval_invocation(arguments, cwd)
-                await self.approval_hook(self, reason, requirements, arguments, display_cwd)
-            return False
-        invocation, display_cwd = self._approval_invocation(arguments, cwd)
-        object.__setattr__(self, "approval_requested", True)
-        object.__setattr__(self, "_approval_waited", True)
-        allowed = await self._wait_without_slot(
-            self.approval_hook(self, reason, requirements, arguments, display_cwd)
-        )
-        if not allowed and not self.is_cancelled() and not is_unattended_run_kind(self.run_kind):
-            object.__setattr__(self, "approval_rejected", True)
-        if allowed is True and all(
-            requirement.computer_id == self.permission_access.computer_id
-            for requirement in requirements
-        ):
-            self._approved_invocations.add(invocation)
-        return bool(allowed) and not self.is_cancelled()
+        return await ask_for_approval(self, reason, requirements, arguments, cwd)
 
     def unfinished_earlier_calls(self, tool_name: str) -> Callable[[], Awaitable[None]] | None:
         """Return how to wait for this Assistant response's earlier *tool_name* calls.
@@ -566,74 +428,14 @@ class ToolContext:
             return None
 
         async def finish() -> None:
-            await self._wait_without_slot(wait())
+            await wait_without_slot(self, wait())
 
         return finish
 
-    async def _wait_without_slot[T](self, pending: Awaitable[T]) -> T:
-        """Wait without an execution slot until *pending* settles or this call is cancelled."""
-        waiting = asyncio.ensure_future(pending)
-        # The wrapper includes slot reacquisition; stopping the Tool must also
-        # interrupt that wait after the approval Future has already settled.
-        finishing = (
-            asyncio.ensure_future(self.approval_wait_hook(waiting))
-            if self.approval_wait_hook
-            else waiting
-        )
-
-        def cancel_wait() -> None:
-            if not finishing.done():
-                finishing.cancel()
-            if not waiting.done():
-                waiting.cancel()
-
-        self.on_cancel(cancel_wait)
-        try:
-            result = await finishing
-        except asyncio.CancelledError:
-            current = asyncio.current_task()
-            if (
-                finishing.cancelled()
-                and self.was_cancelled_by_user()
-                and not self.is_cancelled()
-                and current is not None
-                and not current.cancelling()
-            ):
-                raise ToolApprovalCancelledError from None
-            raise
-        if self.is_cancelled():
-            raise asyncio.CancelledError
-        if self.was_cancelled_by_user():
-            raise ToolApprovalCancelledError
-        return cast(T, result)
-
     def invocation_approved(self, arguments: JsonObject, *, cwd: Path | None = None) -> bool:
         """Whether the operator approved this exact invocation in this Tool call."""
-        invocation, _ = self._approval_invocation(arguments, cwd)
+        invocation, _ = approval_invocation(self, arguments, cwd)
         return invocation in self._approved_invocations
-
-    def _approval_invocation(
-        self, arguments: JsonObject, cwd: Path | None
-    ) -> tuple[str, Path | PurePosixPath | None]:
-        display_cwd: Path | PurePosixPath | None = cwd
-        if (
-            self.ssh_directory is not None
-            and self.tool_name in {"bash", "terminal"}
-            and (cwd is not None or isinstance(arguments.get("workdir"), str))
-        ):
-            # The shell reviewer supplies the expanded SSH workdir in the arguments.
-            # An SSH path stays in the target's dialect even on a Windows server.
-            display_cwd = PurePosixPath(self.ssh_directory.resolve(arguments.get("workdir") or "."))
-            directory: str | None = display_cwd.as_posix()
-        else:
-            directory = str(cwd.resolve()) if cwd is not None else None
-        identity = json.dumps(
-            [self.tool_name, arguments, directory, self.permission_access.computer_id],
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        return identity, display_cwd
 
     def mask_prepared_secrets[T](self, value: T, *, include_keys: bool = False) -> T:
         """Mask exact values prepared for this call, including short values and TOTP."""
@@ -688,40 +490,25 @@ class ToolContext:
         force_refresh: bool = False,
     ) -> None:
         """Recheck live authority and each prepared access without asking again."""
-        if enforce_cancel and self.is_cancelled():
-            raise asyncio.CancelledError
-        if enforce_cancel and self.was_cancelled_by_user():
-            raise ToolApprovalCancelledError
-        await self._recheck_authority()
+        await recheck_authority(self, enforce_cancel)
         # A Tool round can outlive its SSH Project binding or Full Access grant.
         # This also runs on worker admission and for each programmatic child call.
         force_refresh = force_refresh or self._approval_waited
         if not self._permission_rechecks and not force_refresh and self.ssh_directory is None:
             return
-        if self.approval_refresh_hook is not None:
-            boundary, execution = await self.approval_refresh_hook(force_refresh)
-            if normalize_execution(execution) != normalize_execution(self.execution):
-                raise ToolContractError(
-                    "The Computer changed while the Tool was waiting. Call it again."
-                )
-            object.__setattr__(self, "permissions", boundary)
-            self.permission_access.boundary = boundary
-            object.__setattr__(self, "_approval_waited", False)
+
+        if self.approval_refresh_hook is not None and not await refresh_permissions(
+            self, force_refresh
+        ):
+            raise ToolContractError(
+                "The Computer changed while the Tool was waiting. Call it again."
+            )
         if self.ssh_directory is not None:
             self.permissions.require_ssh_access()
         for callback in self._permission_rechecks:
             await callback()
-        if enforce_cancel and self.is_cancelled():
-            raise asyncio.CancelledError
-        if enforce_cancel and self.was_cancelled_by_user():
-            raise ToolApprovalCancelledError
-        await self._recheck_authority()
 
-    async def _recheck_authority(self) -> None:
-        if self._async_authority_recheck is not None:
-            await self._async_authority_recheck()
-        elif self.authority_recheck is not None:
-            self.authority_recheck()
+        await recheck_authority(self, enforce_cancel)
 
     async def authorize(
         self,
@@ -734,14 +521,9 @@ class ToolContext:
         """Approve exact missing accesses, then refresh the Run's authority."""
         if not await self.request_approval(reason, requirements, arguments=arguments, cwd=cwd):
             return False
-        if self.approval_refresh_hook is None:
+
+        if not await refresh_permissions(self, True):
             return False
-        boundary, execution = await self.approval_refresh_hook(True)
-        if normalize_execution(execution) != normalize_execution(self.execution):
-            return False
-        object.__setattr__(self, "permissions", boundary)
-        self.permission_access.boundary = boundary
-        object.__setattr__(self, "_approval_waited", False)
         if self.invocation_approved(arguments, cwd=cwd):
             self.permission_access.approve(requirements)
         return True
@@ -780,40 +562,8 @@ class ToolContext:
     def path_target(self, path: str | Path, *, access: PathResolveAccess) -> Path:
         """Interpret an explicit Tool path while retaining its lexical identity."""
         self.require_local_filesystem()
-        if "\x00" in str(path):
-            name = self.model_tool_name()
-            raise ToolContractError(
-                f"{name} was not run: the path {json.dumps(str(path))} contains a NUL "
-                f"character (U+0000), which no file path can contain. Remove it and call "
-                f"{name} again."
-            )
-        windows = os.name == "nt"
-        spelling = _path_argument(path, windows=windows)
-        if isinstance(spelling, str):
-            local = _local_path_text(spelling, windows=windows)
-            if local is None:
-                raise UnusablePathError(
-                    self.tool_name,
-                    spelling,
-                    "it names a file on another computer. Send the path of a file on this computer",
-                )
-            spelling = local
-        candidate = Path(spelling)
-        # Windows invents a sibling home for ~name; that spelling is an ordinary
-        # filename here. An explicitly relative ./~name is literal on every host.
-        if str(spelling).startswith("~") and (os.name != "nt" or candidate.parts[0] == "~"):
-            candidate = candidate.expanduser()
-        problem = _windows_name_problem(str(spelling), candidate, access) if windows else None
-        target = candidate if candidate.is_absolute() else self.effective_cwd / candidate
-        if problem is None and not target.is_absolute():
-            problem = (
-                _drive_relative_problem(str(spelling), candidate)
-                if candidate.drive and not candidate.root
-                else _NO_FULL_PATH
-            )
-        if problem is not None:
-            raise UnusablePathError(self.tool_name, str(path), problem)
-        return target
+
+        return path_target(self, path, access=access)
 
     def resolve_path(
         self,
@@ -833,29 +583,14 @@ class ToolContext:
         ``follow_final_link=False`` resolves only the parent directory, so a final
         symbolic link or junction names the link entry itself (as Delete or Move
         of that entry requires) and the final name keeps the requested spelling.
-        A path containing NUL is refused before anything touches the filesystem.
-        A ``file:`` URL names its local path. :class:`UnusablePathError` refuses,
-        also before any access, a path that would lead elsewhere than it names:
-        a file on another computer, and on Windows a ``:`` inside a name or a
-        drive letter without ``/`` after it (another drive's current folder).
         """
         target = self.path_target(path, access=access)
         if access != "display" and self.permissions.restricted:
             refusal = self.permission_access.check_path(target, access, base=self.effective_cwd)
             if refusal is not None:
                 raise PermissionDenied(refusal)
-        if follow_final_link or target.name in {"", ".", ".."}:
-            resolved = target.resolve()
-        else:
-            resolved = target.parent.resolve() / target.name
-        if not resolved.is_absolute():
-            # ntpath.realpath falls back to a drive-relative result for a stream
-            # name below a missing folder.
-            colon = any(":" in name for name in _names(target))
-            raise UnusablePathError(
-                self.tool_name, str(path), _COLON_IN_NAME if colon else _NO_FULL_PATH
-            )
-        return resolved
+
+        return resolve_target(self.tool_name, path, target, follow_final_link=follow_final_link)
 
     def can_call(self, tool_name: str) -> bool:
         """Return whether this Run lets the Agent call the Tool named *tool_name*.
@@ -942,25 +677,18 @@ class ToolContext:
         destination: str | None = None,
         line_diff: TextLineDiff | None = None,
     ) -> JsonObject:
-        block = next(
-            (item for item in self.presentation_details if item["type"] == "file_changes"), None
-        )
-        if block is None:
-            block = {"type": "file_changes", "files": []}
-            self.presentation_details.append(block)
-        shown = sum(display_diff_line_count(item) for item in block["files"])
-        recorded = display_file_diff(
+
+        return record_file_diff(
+            self.presentation_details,
             path,
             change,
             before,
             after,
             destination=destination,
-            line_budget=max(0, MAX_DISPLAY_DIFF_LINES - shown),
-            mask=self._mask_output_text,
             line_diff=line_diff,
+            line_limit=MAX_DISPLAY_DIFF_LINES,
+            mask=self._mask_output_text,
         )
-        block["files"].append(recorded)
-        return recorded
 
     def add_display_notice(self, level: str, text: str, *, subject: str | None = None) -> None:
         """Record one notice detail block (``info``, ``warning`` or ``error``) for the user."""
@@ -1015,18 +743,10 @@ class ToolContext:
         into a signed file address before any client sees it, and a missing
         file still shows as unavailable.
         """
-        kind = media_type.partition("/")[0] if isinstance(media_type, str) else ""
-        if kind not in _DISPLAY_MEDIA_KINDS:
-            return
-        absolute = Path(path).absolute()
-        item: JsonObject = {
-            "path": str(absolute),
-            "kind": kind,
-            "filename": filename or absolute.name,
-        }
-        if source:
-            item["role"] = "source"
-        self.presentation_media.append(item)
+
+        item = display_media(path, media_type, filename=filename, source=source)
+        if item is not None:
+            self.presentation_media.append(item)
 
     def show_display_widget(self, widget_id: str, title: str) -> None:
         """Show the widget stored as this call's result payload *widget_id* in the chat.
@@ -1254,112 +974,4 @@ def uses_builtin_file_display(context: ToolContext, method: object) -> bool:
         type(method) is MethodType
         and method.__self__ is context
         and method.__func__ is _OWN_FILE_DISPLAY
-    )
-
-
-@dataclass(frozen=True)
-class ToolCall:
-    """A provider-requested tool invocation to schedule."""
-
-    id: str
-    name: str
-    arguments: Any
-
-
-@dataclass(frozen=True)
-class ToolExecutionConfig:
-    """Runtime fields shared by every tool call in one execution group."""
-
-    agent_id: str
-    session_id: str
-    run_id: str
-    workspace: Path
-    vbot_root: Path
-    data_root: Path
-    # See ``ToolContext.permissions``.
-    permissions: PermissionBoundary = field(repr=False, compare=False)
-    # Canonical immutable Session generation; no read authority without one.
-    session_generation_id: str | None = None
-    approval_hook: ToolApprovalHook | None = field(default=None, repr=False, compare=False)
-    approval_refresh_hook: ToolApprovalRefreshHook | None = field(
-        default=None, repr=False, compare=False
-    )
-    execution: JsonObject = field(default_factory=lambda: normalize_execution(None))
-    # Completed Agentic Loop Iteration that produced this execution group.
-    iteration_number: int = 0
-    agent_model: str | None = None
-    agent_thinking_effort: str | None = None
-    execution_owner: RunExecutionOwner | None = field(default=None, repr=False)
-    # Working directory for relative-path resolution; ``None`` falls back to
-    # ``workspace`` so existing execution groups keep today's behavior. See
-    # ``ToolContext.cwd`` for the contract.
-    cwd: Path | None = None
-    ssh_directory: SshDirectory | None = field(default=None, kw_only=True)
-    # Project of the owning run, threaded onto every ``ToolContext`` built from
-    # this group. ``None`` is the identity path. See ``ToolContext.project_id``.
-    project_id: str | None = None
-    # Effective skill project for this group; see ``ToolContext.skill_project_id``.
-    skill_project_id: str | None = None
-    # Working Project of the owning Run; see ``ToolContext.working_project_id``.
-    working_project_id: str | None = None
-    memory_prompt_mode: MemoryPromptMode = "agent_user"
-    project_memory_enabled: bool = False
-    # Agent whose Skills this group works on; see ``ToolContext.skill_agent_id``.
-    skill_agent_id: str | None = None
-    # Kind of the owning Run; see ``ToolContext.run_kind``.
-    run_kind: RunKind | None = None
-    direct_user_input: bool = False
-    # See ``ToolContext.subagent_session``.
-    subagent_session: bool = False
-    programmatic: bool = False
-    parent_tool_name: str | None = None
-    tool_call_hook: ToolCallHook | None = field(default=None, repr=False, compare=False)
-    reply_surface: ReplySurface | None = None
-    allowed_tools: Sequence[str] | None = None
-    emit_hook: ToolEmitHook | None = None
-    cancellation_hook: ToolCancellationHook | None = None
-    cancel_registration_hook: ToolCancelRegistrationHook | None = None
-    cancel_check_hook: ToolCancelCheckHook | None = None
-    tool_call_cancel_registrar: ToolCallCancelRegistrar | None = None
-    tool_call_cancel_check: ToolCallCancelCheck | None = None
-    # The parent call's earlier calls, for a batch whose own calls have no such order.
-    earlier_calls_hook: ToolEarlierCallsHook | None = field(
-        default=None, kw_only=True, repr=False, compare=False
-    )
-    note_hook: ToolNoteHook | None = None
-    skill_activation_hook: ToolCallSkillActivationHook | None = None
-    tool_call_result_persisted_registrar: ToolCallResultPersistedRegistrar | None = None
-    tool_delivery_receipt_registrar: ToolDeliveryReceiptHook | None = None
-    tool_turn_end_registrar: ToolTurnEndHook | None = None
-    tool_result_payload_registrar: ToolResultPayloadHook | None = None
-    allowed_skills: Sequence[str] | None = None
-    skill_ceiling: frozenset[str] | None = None
-    temporary_agent: bool = field(default=False, kw_only=True)
-    skill_env_keys: Sequence[str] = field(default_factory=tuple)
-    tool_settings: Mapping[str, Any] | None = None
-    delegation_bindings: Mapping[str, str | int] = field(default_factory=dict)
-    scoped_delegation_bindings: Mapping[str, ScopedDelegationBinding] | None = field(
-        default=None, kw_only=True
-    )
-    session_tool_grants: Sequence[str] = field(default_factory=tuple)
-    # Model-facing contracts of the Tools in this cycle's Model request, by registry
-    # name; empty when the group runs without a Model request. On-demand Tools
-    # have one before they are loaded, so a direct call runs.
-    input_contracts: Mapping[str, ToolContract] = field(default_factory=dict)
-    # See ``ToolContext.loadable_tools``; these Tools count as not shown.
-    loadable_tools: Mapping[str, JsonObject] = field(default_factory=dict)
-    # See ``ToolContext.unloadable_tools``.
-    unloadable_tools: Collection[str] = frozenset()
-    tool_load_registrar: ToolLoadHook | None = None
-    worked_paths_registrar: ToolWorkedPathsHook | None = None
-    # See ``ToolContext._received_results_hook``.
-    received_results_hook: ToolReceivedResultsHook | None = field(
-        default=None, kw_only=True, repr=False, compare=False
-    )
-    # Session-scoped file-content tracker for git-style change statistics.
-    # ``None`` keeps direct/legacy execution groups without change tracking.
-    change_tracker: ChangeTracker | None = field(
-        default=None,
-        repr=False,
-        compare=False,
     )
