@@ -2,18 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
-import hashlib
-import threading
-from collections import OrderedDict
 from collections.abc import Callable
 from copy import copy
-from dataclasses import dataclass, replace
-from pathlib import Path
-from typing import Any, Protocol
+from dataclasses import dataclass
+from typing import Any
 
-from core.attachments import AttachmentError, AttachmentRecord, AttachmentStore
+from core.attachments import AttachmentRecord, AttachmentStore
 from core.attachments.images import (
     ImageConversionError,
     ImageConverter,
@@ -22,50 +17,47 @@ from core.attachments.images import (
     PixelExactImageData,
     encode_image_data,
 )
+from core.chat._attachment_content import (
+    ATTACHMENT_WORKERS,
+    AttachmentContent,
+    Screenshot,
+)
+from core.chat._attachment_content import (
+    AttachmentResolveError as AttachmentResolveError,
+)
+from core.chat._audio_blocks import (
+    AUDIO_NO_STT_REASON,
+    AUDIO_STT_FAILED_REASON,
+    AudioBlocks,
+)
+from core.chat._audio_blocks import (
+    SpeechTranscriber as SpeechTranscriber,
+)
 from core.chat._quick_chat import FrameBinder, QuickChatNote, capture_note
-from core.chat.content_blocks import ContentBlock, MediaBlock
+from core.chat.content_blocks import ContentBlock
 from core.chat.errors import ChatError
 from core.chat.file_mentions import file_mention_request_text
-from core.model_tasks import SpeechError
 from core.tools.read import render_text_file
 from core.utils.logging import get_logger
 from core.utils.paths import model_path
-from core.utils.workers import BoundedWorkerPool, cancel_and_wait
+from core.utils.workers import BoundedWorkerPool
 
 JsonObject = dict[str, Any]
 
 _LOGGER = get_logger("chat.block_resolver")
 _IMAGE_WORKERS = BoundedWorkerPool(name="chat-images", max_workers=1)
-# Attachment metadata, blob reads, and text renders for request building.
-_ATTACHMENT_WORKERS = BoundedWorkerPool(name="chat-attachments", max_workers=2)
-_PREPARED_ATTACHMENT_BYTES = 64 * 1024 * 1024
-_PREPARED_ATTACHMENT_ENTRIES = 512
 
 _VISION_UNAVAILABLE_REASON = (
     "this model has no vision capability, so the image itself cannot be shown"
 )
-_AUDIO_NO_STT_REASON = "this model cannot accept audio and no speech-to-text service is available"
-_AUDIO_STT_FAILED_REASON = "speech-to-text could not transcribe this audio"
 _UNSUPPORTED_MEDIA_REASON = "this media type cannot be shown to the model directly"
 # In a local Run the Agent can still use the stored file when native delivery fails.
 _LOCAL_FALLBACK = {
     _VISION_UNAVAILABLE_REASON: "; only the stored file path is provided",
-    _AUDIO_NO_STT_REASON: ", so only the stored file path is provided",
-    _AUDIO_STT_FAILED_REASON: ", so only the stored file path is provided",
+    AUDIO_NO_STT_REASON: ", so only the stored file path is provided",
+    AUDIO_STT_FAILED_REASON: ", so only the stored file path is provided",
     _UNSUPPORTED_MEDIA_REASON: ", so only the stored file path is provided",
 }
-
-
-class SpeechTranscriber(Protocol):
-    """Attachment transcription hook; `has_transcription_capacity` opts into overlap."""
-
-    async def transcribe(self, audio: bytes, *, filename: str, media_type: str) -> Any:
-        """Return an object with a ``text`` attribute for the given audio bytes."""
-        ...
-
-
-class AttachmentResolveError(ChatError):
-    """Raised when an attachment blob cannot be loaded for content resolution."""
 
 
 @dataclass(frozen=True)
@@ -75,57 +67,12 @@ class _ResolvedBlocks:
     blocks: list[JsonObject]
 
 
-@dataclass(frozen=True)
-class _PreparedAttachment:
-    data: str
-    media_type: str
-    note: str | None = None
-    original_size: tuple[int, int] | None = None
-
-
-# A screenshot without correlation fields still requires exact pixels.
-type _Screenshot = tuple[str | None, str | None] | None
-type _PreparedAttachmentKey = tuple[bytes, str, ImageTarget | None, _Screenshot]
-
-
-class _PreparedAttachments:
-    """Prepared bytes only. Attachment lookup and delivery paths stay per request."""
-
-    def __init__(self) -> None:
-        self._entries: OrderedDict[_PreparedAttachmentKey, _PreparedAttachment] = OrderedDict()
-        self._bytes = 0
-        self._lock = threading.Lock()
-
-    def get(self, key: _PreparedAttachmentKey) -> _PreparedAttachment | None:
-        with self._lock:
-            if (value := self._entries.get(key)) is not None:
-                self._entries.move_to_end(key)
-            return value
-
-    def remember(self, key: _PreparedAttachmentKey, value: _PreparedAttachment) -> None:
-        size = len(value.data)
-        if size > _PREPARED_ATTACHMENT_BYTES:
-            return
-        with self._lock:
-            if key in self._entries:
-                self._entries.move_to_end(key)
-                return
-            while (
-                self._bytes + size > _PREPARED_ATTACHMENT_BYTES
-                or len(self._entries) >= _PREPARED_ATTACHMENT_ENTRIES
-            ):
-                _, removed = self._entries.popitem(last=False)
-                self._bytes -= len(removed.data)
-            self._entries[key] = value
-            self._bytes += size
-
-
 class ContentBlockResolver:
     """Resolve canonical content blocks into provider-facing request parts.
 
-    Attachment metadata and blob reads never run on the Event Loop: native media
-    reads its files on the ``chat-attachments`` worker pool before image
-    conversion or speech-to-text continue on the loop.
+    Workers read attachment metadata and bytes off the Event Loop. The
+    ``chat-attachments`` pool handles text and audio reads. Image preparation
+    uses a separate worker.
     """
 
     def __init__(
@@ -134,21 +81,20 @@ class ContentBlockResolver:
         *,
         transcriber: SpeechTranscriber | None = None,
     ) -> None:
-        self._attachment_store = attachment_store
-        self._transcriber = transcriber
-        self._prepared_attachments = _PreparedAttachments()
+        self._content = AttachmentContent(attachment_store)
+        self._audio = AudioBlocks(self._content, transcriber)
         self._server_files = True
         self._quick_chat: FrameBinder | None = None
 
     @property
     def attachment_store(self) -> AttachmentStore:
         """The Session's original-file store for both input and output attachments."""
-        return self._attachment_store
+        return self._content.store
 
     @property
     def max_image_bytes(self) -> int:
         """Keep prepared copies within the configured attachment byte ceiling."""
-        return self._attachment_store.max_size_bytes
+        return self._content.store.max_size_bytes
 
     async def store_tool_media(self, media: list[JsonObject]) -> list[JsonObject]:
         """Keep loaded Tool images and videos as attachments for later requests.
@@ -162,8 +108,8 @@ class ContentBlockResolver:
                 stored.append(item)
                 continue
             try:
-                raw = await _ATTACHMENT_WORKERS.run(base64.b64decode, item["base64"])
-                record = await self._attachment_store.store_async(item["filename"], raw)
+                raw = await ATTACHMENT_WORKERS.run(base64.b64decode, item["base64"])
+                record = await self._content.store.store_async(item["filename"], raw)
             except Exception as exc:
                 _LOGGER.warning(
                     "Tool media kept for the current Run only: cannot store it (error_type=%s)",
@@ -250,7 +196,7 @@ class ContentBlockResolver:
         max_image_bytes: int | None,
         image_resolution: ImageResolution | None,
     ) -> list[JsonObject]:
-        parts = await _ATTACHMENT_WORKERS.run(self._expand_text_attachments, content, generation_id)
+        parts = await ATTACHMENT_WORKERS.run(self._expand_text_attachments, content, generation_id)
         resolved_content: list[JsonObject] = []
         for part in parts:
             if isinstance(part, _ResolvedBlocks):
@@ -320,7 +266,7 @@ class ContentBlockResolver:
                 image_resolution=image_resolution,
             )
         if block_type == "file":
-            return await _ATTACHMENT_WORKERS.run(
+            return await ATTACHMENT_WORKERS.run(
                 self._resolve_file_block, block, input_modalities, wire_media_types, generation_id
             )
         raise ChatError(f"unsupported content block type: {block_type}")
@@ -346,8 +292,8 @@ class ContentBlockResolver:
         filename = self._require_string(block, "filename")
         media_type = self._require_string(block, "media_type")
 
-        record = await _ATTACHMENT_WORKERS.run(
-            self._load_record_or_none, attachment_id, generation_id
+        record = await ATTACHMENT_WORKERS.run(
+            self._content.load_record_or_none, attachment_id, generation_id
         )
         if media_type.startswith("image/"):
             source = block.get("quick_chat")
@@ -389,25 +335,26 @@ class ContentBlockResolver:
                 blocks[-1]["text"] += "\n" + capture_note(source)
             return blocks
         if media_type.startswith("audio/"):
-            return await self._resolve_audio_block(
+            payload, reason = await self._audio.resolve(
                 record,
                 filename,
                 media_type,
                 self._optional_string(block, "transcription"),
-                input_modalities=input_modalities,
-                wire_media_types=wire_media_types,
+                native="audio" in input_modalities and media_type in wire_media_types,
             )
+            note = self._record_path_note("Audio", record, filename, media_type, reason=reason)
+            return [payload, note] if payload is not None else [note]
         if media_type.startswith("video/"):
             if record is None:
                 return [self._record_path_note("Video", None, filename, media_type)]
-            return await _ATTACHMENT_WORKERS.run(
+            return await ATTACHMENT_WORKERS.run(
                 self._resolve_video,
                 filename,
                 media_type,
                 record.file_path if self._server_files else None,
                 input_modalities,
                 wire_media_types,
-                lambda: self._read_attachment_base64(record.id),
+                lambda: self._content.read_base64(record.id),
             )
 
         # An unexpected media prefix cannot be shown natively — hand over the file
@@ -437,7 +384,11 @@ class ContentBlockResolver:
         )
         try:
             prepared = await _IMAGE_WORKERS.run(
-                self._read_prepared_image, record.id, record.media_type, target, (None, None)
+                self._content.read_prepared_image,
+                record.id,
+                record.media_type,
+                target,
+                (None, None),
             )
         except ImageConversionError:
             return None
@@ -537,7 +488,7 @@ class ContentBlockResolver:
         media_type: str,
         image_reference: int | None,
         *,
-        screenshot: _Screenshot,
+        screenshot: Screenshot,
         input_modalities: frozenset[str],
         wire_media_types: frozenset[str],
         max_image_bytes: int | None = None,
@@ -583,7 +534,7 @@ class ContentBlockResolver:
         )
         try:
             prepared = await _IMAGE_WORKERS.run(
-                self._read_prepared_image, record.id, media_type, target, screenshot
+                self._content.read_prepared_image, record.id, media_type, target, screenshot
             )
         except ImageConversionError as exc:
             return [
@@ -623,42 +574,6 @@ class ContentBlockResolver:
             return [note]
         return [{"type": "media", "base64": load(), "media_type": media_type}, note]
 
-    async def _resolve_audio_block(
-        self,
-        record: AttachmentRecord | None,
-        filename: str,
-        media_type: str,
-        transcription: str | None,
-        *,
-        input_modalities: frozenset[str],
-        wire_media_types: frozenset[str],
-    ) -> list[JsonObject]:
-        if transcription is not None:
-            # The Session stores the transcript independently of the recording.
-            return [
-                self._transcription_block(filename, media_type, transcription),
-                self._record_path_note("Audio", record, filename, media_type),
-            ]
-
-        if record is None:
-            return [self._record_path_note("Audio", record, filename, media_type)]
-
-        if "audio" in input_modalities and media_type in wire_media_types:
-            native_block = {
-                "type": "media",
-                "base64": await _ATTACHMENT_WORKERS.run(self._read_attachment_base64, record.id),
-                "media_type": media_type,
-            }
-            return [
-                native_block,
-                self._record_path_note("Audio", record, filename, media_type),
-            ]
-
-        # Speech-to-text ran before the message was persisted; without its
-        # result the Model keeps the path to route the audio elsewhere.
-        reason = _AUDIO_NO_STT_REASON if self._transcriber is None else _AUDIO_STT_FAILED_REASON
-        return [self._record_path_note("Audio", record, filename, media_type, reason=reason)]
-
     async def transcribe_audio(self, content: str | list[ContentBlock]) -> str | list[ContentBlock]:
         """Return *content* with every audio block carrying its speech-to-text.
 
@@ -672,112 +587,7 @@ class ContentBlockResolver:
         """
         if isinstance(content, str):
             return content
-        copies: dict[str, list[tuple[int, MediaBlock]]] = {}
-        for index, block in enumerate(content):
-            if (
-                isinstance(block, MediaBlock)
-                and block.media_type.startswith("audio/")
-                and block.transcription is None
-            ):
-                copies.setdefault(block.attachment_id, []).append((index, block))
-        if not copies:
-            return content
-
-        transcribed = list(content)
-        pending = iter(copies.values())
-        in_flight: set[asyncio.Event] = set()
-
-        async def transcribe_pending() -> None:
-            for occurrences in pending:
-                text = await self._audio_transcription(occurrences[0][1], in_flight)
-                if text is not None:
-                    for index, original in occurrences:
-                        transcribed[index] = replace(original, transcription=text)
-
-        if len(copies) == 1:
-            await transcribe_pending()
-        else:
-            # Two workers claim distinct attachments before reading their blobs.
-            # Speech admission and per-engine serialization still apply to each.
-            workers = [asyncio.create_task(transcribe_pending()) for _ in range(2)]
-            try:
-                async for completed in asyncio.as_completed(workers):
-                    completed.result()
-            except BaseException:
-                await cancel_and_wait(*workers)
-                raise
-        return transcribed
-
-    async def _audio_transcription(
-        self, block: MediaBlock, in_flight: set[asyncio.Event]
-    ) -> str | None:
-        try:
-            record = await _ATTACHMENT_WORKERS.run(self._load_record_or_none, block.attachment_id)
-        except AttachmentResolveError as exc:
-            _LOGGER.warning("Cannot read audio %s for speech-to-text: %s", block.filename, exc)
-            return None
-        if record is None:
-            return None
-        if isinstance(record.transcription, str):
-            return record.transcription
-        if self._transcriber is None:
-            return None
-        try:
-            blob_data = await _ATTACHMENT_WORKERS.run(self._read_attachment_bytes, record.id)
-        except AttachmentResolveError as exc:
-            _LOGGER.warning("Cannot read audio %s for speech-to-text: %s", block.filename, exc)
-            return None
-
-        # With two workers there is at most one sibling in speech admission.
-        # Wait only for this input's own slot; unrelated overload keeps its usual fallback.
-        if in_flight and not getattr(self._transcriber, "has_transcription_capacity", False):
-            await next(iter(in_flight)).wait()
-        done = asyncio.Event()
-        in_flight.add(done)
-        try:
-            result = await self._transcriber.transcribe(
-                blob_data, filename=block.filename, media_type=block.media_type
-            )
-        except SpeechError as exc:
-            _LOGGER.warning(
-                "Speech-to-text failed for audio %s (%s): %s",
-                block.filename,
-                block.media_type,
-                exc,
-            )
-            return None
-        finally:
-            in_flight.remove(done)
-            done.set()
-
-        text = getattr(result, "text", None)
-        if not isinstance(text, str) or not text.strip():
-            _LOGGER.warning(
-                "Speech-to-text produced no text for audio %s (%s)",
-                block.filename,
-                block.media_type,
-            )
-            return None
-        await _ATTACHMENT_WORKERS.run(self._cache_transcription, record.id, text)
-        return text
-
-    def _cache_transcription(self, attachment_id: str, text: str) -> None:
-        try:
-            self._attachment_store.set_transcription(attachment_id, text)
-        except Exception as exc:
-            _LOGGER.warning(
-                "Could not cache transcription for attachment %s: %s", attachment_id, exc
-            )
-
-    @staticmethod
-    def _transcription_block(filename: str, media_type: str, transcription: str) -> JsonObject:
-        return {
-            "type": "text",
-            "text": (
-                f"[Audio attachment {filename} ({media_type}) — automatic transcription, "
-                f"may contain recognition errors]:\n{transcription}"
-            ),
-        }
+        return await self._audio.transcribe(content)
 
     def _record_path_note(
         self,
@@ -832,12 +642,12 @@ class ContentBlockResolver:
             and modality in input_modalities
             and media_type in wire_media_types
         )
-        record = self._load_record_or_none(attachment_id, generation_id)
+        record = self._content.load_record_or_none(attachment_id, generation_id)
         note = self._record_path_note("File", record, filename, media_type)
         if native and record is not None:
             document_block = {
                 "type": "document",
-                "base64": self._read_prepared_document(attachment_id, media_type).data,
+                "base64": self._content.read_prepared_document(attachment_id, media_type).data,
                 "media_type": media_type,
                 "filename": filename,
             }
@@ -864,11 +674,11 @@ class ContentBlockResolver:
         attachment_id = self._require_string(block, "attachment_id")
         filename = self._require_string(block, "filename")
         media_type = self._require_string(block, "media_type")
-        record = self._load_record_or_none(attachment_id, generation_id)
+        record = self._content.load_record_or_none(attachment_id, generation_id)
         path_note = self._record_path_note("File", record, filename, media_type)
         if record is None:
             return [path_note], None
-        raw = self._read_attachment_bytes(attachment_id)
+        raw = self._content.read_bytes(attachment_id)
 
         content = render_text_file(raw)
         rendered = [path_note]
@@ -898,94 +708,8 @@ class ContentBlockResolver:
         text = block.get("text")
         return isinstance(text, str) and text.encode("utf-8") == raw
 
-    def _load_record_or_none(
-        self, attachment_id: str, generation_id: str | None = None
-    ) -> AttachmentRecord | None:
-        try:
-            if generation_id is None:
-                return self._attachment_store.get(attachment_id)
-            return self._attachment_store.get_for_session(attachment_id, generation_id)
-        except (AttachmentError, OSError) as exc:
-            if isinstance(exc, OSError) or isinstance(exc.__cause__, OSError):
-                raise AttachmentResolveError(
-                    f"Failed to load attachment metadata for id '{attachment_id}'"
-                ) from exc
-            return None
-
-    def _read_attachment_record(self, attachment_id: str) -> AttachmentRecord:
-        try:
-            return self._attachment_store.get(attachment_id)
-        except Exception as exc:  # pragma: no cover - exact exception depends on store state
-            raise AttachmentResolveError(
-                f"Failed to load attachment metadata for id '{attachment_id}'"
-            ) from exc
-
-    def _read_attachment_bytes(self, attachment_id: str) -> bytes:
-        return self._read_record_bytes(self._read_attachment_record(attachment_id))
-
     @staticmethod
-    def _read_record_bytes(record: AttachmentRecord) -> bytes:
-        try:
-            return Path(record.file_path).read_bytes()
-        except OSError as exc:
-            raise AttachmentResolveError(
-                f"Failed to read attachment blob for id '{record.id}'"
-            ) from exc
-
-    def _read_attachment_base64(self, attachment_id: str) -> str:
-        return base64.b64encode(self._read_attachment_bytes(attachment_id)).decode("ascii")
-
-    def _read_attachment_for_preparation(
-        self,
-        attachment_id: str,
-        media_type: str,
-        target: ImageTarget | None,
-        screenshot: _Screenshot = None,
-    ) -> tuple[AttachmentRecord, bytes, _PreparedAttachmentKey]:
-        # Metadata checks alone cannot detect read failures. Read the original
-        # on every replay, including when a Windows byte-range lock is held.
-        record = self._read_attachment_record(attachment_id)
-        data = self._read_record_bytes(record)
-        return record, data, (hashlib.sha256(data).digest(), media_type, target, screenshot)
-
-    def _read_prepared_image(
-        self, attachment_id: str, media_type: str, target: ImageTarget, screenshot: _Screenshot
-    ) -> _PreparedAttachment:
-        record, data, key = self._read_attachment_for_preparation(
-            attachment_id, media_type, target, screenshot
-        )
-        prepared = self._prepared_attachments.get(key)
-        if prepared is None:
-            digest = key[0]
-            image = self._attachment_store.prepared_images.prepare(
-                record, data, digest, media_type, target
-            )
-            prepared = _PreparedAttachment(
-                encode_image_data(
-                    image.data,
-                    screenshot is not None,
-                    target.max_output_bytes,
-                    original_digest=digest,
-                    screenshot_target=screenshot[0] if screenshot else None,
-                    screenshot_id=screenshot[1] if screenshot else None,
-                ),
-                image.media_type,
-                image.note,
-                image.original_size,
-            )
-            self._prepared_attachments.remember(key, prepared)
-        return prepared
-
-    def _read_prepared_document(self, attachment_id: str, media_type: str) -> _PreparedAttachment:
-        _, data, key = self._read_attachment_for_preparation(attachment_id, media_type, None)
-        prepared = self._prepared_attachments.get(key)
-        if prepared is None:
-            prepared = _PreparedAttachment(base64.b64encode(data).decode("ascii"), media_type)
-            self._prepared_attachments.remember(key, prepared)
-        return prepared
-
-    @staticmethod
-    def _screenshot(block: JsonObject) -> _Screenshot:
+    def _screenshot(block: JsonObject) -> Screenshot:
         if block.get("preserve_pixels") is not True:
             return None
         return (
@@ -1003,11 +727,7 @@ class ContentBlockResolver:
     @staticmethod
     def _optional_string(data: JsonObject, key: str) -> str | None:
         value = data.get(key)
-        if value is None:
-            return None
-        if not isinstance(value, str):
-            raise ChatError(f"content block field '{key}' must be a string")
-        return value
+        return None if value is None else ContentBlockResolver._require_string(data, key)
 
     @staticmethod
     def _optional_positive_integer(data: JsonObject, key: str) -> int | None:
