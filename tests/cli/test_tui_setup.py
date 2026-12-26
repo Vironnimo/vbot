@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, override
@@ -83,7 +84,12 @@ class SetupServer(TerminalClient):
                             "label": "Test API",
                             "type": self.connection_type,
                             "connectable": True,
-                            "usable": self.connected,
+                            "usable": self.connected or self.connection_type == "external",
+                            **(
+                                {"external_auth": {"connected": self.connected}}
+                                if self.connection_type == "external"
+                                else {}
+                            ),
                         }
                     ],
                 }
@@ -160,6 +166,9 @@ class SetupServer(TerminalClient):
 @pytest.mark.parametrize("step", ["provider", "model", "components", "services"])
 async def test_setup_can_finish_each_step_without_changing_defaults(step: str) -> None:
     server = SetupServer(step)
+    if step == "model":
+        server.connection_type = "external"
+        server.models = [{"id": "test/cached"}]
     app = SetupApp(server)
     async with app.run_test(size=(110, 40)) as pilot:
         await pilot.pause()
@@ -266,6 +275,7 @@ async def test_setup_masks_key_and_finishes_after_assigning_first_agent_model(
         ("provider", "test/one", "local", "second/two", "setup-finish"),
         ("provider", "second/two::local", "local", "second/two::local", "setup-finish"),
         ("provider", "test/one", "offline", "test/one", "setup-finish"),
+        ("provider", "test/one", "pending", "test/one", "setup-finish"),
     ],
 )
 async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
@@ -285,6 +295,12 @@ async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
             "connections": [
                 {"id": "offline", "type": "api_key", "connectable": True, "usable": False},
                 {"id": "local", "type": "none", "connectable": True, "usable": True},
+                {
+                    "id": "pending",
+                    "type": "external",
+                    "usable": True,
+                    "external_auth": {"connected": False},
+                },
             ],
         }
     ]
@@ -300,7 +316,7 @@ async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
                 await pilot.press("enter")
                 if selection != "test":
                     methods = app.screen.query_one("#setup-methods", OptionList)
-                    methods.highlighted = 1 if selection == "local" else 0
+                    methods.highlighted = ["offline", "local", "pending"].index(selection)
                     await pilot.press("enter")
             await pilot.click("#setup-next")
             await pilot.pause()
@@ -384,6 +400,27 @@ async def test_setup_add_another_provider_stays_on_provider_and_filters_models()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("connection", "ready"),
+    json.loads(
+        (Path(__file__).parents[1] / "fixtures" / "setup_connections.json").read_text(
+            encoding="utf-8"
+        )
+    ),
+)
+async def test_setup_requires_a_connected_provider_to_continue(
+    connection: JsonObject,
+    ready: bool,
+) -> None:
+    server = SetupServer()
+    server.extra_providers = [{"id": "other", "connections": [{"id": "other:login", **connection}]}]
+    app = SetupApp(server)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.screen.query_one("#setup-next", Button).disabled is not ready
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("connection_type", ["none", "oauth", "external"])
 async def test_setup_connects_local_and_login_connections(connection_type: str) -> None:
     server = SetupServer()
@@ -404,6 +441,7 @@ async def test_setup_connects_local_and_login_connections(connection_type: str) 
         await app.workers.wait_for_complete(w for w in app.workers if w.group == "setup-action")
         await pilot.pause()
         assert server.state["step"] == "model"
+        assert not app.screen.query_one("#setup-finish", Button).disabled
         assert await pilot.click("#setup-skip")
         await pilot.pause()
         await app.workers.wait_for_complete(w for w in app.workers if w.group == "setup-action")

@@ -50,6 +50,15 @@ def _connectable_connections(provider: JsonObject) -> list[JsonObject]:
     ]
 
 
+def _setup_connection_ready(connection: JsonObject) -> bool:
+    """External enrollment permits catalog discovery before the native login succeeds."""
+    auth = connection.get("external_auth")
+    return connection.get("usable") is True and (
+        connection.get("type") != "external"
+        or (isinstance(auth, dict) and auth.get("connected") is True)
+    )
+
+
 def _model_matches_provider(model: JsonObject, provider_id: str) -> bool:
     if not provider_id:
         return True
@@ -258,7 +267,7 @@ class SetupScreen(ModalScreen[bool]):
             connections = _connectable_connections(provider)
             if not connections:
                 continue
-            connected = any(row.get("usable") is True for row in connections)
+            connected = any(_setup_connection_ready(row) for row in connections)
             name = str(provider.get("name") or provider.get("id") or "")
             providers.append(
                 {
@@ -321,7 +330,19 @@ class SetupScreen(ModalScreen[bool]):
             self.client.rpc("settings.get"),
         )
         self._apply_provider_catalog(settings_result)
-        self.raw_models = [row for row in (catalog.get("models") or []) if isinstance(row, dict)]
+        # Resuming directly at Model can return a cached catalog for a pending login.
+        pending_logins = {
+            provider["id"]
+            for provider in self.providers
+            if not provider["connected"]
+            and any(row.get("usable") is True for row in provider["connections"])
+        }
+        self.raw_models = [
+            row
+            for row in (catalog.get("models") or [])
+            if isinstance(row, dict)
+            and not any(_model_matches_provider(row, pid) for pid in pending_logins)
+        ]
         effective_model = ((agent.get("effective") or {}).get("model") or {}).get("value")
         saved = agent.get("model") or effective_model
         self.saved_model = saved if isinstance(saved, str) and saved.strip() else None
@@ -515,7 +536,7 @@ class SetupScreen(ModalScreen[bool]):
                     Option(
                         terminal_text(
                             f"{row.get('label') or _method_label(row)}"
-                            + (" · connected" if row.get("usable") else "")
+                            + (" · connected" if _setup_connection_ready(row) else "")
                         )
                     )
                     for row in connections
@@ -550,7 +571,7 @@ class SetupScreen(ModalScreen[bool]):
                 f"{value.get('label') or value['id']} · "
                 + (
                     "Connected. You can continue or replace its credential."
-                    if value.get("usable")
+                    if _setup_connection_ready(value)
                     else "Connect using the saved API key, or enter a replacement."
                     if key.display and value.get("configured")
                     else "Enter the API key and press Enter to connect."
@@ -749,7 +770,7 @@ class SetupScreen(ModalScreen[bool]):
             return
         if self.step == "provider" and direction > 0:
             connection = self.selected_connection
-            if connection and connection.get("usable") is True:
+            if connection and _setup_connection_ready(connection):
                 # Continuing with a connected method chooses its Provider, not a new pin.
                 self.preferred_provider_id = connection["provider_id"]
         await self._save_step(save_model=direction > 0)

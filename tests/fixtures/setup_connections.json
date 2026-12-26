@@ -1,0 +1,7 @@
+[
+  [{"type": "external", "usable": true, "external_auth": {"connected": false}}, false],
+  [{"type": "external", "usable": true}, false],
+  [{"type": "external", "usable": false, "external_auth": {"connected": true}}, false],
+  [{"type": "external", "usable": true, "external_auth": {"connected": true}}, true],
+  [{"type": "none", "usable": true, "reachable": false}, true]
+]
