@@ -119,7 +119,7 @@ The Codex carrier instructions (`image_providers.py`, `_OPENAI_CODEX_IMAGE_INSTR
 - **Unrefreshed catalog offers no choices:** a Model with no `task_options` (e.g. an OpenRouter image model before a DB refresh) gets no per-call choices and no generated Settings fields beyond the OpenAI-wire fallback. Refresh the Model DB to offer them.
 - A stored binding option the wire does not know (e.g. the legacy `image_size` key from before the unified-API migration) is silently dropped at request build - Reset options in Settings clears stored keys, including those absent from the live schema.
 - New provider execution belongs in `ProviderImageClient` and should keep returning normalized `ImageGenerationResult`; do not route image generation through chat adapters or attachment storage.
-- Generation requests made for a Run are recorded as debug traces while Debug Mode is on (`ProviderTaskClient` -> `debug.md`); image bodies are cut at 64 KiB.
+- Generation requests made for a Run are recorded while Debug Mode is on. The Task client caps each captured body at 64 KiB (`debug/provider-traces.md` -> Encoding and limits).
 - `ImageError` derives from the shared `TaskError` base in `core/utils/errors.py`; the image Tools map expected execution failures into their stable Tool-result error codes.
 - `generate_artifacts()` uses exclusive direct file creation without a rollback transaction. A process death during the write can leave a partial image in the caller-owned directory; there is no sidecar or central registry to repair or discover it.
 

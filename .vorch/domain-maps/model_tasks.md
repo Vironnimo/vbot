@@ -54,3 +54,4 @@ Read these only when your task matches - not by default.
 - Live voice operator: the Live Tools (spoken app operations on Sessions, Terminals and views) or Run announcements -> `model_tasks/live-operator.md`
 - Live voice provider wires: the OpenAI, xAI or Google realtime wire, adding a Live provider, or the backend model probe -> `model_tasks/live-wires.md`
 - Decision Model judgments, the stateless DecisionService and its per-item fan-out, the retired `decisions` database -> `model_tasks/decisions.md`
+- Choosing how a Task result reaches the Agent in Chat -> `model-communication.md`

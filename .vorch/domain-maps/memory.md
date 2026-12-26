@@ -53,3 +53,4 @@ This domain owns the `memory:guidance` System Prompt block, its cut notice (`_PR
 - Changing prompt rendering, read stamps, prompt-epoch pinning, guidance or the budget cut and its notice -> `memory/prompt-block.md`
 - Changing `memory.*` RPC concurrency, versions, incarnation checks, leases, read workers or retention of imported source documents -> `memory/accessor-rpcs.md`
 - Changing external source discovery, preview or selection of imported facts -> `external-history.md`
+- Changing Memory prompt guidance or Model-visible refusals -> `model-communication.md`

@@ -89,3 +89,4 @@ This domain owns the decoder availability error and image-conversion note `Prepa
 - Changing orphan collection (`collect_session_orphans`, `_collection.py`), the upload lifetime or what retains a blob -> `attachments/collection.md`
 - Changing `ImageConverter` or browser attachment delivery, including previews and download caching -> `attachments/image-conversion.md`
 - Changing Chat content blocks, text rendering, transcription, Tool media or modality fallback -> `chat/request-building.md`
+- Changing how attachment notices reach the Model -> `model-communication.md`

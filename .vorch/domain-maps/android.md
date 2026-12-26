@@ -35,3 +35,4 @@ The Kotlin app in `android/` is a vBot Accessor and a phone capability host for 
 - Changing origin storage, sign-in, pairing, TLS trust, server switches, App Lock, VPN, reconnects, background service or notifications -> `android/server-link.md`
 - Changing Device admission, credential expiry or revocation -> `access/accessor-contracts.md`
 - Changing registration or server-side phone grants -> `computers/registration.md`
+- Changing how native phone errors reach the Model in Tool results -> `model-communication.md`

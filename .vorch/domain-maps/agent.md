@@ -60,3 +60,4 @@ This domain owns the description drafting prompt (`AGENT_DESCRIPTION_SYSTEM_PROM
 - Changing delegation grants, their binding, retirement or restoration -> `agent/delegation.md`
 - Changing built-in capabilities, lifecycle refusals, visibility, creation, app profiles, Librarian Skill subject or Live Agents -> `agent/builtin-agents.md`
 - Changing Extension temporary Agents, configuration snapshots, resolution, group execution or deletion -> `agent/temporary-agents.md`
+- Changing how built-in chat roles reach the Model -> `model-communication.md`

@@ -78,3 +78,4 @@ Read these only when your task matches - not by default.
 - Windows Quick Chat, second window, title bar button or screenshot consent -> `desktop/quick-chat.md`
 - Packaged update restart, handoff or restored state -> `desktop/update-restart.md`
 - Sign-in, pairing, `--server-data-dir`, local access token, Device tokens, login ticket, WebView profile, 401 handling or forgetting sign-ins -> `desktop/sign-in.md`
+- Changing how native refusals reach the Model in Tool results -> `model-communication.md`

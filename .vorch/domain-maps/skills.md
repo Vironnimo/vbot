@@ -99,3 +99,4 @@ This domain owns the Skill System Prompt blocks (`core:skills`, `core:skill_main
 - Changing Skill History, revert, Skill Archive, pins, their surfaces or archived-name lookup -> `skills/history.md`
 - Changing slash or dollar triggers, prompt pins or announcements -> `chat/request-building.md`
 - Changing the bundled read-only Skill for external coding-agent Sessions and Memories -> `external-history.md`
+- Changing Skill announcements, contributed prompt blocks or Tool results -> `model-communication.md`
