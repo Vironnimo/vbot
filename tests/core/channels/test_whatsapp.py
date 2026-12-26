@@ -82,7 +82,11 @@ async def test_sends_only_to_the_self_chat_with_media(
             await adapter.send("hello", "self", files=[valid, oversized])
         assert not error.value.possibly_delivered and not error.value.retryable
         assert bridge.requests == []
-        await adapter.send("hello", "self", files=[valid])
+        # Another outbound message must not separate the caption from its file.
+        await asyncio.gather(
+            adapter.send("hello", "self", files=[valid]),
+            adapter.send("later", "self"),
+        )
         assert bridge.requests == [
             {
                 "action": "send",
@@ -96,6 +100,13 @@ async def test_sends_only_to_the_self_chat_with_media(
                 "target": "self",
                 "file": {"name": "note.txt", "mimetype": "text/plain", "data": "dGVzdA=="},
                 "id": "2",
+                "account": bridge.account,
+            },
+            {
+                "action": "send",
+                "target": "self",
+                "text": "later",
+                "id": "3",
                 "account": bridge.account,
             },
         ]
@@ -242,15 +253,20 @@ async def test_bridge_failures_preserve_delivery_uncertainty(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["queued", "draining", "partial"])
+@pytest.mark.parametrize("stage", ["send_queue", "write_queue", "draining", "response", "partial"])
 async def test_bridge_timeout_only_retries_a_wholly_unsent_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
     adapter = make_adapter(tmp_path, "whatsapp", connected=False).adapter
-    bridge = FakeBridge()
+    bridge = FakeBridge(answer=stage != "response")
+    monkeypatch.setattr(bridge, "kill", bridge.stdout.feed_eof, raising=False)
     listener = await start_bridge(adapter, bridge, monkeypatch)
-    if stage == "draining":
+    if stage == "send_queue":
+        monkeypatch.setattr(adapter._send_lock, "acquire", AsyncMock(side_effect=TimeoutError))
+    elif stage == "draining":
         bridge.stdin.drain = AsyncMock(side_effect=TimeoutError)
+    elif stage == "response":
+        monkeypatch.setattr("core.channels.whatsapp._BRIDGE_TIMEOUT", 0)
     else:
         failures = [None, TimeoutError] if stage == "partial" else [TimeoutError]
         monkeypatch.setattr(adapter._write_lock, "acquire", AsyncMock(side_effect=failures))
@@ -258,10 +274,20 @@ async def test_bridge_timeout_only_retries_a_wholly_unsent_message(
     try:
         with pytest.raises(ChannelError) as error:
             await adapter.send("hello", "self", files=[FileData("test.txt", "text/plain", b"x")])
-        assert error.value.retryable is (stage == "queued")
-        assert error.value.possibly_delivered is (stage != "queued")
-        assert len(bridge.requests) == (0 if stage == "queued" else 1)
+        unsent = stage in {"send_queue", "write_queue"}
+        assert error.value.retryable is unsent
+        assert error.value.possibly_delivered is not unsent
+        assert len(bridge.requests) == (0 if unsent else 1)
         assert adapter._pending == {}
+        if stage in {"draining", "response"}:
+            # The old write remains uncertain. The serial bridge must restart so
+            # the next send cannot queue behind the hung command indefinitely.
+            with pytest.raises(ChannelError) as disconnected:
+                await asyncio.wait_for(listener, timeout=2)
+            assert disconnected.value.retryable
+            assert not adapter.connection_status()["connected"]
+        else:
+            assert adapter.connection_status()["connected"]
     finally:
         await stop_bridge(adapter, listener)
 
@@ -345,6 +371,7 @@ async def test_drain_failure_retrieves_pending_disconnect_error(
             await queued
         assert first.value.possibly_delivered
         assert not second.value.possibly_delivered
+        assert second.value.retryable
         assert len(bridge.requests) == 1
         gc.collect()
         assert unhandled == []

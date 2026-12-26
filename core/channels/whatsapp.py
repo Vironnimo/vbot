@@ -33,6 +33,8 @@ from core.channels.engine import ChannelConversationEngine
 from core.channels.state import ChannelStateStore
 from core.utils.ids import new_id
 
+_BRIDGE_TIMEOUT = 90
+
 
 class WhatsAppChannelAdapter(NetworkChannelAdapter):
     platform = "whatsapp"
@@ -60,6 +62,7 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
         self._process: asyncio.subprocess.Process | None = None
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._write_lock = asyncio.Lock()
+        self._send_lock = asyncio.Lock()
         self._sequence = 0
         self._qr: str | None = None
         self._qr_deadline = 0.0
@@ -223,11 +226,15 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
                 process.stdin.write((json.dumps(frame) + "\n").encode())
                 await process.stdin.drain()
         except OSError, TimeoutError:
-            self._disconnect("disconnected")
-            # End this connection; its supervisor retries the committed route.
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
+            self._abort_bridge(process)
+
+    def _abort_bridge(self, process: asyncio.subprocess.Process) -> None:
+        self._disconnect("disconnected")
+        # A stalled command blocks every later command in the serial Node bridge.
+        # End this connection so the supervisor can resume the committed route.
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
 
     def _disconnect(self, reason: str | None = None) -> None:
         if reason is not None:
@@ -280,15 +287,15 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
     async def call_bridge(self, payload: dict[str, Any]) -> dict[str, Any]:
         process = self._process
         if process is None or process.stdin is None or process.returncode is not None:
-            raise ChannelError("WhatsApp is not connected")
+            raise ChannelError("WhatsApp is not connected", retryable=True)
         self._sequence += 1
         request_id = str(self._sequence)
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         try:
-            async with asyncio.timeout(90):
+            async with asyncio.timeout(_BRIDGE_TIMEOUT):
                 async with self._write_lock:
                     if not self._connected:
-                        raise ChannelError("WhatsApp is not connected")
+                        raise ChannelError("WhatsApp is not connected", retryable=True)
                     self._pending[request_id] = future
                     process.stdin.write(
                         (
@@ -314,6 +321,8 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
         except TimeoutError, OSError:
             # Only a timeout waiting for the write lock is known unsent.
             started = request_id in self._pending
+            if started and self._connected:
+                self._abort_bridge(process)
             raise ChannelError(
                 "WhatsApp operation could not be confirmed",
                 retryable=not started,
@@ -417,21 +426,33 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
                     self._attachment_store.ensure_within_limit(len(file.data))
                 except AttachmentTooLargeError as error:
                     raise ChannelError(str(error)) from error
-        self.remember(self.self_facts())
-        with DeliveryProgress() as progress:
-            for chunk in self.message_chunks(message):
-                await self.call_bridge({"action": "send", "target": "self", "text": chunk})
-                progress.delivered()
-            for file in files or []:
-                await self.call_bridge(
-                    {
-                        "action": "send",
-                        "target": "self",
-                        "file": {
-                            "name": file.filename,
-                            "mimetype": file.media_type,
-                            "data": base64.b64encode(file.data).decode(),
-                        },
-                    }
-                )
-                progress.delivered()
+        # Keep each caption and its files together on the one self chat. Media
+        # downloads still share only the per-frame write lock with these sends.
+        try:
+            async with asyncio.timeout(_BRIDGE_TIMEOUT):
+                await self._send_lock.acquire()
+        except TimeoutError:
+            raise ChannelError(
+                "WhatsApp operation could not be confirmed", retryable=True
+            ) from None
+        try:
+            self.remember(self.self_facts())
+            with DeliveryProgress() as progress:
+                for chunk in self.message_chunks(message):
+                    await self.call_bridge({"action": "send", "target": "self", "text": chunk})
+                    progress.delivered()
+                for file in files or []:
+                    await self.call_bridge(
+                        {
+                            "action": "send",
+                            "target": "self",
+                            "file": {
+                                "name": file.filename,
+                                "mimetype": file.media_type,
+                                "data": base64.b64encode(file.data).decode(),
+                            },
+                        }
+                    )
+                    progress.delivered()
+        finally:
+            self._send_lock.release()
