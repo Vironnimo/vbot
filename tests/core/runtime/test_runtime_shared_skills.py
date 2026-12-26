@@ -1252,16 +1252,29 @@ def _write_skill_requiring(root: Path, name: str, dependency: str) -> None:
     (package / "SKILL.md").write_text(f"---\n{frontmatter}---\n", encoding="utf-8")
 
 
-def test_inventory_follows_the_activated_package_through_a_directory_link(
-    runtime: Runtime,
+@pytest.mark.parametrize("links", ["directories", "documents"])
+def test_inventory_follows_the_activated_package_through_links(
+    runtime: Runtime, links: str
 ) -> None:
-    # One document is offered through two sources. Its resolved folder also
-    # names an unrelated private package with a history record.
+    # The linked global folder also names an unrelated private package with a
+    # history record. Document links instead share a file in the private home.
     global_root = runtime.global_skills_dir
     target = write_skill(global_root, "deploy", "Global.").rename(global_root / "my.package")
     home = runtime.agent_skills_dir("main")
     write_skill(home, "other", "Private.").rename(home / target.name)
-    link_directory(home / "deploy", target)
+    document = target / "SKILL.md"
+    if links == "documents":
+        document = home / "common.md"
+        document.write_bytes((target / "SKILL.md").read_bytes())
+    for name in ("deploy", "ship"):
+        if links == "directories":
+            link_directory(home / name, target)
+        else:
+            (home / name).mkdir()
+            try:
+                (home / name / "SKILL.md").symlink_to(document)
+            except OSError as error:
+                pytest.skip(f"Symlinks unavailable: {error}")
     runtime.reload_skills()
     activated = runtime.skills_for(None, "main").get("deploy").package_ref
     assert activated == SkillPackageRef("agent", "deploy", "main")
@@ -1275,15 +1288,36 @@ def test_inventory_follows_the_activated_package_through_a_directory_link(
         statistics_service=SimpleNamespace(skill_package_usage_async=usage),
     )
     inventory = asyncio.run(call_rpc(skill_methods.method_handlers(), "skill.inventory", state, {}))
-    entries = {(entry["name"], entry["owner_id"]): entry for entry in inventory["skills"]}
+    entries = {
+        (entry["package"]["name"], entry["owner_id"]): entry for entry in inventory["skills"]
+    }
     private = entries["deploy", "main"]
     assert private["package"] == activated.to_dict()
-    assert private["uses"] == 1 and entries["deploy", None]["uses"] == 0
-    assert entries["other", "main"]["created_at"] is not None
+    assert private["uses"] == 1 and entries["my.package", None]["uses"] == 0
+    assert entries["my.package", "main"]["created_at"] is not None
     assert private["created_at"] is None
     [agent] = inventory["agents"]
     grant = next(row for row in agent["skills"] if row["name"] == "deploy")
     assert (grant["own"], grant["grant"], grant["package_id"]) == (True, "own", private["id"])
+
+    # The second link has a duplicate declaration. It remains inspectable,
+    # but cannot turn off the first package through a shared id.
+    duplicate = entries["ship", "main"]
+    assert duplicate["status"] == "invalid" and duplicate["id"] != private["id"]
+    assert runtime.inspect_skill(duplicate["id"])["content"] == document.read_text("utf-8")
+    with pytest.raises(ValueError):
+        runtime.set_skill_package_disabled(duplicate["id"], disabled=True)
+
+    # With no declared name both aliases load. Their ids survive the metadata
+    # change, and only the selected alias is disabled.
+    document.write_bytes(b"---\ndescription: Deploy.\n---\nSteps.\n")
+    usage_rows = asyncio.run(call_rpc(skill_methods.method_handlers(), "skill.usage", state, {}))
+    uses = {row["id"]: row["uses"] for row in usage_rows["usage"]}
+    assert uses[private["id"]] == 1 and uses[duplicate["id"]] == 0
+    runtime.set_skill_package_disabled(duplicate["id"], disabled=True)
+    assert runtime.skill_policy.load().disabled_packages == {
+        SkillPackageRef("agent", "ship", "main")
+    }
 
 
 def test_manager_projects_each_agents_effective_skill_access(

@@ -19,9 +19,11 @@ from core.skills._global_scanning import _origin_layers
 from core.skills.authoring import SkillAuthoringError, SkillRecord
 from core.skills.policy import SkillPackageRef, SkillPolicy
 from core.skills.skills import (
+    SKILL_FILENAME,
     SKILL_ORIGIN_AGENT,
     SKILL_ORIGIN_GLOBAL,
     WILDCARD_ALLOWLIST,
+    SkillDiagnostic,
     SkillMetadata,
     SkillRegistry,
     SkillScan,
@@ -228,18 +230,15 @@ class SkillInventory:
                 _project_entry_id(entry_id, source.project_id) if source.project_id else None
             )
             registry = SkillRegistry.load(source.root, environment=environment, scan=scan)
-            packages = [(skill.path, skill.name) for skill in registry.list_all()]
+            packages: list[SkillMetadata | SkillDiagnostic] = [*registry.list_all()]
             if not loadable_only:
-                packages.extend(
-                    (diagnostic.path, diagnostic.name)
-                    for diagnostic in registry.invalid_diagnostics()
-                )
-            for path, name in packages:
-                current_id = source.entry_id(path, scan.path_key)
+                packages.extend(registry.invalid_diagnostics())
+            for skill in packages:
+                current_id = source.entry_id(skill, scan.path_key)
                 if current_id == entry_id:
-                    return source, path, name
+                    return source, skill.path, skill.name
                 if current_id == previous_id:
-                    previous_matches.append((source, path, name))
+                    previous_matches.append((source, skill.path, skill.name))
         if len(previous_matches) == 1:
             return previous_matches[0]
         if previous_matches:
@@ -359,7 +358,10 @@ class SkillInventory:
                 raw_entries.append((skill, source, registry.warnings_for(skill.name), True))
             for diagnostic in registry.invalid_diagnostics():
                 placeholder = SkillMetadata(
-                    name=diagnostic.name, description="", path=diagnostic.path
+                    name=diagnostic.name,
+                    description="",
+                    path=diagnostic.path,
+                    package_ref=diagnostic.package_ref,
                 )
                 raw_entries.append((placeholder, source, diagnostic.warnings, False))
             merged_roots.append(source.root)
@@ -418,12 +420,12 @@ class SkillInventory:
             owner_shared = policy.shared.get(owner_id, {}) if owner_id else {}
             shared_receivers = owner_shared.get(skill.name, frozenset())
             unconfirmed = policy.unconfirmed.get(owner_id, {}).get(skill.name) if owner_id else None
-            entry_id = source.entry_id(skill.path, scan.path_key)
+            entry_id = source.entry_id(skill, scan.path_key)
             # Activations and history follow the scanned package directory, even
             # if resolving its document leads into a different package or home.
             package = skill.package_ref
             if package is None:
-                # Invalid entries have diagnostics but no registry identity.
+                # A failed root scan has no package directory.
                 package = source.package_ref(skill.path.parent.name) or SkillPackageRef(
                     "folder",
                     skill.path.parent.name,
@@ -432,7 +434,8 @@ class SkillInventory:
             else:
                 if source.kind == "project" and source.location is not None:
                     package = replace(package, location=source.location)
-                package_ids.setdefault((package, source.project_id), entry_id)
+                if loadable:
+                    package_ids.setdefault((package, source.project_id), entry_id)
             editable_scope = (
                 (f"agent:{owner_id}" if owner_id else "global" if source.kind == "home" else None)
                 if loadable
@@ -688,13 +691,24 @@ class _ManagerSource:
     kind: str
     location: str | None = None
 
-    def entry_id(self, path: Path, resolve: Callable[[Path], Path] = Path.resolve) -> str:
+    def entry_id(
+        self, skill: SkillMetadata | SkillDiagnostic, resolve: Callable[[Path], Path]
+    ) -> str:
         if self.kind == "project" and self.location is not None:
             root = self.location
-            document = f"{root}/{path.relative_to(self.root).as_posix()}"
+            document = f"{root}/{skill.path.relative_to(self.root).as_posix()}"
         else:
-            root = resolve(self.root).as_posix()
-            document = resolve(path).as_posix()
+            home, path = resolve(self.root), resolve(skill.path)
+            root = home.as_posix()
+            document = path.as_posix()
+            # Keep ordinary package ids stable. Only a redirect can erase the
+            # scanned directory from the document path and conflate aliases.
+            ref = skill.package_ref
+            if ref is not None and path not in (
+                home / SKILL_FILENAME,
+                home / ref.name / SKILL_FILENAME,
+            ):
+                document += f"\0{ref.name}"
         identity = f"{root}\0{document}\0{self.owner_id or ''}"
         package_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         return _project_entry_id(package_id, self.project_id) if self.project_id else package_id

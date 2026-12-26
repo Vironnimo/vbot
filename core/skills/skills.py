@@ -233,6 +233,9 @@ class SkillDiagnostic:
     valid: bool
     warnings: list[str]
     loadable: bool
+    # Keep the scanned directory even when a duplicate declaration is rejected
+    # and its resolved document is shared with the winning package.
+    package_ref: SkillPackageRef | None = None
 
 
 class SkillScan:
@@ -780,7 +783,8 @@ def _load_skill_directory(
 ) -> None:
     """Read one skill package directory (in the resolved ``home``) into the load state."""
     skill_file = skill_dir / SKILL_FILENAME
-
+    source, location = package_source
+    package = SkillPackageRef(source, skill_dir.name, location)
     resolved_skill_file = skill_file
     try:
         if not is_dir_strict(skill_dir) or not is_file_strict(skill_file):
@@ -796,6 +800,7 @@ def _load_skill_directory(
                 valid=False,
                 warnings=warnings,
                 loadable=False,
+                package_ref=package,
             )
         )
         _log_validation_warnings(skill_dir.name, resolved_skill_file, warnings)
@@ -809,6 +814,7 @@ def _load_skill_directory(
                 valid=False,
                 warnings=warnings,
                 loadable=False,
+                package_ref=package,
             )
         )
         _log_validation_warnings(skill_dir.name, resolved_skill_file, warnings)
@@ -822,15 +828,13 @@ def _load_skill_directory(
                 valid=False,
                 warnings=result.warnings,
                 loadable=False,
+                package_ref=package,
             )
         )
         _log_validation_warnings(skill_dir.name, resolved_skill_file, result.warnings)
         return
 
-    source, location = package_source
-    skill = replace(
-        skill, origin=origin, package_ref=SkillPackageRef(source, skill_dir.name, location)
-    )
+    skill = replace(skill, origin=origin, package_ref=package)
     if exclusion.skips(skill, home):
         return
     if skill.name in skills:
@@ -848,6 +852,7 @@ def _load_skill_directory(
                 valid=False,
                 warnings=warnings,
                 loadable=False,
+                package_ref=package,
             )
         )
         _log_validation_warnings(skill.name, skill.path, warnings)
@@ -861,6 +866,7 @@ def _load_skill_directory(
             valid=len(result.warnings) == 0,
             warnings=result.warnings,
             loadable=True,
+            package_ref=package,
         )
     )
     _log_validation_warnings(skill.name, skill.path, result.warnings)
