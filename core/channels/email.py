@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from email.utils import parseaddr
 from time import monotonic
 from typing import Any, override
+from urllib.parse import unquote
 from weakref import WeakKeyDictionary
 
 from core.attachments import AttachmentStore
@@ -140,6 +141,7 @@ class EmailChannelAdapter(ChannelAdapter):
         )
         self._smtp_pool = BoundedWorkerPool(name="channel-email-smtp", max_workers=1, daemon=True)
         self._smtp_transaction = asyncio.Lock()
+        self._sending_id: str | None = None
         self._stopping = False
 
     # -- Connection -------------------------------------------------------------------
@@ -368,16 +370,21 @@ class EmailChannelAdapter(ChannelAdapter):
             and not (mail.has_received_header and address in mail.recipients)
         ):
             return True
-        database = self._mail_state.database
-        if await database.run_async(self._mail_state.is_outbound, self._config.id, mail.message_id):
+        # An IMAP copy can arrive before SMTP confirmation or the outbound
+        # record. The current transaction already owns this fresh Message-ID.
+        if mail.message_id == self._sending_id or await self._mail_state.database.run_async(
+            self._mail_state.is_outbound, self._config.id, mail.message_id
+        ):
             return True
-        aliases = (
-            watermark.inbox_receipt_aliases(self._config.id, uid)
-            if folder == "INBOX"
-            and mail.header_message_id is None
-            and mail.message_id == fallback_id
-            else ()
-        )
+        aliases: tuple[str, ...] = ()
+        if mail.header_message_id is None:
+            if mail.message_id != fallback_id:
+                # An invalid or ambiguous ID such as <unknown> can recur on
+                # unrelated mails. Honor old receipts but never write it again.
+                aliases = (mail.message_id,)
+                mail = replace(mail, message_id=fallback_id)
+            elif folder == "INBOX":
+                aliases = watermark.inbox_receipt_aliases(self._config.id, uid)
         allowed = mail.sender in self._allowed
         trusted = mail.sender_authenticated or not self._settings.require_sender_authentication
         if allowed and not trusted:
@@ -540,8 +547,9 @@ class EmailChannelAdapter(ChannelAdapter):
         if parent_id:
             references = (*references, parent_id)
 
-        def deliver() -> str:
-            mail = build_mail(
+        async def deliver_and_record() -> None:
+            mail = await self._smtp_pool.run(
+                build_mail,
                 sender=self._settings.address,
                 recipient=recipient,
                 subject=subject,
@@ -551,16 +559,13 @@ class EmailChannelAdapter(ChannelAdapter):
                 in_reply_to=parent_id,
                 references=references,
             )
-            self._send_mail(self._settings, self._password, mail)
-            return str(mail["Message-ID"])
-
-        async def deliver_and_record() -> None:
-            message_id = await self._smtp_pool.run(deliver)
+            self._sending_id = str(mail["Message-ID"])
+            await self._smtp_pool.run(self._send_mail, self._settings, self._password, mail)
             try:
                 await database.run_async(
                     self._mail_state.record_message,
                     self._config.id,
-                    message_id,
+                    self._sending_id,
                     MailThread(subject=subject, references=references),
                     outbound=True,
                 )
@@ -572,7 +577,10 @@ class EmailChannelAdapter(ChannelAdapter):
                     exc_info=True,
                 )
 
-        await settle_before_cancelling(deliver_and_record())
+        try:
+            await settle_before_cancelling(deliver_and_record())
+        finally:
+            self._sending_id = None
 
     @override
     async def ensure_outbound_session(
@@ -595,10 +603,16 @@ def _recipient(platform_target: str) -> str:
     """The address of a target, also written as ``mailto:<address>`` or ``Name <address>``."""
     text = platform_target.strip()
     if text[:7].lower() == "mailto:":
-        text = text[7:]
+        # A Channel target supplies one address. Never send to a literal
+        # percent escape, or interpret URI headers as part of the domain.
+        try:
+            text = "" if "?" in text or "#" in text else unquote(text[7:], errors="strict")
+        except UnicodeDecodeError:
+            text = ""
     _name, parsed = parseaddr(text)
     address = normalize_email_address(parsed) if parsed else None
-    if address is None:
+    domain = parsed.rpartition("@")[2]
+    if address is None or "\r" in text or "\n" in text or "?" in domain or "#" in domain:
         raise ChannelConfigError(
             f'"{platform_target}" is not an email address. '
             "Use the recipient's address, such as name@example.com."

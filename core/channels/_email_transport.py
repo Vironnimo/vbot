@@ -25,8 +25,11 @@ from core.utils.tls import shared_ssl_context
 _TIMEOUT_SECONDS = 30
 # Larger mails are read from their headers only; their body is not fetched.
 MAIL_FETCH_MAX_BYTES = 50 * 1024 * 1024
-_STATUS_VALUE = re.compile(rb"(UIDNEXT|UIDVALIDITY)\s+(\d+)", re.IGNORECASE)
-_SIZE_VALUE = re.compile(rb"RFC822\.SIZE\s+(\d+)", re.IGNORECASE)
+_STATUS_VALUE = re.compile(rb"\b(UIDNEXT|UIDVALIDITY)\s+(\d{1,10})\b", re.IGNORECASE)
+_SIZE_VALUE = re.compile(rb"\bRFC822\.SIZE\s+(\d{1,10})\b", re.IGNORECASE)
+_FETCH_UID = re.compile(rb"\bUID\s+(\d{1,10})\b", re.IGNORECASE)
+_BODY_LITERAL = re.compile(rb"\bBODY\[(HEADER)?\]\s+\{(\d{1,10})\}$", re.IGNORECASE)
+_BODY_QUOTED = re.compile(rb'\bBODY\[(HEADER)?\]\s+"((?:[^"\\]|\\["\\])*)"', re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +139,8 @@ class ImapMailbox:
         }
         if typ != "OK" or b"UIDVALIDITY" not in values or b"UIDNEXT" not in values:
             raise ChannelConfigError(f"The IMAP folder {folder!r} cannot be opened")
+        if not all(0 < value <= 0xFFFFFFFF for value in values.values()):
+            raise ChannelError("IMAP folder status is invalid", retryable=True)
         return FolderStatus(uid_validity=values[b"UIDVALIDITY"], uid_next=values[b"UIDNEXT"])
 
     def select(self, folder: str) -> int | None:
@@ -150,9 +155,16 @@ class ImapMailbox:
 
     def uids_after(self, last_uid: int) -> list[int]:
         typ, data = self._client.uid("SEARCH", "UID", f"{last_uid + 1}:*")
-        if typ != "OK":
+        # imaplib returns [b""] for an empty SEARCH but [None] when the
+        # response was missing. Only the former can prove a gap in the UIDs.
+        if typ != "OK" or not data or not all(isinstance(line, bytes) for line in data):
             raise ChannelError("IMAP search failed", retryable=True)
-        uids = {int(value) for line in data if line for value in line.split()}
+        uids: set[int] = set()
+        for line in data:
+            for value in line.split():
+                if not value.isdigit() or len(value) > 10 or not 0 < int(value) <= 0xFFFFFFFF:
+                    raise ChannelError("IMAP search failed", retryable=True)
+                uids.add(int(value))
         # "n:*" also names the newest mail when every UID is below n.
         return sorted(uid for uid in uids if uid > last_uid)
 
@@ -160,23 +172,50 @@ class ImapMailbox:
         typ, data = self._client.uid("FETCH", str(uid), "(RFC822.SIZE)")
         if typ != "OK":
             raise ChannelError("IMAP fetch failed", retryable=True)
-        metadata = b" ".join(item for item in data if isinstance(item, bytes)).strip()
-        if not metadata:
+        if data == [None]:
             # No matching message remains after the search.
             return b"", False
-        size_match = _SIZE_VALUE.search(metadata)
-        if size_match is None:
+        for item in data:
+            if (
+                isinstance(item, bytes)
+                and (match := _FETCH_UID.search(item))
+                and int(match[1]) == uid
+                and (size_match := _SIZE_VALUE.search(item))
+            ):
+                header_only = int(size_match[1]) > MAIL_FETCH_MAX_BYTES
+                break
+        else:
             raise ChannelError("IMAP fetch returned no message size", retryable=True)
-        header_only = int(size_match.group(1)) > MAIL_FETCH_MAX_BYTES
         section = "(BODY.PEEK[HEADER])" if header_only else "(BODY.PEEK[])"
         typ, data = self._client.uid("FETCH", str(uid), section)
         if typ != "OK":
             raise ChannelError("IMAP fetch failed", retryable=True)
-        for item in data:
-            if isinstance(item, tuple) and len(item) == 2 and isinstance(item[1], bytes):
-                return item[1], header_only
-        # The mail is gone (moved or deleted) since the search.
-        return b"", False
+        if data == [None]:
+            return b"", False
+        for index, item in enumerate(data):
+            if isinstance(item, tuple) and len(item) == 2:
+                metadata, body = item
+                section_match = _BODY_LITERAL.search(metadata)
+                if (
+                    not section_match
+                    or not isinstance(body, bytes)
+                    or int(section_match[2]) != len(body)
+                ):
+                    continue
+                # UID can follow the literal in imaplib's separate trailer.
+                if index + 1 < len(data) and isinstance(trailer := data[index + 1], bytes):
+                    metadata += trailer
+            elif isinstance(item, bytes) and (section_match := _BODY_QUOTED.search(item)):
+                # Short single-line bodies may be quoted. Do not read the UID
+                # from text inside the quoted body.
+                metadata = item[: section_match.start()] + item[section_match.end() :]
+                body = re.sub(rb'\\(["\\])', rb"\1", section_match[2])
+            else:
+                continue
+            match = _FETCH_UID.search(metadata)
+            if match and int(match[1]) == uid and bool(section_match[1]) == header_only:
+                return body, header_only
+        raise ChannelError("IMAP fetch failed", retryable=True)
 
     def idle(self, seconds: float) -> None:
         try:

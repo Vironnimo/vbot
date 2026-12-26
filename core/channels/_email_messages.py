@@ -264,11 +264,13 @@ def _sender_authserv_id(
 
 def is_automatic(message: Message, sender: str) -> bool:
     """Whether a mail was sent by a machine: auto-replies, bulk and list mail, bounces."""
-    auto_submitted = str(message.get("Auto-Submitted", "")).strip().lower()
-    if auto_submitted and auto_submitted != "no":
-        return True
-    if str(message.get("Precedence", "")).strip().lower() in _AUTOMATIC_PRECEDENCE:
-        return True
+    for value in message.get_all("Auto-Submitted", []):
+        if str(value).strip().lower() not in ("", "no"):
+            return True
+    for value in message.get_all("Precedence", []):
+        clauses = _header_clauses(str(value))
+        if clauses and clauses[0].lower() in _AUTOMATIC_PRECEDENCE:
+            return True
     return not sender or sender.partition("@")[0] in _BOUNCE_LOCAL_PARTS
 
 
@@ -379,12 +381,12 @@ def _header_text(value: object) -> str:
 
 def _sent_at(message: Message) -> str | None:
     # The parsed Date header also renders missing or unknown zones as -0000.
-    value = next((v for name, v in message.raw_items() if name.lower() == "date"), None)
-    if value is None:
+    dates = [value for name, value in message.raw_items() if name.lower() == "date"]
+    if len(dates) != 1:
         return None
     # The stdlib parser ignores extra zones and unclosed comments. Strip
     # balanced comments and require exactly one zone after the clock.
-    clauses = _header_clauses(value)
+    clauses = _header_clauses(dates[0])
     if len(clauses) != 1:
         return None
     clock = re.search(r"\b\d\d?:\d\d(?::\d\d)?\s*", clauses[0])
@@ -467,7 +469,8 @@ def _part_text(part: Message) -> str:
     if isinstance(payload, bytes):
         try:
             return payload.decode(part.get_content_charset() or "utf-8", errors="replace")
-        except LookupError:
+        except LookupError, ValueError:
+            # Even registered codecs can refuse error replacement (e.g. IDNA).
             return payload.decode("utf-8", errors="replace")
     return ""
 
