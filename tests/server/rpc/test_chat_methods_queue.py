@@ -20,6 +20,7 @@ import pytest
 import pytest_asyncio
 
 from core.chat.content_blocks import TextBlock
+from core.chat.errors import QueueItemChangedError
 from core.chat.messages import ReplySurface
 from core.runs import ChatRunManager, QueuedRunItem, Run
 from core.sessions import SessionAddress
@@ -54,7 +55,6 @@ class _QueueRuns:
         self.items = list(items)
         self.list_calls: list[tuple[str, str, str | None]] = []
         self.remove_calls: list[tuple[str, str, str, str | None]] = []
-        self.update_calls: list[tuple[Any, ...]] = []
 
     def list_queued(
         self, agent_id: str, session_id: str, *, project_id: str | None
@@ -66,22 +66,6 @@ class _QueueRuns:
         self, agent_id: str, session_id: str, item_id: str, *, project_id: str | None
     ) -> bool:
         self.remove_calls.append((agent_id, session_id, item_id, project_id))
-        return True
-
-    def update_queued(
-        self,
-        agent_id: str,
-        session_id: str,
-        item_id: str,
-        new_executor: Any,
-        new_display_content: str,
-        *,
-        project_id: str | None,
-        editable: bool | None = None,
-    ) -> bool:
-        self.update_calls.append(
-            (agent_id, session_id, item_id, new_display_content, project_id, editable)
-        )
         return True
 
 
@@ -153,39 +137,32 @@ async def test_queue_mutations_treat_unknown_and_internal_items_as_missing(
     assert response["ok"] is False
     assert response["error"]["code"] == "queue_item_not_found"
     assert runs.remove_calls == []
-    assert runs.update_calls == []
-    assert loop.build_calls == []
+    assert loop.queue_update_calls == []
     assert resource_changes(state, "queue") == []
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("agent_address", "project_id", "content", "expected_content", "editable", "surface"),
+    ("agent_address", "project_id", "content", "parsed_content", "surface"),
     [
         pytest.param(
             "builder",
             None,
             [{"type": "text", "text": "Edited text"}],
             [TextBlock(type="text", text="Edited text")],
-            False,
             None,
             id="identity-blocks",
         ),
-        pytest.param(
-            "builder@vbot", "vbot", "Edited text", "Edited text", True, "tui", id="project-tui"
-        ),
+        pytest.param("builder@vbot", "vbot", "Edited text", "Edited text", "tui", id="project-tui"),
     ],
 )
-async def test_queue_update_rebuilds_the_item_under_its_address(
+async def test_queue_update_forwards_the_edit_under_its_address(
     agent_address: str,
     project_id: str | None,
     content: Any,
-    expected_content: Any,
-    editable: bool,
+    parsed_content: Any,
     surface: str | None,
 ) -> None:
-    # The queue key carries the project anchor, so the rebuild runs against the
-    # addressed project; the signal names that same Session.
     item = _item("queue-1")
     runs = _QueueRuns(item)
     loop = _RecordingLoop()
@@ -203,21 +180,18 @@ async def test_queue_update_rebuilds_the_item_under_its_address(
     )
 
     assert response == {"ok": True, "result": {"ok": True}}
-    assert loop.build_calls == [
+    assert loop.queue_update_calls == [
         {
-            "agent_id": "builder",
-            "session_id": "s1",
-            "content": expected_content,
-            "queued_item": item,
+            "address": SessionAddress(project_id, "builder", "s1"),
+            "item_id": item.item_id,
+            "content": parsed_content,
+            "expected_content": item.display_content,
             "input_origin": None,
-            "project_id": project_id,
             "reply_surface": ReplySurface.tui() if surface else None,
+            "file_reads": [],
         }
     ]
     assert runs.list_calls == [("builder", "s1", project_id)]
-    assert runs.update_calls == [
-        ("builder", "s1", "queue-1", "Edited preview", project_id, editable)
-    ]
     assert resource_changes(state, "queue") == _queue_signal("s1", project_id)
 
 
@@ -237,7 +211,7 @@ async def test_queue_update_refuses_content_that_cannot_be_edited_losslessly() -
 
     assert response["ok"] is False
     assert response["error"]["code"] == "invalid_request"
-    assert runs.update_calls == []
+    assert state.chat_loop.queue_update_calls == []
 
 
 @pytest.mark.asyncio
@@ -271,12 +245,25 @@ async def test_rejected_queue_edit_leaves_mentioned_files_unread(
         **{**params, "file_mentions": ["notes.md", "removed.md"]},
     )
     assert missing["error"]["data"] == {"reason": "file_unavailable", "path": "removed.md"}
-    assert runs.update_calls == []
+    assert state.chat_loop.queue_update_calls == []
     assert resource_changes(state, "queue") == []
 
-    monkeypatch.setattr(runs, "update_queued", lambda *a, **kw: False)
+    monkeypatch.setattr(
+        state.chat_loop,
+        "update_accessor_queued",
+        AsyncMock(side_effect=[False, QueueItemChangedError("stale")]),
+    )
     response = await call(state, "chat.queue_update", expected_file_root=str(tmp_path), **params)
     assert response["error"]["code"] == "queue_item_not_found"
+    conflict = await call(
+        state,
+        "chat.queue_update",
+        expected_file_root=str(tmp_path),
+        expected_content="old",
+        **params,
+    )
+    assert conflict["error"]["code"] == "queue_item_changed"
+    assert resource_changes(state, "queue") == []
     assert file_state.check_stale("generation", target) is StaleReason.NEVER_READ
 
 
