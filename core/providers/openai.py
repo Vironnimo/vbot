@@ -6,7 +6,7 @@ shaped. Responses requests go to the Platform ``/responses`` endpoint
 (``api-key`` connection) or to the ChatGPT Codex ``/codex/responses`` endpoint
 (``subscription`` connection with ``mode: codex_responses``). On both, a
 Session's Responses requests continue over a kept-open WebSocket and fall back
-to SSE with a zstd-compressed body; that transport lives here."""
+to SSE with a zstd-compressed body through ``_openai_transport``."""
 
 from __future__ import annotations
 
@@ -25,11 +25,8 @@ from websockets.asyncio.client import connect as websocket_connect
 from core.models.models import (
     Model,
 )
-from core.providers._codex_turn_state import TURN_STATE_HEADER, CodexTurnState
 from core.providers._openai_constants import (
-    _CODEX_STABLE_VERSION_PATTERN,
     _NORMALIZED_CODEX_STREAM_RESPONSE_KEY,
-    _OPENAI_CACHE_SCOPE_MAX_LENGTH,
     _RESPONSES_TRANSPORT_AUTO,
     _RESPONSES_TRANSPORT_SSE,
     CODEX_CACHE_SCOPE_HEADERS,
@@ -57,10 +54,16 @@ from core.providers._openai_constants import (
     ResponsesWebSocketRoute,
 )
 from core.providers._openai_policy import (
+    _clamp_cache_scope,
+    _is_codex_connection,
     _is_platform_chat_or_embedding_model,
+    codex_client_version,
+    codex_headers,
     normalize_catalog_entry,
     normalize_subscription_catalog_entry,
+    prompt_cache_key,
 )
+from core.providers._openai_transport import OpenAIResponses
 from core.providers._responses_profile import (
     RESPONSES_DOCUMENT_TYPES,
     RESPONSES_REASONING_FIELDS,
@@ -69,11 +72,8 @@ from core.providers._responses_profile import (
 )
 from core.providers._responses_websocket import (
     ResponsesConnectionKey,
-    ResponsesRequestDigest,
     ResponsesStringDigests,
     ResponsesTransports,
-    ResponsesWebSocket,
-    _ResponsesWebSocketTransportError,
     responses_conversation_id,
     responses_request_digest,
 )
@@ -83,7 +83,6 @@ from core.providers._responses_wire import (
     estimate_responses_input_tokens,
     normalize_responses_response,
     responses_returned_reasoning,
-    stream_responses_sse,
 )
 from core.providers._wire_learning import (
     execute_learning_from_rejections,
@@ -93,7 +92,6 @@ from core.providers.adapter import ModelLookup
 from core.providers.effort_updates import apply_effort_updates, effort_levels
 from core.providers.errors import (
     NetworkError,
-    ProviderAuthError,
     ProviderError,
     ProviderTimeoutError,
     exhausted_quota_code,
@@ -105,18 +103,13 @@ from core.providers.http import (
     PreparedRequest,
     RequestPlan,
     classify_http_status,
-    connect_streaming_with_retry,
     format_http_error_detail,
-    post_json_with_retry,
 )
 from core.providers.openai_compatible import OpenAICompatibleAdapter
-from core.providers.openai_subscription_auth import extract_chatgpt_account_id
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
-from core.providers.token_getter import OAuthRequestRecovery, TokenGetter
+from core.providers.token_getter import TokenGetter
 from core.providers.wire_profile import Protocol
 from core.utils.http_status import parse_rate_limit_retry_after
-from core.utils.logging import get_logger
-from core.utils.retry import request_attempt_restarted
 
 if TYPE_CHECKING:
     from datetime import tzinfo
@@ -153,7 +146,6 @@ __all__ = [
     "TOOL_PARAMETER_NAMES",
 ]
 
-_LOGGER = get_logger("providers.openai")
 
 _UTILITY_KWARG = "_responses_utility"
 
@@ -217,7 +209,6 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             connection_mode=connection_mode,
             http_transport=http_transport,
         )
-        self._responses_transport = responses_transport
         self._responses_string_digests = ResponsesStringDigests()
         self._owns_responses_transports = responses_transports is None
         self._responses_transports = responses_transports or ResponsesTransports()
@@ -225,28 +216,28 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             config.id,
             connection_mode or "",
         )
-        self._responses_endpoint = (
-            CODEX_RESPONSES_ENDPOINT
-            if connection_mode == CODEX_RESPONSES_MODE
-            else RESPONSES_POLICY_ENDPOINT
-        )
         self._default_instructions = (
             OPENAI_SUBSCRIPTION_DEFAULT_INSTRUCTIONS
             if connection_mode == CODEX_RESPONSES_MODE
             else None
         )
-        # The Run owns this Adapter; pooled Session sockets can outlive it.
-        self._codex_turn_state: CodexTurnState | None = None
-        self._responses_socket = ResponsesWebSocket(
-            base_url=str(self._client.base_url),
-            endpoint_path=self._responses_endpoint,
+        self._responses = OpenAIResponses(
+            client=self._client,
+            token_getter=self._token_getter,
+            auth_config=self._auth_config,
+            build_headers=self._build_headers,
+            endpoint=(
+                CODEX_RESPONSES_ENDPOINT
+                if connection_mode == CODEX_RESPONSES_MODE
+                else RESPONSES_POLICY_ENDPOINT
+            ),
+            transport=responses_transport,
             connect=responses_websocket_connect
             or cast(ResponsesWebSocketConnector, websocket_connect),
             debug_recorder=self._debug_recorder,
-            transports=self._responses_transports,
+            pool=self._responses_transports,
             connection=self._responses_connection,
             account_id=responses_account,
-            turn_state_for=self._turn_state_for,
         )
 
     @override
@@ -256,7 +247,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         Shared Responses transports keep the Session's socket for its next Run.
         """
         try:
-            await self._responses_socket.cancel_preconnect()
+            await self._responses.socket.cancel_preconnect()
         finally:
             try:
                 if self._owns_responses_transports:
@@ -281,12 +272,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
 
         if not _is_codex_connection(connection):
             return dict(headers)
-        account_id = extract_chatgpt_account_id(credential_value)
-        if account_id is None:
-            raise ProviderAuthError(
-                "OpenAI Subscription OAuth token is missing a ChatGPT account id; please reconnect"
-            )
-        return {**headers, "chatgpt-account-id": account_id, **CODEX_EXTRA_HEADERS}
+        return codex_headers(credential_value, headers)
 
     @classmethod
     def discovery_params(cls, *, connection: ConnectionConfig | None = None) -> dict[str, str]:
@@ -308,12 +294,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         if not _is_codex_connection(connection):
             return {}
         payload = await fetch_json(CODEX_PACKAGE_METADATA_URL)
-        if not isinstance(payload, Mapping) or payload.get("name") != "@openai/codex":
-            raise ValueError("Codex package metadata has an unexpected shape")
-        version = payload.get("version")
-        if not isinstance(version, str) or not _CODEX_STABLE_VERSION_PATTERN.fullmatch(version):
-            raise ValueError("Codex package metadata has no stable semantic version")
-        return {"client_version": version}
+        return {"client_version": codex_client_version(payload)}
 
     @classmethod
     def accepts_discovered_model(
@@ -375,13 +356,13 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         conversation_id = responses_conversation_id(
             address.agent_id, address.session_id, address.project_id
         )
-        if self._connection_mode != CODEX_RESPONSES_MODE or not self._tries_websocket(
+        if self._connection_mode != CODEX_RESPONSES_MODE or not self._responses.tries_websocket(
             affinity_id, conversation_id
         ):
             return
 
         async def handshake_headers() -> tuple[dict[str, str], str]:
-            headers, account_id = await self._websocket_headers(affinity_id)
+            headers, account_id = await self._responses.websocket_headers(affinity_id)
             headers.update(
                 self._stable_request_headers(
                     model_id, self.fast_mode_kwargs(model_id, enabled=fast_mode)
@@ -389,7 +370,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             )
             return headers, account_id
 
-        self._responses_socket.start_preconnect(conversation_id, model_id, handshake_headers)
+        self._responses.socket.start_preconnect(conversation_id, model_id, handshake_headers)
 
     @override
     def request_cache_affinity(
@@ -431,7 +412,9 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
         # existing wire routing for calls without a supplied affinity, too.
         context: dict[str, Any] = {
             CONVERSATION_ID_KWARG: responses_conversation_id(agent_id, session_id, project_id),
-            PROMPT_CACHE_AFFINITY_ID_KWARG: prompt_cache_affinity_id or f"{agent_id}:{session_id}",
+            PROMPT_CACHE_AFFINITY_ID_KWARG: prompt_cache_key(
+                agent_id, session_id, prompt_cache_affinity_id
+            ),
         }
         if request_kind == "utility":
             context[_UTILITY_KWARG] = True
@@ -484,7 +467,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
     ) -> dict[str, str]:
         headers = super()._stable_request_headers(model_id, request_kwargs)
         if (
-            self._responses_endpoint == CODEX_RESPONSES_ENDPOINT
+            self._connection_mode == CODEX_RESPONSES_MODE
             and self.wire_profile(model_id).request.fast_mode
             and request_kwargs.get("service_tier") == "priority"
         ):
@@ -497,39 +480,13 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             return await self._build_codex_headers(cache_scope_id)
         return await super()._build_headers()
 
-    def _turn_state_for(
-        self, conversation_id: str | None, account_id: str
-    ) -> CodexTurnState | None:
-        if self._connection_mode != CODEX_RESPONSES_MODE or not conversation_id or not account_id:
-            return None
-        owner = (conversation_id, account_id)
-        if self._codex_turn_state is None or self._codex_turn_state.owner != owner:
-            self._codex_turn_state = CodexTurnState(owner)
-        return self._codex_turn_state
-
     async def _build_codex_headers(self, cache_scope_id: str | None = None) -> dict[str, str]:
         token = await self._token_getter()
-        account_id = extract_chatgpt_account_id(token)
-        if account_id is None:
-            raise ProviderAuthError(
-                "OpenAI Subscription OAuth token is missing a ChatGPT account id; please reconnect"
-            )
-        headers = {
-            self._auth_config.header: f"{self._auth_config.prefix}{token}",
-            "chatgpt-account-id": account_id,
-        }
-        # The Codex Responses endpoint owns its required headers; provider-level
-        # extra_headers are deliberately not merged here so a stray config entry can
-        # never leak onto the Codex wire (the OpenAI provider forbids extra_headers).
-        # A wire profile's per-Model ``request.extra_headers`` is a deliberate
-        # declaration: the request paths add it after these headers.
-        headers.update(CODEX_EXTRA_HEADERS)
-        # Pin the prompt cache to the conversation (see CODEX_CACHE_SCOPE_HEADERS).
-        if cache_scope_id:
-            wire_cache_scope = _clamp_cache_scope(cache_scope_id)
-            for header_name in CODEX_CACHE_SCOPE_HEADERS:
-                headers[header_name] = wire_cache_scope
-        return headers
+        # Provider-wide extra_headers cannot leak onto Codex. The request
+        # adds any deliberate per-Model wire-profile headers afterwards.
+        return codex_headers(
+            token, {self._auth_config.header: f"{self._auth_config.prefix}{token}"}, cache_scope_id
+        )
 
     @override
     async def send(
@@ -596,8 +553,10 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             )
 
         response = await execute_learning_from_rejections(
-            lambda request: self._post_json(
-                RESPONSES_POLICY_ENDPOINT, request, request_headers=request_headers
+            lambda request: self._responses.post_json(
+                request,
+                request_headers=request_headers,
+                handle_error_status=self._handle_error_status,
             ),
             self._responses_request_plan(messages, model_id, build),
             wire=self.wire,
@@ -773,7 +732,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             state = _responses_stream_state(self.display_timezone, self._responses_usage_extras)
             if states is not None:
                 states.append(state)
-            return self._stream_responses(
+            return self._responses.stream(
                 request,
                 request_headers=(
                     request_headers
@@ -787,14 +746,14 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
                 cache_scope_id=cache_scope_id,
                 conversation_id=conversation_id,
                 state=state,
-                handle_error_status=handle_error_status,
+                handle_error_status=handle_error_status or self._handle_stream_error_status,
             )
 
         plan = replace(
             self._responses_request_plan(messages, model_id, build),
             plain_available=self._connection_mode != CODEX_RESPONSES_MODE,
         )
-        if self._tries_websocket(cache_scope_id, conversation_id):
+        if self._responses.tries_websocket(cache_scope_id, conversation_id):
             plan = replace(
                 plan,
                 lazy_body=True,
@@ -930,241 +889,6 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             ),
         )
 
-    async def _post_json(
-        self,
-        endpoint_path: str,
-        request: PreparedRequest,
-        *,
-        request_headers: Mapping[str, str],
-        cache_scope_id: str | None = None,
-    ) -> dict[str, Any]:
-        """POST one request and decode its reply; a large Responses body goes compressed."""
-
-        async def attempt_headers() -> dict[str, str]:
-            return {
-                **await self._build_headers(cache_scope_id),
-                **request.headers,
-                **request_headers,
-            }
-
-        return await post_json_with_retry(
-            self._client,
-            endpoint_path,
-            request,
-            build_headers=attempt_headers,
-            handle_error_status=self._handle_error_status,
-            provider_context="OpenAI provider",
-            auth_recovery=OAuthRequestRecovery(self._token_getter, self._auth_config),
-        )
-
-    async def _connect_stream(
-        self,
-        endpoint_path: str,
-        request: PreparedRequest,
-        *,
-        request_headers: Mapping[str, str],
-        build_headers: Callable[[], Awaitable[dict[str, str]]],
-        handle_error_status: HttpErrorStatusHandler | None = None,
-    ) -> httpx.Response:
-        """Establish one streaming POST; a large Responses body goes compressed."""
-
-        async def attempt_headers() -> dict[str, str]:
-            return {**await build_headers(), **request.headers, **request_headers}
-
-        return await connect_streaming_with_retry(
-            self._client,
-            endpoint_path,
-            request,
-            build_headers=attempt_headers,
-            handle_error_status=handle_error_status or self._handle_stream_error_status,
-            auth_recovery=OAuthRequestRecovery(self._token_getter, self._auth_config),
-        )
-
-    async def _stream_responses(
-        self,
-        request: PreparedRequest,
-        *,
-        request_headers: Mapping[str, str],
-        cache_scope_id: str | None = None,
-        conversation_id: str | None = None,
-        state: ResponsesStreamState | None = None,
-        handle_error_status: HttpErrorStatusHandler | None = None,
-    ) -> AsyncGenerator[dict[str, Any]]:
-        stream_state = state or _responses_stream_state(
-            self.display_timezone, self._responses_usage_extras
-        )
-        if (
-            cache_scope_id
-            and conversation_id
-            and self._responses_transport == _RESPONSES_TRANSPORT_AUTO
-        ):
-            async with aclosing(
-                self._stream_websocket_auto(
-                    request,
-                    request_headers=request_headers,
-                    cache_scope_id=cache_scope_id,
-                    conversation_id=conversation_id,
-                    state=stream_state,
-                    handle_error_status=handle_error_status,
-                )
-            ) as deltas:
-                async for delta in deltas:
-                    yield delta
-            return
-        async with aclosing(
-            self._stream_responses_sse(
-                request,
-                request_headers=request_headers,
-                cache_scope_id=cache_scope_id,
-                conversation_id=conversation_id,
-                state=stream_state,
-                handle_error_status=handle_error_status,
-            )
-        ) as deltas:
-            async for delta in deltas:
-                yield delta
-
-    async def _stream_responses_sse(
-        self,
-        request: PreparedRequest,
-        *,
-        request_headers: Mapping[str, str],
-        cache_scope_id: str | None,
-        conversation_id: str | None,
-        state: ResponsesStreamState,
-        handle_error_status: HttpErrorStatusHandler | None = None,
-    ) -> AsyncGenerator[dict[str, Any]]:
-        async def build_headers() -> dict[str, str]:
-            headers = await self._build_headers(cache_scope_id)
-            turn = self._turn_state_for(conversation_id, headers.get("chatgpt-account-id", ""))
-            state.on_metadata_headers = turn.capture if turn is not None else None
-            if turn is not None and turn.value is not None:
-                headers[TURN_STATE_HEADER] = turn.value
-            return headers
-
-        response = await self._connect_stream(
-            self._responses_endpoint,
-            request,
-            request_headers=request_headers,
-            build_headers=build_headers,
-            handle_error_status=handle_error_status,
-        )
-        async with aclosing(self._responses_sse_deltas(response, state)) as deltas:
-            async for delta in deltas:
-                yield delta
-
-    async def _responses_sse_deltas(
-        self,
-        response: httpx.Response,
-        state: ResponsesStreamState,
-    ) -> AsyncGenerator[dict[str, Any]]:
-        """Yield the normalized deltas of an established Responses SSE stream, then close it."""
-
-        async with aclosing(stream_responses_sse(response, state)) as deltas:
-            async for delta in deltas:
-                yield delta
-
-    def _tries_websocket(self, cache_scope_id: str | None, conversation_id: str | None) -> bool:
-        """Whether a Responses request with these ids starts on the WebSocket."""
-        return bool(
-            cache_scope_id
-            and conversation_id
-            and self._responses_transport == _RESPONSES_TRANSPORT_AUTO
-            and self._responses_transports.websocket_available(self._responses_connection)
-        )
-
-    async def _stream_websocket_auto(
-        self,
-        request: PreparedRequest,
-        *,
-        request_headers: Mapping[str, str],
-        cache_scope_id: str,
-        conversation_id: str,
-        state: ResponsesStreamState,
-        handle_error_status: HttpErrorStatusHandler | None = None,
-    ) -> AsyncGenerator[dict[str, Any]]:
-        websocket_headers, account_id = await self._websocket_headers(cache_scope_id)
-        # The socket sends its handshake headers once; the request's stable
-        # headers ride on that handshake like on an SSE request.
-        websocket_headers.update(request.headers)
-        websocket_headers.update(request_headers)
-        model_id = request.payload.get("model")
-        if not isinstance(model_id, str) or not model_id:
-            raise ProviderError("Responses WebSocket request is missing a model", retryable=False)
-        # The provider-visible headers share cache locality across compatible
-        # forks; the local route must remain Session-unique so one branch can
-        # never consume another branch's ``previous_response_id`` state.
-        route = (conversation_id, model_id, account_id)
-        # A request planned while the WebSocket was unavailable has no digest.
-        digest = request.digest
-        if isinstance(
-            digest, ResponsesRequestDigest
-        ) and self._responses_transports.websocket_available(self._responses_connection):
-            try:
-                async with aclosing(
-                    self._responses_socket.stream(
-                        request.payload,
-                        digest=digest,
-                        image_upload=request.image_upload,
-                        headers=websocket_headers,
-                        route=route,
-                        state=state,
-                    )
-                ) as deltas:
-                    async for delta in deltas:
-                        yield delta
-                return
-            except _ResponsesWebSocketTransportError as exc:
-                if exc.events_received:
-                    raise
-                request_attempt_restarted()
-                # No event arrived, so no delta was yielded and the prepared
-                # request is still held for SSE.
-        async with aclosing(
-            self._stream_responses_sse(
-                request,
-                request_headers=request_headers,
-                cache_scope_id=cache_scope_id,
-                conversation_id=conversation_id,
-                state=state,
-                handle_error_status=handle_error_status,
-            )
-        ) as deltas:
-            async for delta in deltas:
-                yield delta
-
-    async def _websocket_headers(self, cache_scope_id: str) -> tuple[dict[str, str], str]:
-        """A socket's handshake headers and the account its route names.
-
-        The Platform takes the API key as on HTTP, like OpenAI's Python SDK
-        (``responses.connect()``, read 2026-10-19); its route names no account,
-        and a changed key changes the handshake, so it opens a new socket. Codex
-        needs its WebSocket beta header and cache-scope headers, and its route
-        names the ChatGPT account.
-        """
-        if self._connection_mode != CODEX_RESPONSES_MODE:
-            headers = await self._build_headers()
-            return {
-                name: value
-                for name, value in headers.items()
-                if name.lower() not in {"accept", "content-type"}
-            }, ""
-        wire_cache_scope = _clamp_cache_scope(cache_scope_id)
-        headers = await self._build_codex_headers(wire_cache_scope)
-        headers = {
-            name: value
-            for name, value in headers.items()
-            if name.lower() not in {"accept", "content-type", "openai-beta", "session_id"}
-        }
-        headers["OpenAI-Beta"] = CODEX_WEBSOCKET_BETA
-        headers["session-id"] = wire_cache_scope
-        headers["x-client-request-id"] = wire_cache_scope
-        return headers, headers["chatgpt-account-id"]
-
-
-def _clamp_cache_scope(cache_scope_id: str) -> str:
-    return cache_scope_id[:_OPENAI_CACHE_SCOPE_MAX_LENGTH]
-
 
 def _responses_stream_state(
     display_timezone: tzinfo, usage_extras: Callable[[Any], dict[str, Any]] | None
@@ -1192,12 +916,3 @@ def _http_error_object(status_code: int, detail: str) -> Mapping[str, Any]:
         return {}
     error = body.get("error") if isinstance(body, Mapping) else None
     return error if isinstance(error, Mapping) else {}
-
-
-# Platform embedding Model ids; the ``/models`` listing has no other fact.
-
-
-def _is_codex_connection(connection: ConnectionConfig | None) -> bool:
-    """Return whether discovery targets the ChatGPT subscription Codex catalog."""
-
-    return getattr(connection, "mode", None) == CODEX_RESPONSES_MODE
