@@ -13,11 +13,11 @@ This domain owns speech wire payloads and runtime artifacts; it does not own tas
 - `SpeechService.transcribe(audio, filename, media_type) -> SpeechTranscriptionResult` - validates non-empty bytes and the configured input-size limit, resolves the `speech_to_text` binding, and prepares audio for that target (Transcription input below). Besides the server transcribe endpoint, the chat layer's `ContentBlockResolver` uses this as its transcriber for incoming audio attachments before the user message persists (see `chat/request-building.md` -> Content Blocks).
 - Runtime injects the Debug-owned speech recorder into this admission boundary. When Debug is enabled it captures the original input before conversion, then the transcript/error, independently of local or Provider execution. Background storage, retention and inspection are owned by `debug/speech-recordings.md`; diagnostics never alter speech outcomes.
 - `SpeechService.synthesize(text) -> SpeechSynthesisResult` - trims and validates text, executes the `text_to_speech` chain, then levels the returned recording (Synthesis loudness below). Both speech tasks use the shared recovery rules in `model_tasks/fallbacks.md`. Transcription prepares the original recording separately for each candidate.
-- `SpeechService.synthesize_artifact(text) -> SpeechArtifact` - calls `synthesize()` and persists one runtime artifact under the Runtime-injected canonical path `<data_dir>/artifacts/speech/`. Recognized response media types take precedence over the requested file format. Both `audio/wav` and `audio/x-wav` produce `.wav`.
+- `SpeechService.synthesize_artifact(text) -> SpeechArtifact` - calls `synthesize()` and persists one runtime artifact under the Runtime-injected canonical path `<data_dir>/artifacts/speech/`. Recognized response media types take precedence over the requested format for playback and storage. `audio/wav`, `audio/x-wav` and `audio/wave` produce `.wav`.
 - Both synthesis methods accept an optional async `on_audio(SpeechAudioChunk)` callback. Chunks contain mono PCM16 little-endian `audio` bytes and `sample_rate_hz`; they arrive before the complete result and do not replace the final result/artifact. Playback consumers own presentation and cancellation.
 - `SpeechService.get_artifact(artifact_id) -> SpeechArtifact` - accepts bounded safe opaque IDs, reads the sidecar, recomputes `file_path`, and verifies the audio blob exists.
 - `ProviderSpeechClient.transcribe(...)` / `ProviderSpeechClient.synthesize(...)` - small speech-specific HTTP clients built from runtime provider config, connection auth, credentials, and the target model ID.
-- `LocalSpeechExecutor.transcribe(...)` dispatches to registered local engines; `synthesize(...)` dispatches to local TTS engines. `SpeechService.close/aclose` own playback and local worker/model cleanup.
+- `LocalSpeechExecutor.transcribe(...)` dispatches to registered local engines and `synthesize(...)` to local TTS engines. `SpeechService.close/aclose` stop admission of both tasks and own playback and local worker/model cleanup. Async shutdown drains background binding checks, including superseded preload checks, before closing the engines.
 
 `SpeechService.playbacks` owns transient playback resources through the internal
 `speech_playback.py` store. Each synthesis may create a resource and append its
@@ -96,8 +96,8 @@ Its existing engine worker decodes the original once to mono float32 at 16 kHz,
 feeding bounded inference chunks as samples arrive. Both paths validate actual
 decoded samples, not a container's claimed duration: at most 30 minutes, sample
 rate at most 192 kHz, at most eight channels, and at most 16 MiB in any decoded
-frame. Malformed input remains an input error; it does not invalidate an otherwise
-healthy cached local Model.
+frame. Malformed input and recordings that yield no samples after resampling
+raise an input error and leave a healthy cached local Model loaded.
 
 `speech_upload_max_size_bytes` (public path `speech.upload_max_size_bytes`, default
 100 MiB / `104_857_600` bytes) is restart-applied and injected into `SpeechService`.
@@ -515,7 +515,8 @@ closes the pipe/callback and joins that decoder. Spool reads, writes and cleanup
 never creates an artifact or automatically repeats a billed synthesis.
 
 Raw `audio/pcm` responses are wrapped in WAV for both streaming and ordinary
-callers; an absent/generic content type uses the requested format. An explicit
+callers. Stereo PCM playback mixes both channels to mono while the WAV keeps both
+channels. An absent/generic content type uses the requested format. An explicit
 encoded audio content type remains authoritative. Rate/channel parameters come from `Content-Type`; OpenAI may omit them
 because its documented format is mono PCM16 at 24 kHz. Other Providers must
 identify the rate; vBot refuses an unknown rate rather than saving misleading

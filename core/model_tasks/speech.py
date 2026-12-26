@@ -28,6 +28,7 @@ from core.model_tasks.constants import (
     TASK_TEXT_TO_SPEECH,
 )
 from core.model_tasks.model_tasks import TaskModelBinding
+from core.model_tasks.speech_audio import synthesis_format_from_media_type
 from core.model_tasks.speech_input import (
     PreparedTranscriptionAudio,
     SpeechInputError,
@@ -66,7 +67,7 @@ from core.storage.layout import DataDirectoryLayout
 from core.usage import UsageRecorder
 from core.utils.errors import VBotError
 from core.utils.logging import get_logger
-from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
+from core.utils.workers import BoundedWorkerPool, cancel_and_wait, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.model_tasks.speech_providers import ProviderSpeechClient
@@ -152,7 +153,7 @@ class SpeechService:
             tuple[str, TaskRequestRoute | None, str], dict[str, float]
         ] = {}
         self._input_workers = BoundedWorkerPool(name="speech_input", max_workers=2)
-        self._preload_jobs: dict[str, asyncio.Task[None]] = {}
+        self._preload_jobs: dict[asyncio.Task[None], str] = {}
         self._closed = False
         self.playbacks = SpeechPlaybackStore()
         self._usage_recorder = usage_recorder
@@ -178,7 +179,11 @@ class SpeechService:
     @property
     def has_transcription_capacity(self) -> bool:
         """Whether another recording fits in the bounded admission queue now."""
-        return self._pending_transcriptions < _MAX_PENDING_TRANSCRIPTIONS
+        return not self._closed and self._pending_transcriptions < _MAX_PENDING_TRANSCRIPTIONS
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise SpeechConfigurationError("Speech service is closed")
 
     async def transcribe(
         self,
@@ -196,8 +201,7 @@ class SpeechService:
             raise SpeechInputError(
                 "Audio input exceeds the configured upload limit", too_large=True
             )
-        if self._closed:
-            raise SpeechConfigurationError("Speech service is closed")
+        self._require_open()
         if not self.has_transcription_capacity:
             raise SpeechBusyError(
                 "Transcription is busy. Retry after an active recording finishes."
@@ -209,8 +213,7 @@ class SpeechService:
             if progress is not None:
                 progress.update("queued")
             async with self._transcriptions:
-                if self._closed:
-                    raise SpeechConfigurationError("Speech service is closed")
+                self._require_open()
                 capture = (
                     await self._input_workers.run(self._debug_recordings.begin, audio, media_type)
                     if self._debug_recordings is not None
@@ -310,13 +313,13 @@ class SpeechService:
         rejected = {name for name, expiry in known.items() if expiry > monotonic()}
         newly_rejected: set[str] = set()
         while True:
+            self._require_open()
             if progress is not None:
                 progress.update("preparing")
             prepared = await self._prepare_input(
                 audio, source_media_type, replace(policy, rejected_formats=frozenset(rejected))
             )
-            if self._closed:
-                raise SpeechConfigurationError("Speech service is closed")
+            self._require_open()
             if progress is not None:
                 progress.update("transcribing")
             try:
@@ -407,9 +410,14 @@ class SpeechService:
         if self._closed:
             return
         for task_type in task_types:
-            if previous := self._preload_jobs.get(task_type):
-                previous.cancel()
-            self._preload_jobs[task_type] = asyncio.create_task(self._preload_configured(task_type))
+            # Superseded checks can still be settling an admitted binding read.
+            # Keep them until completion so shutdown drains those workers too.
+            for previous, kind in self._preload_jobs.items():
+                if kind == task_type and not previous.cancelling():
+                    previous.cancel()
+            job = asyncio.create_task(self._preload_configured(task_type))
+            self._preload_jobs[job] = task_type
+            job.add_done_callback(self._preload_jobs.pop)
 
     async def _preload_configured(self, task_type: str) -> None:
         try:
@@ -425,9 +433,6 @@ class SpeechService:
             pass
         except Exception:
             _LOGGER.warning("Local speech preload check failed (task=%s)", task_type, exc_info=True)
-        finally:
-            if self._preload_jobs.get(task_type) is asyncio.current_task():
-                self._preload_jobs.pop(task_type)
 
     async def _preload_engine(self, bindings: list[TaskModelBinding]) -> None:
         # Repeated selections of one engine keep their configured option order.
@@ -477,7 +482,7 @@ class SpeechService:
 
     def close(self) -> None:
         self._closed = True
-        for job in self._preload_jobs.values():
+        for job in self._preload_jobs:
             job.cancel()
         self.playbacks.close()
         self._local_executor.close()
@@ -485,8 +490,12 @@ class SpeechService:
 
     async def aclose(self) -> None:
         self._closed = True
-        for job in self._preload_jobs.values():
-            job.cancel()
+        try:
+            await cancel_and_wait(*self._preload_jobs)
+        finally:
+            await settle_before_cancelling(self._finish_close())
+
+    async def _finish_close(self) -> None:
         await self.playbacks.aclose()
         await self._local_executor.aclose()
         await MODEL_CLEANUP_WORKERS.for_owner(self).run(self._input_workers.shutdown)
@@ -504,10 +513,12 @@ class SpeechService:
         normalized_text = text.strip() if isinstance(text, str) else ""
         if not normalized_text:
             raise SpeechConfigurationError("Text to synthesize must not be empty")
+        self._require_open()
 
         playback = SpeechPlaybackLevels(on_audio) if on_audio is not None else None
 
         async def execute(attempt: TaskAttempt) -> SpeechSynthesisResult:
+            self._require_open()
             _binding, options, target_ref = attempt.binding, attempt.options, attempt.target
 
             async def deliver_audio(chunk: SpeechAudioChunk) -> None:
@@ -544,6 +555,7 @@ class SpeechService:
                     target_ref,
                     usage_observer=usage,
                 )
+                self._require_open()
                 return await provider_client.synthesize(
                     normalized_text,
                     options=options,
@@ -635,18 +647,7 @@ def _speech_artifact(stored: StoredArtifact) -> SpeechArtifact:
 
 
 def _extension_for_audio(media_type: str, fallback_format: str) -> str:
-    media_type_lower = media_type.split(";", 1)[0].lower().strip()
-    if media_type_lower in {"audio/mpeg", "audio/mp3"}:
-        return "mp3"
-    if media_type_lower in {"audio/wav", "audio/x-wav"}:
-        return "wav"
-    if media_type_lower == "audio/aac":
-        return "aac"
-    if media_type_lower == "audio/flac":
-        return "flac"
-    if media_type_lower in {"audio/opus", "audio/ogg"}:
-        return "opus"
-    if media_type_lower == "audio/pcm":
-        return "pcm"
+    if recognized := synthesis_format_from_media_type(media_type):
+        return recognized
     fallback = fallback_format.lower().strip()
     return fallback if fallback in {"mp3", "wav", "aac", "flac", "opus", "pcm"} else "bin"

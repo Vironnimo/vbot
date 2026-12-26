@@ -574,21 +574,29 @@ async def test_openrouter_tts_never_replays_an_unknown_outcome(
 
 
 @pytest.mark.parametrize(
-    ("provider_id", "content_type", "sample_rate"),
+    ("provider_id", "content_type", "sample_rate", "channels"),
     [
-        ("openai", "audio/pcm", 24000),
-        ("openai", "application/octet-stream", 24000),
-        ("openrouter", "audio/pcm;rate=22050;channels=1", 22050),
-        ("openrouter", "application/octet-stream;rate=22050;channels=1", 22050),
-        ("mistral", "application/json", 24000),
+        ("openai", "audio/pcm", 24000, 1),
+        ("openai", "application/octet-stream", 24000, 1),
+        ("openrouter", "audio/pcm;rate=22050;channels=1", 22050, 1),
+        ("openrouter", "audio/pcm;rate=22050;channels=2", 22050, 2),
+        ("openrouter", "application/octet-stream;rate=22050;channels=1", 22050, 1),
+        ("mistral", "application/json", 24000, 1),
     ],
-    ids=["openai-pcm", "openai-generic", "openrouter-pcm", "openrouter-generic", "mistral-pcm"],
+    ids=[
+        "openai-pcm",
+        "openai-generic",
+        "openrouter-pcm",
+        "openrouter-stereo",
+        "openrouter-generic",
+        "mistral-pcm",
+    ],
 )
 @pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streamed"])
 @pytest.mark.asyncio
 @respx.mock
 async def test_pcm_synthesis_returns_a_playable_wav_with_the_original_samples(
-    provider_id: str, content_type: str, sample_rate: int, streaming: bool
+    provider_id: str, content_type: str, sample_rate: int, channels: int, streaming: bool
 ) -> None:
     pcm = b"\x01\x00\xff\xff" * 128
     body = pcm
@@ -624,11 +632,17 @@ async def test_pcm_synthesis_returns_a_playable_wav_with_the_original_samples(
         None if provider_id == "mistral" else "test-generation",
     )
     with wave.open(io.BytesIO(result.audio), "rb") as wav:
-        assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (sample_rate, 1, 2)
+        assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (
+            sample_rate,
+            channels,
+            2,
+        )
         assert wav.readframes(wav.getnframes()) == pcm
     assert route.call_count == 1
     if streaming:
-        assert b"".join(chunk.audio for chunk in chunks) == pcm
+        # The opposite stereo samples cancel in mono playback.
+        expected = pcm if channels == 1 else bytes(len(pcm) // 2)
+        assert b"".join(chunk.audio for chunk in chunks) == expected
         assert all(chunk.sample_rate_hz == sample_rate for chunk in chunks)
 
 
