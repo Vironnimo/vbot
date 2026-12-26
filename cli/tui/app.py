@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from time import monotonic
@@ -20,8 +19,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Markdown, Static, TextArea
 from textual.worker import Worker
 
-from cli.formatting import ssh_location
-from cli.tui import agent_secrets, composer
+from cli.tui import activity_dialog, agent_secrets, composer, queue_actions, status
 from cli.tui._timers import call_after
 from cli.tui.commands import ConversationCommands
 from cli.tui.completion import (
@@ -29,19 +27,18 @@ from cli.tui.completion import (
 )
 from cli.tui.conversation import ConversationController
 from cli.tui.dialogs import ExtensionDialog, Picker, TextDialog
-from cli.tui.drafts import DraftStore, holds_secret, kept_draft
-from cli.tui.mentions import format_mention, resolve_mentions, retained_mentions
+from cli.tui.drafts import DraftStore, kept_draft
+from cli.tui.mentions import format_mention, retained_mentions
 from cli.tui.models import effective_value
 from cli.tui.rendering import (
-    content_text,
-    flatten,
-    pretty,
     terminal_label,
     terminal_text,
-    tool_summary,
     truncated,
 )
 from cli.tui.state import Conversation, JsonObject
+from cli.tui.status import compact_tokens as compact_tokens
+from cli.tui.status import display_path as display_path
+from cli.tui.status import short_model as short_model
 from cli.tui.submissions import SubmissionController
 from cli.tui.suggestions import ComposerSuggestions
 from cli.tui.theme import DEFAULT_THEME, THEMES, VBOT_DARK, VBOT_LIGHT
@@ -56,60 +53,8 @@ _COMPLETION_ACTIONS = frozenset(
 )
 
 
-def display_path(path: str) -> str:
-    """A path on the server's computer, as the file pickers write it."""
-    return path.replace("\\", "/")
-
-
-def short_model(reference: str) -> str:
-    """`provider/model::connection` reads as the Model alone in the header."""
-    base = reference.partition("::")[0]
-    return base.rpartition("/")[2] or base
-
-
-def _queue_label(item: JsonObject) -> str:
-    if item.get("unavailable"):
-        state = "waiting for Session owner"
-    elif item.get("steering"):
-        state = "steering"
-    else:
-        state = "queued"
-    return f"{state} · {content_text(item.get('content'))}"
-
-
-def compact_tokens(value: int) -> str:
-    if value >= 1_000_000:
-        return f"{value / 1_000_000:.1f}".removesuffix(".0") + "M"
-    if value >= 1_000:
-        return f"{value // 1_000}k"
-    return str(value)
-
-
 # Maximum reading-column width so wide terminals stay calm and scannable.
 _SHELL_MAX_WIDTH = 110
-
-_STATUS_HINTS = (
-    (" · Ctrl+X stops", "ctrl+x stop"),
-    (" · F10 stops all", "f10 stop all"),
-    (" · Ctrl+B returns to the parent", "ctrl+b parent"),
-    (" · F6", "f6 queue"),
-    (" · F7", "f7 open"),
-)
-
-
-def _split_status_hint(message: str) -> tuple[str, str]:
-    for suffix, label in _STATUS_HINTS:
-        if message.endswith(suffix):
-            return message.removesuffix(suffix), label
-    return message, ""
-
-
-def _context_bar(used: int, window: int) -> tuple[str, int, str]:
-    pct = max(0, used * 100 // window)
-    filled = min(5, max(1 if used > 0 else 0, round(used * 5 / window)))
-    bar = "▰" * filled + "▱" * (5 - filled)
-    style = "$error" if pct >= 90 else "$warning" if pct >= 75 else "$text-muted"
-    return bar, pct, style
 
 
 class ConversationApp(App[int]):
@@ -424,23 +369,28 @@ class ConversationApp(App[int]):
         hint_widget = self.query_one("#settings-hint", Static)
         hint_widget.set_class(not show_hint, "hidden")
         hint_room = 8 if show_hint else 0
-        context_plain, context_content = self._context_display(view, width)
+        location = status.where_text(self, view)
+        model = effective_value(self, view, "model")
+        effort = effective_value(self, view, "thinking_effort")
+        context_plain, context_content = status.context_display(view, width, model, effort)
         context_limit = max(12, width - 16 - hint_room)
         if len(context_plain) > context_limit:
             context_plain = truncated(context_plain, context_limit)
             context_content = Content(context_plain)
-        where_plain = truncated(
-            self._where_text(view), max(12, width - len(context_plain) - 8 - hint_room)
-        )
+        where_plain = truncated(location, max(12, width - len(context_plain) - 8 - hint_room))
         self._show(
             "#settings-where",
-            self._where_content(where_plain),
+            status.where_content(where_plain),
             key=where_plain,
             layout=False,
         )
         self._show("#settings-model", context_content, key=context_plain)
         self._update_status(view)
-        self._sync_welcome(view)
+        if hasattr(self, "transcript"):
+            self.transcript.set_welcome(
+                subtitle=status.welcome_subtitle(view.agent, model, effort),
+                location=location,
+            )
         draft: list[str] = []
         if view.attachments:
             draft.append(
@@ -471,21 +421,6 @@ class ConversationApp(App[int]):
         dot.set_class(working and not disconnected, "working")
         dot.set_class(waiting and not working and not disconnected, "waiting")
 
-    def _sync_welcome(self, view: Conversation) -> None:
-        if not hasattr(self, "transcript"):
-            return
-        model = effective_value(self, view, "model")
-        effort = effective_value(self, view, "thinking_effort")
-        meta = [view.agent]
-        if isinstance(model, str) and model:
-            meta.append(short_model(model))
-        if isinstance(effort, str) and effort:
-            meta.append(effort)
-        self.transcript.set_welcome(
-            subtitle=" · ".join(meta),
-            location=self._where_text(view),
-        )
-
     def _show(
         self,
         selector: str,
@@ -504,54 +439,12 @@ class ConversationApp(App[int]):
             widget.update(value, layout=layout)
         return widget
 
-    @staticmethod
-    def _where_content(where: str) -> Content:
-        """Highlight the Project/Workspace name while keeping the path quiet."""
-        head, sep, rest = where.partition(" · ")
-        if not sep:
-            return Content.assemble((head, "$foreground"))
-        return Content.assemble((head, "$foreground"), (" · ", "$text-dim"), (rest, "$text-muted"))
-
-    def _where_text(self, view: Conversation) -> str:
-        """The Project the conversation works in and its server-side directory.
-
-        Mirrors the WebUI's composer row: the Project on the left, the Model and
-        its context load on the right. A draft without a chosen Project works
-        where the Agent's default Project does; an Agent without one works in its
-        Workspace.
-        """
-        if ssh := ssh_location(view.facts.get("ssh_directory") or view.ssh_directory):
-            return f"SSH · {ssh}"
-        project_id = view.project if (view.session or view.project_selected) else None
-        if project_id is None and view.session is None and not view.project_selected:
-            address_project = view.agent.partition("@")[2] if "@" in view.agent else ""
-            project_id = address_project or self._agent_default_project(view.agent)
-        if project_id:
-            project = next(
-                (row for row in self.navigation.projects if row.get("project_id") == project_id),
-                None,
-            )
-            name = str((project or {}).get("display_name") or project_id)
-            if ssh := ssh_location((project or {}).get("ssh_directory")):
-                return f"{name} · {ssh}"
-            cwd = (project or {}).get("cwd")
-            return f"{name} · {display_path(str(cwd))}" if cwd else name
-        workspace = self._agent_workspace(view.agent)
-        if workspace:
-            return f"Workspace · {display_path(workspace)}"
-        return "Workspace"
-
     def _agent_row(self, agent: str) -> JsonObject | None:
         identifier = agent.partition("@")[0]
         return next(
             (row for row in self.navigation.agents if row.get("id") == identifier),
             None,
         )
-
-    def _agent_default_project(self, agent: str) -> str | None:
-        row = self._agent_row(agent)
-        value = (row or {}).get("root_project_id")
-        return value if isinstance(value, str) and value else None
 
     def file_params(self, view: Conversation) -> JsonObject:
         """Use the displayed Project for both browsing and submission."""
@@ -562,66 +455,15 @@ class ConversationApp(App[int]):
                 params["working_project_id"] = row["root_project_id"]
         return params
 
-    def _agent_workspace(self, agent: str) -> str | None:
-        row = self._agent_row(agent)
-        value = (row or {}).get("workspace")
-        return value if isinstance(value, str) and value else None
-
-    def _context_text(self, view: Conversation) -> str:
-        """Plain summary of Model, thinking effort and context load."""
-        plain, _ = self._context_display(view, self._shell_width())
-        return plain
-
-    def _context_display(self, view: Conversation, width: int) -> tuple[str, Content]:
-        """Styled Model, thinking effort and color-coded context meter."""
-        segments: list[str | tuple[str, str]] = []
-        plain_parts: list[str] = []
-
-        def add_sep() -> None:
-            if segments:
-                segments.append((" · ", "$text-dim"))
-
-        model = effective_value(self, view, "model")
-        if isinstance(model, str) and model:
-            name = terminal_label(short_model(model))
-            add_sep()
-            segments.append((name, "$foreground"))
-            plain_parts.append(name)
-        effort = effective_value(self, view, "thinking_effort")
-        if isinstance(effort, str) and effort:
-            effort = terminal_label(effort)
-            add_sep()
-            segments.append((effort, "$text-muted"))
-            plain_parts.append(effort)
-        context = view.facts.get("context_usage") or {}
-        used = context.get("input_tokens", context.get("total_tokens", context.get("tokens")))
-        window = context.get("context_window")
-        if isinstance(used, int):
-            add_sep()
-            if isinstance(window, int) and window > 0:
-                bar, pct, bar_style = _context_bar(used, window)
-                if width >= 92:
-                    usage = f"{bar} {pct}% ({compact_tokens(used)}/{compact_tokens(window)})"
-                else:
-                    usage = f"{bar} {pct}%"
-                segments.append((usage, bar_style))
-                plain_parts.append(usage)
-            else:
-                usage = f"{compact_tokens(used)} context"
-                segments.append((usage, "$text-muted"))
-                plain_parts.append(usage)
-        plain = " · ".join(plain_parts)
-        return plain, Content.assemble(*segments) if segments else Content("")
-
     def _update_status(self, view: Conversation) -> None:
         """One reserved row carries the single most urgent status without layout jump."""
         message, level = self._status_message(view)
-        lead, hint = _split_status_hint(message)
-        status = self._show("#status", lead, layout=False)
-        status.set_class(level == "alert", "alert")
-        status.set_class(level == "error", "error")
+        lead, hint = status.split_status_hint(message)
+        row = self._show("#status", lead, layout=False)
+        row.set_class(level == "alert", "alert")
+        row.set_class(level == "error", "error")
         working = bool(lead) and level == "info" and (lead[0] in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏○")
-        status.set_class(working, "working")
+        row.set_class(working, "working")
         self._show("#status-hint", hint)
 
     def _status_message(self, view: Conversation) -> tuple[str, str]:
@@ -788,116 +630,15 @@ class ConversationApp(App[int]):
 
     @work(group="queue", exclusive=True, exit_on_error=False)
     async def action_queue(self) -> None:
-        await self._guard(self._queue())
-
-    async def _queue(self) -> None:
-        view = self._require_session("The Queue")
-        if view is None:
-            return
-        key, generation = view.key, view.generation_id
-
-        def still_active() -> bool:
-            return (
-                self.conversation is view
-                and view.key == key
-                and view.generation_id == generation
-                and view.available
-            )
-
-        response = await self.client.rpc("chat.queue_list", view.params())
-        if not still_active():
-            return
-        self.queue_items = response.get("items", [])
-        self._header()
-        choices = [(_queue_label(item), item) for item in self.queue_items]
-        if not choices:
-            self._notice("The Queue is empty.")
-            return
-        item = await self.push_screen_wait(Picker("Queue · shared with every accessor", choices))
-        if not item or not still_active():
-            return
-        actions = [("Remove from Queue", "remove")]
-        if item.get("steerable") and not item.get("steering"):
-            actions.insert(0, ("Steer into the current Run", "steer"))
-        if item.get("editable"):
-            actions.insert(1, ("Edit queued message", "update"))
-        action = await self.push_screen_wait(Picker("Queued message", actions))
-        if not action or not still_active():
-            return
-        params = {**view.params(), "item_id": item["id"]}
-        if action == "update":
-            original = content_text(item.get("content"))
-            draft = original
-            while True:
-                text = await self.push_screen_wait(TextDialog("Edit queued message", draft))
-                if text is None or text == original or not still_active():
-                    return
-                if holds_secret(text):
-                    # The Queue keeps its messages; the composer sends the command alone.
-                    self._notice(
-                        "A /secret command cannot replace a queued message. "
-                        "Send it from the composer."
-                    )
-                    return
-                try:
-                    mentions, _ = await resolve_mentions(self.client, view.params(), text)
-                except ClientError as error:
-                    # Only a read failed. Keep the edit for an explicit retry.
-                    if not still_active():
-                        return
-                    self._notice(str(error), error=True)
-                    draft = text
-                    continue
-                if not still_active():
-                    return
-                params["content"] = text
-                params["expected_content"] = item["content"]
-                params["reply_surface"] = "tui"
-                if mentions:
-                    params["file_mentions"] = mentions
-                break
-        await self.client.rpc(f"chat.queue_{action}", params)
-        await self.navigation.refresh(view)
+        await self._guard(queue_actions.menu(self))
 
     @work(group="stop", exclusive=True, exit_on_error=False)
     async def action_stop(self) -> None:
-        await self._guard(self._stop(False))
+        await self._guard(queue_actions.stop_run(self))
 
     @work(group="stop", exclusive=True, exit_on_error=False)
     async def action_stop_all(self) -> None:
-        await self._guard(self._stop(True))
-
-    async def _stop(self, all_work: bool) -> None:
-        view = self._require_session("Stopping work")
-        if view is None:
-            return
-        key = view.key
-        generation = view.expected_generation_id
-        if all_work:
-            params = view.params()
-            if generation:
-                params["expected_generation_id"] = generation
-            await self.client.rpc("chat.stop_all", params)
-            self._notice("Stop all requested. This Session's queued messages remain queued.")
-        else:
-            current = await self.client.rpc(
-                "chat.timeline", {**view.params(), "limit": 1, "child_limit": 1}
-            )
-            if self.conversation is not view or view.key != key or not view.available:
-                return
-            if generation and current.get("history_generation") != generation:
-                await self.navigation.refresh(view)
-                return
-            run = current.get("active_run") or {}
-            run_id = run.get("run_id", run.get("id"))
-            if not run_id:
-                self._notice(
-                    "No active Run. Background work can still continue; use Stop all to end it."
-                )
-                return
-            await self.client.rpc("chat.cancel", {"run_id": run_id, "reason": "user"})
-            self._notice("Stop requested for this Run. Background work continues.")
-        await self.navigation.refresh(view)
+        await self._guard(queue_actions.stop_all(self))
 
     @work(group="refresh", exclusive=True, exit_on_error=False)
     async def action_refresh(self) -> None:
@@ -1016,161 +757,7 @@ class ConversationApp(App[int]):
 
     @work(group="activity", exclusive=True, exit_on_error=False)
     async def action_activity(self) -> None:
-        await self._guard(self._activity())
-
-    async def _activity(self) -> None:
-        view = self._require_session("Activity")
-        if view is None:
-            return
-        key = view.key
-        work_state = await self.client.rpc("chat.work", view.params())
-        if self.conversation is not view or view.key != key or not view.available:
-            return
-        choices: list[tuple[str, Any]] = []
-        seen: set[str] = set()
-        # A fork shares the transcript, but its source still owns that work.
-        for item in flatten([row for row in view.items if not row.get("inherited")]):
-            if item.get("type") != "tool_call":
-                continue
-            result = item.get("result") or {}
-            if isinstance(result, str):
-                try:
-                    result = json.loads(result)
-                except ValueError:
-                    continue
-            if not isinstance(result, dict):
-                continue
-            data = result.get("data") or {}
-            if not isinstance(data, dict):
-                continue
-            if item.get("name") == "subagent" and data.get("id") and data["id"] not in seen:
-                seen.add(data["id"])
-                description = (item.get("arguments") or {}).get("description") or data.get(
-                    "agent_id", data["id"]
-                )
-                choices.append(
-                    (f"Sub-Agent · {description} · {data.get('status', '')}", ("subagent", data))
-                )
-            if data.get("command_id") and data["command_id"] not in seen:
-                seen.add(data["command_id"])
-                command = tool_summary(item)
-                if not command:
-                    arguments = item.get("arguments")
-                    value = arguments.get("command") if isinstance(arguments, dict) else None
-                    command = value if isinstance(value, str) and value else data["command_id"]
-                choices.append((f"Command · {command}", ("command", data)))
-        for row in view.facts.get("reflection_runs", []):
-            choices.append(
-                (
-                    f"Background review · {row.get('kind', '')} · {row.get('status', '')}",
-                    ("detail", row),
-                )
-            )
-        for entry in work_state.get("running", []):
-            kind = entry["kind"]
-            identity = entry["id"]
-            choices = [
-                choice
-                for choice in choices
-                if not (
-                    choice[1][0] == kind
-                    and choice[1][1].get("id", choice[1][1].get("command_id")) == identity
-                )
-            ]
-            data = dict(entry)
-            if kind == "command":
-                data["command_id"] = identity
-            choices.insert(
-                0, (f"{kind.capitalize()} · {entry['label']} · {entry['status']}", (kind, data))
-            )
-        choices.append(("Inspect all current background work", ("work", work_state)))
-        selected = await self.push_screen_wait(
-            Picker("Activity · selected conversation and its Sub-Agents", choices)
-        )
-        if not selected or self.conversation is not view or view.key != key or not view.available:
-            return
-        kind, data = selected
-        if kind == "subagent":
-            child = data["agent_id"]
-            if data.get("project_id") and "@" not in child:
-                child += "@" + data["project_id"]
-            work = {"agent_id": child, "session_id": data["session_id"], "id": data["id"]}
-            result = await self.client.rpc("subagent.inspect", work)
-            if self.conversation is not view or view.key != key or not view.available:
-                return
-            choices = [
-                ("Open Sub-Agent Session", "open"),
-                ("Inspect work and outcome", "detail"),
-            ]
-            # Live rows name the selection from before the picker opened.
-            # History rows need the exact inspection to identify today's work.
-            selection = data if data.get("generation_id") else result
-            if selection.get("generation_id"):
-                choices.append(("Stop this Sub-Agent and its background work", "stop"))
-            action = await self.push_screen_wait(Picker("Sub-Agent", choices))
-            if self.conversation is not view or view.key != key or not view.available:
-                return
-            target = result.get("agent_id", data.get("agent_id"))
-            project = result.get("project_id", data.get("project_id"))
-            if project and "@" not in target:
-                target += "@" + project
-            session = result.get("session_id", data.get("session_id"))
-            if action == "open":
-                await self.navigation.open(
-                    Conversation(
-                        target,
-                        session=session,
-                        parent={"agent_id": view.agent, "session_id": view.session},
-                    )
-                )
-            elif action == "stop":
-                await self.client.rpc(
-                    "subagent.stop",
-                    {
-                        **work,
-                        "expected_generation_id": selection["generation_id"],
-                        "scope": "tree",
-                        "run_id": selection.get("run_id")
-                        if selection.get("status") == "running"
-                        else None,
-                        "item_id": selection.get("item_id"),
-                    },
-                )
-                current = await self.client.rpc("subagent.inspect", work)
-                if self.conversation is view and view.key == key and view.available:
-                    self._notice(f"Sub-Agent status is {terminal_label(current['status'])}.")
-            elif action == "detail":
-                await self.push_screen_wait(
-                    TextDialog("Sub-Agent activity", pretty(result), read_only=True)
-                )
-        elif kind == "command":
-            action = await self.push_screen_wait(
-                Picker(
-                    "Background command",
-                    [("Read current output", "command_output"), ("Stop command", "stop_command")],
-                )
-            )
-            if action and self.conversation is view and view.key == key and view.available:
-                result = await self.client.rpc(
-                    f"chat.{action}",
-                    {
-                        "session_id": data.get("session_id", view.session),
-                        "command_id": data["command_id"],
-                    },
-                )
-                await self.push_screen_wait(
-                    TextDialog("Command output", pretty(result), read_only=True)
-                )
-        elif kind == "terminal":
-            target = data["agent_id"]
-            if data.get("project_id") and "@" not in target:
-                target += "@" + data["project_id"]
-            await self.navigation.open(Conversation(target, session=data["session_id"]))
-        else:
-            result = data
-            await self.push_screen_wait(
-                TextDialog("Background work", pretty(result), read_only=True)
-            )
+        await self._guard(activity_dialog.menu(self))
 
     @work(group="completion", exclusive=True, exit_on_error=False)
     async def action_commands(self) -> None:
