@@ -81,6 +81,35 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             paths=("read w/p/src/a.rs", "read w/p/src/b.rs"),
         ),
         case(
+            "foreach ($name in 'calendar','phone') { "
+            '$path="src/$name.py"; if (Test-Path $path) { '
+            "$count=(Get-Content $path).Count; $date=git log -1 --format=%cs -- $path } }",
+            id="loop local path remains bounded across a reporting branch",
+            paths=("read w/p/src/calendar.py", "read w/p/src/phone.py"),
+        ),
+        case(
+            "$names='a','b'; foreach ($n in $names) { "
+            '$p="src/$($n).txt"; Get-Content $p }; Get-Content $p',
+            id="local assigned-list paths do not escape their loop",
+            paths=("read w/p/src/a.txt", "read w/p/src/b.txt"),
+            unresolved=("path_read",),
+        ),
+        *(
+            case(
+                f"foreach ($n in 'a','b') {{ {assignment}; Get-Content $p }}",
+                id=f"unproven loop path {label} stays unresolved",
+                unresolved=("path_read",),
+            )
+            for label, assignment in (
+                ("conditional", 'if ($flag) { $p="src/$n" }'),
+                ("second variable", '$p="$PWD/$n"'),
+                ("changed assignment", '$p="src/$n"; $p=$other'),
+                ("changed loop name", 'Write-Output value -OutVariable n; $p="src/$n"'),
+                ("changed capture", '$p="src/$n"; Write-Output value -OutVariable p'),
+                ("indirect setter", '$p="src/$n"; (Get-ChildItem Variable:p).Value=$other'),
+            )
+        ),
+        case(
             "foreach ($f in 'src/a.rs','C:/outside/b.rs') { Set-Content -Path $f -Value x }",
             id="bounded loop writes include every literal target outside cwd",
             paths=("read outside/b.rs", "write w/p/src/a.rs/**", "write outside/b.rs/**"),

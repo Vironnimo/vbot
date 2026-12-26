@@ -772,6 +772,12 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "interpolated-loop-names-inside",
                 ),
                 (
+                    "$names='src/a','secrets/b'; foreach ($n in $names) { "
+                    '$p="./$n.txt"; if (Test-Path $p) { Get-Content $p } }',
+                    "deny_rule",
+                    "loop-local-path-keeps-every-denied-target",
+                ),
+                (
                     "foreach ($f in 'src/a','secrets/b') { Get-Content \"./$f\" }",
                     "deny_rule",
                     "interpolated-loop-checks-every-name",

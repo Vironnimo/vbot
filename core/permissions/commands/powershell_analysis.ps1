@@ -132,6 +132,7 @@ function ConvertTo-Word($Ast) {
             if ($Ast.Splatted) { $word.splat = $true; $word.parts.Add(@{ k = 'd'; v = $Ast.Extent.Text }) }
             else { $word.parts.Add(@{ k = 'v'; v = (Get-ReferenceName $Ast) }) }
             $word.target = Get-LoopTarget $Ast
+            if (-not $word.target -and $captures.Count) { $word.target = Get-CapturedPath $Ast }
         }
         'MemberExpressionAst' {
             $word.parts.Add(@{ k = 'd'; v = $Ast.Extent.Text })
@@ -393,10 +394,20 @@ function Get-Capture($Reference) {
     # The assignment must execute on every path to the use, in the same
     # iteration. A deferred block can run later with another value.
     for ($scope = $Reference.Parent; $scope; $scope = $scope.Parent) {
-        if ([object]::ReferenceEquals($scope, $assignment.Parent)) { return $assignment }
-        if ($scope -is [System.Management.Automation.Language.ScriptBlockAst]) { break }
+        if ([object]::ReferenceEquals($scope, $assignment.Parent)) { break }
+        if ($scope -is [System.Management.Automation.Language.ScriptBlockAst]) { return $null }
     }
-    return $null
+    if (-not $scope) { return $null }
+    # Even without a second spelled reference, an intervening command can
+    # retrieve and mutate an assigned value through the variable provider.
+    $inLoop = $scope.Parent -is [System.Management.Automation.Language.ForEachStatementAst]
+    foreach ($statement in $scope.Statements) {
+        if ($statement.Extent.StartOffset -gt $Reference.Extent.StartOffset) { break }
+        if (($inLoop -or $statement.Extent.StartOffset -gt $assignment.Extent.EndOffset) -and
+            -not [object]::ReferenceEquals($statement, $assignment) -and
+            -not (Test-ReadOnlyEnumeration $statement)) { return $null }
+    }
+    return $assignment
 }
 
 function Get-CapturedListing($Expression, $Target) {
@@ -420,15 +431,25 @@ function Get-CapturedListing($Expression, $Target) {
     if (-not $assignment -or $assignment.Right -isnot [System.Management.Automation.Language.PipelineAst]) { return $null }
     $name = Get-ReferenceName $ref
     if ($listUses[$name] -ne 2) { return $null }
-    # Even without a second spelled reference, an intervening command can
-    # retrieve and mutate the array through PowerShell's variable provider.
-    foreach ($statement in $assignment.Parent.Statements) {
-        if ($statement.Extent.StartOffset -gt $ref.Extent.StartOffset) { break }
-        if ($statement.Extent.StartOffset -gt $assignment.Extent.EndOffset -and
-            -not (Test-ReadOnlyEnumeration $statement)) { return $null }
-    }
     return @{ kind = 'command'; offset = $assignment.Right.PipelineElements[0].Extent.StartOffset
         variable = $variable; capture = $name }
+}
+
+function Get-CapturedPath($Reference) {
+    $assignment = Get-Capture $Reference
+    if (-not $assignment -or $assignment.Right -isnot [System.Management.Automation.Language.CommandExpressionAst]) { return $null }
+    # A local path is an already-expanded string. Never re-evaluate a second
+    # variable (notably $PWD) in the consumer's location or another iteration.
+    $value = $assignment.Right.Expression
+    if ($value.NestedExpressions.Count -ne 1) { return $null }
+    $target = (ConvertTo-Word $value).target
+    if (-not $target -or $target.kind -ne 'paths' -or -not (Test-OrdinaryVariable $target.variable)) { return $null }
+    if (-not $target.list_variable) {
+        $source = Get-SoleExpression $assignment.Parent.Parent.Condition
+        if (-not (Get-LiteralStrings $source)) { return $null }
+    }
+    $target.capture = Get-ReferenceName $Reference
+    return $target
 }
 
 function Get-ScalarWord($Node) {
@@ -518,10 +539,8 @@ function Get-Feed($Ast) {
     return $null
 }
 
-function Get-AssignedLiteralList($Right) {
-    if ($Right -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
-        $Right.Redirections.Count) { return $null }
-    $value = $Right.Expression
+function Get-LiteralStrings($Value) {
+    if ($Value -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return $Value }
     if ($value -is [System.Management.Automation.Language.ArrayExpressionAst]) {
         $value = Get-OnlyOutputExpression $value.SubExpression
         # @('one') is a list too, but its inner expression has no comma.
@@ -556,6 +575,15 @@ function Get-LiteralList($Reference) {
 
 function Test-ReadOnlyEnumeration($Statement, [switch]$LiteralStrings) {
     $unknown = $Statement.Find({ param($n)
+        # A property/index setter can change a captured value indirectly,
+        # e.g. through a PSVariable object returned by Get-ChildItem.
+        if ($n -is [System.Management.Automation.Language.AssignmentStatementAst]) {
+            return $n.Left -isnot [System.Management.Automation.Language.VariableExpressionAst]
+        }
+        if ($n -is [System.Management.Automation.Language.UnaryExpressionAst] -and
+            [string]$n.TokenKind -match 'PlusPlus|MinusMinus') {
+            return $n.Child -isnot [System.Management.Automation.Language.VariableExpressionAst]
+        }
         if ($n -is [System.Management.Automation.Language.InvokeMemberExpressionAst]) {
             # Only the loop's own literal strings are known to be immutable here.
             return -not ($LiteralStrings -and $Statement -is [System.Management.Automation.Language.ForEachStatementAst] -and
@@ -564,8 +592,13 @@ function Test-ReadOnlyEnumeration($Statement, [switch]$LiteralStrings) {
                 $n.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
                 (Get-ReferenceName $n.Expression) -eq (Get-ReferenceName $Statement.Variable))
         }
-        $n -is [System.Management.Automation.Language.CommandAst] -and
-            $n.GetCommandName() -notin 'Get-Content', 'Get-ChildItem', 'Measure-Object', 'Test-Path', 'ForEach-Object', 'Select-String', 'Select-Object', 'Write-Output', 'Write-Host', 'echo', 'rg'
+        if ($n -isnot [System.Management.Automation.Language.CommandAst]) { return $false }
+        if ($n.GetCommandName() -eq 'ForEach-Object') {
+            $binding = [System.Management.Automation.Language.StaticParameterBinder]::BindCommand($n, $true)
+            return -not ($binding.BoundParameters['Process'].Value -is [System.Management.Automation.Language.ScriptBlockExpressionAst])
+        }
+        if ($n.GetCommandName() -eq 'git' -and $n.CommandElements[1].Value -eq 'log') { return $false }
+        $n.GetCommandName() -notin 'Get-Content', 'Get-ChildItem', 'Measure-Object', 'Test-Path', 'Select-String', 'Select-Object', 'Write-Output', 'Write-Host', 'echo', 'rg'
     }, $true)
     return -not $unknown
 }
@@ -915,14 +948,18 @@ function Get-Analysis([string]$Text) {
         $targets = @()
         if ($node -is [System.Management.Automation.Language.AssignmentStatementAst]) {
             $left = $node.Left
-            if ($left -is [System.Management.Automation.Language.VariableExpressionAst] -and
-                [string]$node.Operator -eq 'Equals' -and
-                ([object]::ReferenceEquals($node.Parent, $ast.EndBlock) -or
-                    ($node.Parent.Parent -is [System.Management.Automation.Language.ForEachStatementAst] -and
-                        [object]::ReferenceEquals($node.Parent.Parent.Parent, $ast.EndBlock))) -and
-                $node.Right -is [System.Management.Automation.Language.PipelineAst] -and
-                (Test-ListingAssignment $node.Right)) {
-                $captures[(Get-ReferenceName $left)] = $node
+            if ($left -is [System.Management.Automation.Language.VariableExpressionAst] -and [string]$node.Operator -eq 'Equals') {
+                $inLoop = $node.Parent.Parent -is [System.Management.Automation.Language.ForEachStatementAst] -and
+                    [object]::ReferenceEquals($node.Parent.Parent.Parent, $ast.EndBlock)
+                if (($inLoop -or [object]::ReferenceEquals($node.Parent, $ast.EndBlock)) -and
+                    $node.Right -is [System.Management.Automation.Language.PipelineAst] -and
+                    (Test-ListingAssignment $node.Right)) {
+                    $captures[(Get-ReferenceName $left)] = $node
+                } elseif ($inLoop -and $node.Right -is [System.Management.Automation.Language.CommandExpressionAst] -and
+                    -not $node.Right.Redirections.Count -and
+                    $node.Right.Expression -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
+                    $captures[(Get-ReferenceName $left)] = $node
+                }
             }
             if ($left -is [System.Management.Automation.Language.VariableExpressionAst] -and
                 [string]$node.Operator -eq 'Equals' -and $node.Parent.Statements -and
@@ -977,8 +1014,11 @@ function Get-Analysis([string]$Text) {
             $node.Left -is [System.Management.Automation.Language.VariableExpressionAst]) {
             $name = Get-ReferenceName $node.Left
             $directCounts[$name] = 1 + $directCounts[$name]
-            if ($assignmentCounts[$name] -eq 1 -and -not $script:FixedVariables.ContainsKey($name)) {
-                $list = Get-AssignedLiteralList $node.Right
+            if ($assignmentCounts[$name] -eq 1 -and -not $script:FixedVariables.ContainsKey($name) -and
+                $node.Right -is [System.Management.Automation.Language.CommandExpressionAst] -and
+                -not $node.Right.Redirections.Count -and
+                $node.Right.Expression -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                $list = Get-LiteralStrings $node.Right.Expression
                 if ($list) { $literalLists[$name] = @{ definition = $node; value = $list } }
             }
         }
