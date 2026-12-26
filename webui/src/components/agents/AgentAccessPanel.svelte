@@ -102,12 +102,6 @@
   // and Open skill shows the Skill's page in the Skills manager.
   const profileBinding = useAgentProfileBinding();
   const skillActions = createSkillActions({
-    // Only our own packages use the profile. Shared Skills keep the
-    // owner captured when their inventory rows were loaded.
-    ownerBinding: (agentId) =>
-      agentId === formValues.id
-        ? agentProfileParams(profileBinding, agentId)
-        : undefined,
     get agents() {
       return skillCatalog.agents;
     },
@@ -129,15 +123,20 @@
   let skillMenu = $state(null);
 
   function openSkillMenu(item, event, toggle) {
+    // Capture our own profile or the shared package's inventory binding now.
+    // A rename can move the open editor to the former owner's id.
+    let entry =
+      skillCatalog.skills.find((entry) => entry.id === item.packageId) ?? null;
+    const binding = agentProfileParams(profileBinding, entry?.owner_id);
+    if (binding.expected_incarnation)
+      entry = { ...entry, ownerBinding: binding };
     skillMenu = {
       ...contextMenuAnchor(event),
       ...agentRowMenu(
         item,
         {
           agentName: skillAgent?.name || formValues.name || formValues.id,
-          entry:
-            skillCatalog.skills.find((entry) => entry.id === item.packageId) ??
-            null,
+          entry,
           toggle,
         },
         skillMenuActions,

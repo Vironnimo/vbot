@@ -126,10 +126,6 @@ export function createSkillActions(context) {
     newContent = '';
   }
 
-  function packageBinding(entry) {
-    return context.ownerBinding?.(entry.owner_id) ?? entry.ownerBinding;
-  }
-
   async function createSkill() {
     if (createDisabled) return;
     await run(
@@ -150,7 +146,7 @@ export function createSkillActions(context) {
   // caller shows this package, otherwise read from the server first.
   async function startEdit(entry) {
     if (busy || !entry.editable_scope) return;
-    const ownerBinding = packageBinding(entry);
+    const { ownerBinding } = entry;
     let inspected =
       context.inspected?.id === entry.id ? context.inspected : null;
     if (inspected?.content == null) {
@@ -222,7 +218,7 @@ export function createSkillActions(context) {
   // The off switch of this one package, for every Agent and Project.
   function setDisabled(entry, disabled) {
     return run(
-      () => setSkillDisabled(entry.id, disabled, packageBinding(entry)),
+      () => setSkillDisabled(entry.id, disabled, entry.ownerBinding),
       () => t('skills.toggleError'),
       () =>
         disabled
@@ -282,7 +278,7 @@ export function createSkillActions(context) {
           entry.editable_scope,
           entry.name,
           pinned,
-          packageBinding(entry),
+          entry.ownerBinding,
         ),
       () => t('skills.pin.error'),
       () =>
@@ -461,7 +457,7 @@ export function createSkillActions(context) {
       scope: entry.editable_scope,
       name: entry.name,
       message: skillDeleteConfirmText(entry, context.agents),
-      ownerBinding: packageBinding(entry),
+      ownerBinding: entry.ownerBinding,
     };
   }
 
