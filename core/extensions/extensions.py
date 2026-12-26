@@ -9,29 +9,21 @@ touch the live dispatch table directly.
 
 from __future__ import annotations
 
-import copy
-import inspect
-import time
 import uuid
-from collections import defaultdict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+from core.extensions import _session_capabilities as session_access
 from core.extensions._api import (
     ExtensionAPI,
 )
 from core.extensions._callbacks import (
-    HANDLER_FAILED as _HANDLER_FAILED,
-)
-from core.extensions._callbacks import (
     ExtensionHandlerTimeoutError,
-    _log_slow_extension_handler,
+    invoke_config_change,
     invoke_extension_handler,
-    invoke_hook_fail_open,
-    invoke_isolated_handler,
     invoke_lifecycle_fail_open,
     invoke_lifecycle_handler,
 )
@@ -73,6 +65,7 @@ from core.extensions._declarations import (
     ToolFamilyDeclaration,
     ToolResultValidator,
 )
+from core.extensions._hook_dispatch import HookDispatch
 from core.extensions._loading import (
     _await_pending_registers,
     _await_pending_registers_async,
@@ -86,10 +79,6 @@ from core.extensions._loading import (
 )
 from core.extensions.app_chats import AppChatDeclaration
 from core.extensions.contributions import ContributionDeclaration
-from core.extensions.interactions import (
-    InteractionEvent,
-    InteractionResponder,
-)
 from core.extensions.notifications import MAX_PAGE_BADGE
 from core.extensions.operations import ExtensionHost, ExtensionOperations
 from core.utils.logging import get_logger
@@ -101,8 +90,6 @@ if TYPE_CHECKING:
     from core.chat.commands import CommandDispatcher
     from core.providers import ProviderRegistry
     from core.recall.recall import RecallBackendRegistry
-    from core.runs import RunExecutionOwner
-    from core.sessions import TemporarySessionBinding
     from core.tools.availability import ToolAccess
     from core.tools.tools import ToolContext, ToolRegistry
 
@@ -110,15 +97,9 @@ _LOGGER = get_logger("extensions")
 _LOAD_WORKERS = BoundedWorkerPool(name="extension-load", max_workers=1)
 
 
-# Sentinel distinguishing "handler raised and was skipped" from a handler that
-# legitimately returned ``None``.
-
-
-class ExtensionRegistry:
+class ExtensionRegistry(HookDispatch):
     def __init__(self) -> None:
-        self._handlers: dict[str, list[RegisteredHandler]] = defaultdict(list)
-        self._hook_retry_after: dict[tuple[str, str, int], float] = {}
-        self._interaction_handlers: dict[str, RegisteredHandler] = {}
+        super().__init__()
         self._records: list[ExtensionRecord] = []
         # Set by a scan that read every root; only then does a missing name
         # prove that its Extension is not installed.
@@ -288,9 +269,7 @@ class ExtensionRegistry:
         instead of calling Extensions that are shutting down.
         """
         self._registration_retired = True
-        self._handlers = defaultdict(list)
-        self._hook_retry_after.clear()
-        self._interaction_handlers = {}
+        self._clear_handlers()
         self._owner_hosts.clear()
 
     @classmethod
@@ -437,15 +416,6 @@ class ExtensionRegistry:
                 claimed[name] = record
         return registry
 
-    def install_handler(self, extension_name: str, event: str, handler: HookHandler) -> None:
-        """Add one hook handler to the live dispatch table under *extension_name*.
-
-        The apply phase's primitive: it threads each loaded extension's hook
-        declarations into ``_handlers`` in load order. Tests build a dispatch
-        table through this seam without the full filesystem load path.
-        """
-        self._handlers[event].append((extension_name, handler))
-
     def _apply_declarations(self) -> None:
         """Validate capability keys and install Hooks from each loaded record."""
         for record in self._records:
@@ -556,84 +526,7 @@ class ExtensionRegistry:
         )
         if record is None:
             return None
-        config = getattr(binding, "config", None)
-        if not isinstance(config, dict):
-            return None
-        profile_id = config.get("app_chat_profile")
-        profile = None
-        if profile_id is not None:
-            profile = record.declarations.app_chat_profiles.get(profile_id)
-            if profile is None or profile.revision != config.get("app_chat_revision"):
-                return None
-            if profile.unavailable_tool(owner_name, tool_registry) is not None:
-                return None
-        if (
-            profile is None
-            and record.declarations.session_runtime is None
-            and not any(tool.session_scoped for tool in record.declarations.tools)
-        ):
-            return None
-        from core.tools.availability import normalize_tool_access, normalize_tool_name_list
-
-        try:
-            names = self._session_tools(
-                record,
-                tool_registry,
-                normalize_tool_access(config.get("tool_access")),
-                normalize_tool_name_list(config.get("private_tools", ()), "private_tools"),
-                profile,
-            )
-        except AttributeError, TypeError, ValueError:
-            return None
-        return SessionCapability(
-            tool_names=names,
-            prompt_blocks=tuple(
-                block
-                for block in record.declarations.session_prompt_blocks
-                if profile is None or f"extension_session:{block.slug}" in profile.prompt_blocks
-            ),
-            runtime=record.declarations.session_runtime if profile is None else None,
-            identity=ExtensionRegistrationIdentity(owner_name, self._epoch),
-        )
-
-    def _session_tools(
-        self,
-        record: ExtensionRecord,
-        tools: ToolRegistry,
-        access: ToolAccess,
-        required: tuple[str, ...],
-        profile: AppChatDeclaration | None = None,
-    ) -> tuple[str, ...]:
-        from core.tools import ToolNotFoundError
-
-        selected: list[str] = []
-        for declaration in record.declarations.tools:
-            if not declaration.session_scoped:
-                continue
-            name = declaration.name
-            if profile is not None:
-                if name not in profile.tools:
-                    continue
-            elif declaration.explicit_grant and name not in required:
-                continue
-            try:
-                registered = tools.get(name)
-            except ToolNotFoundError as error:
-                raise ValueError(f"Private Tool {name!r} is unavailable") from error
-            if (
-                registered is not self._capabilities.registered_tool(declaration)
-                or not registered.session_scoped
-                or registered.catalog_visible
-                or registered.extension != record.name
-            ):
-                raise ValueError(f"Private Tool {name!r} is unavailable")
-            if name not in access.denied:
-                selected.append(name)
-        if missing := set(required).difference(selected):
-            raise ValueError(
-                f"Required private Tools are unavailable: {', '.join(sorted(missing))}"
-            )
-        return tuple(selected)
+        return session_access.resolve_capability(self, binding, record, tool_registry)
 
     def preview_session_tools(
         self,
@@ -648,55 +541,13 @@ class ExtensionRegistry:
         record = next(
             item for item in self._records if item.name == identity.name and item.status == "loaded"
         )
-        return self._session_tools(record, tools, access, required)
-
-    def _input_runtime(
-        self, identity: ExtensionRegistrationIdentity
-    ) -> SessionRuntimeDeclaration | None:
-        if not self.is_registration_current(identity) or identity.name in self._closing_inputs:
-            return None
-        return next(
-            item.declarations.session_runtime
-            for item in self._records
-            if item.name == identity.name and item.status == "loaded"
-        )
+        return session_access.session_tools(self, record, tools, access, required)
 
     def session_input_policy(
         self, identity: ExtensionRegistrationIdentity, tools: ToolRegistry
     ) -> InputPolicy | None:
         """Bind human input to this registration's exact root participant."""
-        runtime = self._input_runtime(identity)
-        if runtime is None or runtime.input_policy is None:
-            return None
-        handler = runtime.input_policy
-
-        async def policy(
-            binding: TemporarySessionBinding,
-            owner: RunExecutionOwner,
-            action: str,
-            input_id: str,
-            run_id: str | None,
-        ) -> str:
-            capability, invoke = self._bind_session_callback(binding, tools)
-            if (
-                capability.identity != identity
-                or capability.runtime is not runtime
-                or owner.extension != binding.owner_name
-                or owner.group_id != binding.group_id
-                or owner.participant_id != binding.participant_id
-                or owner.generation_id != binding.generation_id
-            ):
-                raise SessionCapabilityExpiredError("session capability expired")
-            if action in ("check", "reserve") and identity.name in self._closing_inputs:
-                return "suspend"
-            result = await invoke(handler, binding, owner, action, input_id, run_id)
-            if action in ("release", "admitted") and result is None:
-                return "allow"
-            if not isinstance(result, str) or result not in ("allow", "defer", "suspend", "revoke"):
-                raise TypeError("Invalid Session input policy decision")
-            return result
-
-        return policy
+        return session_access.session_input_policy(self, identity, tools)
 
     async def resolve_session_draft(
         self,
@@ -707,92 +558,9 @@ class ExtensionRegistry:
         request_id: str,
     ) -> dict[str, str]:
         """Prepare an owner target without passing any user content to the page."""
-        runtime = self._input_runtime(identity)
-        if (
-            runtime is None
-            or runtime.resolve_draft is None
-            or self.current_page(identity, page_id) is None
-        ):
-            raise ValueError("This page cannot prepare Session drafts")
-        result = await invoke_isolated_handler(
-            _guard_current_handler(
-                runtime.resolve_draft, lambda: self._input_runtime(identity) is runtime
-            ),
-            page_id,
-            target,
-            draft_key,
-            request_id,
-            extension_name=identity.name,
-            description="Session draft",
-            settle_on_cancel=True,
+        return await session_access.resolve_session_draft(
+            self, identity, page_id, target, draft_key, request_id
         )
-        if (
-            self._input_runtime(identity) is not runtime
-            or self.current_page(identity, page_id) is None
-        ):
-            raise SessionCapabilityExpiredError("session capability expired")
-        required = {"group_id", "participant_id", "generation_id"}
-        # Pages may use a few opaque owner-local ids for navigation. Never let
-        # those replace an address, which only canonical Sessions can resolve.
-        if (
-            not isinstance(result, dict)
-            or not required.issubset(result)
-            or len(result) > 8
-            or not all(
-                isinstance(key, str)
-                and key.isidentifier()
-                and key.endswith("_id")
-                and len(key) <= 64
-                and key not in {"project_id", "agent_id", "session_id"}
-                and isinstance(value, str)
-                and 0 < len(value) <= 1024
-                and value.isprintable()
-                for key, value in result.items()
-            )
-        ):
-            raise ValueError("Invalid Session draft binding")
-        return dict(result)
-
-    def _session_capability_current(
-        self, binding: Any, capability: SessionCapability, tool_registry: ToolRegistry
-    ) -> bool:
-        """Recheck the original registration, runtime and private Tool grants."""
-        if not self.is_registration_current(capability.identity):
-            return False
-        return (
-            any(
-                record.name == capability.identity.name
-                and record.status == "loaded"
-                and record.declarations.session_runtime is capability.runtime
-                for record in self._records
-            )
-            and self.session_capability(binding, tool_registry) is not None
-        )
-
-    def _bind_session_callback(
-        self, binding: Any, tool_registry: ToolRegistry
-    ) -> tuple[SessionCapability, Callable[..., Awaitable[Any]]]:
-        """Resolve one capability and keep its validity checks with the invocation."""
-        capability = self.session_capability(binding, tool_registry)
-        if capability is None:
-            raise SessionCapabilityExpiredError("session capability expired")
-
-        async def invoke(handler: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-            result = await invoke_isolated_handler(
-                _guard_current_handler(
-                    handler, partial(self.is_registration_current, capability.identity)
-                ),
-                *args,
-                extension_name=capability.identity.name,
-                description="Session callback",
-                settle_on_cancel=True,
-                **kwargs,
-            )
-            if not self._session_capability_current(binding, capability, tool_registry):
-                raise SessionCapabilityExpiredError("session capability expired")
-            return result
-
-        return capability, invoke
 
     async def dispatch_session_before_request(
         self,
@@ -801,7 +569,7 @@ class ExtensionRegistry:
         context: SessionRequestContext,
     ) -> PreparedSessionDelivery | None:
         """Ask the current owner for one durable pre-request delivery batch."""
-        capability, invoke = self._bind_session_callback(binding, tool_registry)
+        capability, invoke = session_access.bind_session_callback(self, binding, tool_registry)
         if capability.runtime is None:
             return None
         result = await invoke(capability.runtime.before_request, context)
@@ -823,7 +591,7 @@ class ExtensionRegistry:
         self, binding: Any, tool_registry: ToolRegistry, context: SessionRequestContext
     ) -> None:
         """Required owner admission immediately before each physical Chat request."""
-        capability, invoke = self._bind_session_callback(binding, tool_registry)
+        capability, invoke = session_access.bind_session_callback(self, binding, tool_registry)
         runtime = capability.runtime
         if runtime is None or runtime.before_model_request is None:
             return
@@ -841,7 +609,7 @@ class ExtensionRegistry:
         tool_call_id: str,
     ) -> str | None:
         """A required owner admission check before any Tool handler or hook."""
-        capability, invoke = self._bind_session_callback(binding, tool_registry)
+        capability, invoke = session_access.bind_session_callback(self, binding, tool_registry)
         runtime = capability.runtime
         if runtime is None or runtime.before_tool_call is None:
             return None
@@ -862,7 +630,7 @@ class ExtensionRegistry:
         context: SessionRequestContext,
         delivery: PreparedSessionDelivery,
     ) -> None:
-        capability, invoke = self._bind_session_callback(binding, tool_registry)
+        capability, invoke = session_access.bind_session_callback(self, binding, tool_registry)
         runtime = capability.runtime
         if runtime is not None and runtime.acknowledge_delivery is not None:
             await invoke(runtime.acknowledge_delivery, context, delivery)
@@ -876,7 +644,7 @@ class ExtensionRegistry:
         persisted_call_ids: tuple[str, ...],
         turn_end_requested: bool,
     ) -> ToolBatchDecision:
-        capability, invoke = self._bind_session_callback(binding, tool_registry)
+        capability, invoke = session_access.bind_session_callback(self, binding, tool_registry)
         runtime = capability.runtime
         if runtime is None or runtime.reconcile_tool_batch is None:
             return ToolBatchDecision(end=turn_end_requested)
@@ -898,7 +666,7 @@ class ExtensionRegistry:
         context: SessionRequestContext,
         outcome: str,
     ) -> None:
-        capability, invoke = self._bind_session_callback(binding, tool_registry)
+        capability, invoke = session_access.bind_session_callback(self, binding, tool_registry)
         if capability.runtime is None:
             return
         await invoke(capability.runtime.run_finished, context, outcome=outcome)
@@ -1075,24 +843,6 @@ class ExtensionRegistry:
             if record.status == "loaded":
                 command_dispatcher.unregister_extension_commands(record.name)
 
-    def _remove_handlers(self, extension_name: str) -> None:
-        """Drop every hook handler registered under *extension_name* from dispatch."""
-        for key in tuple(self._hook_retry_after):
-            if key[0] == extension_name:
-                del self._hook_retry_after[key]
-        for event in list(self._handlers):
-            self._handlers[event] = [
-                pair for pair in self._handlers[event] if pair[0] != extension_name
-            ]
-
-    def _remove_interaction_handlers(self, extension_name: str) -> None:
-        """Drop every interaction prefix registered under *extension_name*."""
-        self._interaction_handlers = {
-            prefix: entry
-            for prefix, entry in self._interaction_handlers.items()
-            if entry[0] != extension_name
-        }
-
     def installed_names(self) -> frozenset[str] | None:
         """Names of every discovered Extension, whatever its status.
 
@@ -1131,23 +881,7 @@ class ExtensionRegistry:
                     candidate is callback for candidate in record.declarations.config_change
                 )
 
-            if inspect.iscoroutinefunction(handler):
-
-                async def invoke_async(callback: Any = handler, check: Any = available) -> None:
-                    if check():
-                        await callback(copy.deepcopy(previous), copy.deepcopy(current))
-
-                invoke: Callable[[], Any] = invoke_async
-            else:
-
-                def invoke_sync(callback: Any = handler, check: Any = available) -> Any:
-                    if check():
-                        return callback(copy.deepcopy(previous), copy.deepcopy(current))
-                    return None
-
-                invoke = invoke_sync
-
-            await invoke_lifecycle_fail_open("config change", name, invoke)
+            await invoke_config_change(name, handler, previous, current, available)
 
     async def fire_startup(self) -> None:
         """Fire every loaded extension's startup handlers in load order, fail-open."""
@@ -1192,145 +926,6 @@ class ExtensionRegistry:
         """Run :meth:`fire_shutdown` to completion from synchronous shutdown paths."""
         _run_coroutine_to_completion(self.fire_shutdown())
 
-    async def _invoke_hook(
-        self,
-        event: str,
-        extension_name: str,
-        handler: HookHandler,
-        ctx: HookContext,
-        payload: dict[str, Any],
-    ) -> Any:
-        def current() -> bool:
-            return any(
-                name == extension_name and candidate is handler
-                for name, candidate in self._handlers.get(event, ())
-            )
-
-        return await invoke_hook_fail_open(
-            event,
-            extension_name,
-            _guard_current_handler(handler, current),
-            ctx,
-            payload,
-            self._hook_retry_after,
-            id(handler),
-        )
-
-    async def dispatch_run_start(self, ctx: HookContext, *, session_id: str, agent_id: str) -> None:
-        """Observer event: run all ``run_start`` handlers; ignore return values."""
-        payload = {"session_id": session_id, "agent_id": agent_id}
-        for extension_name, handler in self._handlers.get("run_start", []):
-            await self._invoke_hook("run_start", extension_name, handler, ctx, payload)
-
-    async def dispatch_run_end(
-        self, ctx: HookContext, *, session_id: str, agent_id: str, outcome: str
-    ) -> None:
-        """Observer event: run all ``run_end`` handlers; ignore return values."""
-        payload = {"session_id": session_id, "agent_id": agent_id, "outcome": outcome}
-        for extension_name, handler in self._handlers.get("run_end", []):
-            await self._invoke_hook("run_end", extension_name, handler, ctx, payload)
-
-    @property
-    def has_context_handlers(self) -> bool:
-        """Whether a Context hook can read or rewrite the request."""
-        return bool(self._handlers.get("context"))
-
-    @property
-    def has_tool_call_handlers(self) -> bool:
-        """Whether a Tool call has a decision pipeline to dispatch."""
-        return bool(self._handlers.get("tool_call"))
-
-    @property
-    def has_tool_result_handlers(self) -> bool:
-        """Whether a Tool result has a replacement pipeline to dispatch."""
-        return bool(self._handlers.get("tool_result"))
-
-    async def dispatch_context(self, ctx: HookContext, *, messages: list) -> list:
-        """Pipeline event: each handler may replace the running message list.
-
-        Threads the list through every handler in load order: a handler returning
-        a list makes it the current list (the next handler sees it); any other
-        return leaves the running list unchanged. Returns the final list.
-
-        Each handler gets a private message list. Only a completed handler's
-        changes reach the next handler or the request. Without a context
-        handler the caller's list is returned as it is and nothing is copied.
-        """
-        handlers = self._handlers.get("context", [])
-        if not handlers:
-            return messages
-        current = messages
-        for extension_name, handler in handlers:
-            payload = {"messages": copy.deepcopy(current)}
-            result = await self._invoke_hook("context", extension_name, handler, ctx, payload)
-            if result is _HANDLER_FAILED:
-                continue
-            current = result if isinstance(result, list) else payload["messages"]
-        return copy.deepcopy(current)
-
-    async def dispatch_tool_call(
-        self,
-        ctx: HookContext,
-        *,
-        tool_name: str,
-        tool_call_id: str,
-        input: dict[str, Any],
-        validator: ToolResultValidator,
-    ) -> ToolCallDecision:
-        """Decision pipeline: handlers may modify the input, deny, or replace.
-
-        Each handler returns ``None`` (continue unchanged), ``Modify(input)``
-        (the input is replaced and the next handler sees it), ``Deny(reason)``
-        (stops the pipeline; the tool is not executed), or ``Replace(result)``
-        (stops the pipeline; ``result`` must pass ``validator`` or it is logged
-        and treated as continue). Any other return is ignored with a warning —
-        plain dicts no longer short-circuit a tool call. Returns a
-        ``ToolCallDecision`` describing the effective input and disposition.
-        """
-        current_input = input
-        for extension_name, handler in self._handlers.get("tool_call", []):
-            hook_input = copy.deepcopy(current_input)
-            payload = {
-                "tool_name": tool_name,
-                "tool_call_id": tool_call_id,
-                "input": hook_input,
-            }
-            decision = await self._invoke_hook("tool_call", extension_name, handler, ctx, payload)
-            if decision is _HANDLER_FAILED:
-                continue
-            current_input = copy.deepcopy(hook_input)
-            if decision is None:
-                continue
-            if isinstance(decision, Modify):
-                if isinstance(decision.input, dict):
-                    current_input = copy.deepcopy(decision.input)
-                else:
-                    _LOGGER.warning(
-                        "Extension %r tool_call Modify ignored: input is not a dict",
-                        extension_name,
-                    )
-                continue
-            if isinstance(decision, Deny):
-                return ToolCallDecision(
-                    effective_input=current_input,
-                    deny_reason=decision.reason,
-                    deny_extension=extension_name,
-                )
-            if isinstance(decision, Replace):
-                validated = validator(extension_name, decision.result)
-                if validated is None:
-                    continue
-                return ToolCallDecision(
-                    effective_input=current_input, replacement=copy.deepcopy(validated)
-                )
-            _LOGGER.warning(
-                "Extension %r tool_call handler returned an unsupported value (%s); "
-                "ignoring. Return None, Modify, Deny, or Replace.",
-                extension_name,
-                type(decision).__name__,
-            )
-        return ToolCallDecision(effective_input=current_input)
-
     async def review_shell(
         self,
         context: ToolContext,
@@ -1347,115 +942,6 @@ class ExtensionRegistry:
         return await review_shell(
             self, context, arguments, command=command, shell=shell, cwd=cwd, environment=environment
         )
-
-    async def dispatch_tool_result(
-        self,
-        ctx: HookContext,
-        *,
-        tool_name: str,
-        tool_call_id: str,
-        input: dict[str, Any],
-        result: dict[str, Any],
-        validator: ToolResultValidator,
-    ) -> dict[str, Any]:
-        """Replace-style pipeline: each handler may swap in a full envelope.
-
-        Each handler receives the running envelope and returns a full
-        replacement envelope (validated; valid replaces the running result,
-        invalid is dropped) or ``None`` to leave it unchanged. There is no
-        shallow-merge patching. Returns the final (possibly unchanged) envelope.
-        """
-        current = result
-        for extension_name, handler in self._handlers.get("tool_result", []):
-            payload: dict[str, Any] = {
-                "tool_name": tool_name,
-                "tool_call_id": tool_call_id,
-                "input": copy.deepcopy(input),
-                "result": copy.deepcopy(current),
-            }
-            hook_result = await self._invoke_hook(
-                "tool_result", extension_name, handler, ctx, payload
-            )
-            if hook_result is _HANDLER_FAILED:
-                continue
-            if hook_result is None:
-                current = payload["result"]
-                continue
-            if isinstance(hook_result, dict):
-                validated = validator(extension_name, hook_result)
-                if validated is not None:
-                    current = validated
-        return current if current is result else copy.deepcopy(current)
-
-    async def dispatch_channel_interaction(
-        self, event: InteractionEvent, responder: InteractionResponder
-    ) -> bool:
-        """Route one channel button-tap to the extension registered for its prefix.
-
-        The prefix is ``event.data`` up to the first ``":"``. Returns ``False``
-        when no handler is registered for that prefix (the channel still
-        acknowledges the tap itself). When a handler matches it is invoked
-        ``handler(event, responder)`` with the same fail-open isolation as hook
-        dispatch — a raising handler is logged at ``warning`` and swallowed — and
-        ``True`` is returned (a handler *matched*, even if it raised), so the
-        channel does not mistake a raising handler for an unhandled tap.
-        """
-        prefix = event.data.split(":", 1)[0]
-        entry = self._interaction_handlers.get(prefix)
-        if entry is None:
-            return False
-        extension_name, handler = entry
-        started_at = time.perf_counter()
-        try:
-            await invoke_isolated_handler(
-                _guard_current_handler(
-                    handler, lambda: self._interaction_handlers.get(prefix) is entry
-                ),
-                event,
-                responder,
-                extension_name=extension_name,
-                description=f"interaction:{prefix} handler",
-            )
-        except Exception as exc:
-            _LOGGER.warning(
-                "Extension %r interaction handler %r raised: %s",
-                extension_name,
-                prefix,
-                exc,
-                exc_info=True,
-            )
-        finally:
-            _log_slow_extension_handler(
-                extension_name=extension_name,
-                handler_kind=f"interaction:{prefix}",
-                started_at=started_at,
-            )
-        return True
-
-
-def _guard_current_handler(
-    handler: Callable[..., Any], current: Callable[[], bool]
-) -> Callable[..., Any]:
-    """Check registration at invocation, including after worker admission waits.
-
-    A running handler may finish; one waiting behind another callback or for a
-    worker must not start after its registration has been removed.
-    """
-    if inspect.iscoroutinefunction(handler):
-
-        async def asynchronous(*args: Any, **kwargs: Any) -> Any:
-            if not current():
-                return _HANDLER_FAILED
-            return await handler(*args, **kwargs)
-
-        return asynchronous
-
-    def synchronous(*args: Any, **kwargs: Any) -> Any:
-        if not current():
-            return _HANDLER_FAILED
-        return handler(*args, **kwargs)
-
-    return synchronous
 
 
 __all__ = [

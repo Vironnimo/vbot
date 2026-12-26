@@ -86,7 +86,7 @@ Live disable removes the Extension's hook and interaction entries, unregisters i
 
 `_callbacks.py` isolates Hook, interaction and lifecycle callbacks in separate Tasks. Ordinary dispatch runs in order and continues after a handler failure, including a callback's own cancellation. Cancelling the caller cancels the callback and propagates.
 
-`ExtensionRegistry._bind_session_callback` requires a live Session capability even when a hook is optional. Its invocation checks the registration at handler entry and rechecks the original registration, runtime and private Tool grants before accepting a result. The input policy shares these checks and additionally verifies the exact root participant and Session generation (`extensions/host.md` -> Temporary execution groups). Required Session callbacks propagate failures and treat local cancellation as owner failure. An actual stop waits for the admitted callback's cleanup (`invoke_isolated_handler` with `settle_on_cancel=True`).
+`_session_capabilities.py::bind_session_callback` requires a live Session capability even when a hook is optional. Its invocation checks the registration at handler entry and rechecks the original registration, runtime and private Tool grants before accepting a result. The input policy shares these checks and additionally verifies the exact root participant and Session generation (`extensions/host.md` -> Temporary execution groups). Required Session callbacks propagate failures and treat local cancellation as owner failure. An actual stop waits for the admitted callback's cleanup (`invoke_isolated_handler` with `settle_on_cancel=True`).
 
 Synchronous callbacks use up to four daemon workers per Extension name across reloads. This includes blocking Tool handlers, Commands, required Session callbacks and temporary Session prompt renderers. Other Extensions and built-in Tools have independent capacity. A timeout or cancellation leaves the worker occupied until the callback returns. Idle pools retire their threads and blocked workers cannot prevent interpreter shutdown. On the serving Event Loop, detached work prevents new callbacks for its owner until it settles. Queued callbacks recheck availability before starting (`test_dispatch.py`, `test_registration.py`).
 
@@ -98,7 +98,7 @@ The package facade loads public exports on first access and caches their identit
 
 ## Source and tests
 
-- In `core/extensions/`, `extensions.py` and `interactions.py` expose public contracts. `_api.py` collects declarations and `_loading.py` resolves page paths. `_capabilities.py` installs interaction prefixes and other capabilities from the registry records without access to ExtensionRegistry or Runtime.
+- In `core/extensions/`, `extensions.py` and `interactions.py` expose public contracts. `_hook_dispatch.py` owns Hook and interaction pipelines. `_session_capabilities.py` resolves private Tool grants and binds required callbacks. `_api.py` collects declarations and `_loading.py` resolves page paths. `_capabilities.py` installs interaction prefixes and other capabilities from the registry records without access to ExtensionRegistry or Runtime.
 - Chat integration: `core/chat/chat.py`, `core/chat/commands.py`, `core/chat/tool_dispatch.py`
 - Runtime application/teardown: `core/runtime/runtime.py`
 - `tests/core/extensions/test_capabilities.py` guards collisions, reserved prefixes and readiness. `test_dispatch.py` guards isolated callbacks and worker admission. `test_deactivate.py` covers owner retirement and required Session callbacks.

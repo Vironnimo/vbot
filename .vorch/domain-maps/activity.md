@@ -46,7 +46,7 @@ The Run manager applies the producer's Agent activity policy. Sessions persists 
 
 ## Source and tests
 
-Runtime wiring lives in `core/runtime/_bootstrap.py` and `_shutdown.py`. `tests/core/activity/test_session_activity.py` covers the state and span rules, attention, transitive wake queries, moves and races. Server tests cover event order (`test_event_bridge.py`), hello (`test_websocket_handshake.py`) and list rows (`test_session_methods.py`).
+Runtime wiring lives in `core/runtime/_bootstrap_tools.py` and `_shutdown.py`. `tests/core/activity/test_session_activity.py` covers the state and span rules, attention, transitive wake queries, moves and races. Server tests cover event order (`test_event_bridge.py`), hello (`test_websocket_handshake.py`) and list rows (`test_session_methods.py`).
 
 ## References
 

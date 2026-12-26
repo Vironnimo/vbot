@@ -20,6 +20,7 @@ from core.skills._history import (
     existing_package,
     file_state,
 )
+from core.skills._metadata import _parse_skill_metadata
 from core.skills._packages import excluded, is_redirect
 from core.skills.requirements import REQUIREMENTS_METADATA_KEY
 from core.skills.skill_validator import (
@@ -31,7 +32,6 @@ from core.skills.skills import (
     RESOURCE_DIRECTORIES,
     SKILL_FILENAME,
     SkillRegistry,
-    _parse_skill_metadata,
 )
 from core.utils.atomic import atomic_write_bytes
 from core.utils.file_status import exists_strict, is_link_status

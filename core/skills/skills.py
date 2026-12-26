@@ -11,42 +11,33 @@ from __future__ import annotations
 import copy
 import os
 import stat
-import threading
-import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from html import escape
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from core.channels.himalaya import CONFIG_KEY
 from core.skills._availability import RequirementEvaluator
+from core.skills._metadata import SkillMetadata, _ParsedSkillFiles, _read_skill_metadata
+from core.skills._scanning import SKILL_FILENAME, RegistryScan, SkillDiagnostic, _skill_directories
 from core.skills._ssh_requirements import UNCHECKED, SshRequirements
 from core.skills.policy import SkillPackageRef
 from core.skills.requirements import (
     AVAILABLE,
-    RequirementParseError,
     SkillAvailability,
-    SkillRequirements,
-    parse_vbot_requirements,
 )
 from core.skills.skill_validator import (
     ValidationResult,
-    metadata_field_text,
-    normalize_and_validate_skill_metadata,
-    parse_skill_front_matter,
-    split_skill_document,
 )
-from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status, stat_or_none
+from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.log_conditions import LoggedConditions
-from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
 
 WILDCARD_ALLOWLIST = "*"
-SKILL_FILENAME = "SKILL.md"
 RESOURCE_DIRECTORIES = ("scripts", "references", "assets")
 
 # Origin tags identify which scope a loaded skill came from, so the prompt catalog
@@ -60,7 +51,6 @@ SKILL_ORIGIN_BUNDLED = "bundled"
 MAILBOX_SKILL = SkillPackageRef("bundled", "himalaya")
 SKILL_ORIGIN_PROJECT_PREFIX = "project:"
 
-_LOGGER = get_logger("skills")
 # Windows environment variable names are case-insensitive (``os.environ`` reports
 # them upper-cased), so ``env: GitHub_Token`` must match ``GITHUB_TOKEN`` there.
 # POSIX names stay case-sensitive.
@@ -194,26 +184,6 @@ def format_skill_catalog_entries(
     return "\n".join(lines)
 
 
-@dataclass(frozen=True)
-class SkillMetadata:
-    """Metadata for a loadable local skill."""
-
-    name: str
-    description: str
-    path: Path
-    license: str | None = None
-    compatibility: Any = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-    allowed_tools: list[str] = field(default_factory=list)
-    requirements: SkillRequirements = field(default_factory=SkillRequirements)
-    # The scope this skill was scanned from (see the ``SKILL_ORIGIN_*`` tags), set
-    # at load by the registry from its scan-root origins. ``None`` when the loader
-    # was given no origins (e.g. a single-directory scan), which renders ungrouped.
-    origin: str | None = None
-    package_ref: SkillPackageRef | None = None
-    resource_directory: str | None = None
-
-
 def _same_packages(left: object, right: object) -> bool:
     """Only reuse a catalog if its package metadata compares successfully."""
     try:
@@ -224,18 +194,18 @@ def _same_packages(left: object, right: object) -> bool:
         return False
 
 
-@dataclass(frozen=True)
-class SkillDiagnostic:
-    """Validation diagnostics for a loadable or rejected skill directory."""
+_PARSED_SKILL_FILES = _ParsedSkillFiles()
 
-    name: str
-    path: Path
-    valid: bool
-    warnings: list[str]
-    loadable: bool
-    # Keep the scanned directory even when a duplicate declaration is rejected
-    # and its resolved document is shared with the winning package.
-    package_ref: SkillPackageRef | None = None
+
+# Skill registries are reloaded often — once per project, per run, and on every
+# explicit reload — so re-logging a skill's metadata diagnostic on each scan floods
+# debug logs. Remember the (path, warning) pairs already logged in this process and
+# emit each one once; the memory is bounded, so a forgotten pair logs again. A
+# server restart starts a fresh process and logs the current diagnostics again.
+# This is a process-scoped logging concern (it lives beside the module logger it
+# guards), not an injectable service — the diagnostics returned to callers are
+# never deduplicated, so the UI still sees every warning on every load.
+_LOGGED_SKILL_WARNINGS = LoggedConditions()
 
 
 class SkillScan:
@@ -300,7 +270,7 @@ class SkillScan:
         key = str(path)
         if key not in self._metadata:
             try:
-                self._metadata[key] = _PARSED_SKILL_FILES.read(path, resolved)
+                self._metadata[key] = _PARSED_SKILL_FILES.read(path, resolved, _read_skill_metadata)
             except (OSError, ValueError) as error:
                 self._metadata[key] = error
         result = self._metadata[key]
@@ -396,14 +366,9 @@ class SkillRegistry:
         matching skills loaded but removes them from every allowlist grant; it
         never overrides ``always_allowed``.
         """
-        skills: dict[str, SkillMetadata] = {}
-        diagnostics: list[SkillDiagnostic] = []
         scan_roots = [skills_dir, *(extra_dirs or [])]
         origin_tags = list(origins) if origins is not None else []
-        scan = scan or SkillScan()
-        exclusion = _PackageExclusion(
-            frozenset((scan.path_key(home), name) for home, name in excluded_packages or ())
-        )
+        loaded = RegistryScan(scan or SkillScan(), excluded_packages, _LOGGED_SKILL_WARNINGS)
         for index, scan_root in enumerate(scan_roots):
             origin = origin_tags[index] if index < len(origin_tags) else None
             source = (
@@ -411,15 +376,14 @@ class SkillRegistry:
                 if package_sources is not None and index < len(package_sources)
                 else None
             )
-            _load_skill_root(scan_root, skills, diagnostics, origin, exclusion, scan, source)
+            loaded.load_root(scan_root, origin, source)
 
-        excluded_skills = exclusion.skipped
         return cls(
-            skills,
-            diagnostics,
+            loaded.skills,
+            loaded.diagnostics,
             environment=environment,
             always_allowed=always_allowed,
-            excluded_skills=excluded_skills,
+            excluded_skills=loaded.skipped,
             allowlist_exclusions=allowlist_exclusions,
         )
 
@@ -692,313 +656,6 @@ class SkillRegistry:
         return allowed
 
 
-@dataclass
-class _PackageExclusion:
-    """The packages a load skips, and the first skipped package of each name."""
-
-    packages: frozenset[tuple[Path, str]]
-    skipped: dict[str, SkillMetadata] = field(default_factory=dict)
-
-    def skips(self, skill: SkillMetadata, home: Path) -> bool:
-        # The home is the resolved directory the package was scanned in (also for
-        # a package-root scan), so a linked package directory still matches.
-        if not self.packages:
-            return False
-        if (home, skill.name) not in self.packages:
-            return False
-        self.skipped.setdefault(skill.name, skill)
-        return True
-
-
-def _load_skill_root(
-    skills_dir: Path,
-    skills: dict[str, SkillMetadata],
-    diagnostics: list[SkillDiagnostic],
-    origin: str | None,
-    exclusion: _PackageExclusion,
-    scan: SkillScan,
-    package_source: tuple[str, str | None] | None,
-) -> None:
-    try:
-        skill_directories = scan.directories(skills_dir)
-        if not skill_directories:
-            return
-        # A configured folder is its own policy location, even when it points
-        # directly to a package. Individually selected shared and bundled
-        # packages are disabled in their containing home.
-        configured_folder = package_source is not None and package_source[0] == "folder"
-        home = skills_dir
-        if skill_directories == (skills_dir,) and not configured_folder:
-            home = skills_dir.parent
-        home = scan.resolve(home)
-        if package_source is None or package_source == ("folder", None):
-            package_source = ("folder", scan.resolve(skills_dir).as_posix())
-    except OSError as exc:
-        warnings = [f"Cannot scan skill directory {skills_dir}: {exc}"]
-        diagnostics.append(
-            SkillDiagnostic(
-                name=skills_dir.name,
-                path=skills_dir,
-                valid=False,
-                warnings=warnings,
-                loadable=False,
-            )
-        )
-        _log_validation_warnings(skills_dir.name, skills_dir, warnings)
-        return
-
-    for skill_dir in skill_directories:
-        _load_skill_directory(
-            skill_dir,
-            home,
-            skills,
-            diagnostics,
-            origin,
-            exclusion,
-            scan,
-            package_source,
-        )
-
-
-def _skill_directories(root: Path) -> tuple[Path, ...]:
-    if not is_dir_strict(root):
-        return ()
-    # Shared layers select package roots, never the owner's entire home.
-    if is_file_strict(root / SKILL_FILENAME):
-        return (root,)
-    # Check each candidate in its own load boundary so one inaccessible child
-    # stays diagnostic without discarding its readable siblings.
-    return tuple(sorted(root.iterdir(), key=lambda path: path.name))
-
-
-def _load_skill_directory(
-    skill_dir: Path,
-    home: Path,
-    skills: dict[str, SkillMetadata],
-    diagnostics: list[SkillDiagnostic],
-    origin: str | None,
-    exclusion: _PackageExclusion,
-    scan: SkillScan,
-    package_source: tuple[str, str | None],
-) -> None:
-    """Read one skill package directory (in the resolved ``home``) into the load state."""
-    skill_file = skill_dir / SKILL_FILENAME
-    source, location = package_source
-    package = SkillPackageRef(source, skill_dir.name, location)
-    resolved_skill_file = skill_file
-    try:
-        if not is_dir_strict(skill_dir) or not is_file_strict(skill_file):
-            return
-        resolved_skill_file = scan.resolve(skill_file)
-        skill, result = scan.metadata(skill_file, resolved_skill_file)
-    except OSError as exc:
-        warnings = [f"Cannot read skill metadata {skill_file}: {exc}"]
-        diagnostics.append(
-            SkillDiagnostic(
-                name=skill_dir.name,
-                path=resolved_skill_file,
-                valid=False,
-                warnings=warnings,
-                loadable=False,
-                package_ref=package,
-            )
-        )
-        _log_validation_warnings(skill_dir.name, resolved_skill_file, warnings)
-        return
-    except ValueError as exc:
-        warnings = [str(exc)]
-        diagnostics.append(
-            SkillDiagnostic(
-                name=skill_dir.name,
-                path=resolved_skill_file,
-                valid=False,
-                warnings=warnings,
-                loadable=False,
-                package_ref=package,
-            )
-        )
-        _log_validation_warnings(skill_dir.name, resolved_skill_file, warnings)
-        return
-
-    if skill is None:
-        diagnostics.append(
-            SkillDiagnostic(
-                name=skill_dir.name,
-                path=resolved_skill_file,
-                valid=False,
-                warnings=result.warnings,
-                loadable=False,
-                package_ref=package,
-            )
-        )
-        _log_validation_warnings(skill_dir.name, resolved_skill_file, result.warnings)
-        return
-
-    skill = replace(skill, origin=origin, package_ref=package)
-    if exclusion.skips(skill, home):
-        return
-    if skill.name in skills:
-        warnings = [
-            *result.warnings,
-            (
-                f"Duplicate skill name '{skill.name}' rejected; "
-                f"first found at {skills[skill.name].path}."
-            ),
-        ]
-        diagnostics.append(
-            SkillDiagnostic(
-                name=skill.name,
-                path=skill.path,
-                valid=False,
-                warnings=warnings,
-                loadable=False,
-                package_ref=package,
-            )
-        )
-        _log_validation_warnings(skill.name, skill.path, warnings)
-        return
-
-    skills[skill.name] = skill
-    diagnostics.append(
-        SkillDiagnostic(
-            name=skill.name,
-            path=skill.path,
-            valid=len(result.warnings) == 0,
-            warnings=result.warnings,
-            loadable=True,
-            package_ref=package,
-        )
-    )
-    _log_validation_warnings(skill.name, skill.path, result.warnings)
-
-
-def _read_skill_metadata(skill_file: Path) -> tuple[SkillMetadata | None, ValidationResult]:
-    return _parse_skill_metadata(skill_file, skill_file.read_text(encoding="utf-8"))
-
-
-def _parse_skill_metadata(
-    skill_file: Path, content: str
-) -> tuple[SkillMetadata | None, ValidationResult]:
-    front_matter, body, document_warnings = split_skill_document(content)
-    fields, parse_warnings = parse_skill_front_matter(front_matter)
-    fields, result = normalize_and_validate_skill_metadata(
-        fields,
-        directory_name=skill_file.parent.name,
-        skill_file=skill_file,
-        body=body,
-        parse_warnings=[*document_warnings, *parse_warnings],
-    )
-    name = metadata_field_text(fields.get("name"))
-    description = metadata_field_text(fields.get("description"))
-    metadata = _optional_mapping(fields.get("metadata"))
-    try:
-        requirements = parse_vbot_requirements(metadata)
-    except RequirementParseError as exc:
-        return None, ValidationResult(valid=False, warnings=[*result.warnings, str(exc)])
-
-    return (
-        SkillMetadata(
-            name=name,
-            description=description,
-            path=skill_file.resolve(),
-            license=_optional_string(fields.get("license")),
-            compatibility=fields.get("compatibility"),
-            metadata=metadata,
-            allowed_tools=_optional_string_list(fields.get("allowed-tools")),
-            requirements=requirements,
-        ),
-        result,
-    )
-
-
-# A second write within one timestamp tick of the filesystem (up to two seconds
-# on FAT) can keep a file's size and modification time, so a parse is reused
-# only for a file that has been left alone at least that long.
-_SETTLED_FILE_AGE_NS = 2_000_000_000
-_PARSED_FILE_LIMIT = 4096
-
-
-class _ParsedSkillFiles:
-    """Parsed ``SKILL.md`` files of this process, reused while the file is unchanged.
-
-    Reading a file is a pure function of its input path (the fallback name and
-    diagnostics name it), its resolved path and its content. An entry is
-    therefore keyed by the input path and reused only while the resolved path,
-    the file's identity, size and modification time are still the same; every
-    reader gets its own copies of the mutable fields. Only loadable packages
-    are kept, and only once their modification time is a few seconds old: a
-    write within the same timestamp tick could otherwise go unnoticed.
-    Registries reload on every Project open, inventory and explicit refresh,
-    so this spares re-parsing YAML that has not changed.
-    """
-
-    def __init__(self, *, clock: Callable[[], int] = time.time_ns) -> None:
-        self._clock = clock
-        self._lock = threading.Lock()
-        self._entries: dict[
-            str, tuple[tuple[object, ...], SkillMetadata | None, ValidationResult]
-        ] = {}
-
-    def read(
-        self, skill_file: Path, resolved: Path
-    ) -> tuple[SkillMetadata | None, ValidationResult]:
-        from core.projects._source_cache import SnapshotPath
-
-        # Process-wide memoization must not pin retired repository snapshots.
-        if isinstance(resolved, SnapshotPath):
-            return _read_skill_metadata(skill_file)
-        try:
-            status = os.stat(resolved)
-        except OSError:
-            # The read reports why the file is unavailable.
-            return _read_skill_metadata(skill_file)
-        signature = (resolved, status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns)
-        key = str(skill_file)
-        with self._lock:
-            entry = self._entries.get(key)
-        if entry is not None and entry[0] == signature:
-            copied = _copied_skill_file(entry[1], entry[2])
-            if copied is not None:
-                return copied
-        skill, result = _read_skill_metadata(skill_file)
-        settled = self._clock() - status.st_mtime_ns >= _SETTLED_FILE_AGE_NS
-        if not settled or skill is None or skill.path != resolved:
-            return skill, result
-        copied = _copied_skill_file(skill, result)
-        if copied is None:
-            return skill, result
-        with self._lock:
-            self._entries.pop(key, None)
-            self._entries[key] = (signature, skill, result)
-            while len(self._entries) > _PARSED_FILE_LIMIT:
-                del self._entries[next(iter(self._entries))]
-        return copied
-
-
-def _copied_skill_file(
-    skill: SkillMetadata | None, result: ValidationResult
-) -> tuple[SkillMetadata | None, ValidationResult] | None:
-    """Copy the mutable parts of one read; ``None`` when they nest too deeply to copy."""
-    copied_result = ValidationResult(valid=result.valid, warnings=list(result.warnings))
-    if skill is None:
-        return None, copied_result
-    try:
-        return (
-            replace(
-                skill,
-                metadata=copy.deepcopy(skill.metadata),
-                compatibility=copy.deepcopy(skill.compatibility),
-                allowed_tools=list(skill.allowed_tools),
-            ),
-            copied_result,
-        )
-    except RecursionError:
-        return None
-
-
-_PARSED_SKILL_FILES = _ParsedSkillFiles()
-
-
 def scan_skill_resources(skill_dir: Path, *, unreadable: list[str] | None = None) -> list[str]:
     """List regular resources and optionally collect package paths we could not check."""
     from core.skills._packages import excluded
@@ -1034,23 +691,6 @@ def scan_skill_resources(skill_dir: Path, *, unreadable: list[str] | None = None
     return sorted(
         resources, key=lambda value: (order.get(value.split("/", 1)[0], len(order)), value)
     )
-
-
-def _optional_string(value: Any) -> str | None:
-    text = metadata_field_text(value)
-    return text or None
-
-
-def _optional_mapping(value: Any) -> dict[str, Any]:
-    if isinstance(value, dict):
-        return dict(value)
-    return {}
-
-
-def _optional_string_list(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, str)]
 
 
 def load_project_skill_registry(
@@ -1140,28 +780,6 @@ def scan_project_skill_names(
     return frozenset(
         name for root in project_roots for name in scan_skill_names(root, environment, scan=scan)
     )
-
-
-# Skill registries are reloaded often — once per project, per run, and on every
-# explicit reload — so re-logging a skill's metadata diagnostic on each scan floods
-# debug logs. Remember the (path, warning) pairs already logged in this process and
-# emit each one once; the memory is bounded, so a forgotten pair logs again. A
-# server restart starts a fresh process and logs the current diagnostics again.
-# This is a process-scoped logging concern (it lives beside the module logger it
-# guards), not an injectable service — the diagnostics returned to callers are
-# never deduplicated, so the UI still sees every warning on every load.
-_LOGGED_SKILL_WARNINGS = LoggedConditions()
-
-
-def _log_validation_warnings(skill_name: str, skill_path: Path, warnings: list[str]) -> None:
-    for warning in warnings:
-        if _LOGGED_SKILL_WARNINGS.started((str(skill_path), warning)):
-            _LOGGER.debug(
-                "Skill metadata diagnostic found (skill=%s path=%s): %s",
-                skill_name,
-                skill_path,
-                warning,
-            )
 
 
 def resolve_package_resource(root: Path, resource: str) -> Path:

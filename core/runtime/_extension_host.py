@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import suppress
-from dataclasses import asdict, replace
-from functools import cache, partial
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from core.agents import AgentStore, normalize_agent_tools
-from core.agents.temporary import TemporaryAgentConfig, TemporaryAgentRegistry
+from core.agents import AgentStore
+from core.agents.temporary import TemporaryAgentRegistry
 from core.agents.temporary_execution import (
     ExecutionResources,
     TemporaryExecutionGroups,
@@ -20,7 +19,6 @@ from core.agents.temporary_execution import (
 from core.automation.cron import CronService
 from core.chat import ChatLoop
 from core.computers.computers import ComputerRegistry, ExtensionComputers
-from core.computers.policy import working_directory_execution
 from core.extensions import ExtensionRegistry
 from core.extensions.databases import ExtensionDatabases
 from core.extensions.notifications import (
@@ -37,56 +35,38 @@ from core.model_tasks.decision_types import DecisionError
 from core.model_tasks.decisions import DecisionService
 from core.model_tasks.task_execution import TaskUsageContext
 from core.models.models import ModelRegistry
-from core.models.query import ModelQuery
 from core.permissions import PermissionBoundary, PermissionCeiling
 from core.projects import AgentResolver, ProjectStore, RuntimeAgent
-from core.projects.resolver import effective_project_allowed_skills
 from core.prompts import SystemPromptManager
-from core.prompts.prompts import ProjectPromptContext
-from core.providers.account_catalogs import account_model_routes
-from core.providers.providers import ProviderConfig, ProviderRegistry, model_has_zdr
+from core.providers.providers import ProviderRegistry
 from core.runs import (
     ChatRunManager,
     Run,
     RunAdmissionBlockedError,
-    RunExecutionOwner,
     RunNotFoundError,
 )
+from core.runtime._extension_binding import validate_binding
+from core.runtime._extension_catalog import extension_catalog, inspect_extension_prompt
 from core.runtime._extension_identities import ExtensionIdentityAgents
+from core.runtime._extension_receipts import ToolReceipts
 from core.runtime._extension_triggers import ExtensionTriggerHandlers, ExtensionTriggers
 from core.runtime._shell_review_context import current_input_authority, shell_review_context
-from core.runtime._workers import _RUNTIME_WORKERS
 from core.runtime.interfaces import (
     LoggerProtocol,
     ProviderCredentialResolverProtocol,
 )
 from core.sessions import (
-    SUBAGENT_PARENT_META_KEY,
     ChatSessionManager,
     SessionAddress,
-    SessionNotFoundError,
 )
 from core.sessions.titles import SessionTitleService
 from core.skills.skills import SkillRegistry
 from core.statistics import StatisticsIndex, StatisticsService
-from core.tools import (
-    resolve_tool_access,
-)
-from core.tools._tool_readiness import tool_is_ready_async
-from core.tools.availability import (
-    BASH_ALLOWED_ENV_KEY,
-    BASH_TOOL_SETTINGS_KEY,
-    SUBAGENT_ALLOWED_AGENTS_KEY,
-    SUBAGENT_TOOL_SETTINGS_KEY,
-    activation_sources,
-    normalize_tool_access,
-)
 from core.tools.command_manager import CommandManager
-from core.tools.on_demand import ToolListing
 from core.tools.portal_registry import PortalRegistry
 from core.tools.scratch_areas import ScratchAreas
 from core.tools.terminal_manager import TerminalManager, TerminalOwner
-from core.tools.tools import Tool, ToolContext, ToolRegistry
+from core.tools.tools import ToolContext, ToolRegistry
 from core.usage import UsageRecorder
 from core.utils.ids import is_safe_id
 from core.utils.timestamps import utc_now_timestamp
@@ -96,67 +76,6 @@ if TYPE_CHECKING:
     from core.extensions._declarations import ExtensionRegistrationIdentity
     from core.secrets.agent_secrets import AgentSecrets
     from core.secrets.store import SecretStore
-
-
-def _temporary_config_from_binding(binding: Any) -> TemporaryAgentConfig:
-    """Decode one retained temporary descriptor through its canonical DTO."""
-
-    raw = getattr(binding, "config", None)
-    if not isinstance(raw, Mapping):
-        raise RuntimeError("temporary execution configuration is invalid")
-    try:
-        return TemporaryAgentConfig(
-            model=raw["model"],
-            cwd=Path(raw["cwd"]),
-            tool_access=replace(
-                normalize_tool_access(raw["tool_access"]),
-                fixed=raw.get("fixed_tool_access", False),
-                exact=raw.get("exact_tool_access", bool(raw.get("app_chat_profile"))),
-            ),
-            allowed_skills=raw["allowed_skills"],
-            tools=raw["tools"],
-            name=raw["name"],
-            temperature=raw.get("temperature"),
-            top_p=raw.get("top_p"),
-            thinking_effort=raw.get("thinking_effort"),
-            fallback_models=raw.get("fallback_models"),
-            identity_agent=raw.get("identity_agent"),
-            identity_incarnation=raw.get("identity_incarnation"),
-            model_override=raw.get("model_override"),
-            thinking_effort_override=raw.get("thinking_effort_override"),
-            instructions=raw.get("instructions", ""),
-            prompt_blocks=raw.get("prompt_blocks"),
-            project_memory_enabled=raw.get("project_memory_enabled", True),
-            personal_memory_enabled=raw.get("personal_memory_enabled", True),
-            private_tools=raw.get("private_tools"),
-            permission_rules=raw.get("permission_rules"),
-            permission_ceiling=raw.get("permission_ceiling"),
-            permission_ceiling_profile=raw.get("permission_ceiling_profile"),
-            permission_profile=raw.get("permission_profile"),
-            inherit_permission_defaults=raw.get("inherit_permission_defaults", False),
-        )
-    except (KeyError, TypeError, ValueError) as error:
-        raise RuntimeError("temporary execution configuration is invalid") from error
-
-
-def _validate_temporary_tool_configuration(
-    config: TemporaryAgentConfig,
-    ordinary_tools: Mapping[str, Any],
-) -> None:
-    """Apply the shared Identity-Agent settings grammar to temporary profiles."""
-
-    try:
-        normalize_agent_tools(config.tools)
-    except ValueError as error:
-        raise RuntimeError("temporary Tool settings are invalid") from error
-
-    requested = set(config.tool_access.denied) | set(config.tool_access.granted)
-    if config.tool_access.mode == "selected":
-        requested.update(config.tool_access.allowed)
-    requested.update(config.tools)
-    unknown = requested - set(ordinary_tools)
-    if unknown:
-        raise RuntimeError("temporary Tool configuration refers to an unavailable Tool")
 
 
 # Blocking: the Permission Boundary of an Agent's work outside a Run, from the
@@ -240,7 +159,7 @@ class ExtensionHostFactory:
         self._terminals = terminals
         self._commands = commands
         self._triggers = triggers
-        self._deferred_runs: dict[tuple[Any, str], Run] = {}
+        self._receipts = ToolReceipts(self)
         self._portals = portals
         self._scratch_areas = scratch_areas
         self._get_change_publisher = get_change_publisher
@@ -313,9 +232,7 @@ class ExtensionHostFactory:
         if computers := self._computer_hosts.pop(identity, None):
             computers._retire()
         await self.services.release_owner(identity)
-        for key in tuple(self._deferred_runs):
-            if key[0] == identity:
-                self._deferred_runs.pop(key)
+        self._receipts.release(identity)
         if self._trigger_handlers is not None:
             self._trigger_handlers.release(identity)
         await self.databases.release(identity)
@@ -338,7 +255,7 @@ class ExtensionHostFactory:
                 identity,
                 run_manager=self.chat_run_manager,
                 resources=self._resources,
-                validate_binding=self._validate_extension_session_binding,
+                validate_binding=partial(validate_binding, self),
                 input_policy=self._extensions.session_input_policy(identity, self.tools),
                 usage=lambda group_id, query: self._extension_group_usage(
                     identity.name, group_id, query
@@ -400,17 +317,17 @@ class ExtensionHostFactory:
             ),
             open_database=self.databases.opener(identity),
             protected_data=self.databases.protection(identity, self._secret_store),
-            capture_tool_call=lambda context: self._capture_tool_call(identity, context),
-            defer_tool_call=lambda context: self._capture_tool_call(
+            capture_tool_call=lambda context: self._receipts.capture(identity, context),
+            defer_tool_call=lambda context: self._receipts.capture(
                 identity, context, deferred=True
             ),
-            restore_tool_call=lambda receipt: self._restore_tool_call(identity, receipt),
-            deliver_tool_outcome=lambda receipt, text: self._deliver_tool_outcome(
+            restore_tool_call=lambda receipt: self._receipts.restore(identity, receipt),
+            deliver_tool_outcome=lambda receipt, text: self._receipts.deliver(
                 identity, receipt, text
             ),
-            catalog=lambda: self._extension_catalog(identity),
-            inspect_prompt=lambda config, project_id: self._inspect_extension_prompt(
-                identity, config, project_id
+            catalog=lambda: extension_catalog(self, identity),
+            inspect_prompt=lambda config, project_id: inspect_extension_prompt(
+                self, identity, config, project_id
             ),
             publish_change=lambda resource, ids, revision: self._publish_extension_change(
                 identity, resource, ids, revision
@@ -630,113 +547,6 @@ class ExtensionHostFactory:
             )
         matching[0].validate(address, admission)
 
-    async def _validate_extension_session_binding(self, binding: Any) -> None:
-        registry = self._extensions
-        if registry is None:
-            raise RuntimeError("temporary execution is unavailable")
-        capability = registry.session_capability(binding, self.tools)
-        if capability is None:
-            raise RuntimeError("temporary execution is unavailable")
-        try:
-            private_tools = await _RUNTIME_WORKERS.run(
-                self._validate_extension_session_binding_blocking,
-                binding,
-                capability.tool_names,
-            )
-            if not all(
-                await asyncio.gather(*(tool_is_ready_async(tool) for tool in private_tools))
-            ):
-                raise RuntimeError("temporary execution is unavailable")
-        except Exception as error:
-            if self.logger is not None:
-                self.logger.warning(
-                    "Temporary Session preflight failed owner=%s group=%s participant=%s: %s",
-                    getattr(binding, "owner_name", ""),
-                    getattr(binding, "group_id", ""),
-                    getattr(binding, "participant_id", ""),
-                    error,
-                )
-            raise RuntimeError("temporary execution is unavailable") from error
-        if (
-            self._extensions is not registry
-            or not registry.is_registration_current(capability.identity)
-            or registry.session_capability(binding, self.tools) is None
-        ):
-            raise RuntimeError("temporary execution is unavailable")
-
-    def _validate_extension_session_binding_blocking(
-        self,
-        binding: Any,
-        session_tool_grants: Sequence[str],
-    ) -> list[Tool]:
-        config = _temporary_config_from_binding(binding)
-        if not config.cwd.is_dir():
-            raise RuntimeError("temporary working directory is unavailable")
-        resolved = self.agent_resolver.resolve_temporary_agent(
-            binding.address,
-            generation_id=binding.generation_id,
-        )
-        if config.identity_agent:
-            self.agent_resolver.require_chat_model_configured(resolved.model)
-        else:
-            self.agent_resolver.require_model_configured(resolved.model)
-        for fallback in resolved.fallback_models:
-            if config.identity_agent:
-                self.agent_resolver.require_chat_model_configured(fallback)
-            else:
-                self.agent_resolver.require_model_configured(fallback)
-
-        catalog = self.tools.list_tools(include_internal=False)
-        ordinary_tools = {tool.name: tool for tool in catalog if not tool.session_scoped}
-        private_selections = {tool.name for tool in catalog if tool.session_scoped}
-        # Private capabilities are granted by the owner; profiles may only deny
-        # them. The ordinary selection applies as configured, also inside a
-        # Project.
-        assert self._extensions is not None
-        record = next(
-            item for item in self._extensions.records() if item.name == binding.owner_name
-        )
-        private_names = {tool.name for tool in record.declarations.tools if tool.session_scoped}
-        ordinary_config = replace(
-            config,
-            tool_access=replace(
-                config.tool_access,
-                # A broad repository profile materializes the complete catalog.
-                # Selecting a private name does not grant its capability.
-                allowed=tuple(
-                    name for name in config.tool_access.allowed if name not in private_selections
-                ),
-                denied=tuple(
-                    name for name in config.tool_access.denied if name not in private_names
-                ),
-            ),
-        )
-        _validate_temporary_tool_configuration(ordinary_config, ordinary_tools)
-        project_id = binding.config.get(
-            "working_project_id", getattr(binding.address, "project_id", None)
-        )
-        if project_id is not None:
-            project = self.projects.get(project_id)
-            if project.local_cwd is None or config.cwd.resolve() != project.local_cwd.resolve():
-                raise RuntimeError("temporary working directory is outside its Project")
-
-        available = self.tools.list_tools(include_internal=False)
-        effective = resolve_tool_access(
-            resolved.tool_access,
-            available,
-            resolved.memory_prompt_mode,
-            workspace=resolved.workspace,
-            project_memory_enabled=resolved.project_memory_enabled,
-            session_tool_grants=session_tool_grants,
-        )
-        effective_by_name = {tool.name: tool for tool in available}
-        # Ordinary Tools follow request-time readiness, just like other Agents;
-        # an unrelated unconfigured integration cannot prevent this participant
-        # from starting. The owner's private handoff capabilities must be ready.
-        if set(effective.session_tool_grants) != set(session_tool_grants):
-            raise RuntimeError("temporary execution is unavailable")
-        return [effective_by_name[name] for name in effective.session_tool_grants]
-
     async def _execution_usage(
         self, identity: Any, group_id: str, run_ids: list[str] | None = None
     ) -> dict[str, Any]:
@@ -872,31 +682,6 @@ class ExtensionHostFactory:
         if revision is not None:
             self._publish_extension_change(identity, PAGE_BADGES_RESOURCE, (page_id,), revision)
 
-    async def _capture_tool_call(
-        self, identity: Any, context: ToolContext, *, deferred: bool = False
-    ) -> str | None:
-        self._require_registration(identity)
-        if self.tools.get(context.tool_name).extension != identity.name:
-            raise ValueError("Extension does not own this Tool")
-        receipt = await self.chat_sessions.capture_tool_receipt_async(
-            SessionAddress(context.project_id, context.agent_id, context.session_id),
-            owner_name=identity.name,
-            run_id=context.run_id,
-            tool_call_id=context.tool_call_id,
-            tool_name=context.tool_name,
-            execution_owner=asdict(context.execution_owner) if context.execution_owner else None,
-            deferred=deferred,
-        )
-        self._require_registration(identity)
-        if deferred and receipt is not None:
-            # Keep the origin independently of the Run manager's bounded history.
-            # It also retains cancellation and temporary continuation settings.
-            with suppress(RunNotFoundError):
-                self._deferred_runs.setdefault(
-                    (identity, receipt), self.chat_run_manager.get(context.run_id)
-                )
-        return receipt
-
     async def _pending_approvals(
         self, identity: Any, group_id: str, run_ids: Sequence[str]
     ) -> dict[str, Any]:
@@ -928,445 +713,6 @@ class ExtensionHostFactory:
                 if record.run_id in pending
             ],
         }
-
-    async def _restore_tool_call(self, identity: Any, receipt: str) -> ToolContext | None:
-        self._require_registration(identity)
-        record = await self.chat_sessions.resolve_tool_receipt_async(
-            receipt, owner_name=identity.name
-        )
-        while record is not None:
-            context = None
-            error = None
-            try:
-                context = await self._restored_tool_context(record)
-            except Exception as failure:
-                # A move or Agent rename can invalidate an intermediate lookup.
-                # Only retry it when the canonical invocation actually moved.
-                error = failure
-            current = await self.chat_sessions.resolve_tool_receipt_async(
-                receipt, owner_name=identity.name
-            )
-            self._require_registration(identity)
-            if current == record:
-                if error is not None:
-                    raise error
-                return context
-            # A missing original ends restoration; a move of the same generation
-            # rebuilds its Agent, cwd and Permission Boundary at the new address.
-            record = current
-        self._deferred_runs.pop((identity, receipt), None)
-        return None
-
-    async def _restored_tool_context(self, record: dict[str, Any]) -> ToolContext:
-        """Resolve a receipt snapshot; the caller revalidates it after this async work."""
-        address = SessionAddress(record["project_id"], record["agent_id"], record["session_id"])
-        parent = await self.chat_sessions.metadata_value_async(address, SUBAGENT_PARENT_META_KEY)
-        context = ToolContext(
-            agent_id=record["agent_id"],
-            session_id=record["session_id"],
-            session_generation_id=record["generation_id"],
-            subagent_session=isinstance(parent, dict),
-            project_id=record["project_id"],
-            run_id=record["run_id"],
-            tool_call_id=record["tool_call_id"],
-            tool_name=record["tool_name"],
-            tool_call_index=0,
-            workspace=self._host.data_dir,
-            data_root=self._host.data_dir,
-            vbot_root=Path(__file__).resolve().parents[2],
-            execution_owner=RunExecutionOwner(**record["execution_owner"])
-            if record["execution_owner"]
-            else None,
-            # Placeholder until the Session's own boundary replaces it below;
-            # the context leaves this method only with that boundary.
-            permissions=PermissionBoundary.UNRESTRICTED,
-        )
-        assert self._host.resolve_tool_agent_async is not None
-        agent = await self._host.resolve_tool_agent_async(context)
-        working_project = await self.agent_resolver.resolve_working_project_async(
-            context.project_id, agent, session_id=context.session_id
-        )
-        project = (
-            await _RUNTIME_WORKERS.run(self.projects.get, working_project)
-            if working_project
-            else None
-        )
-        # The Session's boundary as its Runs compose it, so a recovered call
-        # (MCP roots, for example) reaches no more than the original call could.
-        ceiling = (await self.agent_resolver.session_overrides_async(address)).ceiling()
-        permissions = await _RUNTIME_WORKERS.run(
-            self._session_boundary,
-            agent,
-            project.local_cwd if project else None,
-            ceiling,
-            address,
-        )
-        ssh_directory = (
-            project.ssh_directory
-            if project
-            else (await self.chat_sessions.working_project_async(address)).ssh_directory
-        )
-        return replace(
-            context,
-            workspace=Path(agent.workspace),
-            cwd=project.local_cwd if project else None,
-            ssh_directory=ssh_directory,
-            execution=working_directory_execution(
-                await self.chat_sessions.metadata_value_async(address, "execution"), ssh_directory
-            ),
-            working_project_id=working_project,
-            skill_project_id=working_project,
-            permissions=permissions,
-        )
-
-    async def _deliver_tool_outcome(self, identity: Any, receipt: str, content: str) -> bool:
-        self._require_registration(identity)
-        record = await self.chat_sessions.resolve_tool_receipt_async(
-            receipt, owner_name=identity.name
-        )
-        if record is None:
-            self._deferred_runs.pop((identity, receipt), None)
-            return False
-        if not record["deferred"]:
-            try:
-                protected = await _RUNTIME_WORKERS.run(
-                    self._secrets.protect_output,
-                    SessionAddress(record["project_id"], record["agent_id"], record["session_id"]),
-                    content,
-                    resolve_scope=partial(
-                        self.chat_sessions.generation_scope, record["generation_id"]
-                    ),
-                )
-            except SessionNotFoundError:
-                return False
-            self._require_registration(identity)
-            return await self.chat_sessions.deliver_tool_outcome_async(
-                receipt, content, owner_name=identity.name, protected_content=protected
-            )
-        outcome = await self.chat_sessions.prepare_tool_outcome_async(
-            receipt, content, owner_name=identity.name
-        )
-        if outcome is None:
-            return False
-        if outcome["delivered"]:
-            self._deferred_runs.pop((identity, receipt), None)
-            return True
-        self._require_registration(identity)
-        # A restart cannot revive an old execution epoch. Its receipt still
-        # permits the outcome Note in the same live generation, as for recovery
-        # of a captured call, but never a replay or an owned continuation.
-        origin = self._deferred_runs.get((identity, receipt))
-        wake = origin is not None and origin.cancel_reason != "user"
-        owner = (
-            RunExecutionOwner(**outcome["execution_owner"]) if outcome["execution_owner"] else None
-        )
-        if origin is None:
-            owner = None
-        source = origin.capture_continuation_source() if origin else None
-        if source is not None:
-            # Receipt lookup already followed the same generation through a
-            # move; preserve its continuation settings at that current address.
-            source = replace(
-                source,
-                project_id=outcome["project_id"],
-                agent_id=outcome["agent_id"],
-                session_id=outcome["session_id"],
-            )
-        await self._triggers.submit_completion(
-            SessionAddress(outcome["project_id"], outcome["agent_id"], outcome["session_id"]),
-            notice_id=f"extension:{identity.name}/task:{receipt}",
-            origin_run_id=outcome["run_id"],
-            body=outcome["content"],
-            execution_owner=owner,
-            wake=wake,
-            continuation_source=source,
-            expected_session_generation_id=outcome["generation_id"],
-        )
-        # Records the durable acknowledgement; a crash before this write is
-        # recovered by the canonical Note check in prepare_tool_outcome.
-        completed = await self.chat_sessions.prepare_tool_outcome_async(
-            receipt, content, owner_name=identity.name
-        )
-        delivered = completed is not None and completed["delivered"]
-        if delivered:
-            self._deferred_runs.pop((identity, receipt), None)
-        return delivered
-
-    async def _extension_catalog(self, identity: Any) -> dict[str, Any]:
-        if self._extensions is None or not self._extensions.is_registration_current(identity):
-            raise ValueError("Extension registration is no longer current")
-        catalog = await _RUNTIME_WORKERS.run(self._extension_catalog_projection)
-        if self._extensions is None or not self._extensions.is_registration_current(identity):
-            raise ValueError("Extension registration is no longer current")
-        return catalog
-
-    async def _inspect_extension_prompt(
-        self, identity: Any, config: TemporaryAgentConfig, project_id: str | None
-    ) -> dict[str, Any]:
-        if self._extensions is None or not self._extensions.is_registration_current(identity):
-            raise ValueError("Extension registration is no longer current")
-        config = await _RUNTIME_WORKERS.run(
-            self.agent_resolver.prepare_temporary_config, config, project_id
-        )
-        agent = await _RUNTIME_WORKERS.run(
-            self.agent_resolver.preview_temporary_agent,
-            replace(config, repository_profile=None, identity_profile=None),
-            project_id,
-        )
-        registry = self._extensions
-        if registry is None:
-            raise ValueError("Extension registration is no longer current")
-        grants = registry.preview_session_tools(
-            identity, self.tools, config.tool_access, tuple(config.private_tools or ())
-        )
-        listing, model_direct_inputs = await self.chat_loop.preview_prompt_inputs(
-            agent, session_tool_grants=grants
-        )
-        if config.private_tools and set(config.private_tools).difference(
-            tool["name"] for tool in listing.definitions
-        ):
-            raise ValueError("The participant cannot access all required private Tools")
-        result = await _RUNTIME_WORKERS.run(
-            self._extension_prompt_projection,
-            config,
-            project_id,
-            agent,
-            listing,
-            grants,
-            model_direct_inputs,
-        )
-        if self._extensions is None or not self._extensions.is_registration_current(identity):
-            raise ValueError("Extension registration is no longer current")
-        return result
-
-    def _extension_prompt_projection(
-        self,
-        config: TemporaryAgentConfig,
-        project_id: str | None,
-        agent: Any,
-        listing: ToolListing,
-        grants: tuple[str, ...],
-        model_direct_inputs: str,
-    ) -> dict[str, Any]:
-        self._ensure_started()
-        project = self.projects.get(project_id) if project_id else None
-        context = (
-            ProjectPromptContext.from_project(
-                project.project_id,
-                project.display_name,
-                project.repository_root(),
-                project.instruction_files,
-                ssh_directory=project.ssh_directory,
-                memory_workspace=self.projects.memory_workspace(project.project_id),
-                memory_enabled=project.memory_enabled,
-            )
-            if project is not None
-            else None
-        )
-        blocks: list[dict[str, Any]] = []
-        text = self.system_prompts.build_system_prompt(
-            agent,
-            agent_body=config.instructions,
-            project_context=context,
-            agent_project_id=None if config.identity_agent else project_id,
-            skill_registry=self.skills_for(project_id, config.identity_agent).restricted_to(
-                config.allowed_skills
-            ),
-            effective_tool_definitions=listing.listed,
-            on_demand_tools=tuple(listing.on_demand.items()),
-            tool_groups=listing.tool_groups,
-            session_tool_grants=grants,
-            model_direct_inputs=model_direct_inputs,
-            block_details=blocks,
-        )
-        return {
-            "text": text,
-            "blocks": blocks,
-            "tools": listing.definitions,
-            "model": agent.model,
-            "thinking_effort": agent.thinking_effort,
-        }
-
-    def _inherited_agent_defaults(self) -> dict[str, Any]:
-        """Return the Agent default template values and live default thinking effort.
-
-        ``tool_access`` and ``allowed_skills`` are the starting template values for
-        newly created Agents and Swarm profiles (``defaults.agent``);
-        ``thinking_effort`` remains the live shared default. Tool names no
-        registered Tool has are left out: they grant and deny nothing.
-        """
-        defaults = self.agent_resolver.agent_defaults()
-        registered = {
-            tool.name
-            for tool in self.tools.list_tools(include_internal=False)
-            if not tool.session_scoped
-        }
-        access = normalize_tool_access(defaults.tool_access)
-        access = replace(
-            access,
-            allowed=tuple(name for name in access.allowed if name in registered),
-            denied=tuple(name for name in access.denied if name in registered),
-        )
-        return {
-            "tool_access": access.to_dict(),
-            "allowed_skills": list(defaults.allowed_skills),
-            "thinking_effort": defaults.thinking_effort,
-        }
-
-    def _extension_catalog_projection(self) -> dict[str, Any]:
-        self._ensure_started()
-        tools = self.tools.list_tools()
-        # The temporary execution API accepts a server Path; its catalog contains
-        # only Projects which can actually supply that working directory.
-        projects = [project for project in self.projects.list() if project.local_cwd is not None]
-        skill_choices = [
-            {"name": skill.name, "description": skill.description}
-            for skill in self._get_skills().list_all()
-        ]
-        return {
-            # Profiles that existing Extension jobs and workflows can name.
-            "agents": [
-                {
-                    "id": agent.id,
-                    "name": agent.name,
-                    "description": agent.description,
-                    "placement": agent.placement.kind if agent.placement is not None else "chat",
-                    "incarnation": agent.incarnation,
-                    **(
-                        {"extension_owner": agent.extension_owner}
-                        if agent.extension_owner is not None
-                        else {}
-                    ),
-                }
-                for agent in self.agents.list()
-            ],
-            "projects": [
-                {
-                    "id": project.project_id,
-                    "name": project.display_name,
-                    "cwd": project.cwd,
-                    "agent_profiles": [
-                        {
-                            "id": member.agent_id,
-                            "name": member.display_name,
-                            "source": member.source,
-                            "status": member.status,
-                        }
-                        for member in self.agent_resolver.cached_scan(project).team
-                        if not member.unavailable_reason
-                    ],
-                    "allowed_skills": effective_project_allowed_skills(
-                        project, self.project_skill_names(project.project_id)
-                    ),
-                }
-                for project in projects
-            ],
-            "tools": [
-                {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.parameters,
-                    "constraints": list(tool.constraints),
-                    "family": tool.family,
-                    "family_label": tool.family_label,
-                    "activation": tool.activation,
-                    "activation_source": (
-                        list(tool.activation_source)
-                        if isinstance(tool.activation_source, tuple)
-                        else tool.activation_source
-                    ),
-                }
-                for tool in tools
-                if tool.catalog_visible and not tool.session_scoped
-            ],
-            "skills": skill_choices,
-            "permission_profiles": self.agent_resolver.permission_profile_names(),
-            "agent_defaults": self._inherited_agent_defaults(),
-            "tool_activations": [
-                {"name": tool.name, "sources": list(activation_sources(tool, catalog=tools))}
-                for tool in tools
-                if not tool.session_scoped and tool.activation == "follows"
-            ],
-            "tool_settings": {
-                BASH_TOOL_SETTINGS_KEY: {
-                    "type": "object",
-                    "properties": {
-                        BASH_ALLOWED_ENV_KEY: {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "uniqueItems": True,
-                        }
-                    },
-                    "additionalProperties": False,
-                },
-                SUBAGENT_TOOL_SETTINGS_KEY: {
-                    "type": "object",
-                    "properties": {
-                        SUBAGENT_ALLOWED_AGENTS_KEY: {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "uniqueItems": True,
-                        }
-                    },
-                    "additionalProperties": False,
-                },
-            },
-            "models": self._extension_catalog_models(),
-            "prompt_blocks": self.system_prompts.list_blocks(),
-        }
-
-    def _extension_catalog_models(self) -> list[dict[str, Any]]:
-        @cache
-        def provider_routes(
-            provider_id: str,
-        ) -> tuple[ProviderConfig | None, dict[str, Callable[[str], str | None]]]:
-            try:
-                provider = self.providers.get(provider_id)
-            except KeyError:
-                return None, {}
-            return provider, {
-                connection.id: account_model_routes(
-                    self.provider_credentials, provider_id, f"{provider_id}:{connection.id}"
-                )
-                for connection in provider.connections
-                if self.provider_credentials.is_usable(
-                    provider_id, f"{provider_id}:{connection.id}"
-                )
-            }
-
-        models: list[dict[str, Any]] = []
-        for provider_id, model in self.models.query(ModelQuery()):
-            provider, routes = provider_routes(provider_id)
-            # An empty ``connections`` allowlist lets the Model run on every Connection.
-            connections = [
-                connection_id
-                for connection_id, route in routes.items()
-                if model.allows_connection(connection_id) and route(model.model_id) is not None
-            ]
-            if connections:
-                models.append(
-                    {
-                        "id": f"{provider_id}/{model.model_id}",
-                        "name": model.name,
-                        **({"zdr": True} if model_has_zdr(provider, model.metadata) else {}),
-                        "connections": connections,
-                        # The window of the Connection a bare binding resolves
-                        # to: the first usable one the Model allows.
-                        "context_window": model.context_window_for(connections[0]),
-                        "capabilities": {
-                            "task_types": list(model.capabilities.task_types),
-                            "tools": model.capabilities.tools,
-                            "reasoning": {
-                                "supported": model.capabilities.reasoning.supported,
-                                "control": model.capabilities.reasoning.control,
-                                "levels": list(model.capabilities.reasoning.levels),
-                                "budget_max": model.capabilities.reasoning.budget_max,
-                                "mandatory": model.capabilities.reasoning.mandatory,
-                            },
-                        },
-                    }
-                )
-        return models
 
     def _validate_owned_completion(self, address: Any, owner: Any) -> None:
         """Raise unless the owner's work may still be admitted to this Session."""

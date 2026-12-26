@@ -38,10 +38,11 @@ from core.utils.errors import VBotError
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from core.automation.cron import CronJob
     from core.computers.ssh import SshDirectory
+    from core.projects import ProjectStore
     from core.runtime.runtime import Runtime
 
 _LOGGER = get_logger("core")
@@ -463,3 +464,25 @@ def _build_terminal_manager(runtime: Runtime) -> TerminalManager:
     )
     sessions.add_title_changed_callback(lambda _address: terminal_manager.forget_session_views())
     return terminal_manager
+
+
+def _protected_folders(data_dir: Path, projects: ProjectStore, agents: AgentStore) -> Iterator[str]:
+    """The folders a shell command must not delete or move as a whole. Blocking.
+
+    vBot's data directory and the roots of every Project and Workspace (user
+    decision 2026-11-16; ``core/tools/_powershell.py``, Guards). A store that
+    cannot be read protects nothing of its own: the command still runs.
+    """
+    # Only PowerShell consumes the roots. The POSIX shell never scans either store.
+    absolute = str(data_dir.absolute())
+    yield absolute
+    # A configured data directory can itself be a junction. The stores already
+    # return resolved Project and Workspace paths.
+    with suppress(OSError):
+        resolved = str(data_dir.resolve())
+        if resolved != absolute:
+            yield resolved
+    with suppress(Exception):
+        yield from projects.local_project_cwds()
+    with suppress(Exception):
+        yield from agents.workspace_paths()

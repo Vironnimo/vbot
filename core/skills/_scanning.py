@@ -1,0 +1,174 @@
+"""Discover packages for one registry and apply exclusions and first-found precedence."""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from core.skills._metadata import SkillMetadata
+from core.skills.policy import SkillPackageRef
+from core.utils.file_status import is_dir_strict, is_file_strict
+from core.utils.log_conditions import LoggedConditions
+from core.utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from core.skills.skills import SkillScan
+
+SKILL_FILENAME = "SKILL.md"
+_LOGGER = get_logger("skills")
+
+
+@dataclass(frozen=True)
+class SkillDiagnostic:
+    """Validation diagnostics for a loadable or rejected skill directory."""
+
+    name: str
+    path: Path
+    valid: bool
+    warnings: list[str]
+    loadable: bool
+    # Keep the scanned directory even when a duplicate declaration is rejected
+    # and its resolved document is shared with the winning package.
+    package_ref: SkillPackageRef | None = None
+
+
+def _skill_directories(root: Path) -> tuple[Path, ...]:
+    if not is_dir_strict(root):
+        return ()
+    # Shared layers select package roots, never the owner's entire home.
+    if is_file_strict(root / SKILL_FILENAME):
+        return (root,)
+    # Check each candidate in its own load boundary so one inaccessible child
+    # stays diagnostic without discarding its readable siblings.
+    return tuple(sorted(root.iterdir(), key=lambda path: path.name))
+
+
+class RegistryScan:
+    """Accumulate one registry, even when several registries share filesystem reads."""
+
+    def __init__(
+        self,
+        scan: SkillScan,
+        excluded_packages: Collection[tuple[Path, str]] | None,
+        logged: LoggedConditions,
+    ) -> None:
+        self._scan = scan
+        self._excluded = frozenset(
+            (scan.path_key(home), name) for home, name in excluded_packages or ()
+        )
+        self._logged = logged
+        self.skills: dict[str, SkillMetadata] = {}
+        self.diagnostics: list[SkillDiagnostic] = []
+        self.skipped: dict[str, SkillMetadata] = {}
+
+    def _report(self, diagnostic: SkillDiagnostic) -> None:
+        self.diagnostics.append(diagnostic)
+        for warning in diagnostic.warnings:
+            if self._logged.started((str(diagnostic.path), warning)):
+                _LOGGER.debug(
+                    "Skill metadata diagnostic found (skill=%s path=%s): %s",
+                    diagnostic.name,
+                    diagnostic.path,
+                    warning,
+                )
+
+    def load_root(
+        self, skills_dir: Path, origin: str | None, package_source: tuple[str, str | None] | None
+    ) -> None:
+        try:
+            skill_directories = self._scan.directories(skills_dir)
+            if not skill_directories:
+                return
+            # A configured folder is its own policy location, even when it points
+            # directly to a package. Individually selected shared and bundled
+            # packages are disabled in their containing home.
+            configured_folder = package_source is not None and package_source[0] == "folder"
+            home = skills_dir
+            if skill_directories == (skills_dir,) and not configured_folder:
+                home = skills_dir.parent
+            home = self._scan.resolve(home)
+            if package_source is None or package_source == ("folder", None):
+                package_source = ("folder", self._scan.resolve(skills_dir).as_posix())
+        except OSError as exc:
+            warnings = [f"Cannot scan skill directory {skills_dir}: {exc}"]
+            self._report(
+                SkillDiagnostic(
+                    name=skills_dir.name,
+                    path=skills_dir,
+                    valid=False,
+                    warnings=warnings,
+                    loadable=False,
+                )
+            )
+            return
+
+        for skill_dir in skill_directories:
+            self._load_directory(skill_dir, home, origin, package_source)
+
+    def _load_directory(
+        self,
+        skill_dir: Path,
+        home: Path,
+        origin: str | None,
+        package_source: tuple[str, str | None],
+    ) -> None:
+        """Read one skill package directory (in the resolved ``home``) into the load state."""
+        skill_file = skill_dir / SKILL_FILENAME
+        source, location = package_source
+        package = SkillPackageRef(source, skill_dir.name, location)
+        resolved_skill_file = skill_file
+        try:
+            if not is_dir_strict(skill_dir) or not is_file_strict(skill_file):
+                return
+            resolved_skill_file = self._scan.resolve(skill_file)
+            skill, result = self._scan.metadata(skill_file, resolved_skill_file)
+        except OSError as exc:
+            warnings = [f"Cannot read skill metadata {skill_file}: {exc}"]
+        except ValueError as exc:
+            warnings = [str(exc)]
+        else:
+            if skill is not None:
+                self._add_package(
+                    replace(skill, origin=origin, package_ref=package), home, result.warnings
+                )
+                return
+            warnings = result.warnings
+        self._report(
+            SkillDiagnostic(
+                name=skill_dir.name,
+                path=resolved_skill_file,
+                valid=False,
+                warnings=warnings,
+                loadable=False,
+                package_ref=package,
+            )
+        )
+
+    def _add_package(self, skill: SkillMetadata, home: Path, warnings: list[str]) -> None:
+        # Match the resolved home even when the selected package itself is a link.
+        if (home, skill.name) in self._excluded:
+            self.skipped.setdefault(skill.name, skill)
+            return
+        duplicate = skill.name in self.skills
+        if duplicate:
+            warnings = [
+                *warnings,
+                (
+                    f"Duplicate skill name '{skill.name}' rejected; "
+                    f"first found at {self.skills[skill.name].path}."
+                ),
+            ]
+        else:
+            self.skills[skill.name] = skill
+        self._report(
+            SkillDiagnostic(
+                name=skill.name,
+                path=skill.path,
+                valid=not warnings,
+                warnings=warnings,
+                loadable=not duplicate,
+                package_ref=skill.package_ref,
+            )
+        )

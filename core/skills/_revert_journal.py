@@ -11,7 +11,7 @@ from typing import Any, Literal, cast
 from uuid import UUID
 
 from core.skills._authoring_types import SkillAuthoringError
-from core.skills._history import SkillRevision, _line, _parse_revision
+from core.skills._history_codec import SkillRevision, _line, _parse_revision
 from core.utils.atomic import atomic_write_bytes, read_replaced_text
 from core.utils.file_status import exists_strict, is_link_status, stat_or_none
 

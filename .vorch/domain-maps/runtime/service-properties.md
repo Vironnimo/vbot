@@ -12,4 +12,6 @@ Non-obvious members of the started Runtime's service surface. Read before using 
 
 ## Provider facade
 
+`_provider_access.py` binds the Runtime facade to the active graph and resolves Agent wire and Reasoning diagnostics through Chat's Model selection.
+
 `prepare_provider_http(ConnectionRef)` is the worker-safe Runtime entry for binding credentials and HTTP pools to one Account. The reference pairs the Provider id with the compositional Connection id (`core/providers/accounts.py`, `providers/connections.md`). `ProviderRuntime` owns credential and token binding, Adapter selection and construction, Debug and local Context injection, Reasoning descriptions, pools, refresh, staging and reachability. Check `providers/request-policy.md` -> HTTP, retry, and streaming for transport invalidation and shutdown, `providers/catalog-discovery.md` for refresh policy.
