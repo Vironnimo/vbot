@@ -98,11 +98,16 @@
 
   // A Skill row's menu offers the Skills manager's Agent-row actions in
   // place: the on/off item edits the draft like the row's checkbox, Edit and
-  // Delete (the Agent's own Skills) and Turn this skill off write at once,
+  // Delete and Turn this skill off write to the package at once,
   // and Open skill shows the Skill's page in the Skills manager.
   const profileBinding = useAgentProfileBinding();
   const skillActions = createSkillActions({
-    ownerBinding: (agentId) => agentProfileParams(profileBinding, agentId),
+    // Only our own packages use the profile. Shared Skills keep the
+    // owner captured when their inventory rows were loaded.
+    ownerBinding: (agentId) =>
+      agentId === formValues.id
+        ? agentProfileParams(profileBinding, agentId)
+        : undefined,
     get agents() {
       return skillCatalog.agents;
     },
