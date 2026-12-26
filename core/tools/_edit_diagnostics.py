@@ -7,11 +7,9 @@ from bisect import bisect_right
 from itertools import pairwise
 from typing import Literal
 
-from core.tools._edit_locations import _BREAK, _loose, file_excerpt
+from core.tools._edit_locations import _loose, file_excerpt
 from core.tools._fuzzy_differences import first_difference
-from core.tools.arguments import (
-    split_text_lines,
-)
+from core.tools.arguments import TEXT_LINE_BREAK, split_text_lines
 from core.tools.fuzzy_match import (
     AmbiguousFuzzyMatch,
     find_closest_candidates,
@@ -98,7 +96,7 @@ def _not_found(
 
 def _place_start(content: str, start: int) -> tuple[int, int]:
     """Return the line and character at offset ``start``; character 1 after indentation."""
-    starts = [0, *(found.end() for found in _BREAK.finditer(content))]
+    starts = [0, *(found.end() for found in TEXT_LINE_BREAK.finditer(content))]
     number = bisect_right(starts, start)
     line_start = starts[number - 1]
     if not content[line_start:start].strip():
@@ -114,7 +112,7 @@ def _place_excerpts(content: str, places: list[tuple[int, int]]) -> list[JsonObj
     shown already is not shown again.
     """
     lines = split_text_lines(content)
-    starts = [0, *(found.end() for found in _BREAK.finditer(content))]
+    starts = [0, *(found.end() for found in TEXT_LINE_BREAK.finditer(content))]
     excerpts: list[JsonObject] = []
     # The parts of each line an excerpt shows, as [start, end) character offsets.
     shown: dict[int, list[tuple[int, int]]] = {}
@@ -308,13 +306,13 @@ def _ambiguity(
     """
     lines = split_text_lines(content)
     if match.spans:
-        starts = [0, *(found.end() for found in _BREAK.finditer(content))]
+        starts = [0, *(found.end() for found in TEXT_LINE_BREAK.finditer(content))]
         places = []
         for start, _ in match.spans:
             number = bisect_right(starts, offset + start)
             places.append((number, offset + start - starts[number - 1] + 1))
     else:
-        shift = len(_BREAK.findall(content[:offset]))
+        shift = len(TEXT_LINE_BREAK.findall(content[:offset]))
         places = [(number + shift, 0) for number in match.line_numbers]
     candidates: list[JsonObject] = []
     # The parts of each line an excerpt shows, as [start, end) character offsets.

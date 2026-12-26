@@ -448,6 +448,14 @@ _ERRNO_REASONS = {
 }
 
 
+def _call_cwd(context: ToolContext) -> Path:
+    """Return the working directory in the resolved form that tool paths use."""
+    try:
+        return context.effective_cwd.resolve()
+    except OSError, RuntimeError:
+        return context.effective_cwd
+
+
 def os_error_reason(error: OSError, *, reading: Path | None = None) -> str:
     """Say why a file operation failed, in English and without the absolute path.
 

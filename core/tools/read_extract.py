@@ -70,6 +70,20 @@ _OFFICE_RELATIONSHIPS = (
 _RELATIONSHIPS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
 
+_BINARY_DETECTION_BYTES = 8192
+
+
+def _looks_binary(raw: bytes) -> bool:
+    """Return whether the leading bytes contain a NUL, marking the file binary.
+
+    Checked only after media routing, so image/audio/video files (which contain
+    NUL bytes) are still handled by their own branches. A NUL is the reliable
+    text/binary signal: text has none, binaries almost always do — including
+    files that decode as valid UTF-8 but are really data.
+    """
+    return b"\x00" in raw[:_BINARY_DETECTION_BYTES]
+
+
 class ExtractionError(Exception):
     """Raised when an extractable document is malformed and cannot be rendered.
 

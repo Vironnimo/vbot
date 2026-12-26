@@ -7,9 +7,13 @@ prompt epoch (`edit.md` -> Dialect helpers). It also runs calls shaped for other
 harnesses' edit/write Tools.
 Add File creation-or-replacement is a vBot extension to the V4A-style interface.
 `core/tools/apply_patch.py` owns the Tool's definition (in-process syntax checks of written files: `syntax_check.py`), request failures, display and registration. Its internal `_patch_requests.py` interprets patch call shapes; `_replacement_requests.py` shares replacement field aliases, conflict checks, and Add/replacement operation construction with `edit` and `write`, while each Tool keeps its batch and failure policy; `_patch_syntax.py` owns V4A parsing and parsed operation values; `_file_changes.py` owns the change pipeline all three file edit Tools share (resolving and locking paths, planning steps in memory, the read guard, atomic commits, rechecks, read stamps, change statistics and file reports; this map's Contract and Mutation invariants describe it); `_edit_engine.py` owns locating and splicing one file's hunks and `old_string` replacements in current text (a fixed sequence of matching steps per kind of change); `_patch_entries.py` owns entry snapshots, Delete/Move entry resolution, and entry renames; `_patch_report.py` owns the Model-facing result text; `_change_preview.py` owns bounded preview regions.
+The pipeline in `_file_changes.py` holds the locks across ordered steps, atomic
+commits and renames. It uses `_change_targets.py` for path and entry checks,
+`_change_plan.py` for content planning and the read guard, and
+`_change_effects.py` for batch observations, failure details and net reports.
 The edit engine coordinates focused internal units: `_edit_replacement.py` owns
 replacement interpretation, `_edit_hunks.py` line-hunk placement and splicing,
-`_edit_locations.py` common location/poststate rules, and `_edit_diagnostics.py`
+`_edit_locations.py` common location/poststate rules and line splitting for hunks and decorated inserts, and `_edit_diagnostics.py`
 bounded matching failures. `copy_match.py` retains passage/hunk placement while
 `_copy_tokens.py` owns token alignment and merging. `fuzzy_match.py` retains
 precise matching/replacement; `_fuzzy_text.py` owns normalization and indentation,
@@ -448,7 +452,7 @@ Every parsed source and destination is preflighted together before the first ope
   sent (line endings aside) in one of the 20 files the Session read or changed
   most recently (`FileReadState.recent_files`, each up to 1 MB) gets
   `old_string occurs in X, which this Session read or changed; this call is for
-  Y.` after the not-found sentence (`_file_changes._elsewhere`, at most 3 files
+  Y.` after the not-found sentence (`_change_effects._elsewhere`, at most 3 files
   named); the change is never applied there. Without candidates the text names
   the `read` call. A first difference for a one-line copy is shown at the closest
   candidate's line, compared from where the copy's start (at least 12 of its
