@@ -64,8 +64,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -79,17 +79,11 @@ from core.agents import (
     is_librarian,
     librarian_problem_message,
 )
+from core.automation._librarian_history import _ActivePass, _LibrarianHistory
 from core.automation._librarian_library import (
-    _attended_changes,
-    _by_run,
-    _candidates,
-    _counts_by_run,
-    _fingerprint,
-    _inactive,
-    _latest_revisions,
+    _age_library,
+    _fingerprint_now,
     _Library,
-    _library_skills,
-    _library_usage,
     librarian_candidates,
 )
 from core.automation._librarian_state import (
@@ -110,18 +104,14 @@ from core.automation._librarian_state import (
     PassTrigger,
     UnscheduledReason,
     _next_due,
-    _validate_state_document,
     validate_librarian_state_file,
 )
 from core.automation.learning import LearningUndoFailedError
-from core.config_validation import format_report_diagnostics, read_json_file
-from core.json_documents import JsonDocumentWriteError, write_json_document
+from core.json_documents import JsonDocumentWriteError
 from core.prompts.briefs import librarian_brief
 from core.runs import RunKind, RunNotFoundError
 from core.sessions import SESSION_AUTO_TITLE_INITIALIZED_KEY, SESSION_AUTO_TITLE_KEY
-from core.settings import is_valid_agent_id
-from core.skills import SkillAuthoringError, SkillAuthoringService, SkillRegistry, SkillWriter
-from core.skills.authoring import skill_owner_roster
+from core.skills import SkillAuthoringService
 from core.statistics.skills import SkillActivationUse
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
@@ -130,7 +120,6 @@ from core.utils.workers import BoundedWorkerPool, finish_despite_cancel, settle_
 if TYPE_CHECKING:
     from core.automation.learning import LearningChanges
     from core.runtime.interfaces import RuntimeServices
-    from core.skills import SkillMetadata, SkillRevision
 
 
 _LOGGER = get_logger("automation.librarian")
@@ -142,61 +131,8 @@ _LIBRARIAN_WORKERS = BoundedWorkerPool(name="librarian", max_workers=2)
 FIRST_CHECK_DELAY_SECONDS = 300.0
 CHECK_INTERVAL_SECONDS = 3600.0
 
-_LIBRARIAN_WRITER = SkillWriter(actor="librarian", run_kind=RunKind.LIBRARIAN.value)
 
-
-@dataclass
-class _ActivePass:
-    """A running pass and how far it got.
-
-    ``base`` is the settled state the pass started from, once it was read.
-    """
-
-    started_at: str
-    trigger: PassTrigger
-    # The name of the Agent whose Skills the pass curates, for its Session title and brief.
-    agent_name: str = ""
-    agent_created_at: str = ""
-    task: asyncio.Task[None] | None = field(default=None, repr=False)
-    finished: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
-    base: LibrarianState | None = None
-    # Activations across Agents; resolve exact packages against the home under the write lock.
-    usage: Sequence[SkillActivationUse] | None = field(default=None, repr=False)
-    archived: int = 0
-    archived_revisions: tuple[int, ...] = ()
-    candidates: int = 0
-    consolidation: ConsolidationOutcome | None = None
-    session_id: str | None = None
-    run_id: str | None = None
-
-    def record(
-        self,
-        finished_at: str,
-        outcome: PassOutcome,
-        *,
-        counts: tuple[int, int, int] = (0, 0, 0),
-        error: str | None = None,
-    ) -> LibrarianPass:
-        """The pass's record as of ``finished_at``."""
-        return LibrarianPass(
-            started_at=self.started_at,
-            finished_at=finished_at,
-            trigger=self.trigger,
-            outcome=outcome,
-            archived=self.archived,
-            archived_revisions=self.archived_revisions,
-            candidates=self.candidates,
-            consolidation=self.consolidation or "failed",
-            session_id=self.session_id,
-            run_id=self.run_id,
-            created=counts[0],
-            changed=counts[1],
-            merged=counts[2],
-            error=error,
-        )
-
-
-class LibrarianService:
+class LibrarianService(_LibrarianHistory):
     """Scheduled and on-demand Librarian passes over Identity Agents' own Skills.
 
     Passes run as the built-in Librarian Agent (``core.agents``), one at a time.
@@ -229,18 +165,14 @@ class LibrarianService:
         says whether a Reflection of the Agent is starting or running; a pass
         waits for it like for any other Run of the Agent.
         """
-        self._runtime = runtime
-        self._authoring = authoring
+        super().__init__(runtime, authoring, skills_dir, clock)
         self._learning = learning
-        self._skills_dir = skills_dir
         self._skill_usage = skill_usage
         self._triggered_skill_names = triggered_skill_names
         self._shared_skill_receivers = shared_skill_receivers
         self._skills_changed = skills_changed
         self._status_changed = status_changed
         self._reviewing = reviewing
-        self._clock = clock or (lambda: datetime.now(UTC))
-        self._active: dict[str, _ActivePass] = {}
         self._pass_generations: dict[str, int] = {}
         self._undo_tasks: set[asyncio.Task[dict[str, Any]]] = set()
         self._task: asyncio.Task[None] | None = None
@@ -352,7 +284,7 @@ class LibrarianService:
         """
         settings = await _LIBRARIAN_WORKERS.run(self._runtime.storage.load_librarian_settings)
         problem, passes, total_passes, unreadable = await _LIBRARIAN_WORKERS.run(
-            self._overview_passes, set(self._active), all_retained
+            self._overview_passes, set(self._active), all_retained, LIBRARIAN_OVERVIEW_PASSES
         )
         running = next(iter(self._active.items()), None)
         return {
@@ -611,24 +543,6 @@ class LibrarianService:
         await self._guarded_pass(agent_id, active)
         return usage if active.run_id is None else None
 
-    def running(self, agent_id: str) -> bool:
-        """Whether a pass of the Agent runs."""
-        return agent_id in self._active
-
-    def recorded_passes(self, agent_id: str) -> tuple[tuple[LibrarianPass, ...], str | None]:
-        """Pass identities for Skill activity, including recorded progress. Blocking.
-
-        Activity joins these records to its own snapshot of Skill revisions.
-        An unreadable pass log cannot identify groups, but the revisions
-        remain available individually, as in the Skill history.
-        """
-        active = self._active.get(agent_id)
-        try:
-            records = self._read_state(agent_id).settled().passes
-        except LibrarianStateError:
-            records = ()
-        return records, active.started_at if active is not None else None
-
     async def wait_for_pass(self, agent_id: str) -> None:
         """Wait for an existing pass without cancelling its work with the waiter."""
         active = self._active.get(agent_id)
@@ -673,22 +587,6 @@ class LibrarianService:
             raise AgentNotFoundError(f"Agent not found: {agent_id}")
         return agent
 
-    def _blocked(
-        self, agent_id: str, agent: Any
-    ) -> tuple[LibrarianProblem | None, UnscheduledReason | None]:
-        """Why the Librarian is unavailable, and why no pass can run for the Agent.
-
-        Each is ``None`` when there is no such reason. Blocking.
-        """
-        problem = self._runtime.agents.librarian_problem()
-        if problem is not None:
-            return problem, "librarian_unavailable"
-        if getattr(agent, "librarian_enabled", True) is False:
-            return None, "agent_disabled"
-        if not self._has_own_skills(agent_id):
-            return None, "no_skills"
-        return None, None
-
     def _check_pass_subject(
         self, agent_id: str, agent: Any, agent_created_at: str
     ) -> tuple[LibrarianProblem | None, UnscheduledReason | None]:
@@ -698,45 +596,6 @@ class LibrarianService:
             if agent.created_at != agent_created_at:
                 raise AgentNotFoundError(f"Agent not found: {agent_id}")
             return self._blocked(agent_id, agent)
-
-    def _has_own_skills(self, agent_id: str) -> bool:
-        """Whether the Agent's private Skill home holds a Skill. Blocking."""
-        root = self._skills_dir(agent_id)
-        return root.is_dir() and bool(SkillRegistry.load(root).list_all())
-
-    def _overview_passes(
-        self, running: set[str], all_retained: bool = False
-    ) -> tuple[LibrarianProblem | None, list[dict[str, Any]], int, list[str]]:
-        """The Librarian's problem and the recent passes over all Agents. Blocking."""
-        problem = self._runtime.agents.librarian_problem()
-        passes: list[tuple[str, str, LibrarianPass]] = []
-        unreadable: list[str] = []
-        for agent in self._runtime.agents.list():
-            try:
-                state = self._read_state(agent.id)
-            except LibrarianStateError:
-                if all_retained:
-                    raise
-                unreadable.append(agent.id)
-                continue
-            if agent.id not in running:
-                state = state.settled()
-            passes.extend((agent.id, agent.name, record) for record in state.passes)
-        passes.sort(key=lambda item: parse_timestamp(item[2].started_at), reverse=True)
-        recent = passes if all_retained else passes[:LIBRARIAN_OVERVIEW_PASSES]
-        records = [record for _, _, record in recent]
-        history, incomplete = (
-            self._recorded_homes(*(owner for owner, _, _ in recent), report=records)
-            if any(record.run_id is not None for record in records)
-            else ({}, False)
-        )
-        reported = [
-            {"agent_id": owner, "agent_name": name, **record}
-            for (owner, name, _), record in zip(
-                recent, self._reported_passes(records, history, incomplete), strict=True
-            )
-        ]
-        return problem, reported, len(passes), unreadable
 
     def _begin(
         self, agent_id: str, trigger: PassTrigger, agent: Any, *, agent_created_at: str
@@ -811,7 +670,8 @@ class LibrarianService:
             error = await self._consolidate(agent_id, library, active)
             if active.consolidation == "ran":
                 fingerprint = await _LIBRARIAN_WORKERS.run(
-                    self._fingerprint_now,
+                    _fingerprint_now,
+                    self,
                     agent_id,
                     library.latest_revision,
                     active.run_id,
@@ -846,7 +706,8 @@ class LibrarianService:
         archived: list[int | None] = []
         try:
             library = await _LIBRARIAN_WORKERS.run(
-                self._age_library,
+                _age_library,
+                self,
                 agent_id,
                 usage,
                 receivers,
@@ -916,132 +777,6 @@ class LibrarianService:
             _LOGGER.warning(
                 "Librarian could not record a failed pass (agent=%s)", agent_id, exc_info=True
             )
-
-    def _scheduled_skills(
-        self,
-        agent_id: str,
-        skills: Mapping[str, SkillMetadata],
-        receivers: Mapping[str, frozenset[str]],
-        scheduled: Mapping[str, frozenset[str]],
-    ) -> set[str]:
-        """Keep owner triggers and shared packages selected by a receiver's trigger."""
-        protected = set(scheduled[agent_id])
-        by_name = {skill.name: skill for skill in skills.values()}
-        for target, triggers in scheduled.items():
-            if target == agent_id:
-                continue
-            names = {
-                name for name in triggers if name in by_name and target in receivers.get(name, ())
-            }
-            if not names:
-                continue
-            receiver = self._runtime.agents.get(target)
-            registry = self._runtime.skills_for(None, target)
-            for name in names:
-                if not registry.is_allowed(name, receiver.allowed_skills):
-                    continue
-                selected = registry.get(name)
-                if (
-                    selected.package_ref == by_name[name].package_ref
-                    and selected.path == by_name[name].path
-                ):
-                    protected.add(name)
-        return protected
-
-    def _age_library(
-        self,
-        agent_id: str,
-        activations: Sequence[SkillActivationUse],
-        receivers: Mapping[str, frozenset[str]],
-        scheduled: Mapping[str, frozenset[str]],
-        cutoff: datetime,
-        *,
-        agent_created_at: str,
-        archived: list[int | None],
-    ) -> _Library:
-        """Archive the inactive Skills, then describe what consolidation may change."""
-        # Holding off other Skill writes keeps the activity read below true for
-        # the archives: a person's change lands before it, which keeps the
-        # Skill, or after the archive, never unseen in between.
-        with self._runtime.agents.lifecycle_guard(), self._authoring.exclusive():
-            self._require_original_agent(agent_id, agent_created_at)
-            root = self._skills_dir(agent_id)
-            if not root.is_dir():
-                return _Library((), _fingerprint({}))
-            history = self._authoring.history(root, limit=_ALL_REVISIONS)
-            records = self._authoring.records(root)
-            skills = _library_skills(root, records, agent_id)
-            protected = self._scheduled_skills(agent_id, skills, receivers, scheduled)
-            usage = _library_usage(activations, agent_id, receivers, skills)
-            changed = _attended_changes(history)
-            visible = self._runtime.skills_for(None, agent_id)
-            before = _candidates(skills, records, usage, visible)
-            before_revisions = _latest_revisions(before, history, skills)
-            for folder, skill in skills.items():
-                name = skill.name
-                if name in protected:
-                    continue
-                if not _inactive(records[folder], usage.get(name), changed.get(folder), cutoff):
-                    continue
-                try:
-                    result = self._authoring.delete(
-                        root, name, writer=_LIBRARIAN_WRITER, reason="inactive"
-                    )
-                except (SkillAuthoringError, OSError) as error:
-                    # One Skill that cannot move never stops the rest of the pass.
-                    _LOGGER.warning(
-                        "Librarian kept an inactive Skill (agent=%s skill=%s): %s",
-                        agent_id,
-                        name,
-                        error,
-                    )
-                    continue
-                archived.append(result.revision)
-            history = self._authoring.history(root, limit=_ALL_REVISIONS)
-            records = self._authoring.records(root)
-            skills = _library_skills(root, records, agent_id)
-            candidates = _candidates(skills, records, usage, visible)
-            latest = _latest_revisions(candidates, history, skills)
-            # Removing already-reviewed candidates creates no new instructions
-            # to consolidate. An outside edit to a retained candidate still does.
-            only_aged = bool(archived) and latest == {
-                name: revision for name, revision in before_revisions.items() if name in latest
-            }
-            return _Library(
-                candidates,
-                _fingerprint(latest),
-                max((revision.id for revision in history), default=0),
-                _fingerprint(before_revisions) if only_aged else None,
-            )
-
-    def _fingerprint_now(
-        self,
-        agent_id: str,
-        latest_revision: int,
-        run_id: str | None,
-        *,
-        agent_created_at: str,
-    ) -> str | None:
-        """Fingerprint the result only if no outside writer changed the library.
-
-        A concurrent change may never have reached the Librarian. Leave the
-        fingerprint unset in that case so the next pass reviews it.
-        """
-        with self._runtime.agents.lifecycle_guard(), self._authoring.exclusive():
-            self._require_original_agent(agent_id, agent_created_at)
-            root = self._skills_dir(agent_id)
-            if not root.is_dir():
-                return _fingerprint({})
-            history = self._authoring.history(root, limit=_ALL_REVISIONS)
-            if any(
-                revision.id > latest_revision and not _by_run(revision, run_id)
-                for revision in history
-            ):
-                return None
-            records = self._authoring.records(root)
-            skills = _library_skills(root, records, agent_id)
-            candidates = _candidates(skills, records, {}, self._runtime.skills_for(None, agent_id))
-            return _fingerprint(_latest_revisions(candidates, history, skills))
 
     async def _consolidate(
         self, agent_id: str, library: _Library, active: _ActivePass
@@ -1123,192 +858,6 @@ class LibrarianService:
             return str(error) or type(error).__name__
         active.consolidation = "ran"
         return None
-
-    def _run_counts(self, agent_id: str, run_id: str) -> tuple[int, int, int]:
-        """Count the Skills a consolidation Run created, changed and merged away."""
-        history, _ = self._recorded_homes(agent_id)
-        return _counts_by_run(history, {run_id})[run_id]
-
-    # -- state -------------------------------------------------------------------
-
-    def _state_path(self, agent_id: str) -> Path:
-        if not is_valid_agent_id(agent_id):
-            raise LibrarianError(f"Invalid Agent id: {agent_id!r}")
-        return self._runtime.storage.data_dir / "agents" / agent_id / LIBRARIAN_STATE_FILENAME
-
-    def _read_state(self, agent_id: str) -> LibrarianState:
-        """Return the stored state, empty when the document is missing.
-
-        Raises :class:`LibrarianStateError` for a document that cannot be read:
-        no pass runs over a state it would overwrite.
-        """
-        path = self._state_path(agent_id)
-        report, data = read_json_file(path, _validate_state_document, missing_ok=True)
-        if not report.exists:
-            return LibrarianState()
-        if not report.ok or not isinstance(data, dict):
-            details = "; ".join(format_report_diagnostics(report))
-            raise LibrarianStateError(f"{path}: {details}")
-        last_pass = data.get("last_pass")
-        running_pass = data.get("running_pass")
-        return LibrarianState(
-            last_pass=None if last_pass is None else LibrarianPass.from_dict(last_pass),
-            consolidation_fingerprint=data.get("consolidation_fingerprint"),
-            first_seen_at=data.get("first_seen_at"),
-            running_pass=None if running_pass is None else LibrarianPass.from_dict(running_pass),
-            earlier_passes=tuple(
-                LibrarianPass.from_dict(record) for record in data.get("earlier_passes", ())
-            )[: LIBRARIAN_PASS_HISTORY - 1],
-        )
-
-    def _require_original_agent(self, agent_id: str, agent_created_at: str) -> None:
-        """Require the admitted Agent while the caller holds its lifecycle guard."""
-        agent = self._runtime.agents.find(agent_id)
-        if agent is None or agent.created_at != agent_created_at:
-            raise AgentNotFoundError(f"Agent not found: {agent_id}")
-
-    def _remember_first_seen(self, agent_id: str) -> None:
-        """Seed a new schedule without replacing a pass that has since been written."""
-        with self._runtime.agents.lifecycle_guard():
-            state = self._read_state(agent_id).settled()
-            if state.first_seen_at is None and state.last_pass is None:
-                seen = replace(state, first_seen_at=format_canonical_timestamp(self._clock()))
-                self._write_state(agent_id, seen)
-
-    def _capture_due_agent(self, agent_id: str, interval_days: int) -> str | None:
-        """Read the due state and bind the Agent in the same lifecycle guard."""
-        with self._runtime.agents.lifecycle_guard():
-            state = self._read_state(agent_id).settled()
-            due = _next_due(state, interval_days)
-            if due is None or parse_timestamp(due) > self._clock():
-                return None
-            return self._runtime.agents.capture_creation_identity(agent_id)
-
-    def _write_state(
-        self, agent_id: str, state: LibrarianState, *, agent_created_at: str | None = None
-    ) -> None:
-        """Write the state while the Agent exists; a removed Agent keeps none."""
-        with self._runtime.agents.lifecycle_guard():
-            if agent_created_at is not None:
-                self._require_original_agent(agent_id, agent_created_at)
-            if not self._runtime.agents.exists(agent_id):
-                return
-            write_json_document(
-                self._state_path(agent_id),
-                state.to_document(),
-                LIBRARIAN_STATE_FORMAT,
-                data_dir=self._runtime.storage.data_dir,
-            )
-
-    def _pass_revisions(
-        self, agent_id: str, record: LibrarianPass | None, history: dict[str, list[SkillRevision]]
-    ) -> list[tuple[str, SkillRevision]]:
-        """The Skill revisions a pass recorded, newest first."""
-        if record is None:
-            return []
-        archived = set(record.archived_revisions)
-        revisions = [
-            (owner, revision)
-            for owner, revisions in history.items()
-            for revision in revisions
-            if (
-                owner == agent_id
-                and revision.id in archived
-                and revision.kind == "archive"
-                and revision.actor == "librarian"
-                and revision.reason == "inactive"
-                and revision.run_id is None
-            )
-            or _by_run(revision, record.run_id)
-        ]
-        return sorted(revisions, key=lambda item: (item[1].at, item[1].id, item[0]), reverse=True)
-
-    def _recorded_homes(
-        self, *agent_ids: str, report: Sequence[LibrarianPass] | None = None
-    ) -> tuple[dict[str, list[SkillRevision]], bool]:
-        """Read the owners' histories and whether any revisions were unreadable.
-
-        Saving the outcome of a pass and invalidating caches after undo must
-        still work when an owner's history is temporarily inaccessible.
-        """
-        # Only consolidation Runs can write across homes. Aging revisions
-        # belong to the pass subject and only the latest pass lists changes.
-        shared = report is None or any(record.run_id is not None for record in report)
-        if not shared and not (report and report[0].archived_revisions):
-            return {}, False
-        with self._runtime.agents.lifecycle_guard(), self._authoring.exclusive():
-            owners = set(agent_ids)
-            incomplete = False
-            if shared:
-                roster = skill_owner_roster(self._runtime.agents)
-                owners.update(agent.id for agent in roster.agents)
-                incomplete = not roster.complete
-            history: dict[str, list[SkillRevision]] = {}
-            for owner in sorted(owners):
-                try:
-                    history[owner], skipped = self._authoring.recorded_history(
-                        self._skills_dir(owner)
-                    )
-                    if skipped:
-                        incomplete = True
-                except SkillAuthoringError as error:
-                    if report is not None:
-                        raise LibrarianStateError(
-                            f"Cannot read the Skill history of Agent {owner}. "
-                            "Retry the Librarian status when the history is available."
-                        ) from error
-                    history[owner] = []
-                    incomplete = True
-            return history, incomplete
-
-    def _status_passes(
-        self, agent_id: str, passes: Sequence[LibrarianPass]
-    ) -> tuple[list[dict[str, Any]], list[tuple[str, SkillRevision]]]:
-        if not passes:
-            return [], []
-        history, incomplete = self._recorded_homes(agent_id, report=passes)
-        changes = self._pass_revisions(agent_id, passes[0], history)
-        reported = self._reported_passes(passes, history, incomplete)
-        archived = {revision.id for _, revision in changes if revision.run_id is None}
-        if len(archived) != passes[0].archived or archived != set(passes[0].archived_revisions):
-            reported[0] = {
-                **passes[0].to_dict(),
-                "history_incomplete": True,
-                "counts_source": "saved_pass",
-            }
-        return reported, changes
-
-    def _reported_passes(
-        self,
-        passes: Sequence[LibrarianPass],
-        history: dict[str, list[SkillRevision]],
-        incomplete: bool,
-    ) -> list[dict[str, Any]]:
-        """Reconstruct Run counts, including shared writes absent from older pass records."""
-        wanted = {record.run_id for record in passes if record.run_id is not None}
-        counts = _counts_by_run(history, wanted) if wanted and not incomplete else {}
-        reported = []
-        for record in passes:
-            item = record.to_dict()
-            if record.run_id is not None:
-                # A missing owner or a log cut at a line boundary leaves no parse error.
-                # Counts can grow when we recover old shared writes, never shrink.
-                recovered = counts.get(record.run_id)
-                if (
-                    recovered is None
-                    or recovered[0] < record.created
-                    or recovered[1] < record.changed
-                    or recovered[2] < record.merged
-                ):
-                    item.update(history_incomplete=True, counts_source="saved_pass")
-                else:
-                    item.update(created=recovered[0], changed=recovered[1], merged=recovered[2])
-            reported.append(item)
-        return reported
-
-
-# A history limit that reads every revision of a home.
-_ALL_REVISIONS = 1_000_000
 
 
 def _unavailable_message(
