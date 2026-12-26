@@ -885,6 +885,11 @@ def _read_length(
     arguments: dict[str, Any], problems: _Problems, *, zone: tzinfo | None = None
 ) -> None:
     """Turn a create or update length into the end it gives, counted from the start sent."""
+    if arguments["action"] == "create" and arguments.get("kind") == "reminder":
+        raise ToolContractError(
+            REFUSAL_PREFIX + "a reminder has no duration. Send start without duration or end. "
+            'For an appointment, use kind "event" with start and duration.'
+        )
     length = arguments["duration"]
     minutes = duration_minutes(length)
     if arguments["action"] == "create" and "start" not in arguments:
@@ -897,11 +902,12 @@ def _read_length(
     if (
         zone is None
         and minutes is not None
-        and start
-        and not _DATE.match(start)
-        and arguments["action"] in {"create", "update"}
+        and (
+            (arguments["action"] == "update" and "id" in arguments)
+            or (arguments["action"] in {"create", "update"} and start and not _DATE.match(start))
+        )
     ):
-        # The registry has no application zone or stored series at normalization time.
+        # Even an update without start needs the stored kind before suggesting end.
         arguments["duration"] = minutes
         return
     del arguments["duration"]

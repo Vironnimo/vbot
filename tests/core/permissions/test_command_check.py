@@ -694,6 +694,34 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "assigned-listing-still-checks-denied-children",
                 ),
                 (
+                    "$item=Get-Item -LiteralPath '[s]ecrets'; Get-Content $item.FullName",
+                    "unanalyzable",
+                    "path-can-expand-a-literal-item-name",
+                ),
+                (
+                    "$item=Get-Item -LiteralPath '[s]ecrets'; "
+                    "Get-Content -LiteralPath $item.FullName",
+                    None,
+                    "literal-consumer-keeps-the-original-name",
+                ),
+                (
+                    "$files=Get-ChildItem -LiteralPath '[s]ecrets'; "
+                    "foreach ($f in $files) { Get-Content $f.FullName }",
+                    "unanalyzable",
+                    "path-can-expand-a-literal-parent-folder",
+                ),
+                *(
+                    (
+                        "$files=Get-ChildItem src; $files | ForEach-Object { "
+                        "switch (Get-ChildItem .) { default { Get-Content "
+                        + var
+                        + ".FullName } } }",
+                        "unanalyzable",
+                        f"switch-rebinds-{var}",
+                    )
+                    for var in ("$_", "$PSItem")
+                ),
+                (
                     "$files = Get-ChildItem src; "
                     "foreach ($f in $files) { Set-Content $f.FullName x }",
                     "unanalyzable",

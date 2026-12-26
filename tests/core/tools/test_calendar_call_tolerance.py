@@ -541,11 +541,6 @@ def test_attendees_of_an_update_without_id_name_the_list_call_instead_of_a_call(
             '{"action":"update","id":"evt_1","rrule":["FREQ=DAILY","FREQ=WEEKLY"]}',
         ),
         (
-            {"action": "update", "id": "evt_1", "duration": 30},
-            "calendar was not run: duration counts from start, which this call does not send; "
-            'send end instead. Send: {"action":"update","id":"evt_1","end":"<same form as start>"}',
-        ),
-        (
             {
                 "action": "create",
                 "title": "X",
@@ -574,6 +569,31 @@ def test_calls_with_different_readings_are_refused_with_the_corrected_call(
     tool: CalendarTool, call: dict[str, Any], message: str
 ) -> None:
     assert tool.refused(call) == message
+
+
+def test_duration_recovery_distinguishes_a_reminder_from_an_appointment(tool: CalendarTool) -> None:
+    create = {"action": "create", "kind": "reminder", "title": "Call"}
+    when = {"start": "2030-01-10T15:00"}
+    for fields in ({}, when):
+        message = tool.refused({**create, **fields, "duration": "1h"})
+        assert "duration" in message and "reminder" in message and "Send:" not in message
+    tool.succeeded({**create, **when})
+    jobs = tool.cron.list_jobs()
+    update = {
+        "action": "update",
+        "id": tool.only_event().id,
+        "duration": 30,
+        "reminder_minutes": [5],
+    }
+    for fields in ({}, {"kind": "reminder", **when}, {"start": "2030-01-11"}):
+        message = tool.refused({**update, **fields})
+        assert "duration" in message and "reminder" in message and "Send:" not in message
+        assert tool.cron.list_jobs() == jobs
+    event = tool.service.create_event(title="Visit", start="2030-01-10T15:00")
+    message = tool.refused({"action": "update", "id": event.id, "duration": 30})
+    corrected = json.loads(message.split(" Send: ", 1)[1])
+    assert corrected["id"] == event.id and "end" in corrected and "duration" not in corrected
+    tool.succeeded({**corrected, "end": "2030-01-10T15:30"})
 
 
 def test_when_and_start_must_describe_the_same_time_before_writing(tool: CalendarTool) -> None:

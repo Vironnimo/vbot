@@ -320,12 +320,19 @@ class _CalendarTool(_CalendarRead):
                         f'"{requested}". Omit kind to edit this entry, or use create for a '
                         "separate entry."
                     )
-            if action in {"create", "update"} and "duration" in arguments and "start" in arguments:
+            if "duration" in arguments and (
+                (action == "create" and "start" in arguments) or action == "update"
+            ):
                 zone_name = arguments.get("timezone")
-                if not zone_name and action == "update" and "id" in arguments:
+                if action == "update" and "id" in arguments:
                     parsed = parse_occurrence_id(arguments["id"])
                     stored = self._calendar.get_event(parsed[0] if parsed else arguments["id"])
-                    zone_name = stored.tz_name
+                    if stored.kind == "reminder":
+                        raise CalendarCallRefusedError(
+                            f"{REFUSAL_PREFIX}a reminder has no duration. Omit duration and end "
+                            "to edit this reminder. For an appointment, create a separate event."
+                        )
+                    zone_name = zone_name or stored.tz_name
                 arguments = resolve_event_length(
                     arguments, named_timezone(zone_name or self._calendar.system_timezone_name())
                 )
