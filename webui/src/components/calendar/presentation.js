@@ -7,6 +7,7 @@ import {
   addDaysToKey,
   dayKeyForOccurrence,
   dayKeyToUtcDate,
+  formatCalendarRange,
 } from '$lib/calendarView.js';
 import { parseRrule, weekOfMonth } from '$lib/calendarEventForm.js';
 
@@ -68,17 +69,17 @@ export function occurrenceWhen(
   );
   const time = { hour: 'numeric', minute: '2-digit', timeZone };
   if (firstDay !== lastDay) {
-    return new Intl.DateTimeFormat(locale, {
+    return formatCalendarRange(start, end, locale, {
       ...dayOptions(firstDay, currentDayKey, { weekday: 'short' }),
       month: 'short',
       ...time,
-    }).formatRange(start, end);
+    });
   }
   return t('calendar.detail.dateTime', {
     date: dateFormat(locale, dayOptions(firstDay, currentDayKey)).format(
       dayKeyToUtcDate(firstDay),
     ),
-    time: new Intl.DateTimeFormat(locale, time).formatRange(start, end),
+    time: formatCalendarRange(start, end, locale, time),
   });
 }
 

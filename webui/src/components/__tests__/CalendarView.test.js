@@ -947,6 +947,49 @@ describe('CalendarView', () => {
       expect(document.querySelector('.calendar-event-card')).toBeNull();
     });
 
+    it.each([
+      ['00:30', '00:45', 'GMT+2', 'GMT+2'],
+      ['00:30', '01:45', 'GMT+2', 'GMT+1'],
+      ['00:30', '01:30', 'GMT+2', 'GMT+1'],
+      ['01:30', '01:45', 'GMT+1', 'GMT+1'],
+    ])(
+      'distinguishes repeated wall times for %s to %s UTC in the grid and card',
+      async (from, to, startOffset, endOffset) => {
+        vi.setSystemTime(new Date('2026-10-25T12:00:00Z'));
+        serveWindow(
+          calendarWindow({
+            timezone: 'Europe/Berlin',
+            events: [calendarEvent()],
+            occurrences: [
+              occurrence(
+                'Standup',
+                `2026-10-25T${from}:00Z`,
+                `2026-10-25T${to}:00Z`,
+                { event_id: 'evt-1' },
+              ),
+            ],
+          }),
+        );
+        mountedComponent = await mountCalendarView();
+        const entry = document.querySelector('.calendar-cell .calendar-entry');
+        expect(
+          entry.querySelector('.calendar-entry-time').textContent,
+        ).toContain(startOffset);
+        focusWithKeyboard(entry);
+        expect(tooltipRows()[0][1].match(/GMT\+\d/g)).toEqual([
+          startOffset,
+          endOffset,
+        ]);
+        entry.click();
+        flushSync();
+        expect(
+          plainText(document.querySelector('.calendar-detail-time')).match(
+            /GMT\+\d/g,
+          ),
+        ).toEqual([startOffset, endOffset]);
+      },
+    );
+
     it('opens an entry in its card and saves an edit in the server wall clock', async () => {
       serveWindow(
         calendarWindow({

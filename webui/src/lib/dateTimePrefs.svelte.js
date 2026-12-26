@@ -16,7 +16,7 @@ const MAX_CACHED_FORMATTERS = 64;
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- a cache, not state: formatting runs inside derived values, which must not write reactive state
 const formatters = new Map();
 
-function dateTimeFormat(locale, options) {
+export function dateTimeFormat(locale, options) {
   const key = JSON.stringify([locale ?? null, options]);
   let formatter = formatters.get(key);
   if (!formatter) {
