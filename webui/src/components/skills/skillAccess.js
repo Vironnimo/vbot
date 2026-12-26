@@ -620,9 +620,9 @@ export function skillAccessSummary(entry, agents = [], projects = []) {
     const row = project?.skills?.find(
       (item) => item.name === entry.name && item.package_id === entry.id,
     );
-    return row && !row.active
-      ? t('skills.summary.projectOff', { name })
-      : t('skills.summary.projectActive', { name });
+    return row?.active
+      ? t('skills.summary.projectActive', { name })
+      : t('skills.summary.projectOff', { name });
   }
   if (!agents.length) return t('skills.summary.noAgents');
   const count = agents.filter((agent) =>

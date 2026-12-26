@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 from pathlib import Path, PurePosixPath
@@ -156,6 +157,11 @@ def _normalized_support_path(relative_path: str) -> str:
         allowed = " or ".join(f"{name}/" for name in RESOURCE_DIRECTORIES)
         raise SkillAuthoringError(f"Support files must live under {allowed}")
     return raw.as_posix()
+
+
+def _document_revision(text: str) -> str:
+    """Identify the editable document independently of its on-disk line endings."""
+    return hashlib.sha256(_normalize_newlines(text).encode("utf-8")).hexdigest()
 
 
 def _normalize_newlines(text: str) -> str:

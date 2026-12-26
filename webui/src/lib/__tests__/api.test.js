@@ -1070,8 +1070,17 @@ describe('RPC wrappers', () => {
     ],
     [
       'skill.set_pinned',
-      (o) => api.setSkillPinned('agent:main', 'deploy', true, o),
-      { scope: 'agent:main', name: 'deploy', pinned: true },
+      (o) =>
+        api.setSkillPinned('agent:main', 'deploy', true, {
+          ...o,
+          expected_incarnation: 'stamp',
+        }),
+      {
+        scope: 'agent:main',
+        name: 'deploy',
+        pinned: true,
+        expected_incarnation: 'stamp',
+      },
     ],
     ['skill.inventory', (o) => api.skillInventory(o), { include_usage: false }],
     ['skill.usage', (o) => api.skillUsage(o), {}],

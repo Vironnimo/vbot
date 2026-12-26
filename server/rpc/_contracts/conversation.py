@@ -1179,9 +1179,18 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
         ),
     },
     "session.list": {"compact": "Accessors can share Compaction Policy across rows."},
+    "skill.update": {
+        "expected_content_revision": "The Skill editor binds a save to the inspected document."
+    },
     "session.project_groups": {"compact": "Accessors can share Compaction Policy across rows."},
     "skill.usage": {
         "include_overview": "The Skill manager combines recent use with operator learning history."
+    },
+    "skill.create": {
+        "expected_incarnation": "Binds the operator's selected private Skill home to its Agent."
+    },
+    "skill.install": {
+        "expected_incarnation": "Keeps the operator's package choices on the selected Agent."
     },
     "skill.revert": {
         "expected_incarnation": "Binds the operator's Skill activity revision to its owner."

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { init, t } from '../../../lib/i18n.js';
 
 vi.mock(
@@ -49,20 +50,28 @@ async function settle() {
   }
 }
 function render(listDirectory) {
+  const owners = new SvelteMap([['main', 'main-stamp']]);
   component = mount(SkillInstallDialog, {
     target: document.body,
     context: new Map([['pathServices', { listDirectory }]]),
     props: {
       initialScope: 'agent:main',
-      scopeOptions: [
-        { value: 'global', label: 'Global' },
-        { value: 'agent:main', label: 'Main (private)' },
-      ],
+      get scopeOptions() {
+        return [
+          { value: 'global', label: 'Global' },
+          {
+            value: 'agent:main',
+            incarnation: owners.get('main'),
+            label: 'Main (private)',
+          },
+        ];
+      },
       onInstalled,
       onClose,
     },
   });
   flushSync();
+  return owners;
 }
 beforeEach(() => {
   init('en');
@@ -89,6 +98,7 @@ describe('Skill installation dialog', () => {
       {
         source: 'https://example.test/demo.skill',
         scope: 'agent:main',
+        expected_incarnation: 'main-stamp',
         return_choices: true,
       },
       { signal: expect.any(AbortSignal) },
@@ -156,6 +166,7 @@ describe('Skill installation dialog', () => {
     expect(installSkill).toHaveBeenLastCalledWith(
       expect.objectContaining({
         source: 'C:/skills/d',
+        expected_incarnation: 'main-stamp',
         path: '.',
         replace: true,
         expected_sha256: result().sha256,
@@ -172,7 +183,7 @@ describe('Skill installation dialog', () => {
     expect(installSkill).toHaveBeenCalledTimes(5);
   });
 
-  it('keeps the selected package digest across installation attempts', async () => {
+  it('keeps the selected owner and package digest across installation attempts', async () => {
     const digest = 'b'.repeat(64);
     installSkill.mockResolvedValueOnce({
       operation: 'candidates',
@@ -182,10 +193,11 @@ describe('Skill installation dialog', () => {
       ],
     });
     installSkill.mockRejectedValueOnce(new Error('source unavailable'));
-    render();
+    const owners = render();
     input('skill-install-source', 'https://example.test/repo');
     click(button(t('skills.install.action')));
     await settle();
+    flushSync(() => owners.set('main', 'replacement'));
     click(button(t('skills.install.choose')));
     await settle();
     click([...document.querySelectorAll('[role="option"]')][1]);
@@ -197,6 +209,7 @@ describe('Skill installation dialog', () => {
     for (const [params] of installSkill.mock.calls.slice(1)) {
       expect(params).toMatchObject({
         path: 'skills/two',
+        expected_incarnation: 'main-stamp',
         return_choices: true,
         expected_sha256: digest,
       });
@@ -217,7 +230,11 @@ describe('Skill installation dialog', () => {
     click(button(t('skills.install.action')));
     expect(installSkillArchive).toHaveBeenCalledExactlyOnceWith(
       file,
-      { scope: 'agent:main', return_choices: true },
+      {
+        scope: 'agent:main',
+        expected_incarnation: 'main-stamp',
+        return_choices: true,
+      },
       expect.any(Object),
     );
     expect(installSkill).not.toHaveBeenCalled();

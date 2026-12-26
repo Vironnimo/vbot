@@ -11,6 +11,7 @@
   import PathField from '../ui/PathField.svelte';
   import TabList from '../ui/TabList.svelte';
   import Dropdown from '../Dropdown.svelte';
+  import { selectedSkillScope, skillDestination } from './skillsView.js';
 
   let {
     initialScope = 'global',
@@ -18,7 +19,10 @@
     onClose,
     onInstalled,
   } = $props();
-  let scope = $state(untrack(() => initialScope));
+  let destination = $state(
+    untrack(() => skillDestination(initialScope, scopeOptions)),
+  );
+  let scope = $derived(selectedSkillScope(destination, scopeOptions));
   let mode = $state('link');
   let source = $state('');
   let file = $state.raw(null);
@@ -39,7 +43,10 @@
     ...new Set([...picked, source.trim()].filter(Boolean)),
   ]);
   const sourceReady = $derived(
-    mode === 'file' ? file && file.size <= archiveLimit : sources.length > 0,
+    Boolean(scope) &&
+      (mode === 'file'
+        ? file && file.size <= archiveLimit
+        : sources.length > 0),
   );
   const completed = $derived(jobs.filter((job) => job.result));
   const actionLabel = $derived(
@@ -68,7 +75,7 @@
         if (disposed) return;
         job.status = 'working';
         job.error = '';
-        const params = { scope, return_choices: true };
+        const params = { ...destination, return_choices: true };
         if (job.path) params.path = job.path;
         if (job.digest) params.expected_sha256 = job.digest;
         if (replaceExisting) params.replace = true;
@@ -262,7 +269,8 @@
               ariaDescribedby={field.describedBy}
               value={scope}
               options={scopeOptions}
-              onValueChange={(value) => (scope = value)}
+              onValueChange={(value) =>
+                (destination = skillDestination(value, scopeOptions))}
             />
           {/snippet}
         </FormField>

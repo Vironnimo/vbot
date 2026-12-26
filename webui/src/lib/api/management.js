@@ -490,7 +490,7 @@ export function setSkillPinned(scope, name, pinned, options = {}) {
       { method: 'skill.set_pinned' },
     );
   }
-  return rpc('skill.set_pinned', { scope, name, pinned }, options);
+  return agentProfileRpc('skill.set_pinned', { scope, name, pinned }, options);
 }
 
 // The newest `limit` recorded revisions of one Skill in an editable scope.

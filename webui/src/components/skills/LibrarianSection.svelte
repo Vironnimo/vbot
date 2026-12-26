@@ -111,36 +111,42 @@
     }
   }
 
-  function runErrorText(failure) {
+  function runErrorText(failure, reason) {
     if (failure?.code === 'agent_busy') return t('skills.librarian.busy');
-    if (failure?.code === 'invalid_request' && unavailableText)
-      return unavailableText;
+    if (failure?.code === 'invalid_request' && reason) return reason;
     return `${t('skills.librarian.runError')} ${failure?.message ?? ''}`.trim();
   }
 
   async function start() {
     if (starting) return;
-    const agentId = agent.id;
+    const { id: agentId, incarnation, name } = agent;
+    const current = version;
+    const sameAgent = () =>
+      !disposed && agentId === agent.id && incarnation === agent.incarnation;
     starting = true;
     try {
       const result = await runLibrarian(agentId);
-      if (!disposed && agentId === agent.id) {
+      if (sameAgent() && current === version) {
         version++;
         status = result ?? {};
         loadedId = agentId;
+        error = '';
+      } else if (sameAgent()) {
+        // A pass can finish and publish its status before this reply arrives.
+        void load(agentId);
       }
       onToast({
         title: t('skills.librarian.started', {
-          name: agent.name || agentId,
+          name: name || agentId,
         }),
         variant: 'success',
       });
     } catch (failure) {
       onToast({
-        title: runErrorText(failure),
+        title: runErrorText(failure, sameAgent() ? unavailableText : ''),
         variant: failure?.code === 'agent_busy' ? 'warn' : 'error',
       });
-      if (!disposed && agentId === agent.id) void load(agentId);
+      if (sameAgent()) void load(agentId);
     } finally {
       starting = false;
     }

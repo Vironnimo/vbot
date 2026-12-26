@@ -4,7 +4,7 @@ Task-gated reference for the human Skill manager's read model: `skill.inventory`
 
 ## Inventory shape
 
-When editing a bound Identity Agent profile, the editor sends the member's creation stamp as `expected_incarnation` for its own private packages on `skill.inspect`, `skill.update`, `skill.delete` and `skill.set_disabled`. The write scope or resolved inventory entry identifies the owner. The Agent's lifecycle guard covers the file or policy operation, so reusing its id and package name cannot redirect a pending edit.
+The Skills manager binds private packages to the owner's creation stamp from the same inventory. It sends that stamp as `expected_incarnation` when inspecting or modifying a private Skill, including pin changes and individual history reverts. Creation and installation capture the stamp when the user chooses the destination. Skill selection changes bind `agent.update` to the selected Agent's stamp. The bound Identity Agent profile editor uses its profile stamp for its own private packages. The Agent lifecycle guard covers the write, so reusing its id and package name cannot redirect a pending edit.
 
 Agent rows include the public resolved `placement` from AgentStore, without its owner binding, so the manager can group Private Agents under their owner while retaining every Identity Agent (`agent/placement.md`).
 

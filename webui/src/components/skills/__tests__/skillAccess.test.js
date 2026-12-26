@@ -422,6 +422,7 @@ describe('library summaries', () => {
     ['own-notes', { shared_with: [] }, [mainOff], 'Off for Main'],
     ['own-notes', {}, [mainOff, allowingReviewer], 'Off for Main, 1 shared'],
     ['p-lint', {}, agents, 'Active in Repo'],
+    ['p-lint', { id: 'shadowed-copy' }, agents, 'Off in Repo'],
     ['g-deploy', { disabled: true }, agents, 'Turned off'],
     ['g-deploy', { status: 'invalid' }, agents, 'Not loadable'],
   ])('summarizes %s %j', (id, extra, agentList, text) => {

@@ -27,6 +27,7 @@ from core.skills._authoring_documents import (
     _atomic_write_styled,
     _change_text,
     _detect_line_ending,
+    _document_revision,
     _is_within,
     _normalize_newlines,
     _normalized_support_path,
@@ -214,6 +215,7 @@ class SkillAuthoringService:
         *,
         writer: SkillWriter,
         source: str | None = None,
+        expected_content_revision: str | None = None,
     ) -> SkillWriteResult:
         """Replace an existing Skill's complete ``SKILL.md``.
 
@@ -230,6 +232,12 @@ class SkillAuthoringService:
                 current: str | None = _read_raw_text(skill_file)
             except UnicodeDecodeError:
                 current = None
+            if expected_content_revision is not None and (
+                current is None or _document_revision(current) != expected_content_revision
+            ):
+                raise SkillAuthoringError(
+                    "The Skill changed after you opened it. Copy your edits and reload the Skill."
+                )
             file_ending = _detect_line_ending(current) if current else "\n"
             document, validation = self._prepare_document(
                 content,
@@ -243,6 +251,7 @@ class SkillAuthoringService:
                 name=skill_name,
                 operation="edit",
                 path=skill_file,
+                content_revision=_document_revision(document),
                 warnings=validation.warnings,
                 changes=(
                     SkillFileChange(

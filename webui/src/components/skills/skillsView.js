@@ -7,6 +7,35 @@ import { t } from '$lib/i18n.js';
 // Presentation only: the server owns availability, identity, and write scopes.
 export const SKILL_PAGE_SIZE = 50;
 
+// Capture the owner from the same inventory as the package. A menu, editor
+// or confirmation can outlive an Agent id and the package id can be reused.
+export function bindSkillOwners(entries, agents) {
+  const stamps = new Map(agents.map((agent) => [agent.id, agent.incarnation]));
+  return entries.map((entry) => {
+    const stamp = stamps.get(entry.owner_id);
+    return stamp
+      ? { ...entry, ownerBinding: { expected_incarnation: stamp } }
+      : entry;
+  });
+}
+
+// Keep the original destination through multi-step installs and retries.
+// A replacement Agent requires a new choice, even with the same scope id.
+export function skillDestination(scope, options) {
+  const stamp = options.find((option) => option.value === scope)?.incarnation;
+  return stamp ? { scope, expected_incarnation: stamp } : { scope };
+}
+
+export function selectedSkillScope(destination, options) {
+  return options.some(
+    (option) =>
+      option.value === destination.scope &&
+      option.incarnation === destination.expected_incarnation,
+  )
+    ? destination.scope
+    : '';
+}
+
 export function agentDisplayName(agentId, agents) {
   return placementDisplayName(
     agents.find((agent) => agent.id === agentId) ?? { id: agentId },

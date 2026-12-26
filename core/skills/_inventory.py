@@ -14,6 +14,7 @@ from core.agents import Agent
 from core.projects import Project, effective_project_allowed_skills
 from core.projects._ssh_repository import require_source_access
 from core.projects.projects import SshProjectAccessError
+from core.skills._authoring_documents import _document_revision
 from core.skills._global_scanning import _origin_layers
 from core.skills.authoring import SkillAuthoringError, SkillRecord
 from core.skills.policy import SkillPackageRef, SkillPolicy
@@ -264,7 +265,12 @@ class SkillInventory:
     ) -> dict[str, Any]:
         """Read exactly one currently inventoried package without activating it."""
         with self._package_for_edit(entry_id, expected_incarnation) as (_, path, _):
-            return {"id": entry_id, "content": path.read_text(encoding="utf-8")}
+            content = path.read_text(encoding="utf-8")
+            return {
+                "id": entry_id,
+                "content": content,
+                "content_revision": _document_revision(content),
+            }
 
     def set_package_disabled(
         self, entry_id: str, *, disabled: bool, expected_incarnation: str | None = None

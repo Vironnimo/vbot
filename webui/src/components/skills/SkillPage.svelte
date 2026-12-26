@@ -295,12 +295,12 @@
       aria-labelledby={`skill-content-tab-${contentTab}`}
       tabindex="0"
     >
-      {#if showHistory}<SkillHistory
-          {entry}
-          {busy}
-          onRevert={(revision) => onRevert(entry, revision)}
-        />
-      {:else if inspectLoading}<Banner variant="neutral"
+      {#if showHistory}{#key entry.ownerBinding?.expected_incarnation}<SkillHistory
+            {entry}
+            {busy}
+            onRevert={(revision) => onRevert(entry, revision)}
+          />{/key}
+      {:else if inspectLoading && !inspected}<Banner variant="neutral"
           >{t('skills.loadingContent')}</Banner
         >
       {:else if inspectError}<Banner variant="error" role="alert"

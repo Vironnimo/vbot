@@ -121,7 +121,7 @@
       </div>
     </div>
   {/if}
-  {#if total === 0}
+  {#if groups.length === 0}
     <div class="s-check-panel__empty">
       <EmptyState
         density="compact"
