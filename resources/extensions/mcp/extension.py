@@ -15,24 +15,18 @@ and running it without connections never imports the SDK.
 from __future__ import annotations
 
 import asyncio
-import copy
 import importlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from http import HTTPStatus
-from types import EllipsisType
 from typing import TYPE_CHECKING, Any
 
 from core.extensions import ExtensionAPI
 from core.extensions.operations import PENDING_INPUTS_RESOURCE, ExtensionHost
-from core.secrets import credential_name_key
 from core.secrets.agent_secrets import EMPTY_MASKER
-from core.storage import SettingsConflictError
-from core.tools._programmatic_results import result_too_large
 from core.tools.availability import resolve_tool_access
-from core.tools.contracts import declared_parameters
 from core.tools.tools import (
     ToolContext,
     ToolNotFoundError,
@@ -42,7 +36,6 @@ from core.tools.tools import (
 )
 from core.utils.workers import settle_before_cancelling
 
-from ._arguments import browse_normalizer, connection_display
 from ._background import BackgroundCalls
 from ._catalog import CatalogSummaries, catalog_summary
 from ._definitions import (
@@ -54,20 +47,17 @@ from ._definitions import (
     MCP_PARAMETERS,
     SEARCH_PAGE_SIZE,
     SEARCH_SUMMARY_CHARACTERS,
-    SUMMARY_CHARACTERS,
     TARGET_FINGERPRINT_LENGTH,
     TOOL_NAME_HASH_LENGTH,
     TOOL_NAME_LABEL_LENGTH,
 )
 from ._discovery import (
     DescribeOutcome,
-    arguments_schema,
     catalog_entries,
     describe_page,
     describe_payload,
     entry_operation,
     invalid_target_arguments,
-    lookup,
     names_denied_tool,
     noted,
     permitted_catalog,
@@ -76,7 +66,6 @@ from ._discovery import (
     search_page,
     standard_tool_name,
     target_arguments,
-    target_for,
     unsupported_operation,
 )
 from ._invocation import CANONICAL_CONTEXT
@@ -85,17 +74,18 @@ from ._management import (
     JOBS_RESOURCE,
     ConnectionManagement,
     ManagementJobs,
-    _credential_names,
     register_management,
 )
+from ._publication import PublishedCallbacks, publish_tools
 from ._recovery import TaskRecovery
-from ._standard import referenced_tool, standard_tools, unknown_prompt
-from .config import ConnectionStore, validate_connection
+from ._results import invalid_result, present, result_action, result_unavailable
+from ._standard import referenced_tool, unknown_prompt
+from .config import ConnectionStore
 from .content import ContentStore
 from .interactions import InputRequests
 
 if TYPE_CHECKING:
-    from .client import ConnectionRunner, InvalidToolResultError
+    from .client import ConnectionRunner
 
 __all__ = [
     "GUIDANCE_PREVIEW_CHARACTERS",
@@ -132,18 +122,6 @@ class _ConnectionLock:
     users: int = 0
 
 
-@dataclass
-class _PublishedCallbacks:
-    runner: ConnectionRunner
-    handler: Any
-    normalizer: Callable[[Any], Any]
-    ready: Callable[[], bool]
-    refresh: Callable[[ToolContext], Awaitable[None]]
-    background_tasks: Callable[[ToolContext, dict[str, Any]], Awaitable[dict[str, Any] | None]]
-    remote_handlers: dict[str, Any] = field(default_factory=dict)
-    standard_handlers: dict[str, Any] = field(default_factory=dict)
-
-
 class MCPService:
     def __init__(self, api: ExtensionAPI) -> None:
         self.api = api
@@ -153,7 +131,7 @@ class MCPService:
         self.content: ContentStore | None = None
         self.connections: dict[str, dict[str, Any]] = {}
         self.runners: dict[str, ConnectionRunner] = {}
-        self._published_callbacks: dict[str, _PublishedCallbacks] = {}
+        self._published_callbacks: dict[str, PublishedCallbacks] = {}
         self.inputs = InputRequests(on_change=self._inputs_changed)
         # One revision for every change this service publishes to accessors.
         self._revision = 0
@@ -199,9 +177,9 @@ class MCPService:
         if self.connections:
             await _load_protocol_client()
         for config in self.connections.values():
-            self._runner(config)
+            runner = self._runner(config)
             if config["enabled"]:
-                self._runner(config).start()
+                runner.start()
         await self.background.resume(self.runners)
         await self.recovery.resume(self.runners)
 
@@ -369,113 +347,7 @@ class MCPService:
                 catalog,
             )
             self._connection_changed(runner.id)
-        parent = f"mcp_{runner.id}"
-        about = self.connections.get(runner.id, runner.config).get("description")
-        unavailable = MCP_MESSAGES["removed" if removed else "disabled"].format(
-            connection=runner.id
-        )
-
-        def target_fields(target: str) -> tuple[str, ...]:
-            entries, _fingerprint = lookup(catalog_entries(runner.id, runner.catalog, None), target)
-            return (
-                tuple(declared_parameters(arguments_schema(entries[0]))[0])
-                if len(entries) == 1
-                else ()
-            )
-
-        callbacks = self._published_callbacks.get(runner.id)
-        if callbacks is None or callbacks.runner is not runner:
-
-            def ready() -> bool:
-                return bool(self.connections.get(runner.id, {}).get("enabled"))
-
-            async def refresh(context: ToolContext) -> None:
-                admitted = await self._admit(runner.id, context, catalog_only=True)
-                if isinstance(admitted, dict):
-                    raise ValueError(admitted["error"]["message"])
-
-            async def background_tasks(
-                context: ToolContext, arguments: dict[str, Any]
-            ) -> dict[str, Any] | None:
-                return await self._background_tasks(runner.id, context, arguments)
-
-            callbacks = _PublishedCallbacks(
-                runner,
-                self._handler(runner),
-                browse_normalizer(parent, target_fields, lambda: float(runner.config["timeout"])),
-                ready,
-                refresh,
-                background_tasks,
-            )
-            self._published_callbacks[runner.id] = callbacks
-        declarations = [
-            {
-                "name": parent,
-                "description": self.catalogs.description(runner.id, about),
-                "summary": self.catalogs.summary(runner.id, about),
-                "parameters": self.catalogs.parameters(runner.id),
-                "handler": callbacks.handler,
-                "catalog_refresh": callbacks.refresh,
-                "background_tasks": callbacks.background_tasks,
-                "ready": callbacks.ready,
-                "readiness_hint": unavailable,
-                "parallel_safe": False,
-                "open_input_schema": True,
-                "requires_opt_in": True,
-                "argument_normalizer": callbacks.normalizer,
-                "display": connection_display(callbacks.normalizer),
-                "announce_changes": ["parameters.target"],
-                # Secret values leave the machine to this server only where allowed.
-                "secret_sinks": {"arguments": "external_tools"},
-            }
-        ]
-        remote_handlers: dict[str, Any] = {}
-        for tool in (catalog or {}).get("tools", []):
-            # Registry names contain only a short label and a hash. Keep the
-            # full remote name searchable even when it exceeds the summary limit.
-            name = tool["name"]
-            description = tool.get("description") or tool.get("title") or name
-            if len(name) > SUMMARY_CHARACTERS and name not in description:
-                description = f"{name}\n{description}"
-            parameters = tool["inputSchema"]
-            target = target_for("tool", name, tool)
-            handler = callbacks.remote_handlers.get(target)
-            if handler is None:
-                handler = self._handler(runner, name, copy.deepcopy(parameters))
-            remote_handlers[target] = handler
-            declarations.append(
-                {
-                    "name": remote_tool_name(runner.id, name),
-                    "summary": name[:SUMMARY_CHARACTERS].strip() or None,
-                    "description": description,
-                    "parameters": parameters,
-                    "handler": handler,
-                    "ready": callbacks.ready,
-                    "readiness_hint": unavailable,
-                    "parallel_safe": False,
-                    "open_input_schema": True,
-                    "deferred": True,
-                    "catalog_visible": False,
-                    "activation": "follows",
-                    "activation_source": parent,
-                    "secret_sinks": dict.fromkeys(
-                        declared_parameters(parameters)[0], "external_tools"
-                    ),
-                }
-            )
-        declarations.extend(
-            standard_tools(
-                self,
-                runner,
-                catalog,
-                callbacks.ready,
-                unavailable,
-                callbacks.ready(),
-                callbacks.standard_handlers,
-            )
-        )
-        self.api.operations.replace_tools(runner.id, declarations)
-        callbacks.remote_handlers = remote_handlers
+        publish_tools(self, runner, catalog, removed=removed)
 
     def _gone(self, connection: str) -> dict[str, Any] | None:
         """The failure for a call that finds the Extension stopped or *connection* removed.
@@ -585,57 +457,6 @@ class MCPService:
             await context.revalidate_permissions()
         return runner
 
-    def _handler(
-        self,
-        owner: ConnectionRunner,
-        remote: str | None = None,
-        schema: dict[str, Any] | None = None,
-    ) -> Any:
-        async def invoke(context: ToolContext, arguments: dict[str, Any]) -> dict[str, Any]:
-            # A management search can follow a settings change. A prepared
-            # invocation must keep its endpoint and input contract.
-            runner = await self._admit(
-                owner.id,
-                context,
-                management_action=arguments["action"] if remote is None else None,
-            )
-            if isinstance(runner, dict):
-                return runner
-            if remote is None:
-                try:
-                    return await self._browse(runner, context, arguments)
-                except ValueError as error:
-                    return tool_failure("mcp_request_failed", str(error))
-            current = next(
-                (tool for tool in runner.catalog.get("tools", []) if tool["name"] == remote),
-                None,
-            )
-            registered = self._registered(context.tool_name)
-            if (
-                runner is not owner
-                or registered is None
-                or registered.handler is not invoke
-                or current is None
-                or current["inputSchema"] != schema
-                or (
-                    context.input_contract is not None
-                    and context.input_contract.input_schema != schema
-                )
-            ):
-                return tool_failure(
-                    "mcp_tool_changed",
-                    MCP_MESSAGES["tool_changed"].format(tool=remote),
-                )
-            return await self._call(
-                runner,
-                context,
-                "tools/call",
-                {"name": remote, "arguments": arguments},
-                source=remote,
-            )
-
-        return invoke
-
     async def _allowed(self, context: ToolContext) -> tuple[str, ...]:
         host = self._host()
         agent = (
@@ -680,7 +501,7 @@ class MCPService:
             return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
         action = arguments["action"]
         if action in {"read", "cancel"}:
-            result = await self._result_action(runner, context, arguments)
+            result = await result_action(self, runner, context, arguments)
             assert result is not None
             return result
         if not runner.catalog or runner.state != "connected":
@@ -754,8 +575,8 @@ class MCPService:
                 return failure
             assert entry is not None
             source = entry["name"] if entry["kind"] == "tool" else None
-            return await self._present(
-                runner, context, describe_payload(entry, note), source=source
+            return await present(
+                self, runner, context, describe_payload(entry, note), source=source
             )
         failures = [outcome[3] for outcome in outcomes if outcome[3] is not None]
         if len(failures) == len(outcomes):
@@ -800,99 +621,7 @@ class MCPService:
         if arguments["action"] not in {"read", "status", "stop"} or not arguments.get("id"):
             return None
         action = "cancel" if arguments["action"] == "stop" else "read"
-        return await self._result_action(runner, context, {**arguments, "action": action})
-
-    async def _result_action(
-        self,
-        runner: ConnectionRunner,
-        context: ToolContext,
-        arguments: dict[str, Any],
-    ) -> dict[str, Any] | None:
-        """The shared Tool tries several groups. Only management reports a local miss."""
-        assert self.content is not None
-        shared = "id" in arguments
-        identifier = arguments["id" if shared else "result_id"]
-        cancel = arguments["action"] == "cancel"
-        try:
-            document = (
-                await self.background.load_result(identifier, context, runner.id)
-                if self.background is not None and not identifier.startswith("res_")
-                else None
-            )
-            if cancel and document is None:
-                if shared:
-                    return None
-                return tool_failure(
-                    "invalid_arguments",
-                    "No background call with this result_id is available in this Session.",
-                )
-            if document is None and self.recovery is not None and not identifier.startswith("res_"):
-                document = await self.recovery.load_result(identifier, context, runner.id)
-            if document is None:
-                document = await self.content.load_result(identifier, context, runner.id)
-        except ValueError as error:
-            return None if shared else tool_failure("invalid_arguments", str(error))
-        source = document.get("source_tool")
-        if document.get("source"):
-            source = remote_tool_name(runner.id, document["source"])
-        group = f"mcp_{runner.id}"
-        required_tools = document.get("required_tools", ())
-        saved_payload = document["payload"]
-
-        async def permitted() -> bool:
-            # Management dispatches the connection itself. A shared read also
-            # needs its source in the current Run's actual dispatch allowlist.
-            await context.revalidate_permissions()
-            allowed = (
-                await self._catalog_access(context) if shared else await self._allowed(context)
-            )
-            if any(name not in allowed for name in required_tools):
-                return False
-            if source == standard_tool_name(runner.id, "catalog", {}) and (
-                permitted_catalog(runner.id, saved_payload, allowed) is not saved_payload
-            ):
-                return False
-            if shared and (
-                not source
-                or not context.can_call("background_tasks")
-                or not context.can_call(group)
-                or not context.can_call(source)
-            ):
-                return False
-            return (
-                self.runners.get(runner.id) is runner
-                and self.connections.get(runner.id, {}).get("enabled", False)
-                and group in allowed
-                and (not source or source in allowed)
-            )
-
-        if not await permitted():
-            return (
-                None if shared else tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
-            )
-        if cancel:
-            assert self.background is not None
-            return await self.background.cancel(identifier)
-        try:
-            document = {
-                **document,
-                "payload": await self.content.protect(document["payload"], context),
-            }
-            page = await run_tool_worker(
-                self.content.read_result, document, arguments, programmatic=context.programmatic
-            )
-            result = tool_success(page)
-        except OverflowError:
-            result = result_too_large()
-        except ValueError as error:
-            result = tool_failure("invalid_arguments", str(error))
-        # Masking and selecting a page run asynchronously. A revocation during
-        # either must apply even to error messages describing the saved fields.
-        if not await permitted():
-            return (
-                None if shared else tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
-            )
-        return result
+        return await result_action(self, runner, context, {**arguments, "action": action})
 
     def _not_sent(self, runner: ConnectionRunner, error: Exception) -> dict[str, Any]:
         """The failure for a request that never ran: refused by the server, or not sent."""
@@ -1022,9 +751,9 @@ class MCPService:
             # A saved reply needs no connection. Its caller retries an ``OSError``.
             payload = await invocation
             try:
-                return await self._present(runner, context, payload, source=arguments.get("name"))
+                return await present(self, runner, context, payload, source=arguments.get("name"))
             except ValueError as error:
-                return self._result_unavailable(runner, error)
+                return result_unavailable(self, runner, error)
         return await self._complete_call(
             runner, context, "tools/call", invocation, source=arguments.get("name")
         )
@@ -1075,7 +804,7 @@ class MCPService:
                 return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
             return self._not_sent(runner, error)
         except InvalidToolResultError as error:
-            return await self._invalid_result(runner, context, error, source=source)
+            return await invalid_result(self, runner, context, error, source=source)
         except SubscriptionEndedError as error:
             return tool_failure("mcp_subscription_ended", str(error), retryable=False)
         except TaskEndedError as error:
@@ -1098,250 +827,9 @@ class MCPService:
                 if context.tool_name not in allowed:
                     return tool_failure("mcp_access_denied", MCP_MESSAGES["access_denied"])
                 payload = permitted_catalog(runner.id, payload, allowed)
-            return await self._present(runner, context, payload, source=source)
+            return await present(self, runner, context, payload, source=source)
         except (ValueError, OSError) as error:
-            return self._result_unavailable(runner, error)
-
-    def _result_unavailable(
-        self, connection: ConnectionRunner | str, error: Exception
-    ) -> dict[str, Any]:
-        """The failure for an answer vBot received but could not save or prepare."""
-        runner = self.runners.get(connection) if isinstance(connection, str) else connection
-        # A removed connection leaves nothing to redact its credentials with.
-        detail = runner.safe_error(error) if runner is not None else type(error).__name__
-        self.api.logger.warning(
-            "MCP result preparation failed (connection=%s): %s",
-            connection if isinstance(connection, str) else connection.id,
-            detail,
-        )
-        return tool_failure(
-            "mcp_result_unavailable", MCP_MESSAGES["result_unavailable"].format(detail=detail)
-        )
-
-    async def _invalid_result(
-        self,
-        runner: ConnectionRunner,
-        context: ToolContext,
-        error: InvalidToolResultError,
-        *,
-        source: str | None,
-    ) -> dict[str, Any]:
-        """The failure for a Tool whose result fails the output schema it declares."""
-        assert self.content is not None
-        try:
-            text, artifacts = await self.content.error_report(
-                error.payload, context, runner.id, source=source
-            )
-        except (ValueError, OSError) as failure:
-            return self._result_unavailable(runner, failure)
-        return tool_failure(
-            "mcp_invalid_result",
-            MCP_MESSAGES["invalid_result"].format(
-                tool=source or "operation",
-                problem=error.problem,
-                text=text,
-                connection=runner.id,
-            ),
-            artifacts=artifacts,
-        )
-
-    async def _present(
-        self,
-        runner: ConnectionRunner | str,
-        context: ToolContext,
-        payload: dict[str, Any],
-        *,
-        source: str | None = None,
-    ) -> dict[str, Any]:
-        connection = runner if isinstance(runner, str) else runner.id
-        if self.content is None:
-            raise RuntimeError("MCP content store was not initialized")
-        if payload.get("isError"):
-            text, artifacts = await self.content.error_report(
-                payload, context, connection, source=source
-            )
-            return tool_failure(
-                "mcp_tool_error",
-                MCP_MESSAGES["tool_error"].format(
-                    item=f"tool {source}" if source else "operation", text=text
-                ),
-                artifacts=artifacts,
-            )
-        result, artifacts = await self.content.present(payload, context, connection, source=source)
-        return tool_success(result, artifacts=artifacts)
-
-    async def _save(
-        self,
-        value: dict[str, Any],
-        *,
-        replace: bool = True,
-        credentials: dict[str, str | None] | None = None,
-        base: dict[str, Any] | None | EllipsisType = ...,
-    ) -> dict[str, Any]:
-        config = validate_connection(value)
-        if base is not ... and base is not None:
-            base = validate_connection(base)
-        identifier = config["id"]
-        return await self._change_connection(
-            identifier,
-            lambda: self._save_connection(
-                config, replace=replace, credentials=credentials, base=base
-            ),
-        )
-
-    async def _save_connection(
-        self,
-        config: dict[str, Any],
-        *,
-        replace: bool,
-        credentials: dict[str, str | None] | None,
-        base: dict[str, Any] | None | EllipsisType,
-    ) -> dict[str, Any]:
-        identifier = config["id"]
-        async with self._lock:
-            previous = self.connections.get(identifier)
-            if base is not ... and previous != base:
-                raise SettingsConflictError((f"MCP connection {identifier}",))
-            if not replace and identifier in self._occupied_ids():
-                raise ValueError(f"MCP connection {identifier} already exists")
-            if previous is None and self.recovery is not None:
-                # Removal persists first. A crash or failed purge can leave
-                # old task records under an otherwise vacant connection id.
-                await self.recovery.stop_connection(identifier, remove=True)
-            # Import credentials belong to the admitted connection save.
-            # A competing import that loses this id must leave them alone.
-            if credentials:
-                self._check_import_credentials(credentials)
-            written: dict[str, str] = {}
-            saving = False
-            try:
-                for name, secret in (credentials or {}).items():
-                    if secret:
-                        # The write can commit before live publication fails.
-                        written[name] = secret
-                        if not await self._host().set_credential_async(name, secret, expected=""):
-                            del written[name]
-                            raise _import_credential_conflict(name)
-                saving = True
-                await self._store_connections({**self.connections, identifier: config})
-            except BaseException:
-                if written:
-                    await self._rollback_import_credentials(written, check_saved=saving)
-                raise
-        runner = self.runners.get(identifier)
-        if (
-            runner is not None
-            and previous is not None
-            and _without_description(previous) == _without_description(config)
-        ):
-            # Only the description changed: republish it and keep the connection.
-            runner.config = config
-            self._publish(runner, runner.catalog or None, remembered=True)
-        else:
-            await self._stop(identifier)
-            if previous is not None and _signs_in_elsewhere(previous, config):
-                await self.management._forget_sign_in(identifier)
-            # A disabled connection keeps its connection Tool, not ready.
-            runner = self._runner(config)
-            if config["enabled"]:
-                runner.start()
-        if self.recovery is not None:
-            await self.recovery.resume(self.runners)
-        self.api.logger.info("MCP connection configured (connection=%s)", identifier)
-        return self.management._status(identifier)
-
-    def _occupied_ids(self) -> set[str]:
-        rejected = self.store.rejected_ids if self.store is not None else set()
-        return self.connections.keys() | rejected
-
-    def _check_import_credentials(
-        self, generated: Iterable[str], *, references: Iterable[str] = ()
-    ) -> None:
-        """Only explicit references may share a credential."""
-        used = _connection_credential_keys(self.connections.values())
-        used.update(credential_name_key(name) for name in references)
-        host = self._host()
-        for name in generated:
-            key = credential_name_key(name)
-            if key in used or host.resolve_credential(name):
-                raise _import_credential_conflict(name)
-            used.add(key)
-
-    async def _rollback_import_credentials(
-        self, written: dict[str, str], *, check_saved: bool
-    ) -> None:
-        """Clear only newly written, unreferenced values after a failed import save."""
-        records = self.connections
-        if check_saved:
-            # A worker may have committed before raising or propagating cancellation.
-            # The durable references decide which credentials must be retained.
-            assert self.store is not None
-            try:
-                records = await run_tool_worker(self.store.load)
-            except Exception as error:
-                self.api.logger.warning(
-                    "MCP import credentials kept: saved connections could not be checked "
-                    "(error_type=%s)",
-                    type(error).__name__,
-                )
-                return
-        used = _connection_credential_keys(records.values())
-        for name, secret in written.items():
-            try:
-                if credential_name_key(name) not in used:
-                    await self._host().set_credential_async(name, "", expected=secret)
-            except Exception as error:
-                self.api.logger.warning(
-                    "MCP unused import credential could not be cleared (error_type=%s)",
-                    type(error).__name__,
-                )
-
-    async def _mutate(self, operation: str, original: dict[str, Any]) -> dict[str, Any]:
-        identifier = original["id"]
-        return await self._change_connection(
-            identifier, lambda: self._mutate_connection(operation, identifier)
-        )
-
-    async def _mutate_connection(self, operation: str, identifier: str) -> dict[str, Any]:
-        async with self._lock:
-            config = copy.deepcopy(self._connection(identifier))
-            records = dict(self.connections)
-            if operation == "remove":
-                records.pop(identifier)
-            elif operation in {"enable", "disable"}:
-                config["enabled"] = operation == "enable"
-                records[identifier] = config
-            await self._store_connections(records)
-        if operation == "remove":
-            # Closing can yield while the old Tools are still registered.
-            # Publish the actual refusal before any concurrent call sees them.
-            runner = self.runners.get(identifier)
-            if runner is not None:
-                self._publish(runner, runner.catalog or None, remembered=True)
-            self.catalogs.forget(identifier)
-            await self._stop(identifier)
-            await self.management._forget_sign_in(identifier)
-        elif operation == "disable":
-            # Its Tools stay registered but not ready, so the Agent no longer
-            # sees them and naming one says the connection is disabled.
-            await self._replace_runner(identifier, config)
-        else:
-            runner = self._runner(config)
-            # Disabling created this runner with the disabled configuration.
-            runner.config = config
-            # Republished, its Tools no longer say the connection is disabled.
-            self._publish(runner, runner.catalog or None, remembered=True)
-            runner.start()
-        if self.recovery is not None:
-            await self.recovery.resume(self.runners)
-        self.api.logger.info(
-            "MCP connection updated (connection=%s operation=%s)", identifier, operation
-        )
-        return (
-            {"id": identifier, "removed": True}
-            if operation == "remove"
-            else self.management._status(identifier)
-        )
+            return result_unavailable(self, runner, error)
 
     async def _store_connections(self, records: dict[str, dict[str, Any]]) -> None:
         """Save *records* and make them the current connections; the caller holds ``_lock``."""
@@ -1399,32 +887,6 @@ class MCPService:
         finally:
             if not self._closing:
                 self.api.operations.replace_tools(identifier, [])
-
-
-def _connection_credential_keys(configs: Iterable[dict[str, Any]]) -> set[str]:
-    return {credential_name_key(name) for config in configs for name in _credential_names(config)}
-
-
-def _import_credential_conflict(name: str) -> ValueError:
-    return ValueError(
-        f"MCP import credential {name} is already in use; choose a different connection id"
-    )
-
-
-def _without_description(config: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in config.items() if key != "description"}
-
-
-def _signs_in_elsewhere(previous: dict[str, Any], config: dict[str, Any]) -> bool:
-    """Whether a sign-in stored for *previous* no longer belongs to *config*."""
-    return (
-        not config.get("oauth")
-        or any(previous.get(key) != config.get(key) for key in ("url", "oauth_client_id"))
-        or (
-            not config.get("oauth_client_id")
-            and previous.get("oauth_client_metadata_url") != config.get("oauth_client_metadata_url")
-        )
-    )
 
 
 def register(api: ExtensionAPI) -> None:

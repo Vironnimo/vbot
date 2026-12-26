@@ -25,6 +25,7 @@ from ._discovery import (
     standard_tool_name,
     target_for,
 )
+from ._results import present
 from ._views import compact
 
 if TYPE_CHECKING:
@@ -279,8 +280,8 @@ def _handler(
             return result
         if kind == "resource":
             if "uri" not in arguments:
-                return await service._present(
-                    runner, context, _resource_page(runner.catalog, arguments)
+                return await present(
+                    service, runner, context, _resource_page(runner.catalog, arguments)
                 )
             if len(arguments) != 1:
                 return tool_failure(
@@ -288,7 +289,7 @@ def _handler(
                     "Use uri alone to read a resource, or omit it to list resources.",
                 )
         if name == "guidance":
-            return await service._present(runner, context, connection_details(runner.catalog))
+            return await present(service, runner, context, connection_details(runner.catalog))
         return await service._call(runner, context, name, arguments)
 
     return invoke

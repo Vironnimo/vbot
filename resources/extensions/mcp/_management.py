@@ -25,6 +25,13 @@ from core.tools.tools import ToolContext, run_tool_worker
 from core.utils.config import VBOT_ROOT
 from core.utils.ids import new_id
 
+from ._connection_changes import (
+    _credential_names,
+    check_import_credentials,
+    mutate_connection,
+    occupied_ids,
+    save_connection,
+)
 from ._connectors import ConnectorCatalog, load_connectors
 from ._definitions import MAX_FINISHED_JOBS, MCP_OPERATIONS, MCP_PARAMETERS, SEARCH_PAGE_SIZE
 from ._discovery import (
@@ -440,17 +447,6 @@ async def invoke_for_agent(
     return await registry.dispatch(context, handler_arguments, allowed)
 
 
-def _credential_names(config: dict[str, Any]) -> set[str]:
-    """The credentials *config* references: variables, headers and an OAuth client secret."""
-    names = {
-        *config.get("credential_environment", {}).values(),
-        *config.get("credential_headers", {}).values(),
-    }
-    if config.get("oauth_client_secret"):
-        names.add(config["oauth_client_secret"])
-    return names
-
-
 def _inspection_page(
     identifier: str,
     catalog: dict[str, Any],
@@ -575,8 +571,8 @@ class ConnectionManagement:
         if operation == "cancel-job":
             return await self._service.jobs.cancel(arguments["job_id"])
         if operation == "save":
-            return await self._service._save(
-                arguments["connection"], base=arguments.get("base", ...)
+            return await save_connection(
+                self._service, arguments["connection"], base=arguments.get("base", ...)
             )
         if operation == "import":
             return await self._import(arguments)
@@ -601,7 +597,7 @@ class ConnectionManagement:
         if operation == "inspect":
             return await self._inspect(identifier, arguments)
         if operation in {"enable", "disable", "remove"}:
-            return await self._service._mutate(operation, config)
+            return await mutate_connection(self._service, operation, config)
         return await self._service._change_connection(
             identifier, lambda: self._manage_connection(operation, identifier, arguments)
         )
@@ -773,12 +769,13 @@ class ConnectionManagement:
                     references.add(credential.name)
                 else:
                     generated.append(credential.name)
-        self._service._check_import_credentials(generated, references=references)
+        check_import_credentials(self._service, generated, references=references)
         imported = []
         for draft, item in chosen:
             connection = {**draft.connection, "enabled": item["enabled"]}
             imported.append(
-                await self._service._save(
+                await save_connection(
+                    self._service,
                     connection,
                     replace=False,
                     credentials={
@@ -824,7 +821,7 @@ class ConnectionManagement:
             }
             for credential in draft.credentials
         ]
-        conflict = draft.id in self._service._occupied_ids()
+        conflict = draft.id in occupied_ids(self._service)
         complete = all(item["state"] != "missing" for item in credentials)
         return {
             "name": draft.name,
@@ -849,6 +846,6 @@ class ConnectionManagement:
         connection = catalog.connection(
             arguments["entry"],
             read_only=arguments.get("read_only", False),
-            taken=self._service._occupied_ids(),
+            taken=occupied_ids(self._service),
         )
-        return await self._service._save(connection, replace=False)
+        return await save_connection(self._service, connection, replace=False)
