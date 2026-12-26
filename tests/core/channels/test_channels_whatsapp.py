@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -270,6 +271,35 @@ async def test_whatsapp_setup_refuses_an_enabled_channel(
             await service.setup_whatsapp("wa")
         assert "setup" not in await service.whatsapp_status("wa")
         install.assert_not_awaited()
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize("readable", [True, False])
+async def test_whatsapp_reset_retires_old_credentials_before_starting_the_adapter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    readable: bool,
+) -> None:
+    service, start = await whatsapp_service(tmp_path, monkeypatch)
+    monkeypatch.setattr("core.channels._whatsapp_setup.bridge_ready", lambda _: True)
+    directory = tmp_path / "channels" / "wa" / "whatsapp"
+    auth = directory / "auth"
+    auth.mkdir(parents=True)
+    (auth / "creds.json").write_text("{}")
+    try:
+        if readable:
+            await service.pair_whatsapp("wa", reset=True)
+            assert not auth.exists()
+            assert len(list(directory.glob("revoked_*/creds.json"))) == 1
+            start.assert_called_once()
+        else:
+            deny_access(directory)
+            with pytest.raises(ChannelError):
+                await service.pair_whatsapp("wa", reset=True)
+            start.assert_not_called()
+            assert not (await service.get_channel("wa")).enabled
     finally:
         await service.aclose()
 
