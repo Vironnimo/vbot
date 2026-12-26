@@ -75,13 +75,27 @@ async def test_agent_roster_hides_helpers_but_retains_explicit_conversation_targ
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("partial", ["agent", "project", None])
+@pytest.mark.parametrize(
+    ("partial", "ssh", "picker"),
+    [
+        ("agent", False, True),
+        ("project", False, True),
+        ("team", False, True),
+        ("team", True, False),
+        ("agent", True, True),
+        (None, False, False),
+    ],
+)
 async def test_bootstrap_only_selects_a_single_agent_from_a_complete_roster(
     partial: str | None,
+    ssh: bool,
+    picker: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agents: JsonObject = {"agents": [{"id": "main"}]}
-    projects: JsonObject = {"projects": []}
+    projects: JsonObject = {
+        "projects": [{"project_id": "demo", "scan": None if partial == "team" else {"team": []}}]
+    }
     if partial == "agent":
         agents["complete"] = False
     if partial == "project":
@@ -93,12 +107,16 @@ async def test_bootstrap_only_selects_a_single_agent_from_a_complete_roster(
         push_screen_wait=AsyncMock(return_value=None),
     )
     controller = conversation_module.ConversationController(
-        cast(ConversationApp, app), agent=None, session=None, project=None
+        cast(ConversationApp, app),
+        agent=None,
+        session=None,
+        project=None,
+        ssh_directory={"host": "example", "path": "/repo"} if ssh else None,
     )
     opened = AsyncMock()
     monkeypatch.setattr(controller, "open", opened)
     await controller.bootstrap()
-    if partial:
+    if picker:
         app.push_screen_wait.assert_awaited_once()
         assert app.push_screen_wait.await_args.args[0].choices == [("main · main", "main")]
         opened.assert_not_awaited()

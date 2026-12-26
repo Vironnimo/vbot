@@ -71,6 +71,7 @@ class ConversationController:
         self.stream_path: str | None = None
         self.connected = False
         self.loading_views: set[int] = set()
+        self._agents_complete = False
         self.roster_loaded = False
         self.retry_bootstrap = False
         self._roster_revision = 0
@@ -91,17 +92,16 @@ class ConversationController:
                 raise
         agent = self.initial_agent
         if agent is None:
-            available = (
-                [entry for entry in self.roster if "@" not in entry[1]]
-                if self.initial_ssh is not None
-                else self.roster
-            )
-            if self.roster_loaded and len(available) == 1:
+            if self.initial_ssh is not None:
+                available = [entry for entry in self.roster if "@" not in entry[1]]
+                complete = self._agents_complete
+            else:
+                available = self.roster
+                complete = self.roster_loaded
+            if complete and len(available) == 1:
                 agent = available[0][1]
             else:
-                title = (
-                    "Choose an Agent" if self.roster_loaded else "Choose an Agent · partial list"
-                )
+                title = "Choose an Agent" if complete else "Choose an Agent · partial list"
                 agent = await self.app.push_screen_wait(Picker(title, available))
         if agent:
             session = self.initial_session
@@ -141,23 +141,22 @@ class ConversationController:
                 if agents is None and projects is None:
                     raise ClientError("No Agent or Project list could be loaded.")
                 self._replace_roster(agents or {}, projects or {})
-                self.roster_loaded = (
-                    agents is not None
-                    and isinstance(agents.get("agents"), list)
-                    and agents.get("complete", True) is True
-                    and projects is not None
-                    and isinstance(projects.get("projects"), list)
-                    and projects.get("incomplete", False) is False
-                )
                 return
 
     def invalidate_roster(self) -> None:
         self._roster_revision += 1
+        self._agents_complete = False
         self.roster_loaded = False
 
     def _replace_roster(self, agents: JsonObject, projects: JsonObject) -> None:
         previous_agents = self.agents
-        self.agents = _identified_rows(agents.get("agents"), "id")
+        agent_rows = agents.get("agents")
+        self.agents = _identified_rows(agent_rows, "id")
+        self._agents_complete = (
+            isinstance(agent_rows, list)
+            and len(self.agents) == len(agent_rows)
+            and agents.get("complete", True) is True
+        )
         self.projects = []
         self.roster = []
         for row in self.agents:
@@ -168,10 +167,15 @@ class ConversationController:
                 and placement.get("kind", "chat") == "chat"
             ):
                 self.roster.append((f"{row.get('name', row['id'])} · {row['id']}", row["id"]))
-        for project in _identified_rows(projects.get("projects"), "project_id"):
+        project_rows = projects.get("projects")
+        teams_complete = True
+        for project in _identified_rows(project_rows, "project_id"):
             scan = project.get("scan")
             scan = scan if isinstance(scan, dict) else {}
-            team = _identified_rows(scan.get("team"), "agent_id")
+            members = scan.get("team")
+            team = _identified_rows(members, "agent_id")
+            if not isinstance(members, list) or len(members) != len(team):
+                teams_complete = False
             self.projects.append({**project, "scan": {**scan, "team": team}})
             for member in team:
                 if member.get("available", True):
@@ -179,6 +183,13 @@ class ConversationController:
                     self.roster.append(
                         (f"{member.get('display_name', member['agent_id'])} · {address}", address)
                     )
+        self.roster_loaded = (
+            self._agents_complete
+            and isinstance(project_rows, list)
+            and len(self.projects) == len(project_rows)
+            and projects.get("incomplete", False) is False
+            and teams_complete
+        )
         # A resource event can reload file suggestions against the previous
         # default Project before this roster read completes.
         if _default_projects(previous_agents) != _default_projects(self.agents):
