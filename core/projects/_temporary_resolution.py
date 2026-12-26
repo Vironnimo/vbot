@@ -150,9 +150,7 @@ class TemporaryResolution:
             model = config.model
         else:
             try:
-                model = self._owner._resolve_model_or_raise(
-                    profile, project, AgentDefaults.from_dict(self._owner._global_agent_defaults())
-                )
+                model = self._owner._effective.resolve_model(profile, project, defaults)
             except AgentResolutionError:
                 # The participant's own Model stands in for an unusable wish.
                 model = config.model

@@ -19,7 +19,6 @@ The duplicate-cwd guard lives here: two projects may not point at the same repo
 
 from __future__ import annotations
 
-import asyncio
 import builtins
 import os
 import shutil
@@ -30,7 +29,7 @@ from contextlib import (
     contextmanager,
     nullcontext,
 )
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from threading import Lock, RLock
 from typing import TYPE_CHECKING, Any
@@ -38,36 +37,22 @@ from weakref import WeakValueDictionary
 
 from core.computers.ssh import SshDirectory
 from core.config_validation import (
-    JsonConfigValidationError,
     JsonObject,
-    JsonValidationReport,
     ValidatedConfigFiles,
-    decode_json_document_for_update,
-    format_report_diagnostics,
 )
 from core.database import SnapshotBarrier
 from core.json_documents import (
     JsonDocumentWriteError,
     document_change,
-    document_version_state,
-    preserve_unknown_fields,
     write_json_document,
 )
 from core.projects._memory_access import ProjectMemoryAccess
 from core.projects._order import (
-    PROJECT_ORDER_FILENAME,
-    InvalidProjectOrderError,
     ProjectListResult,
-    ProjectOrder,
-    ProjectOrderConflictError,
-    load_project_order,
-    write_project_order,
 )
 from core.projects._ssh_repository import SshProjectSources, require_source_access
-from core.projects.conversion import converted_project_document, is_convertible_project_version
 from core.projects.paths import cwd_identity_key
 from core.projects.projects import (
-    PROJECT_FORMAT_VERSION,
     InvalidProjectIdError,
     Project,
     ProjectAlreadyExistsError,
@@ -78,7 +63,6 @@ from core.projects.projects import (
     project_config_fields,
     project_format,
     project_from_dict,
-    validate_project_data,
 )
 from core.settings import (
     is_valid_project_id,
@@ -88,20 +72,25 @@ from core.utils.atomic import atomic_write_bytes
 from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.ids import has_id_entry, is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
-from core.utils.ssh_authority import matches_working_directory, ssh_work_authority
-from core.utils.timestamps import parse_timestamp, utc_now_timestamp
+from core.utils.timestamps import utc_now_timestamp
 from core.utils.tree_move import move_tree
-from core.utils.user_order import apply_order, reorder_state, validated_reorder_request
-from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
+
+from . import _archived_anchor
+from ._archived_anchor import ArchivedProjectPayload as ArchivedProjectPayload
+from ._catalog import (
+    _PROJECT_CONFIG_FILENAME,
+    _PROJECTS_DIRNAME,
+    _read_current,
+    _repository_binding,
+)
+from ._catalog import ProjectCatalog as _ProjectCatalog
+from ._catalog import RepositoryBinding as RepositoryBinding
 
 if TYPE_CHECKING:
     from core.sessions import ChatSessionManager
     from core.skills.skills import SkillScan
 
 _LOGGER = get_logger("projects")
-
-_PROJECT_CONFIG_FILENAME = "project.json"
-_PROJECTS_DIRNAME = "projects"
 
 
 def _validate_project_id(project_id: str) -> str:
@@ -130,81 +119,8 @@ def _reject_reserved_project_id(project_id: str) -> None:
         raise InvalidProjectIdError(reserved_name_message("Project id", project_id))
 
 
-@dataclass(frozen=True)
-class ArchivedProjectPayload:
-    """An archived Anchor as read from its payload: the Project, or why it cannot return.
-
-    ``problem`` is ``payload_missing``, ``payload_invalid``, ``older_format`` or
-    ``newer_format``.
-    """
-
-    project: Project | None
-    problem: str | None = None
-    format_version: int | None = None
-
-
-def _read_restore_config(path: Path, raw: Any) -> tuple[Project, JsonObject | None]:
-    """Validate a configuration, using the converter for an older archive."""
-    converted = converted_project_document(raw)
-    data = raw if converted is None else converted
-    report = JsonValidationReport(path, True, tuple(validate_project_data(data)))
-    if not report.ok:
-        details = "; ".join(format_report_diagnostics(report))
-        raise ProjectError(f"{path}: {details}")
-    return project_from_dict(project_config_fields(data)), converted
-
-
-def _write_restore_config(path: Path, project: Project, converted: JsonObject | None) -> None:
-    fmt = project_format()
-    body = project.to_dict()
-    if converted is not None:
-        # Its source was validated in memory. Preserve converted data from that
-        # document, since the normal writer cannot merge from an older format.
-        body = preserve_unknown_fields(converted, body, fmt.shape)
-    try:
-        write_json_document(path, body, fmt, reset=converted is not None)
-    except JsonDocumentWriteError as error:
-        raise ProjectError(str(error)) from error
-
-
-@dataclass
-class _CatalogSnapshot:
-    order: ProjectOrder | None
-    documents: list[tuple[Path, JsonObject]]
-    unavailable: OSError | ProjectError | None = None
-    revision: int = 0
-
-
-def _read_current[Result](
-    revision: Callable[[], int], read: Callable[[], Result]
-) -> tuple[Result, int]:
-    """Retry a document read, including transient errors, if its owner published meanwhile."""
-    while True:
-        before = revision()
-        try:
-            result = read()
-        except OSError, ProjectError:
-            if revision() == before:
-                raise
-        else:
-            if revision() == before:
-                return result, before
-
-
-type RepositoryBinding = tuple[str, SshDirectory | None]
-
-
 class ProjectRepositoryChangedError(Exception):
     """The submitted operation needs admission on a different repository."""
-
-
-_CATALOG_READS = BoundedWorkerPool(name="project-catalog", max_workers=2, daemon=True)
-_LEGACY_SOURCES = OwnerWorkerPools[str](name="project-legacy-sources", max_workers=1)
-
-
-def _repository_binding(document: JsonObject) -> RepositoryBinding:
-    remote = document.get("ssh_directory")
-    return document["cwd"], SshDirectory.from_dict(remote) if remote is not None else None
 
 
 class ProjectStore:
@@ -235,8 +151,7 @@ class ProjectStore:
         self._snapshot_barrier = (
             snapshot_barrier if snapshot_barrier is not None else SnapshotBarrier()
         )
-        # The last invalid-order message, so a broken ``order.json`` warns once.
-        self._reported_order_error: str | None = None
+        self._catalog = _ProjectCatalog(self)
 
     def close(self) -> None:
         self.ssh_sources.close()
@@ -438,8 +353,7 @@ class ProjectStore:
 
     def local_project_cwds(self) -> builtins.list[str]:
         """Local repository roots from the Anchors alone, including legacy Projects."""
-        snapshot = self._catalog_snapshot(allow_partial=True, include_order=False)
-        return [data["cwd"] for _, data in snapshot.documents if "ssh_directory" not in data]
+        return self._catalog.local_project_cwds()
 
     def list_with_order(self, *, allow_partial: bool = False) -> ProjectListResult:
         """Return all persisted projects in the user's order, with that order's revision.
@@ -451,8 +365,7 @@ class ProjectStore:
         propagate unless a read-only caller accepts a partial list and another
         Anchor can be read. An unavailable catalog still fails as such.
         """
-        snapshot = self._catalog_snapshot(allow_partial=allow_partial)
-        return self._catalog_projects(snapshot, allow_partial=allow_partial)
+        return self._catalog.list_with_order(allow_partial=allow_partial)
 
     async def read_catalog_projection[Result](
         self,
@@ -461,62 +374,7 @@ class ProjectStore:
         allow_partial: bool = False,
     ) -> Result:
         """Render visible Anchors and discard stale rows after a concurrent edit or rebind."""
-        snapshot = await _CATALOG_READS.run(self._catalog_snapshot, allow_partial=allow_partial)
-        while True:
-            listing = await self._visible_catalog(snapshot, allow_partial=allow_partial)
-            result = await render(listing)
-            current = await _CATALOG_READS.run(self._catalog_snapshot, allow_partial=allow_partial)
-            if (
-                snapshot.order == current.order
-                and snapshot.documents == current.documents
-                and (snapshot.unavailable is None) == (current.unavailable is None)
-            ):
-                return result
-            snapshot = current
-
-    async def _visible_catalog(
-        self, snapshot: _CatalogSnapshot, *, allow_partial: bool
-    ) -> ProjectListResult:
-        """Only legacy local Sources need repository I/O during Anchor materialization."""
-        authority = ssh_work_authority()
-        documents = [
-            (path, data)
-            for path, data in snapshot.documents
-            if matches_working_directory(authority, _repository_binding(data)[1])
-        ]
-        legacy = [
-            (index, path, data)
-            for index, (path, data) in enumerate(documents)
-            if "sources" not in data and "ssh_directory" not in data
-        ]
-        results = await asyncio.gather(
-            *(
-                _LEGACY_SOURCES.for_owner(os.path.normcase(data["cwd"])).run(
-                    project_config_fields, data
-                )
-                for _, _, data in legacy
-            ),
-            return_exceptions=True,
-        )
-        invalid: set[Path] = set()
-        unavailable = snapshot.unavailable
-        for (index, path, _), result in zip(legacy, results, strict=True):
-            if isinstance(result, (OSError, ProjectError)):
-                if self._skip_catalog_error(path, result, allow_partial):
-                    unavailable = result
-                invalid.add(path)
-            elif isinstance(result, BaseException):
-                raise result
-            else:
-                documents[index] = (path, result)
-        prepared = replace(
-            snapshot,
-            documents=[item for item in documents if item[0] not in invalid],
-            unavailable=unavailable,
-        )
-        return await _CATALOG_READS.run(
-            self._catalog_projects, prepared, allow_partial=allow_partial
-        )
+        return await self._catalog.read_catalog_projection(render, allow_partial=allow_partial)
 
     def reorder(
         self, project_ids: builtins.list[str], *, expected_revision: int
@@ -526,140 +384,7 @@ class ProjectStore:
         ``project_ids`` must name exactly the registered Projects. Repeating the
         current order changes nothing and needs no current revision.
         """
-        try:
-            project_ids = validated_reorder_request(
-                project_ids, expected_revision, ids_field="project_ids"
-            )
-        except ValueError as error:
-            raise InvalidProjectOrderError(str(error)) from error
-        with self._catalog_change(for_reorder=True) as current:
-            current_ids = [project.project_id for project in current.projects]
-            state = reorder_state(
-                project_ids,
-                current_ids,
-                expected_revision=expected_revision,
-                current_revision=current.order_revision,
-            )
-            if state == "membership_conflict":
-                raise ProjectOrderConflictError(
-                    "The Project list changed; reload it before reordering",
-                    current_revision=current.order_revision,
-                )
-            if state == "unchanged":
-                return current
-            if state == "revision_conflict":
-                raise ProjectOrderConflictError(
-                    "The Project order changed; reload it before reordering",
-                    current_revision=current.order_revision,
-                )
-            order = ProjectOrder(
-                project_ids=tuple(project_ids), revision=current.order_revision + 1
-            )
-            try:
-                with self._publication():
-                    write_project_order(self._order_path(), order)
-            except JsonDocumentWriteError as error:
-                raise ProjectError(str(error)) from error
-            self._reported_order_error = None
-            by_id = {project.project_id: project for project in current.projects}
-            return ProjectListResult(
-                projects=tuple(by_id[project_id] for project_id in project_ids),
-                order_revision=order.revision,
-                order_changed=True,
-            )
-
-    def _catalog_snapshot(
-        self, *, allow_partial: bool = False, include_order: bool = True, for_reorder: bool = False
-    ) -> _CatalogSnapshot:
-        """Read a consistent catalog without holding the writer lock during file I/O."""
-
-        def read() -> _CatalogSnapshot:
-            order = self._load_order(for_reorder=for_reorder) if include_order else None
-            result = _CatalogSnapshot(order, [])
-            projects_dir = self._data_dir / _PROJECTS_DIRNAME
-            if not is_dir_strict(projects_dir):
-                return result
-            for project_dir in sorted(projects_dir.iterdir()):
-                config_path = project_dir / _PROJECT_CONFIG_FILENAME
-                try:
-                    if is_dir_strict(project_dir) and is_file_strict(config_path):
-                        result.documents.append((config_path, self._read_document(config_path)))
-                except (OSError, ProjectError) as error:
-                    if self._skip_catalog_error(config_path, error, allow_partial):
-                        result.unavailable = error
-            return result
-
-        def revision() -> int:
-            with self._write_lock:
-                return self._catalog_revision
-
-        snapshot, captured = _read_current(revision, read)
-        snapshot.revision = captured
-        return snapshot
-
-    @staticmethod
-    def _skip_catalog_error(path: Path, error: OSError | ProjectError, allow_partial: bool) -> bool:
-        unavailable = isinstance(error, OSError) or (
-            isinstance(error.__cause__, JsonConfigValidationError)
-            and isinstance(error.__cause__.__cause__, OSError)
-        )
-        if unavailable and not allow_partial:
-            raise error
-        _LOGGER.warning("Skipping invalid project config %s: %s", path, error)
-        return unavailable
-
-    def _catalog_projects(
-        self, snapshot: _CatalogSnapshot, *, allow_partial: bool = False
-    ) -> ProjectListResult:
-        projects: list[Project] = []
-        unavailable = snapshot.unavailable
-        for path, data in snapshot.documents:
-            try:
-                projects.append(self._project_from_document(data))
-            except (OSError, ProjectError) as error:
-                if self._skip_catalog_error(path, error, allow_partial):
-                    unavailable = error
-        if unavailable is not None and not projects:
-            raise unavailable
-        order = snapshot.order
-        return ProjectListResult(
-            projects=apply_order(
-                projects,
-                order.project_ids if order is not None else (),
-                item_id=lambda project: project.project_id,
-            ),
-            order_revision=order.revision if order is not None else 0,
-            incomplete=unavailable is not None,
-        )
-
-    @contextmanager
-    def _catalog_change(
-        self,
-        check: Callable[[ProjectListResult], None] | None = None,
-        *,
-        moving_project: str | None = None,
-        for_reorder: bool = False,
-    ) -> Iterator[ProjectListResult]:
-        """Resolve repository-dependent fields before admitting the catalog transaction."""
-        while True:
-            snapshot = self._catalog_snapshot(for_reorder=for_reorder)
-            current = self._catalog_projects(snapshot)
-            if check is not None:
-                check(current)
-            owner = (
-                self._memory_access(moving_project).change()
-                if moving_project is not None
-                else nullcontext()
-            )
-            with owner:
-                # Direct file edits can change an Anchor without a Store publication.
-                # Check the documents after draining the moving Project's active Memory.
-                if self._catalog_snapshot(for_reorder=for_reorder) != snapshot:
-                    continue
-                with self._change():
-                    if self._catalog_revision == snapshot.revision:
-                        yield current
-                        return
+        return self._catalog.reorder(project_ids, expected_revision=expected_revision)
 
     def _location_change(
         self, project: Project, *, exclude_project_id: str | None = None
@@ -669,7 +394,7 @@ class ProjectStore:
                 project, exclude_project_id=exclude_project_id, projects=catalog.projects
             )
 
-        return self._catalog_change(check, moving_project=project.project_id)
+        return self._catalog.change(check, moving_project=project.project_id)
 
     def find_by_cwd(
         self, cwd: str | os.PathLike[str], *, ssh_directory: SshDirectory | None = None
@@ -930,6 +655,37 @@ class ProjectStore:
         return rebuilt
 
     @contextmanager
+    def _archive_change(self, project_id: str) -> Iterator[None]:
+        """Fence Memory, snapshots and catalog readers through commit or rollback."""
+        with (
+            self._memory_access(project_id).change(),
+            self._snapshot_barrier.compound_mutation(),
+            self._change(),
+            self._publication(project_id),
+        ):
+            yield
+
+    @staticmethod
+    @contextmanager
+    def _move_anchor(source: Path, target: Path, failure: str) -> Iterator[None]:
+        """Move a tree around a commit and compensate a failed commit in the opposite direction."""
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            move_tree(source, target)
+        except OSError as exc:
+            raise ProjectError(f"{failure}: {exc}") from exc
+        try:
+            yield
+        except BaseException as exc:
+            try:
+                move_tree(target, source)
+            except OSError as move_error:
+                raise ProjectError(
+                    f"{failure} ({exc}); Project files retained at {target}"
+                ) from move_error
+            raise
+
+    @contextmanager
     def archive_files(self, project_id: str, tree: Path) -> Iterator[Project | None]:
         """Move the Project Anchor to the payload ``tree`` for the caller's commit.
 
@@ -941,12 +697,7 @@ class ProjectStore:
         never touched. Product-level reference and Run admission guards belong
         to the caller.
         """
-        with (
-            self._memory_access(project_id).change(),
-            self._snapshot_barrier.compound_mutation(),
-            self._change(),
-            self._publication(project_id),
-        ):
+        with self._archive_change(project_id):
             project_dir = self._stored_project_dir(project_id)
             if project_dir is None:
                 raise ProjectNotFoundError(f"Project not found: {project_id}")
@@ -954,36 +705,13 @@ class ProjectStore:
                 project: Project | None = self._read_project(project_dir / _PROJECT_CONFIG_FILENAME)
             except ProjectError, OSError:
                 project = None
-            try:
-                tree.parent.mkdir(parents=True, exist_ok=True)
-                move_tree(project_dir, tree)
-            except OSError as exc:
-                raise ProjectError(f"Project archival failed: {exc}") from exc
-            try:
+            with self._move_anchor(project_dir, tree, "Project archival failed"):
                 yield project
-            except BaseException as exc:
-                _move_back(tree, project_dir, exc, "Project archival failed")
-                raise
 
     @staticmethod
     def inspect_archived(source: Path) -> ArchivedProjectPayload:
         """Read an archived Anchor directory without changing it; report why it cannot return."""
-        path = source / _PROJECT_CONFIG_FILENAME
-        try:
-            raw = decode_json_document_for_update(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return ArchivedProjectPayload(None, "payload_missing")
-        except OSError, ValueError, RecursionError:
-            return ArchivedProjectPayload(None, "payload_invalid")
-        version = document_version_state(raw, PROJECT_FORMAT_VERSION)
-        recorded = raw.get("format_version") if isinstance(raw, dict) else None
-        if version != "current" and not is_convertible_project_version(recorded):
-            return ArchivedProjectPayload(None, f"{version}_format")
-        try:
-            project, _converted = _read_restore_config(path, raw)
-            return ArchivedProjectPayload(project, format_version=recorded)
-        except ProjectError, OSError, ValueError:
-            return ArchivedProjectPayload(None, "payload_invalid")
+        return _archived_anchor.inspect_archived(source / _PROJECT_CONFIG_FILENAME)
 
     def restore_target_problem(self, project_id: str) -> str | None:
         """Why an archived Anchor cannot return as ``project_id``: ``invalid_target_id``,
@@ -1005,20 +733,10 @@ class ProjectStore:
         gets its archived bytes back and the Anchor moves back into ``source``,
         so a failed restore leaves the payload as it was.
         """
-        with (
-            self._memory_access(target_id).change(),
-            self._snapshot_barrier.compound_mutation(),
-            self._change(),
-            self._publication(target_id),
-        ):
+        with self._archive_change(target_id):
             _validate_project_id(target_id)
             source_config = source / _PROJECT_CONFIG_FILENAME
-            try:
-                archived_document = source_config.read_bytes()
-                raw = decode_json_document_for_update(archived_document.decode("utf-8"))
-            except (OSError, ValueError, RecursionError) as error:
-                raise ProjectError(f"Project restore failed: {error}") from error
-            project, converted = _read_restore_config(source_config, raw)
+            archived_document, project, converted = _archived_anchor.read_for_restore(source_config)
             if project.ssh_directory is not None:
                 require_source_access(project.ssh_directory)
             # Checked first: Windows reports a device name such as ``nul`` as taken.
@@ -1030,59 +748,33 @@ class ProjectStore:
             restored = replace(project, project_id=target_id, updated_at=utc_now_timestamp())
             project_dir = self._project_dir(target_id)
             config = project_dir / _PROJECT_CONFIG_FILENAME
-            try:
-                project_dir.parent.mkdir(parents=True, exist_ok=True)
-                move_tree(source, project_dir)
-            except OSError as exc:
-                raise ProjectError(f"Project restore failed: {exc}") from exc
-            try:
-                _write_restore_config(config, restored, converted)
-                yield self._read_project(config)
-            except BaseException as exc:
+            with self._move_anchor(source, project_dir, "Project restore failed"):
                 try:
-                    atomic_write_bytes(config, archived_document)
-                except OSError as error:
-                    # The payload keeps the rewritten document, which restores all the same.
-                    _LOGGER.warning(
-                        "Could not return %s to its archived content: %s", config, error
-                    )
-                _move_back(project_dir, source, exc, "Project restore failed")
-                raise
+                    _archived_anchor.write_restore_config(config, restored, converted)
+                    yield self._read_project(config)
+                except BaseException:
+                    try:
+                        atomic_write_bytes(config, archived_document)
+                    except OSError as error:
+                        # The payload keeps the rewritten document, which restores all the same.
+                        _LOGGER.warning(
+                            "Could not return %s to its archived content: %s", config, error
+                        )
+                    raise
 
     def complete_restore_files(
         self, target_id: str, *, source_id: str, expected_created_at: str | None
     ) -> None:
         """Finish the configuration rewrite of an Anchor already moved by restore."""
-        with (
-            self._memory_access(target_id).change(),
-            self._snapshot_barrier.compound_mutation(),
-            self._change(),
-            self._publication(target_id),
-        ):
+        with self._archive_change(target_id):
             _validate_project_id(target_id)
             config = self._project_dir(target_id) / _PROJECT_CONFIG_FILENAME
-            try:
-                raw = decode_json_document_for_update(config.read_text(encoding="utf-8"))
-            except (OSError, ValueError, RecursionError) as error:
-                raise ProjectError(f"Project restore failed: {error}") from error
-            project, converted = _read_restore_config(config, raw)
-            if project.project_id not in (source_id, target_id):
-                raise ProjectError(
-                    f"Project restore target belongs to another Project: {target_id}"
-                )
-            try:
-                if not isinstance(expected_created_at, str):
-                    raise ValueError
-                parse_timestamp(expected_created_at)
-                if raw.get("created_at") != expected_created_at:
-                    raise ValueError
-            except ValueError as error:
-                raise ProjectError(
-                    f"The restore target cannot be verified as the archived Project: {target_id}"
-                ) from error
+            project, converted = _archived_anchor.read_for_recovery(
+                config, target_id, source_id, expected_created_at
+            )
             self._reject_duplicate_cwd(project, exclude_project_id=target_id)
             restored = replace(project, project_id=target_id, updated_at=utc_now_timestamp())
-            _write_restore_config(config, restored, converted)
+            _archived_anchor.write_restore_config(config, restored, converted)
 
     def session_owning_agents(self, project_id: str) -> builtins.list[str]:
         """Return the agent ids that own at least one session under this anchor.
@@ -1144,27 +836,6 @@ class ProjectStore:
 
     def _project_dir(self, project_id: str) -> Path:
         return self._data_dir / _PROJECTS_DIRNAME / _validate_project_id(project_id)
-
-    def _order_path(self) -> Path:
-        return self._data_dir / _PROJECTS_DIRNAME / PROJECT_ORDER_FILENAME
-
-    def _load_order(self, *, for_reorder: bool) -> ProjectOrder | None:
-        """An invalid or unreadable order permits display in id order, never a revision reset."""
-        try:
-            order = load_project_order(self._order_path())
-        except JsonConfigValidationError as error:
-            if for_reorder:
-                raise ProjectError(str(error)) from error
-            message = str(error)
-            with self._write_lock:
-                report = message != self._reported_order_error
-                self._reported_order_error = message
-            if report:
-                _LOGGER.warning("Ignoring invalid Project order: %s", message)
-            return None
-        with self._write_lock:
-            self._reported_order_error = None
-        return order
 
     def _config_path(self, project_id: str) -> Path:
         return self._project_dir(project_id) / _PROJECT_CONFIG_FILENAME
@@ -1264,16 +935,6 @@ def _location_key(
         path = ssh_directory.path
         return ssh_directory.host, path.casefold() if ssh_directory.platform == "windows" else path
     return None, cwd_identity_key(cwd)
-
-
-def _move_back(source: Path, destination: Path, error: BaseException, failure: str) -> None:
-    """Return a moved Anchor; when that fails too, say where the files are."""
-    try:
-        move_tree(source, destination)
-    except OSError as move_error:
-        raise ProjectError(
-            f"{failure} ({error}); Project files retained at {source}"
-        ) from move_error
 
 
 def _copy_overrides(overrides: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:

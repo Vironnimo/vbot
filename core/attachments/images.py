@@ -14,12 +14,28 @@ import struct
 import threading
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable
 from contextlib import closing, suppress
 from dataclasses import dataclass
 from functools import cache
-from typing import TYPE_CHECKING, Any, Literal, Self, cast, override
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
+from core.attachments._image_encoder import (
+    _ENCODER_MAX_EDGE,
+    _FORMATS,
+    _encode,
+    _EncodingTooLargeError,
+    _resampling_source,
+)
+from core.attachments._inline_images import (
+    _MIN_INLINE_PNG_BYTES,
+    InlineCache,
+    _is_inline_png,
+    encode_inline,
+    inline_dimensions,
+)
+from core.attachments._inline_images import (
+    EncodedImage as EncodedImage,
+)
 from core.attachments._png import can_encode_exact_palette, can_encode_webp, recompress_png
 from core.attachments.attachments import AttachmentError, sniff_media_type
 from core.utils.screenshots import COMPUTER_USE, ScreenshotRules
@@ -31,20 +47,14 @@ if TYPE_CHECKING:
 _WORKERS = BoundedWorkerPool(name="image-conversion", max_workers=1)
 _CACHE_BYTES = 32 * 1024 * 1024
 _VALIDATION_CACHE_SIZE = 256
-_INLINE_CACHE_SIZE = 512
-_HEADER_BYTES = 256 * 1024
 _PIXEL_LIMIT = 32_000_000
 _CHAT_MAX_DIMENSION = 2048
 _CHAT_MAX_BYTES = 2 * 1024 * 1024
 _READ_WEBP_THRESHOLD = 1024 * 1024
 _PHOTO_TYPES = {"image/jpeg", "image/heic", "image/heif", "image/avif", "image/webp"}
-_MIN_INLINE_PNG_BYTES = 4 * 1024
 _REPACK_PNG_MAX_BYTES = 2 * 1024 * 1024
 _REPACK_PNG_MAX_PIXELS = 4_000_000
 _REPACK_PNG_MIN_SAVINGS = 1024
-_FORMATS = {"image/png": "PNG", "image/webp": "WEBP", "image/jpeg": "JPEG"}
-# Encoder bounds. A supported native image need not be re-encoded.
-_ENCODER_MAX_EDGE = {"image/webp": 16_383, "image/jpeg": 65_500}
 _SOURCE_FORMATS = {
     **_FORMATS,
     "image/gif": "GIF",
@@ -278,7 +288,7 @@ class ImageTarget:
 
     def fits_inline_dimensions(self, encoded: str) -> bool:
         """Check already validated in-flight images when a route changes."""
-        size = _inline_dimensions(encoded)
+        size = inline_dimensions(encoded, raster_dimensions)
         return size is None or self._fits_dimensions(size)
 
     def _fits_dimensions(self, size: tuple[int, int]) -> bool:
@@ -375,27 +385,6 @@ class _ImageInfo:
     frames: int
     pixels: int
     png_incompressible: bool = False
-
-
-class _EncodingTooLargeError(Exception):
-    def __init__(self, size: int) -> None:
-        self.size = size
-
-
-class _OutputBuffer(io.BytesIO):
-    """Bound retained bytes while counting sequential PNG/WebP/JPEG output."""
-
-    def __init__(self, max_bytes: int | None) -> None:
-        super().__init__()
-        self.max_bytes = max_bytes
-        self.encoded_size = 0
-
-    @override
-    def write(self, data: Any) -> int:
-        self.encoded_size += len(data)
-        if self.max_bytes is not None and self.encoded_size > self.max_bytes:
-            return len(data)
-        return super().write(data)
 
 
 class OriginalImageData(str):
@@ -498,17 +487,6 @@ def image_data_url(media_type: str, data: str) -> str:
     )
 
 
-@dataclass(frozen=True)
-class EncodedImage:
-    """Prepared wire data and the observable effects of fitting it."""
-
-    data: str
-    media_type: str
-    note: str | None
-    lossy: bool
-    resized: bool
-
-
 class ImageConverter:
     """Validate every image; losslessly repack PNGs or prepare a bounded copy.
 
@@ -523,10 +501,7 @@ class ImageConverter:
         self._cache_bytes = 0
         self._validated: OrderedDict[tuple[bytes, str], _ImageInfo] = OrderedDict()
         self._inline_png_misses: OrderedDict[bytes, None] = OrderedDict()
-        self._inline_cache: OrderedDict[tuple[str, tuple[Any, ...]], EncodedImage | str | None] = (
-            OrderedDict()
-        )
-        self._inline_bytes = 0
+        self._inline = InlineCache(self._lock, _CACHE_BYTES)
 
     async def convert(
         self,
@@ -660,10 +635,9 @@ class ImageConverter:
             prepared = _encode_compact_image(encoded[start:])
             if prepared is None:
                 return None
-            data = base64.b64encode(prepared.data).decode("ascii")
-            return "data:image/webp;base64," + data if start else data
+            return encode_inline(prepared, url=bool(start))
 
-        result = self._cached_inline(encoded, ("webp", start), compact)
+        result = self._inline.prepare(encoded, ("webp", start), compact)
         assert result is None or isinstance(result, str)
         return result
 
@@ -683,13 +657,10 @@ class ImageConverter:
             prepared = _encode_compact_image(png or source, read_image=True)
             if prepared is None:
                 return EncodedImage(png, "image/png", None, False, False) if png else None
-            data = base64.b64encode(prepared.data).decode("ascii")
-            if start:
-                data = "data:image/webp;base64," + data
-            return EncodedImage(data, "image/webp", prepared.note, prepared.lossy, False)
+            return EncodedImage._from_prepared(prepared, url=bool(start))
 
         # Full input keys would evict all 32 MiB on each large history replay.
-        result = self._cached_inline(encoded.payload_digest, ("read", start, repack_png), compact)
+        result = self._inline.prepare(encoded.payload_digest, ("read", start, repack_png), compact)
         assert result is None or isinstance(result, EncodedImage)
         return result
 
@@ -739,44 +710,11 @@ class ImageConverter:
                 image = self._prepare(base64.b64decode(data, validate=True), media_type, target)
             except ImportError as exc:
                 raise ImageConversionError("decoder_unavailable") from exc
-            prepared = base64.b64encode(image.data).decode("ascii")
-            if start:
-                prepared = f"data:{image.media_type};base64," + prepared
-            return EncodedImage(
-                prepared,
-                image.media_type,
-                image.note,
-                image.lossy,
-                image.original_size != image.size,
-            )
+            return EncodedImage._from_prepared(image, url=bool(start))
 
-        result = self._cached_inline(encoded, (media_type, target, start, only_oversized), prepare)
+        result = self._inline.prepare(encoded, (media_type, target, start, only_oversized), prepare)
         assert result is None or isinstance(result, EncodedImage)
         return result
-
-    def _cached_inline(
-        self,
-        encoded: str,
-        policy: tuple[Any, ...],
-        prepare: Callable[[], EncodedImage | str | None],
-    ) -> EncodedImage | str | None:
-        key = (encoded, policy)
-        with self._lock:
-            if key in self._inline_cache:
-                self._inline_cache.move_to_end(key)
-                return self._inline_cache[key]
-            result = prepare()
-            size = _inline_size(encoded, result)
-            if size <= _CACHE_BYTES:
-                while (
-                    self._inline_bytes + size > _CACHE_BYTES
-                    or len(self._inline_cache) >= _INLINE_CACHE_SIZE
-                ):
-                    (old_encoded, _), old_result = self._inline_cache.popitem(last=False)
-                    self._inline_bytes -= _inline_size(old_encoded, old_result)
-                self._inline_cache[key] = result
-                self._inline_bytes += size
-            return result
 
     def _cached_result[T: (PreparedImage, str)](
         self, key: tuple[Any, ...], result_type: type[T]
@@ -916,35 +854,6 @@ def _verify_raster(data: bytes, media_type: str) -> tuple[int, int]:
         return image.size
 
 
-def _is_inline_png(encoded: str, start: int) -> bool:
-    return len(encoded) - start >= 4 * ((_MIN_INLINE_PNG_BYTES + 2) // 3) and encoded.startswith(
-        "iVBORw0KGgo", start
-    )
-
-
-def _inline_size(encoded: str, result: EncodedImage | str | None) -> int:
-    # Non-ASCII cannot be valid base64 but still counts against a cache entry.
-    return len(encoded) * (1 if encoded.isascii() else 4) + len(
-        (result.data if isinstance(result, EncodedImage) else result) or ""
-    )
-
-
-def _inline_dimensions(encoded: str) -> tuple[int, int] | None:
-    """Inspect a bounded prefix first, extending it for large metadata."""
-    for prefix_size in (4096, (_HEADER_BYTES // 3) * 4):
-        if len(encoded) <= prefix_size:
-            break
-        try:
-            if size := raster_dimensions(base64.b64decode(encoded[:prefix_size], validate=True)):
-                return size
-        except ValueError:
-            pass
-    try:
-        return raster_dimensions(base64.b64decode(encoded, validate=True))
-    except ValueError:
-        return None
-
-
 def _encode_compact_image(encoded: str, *, read_image: bool = False) -> PreparedImage | None:
     try:
         from PIL import Image, features
@@ -1066,87 +975,3 @@ def _indexed_png(data: bytes, max_bytes: int) -> bytes | None:
                 if difference.getbbox(alpha_only=False) is None:
                     return compact
     return None
-
-
-def _resampling_source(image: Image.Image) -> Image.Image:
-    """Expand images whose palette or color key cannot be filtered as stored."""
-    if image.mode == "I;16" and isinstance(image.info.get("transparency"), int):
-        return _reduce_grayscale_depth(image)
-    if image.mode == "P":
-        return image.convert("RGBA" if image.has_transparency_data else "RGB")
-    if image.mode in {"1", "L"}:
-        if image.has_transparency_data:
-            return image.convert("LA")
-        if image.mode == "1":
-            return image.convert("L")
-    if image.mode == "RGB" and image.has_transparency_data:
-        return image.convert("RGBA")
-    return image
-
-
-def _encode(
-    image: Image.Image,
-    media_type: str,
-    quality: int | None,
-    profile: bytes | None,
-    max_bytes: int | None,
-    *,
-    fast_webp: bool = False,
-) -> bytes:
-    options: dict[str, Any] = {}
-    if profile:
-        options["icc_profile"] = profile
-    if image.mode == "I;16" and media_type != "image/png":
-        image = _reduce_grayscale_depth(image)
-    if media_type == "image/jpeg":
-        from PIL import Image
-
-        rgba = image.convert("RGBA")
-        background = Image.new("RGB", rgba.size, "white")
-        background.paste(rgba, mask=rgba.getchannel("A"))
-        image = background
-        options.update(quality=quality, subsampling=0, optimize=True)
-    elif image.mode not in {"1", "L", "LA", "P", "RGB", "RGBA", "I;16"}:
-        image = image.convert("RGB")
-    if media_type == "image/webp":
-        # Pillow's WebP writer leaves RGB mode as-is, so expand its color key explicitly.
-        if image.mode == "RGB" and image.has_transparency_data:
-            image = image.convert("RGBA")
-        options.update(lossless=quality is None, exact=True)
-        if quality is not None:
-            options.update(quality=quality)
-        if fast_webp:
-            options.update(method=1, quality=40)
-
-    def save() -> bytes:
-        with _OutputBuffer(max_bytes) as output:
-            image.save(output, format=_FORMATS[media_type], **options)
-            if max_bytes is not None and output.encoded_size > max_bytes:
-                raise _EncodingTooLargeError(output.encoded_size)
-            return output.getvalue()
-
-    try:
-        return save()
-    except OSError:
-        # For high-entropy 4:4:4 JPEGs, Pillow can underestimate the single
-        # buffer needed for optimized coding. Stream at the same quality.
-        if not options.pop("optimize", False):
-            raise
-        return save()
-
-
-def _reduce_grayscale_depth(image: Image.Image) -> Image.Image:
-    """Scale unsigned samples to 8 bits for formats that cannot encode them."""
-    samples = image.convert("I")
-    gray = samples.point(lambda value: (value + 128) / 257).convert("L")
-    transparent = image.info.get("transparency")
-    if isinstance(transparent, int):
-        # Build alpha from the original samples so quantization cannot make
-        # opaque neighbors of the transparent value disappear too.
-        from PIL import ImageMath
-
-        alpha = ImageMath.lambda_eval(
-            lambda values: (values["samples"] != transparent) * 255, samples=samples
-        ).convert("L")
-        gray.putalpha(alpha)
-    return gray

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core.agents import AGENT_FORMAT_VERSION
-from core.archive import _restore
+from core.archive import _restore, _restore_recovery
 from core.archive._operations import (
     anchor_evidence,
     cleanup_agent,
@@ -111,7 +111,7 @@ def _settle(services: ArchiveServices, entry: ArchiveEntry) -> bool:
         return True
     if entry.state == ARCHIVE_STATE_RESTORING:
         cleanup_session_secrets(services, entry)
-        outcome = _restore.settle_interrupted(services, entry)
+        outcome = _restore_recovery.settle_interrupted(services, entry)
         if outcome == "stuck":
             settled = services.sessions.archive_ledger.entry_by_key(entry.entry_key)
             plan = (settled or entry).facts.get("restore_plan") or {}

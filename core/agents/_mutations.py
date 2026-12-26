@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from core.agents import _delegation, _placement
+from core.agents import _current_session, _delegation, _placement
 from core.agents import _workspace as workspace_ops
 from core.agents._config import (
     DEFAULT_MODEL,
@@ -223,7 +223,9 @@ class AgentMutations:
                 raise
             if placement is not None and placement.kind == "private":
                 # Future grants to this previously absent id do not survive private placement.
-                self._owner._remove_from_allow_lists(agent_id, best_effort=True, preserve_own=True)
+                _delegation.remove_from_allow_lists(
+                    self._owner, agent_id, best_effort=True, preserve_own=True
+                )
             # ``list_with_order`` appends this newly valid Agent after every existing
             # roster entry and persists that projection. Config and Workspace are
             # already prepared; an auxiliary order write failure is logged there
@@ -393,7 +395,7 @@ class AgentMutations:
                 if changes["permission_rules"] is not None:
                     changes["permission_profile"] = None
             if changes.get("current_session_id"):
-                self._owner._validate_current_session(agent_id, changes["current_session_id"])
+                _current_session.validate(self._owner, agent_id, changes["current_session_id"])
 
             if not changes and placement == agent.placement:
                 return AgentUpdateResult(_apply_defaults(agent, self._owner._agent_defaults()))
@@ -419,8 +421,8 @@ class AgentMutations:
                 raise
             if placement != agent.placement:
                 if placement is not None and placement.kind == "private":
-                    self._owner._remove_from_allow_lists(
-                        agent_id, best_effort=True, preserve_own=True
+                    _delegation.remove_from_allow_lists(
+                        self._owner, agent_id, best_effort=True, preserve_own=True
                     )
                 _LOGGER.info(
                     "Agent placement changed (agent=%s kind=%s owner=%s)",

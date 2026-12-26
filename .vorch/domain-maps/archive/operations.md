@@ -1,6 +1,6 @@
 # Archive and restore operations
 
-`core/archive/archive.py` coordinates the operation. `_operations.py` handles file moves and cleanup, `_restore.py` applies the restore plan, and `_read_model.py` supplies the list and detail views. `tests/core/archive/test_archive_service.py` exercises the owner and group guards. `tests/core/sessions/test_archive_ledger.py` covers membership and transactional claims.
+`core/archive/archive.py` coordinates the operation. `_operations.py` handles file moves and cleanup, `_restore_plan.py` checks targets and member scopes, `_restore.py` commits the plan and restores associations, and `_read_model.py` supplies the list and detail views. `tests/core/archive/test_archive_service.py` exercises the owner and group guards. `tests/core/sessions/test_archive_ledger.py` covers membership and transactional claims.
 
 ## Permission Profile references
 
@@ -57,7 +57,7 @@ Agent and Project filters include recovered payloads even without member Session
 
 Private Agent records must match the entry's recorded member trees before their roster positions can be restored. Invalid member metadata marks that entry `payload_invalid` in both listing and restore checks. Other entries remain available.
 
-`list` checks restore eligibility using only recorded facts and payload presence. `_restore.accepts_target_id` allows another target id for an Agent, a Project or a single Session with its review forks. `show` adds the full restore check, a page of members, protected folder trees and the payload state (`present`, `missing`, `unavailable` or `none` for entries without trees). See `archive/rpcs.md` -> Read and restore for pagination and response fields.
+`list` checks restore eligibility using only recorded facts and payload presence. `_restore_plan.accepts_target_id` allows another target id for an Agent, a Project or a single Session with its review forks. `show` adds the full restore check, a page of members, protected folder trees and the payload state (`present`, `missing`, `unavailable` or `none` for entries without trees). See `archive/rpcs.md` -> Read and restore for pagination and response fields.
 
 ## Workspace handling
 

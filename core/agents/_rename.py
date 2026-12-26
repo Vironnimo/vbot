@@ -13,8 +13,6 @@ from typing import TYPE_CHECKING
 from core.agents import _delegation, _placement
 from core.agents import _workspace as workspace_ops
 from core.agents._config import (
-    AGENT_RENAME_FORMAT,
-    AGENT_RENAME_SHAPE,
     _agent_from_dict,
     _agent_rename_document,
     _agent_rename_from_data,
@@ -22,6 +20,10 @@ from core.agents._config import (
     _replace_list_item_once,
     _validate_agent_id,
     _validate_new_agent_id,
+)
+from core.agents._config_schema import (
+    AGENT_RENAME_FORMAT,
+    AGENT_RENAME_SHAPE,
     load_validated_agent_json,
     validate_agent_rename_data,
 )
@@ -146,7 +148,9 @@ class AgentRenames:
             ).require_complete()
             # Before the record, outside every rename direction: an interruption
             # leaves only fewer leftovers, and no revert brings them back.
-            leftover_policy_agent_ids = self._owner._remove_from_allow_lists(new_agent_id)
+            leftover_policy_agent_ids = _delegation.remove_from_allow_lists(
+                self._owner, new_agent_id
+            )
             _delegation.revoke_future_grants(self._owner, new_agent_id)
             # Repairs a dangling current-Session pointer before the Sessions move.
             self._owner._load_verified_agent(agent_path)
@@ -359,7 +363,7 @@ class AgentRenames:
         Returns the ids of the Agents whose configs changed.
         """
         changed: builtins.list[str] = []
-        for agent, allowed_agents in self._owner._allow_lists_naming(old_agent_id):
+        for agent, allowed_agents in _delegation.allow_lists_naming(self._owner, old_agent_id):
             tools = deepcopy(agent.tools)
             tools["subagent"]["allowed_agents"] = _replace_list_item_once(
                 allowed_agents, old_agent_id, new_agent_id
