@@ -331,21 +331,22 @@ def _parse_platform_target(platform_target: str) -> int:
     return chat_id
 
 
-def _parse_thread_id(thread_id: str | None) -> int | None:
+def _parse_thread_id(chat_id: int, thread_id: str | int | None) -> int | None:
     if thread_id is None:
         return None
     try:
-        return int(thread_id)
+        topic = int(thread_id)
     except (TypeError, ValueError) as error:
         raise ChannelConfigError("thread_id must be an integer Telegram topic id") from error
+    # A forum group's General topic is unthreaded on the wire, including on taps.
+    return None if chat_id < 0 and topic == 1 else topic
 
 
 def telegram_binding_target(platform_target: str, thread_id: str | None) -> tuple[str, str | None]:
     """Use the same decimal IDs for bindings that the Bot API returns on a tap."""
-    topic = _parse_thread_id(thread_id)
     chat = _parse_platform_target(platform_target)
-    # Telegram delivers the General topic as an unthreaded group message.
-    return str(chat), None if topic is None or (chat < 0 and topic == 1) else str(topic)
+    topic = _parse_thread_id(chat, thread_id)
+    return str(chat), None if topic is None else str(topic)
 
 
 def _is_integer(value: object) -> TypeGuard[int]:

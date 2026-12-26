@@ -108,6 +108,7 @@ async def test_album_commits_uploads_before_sending_its_keyboard(timeout: bool) 
         ("send", "caption", "send_document", 1024),
         ("edit", "text", "edit_message_text", 4096),
         ("edit", "caption", "edit_message_caption", 1024),
+        ("poll", "explanation", "send_poll", 200),
     ],
 )
 async def test_html_limits_apply_to_parsed_text(
@@ -133,6 +134,10 @@ async def test_html_limits_apply_to_parsed_text(
                 files=files,
                 text=value if field == "text" else None,
                 caption=value if field == "caption" else None,
+                question="Choose" if operation == "poll" else None,
+                options=("Yes", "No") if operation == "poll" else (),
+                correct_option_ids=(0,) if operation == "poll" else (),
+                poll_explanation=value if field == "explanation" else None,
             )
         )
 

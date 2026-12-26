@@ -658,6 +658,8 @@ async def test_stop_completes_a_forwarding_comment_already_dispatching(
     )
     await clock.advance(_SETTLE_WINDOW)
     await registry.entered.wait()
+    # A full poll waits for the same in-flight dispatch before fetching more.
+    adapter._polling_task = asyncio.create_task(adapter._inbound.wait_idle())
     # Only the adapter stops; the conversation engine outlives it, as in production.
     stopping = asyncio.create_task(TelegramChannelAdapter.stop(adapter))
     await asyncio.sleep(0)

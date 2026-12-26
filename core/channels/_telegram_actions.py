@@ -8,7 +8,7 @@ from itertools import batched, groupby
 from pathlib import PurePath
 from typing import Any, Literal, override
 
-from core.channels.adapter import FileData, retry_send_part
+from core.channels.adapter import FileData
 from core.channels.config import ChannelConfigError, ChannelError
 from core.extensions import InteractionButton
 
@@ -16,12 +16,16 @@ from ._telegram_api import (
     TelegramPhotoRejectedError,
     _buttons_to_markup,
     _load_telegram,
-    _telegram_error_boundary,
+    _telegram_write,
 )
-from ._telegram_messages import TELEGRAM_MESSAGE_LIMIT, _utf16_length, split_telegram_message
+from ._telegram_messages import (
+    TELEGRAM_MESSAGE_LIMIT,
+    _parse_thread_id,
+    _utf16_length,
+    split_telegram_message,
+)
 
 TELEGRAM_CAPTION_LIMIT = 1024
-_GENERAL_TOPIC_ID = 1
 _ALBUM_SIZE = 10
 _UPLOAD_LIMIT = 50_000_000
 _PHOTO_UPLOAD_LIMIT = 10_000_000
@@ -141,9 +145,9 @@ def _delivery(action: TelegramAction) -> dict[str, Any]:
     payload: dict[str, Any] = {"chat_id": action.chat_id}
     if action.silent:
         payload["disable_notification"] = True
-    # A forum supergroup's General topic is selected by omitting this field.
-    if action.topic_id is not None and (action.topic_id != _GENERAL_TOPIC_ID or action.chat_id > 0):
-        payload["message_thread_id"] = action.topic_id
+    topic_id = _parse_thread_id(action.chat_id, action.topic_id)
+    if topic_id is not None:
+        payload["message_thread_id"] = topic_id
     return payload
 
 
@@ -362,7 +366,7 @@ def _poll_request(bot: Any, action: TelegramAction) -> _Request:
             )
         if action.poll_explanation.count("\n") > 2:
             raise ChannelConfigError("A quiz explanation must have at most two line breaks")
-        _check_text_length(action.poll_explanation, 200, "Quiz explanation")
+        _check_text_length(action.poll_explanation, 200, "Quiz explanation", action.parse_mode)
         payload.update(
             explanation=action.poll_explanation, explanation_parse_mode=action.parse_mode
         )
@@ -383,7 +387,7 @@ def _topic_request(bot: Any, action: TelegramAction, payload: dict[str, Any]) ->
         return bot.create_forum_topic, payload
     if action.topic_id is None:
         raise ChannelConfigError("A Telegram topic ID is required")
-    general = action.chat_id < 0 and action.topic_id == _GENERAL_TOPIC_ID
+    general = _parse_thread_id(action.chat_id, action.topic_id) is None
     if not general:
         payload["message_thread_id"] = action.topic_id
     if action.action == "rename_topic":
@@ -494,20 +498,17 @@ async def perform_telegram_action(
     failure: ChannelError | None = None
     buttons_unsent = bool(action.buttons)
 
-    async def invoke(method: Callable[..., Awaitable[Any]], payload: dict[str, Any]) -> Any:
-        with _telegram_error_boundary(channel_id, write=True):
-            return await method(**payload)
-
     async def send_part(method: Callable[..., Awaitable[Any]], payload: dict[str, Any]) -> Any:
         try:
-            return await retry_send_part(invoke, method, payload)
+            return await _telegram_write(channel_id, method, **payload)
         except TelegramPhotoRejectedError:
             if action.action != "send" or action.media_type is not None:
                 raise
             fallback = _document_fallback(bot, payload)
             if fallback is None:
                 raise
-        return await retry_send_part(invoke, *fallback)
+        method, payload = fallback
+        return await _telegram_write(channel_id, method, **payload)
 
     try:
         for method, payload in requests:

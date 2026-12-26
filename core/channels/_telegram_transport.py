@@ -41,6 +41,7 @@ from ._telegram_api import (
     _load_telegram_error,
     _markup_to_buttons,
     _telegram_error_boundary,
+    _telegram_write,
 )
 from ._telegram_messages import (
     TELEGRAM_MESSAGE_LIMIT,
@@ -176,7 +177,7 @@ class TelegramTransport:
         """
         bot = self._require_bot()
         chat_id = _parse_platform_target(platform_target)
-        message_thread_id = _parse_thread_id(thread_id)
+        message_thread_id = _parse_thread_id(chat_id, thread_id)
         normalized_message = _normalize_optional_message(message)
         normalized_files = list(files or [])
         reply_markup = _buttons_to_markup(buttons) if buttons else None
@@ -351,7 +352,7 @@ class TelegramTransport:
                     )
                     for index, file in enumerate(files)
                 ]
-            await self._send_request(method, **payload)
+            await retry_send_part(self._send_request, method, **payload)
 
         try:
             await send(is_image)
@@ -380,7 +381,7 @@ class TelegramTransport:
 
         bot = self._require_bot()
         chat_id = _parse_platform_target(platform_target)
-        message_thread_id = _parse_thread_id(thread_id)
+        message_thread_id = _parse_thread_id(chat_id, thread_id)
         normalized_message = _normalize_optional_message(text)
         if normalized_message is None:
             raise ChannelConfigError("at least one of message or files must be provided")
@@ -419,12 +420,14 @@ class TelegramTransport:
     async def delete_message(self, platform_target: str, message_id: str) -> bool:
         """Bots may delete incoming messages in private chats, and in groups as admins."""
         bot = self._require_bot()
-        with _telegram_error_boundary(self._channel_id):
-            return bool(
-                await bot.delete_message(
-                    chat_id=_parse_platform_target(platform_target), message_id=int(message_id)
-                )
+        return bool(
+            await _telegram_write(
+                self._channel_id,
+                bot.delete_message,
+                chat_id=_parse_platform_target(platform_target),
+                message_id=int(message_id),
             )
+        )
 
     def activity_indicator(
         self,
@@ -609,7 +612,7 @@ class TelegramTransport:
         try:
             bot = self._require_bot()
             chat_id = self.current_chat_id(_parse_platform_target(platform_target))
-            message_thread_id = _parse_thread_id(thread_id)
+            message_thread_id = _parse_thread_id(chat_id, thread_id)
         except ChannelError, ChannelConfigError:
             return
 

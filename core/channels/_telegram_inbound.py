@@ -295,7 +295,11 @@ class TelegramInboundBuffer:
         """Wait for admission, including timers that hand off an entire album."""
         while self._tasks:
             tasks = list(self._tasks)
-            for result in await asyncio.gather(*tasks, return_exceptions=True):
+            # Cancelling the poll must not cancel a timer that has already
+            # removed its turn from the buffer. stop() drains those hand-offs.
+            for result in await asyncio.gather(
+                *(asyncio.shield(task) for task in tasks), return_exceptions=True
+            ):
                 if isinstance(result, Exception):
                     raise result
             self._tasks.difference_update(tasks)

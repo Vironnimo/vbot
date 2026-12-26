@@ -49,9 +49,9 @@ from ._telegram_api import (
     _load_telegram_error,
     _load_telegram_ext,
     _markup_to_buttons,
-    _observed_polling_request,
     _PollingHealth,
     _telegram_error_boundary,
+    _telegram_write,
     _TelegramInteractionResponder,
 )
 from ._telegram_inbound import TelegramInboundBuffer
@@ -99,9 +99,6 @@ _CHAT_MIGRATED_REPLY = (
 )
 _INTERACTION_ALREADY_HANDLED_REPLY = "This action was already handled."
 _INTERACTION_UNAVAILABLE_REPLY = "This action is no longer available."
-# Retries for a send that Telegram answers with RetryAfter (flood control), honoring the
-# server-provided delay — the project convention of max 3 retries for transient errors.
-_SEND_MAX_RETRIES = 3
 # Waits between attempts to initialize while the network is unavailable, about 30 s
 # in all before a start fails to the supervisor.
 _CONNECT_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0, 15.0)
@@ -375,18 +372,16 @@ class TelegramChannelAdapter(ChannelAdapter):
         self._stop_event.set()
 
     def _build_application(self, telegram_ext: Any, polling_health: _PollingHealth) -> Any:
-        # AIORateLimiter paces outbound calls against Telegram's flood limits (~30 msg/s
-        # overall, 20 msg/min per group) so multi-chunk replies and media groups do not
-        # trip flood control, and retries a send Telegram answers with RetryAfter. Without
-        # it a rate-limit error mid-reply loses the remaining chunks.
-        rate_limiter = telegram_ext.AIORateLimiter(max_retries=_SEND_MAX_RETRIES)
+        # Pace calls, but surface RetryAfter immediately. An owed answer must
+        # release its durable send claim before waiting on a refused first part.
+        rate_limiter = telegram_ext.AIORateLimiter(max_retries=0)
         # Both requests verify with the shared TLS context (``_telegram_api._tls_kwargs``).
         return (
             telegram_ext.Application.builder()
             .token(self._token)
             .rate_limiter(rate_limiter)
-            .request(_bot_request())
-            .get_updates_request(_observed_polling_request(polling_health))
+            .request(_bot_request(channel_id=self._config.id))
+            .get_updates_request(_bot_request(health=polling_health))
             .build()
         )
 
@@ -890,16 +885,17 @@ class TelegramChannelAdapter(ChannelAdapter):
                 await self._handle_reserved_tap(conversation, event, responder, claim)
             return
 
-        if self._interaction_dispatcher is not None:
-            async with self._engine.external_action(
-                conversation, claim, bot_id=self._bot_id
-            ) as admitted:
-                if not admitted:
-                    return
-                await self._interaction_dispatcher(event, responder)
-        if not responder.answered:
-            with contextlib.suppress(ChannelError):
-                await responder.answer()
+        try:
+            if self._interaction_dispatcher is not None:
+                async with self._engine.external_action(
+                    conversation, claim, bot_id=self._bot_id
+                ) as admitted:
+                    if admitted:
+                        await self._interaction_dispatcher(event, responder)
+        finally:
+            if not responder.answered:
+                with contextlib.suppress(ChannelError):
+                    await responder.answer()
 
     async def _handle_reserved_tap(
         self,
@@ -1001,7 +997,7 @@ class TelegramChannelAdapter(ChannelAdapter):
     async def _best_effort_ack(self, callback: Any) -> None:
         """Silently acknowledge a tap; a Bot API failure here is logged, never fatal."""
         try:
-            await callback.answer()
+            await _telegram_write(self._config.id, callback.answer)
         except Exception as error:
             _LOGGER.debug(
                 "Telegram callback ack failed (channel=%s): %s",
