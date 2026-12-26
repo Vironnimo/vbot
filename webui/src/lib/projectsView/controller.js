@@ -13,7 +13,7 @@ import {
   setProject as requestSetProject,
   showProject,
 } from '../api.js';
-import { scheduleAutosave } from '../autosave.js';
+import { createAutosaveParticipant, scheduleAutosave } from '../autosave.js';
 import { parseSamplingValue } from '../agentForm.js';
 import {
   compactionPolicyErrors,
@@ -105,8 +105,36 @@ export function createProjectsController({
   const overrideSeeds = new Map();
   let autoSaveTimer = null;
   let toolAccessOverrideAutoSaveTimer = null;
-  // Settles when the running Project save ends; null while none runs.
-  let runningEditSave = null;
+  // A folder picker needs the Project result alone, even if saving the
+  // Team afterwards fails. Only the write that saw the addition can settle it.
+  let rejectPendingFolder = null;
+  const autosave = createAutosaveParticipant({
+    cancelPending() {
+      clearAutoSave({ flushPending: false });
+      clearToolAccessOverrideAutoSave({ flushPending: false });
+    },
+    getSnapshot: () => ({
+      projectId: state.selectedProjectId,
+      project: pendingChanges(),
+      toolAccessOverrides: pendingOverrideChanges(),
+      overrideReset: state.pendingOverrideReset,
+    }),
+    hasChanges: () =>
+      hasManageChanges(pendingChanges()) || overrideDraftsHaveChanges(),
+    async save(reason) {
+      const rejectFolder = rejectPendingFolder;
+      if (!active || (reason === 'folder' && !rejectFolder)) return true;
+      rejectPendingFolder = null;
+      if (
+        hasManageChanges(pendingChanges()) &&
+        !(await saveSelectedProject())
+      ) {
+        rejectFolder?.();
+        return false;
+      }
+      return savePendingOverrides({ completeOnly: reason === 'auto' });
+    },
+  });
 
   let pendingProjectList = null;
   // The order revision of the latest loaded list, applied with that list.
@@ -186,6 +214,7 @@ export function createProjectsController({
 
   function resetSelectionState(project = null) {
     selectionVersion += 1;
+    rejectPendingFolder = null;
     overrideEditVersions.clear();
     overrideSeeds.clear();
     clearToolAccessOverrideAutoSave({ flushPending: false });
@@ -629,22 +658,22 @@ export function createProjectsController({
     const previous = JSON.stringify(before);
     const added = JSON.stringify(next);
     const selection = selectionVersion;
+    let result = { ok: true, error: '' };
+    function rejectFolder() {
+      if (!active || selection !== selectionVersion) return;
+      result = { ok: false, error: state.editError };
+      if (JSON.stringify(state.editForm.sources) === added) {
+        state.editForm.sources = JSON.parse(previous);
+        state.editError = '';
+      }
+    }
+    rejectPendingFolder = rejectFolder;
     updateEditField('sources', next);
-    while (runningEditSave) await runningEditSave;
-    // Another Project was selected meanwhile; its editor holds no folder.
-    if (!active || selection !== selectionVersion) {
-      return { ok: false, error: '' };
-    }
-    if (await saveSelectedProject()) return { ok: true, error: '' };
-    if (!active || selection !== selectionVersion) {
-      return { ok: false, error: '' };
-    }
-    const error = state.editError;
-    if (JSON.stringify(state.editForm.sources) === added) {
-      state.editForm.sources = JSON.parse(previous);
-      state.editError = '';
-    }
-    return { ok: false, error };
+    await autosave.runSave('folder');
+    if (rejectPendingFolder === rejectFolder) rejectPendingFolder = null;
+    return active && selection === selectionVersion
+      ? result
+      : { ok: false, error: '' };
   }
 
   function moveAutoLoadEntry(from, to) {
@@ -689,8 +718,6 @@ export function createProjectsController({
     state.editError = '';
     state.statusMessage = '';
     const submittedForm = JSON.parse(JSON.stringify(state.editForm));
-    const { promise: settled, resolve: settle } = Promise.withResolvers();
-    runningEditSave = settled;
     try {
       const result = await operations.setProject(project.project_id, changes);
       if (!active || selection !== selectionVersion) {
@@ -732,8 +759,6 @@ export function createProjectsController({
         state.editSaving = false;
         flushPendingProjects();
       }
-      if (runningEditSave === settled) runningEditSave = null;
-      settle();
     }
   }
 
@@ -1101,6 +1126,7 @@ export function createProjectsController({
 
   return {
     applyScan,
+    autosave,
     cancelRemove,
     canSetOverride,
     clearAutoSave,
@@ -1132,8 +1158,6 @@ export function createProjectsController({
     replaceListField,
     scheduleAutoSave,
     scheduleToolAccessOverrideAutoSave,
-    savePendingOverrides,
-    saveSelectedProject,
     selectProject,
     selectedProject,
     setMemberOverride,

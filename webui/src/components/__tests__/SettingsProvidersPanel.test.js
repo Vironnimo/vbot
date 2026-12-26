@@ -9,6 +9,9 @@ import {
   createAutosaveParticipant,
 } from '../../lib/autosave.js';
 import { init, t } from '../../lib/i18n.js';
+import { CLAUDE_CODE_LOGIN_CONTEXT } from '../../lib/claudeCodeLogin.js';
+import { SETTINGS_CONFLICT_CODE } from '../../lib/settingsSave.js';
+import { ApiClientError, RPC_ERROR_NETWORK } from '../../lib/apiErrors.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 import { rpcBackedApiMock } from './apiMock.support.js';
 
@@ -25,6 +28,16 @@ const { default: SettingsProvidersPanel } =
   await import('../settings/SettingsProvidersPanel.svelte');
 const { default: AutosaveContextHost } =
   await import('./AutosaveContextHost.support.svelte');
+
+function claudeSettings(executable_path) {
+  return { providers: { items: [{ id: 'claude-agent', executable_path }] } };
+}
+
+function settingsConflict() {
+  return Object.assign(new Error('changed elsewhere'), {
+    code: SETTINGS_CONFLICT_CODE,
+  });
+}
 
 describe('SettingsProvidersPanel', () => {
   let mountedComponent;
@@ -45,6 +58,8 @@ describe('SettingsProvidersPanel', () => {
       mountedComponent = null;
     }
     document.body.innerHTML = '';
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it('opens key verification for the newly saved Custom Provider without waiting for catalog publication', async () => {
@@ -622,15 +637,15 @@ describe('SettingsProvidersPanel', () => {
       setup_url: 'https://example.test/setup',
       external_auth: { connected: false, status: 'missing' },
     };
-    rpcMock.mockImplementation((method) =>
-      Promise.resolve(
-        method === 'provider.connect'
-          ? { connected: false, status: 'logged_out' }
-          : method === 'provider.connection_status'
-            ? { connected: true, status: 'ready' }
-            : {},
-      ),
-    );
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'settings.update')
+        return claudeSettings(params.providers.claude_agent.executable_path);
+      if (method === 'provider.connect')
+        return { connected: false, status: 'logged_out' };
+      if (method === 'provider.connection_status')
+        return { connected: true, status: 'ready' };
+      return {};
+    });
     mountedComponent = mount(SettingsProvidersPanel, {
       target: document.body,
       props: {
@@ -699,13 +714,108 @@ describe('SettingsProvidersPanel', () => {
     expect(document.querySelector('.provider-connect-modal')).toBeNull();
   });
 
+  it.each(['launch', 'check'])(
+    'requires another explicit action after a Claude executable conflict on %s',
+    async (action) => {
+      const launch = vi.fn(async () => ({ started: true }));
+      vi.stubGlobal('pywebview', { api: { startClaudeCodeLogin: launch } });
+      const remote = 'C:/remote/claude.exe';
+      const local = 'C:/local/claude.exe';
+      const provider = {
+        id: 'claude-agent',
+        name: 'Claude Agent',
+        connections: [
+          {
+            id: 'claude-agent:subscription',
+            type: 'external',
+            added: false,
+            accounts: [],
+          },
+        ],
+      };
+      const update = vi
+        .fn()
+        .mockRejectedValueOnce(settingsConflict())
+        .mockResolvedValue(claudeSettings(local));
+      rpcMock.mockImplementation(async (method, params) => {
+        if (method === 'settings.update') return update(params);
+        if (method === 'settings.get') return claudeSettings(remote);
+        if (method === 'provider.connect')
+          return { connected: true, status: 'ready' };
+        return {};
+      });
+      mountedComponent = mount(SettingsProvidersPanel, {
+        target: document.body,
+        context: new Map([
+          [CLAUDE_CODE_LOGIN_CONTEXT, { nativeAvailable: () => true }],
+        ]),
+        props: {
+          visible: true,
+          settings: { providers: { items: [provider] } },
+          onRefreshProviderSettings: onRefreshProviderSettingsMock,
+        },
+      });
+      flushSync();
+      findButton('Add provider').click();
+      flushSync();
+      [...document.querySelectorAll('button')]
+        .find((button) => button.textContent.includes(provider.name))
+        .click();
+      flushSync();
+      const executable = document.querySelector('#claude-executable-connect');
+      const edit = () => {
+        executable.value = local;
+        executable.dispatchEvent(new Event('input', { bubbles: true }));
+        flushSync();
+      };
+      edit();
+      findButton(
+        action === 'check'
+          ? t('settings.providers.external.checkLogin')
+          : t('claudeCodeLogin.launch'),
+      ).click();
+      await waitForCondition(
+        () =>
+          executable.value === remote &&
+          document.querySelector('.claude-code-login [role="status"]'),
+      );
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+      expect(launch).not.toHaveBeenCalled();
+      expect(rpcMock.mock.calls.map(([method]) => method)).not.toContain(
+        'provider.connect',
+      );
+      expect(rpcMock.mock.calls.map(([method]) => method)).not.toContain(
+        'provider.connection_status',
+      );
+      expect(onRefreshProviderSettingsMock).not.toHaveBeenCalled();
+      expect(update).toHaveBeenCalledOnce();
+      if (action === 'check') edit();
+      findButton(t('settings.providers.external.checkLogin')).click();
+      await waitForCondition(
+        () => onRefreshProviderSettingsMock.mock.calls.length > 0,
+      );
+      if (action === 'check') {
+        expect(update).toHaveBeenLastCalledWith({
+          providers: { claude_agent: { executable_path: local } },
+          base: { providers: { claude_agent: { executable_path: remote } } },
+        });
+      } else expect(update).toHaveBeenCalledOnce();
+    },
+  );
+
   it('keeps unchecked external setup editable and localizes readiness', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const writes = [];
-    rpcMock.mockImplementation((method) =>
-      method === 'settings.update'
-        ? new Promise((resolve) => writes.push(resolve))
-        : Promise.resolve({}),
-    );
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'settings.get')
+        return claudeSettings('C:/other/claude.exe');
+      if (method !== 'settings.update') return {};
+      const write = Promise.withResolvers();
+      writes.push(write);
+      await write.promise;
+      return claudeSettings(params.providers.claude_agent.executable_path);
+    });
     const props = reactiveProps({
       visible: true,
       settings: {
@@ -744,6 +854,8 @@ describe('SettingsProvidersPanel', () => {
     expect(document.body.textContent).toContain('Not checked');
     expect(document.body.textContent).not.toContain('RAW_SERVER_DIAGNOSTIC');
     expect(document.body.textContent).not.toContain('Not usable');
+    findButton('Details for claude-agent', true).click();
+    flushSync();
     const executable = document.querySelector(
       'input[aria-label="Claude Code executable"]',
     );
@@ -760,7 +872,7 @@ describe('SettingsProvidersPanel', () => {
     });
     const settled = () =>
       !document.body.textContent.includes(t('common.saving'));
-    writes[0]({});
+    writes[0].resolve();
     await waitForCondition(settled);
     // Unchanged pre-save props must not roll back a successful local save.
     expect(executable.value).toBe('C:/native/claude.exe');
@@ -773,7 +885,7 @@ describe('SettingsProvidersPanel', () => {
     props.settings.providers.items[0].executable_path = 'C:/remote/current.exe';
     flushSync();
     expect(executable.value).toBe('C:/native/newer.exe');
-    writes[1]({});
+    writes[1].resolve();
     await waitForCondition(settled);
     expect(executable.value).toBe('C:/remote/current.exe');
 
@@ -786,16 +898,66 @@ describe('SettingsProvidersPanel', () => {
     executable.value = 'C:/native/unsaved.exe';
     executable.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
-    writes[2]({});
+    writes[2].resolve();
     await waitForCondition(settled);
     // A newer local draft retains its base/conflict protection.
     expect(executable.value).toBe('C:/native/unsaved.exe');
     findButton('Save').click();
     await waitForCondition(() => writes.length === 4);
-    writes[3]({});
+    writes[3].resolve();
     await waitForCondition(settled);
     // A prior acknowledgement must not roll back the following successful save.
     expect(executable.value).toBe('C:/native/unsaved.exe');
+
+    const retry = (value = 'C:/native/retry.exe') => {
+      executable.value = value;
+      executable.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      findButton('Save').click();
+    };
+    retry();
+    await waitForCondition(() => writes.length === 5);
+    writes[4].reject(settingsConflict());
+    await waitForCondition(() => executable.value === 'C:/other/claude.exe');
+    expect(document.body.textContent).toContain(t('settings.saveConflict'));
+    const checks = () =>
+      rpcMock.mock.calls.filter(
+        ([method]) => method === 'provider.connection_status',
+      ).length;
+    const previousChecks = checks();
+    window.dispatchEvent(new Event('focus'));
+    expect(checks()).toBe(previousChecks);
+    const checkLogin = () => findButton(t('claudeCodeLogin.check'));
+    checkLogin().click();
+    await waitForCondition(
+      () => checks() === previousChecks + 1 && !checkLogin()?.disabled,
+    );
+    window.dispatchEvent(new Event('focus'));
+    expect(checks()).toBe(previousChecks + 2);
+    retry();
+    await waitForCondition(() => writes.length === 6);
+    expect(rpcMock).toHaveBeenCalledWith('settings.update', {
+      providers: { claude_agent: { executable_path: 'C:/native/retry.exe' } },
+      base: {
+        providers: { claude_agent: { executable_path: 'C:/other/claude.exe' } },
+      },
+    });
+    writes[5].resolve();
+    await waitForCondition(settled);
+    expect(executable.value).toBe('C:/native/retry.exe');
+
+    // A lost reply can reveal the same conflict only during reconciliation.
+    retry('C:/native/offline.exe');
+    await waitForCondition(() => writes.length === 7);
+    writes[6].reject(new ApiClientError(RPC_ERROR_NETWORK, 'lost reply'));
+    await waitForCondition(() => settled() && findButton('Save'));
+    findButton('Save').click();
+    await waitForCondition(() => executable.value === 'C:/other/claude.exe');
+    expect(document.body.textContent).toContain(t('settings.saveConflict'));
+    const beforeFocus = checks();
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(checks()).toBe(beforeFocus);
   });
 
   it('adds a fresh keyless local provider through Add provider', async () => {

@@ -1120,9 +1120,11 @@ describe('ProjectsView Project settings', () => {
       ],
     });
     let record = serveProject({ sources }, scan);
+    const writing = Promise.withResolvers();
     setProjectMock.mockImplementation(async (_id, changes) => {
       if (changes.sources.some((source) => source.id === 'folder:missing'))
         throw new Error('Skill folder is not an existing directory: missing');
+      await writing.promise;
       // The server stores a folder inside the repository relative to it.
       record = {
         ...record,
@@ -1135,7 +1137,8 @@ describe('ProjectsView Project settings', () => {
       listProjectsMock.mockResolvedValue({ projects: [record] });
       return { project: record, scan };
     });
-    view.mount();
+    const coordinator = createAutosaveCoordinator();
+    view.mount({}, coordinator);
     await selectDemo();
     await wait(0);
 
@@ -1150,10 +1153,13 @@ describe('ProjectsView Project settings', () => {
       document.querySelector('button[aria-label="Remove missing"]'),
     ).toBeNull();
 
-    await runThroughAutosave(() => {
-      setInputValue('project-skill-folder-add', 'C:/repos/demo/.vbot/skills');
-      buttonByTestId('project-skill-folder-add').click();
-    });
+    setInputValue('project-skill-folder-add', 'C:/repos/demo/.vbot/skills');
+    buttonByTestId('project-skill-folder-add').click();
+    const leaving = coordinator.flushPending();
+    await Promise.resolve();
+    expect(setProjectMock).toHaveBeenCalledTimes(2);
+    writing.resolve();
+    await expect(leaving).resolves.toBe(true);
     await waitForCondition(() =>
       document.querySelector('button[aria-label="Remove .vbot/skills"]'),
     );

@@ -27,6 +27,7 @@
     setup = false,
     showExpiryRange = false,
     beforeLaunch = null,
+    onManualAction = null,
     checkConnection = ({ signal, recheckRejected }) =>
       getProviderConnectionStatus(
         CLAUDE_CODE_PROVIDER,
@@ -138,11 +139,13 @@
   });
 
   function checkNow() {
+    onManualAction?.();
     optedIn = true;
     void check(true);
   }
 
   async function launch() {
+    onManualAction?.();
     launching = true;
     feedback = '';
     try {

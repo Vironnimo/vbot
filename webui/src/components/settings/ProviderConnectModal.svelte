@@ -5,7 +5,7 @@
   import FormField from '../ui/FormField.svelte';
   import Modal from '../ui/Modal.svelte';
   import TextField from '../ui/TextField.svelte';
-  import PathField from '../ui/PathField.svelte';
+  import ClaudeExecutableSetting from './providers/ClaudeExecutableSetting.svelte';
   import ClaudeCodeLogin from '../ClaudeCodeLogin.svelte';
   import {
     connectProvider as connectProviderRequest,
@@ -13,7 +13,6 @@
     getProviderConnectionStatus,
     setConnectionEnabled,
     setProviderKey,
-    updateSettings,
   } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
   import { setupConnectionChoices } from '$lib/onboarding.js';
@@ -73,9 +72,8 @@
   // would only capture the initial value anyway — the modal is recreated per open).
   let selectedProvider = $state(untrack(() => scopedProvider) ?? null);
   let selectedConnection = $state(initialConnection());
-  let executablePath = $state(
-    untrack(() => scopedProvider?.executable_path ?? ''),
-  );
+  let executableSetting = $state();
+  let executableConfirmed = $state(false);
   let apiKeyValue = $state('');
   let accountValue = $state(untrack(() => scopedAccount) ?? '');
   let saving = $state(false);
@@ -250,7 +248,7 @@
 
   function chooseProvider(provider) {
     selectedProvider = provider;
-    executablePath = provider.executable_path ?? '';
+    executableConfirmed = false;
     errorMessage = '';
     const addable = connectionChoices(provider);
     if (addable.length === 1) {
@@ -412,16 +410,11 @@
   }
 
   async function saveClaudeExecutable() {
-    const previous = selectedProvider.executable_path ?? '';
-    const path = executablePath.trim();
-    if (path === previous) return;
     saving = true;
+    executableConfirmed = false;
     try {
-      await updateSettings({
-        providers: { claude_agent: { executable_path: path } },
-        base: { providers: { claude_agent: { executable_path: previous } } },
-      });
-      selectedProvider = { ...selectedProvider, executable_path: path };
+      await executableSetting.confirmBeforeLogin();
+      executableConfirmed = true;
     } finally {
       saving = false;
     }
@@ -444,7 +437,7 @@
 
   async function checkClaudeConnection({ signal, manual, recheckRejected }) {
     if (manual) await saveClaudeExecutable();
-    if (closed || signal.aborted) return null;
+    if (closed || signal.aborted || !executableConfirmed) return null;
     const providerId = selectedProvider.id;
     const connectionId = getPublicConnectionId(selectedConnection);
     if (!claudeEnrolled && !(setupMode && selectedConnection.added)) {
@@ -812,28 +805,15 @@
         </form>
       {:else if step === 'external'}
         {#if selectedProvider.id === 'claude-agent'}
-          <FormField
-            controlId="claude-executable-connect"
-            label={t('settings.providers.claudeAgent.executable')}
-            help={t('settings.providers.claudeAgent.executableHelp')}
-          >
-            {#snippet children(field)}
-              <PathField
-                id={field.controlId}
-                aria-describedby={field.describedBy}
-                mode="file"
-                value={executablePath}
-                onInput={(value) => (executablePath = value)}
-                disabled={saving}
-                ariaLabel={t('settings.providers.claudeAgent.executable')}
-                placeholder={t(
-                  'settings.providers.claudeAgent.executablePlaceholder',
-                )}
-              />
-            {/snippet}
-          </FormField>
+          <ClaudeExecutableSetting
+            bind:this={executableSetting}
+            provider={selectedProvider}
+            setup
+            onEdit={() => (executableConfirmed = false)}
+          />
           <ClaudeCodeLogin
             setup
+            active={executableConfirmed}
             auth={selectedConnection.external_auth}
             beforeLaunch={saveClaudeExecutable}
             checkConnection={checkClaudeConnection}

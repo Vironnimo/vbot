@@ -25,10 +25,7 @@
   import { writeClipboardText } from '$lib/clipboard.js';
   import { createStandaloneNavigation } from '$lib/navigation.svelte.js';
   import { onDestroy, onMount, untrack } from 'svelte';
-  import {
-    createAutosaveParticipant,
-    useAutosaveContext,
-  } from '$lib/autosave.js';
+  import { useAutosaveContext } from '$lib/autosave.js';
   import ProjectIdentityHeader from './projects/ProjectIdentityHeader.svelte';
   import ProjectDetailsPanel from './projects/ProjectDetailsPanel.svelte';
   import ProjectDefaultsPanel from './projects/ProjectDefaultsPanel.svelte';
@@ -89,42 +86,11 @@
   // The sparse project.set changes the open form represents versus the saved
   // project — empty when the form matches what the server already holds.
   let pendingChanges = $derived(projectsController.pendingChanges());
-  let pendingToolAccessOverrides = $derived(
-    projectsController.pendingOverrideChanges(),
-  );
   let automaticOverrides = $derived(
     projectsController.pendingOverrideChanges({ completeOnly: true }),
   );
   const autosaveContext = useAutosaveContext();
-  const projectAutosave = createAutosaveParticipant({
-    cancelPending: () => {
-      projectsController.clearAutoSave({ flushPending: false });
-      projectsController.clearToolAccessOverrideAutoSave({
-        flushPending: false,
-      });
-    },
-    getSnapshot: () => ({
-      projectId: projectsState.selectedProjectId,
-      project: pendingChanges,
-      toolAccessOverrides: pendingToolAccessOverrides,
-      overrideReset: projectsState.pendingOverrideReset,
-    }),
-    hasChanges: () =>
-      hasManageChanges(projectsController.pendingChanges()) ||
-      projectsState.pendingOverrideReset !== null ||
-      projectsController.pendingOverrideChanges().length > 0,
-    save: async (reason) => {
-      if (
-        hasManageChanges(projectsController.pendingChanges()) &&
-        !(await projectsController.saveSelectedProject())
-      ) {
-        return false;
-      }
-      return projectsController.savePendingOverrides({
-        completeOnly: reason === 'auto',
-      });
-    },
-  });
+  const projectAutosave = projectsController.autosave;
   const unregisterProjectAutosave = autosaveContext.register(projectAutosave);
 
   // Place -> shown Project. Every list load shows the Project the place
