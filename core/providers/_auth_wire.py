@@ -6,7 +6,7 @@ import base64
 import hashlib
 import secrets
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
@@ -547,12 +547,12 @@ async def _exchange_copilot_token(
         token_exchange_url,
         github_oauth_token,
     )
-    token = _decode_copilot_token(_token_response_object(response), github_oauth_token)
-    if token.expires_at is not None:
-        return token
-    expires_at = datetime.now(UTC) + timedelta(minutes=DEFAULT_COPILOT_TOKEN_LIFETIME_MINUTES)
-    _LOGGER.warning("Copilot token exchange response did not include expires_at")
-    return replace(token, expires_at=expires_at)
+    data = _token_response_object(response)
+    expires_at = _parse_token_expiry(data.get("expires_at"))
+    if expires_at is None:
+        expires_at = datetime.now(UTC) + timedelta(minutes=DEFAULT_COPILOT_TOKEN_LIFETIME_MINUTES)
+        _LOGGER.warning("Copilot token exchange response did not include expires_at")
+    return _decode_copilot_token(data, github_oauth_token, expires_at=expires_at)
 
 
 async def _get_token_exchange(

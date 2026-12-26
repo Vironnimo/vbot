@@ -7,6 +7,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol, runtime_checkable
 from urllib.parse import urlparse
@@ -270,12 +271,20 @@ class OAuthTokenGetter:
         except ProviderError as exc:
             self._log_refresh_failure(exc)
             raise
-        exchanged = _decode_copilot_token(data, github_oauth_token)
-        refreshed_token = OAuthToken(
-            access_token=exchanged.access_token,
+        try:
+            expires_at = _parse_token_expiry(data.get("expires_at"))
+        except OverflowError:
+            # A valid ISO value can overflow during UTC conversion. A refresh
+            # still publishes the replacement token using its fallback lifetime.
+            expires_at = None
+        exchanged = _decode_copilot_token(
+            data,
+            github_oauth_token,
+            expires_at=expires_at or now + timedelta(minutes=TOKEN_EXCHANGE_FALLBACK_MINUTES),
+        )
+        refreshed_token = replace(
+            exchanged,
             refresh_token=token.refresh_token,
-            expires_at=exchanged.expires_at
-            or now + timedelta(minutes=TOKEN_EXCHANGE_FALLBACK_MINUTES),
             extra={**token.extra, **exchanged.extra},
         )
         return await settle_before_cancelling(self._save_refreshed_token(token, refreshed_token))
@@ -446,24 +455,26 @@ def _parse_token_expiry(value: object) -> datetime | None:
             return None
     if not isinstance(value, str) or not value:
         return None
+    return _iso_expiry(value)
+
+
+def _iso_expiry(value: str) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(value)
-        if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=UTC)
-        return parsed.astimezone(UTC)
-    except OverflowError, ValueError:
+    except ValueError:
         return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _parse_oauth_expiry(data: dict[str, object], now: datetime) -> datetime:
     expires_at = data.get("expires_at")
     if isinstance(expires_at, str) and expires_at:
         try:
-            parsed = datetime.fromisoformat(expires_at)
-            if parsed.tzinfo is None:
-                return parsed.replace(tzinfo=UTC)
-            return parsed.astimezone(UTC)
-        except OverflowError, ValueError:
+            if parsed := _iso_expiry(expires_at):
+                return parsed
+        except OverflowError:
             pass
 
     expires_in = data.get("expires_in")
@@ -634,12 +645,14 @@ async def _request_copilot_token(
     )
 
 
-def _decode_copilot_token(data: dict[str, object], github_oauth_token: str) -> OAuthToken:
+def _decode_copilot_token(
+    data: dict[str, object], github_oauth_token: str, *, expires_at: datetime
+) -> OAuthToken:
     """Validate the successful exchange before either caller can persist credentials."""
     access_token = _required_token_string(data.get("token"))
     return OAuthToken(
         access_token=access_token,
-        expires_at=_parse_token_expiry(data.get("expires_at")),
+        expires_at=expires_at,
         extra=copilot_token_extra(data, github_oauth_token, access_token),
     )
 
