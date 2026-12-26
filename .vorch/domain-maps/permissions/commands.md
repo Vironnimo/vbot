@@ -28,6 +28,8 @@ What becomes an unresolved `command`: a command line above the limit or that doe
 
 ## Lowering
 
+`_analysis.py` walks scripts and dispatches programs. `_program_options.py` binds options and operands, `_words.py` resolves words and listing roots, and `_access.py` records the resulting accesses in source order.
+
 - PowerShell: PowerShell's own parser in the helper (Helper below), with `StaticParameterBinder` for cmdlets and functions; aliases resolve against the session's default commands. bash: tree-sitter-bash in process (`_bash.py`, imported on first use, about 4 us per parse). cmd: a small tokenizer in `_cmd.py` (`&`, `&&`, `||`, `|`, blocks, `^`, redirects, `if`/`for ... do`/`else`); a built-in's name ends at the first of `. \ / : = ; , + (` as cmd ends it (`cd..` is `cd ..`, `cd\x` is `cd \x`).
 - cmd `if [not] exist` and `for /f` file inputs are tier A reads before the body. `for /f` matches the original header even after a condition, recognizes a single literal file and distinguishes a double-quoted string from a `usebackq` filename. Command sources and unrecognized input forms are unresolved commands; the outer tokenizer cannot reproduce a second cmd's parsing. Nested `cmd /c` and `/k` take a single script or separate operands (preserving spaces in paths); attached scripts and ambiguous mixed quoting are unresolved.
 - Nested shells unwrap recursively: `pwsh`/`powershell` `-Command`/`-c`, `-EncodedCommand`/`-e` (UTF-16LE base64), `-File`/`-f` and a script operand are reads, `-WorkingDirectory` a `start_dir`; `bash`/`sh`/`zsh`/... `-c`; `cmd /c` and `/k` (`/v:on` turns on delayed expansion); `iex`, `eval`, `watch`, `trap` with literal strings; `find -exec`; `Start-Process` (its program and `ArgumentList` become a command, `WorkingDirectory` a `start_dir`, redirect parameters accesses).
@@ -43,7 +45,7 @@ What becomes an unresolved `command`: a command line above the limit or that doe
 
 ## Paths
 
-Special program handlers receive a private `ProgramInvocation` (`_handlers.py`) at dispatch, after wrappers and global options have taken effect. Use `text` for option parsing. Pass the original path template to `path` so tier A checks every candidate directory. For example, `dd` resolves the `if=` or `of=` prefix even when supplied by variables, while preserving the remaining expansions, source and wildcard flag.
+Special program handlers receive a private `ProgramInvocation` (`_handlers.py`) at dispatch, after wrappers and global options have taken effect. Download and proxy handling lives in `_downloads.py`; interpreter entry points in `_interpreters.py`. The file and archive handlers stay with dispatch. Use `text` for option parsing. Pass the original path template to `path` so tier A checks every candidate directory. For example, `dd` resolves the `if=` or `of=` prefix even when supplied by variables, while preserving the remaining expansions, source and wildcard flag.
 
 Commands that run other commands (wrappers, runners, nested shells) are analyzed through the command they run (`_nesting.py`); an inline `sed` script is checked for file writes without running it (`_sed.py`); `core/permissions/_listed_paths.py` inspects the links in a filesystem listing whose names a command consumes.
 

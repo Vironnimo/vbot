@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 from core.permissions.commands import _paths
 from core.permissions.commands._directories import change_directory, switch_drive
 from core.permissions.commands._dotnet import FILE_OBJECTS, target_listing
-from core.permissions.commands._handlers import add_web_target
+from core.permissions.commands._downloads import add_web_target
 from core.permissions.commands._nesting import nested, split_windows_arguments
 from core.permissions.commands._specs import (
     CMDLETS,
