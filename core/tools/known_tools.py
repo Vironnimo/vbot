@@ -152,6 +152,8 @@ class KnownTools:
         self._baseline = data is None
         self._known: set[str] = set((data or {}).get("known", []))
         self._pending: list[str] = list(dict.fromkeys((data or {}).get("pending", [])))
+        # Visibility can change without changing the persisted pending list.
+        self._visible = set(self._pending)
         self._completed_migrations: set[str] = set((data or {}).get("completed_migrations", []))
 
     def set_changed(self, changed: Callable[[], None] | None) -> None:
@@ -188,8 +190,6 @@ class KnownTools:
                 for tool in offered
                 if tool.name not in self._known and tool.name not in self._pending
             ]
-            if not unseen:
-                return
             if self._baseline:
                 legacy = [tool.name for tool in unseen if getattr(tool, "legacy_opt_in", False)]
                 if legacy:
@@ -197,15 +197,19 @@ class KnownTools:
                 self._known.update(tool.name for tool in unseen)
             else:
                 self._pending.extend(tool.name for tool in unseen)
-            self._dirty = True
-            if not self._write_queued:
-                # At most one running observation and one queued successor.
-                self._writer.hand_off(self._save_observation, limit=2)
-                self._write_queued = True
-        if not self._baseline:
+            if unseen:
+                self._dirty = True
+                if not self._write_queued:
+                    # At most one running observation and one queued successor.
+                    self._writer.hand_off(self._save_observation, limit=2)
+                    self._write_queued = True
+            visible = set(self._pending).intersection(tool.name for tool in offered)
+            changed = visible != self._visible
+            self._visible = visible
+        if unseen and not self._baseline:
             _LOGGER.info("New Tools offered (tools=%s)", ",".join(tool.name for tool in unseen))
-            if self._changed is not None:
-                self._changed()
+        if changed and self._changed is not None:
+            self._changed()
 
     def pending(self, registered: Iterable[str]) -> tuple[str, ...]:
         """Return the new Tools that are still registered, in the order they came."""
@@ -240,7 +244,7 @@ class KnownTools:
         # Only the ordered worker writes. Registry callbacks can still record a
         # Tool while the snapshot is being written, including during an acknowledgement.
         with self._lock:
-            done = acknowledge.intersection(self._pending)
+            done = acknowledge.intersection(self._visible)
             if not self._dirty and not done:
                 return False
             known = sorted(self._known | done)
@@ -259,5 +263,6 @@ class KnownTools:
         if done:
             with self._lock:
                 self._known.update(done)
+                self._visible.difference_update(done)
                 self._pending = [name for name in self._pending if name not in done]
         return bool(done)

@@ -6,10 +6,11 @@ Rename and delete live in ``test_agent_methods_lifecycle.py``.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -1005,10 +1006,15 @@ async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
     first = KnownTools(data_dir, migrate=lambda names: None)
     first.observe([SimpleNamespace(name="read")])
     await first.aflush()
-    known = KnownTools(data_dir, migrate=lambda names: None)
+    changed = Mock()
+    known = KnownTools(data_dir, migrate=lambda names: None, changed=changed)
     runtime._known_tools = known
-    register_read_file(runtime.tools)
-    known.observe(runtime.tools.list_tools())
+    runtime.tools.add_change_listener(
+        lambda: known.observe(runtime.tools.list_tools(include_internal=True))
+    )
+    original = register_read_file(runtime.tools)
+    changed.assert_called_once_with()
+    changed.reset_mock()
 
     offer = await rpc_result(state, "agent.new_tools")
     assert [tool["name"] for tool in offer["tools"]] == ["read_file"]
@@ -1016,6 +1022,26 @@ async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
         {"id": "alpha", "name": "Alpha", "mode": "all", "enabled": True},
         {"id": "beta", "name": "Beta", "mode": "selected", "enabled": False},
     ]
+
+    # A live replacement can withdraw a pending choice without removing its name.
+    internal = replace(original, extension="sample", internal=True)
+    runtime.tools.replace_owned_tools([original], [internal])
+    changed.assert_called_once_with()
+    changed.reset_mock()
+    assert await rpc_result(state, "agent.new_tools") == {"tools": [], "agents": []}
+    hidden = replace(original, extension="sample", catalog_visible=False)
+    runtime.tools.replace_owned_tools([internal], [hidden])
+    assert await rpc_result(state, "agent.new_tools") == {"tools": [], "agents": []}
+    with bound_principal(HOST):
+        for choice in ({"agent_ids": ["beta"]}, {"acknowledge_only": True}):
+            assert await rpc_result(
+                state, "agent.apply_new_tools", tools=["read_file"], **choice
+            ) == {"updated": []}
+    changed.assert_not_called()
+    assert resource_changes(state) == []
+    runtime.tools.replace_owned_tools([hidden], [original])
+    changed.assert_called_once_with()
+    assert await rpc_result(state, "agent.new_tools") == offer
 
     denied = await rpc_error(state, "agent.apply_new_tools", tools=["read_file"])
     assert denied["code"] == "access_denied"
@@ -1042,7 +1068,6 @@ async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
             lambda *_: {},
         )
     agents.update("beta", tool_access={"mode": "selected", "allowed": ["one"]})
-    known.observe(runtime.tools.list_tools())
     with bound_principal(HOST):
         result = await rpc_result(
             state, "agent.apply_new_tools", tools=["one", "two"], acknowledge_only=True
@@ -1057,7 +1082,6 @@ async def test_new_tools_are_offered_to_the_users_agents_and_applied_as_chosen(
         {"type": "object", "properties": {}, "additionalProperties": False},
         lambda *_: {},
     )
-    known.observe(runtime.tools.list_tools())
     await known.aflush()
 
     def fail_write(*args: Any, **kwargs: Any) -> None:

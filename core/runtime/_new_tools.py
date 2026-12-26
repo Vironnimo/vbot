@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from core.tools.availability import TOOL_ACCESS_MODE_ALL, normalize_tool_access
 from core.tools.known_tools import (
     KnownTools,
+    offered_tool,
     preserve_earlier_access,
     tool_access_has,
     with_tool_choice,
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from core.projects.store import ProjectStore
     from core.runtime.runtime import Runtime
     from core.storage.storage import StorageManager
+    from core.tools import Tool
     from core.tools.availability import ToolAccess
 
 _LOGGER = get_logger("tools.new")
@@ -159,7 +161,17 @@ def offered_agents(agents: AgentStore) -> list[Agent]:
     ]
 
 
-def new_tools_offer(runtime: Runtime) -> tuple[list[Any], list[dict[str, Any]]]:
+def _pending_tools(runtime: Runtime, known: KnownTools) -> dict[str, Tool]:
+    """Use the current registrations for both the offer and a possibly stale choice."""
+    eligible = {
+        tool.name: tool
+        for tool in runtime.tools.list_tools(include_internal=True)
+        if offered_tool(tool)
+    }
+    return {name: eligible[name] for name in known.pending(eligible)}
+
+
+def new_tools_offer(runtime: Runtime) -> tuple[list[Tool], list[dict[str, Any]]]:
     """Return the new Tools and, for each offered Agent, whether it already has all of them.
 
     Safe startup mode tracks no Tools and offers none.
@@ -167,8 +179,7 @@ def new_tools_offer(runtime: Runtime) -> tuple[list[Any], list[dict[str, Any]]]:
     known = runtime._known_tools
     if known is None:
         return [], []
-    tools = {tool.name: tool for tool in runtime.tools.list_tools(include_internal=True)}
-    pending = known.pending(tools)
+    pending = _pending_tools(runtime, known)
     if not pending:
         return [], []
     agents = [
@@ -180,7 +191,7 @@ def new_tools_offer(runtime: Runtime) -> tuple[list[Any], list[dict[str, Any]]]:
         }
         for agent in offered_agents(runtime.agents)
     ]
-    return [tools[name] for name in pending], agents
+    return list(pending.values()), agents
 
 
 def apply_new_tools(
@@ -196,7 +207,7 @@ def apply_new_tools(
     known = runtime._known_tools
     if known is None:
         return [], False
-    pending = set(known.pending(tool.name for tool in runtime.tools.list_tools()))
+    pending = _pending_tools(runtime, known)
     chosen = [name for name in dict.fromkeys(names) if name in pending]
     if not chosen:
         return [], False
