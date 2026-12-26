@@ -18,19 +18,24 @@ without any work.
 
 from __future__ import annotations
 
-import functools
-import ipaddress
 import json
 import os
-import re
-import socket
 import sys
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from typing import ClassVar, Final, cast
-from urllib.parse import urlsplit
+from typing import ClassVar
 
-from core.permissions._addresses import canonical_host
+from core.permissions._addresses import _host_key, is_own_host, web_target
+from core.permissions._compiled import (
+    _Area,
+    _CompiledLayer,
+    _contains,
+    _PathRule,
+    allowed_paths,
+    listed_summary,
+)
+from core.permissions._context import BoundaryContext, PathLike, expand_layer
+from core.permissions._context import ScopedArtifactReads as ScopedArtifactReads
 from core.permissions._describe import (
     LayerDescription,
     describe_layer,
@@ -40,19 +45,13 @@ from core.permissions._layers import PermissionCeiling, PermissionLayer, join_ce
 from core.permissions._paths import (
     LexicalPath,
     NormalizedPath,
-    append_rule_suffix,
-    compile_pattern,
-    has_wildcard,
-    is_inside,
     join_lexical,
     lexical_text,
-    literal_prefix,
     normalize_access_path,
     path_key,
     patterns_below,
     pruned_away,
     reaches,
-    resolve_path,
     spelled_like,
     split_lexical,
 )
@@ -110,12 +109,7 @@ from core.permissions._rules import (
     parse_permission_rule,
     permission_rules_to_dict,
     resolve_rule_set,
-    write_within_read,
 )
-
-type PathLike = str | os.PathLike[str]
-
-_DEFAULT_PORTS: Final = {"http": 80, "https": 443}
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,70 +126,6 @@ class RefusedBelow:
 
     def __bool__(self) -> bool:
         return bool(self.rules) or self.protected
-
-
-@dataclass(frozen=True, slots=True)
-class ScopedArtifactReads:
-    """A protected data-directory category with launch-scoped read grants.
-
-    Its owner decides whether the relative path belongs to an authorized
-    artifact subtree, using the current layer fingerprints.
-    """
-
-    root: PathLike
-    allows: Callable[[str, frozenset[str]], bool]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class BoundaryContext:
-    """The facts of one Run that a boundary needs, supplied by its caller.
-
-    ``workdir`` is the Session's working directory; ``project_root``,
-    ``scratch_root`` and ``workspace`` give ``{project}``, ``{scratch}`` and
-    ``{workspace}`` (a rule using a missing one is dropped). The Workspace (an
-    Identity Agent's own) is readable and writable under every layer, wherever
-    the Session works; only deny rules and the protected locations below refuse
-    there. ``data_dir`` is never writable except for the Workspace (only within the
-    Agent's own folder beside ``agent_config``) and the Scratch Area. Reading it
-    needs, in every layer, an allow rule or a Session read folder that lies inside
-    it, not just a base, except in those two areas and ``readable_dirs``
-    (vBot-owned folders this Session may read, such as its Skill directories and
-    artifact folders); a missing grant there is ``not_permitted``, so the user can
-    approve it. A ``scoped_artifact_reads`` category requires its own provenance
-    even inside an otherwise readable directory. ``credential_paths`` are
-    absolute patterns (``*`` matches one name) of files and folders that hold
-    vBot's credentials, access tokens and Agent settings: never readable or
-    writable, wherever they lie. ``agent_config`` (the Agent's ``agent.json``) is never
-    readable or writable, ``install_dirs`` (installation and interpreter) never
-    writable. ``rule_files`` are the repository locations a Team member's rules come
-    from (its profile, the settings files its translation reads and every location
-    where a definition could replace its profile, also missing ones): readable
-    where the rules allow, never writable, also under every Run
-    that inherits this boundary as a ceiling. ``loopback_port`` is the vBot
-    server's own port on loopback; ``own_hosts`` are the further names and
-    addresses that reach it on that port when it listens beyond loopback (this
-    machine's interface addresses and names, the access configuration's host
-    names). ``refuses_approvals``: nobody approves additional access during
-    this Run, so a call outside these limits is refused without asking.
-    """
-
-    workdir: PathLike
-    home: PathLike
-    data_dir: PathLike
-    project_root: PathLike | None = None
-    scratch_root: PathLike | None = None
-    workspace: PathLike | None = None
-    agent_config: PathLike | None = None
-    rule_files: tuple[PathLike, ...] = ()
-    install_dirs: tuple[PathLike, ...] = ()
-    readable_dirs: tuple[PathLike, ...] = ()
-    credential_paths: tuple[str, ...] = ()
-    scoped_artifact_reads: ScopedArtifactReads | None = None
-    loopback_port: int | None = None
-    own_hosts: tuple[str, ...] = ()
-    platform: str = sys.platform
-    session_read_folders: tuple[str, ...] = ()
-    refuses_approvals: bool = False
 
 
 class PermissionBoundary:
@@ -305,9 +235,9 @@ class PermissionBoundary:
         """
         layers: list[PermissionLayer] = []
         if rules is not None and rules.restricts:
-            layers.append(_expand(rules, context))
+            layers.append(expand_layer(rules, context))
         if extension_rules is not None and extension_rules.restricts:
-            layers.append(_expand(extension_rules, context).retagged("extension"))
+            layers.append(expand_layer(extension_rules, context).retagged("extension"))
         for ceiling in ceilings:
             layers.extend(ceiling.layers)
         if not layers:
@@ -621,7 +551,7 @@ class PermissionBoundary:
                     ),
                 )
         for layer in () if git else self._compiled:
-            rules = layer.read_deny + layer.edit_deny if access == "write" else layer.read_deny
+            rules = layer.denying_rules(access)
             for rule in rules:
                 for pattern in rule.keys:
                     for key in keys:
@@ -690,7 +620,7 @@ class PermissionBoundary:
                             yield pattern, None
         sources: list[tuple[str, str | None]] = []
         for layer in self._compiled:
-            rules = layer.read_deny + layer.edit_deny if access == "write" else layer.read_deny
+            rules = layer.denying_rules(access)
             sources.extend((key, rule.rule.pattern) for rule in rules for key in rule.keys)
         writes = (self._rule_files, *self._install_dirs) if access == "write" else ()
         for area in (self._agent_config, *writes):
@@ -802,30 +732,23 @@ class PermissionBoundary:
         """
         if not self._layers:
             return None
-        try:
-            parts = urlsplit(url.strip())
-            port = parts.port
-        except ValueError:
-            parts = None
-            port = None
-        scheme = parts.scheme.lower() if parts is not None else ""
-        if parts is None or scheme not in _DEFAULT_PORTS or not parts.hostname:
+        target = web_target(url)
+        if target is None:
             return self.refusal(
                 "web",
                 url.strip(),
                 "unanalyzable",
                 detail="only http and https URLs with a host and a valid port can be checked",
             )
-        effective_port = port if port is not None else _DEFAULT_PORTS[scheme]
         if (
             self.loopback_port is not None
-            and effective_port == self.loopback_port
-            and any(self.is_server_host(form) for form in host_forms(parts.hostname))
+            and target.port == self.loopback_port
+            and any(self.is_server_host(form) for form in host_forms(target.host))
         ):
             return self.refusal(
-                "web", f"{scheme}://{parts.netloc}", "protected_location", location="vbot_server"
+                "web", target.authority, "protected_location", location="vbot_server"
             )
-        return self.check_host(parts.hostname, by_program=by_program)
+        return self.check_host(target.host, by_program=by_program)
 
     def refusal(
         self,
@@ -868,49 +791,11 @@ class PermissionBoundary:
         if not self._layers:
             return None
         if access == "command":
-            return self._listed_summary("Shell", lambda layer: layer.commands == "listed")
+            return listed_summary(self._layers, "Shell")
         if access == "web" or access == "connect":
-            return self._listed_summary("Web", lambda layer: layer.web == "listed")
-        path_access: PathAccess = access
-        restricting = [
-            layer for layer in self._compiled if not layer.base_covers_everything(path_access)
-        ]
-        if not restricting:
-            return None
-        items: list[str] = []
-        for layer in restricting:
-            for candidate in layer.candidates(path_access):
-                folder = literal_prefix(split_lexical(candidate, windows=self._windows)).text
-                shown = folder if path_access == "start_dir" else candidate
-                if shown not in items and all(
-                    other.permits(self._key(folder), path_access) for other in self._compiled
-                ):
-                    items.append(shown)
+            return listed_summary(self._layers, "Web")
         workspace = self._context.workspace if self._context is not None else None
-        if workspace is not None:
-            text = lexical_text(os.fspath(workspace), windows=self._windows)
-            if text not in items:
-                items.append(text)
-        return tuple(items)
-
-    def _listed_summary(
-        self, kind: RuleKind, listed: Callable[[PermissionLayer], bool]
-    ) -> tuple[str, ...] | None:
-        restricting = [layer for layer in self._layers if listed(layer)]
-        if not restricting:
-            return None
-        items: list[str] = []
-        for layer in restricting:
-            for rule in layer.allow:
-                if rule.kind != kind or rule.pattern in items:
-                    continue
-                if all(
-                    _listed_in(other, rule.pattern, kind)
-                    for other in restricting
-                    if other is not layer
-                ):
-                    items.append(rule.pattern)
-        return tuple(items)
+        return allowed_paths(self._compiled, access, windows=self._windows, workspace=workspace)
 
     def _base(self, base: PathLike | None) -> str:
         if base is None:
@@ -1022,290 +907,9 @@ def normalize_path(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _Area:
-    """A folder in its lexical and resolved comparison keys."""
-
-    keys: tuple[str, ...]
-
-    @classmethod
-    def of(cls, text: str, *, windows: bool) -> _Area:
-        lexical = split_lexical(text, windows=windows)
-        keys = [path_key(lexical.text, windows=windows)]
-        if lexical.unsafe is None:
-            keys.append(path_key(resolve_path(lexical.text, windows=windows).text, windows=windows))
-        return cls(tuple(dict.fromkeys(keys)))
-
-    @classmethod
-    def optional(cls, path: PathLike | None, *, windows: bool) -> _Area | None:
-        return None if path is None else cls.of(os.fspath(path), windows=windows)
-
-    @classmethod
-    def union(cls, paths: Iterable[PathLike], *, windows: bool) -> _Area:
-        """One area of several paths; empty (containing nothing) without any."""
-        keys = (key for path in paths for key in cls.of(os.fspath(path), windows=windows).keys)
-        return cls(tuple(dict.fromkeys(keys)))
-
-    def contains(self, key: str) -> bool:
-        return any(is_inside(key, folder) for folder in self.keys)
-
-
-def _contains(area: _Area | None, key: str) -> bool:
-    return area is not None and area.contains(key)
-
-
-@dataclass(frozen=True, slots=True)
-class _PathRule:
-    rule: PermissionRule
-    # Comparison keys of the pattern as written and with its literal prefix resolved.
-    keys: tuple[str, ...]
-    patterns: tuple[re.Pattern[str], ...]
-    literal: str | None
-    # Comparison keys of the folder the pattern names before its first wildcard.
-    prefixes: tuple[str, ...]
-
-    @classmethod
-    def of(cls, rule: PermissionRule, *, windows: bool) -> _PathRule:
-        lexical = split_lexical(rule.pattern, windows=windows)
-        variants = [lexical.text]
-        prefix = literal_prefix(lexical)
-        prefixes = [prefix.text]
-        if lexical.unsafe is None and prefix.segments:
-            resolved = resolve_path(prefix.text, windows=windows)
-            rest = lexical.segments[len(prefix.segments) :]
-            variants.append(LexicalPath(resolved.root, resolved.segments + rest).text)
-            prefixes.append(resolved.text)
-        keys = tuple(dict.fromkeys(path_key(variant, windows=windows) for variant in variants))
-        literal = None if has_wildcard(lexical.text) else path_key(lexical.text, windows=windows)
-        return cls(
-            rule,
-            keys,
-            tuple(compile_pattern(key) for key in keys),
-            literal,
-            tuple(dict.fromkeys(path_key(text, windows=windows) for text in prefixes)),
-        )
-
-    def matches(self, key: str) -> bool:
-        return any(pattern.fullmatch(key) is not None for pattern in self.patterns)
-
-
-class _CompiledLayer:
-    __slots__ = (
-        "layer",
-        "workdir",
-        "scratch",
-        "read_allow",
-        "session_read_folders",
-        "edit_allow",
-        "read_deny",
-        "edit_deny",
-        "web_allow",
-        "web_deny",
-    )
-
-    def __init__(
-        self,
-        layer: PermissionLayer,
-        *,
-        scratch: PathLike | None,
-        windows: bool,
-        read_folders: tuple[str, ...],
-    ) -> None:
-        self.layer = replace(layer, scratch=_optional_text(scratch, windows=windows))
-        # Keep literal lexical roots pinned. A grant must not follow a replacement
-        # junction out of the folder the user selected. Both access forms are checked.
-        self.session_read_folders = {
-            path_key(folder, windows=windows): folder for folder in read_folders
-        }
-        self.workdir = _Area.of(layer.workdir, windows=windows)
-        # A ceiling retains its creator's workdir, but each Run owns its Scratch
-        # Area. The stored scratch field stays intact for ceiling round trips.
-        self.scratch = _Area.optional(scratch, windows=windows)
-
-        def compiled(rules: tuple[PermissionRule, ...], kind: str) -> tuple[_PathRule, ...]:
-            return tuple(_PathRule.of(rule, windows=windows) for rule in rules if rule.kind == kind)
-
-        self.read_allow = compiled(layer.allow, "Read")
-        self.edit_allow = compiled(layer.allow, "Edit")
-        self.read_deny = compiled(layer.deny, "Read")
-        self.edit_deny = compiled(layer.deny, "Edit")
-        self.web_allow = tuple(rule for rule in layer.allow if rule.kind == "Web")
-        self.web_deny = tuple(rule for rule in layer.deny if rule.kind == "Web")
-
-    def denying_rule(self, keys: tuple[str, ...], access: PathAccess) -> str | None:
-        rules = self.read_deny + self.edit_deny if access == "write" else self.read_deny
-        for rule in rules:
-            if any(rule.matches(key) for key in keys):
-                return rule.rule.text
-        return None
-
-    def base_covers_everything(self, access: PathAccess) -> bool:
-        return (self.layer.write if access == "write" else self.layer.read) == "anywhere"
-
-    def permits(self, key: str, access: PathAccess) -> bool:
-        if access == "write":
-            base = self.layer.write
-            if base == "anywhere" or _contains(self.scratch, key):
-                return True
-            if base == "work_area" and self.workdir.contains(key):
-                return True
-            return any(rule.matches(key) for rule in self.edit_allow)
-        if access == "read" and any(is_inside(key, root) for root in self.session_read_folders):
-            return True
-        if self.layer.read == "anywhere" or _contains(self.scratch, key):
-            return True
-        if self.workdir.contains(key):
-            return True
-        return any(rule.matches(key) for rule in self.read_allow + self.edit_allow)
-
-    def grants_inside(self, key: str, access: PathAccess, area: _Area) -> bool:
-        """Whether a grant lying inside ``area`` permits reading ``key``, whatever the base.
-
-        A Session read folder (reads only) or an allow rule whose literal folder
-        is ``area`` or below it; a wider rule or folder that merely contains
-        ``area`` does not count.
-        """
-        if access == "read" and any(
-            area.contains(root) and is_inside(key, root) for root in self.session_read_folders
-        ):
-            return True
-        return any(
-            rule.matches(key) and any(area.contains(prefix) for prefix in rule.prefixes)
-            for rule in self.read_allow + self.edit_allow
-        )
-
-    def names_exactly(self, key: str, access: PathAccess) -> bool:
-        rules = self.edit_allow if access == "write" else self.read_allow + self.edit_allow
-        return any(rule.literal is not None and is_inside(key, rule.literal) for rule in rules)
-
-    def candidates(self, access: PathAccess) -> list[str]:
-        items: list[str] = []
-        if access != "write" or self.layer.write == "work_area":
-            items.append(self.layer.workdir)
-        if self.layer.scratch is not None:
-            items.append(self.layer.scratch)
-        rules = self.edit_allow if access == "write" else self.read_allow + self.edit_allow
-        if access == "read":
-            items.extend(self.session_read_folders.values())
-        items.extend(rule.rule.pattern for rule in rules)
-        return items
-
-
-def _listed_in(layer: PermissionLayer, pattern: str, kind: RuleKind) -> bool:
-    for rule in layer.allow:
-        if rule.kind != kind:
-            continue
-        if rule.pattern in ("*", pattern):
-            return True
-        if kind == "Web" and host_matches(rule.pattern, pattern.removeprefix("*.")):
-            return True
-    return False
-
-
-def _expand(rules: PermissionRules, context: BoundaryContext) -> PermissionLayer:
-    windows = context.platform == "win32"
-    workdir = lexical_text(os.fspath(context.workdir), windows=windows)
-    values: dict[str, str | None] = {
-        "workdir": workdir,
-        "project": _optional_text(context.project_root, windows=windows),
-        "scratch": _optional_text(context.scratch_root, windows=windows),
-        "workspace": _optional_text(context.workspace, windows=windows),
-        "home": lexical_text(os.fspath(context.home), windows=windows),
-    }
-
-    def expanded(listed: tuple[PermissionRule, ...] | None) -> tuple[PermissionRule, ...]:
-        result: list[PermissionRule] = []
-        for rule in listed or ():
-            if rule.kind in ("Read", "Edit"):
-                pattern = _expand_pattern(rule.pattern, values, windows=windows)
-                if pattern is None:
-                    continue
-                rule = PermissionRule(rule.kind, pattern)
-            if rule not in result:
-                result.append(rule)
-        return tuple(result)
-
-    read = rules.read or "anywhere"
-    return PermissionLayer(
-        source="agent",
-        read=read,
-        write=write_within_read(read, rules.write or "anywhere"),
-        commands=rules.commands or "any",
-        web=rules.web or "any",
-        workdir=workdir,
-        scratch=values["scratch"],
-        allow=expanded(rules.allow),
-        deny=expanded(rules.deny),
-        rule_files=tuple(
-            dict.fromkeys(
-                lexical_text(os.fspath(file), windows=windows) for file in context.rule_files
-            )
-        ),
-    )
-
-
-def _expand_pattern(pattern: str, values: dict[str, str | None], *, windows: bool) -> str | None:
-    if pattern.startswith("{"):
-        name, _, rest = pattern[1:].partition("}")
-        value = values.get(name)
-        if value is None:
-            return None
-        text = append_rule_suffix(value, rest)
-    elif pattern == "~" or pattern.startswith("~/"):
-        text = append_rule_suffix(cast(str, values["home"]), pattern[1:])
-    else:
-        text = pattern
-    base = split_lexical(cast(str, values["workdir"]), windows=windows)
-    return join_lexical(base, split_lexical(text, windows=windows)).text
-
-
-def _optional_text(path: PathLike | None, *, windows: bool) -> str | None:
-    return None if path is None else lexical_text(os.fspath(path), windows=windows)
-
-
-def is_own_host(host: str) -> bool:
-    """Whether the normalized ``host`` names this machine, where the vBot API listens.
-
-    Loopback and unspecified addresses in every form the resolver reads
-    (``127.1``, ``0x7f000001``), ``localhost`` and this machine's own name.
-    Its LAN addresses only a boundary knows (``BoundaryContext.own_hosts``,
-    :meth:`PermissionBoundary.is_server_host`).
-    """
-    host = canonical_host(host.strip("[]").rstrip("."))
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    machine = _machine_name()
-    if machine and (host == machine or host.startswith(machine + ".")):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        return address.ipv4_mapped.is_loopback or address.ipv4_mapped.is_unspecified
-    return address.is_loopback or address.is_unspecified
-
-
-@functools.cache
-def _machine_name() -> str:
-    return socket.gethostname().casefold().rstrip(".")
-
-
 def _visible(text: str) -> str:
     """*text* with characters that do not print as an escape, such as a zero-width joiner."""
     return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in text)
-
-
-def _host_key(host: str) -> str:
-    """One comparison form of a host name or address (no brackets, zone or IPv4 mapping)."""
-    text = canonical_host(host.strip().strip("[]").rstrip(".").casefold().partition("%")[0])
-    try:
-        address = ipaddress.ip_address(text)
-    except ValueError:
-        return text
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        return str(address.ipv4_mapped)
-    return address.compressed
 
 
 __all__ = [

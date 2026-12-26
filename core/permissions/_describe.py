@@ -15,7 +15,8 @@ import sys
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from core.permissions._paths import append_rule_suffix, join_lexical, lexical_text, split_lexical
+from core.permissions._context import RulePatterns
+from core.permissions._paths import lexical_text
 from core.permissions._rules import PermissionRule, PermissionRules, write_within_read
 
 if TYPE_CHECKING:
@@ -44,23 +45,9 @@ def describe_permission_rules(
     }
     workdir = known.get("workdir") or "{workdir}"
     scratch = known.get("scratch") or "{scratch}"
-    inactive: list[str] = []
-
-    def expanded(listed: tuple[PermissionRule, ...] | None) -> tuple[PermissionRule, ...]:
-        result: list[PermissionRule] = []
-        for rule in listed or ():
-            if rule.kind in ("Read", "Edit"):
-                pattern = _expand(rule.pattern, known, windows=windows)
-                if pattern is None:
-                    inactive.append(rule.text)
-                    continue
-                rule = PermissionRule(rule.kind, pattern)
-            if rule not in result:
-                result.append(rule)
-        return tuple(result)
-
-    allow = expanded(rules.allow)
-    deny = expanded(rules.deny)
+    patterns = RulePatterns(known, windows, "preview")
+    allow = patterns.expand(rules.allow)
+    deny = patterns.expand(rules.deny)
     description = _describe(
         source="agent",
         read=rules.read or "anywhere",
@@ -72,7 +59,7 @@ def describe_permission_rules(
         allow=allow,
         deny=deny,
     )
-    description["inactive"] = inactive
+    description["inactive"] = patterns.inactive
     return description
 
 
@@ -126,32 +113,6 @@ def _describe(
         "web": None if web == "any" else [r.pattern for r in allow if r.kind == "Web"],
         "deny": [rule.text for rule in deny],
     }
-
-
-def _expand(pattern: str, values: Mapping[str, str | None], *, windows: bool) -> str | None:
-    """``pattern`` with its leading placeholder or ``~`` expanded; ``None`` when inactive."""
-    if pattern.startswith("{"):
-        name, _, rest = pattern[1:].partition("}")
-        if name not in values:
-            return pattern
-        value = values[name]
-        if value is None:
-            return None
-        text = append_rule_suffix(value, rest)
-    elif pattern == "~" or pattern.startswith("~/"):
-        home = values.get("home")
-        if home is None:
-            return pattern
-        text = append_rule_suffix(home, pattern[1:])
-    else:
-        text = pattern
-    lexical = split_lexical(text, windows=windows)
-    if lexical.absolute:
-        return lexical.text
-    workdir = values.get("workdir")
-    if workdir is None:
-        return "{workdir}/" + lexical.text if lexical.text else "{workdir}"
-    return join_lexical(split_lexical(workdir, windows=windows), lexical).text
 
 
 def _unique(items: list[str]) -> list[str]:
