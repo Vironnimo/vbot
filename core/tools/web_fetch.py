@@ -779,9 +779,8 @@ def make_web_fetch_handler(
     *input_estimate_factor* corrects token estimates for a Model, so a view's
     token bound holds for the calling Agent's Model.
     """
-    # The address of the page each conversation (by the Session address, as a
-    # saved page's owner) read last, the site a root-relative url belongs to. Kept
-    # in memory: after a restart a path fails until a page is read again.
+    # Root-relative URLs use the last page read by the same snapshot owner.
+    # After a restart a path fails until a page is read again.
     last_pages: OrderedDict[str, str] = OrderedDict()
     # One bound per host across all calls and Agents: the Runtime registers this
     # handler once, so it is the process's bound without a module global.

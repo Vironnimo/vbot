@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -164,8 +165,12 @@ def save_page(
 
 
 def page_owner(context: ToolContext) -> str:
-    """The Session a snapshot belongs to: its full address, as for other temporary files."""
-    return artifact_owner(context.project_id, context.agent_id, context.session_id)
+    """Bind snapshots and the last site to one address and Session generation."""
+    address = artifact_owner(context.project_id, context.agent_id, context.session_id)
+    # A call outside Chat can have no generation. Keep it separate both from
+    # Chat and from old snapshots that identified only an address.
+    identity = json.dumps((address, context.session_generation_id))
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 def _snapshot(manager: TemporaryFileManager, identifier: str) -> dict[str, Any]:

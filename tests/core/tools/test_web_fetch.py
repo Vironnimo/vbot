@@ -265,7 +265,7 @@ async def test_a_site_path_is_fetched_on_the_site_of_the_page_read_last(
     tmp_path: Path, fetched: list[str]
 ) -> None:
     registry = web_fetch_registry()
-    context = make_context(tmp_path)
+    context = replace(make_context(tmp_path), session_generation_id="original")
 
     unknown = await registry.dispatch(context, {"url": "/x"})
     assert unknown["error"]["code"] == "invalid_url"
@@ -276,12 +276,17 @@ async def test_a_site_path_is_fetched_on_the_site_of_the_page_read_last(
     assert page["data"]["url"] == HTML_PAGE
     assert "[link](/x)" in page["data"]["content"]
 
-    followed = await registry.dispatch(context, {"url": "[link](/x)"})
+    followed = await registry.dispatch(replace(context, run_id="run-2"), {"url": "[link](/x)"})
     assert followed["ok"], followed
     assert "https://example.com/x" in followed["data"]["note"]
     # The site belongs to the conversation that read the page.
-    other = await registry.dispatch(replace(context, agent_id="agent-2"), {"url": "/x"})
-    assert other["error"]["code"] == "invalid_url"
+    for changed in (
+        replace(context, agent_id="agent-2"),
+        replace(context, session_generation_id="replacement"),
+        replace(context, session_generation_id=None),
+    ):
+        other = await registry.dispatch(changed, {"url": "/x"})
+        assert other["error"]["code"] == "invalid_url"
     assert fetched == [HTML_PAGE, "https://example.com/x"]
 
 
