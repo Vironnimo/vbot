@@ -59,14 +59,45 @@ def _setup_connection_ready(connection: JsonObject) -> bool:
     )
 
 
-def _model_matches_provider(model: JsonObject, provider_id: str) -> bool:
-    if not provider_id:
-        return True
+def _model_provider_id(model: JsonObject) -> str:
     value = model.get("provider_id")
     if isinstance(value, str):
-        return value == provider_id
+        return value
     model_id = model.get("id")
-    return isinstance(model_id, str) and model_id.startswith(f"{provider_id}/")
+    if isinstance(model_id, str) and "/" in model_id:
+        return model_id.partition("/")[0]
+    return ""
+
+
+def _setup_model(
+    model: JsonObject, routes: dict[str, bool], saved: str | None
+) -> JsonObject | None:
+    """Keep only ready routes for a Model from a Provider with external login."""
+    allowed = model.get("connections")
+    profiles = model.get("wire_profiles") or {}
+    accounts = model.get("available_accounts")
+    # Settings lists Connections in the order Chat uses for an unpinned Model.
+    offered = [
+        local_id
+        for local_id in routes
+        if (not allowed or local_id in allowed)
+        and (not profiles or local_id in profiles)
+        and (not accounts or accounts.get(local_id))
+    ]
+    ready = [local_id for local_id in offered if routes[local_id]]
+    if not ready:
+        return None
+    # model_choices checks a saved pin against the offered profiles and Accounts.
+    result = {**model, "wire_profiles": {key: profiles.get(key, {}) for key in ready}}
+    if ready[0] != offered[0]:
+        # The bare reference would still route to the pending native login. Keep
+        # the picker's valid existing pin or explicitly name the first ready route.
+        choices = model_choices([result], current=saved)
+        if not choices:
+            return None
+        reference = choices[0][1]
+        result["id"] = reference if "::" in reference else f"{reference}::{ready[0]}"
+    return result
 
 
 class SetupScreen(ModalScreen[bool]):
@@ -330,26 +361,25 @@ class SetupScreen(ModalScreen[bool]):
             self.client.rpc("settings.get"),
         )
         self._apply_provider_catalog(settings_result)
-        # Resuming directly at Model can return a cached catalog for a pending login.
-        pending_logins = {
-            provider["id"]
-            for provider in self.providers
-            if not provider["connected"]
-            and any(row.get("usable") is True for row in provider["connections"])
-        }
-        self.raw_models = [
-            row
-            for row in (catalog.get("models") or [])
-            if isinstance(row, dict)
-            and not any(_model_matches_provider(row, pid) for pid in pending_logins)
-        ]
         effective_model = ((agent.get("effective") or {}).get("model") or {}).get("value")
         saved = agent.get("model") or effective_model
         self.saved_model = saved if isinstance(saved, str) and saved.strip() else None
         self.only_free = False
+        models = [row for row in catalog.get("models") or [] if isinstance(row, dict)]
+        routes = await self._external_provider_routes({_model_provider_id(row) for row in models})
+        self.raw_models = []
+        for model in models:
+            provider_id = _model_provider_id(model)
+            if provider_id in routes:
+                filtered = _setup_model(model, routes[provider_id], self.saved_model)
+                if filtered is None:
+                    continue
+                model = filtered
+            self.raw_models.append(model)
 
         # Only an explicit selection or connection outranks the saved Model.
         self.active_provider_id = self.preferred_provider_id
+        auto_pick = True
         if self.saved_model and not self.active_provider_id:
             prefix = self.saved_model.partition("/")[0]
             if any(pid == prefix for pid, _ in self.usable_providers) and any(
@@ -357,6 +387,10 @@ class SetupScreen(ModalScreen[bool]):
                 for _, value in model_choices(self.raw_models, current=self.saved_model)
             ):
                 self.active_provider_id = prefix
+            elif prefix in routes and "::" in self.saved_model:
+                # A pending login must not silently replace a saved pin on Continue.
+                self.selected_model = None
+                auto_pick = False
         if not self.active_provider_id and self.usable_providers:
             self.active_provider_id = self.usable_providers[0][0]
 
@@ -375,13 +409,39 @@ class SetupScreen(ModalScreen[bool]):
         widgets.append(OptionList(id="setup-choices", markup=False))
         widgets.append(Static("", id="setup-detail", markup=False))
         await body.mount(*widgets)
-        self._refresh_model_choices(auto_pick=True)
+        self._refresh_model_choices(auto_pick=auto_pick)
         self._update_title_and_actions()
+
+    async def _external_provider_routes(self, provider_ids: set[str]) -> dict[str, dict[str, bool]]:
+        """For mixed Providers, check each external Connection in both catalog snapshots."""
+        providers = {
+            provider["id"]: provider["connections"]
+            for provider in self.providers
+            if provider["id"] in provider_ids
+            and any(row.get("type") == "external" for row in provider["connections"])
+        }
+        if not providers:
+            return {}
+        listing = await self.client.rpc("connection.list")
+        confirmed = {
+            row["id"]
+            for row in listing.get("connections") or []
+            if row.get("type") == "external" and _setup_connection_ready(row)
+        }
+        return {
+            provider_id: {
+                row["id"].removeprefix(f"{provider_id}:"): _setup_connection_ready(row)
+                and (row.get("type") != "external" or row["id"] in confirmed)
+                for row in connections
+                if row.get("usable") is True
+            }
+            for provider_id, connections in providers.items()
+        }
 
     def _refresh_model_choices(self, *, auto_pick: bool) -> None:
         provider_id = self.active_provider_id
         provider_models = (
-            [row for row in self.raw_models if _model_matches_provider(row, provider_id)]
+            [row for row in self.raw_models if _model_provider_id(row) == provider_id]
             if provider_id
             else list(self.raw_models)
         )

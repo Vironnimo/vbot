@@ -43,6 +43,7 @@ class SetupServer(TerminalClient):
         self.connected = False
         self.extra_connected = False
         self.extra_providers: list[JsonObject] = []
+        self.listed_connections: list[JsonObject] | None = None
         self.connection_type = "api_key"
         self.models: list[JsonObject] | None = None
         self.extension_settings = {"disabled": ["kept-off"], "config": {"example": {"a": 1}}}
@@ -73,7 +74,7 @@ class SetupServer(TerminalClient):
         if method == "setup.finish":
             self.state.update(status="completed" if self.model else "skipped", auto_show=False)
             return dict(self.state)
-        if method == "settings.get":
+        if method in {"settings.get", "connection.list"}:
             items: list[JsonObject] = [
                 {
                     "id": "test",
@@ -95,6 +96,16 @@ class SetupServer(TerminalClient):
                 }
             ]
             items.extend(self.extra_providers)
+            if method == "connection.list":
+                if self.listed_connections is not None:
+                    return {"connections": self.listed_connections}
+                return {
+                    "connections": [
+                        {**row, "provider_id": provider["id"]}
+                        for provider in items
+                        for row in provider["connections"]
+                    ]
+                }
             return {"providers": {"items": items}}
         if method == "provider.connect":
             if self.connection_type == "external":
@@ -331,6 +342,81 @@ async def test_setup_keeps_the_saved_model_until_a_provider_is_chosen(
     assert [params["model"] for method, params in server.calls if method == "agent.update"] == (
         [expected] if expected != saved else []
     )
+
+
+def _mixed_provider_setup(*, settings_ready: bool, listed_ready: bool) -> SetupServer:
+    server = SetupServer("model")
+    local = {"id": "mixed:local", "type": "none", "usable": True}
+    external = {"id": "mixed:external", "type": "external", "usable": True}
+    server.extra_providers = [
+        {
+            "id": "mixed",
+            "connections": [
+                {**external, "external_auth": {"connected": settings_ready}},
+                local,
+            ],
+        }
+    ]
+    server.listed_connections = [
+        {**external, "external_auth": {"connected": listed_ready}},
+        local,
+    ]
+    return server
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected", ["settings.get", "connection.list"])
+async def test_setup_requires_external_models_to_be_ready_in_both_catalogs(rejected: str) -> None:
+    server = _mixed_provider_setup(
+        settings_ready=rejected != "settings.get", listed_ready=rejected != "connection.list"
+    )
+    server.models = [
+        {"id": "mixed/cached", "connections": ["external"], "wire_profiles": {"external": {}}},
+        {"id": "mixed/restricted", "connections": ["external"]},
+        {"id": "mixed/eligible", "wire_profiles": {"external": {}}},
+    ]
+    app = SetupApp(server)
+    async with app.run_test(size=(110, 40)) as pilot:
+        await pilot.pause()
+        assert app.screen.query_one("#setup-choices", OptionList).option_count == 0
+        assert app.screen.query_one("#setup-finish", Button).disabled
+        await pilot.click("#setup-next")
+        await pilot.pause()
+    assert server.state["step"] == "components"
+    assert not any(method == "agent.update" for method, _ in server.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("signed_in", "saved", "expected"),
+    [
+        (False, "mixed/chat::external:default", None),
+        (False, "mixed/chat::local", "mixed/chat::local"),
+        (True, "mixed/chat::external:default", "mixed/chat::external:default"),
+    ],
+)
+async def test_setup_preserves_only_ready_mixed_provider_pins(
+    signed_in: bool, saved: str, expected: str | None
+) -> None:
+    server = _mixed_provider_setup(settings_ready=signed_in, listed_ready=signed_in)
+    server.model = saved
+    server.models = [{"id": "mixed/chat", "wire_profiles": {"external": {}, "local": {}}}]
+    app = SetupApp(server)
+    async with app.run_test(size=(110, 40)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, SetupScreen)
+        assert app.screen.selected_model == expected
+        if expected is None:
+            assert app.screen.query_one("#setup-finish", Button).disabled
+            choices = app.screen.query_one("#setup-choices", OptionList)
+            assert choices.option_count == 1
+            choices.focus()
+            choices.highlighted = 0
+            await pilot.press("enter")
+            assert app.screen.selected_model == "mixed/chat::local"
+        await pilot.click("#setup-finish")
+        await pilot.pause()
+    assert server.model == (expected or "mixed/chat::local")
 
 
 @pytest.mark.asyncio
