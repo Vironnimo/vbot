@@ -24,7 +24,7 @@ import pytest_asyncio
 
 from core.computers.ssh import SshDirectory
 from core.permissions import PermissionBoundary
-from core.runtime import _bootstrap
+from core.runtime import _bootstrap_producers
 from core.runtime.runtime import Runtime
 from core.sessions import SessionAddress
 from core.subagents import SubAgentState, SubAgentStopOutcome
@@ -1464,7 +1464,7 @@ async def test_background_commands_are_never_terminals(
     terminal share one Runtime; only the command's process is a fake.
     """
     launcher = FakeLauncher()
-    monkeypatch.setattr(_bootstrap, "PipeLauncher", lambda: launcher)
+    monkeypatch.setattr(_bootstrap_producers, "PipeLauncher", lambda: launcher)
     runtime = Runtime(Config(data_dir=tmp_path), safe_startup_mode="test")
     runtime.start()
     try:

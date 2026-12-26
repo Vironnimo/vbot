@@ -198,7 +198,7 @@ def test_unreadable_jobs_leave_entries_visible_but_reminders_unknown(
     path = tmp_path / "cron" / "jobs.json"
     before = path.read_bytes()
     deny_access(path)
-    monkeypatch.setattr("core.automation.cron.monotonic", lambda: clock)
+    monkeypatch.setattr("core.automation._cron_catalog.monotonic", lambda: clock)
     for call in calls:
         for python in (False, True):
             response, text = tool.call(call, programmatic=python)
@@ -206,7 +206,7 @@ def test_unreadable_jobs_leave_entries_visible_but_reminders_unknown(
             assert event.id in text and data["warning"] in text
             assert data["cron_incomplete"] and not data["complete"] and "next_cursor" not in data
     monkeypatch.undo()
-    monkeypatch.setattr("core.automation.cron.monotonic", lambda: clock)
+    monkeypatch.setattr("core.automation._cron_catalog.monotonic", lambda: clock)
     clock = 30
     recovered, _ = tool.call(calls[0])
     assert job.id in recovered["data"]["content"] and recovered["data"]["complete"]

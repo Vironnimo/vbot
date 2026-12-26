@@ -22,13 +22,11 @@ from core.recall import (
     SemanticIndexer,
 )
 from core.skills import SkillRegistry
+from core.tools._session_search_arguments import normalize_search_arguments
+from core.tools._session_search_period import _parse_period
 from core.tools.command_manager import CommandManager
 from core.tools.contracts import ToolContractError
-from core.tools.session_search import (
-    _normalize_search_arguments,
-    _parse_period,
-    register_session_search_tool,
-)
+from core.tools.session_search import register_session_search_tool
 from core.tools.shell import register_shell_tool
 from core.tools.skill import register_skill_tool, skill_loadable
 from core.tools.tools import ToolContext, ToolRegistry, tool_failure
@@ -279,10 +277,10 @@ async def _evaluate_case(
             if "exact_arguments" in case:
 
                 def normalize(value: dict[str, Any]) -> dict[str, Any]:
-                    value = _normalize_search_arguments(
+                    value = normalize_search_arguments(
                         registry.get("session_search").contract.normalize_arguments(value)
                     )
-                    value.setdefault("agent_id", "coder")
+                    value.setdefault("agent_id", context.agent_id)
                     value.setdefault("include_subagents", False)
                     value["period"] = _parse_period(value.get("period"))
                     return value

@@ -56,6 +56,15 @@ def _call(name: str, arguments: dict[str, Any], *, call_id: str = "c1") -> dict[
             id="workflow-scenario",
         ),
         pytest.param(
+            ["--scenario", "recall_workflow", "--recall-case", "matrix_sqlite_fts_period"],
+            [
+                _call("session_search", {"query": "Aurora", "period": "2026-07"}),
+                {"content": "Done."},
+            ],
+            ("passed", True),
+            id="recall-workflow",
+        ),
+        pytest.param(
             ["--scenario", "mcp_workflow", "--mcp-workflow-case", "tolerance_true"],
             [
                 _call("load_tools", {"query": "blender configure_render"}),

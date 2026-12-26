@@ -35,6 +35,7 @@ from core.calendar import (
     CalendarValidationError,
     EventJobTargetMissingError,
 )
+from core.calendar import _document as calendar_document
 from core.calendar import service as calendar_module
 from core.projects import ResolutionAgentNotFoundError, ResolutionProjectNotFoundError
 from core.runs import RunKind, WaitingWorkLimitError
@@ -170,7 +171,7 @@ async def test_a_temporarily_unreadable_calendar_recovers_without_an_event_edit(
         def unreadable(*_args: Any) -> None:
             raise CalendarStorageError("Calendar storage temporarily unavailable")
 
-        outage.setattr(calendar_module, "_load_events_document", unreadable)
+        outage.setattr(calendar_document, "_load_events_document", unreadable)
         await calendar.load(allow_degraded=True)
     waits = _let_time_pass(services, job.id, monkeypatch, until=_local("2030-01-07T09:05"))
 
