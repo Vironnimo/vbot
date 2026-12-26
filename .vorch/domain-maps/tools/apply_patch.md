@@ -329,7 +329,8 @@ Every parsed source and destination is preflighted together before the first ope
      without hints takes the first occurrence from the line where the same
      Update's last completed change ended (`ChangeBatch.change_ends`,
      `replace_fuzzy(first=True)`), and fails with `ambiguous_match` when none
-     follows. A note names the count and the changed line. Without a hint or an
+     of that strategy's matches follows, even if a looser strategy would find a
+     later line. A note names the count and the changed line. Without a hint or an
      earlier change of that Update, and for `copy_match` passages, several
      occurrences stay `ambiguous_match`. Evidence (Sessions since 2026-09-01,
      89 ambiguous hunks): the Agent's later successful edit targeted the first
@@ -754,8 +755,9 @@ Every parsed source and destination is preflighted together before the first ope
   at every selected target is converted in `new_string`; newly introduced
   spellings, matching literal spellings, and a spelling used both ways stay as
   sent. A fully decoded locator still uses the precise whitespace/typography
-  strategies; its candidate spans join the mixed-spelling candidates before
-  ambiguity is decided. The deviation note names the old-text interpretation
+  strategies. Its overlapping spans join the mixed-spelling candidates before
+  checking ambiguity or choosing leftmost non-overlapping `replace_all` targets.
+  The deviation note names the old-text interpretation
   and the escape spellings actually converted in `new_string`, or says
   `new_string was kept as sent.` Evidence: Swarm 2026-10-14 mixed a literal
   Python source escape with a degree character, so decoding every escape lost
@@ -767,8 +769,9 @@ Every parsed source and destination is preflighted together before the first ope
   must identify a unique whole-line target; line numbers never resolve ambiguity.
   Added lines in a new file, full replacement or an addition-only hunk are literal.
   A gutter-shaped addition in an Update is stripped only while recovering a locator
-  whose stripped lines matched the file. A continuation gutter cannot stand for a
-  complete line. Literal matching against gutter-shaped existing content
+  whose stripped lines matched the file. A continuation gutter (`N:C|`) in the
+  copied or replacement text prevents gutter recovery for both hunks and
+  `old_string` edits. Literal matching against gutter-shaped existing content
   takes precedence over correction. An `old_string` whose every line carries a
   gutter is retried without the gutters, as whole lines, after its substring
   match misses.
@@ -820,7 +823,9 @@ Every parsed source and destination is preflighted together before the first ope
   more unchanged lines. When the block's lines are not found, it names the first
   line the file lacks and that a new line starts with `+` (new lines written
   without `+` parse as unchanged lines).
-  It never invents omitted replacement content or reports success. Identical old/new line sequences are no-ops only when located. A unique
+  It never invents omitted replacement content or reports success. Identical
+  old/new lines must still be located. They keep their original bytes except
+  for a final line break explicitly removed by `\ No newline at end of file`. A unique
   precise post-state (line-ending and typographic normalization only, never
   relaxed spacing or indentation) with at least four shared non-whitespace context characters
   permits an already-applied retry before approximate matching. A single-line

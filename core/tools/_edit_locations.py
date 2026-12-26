@@ -181,6 +181,14 @@ def _match_hunk(window: str, hunk: _Hunk, *, first: bool = False) -> _Found:
     return _match(window, _hunk_text(hunk, " -"), _hunk_text(hunk, " +"), eof=hunk.eof, first=first)
 
 
+def _has_continuation_gutter(text: str) -> bool:
+    """A copied fragment at N:C cannot identify a whole line elsewhere."""
+    return any(
+        re.match(r"^\s*\d+:\d+\|", line) and strip_line_number_gutters(line) is not None
+        for line in split_text_lines(text)
+    )
+
+
 def _normalize_gutters(hunk: _Hunk) -> _Hunk | None:
     """Return the hunk with read gutters stripped, or ``None`` when they do not fit.
 
@@ -193,7 +201,7 @@ def _normalize_gutters(hunk: _Hunk) -> _Hunk | None:
     lines = []
     for prefix, text in hunk.lines:
         stripped = strip_line_number_gutters(text)
-        if stripped is not None and re.match(r"^\s*\d+:\d+\|", text):
+        if stripped is not None and _has_continuation_gutter(text):
             return None
         lines.append((prefix, text if stripped is None else stripped))
     return replace(hunk, lines=lines)
