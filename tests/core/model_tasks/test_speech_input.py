@@ -24,7 +24,7 @@ from core.model_tasks.speech_input import (
 )
 
 _RATE = 16_000
-_FLAC_POLICY = TranscriptionInputPolicy(frozenset({"flac"}))
+_FLAC_POLICY = TranscriptionInputPolicy(frozenset({"flac"}), prefer_flac=True)
 
 
 def _flac(samples: int) -> bytes:
