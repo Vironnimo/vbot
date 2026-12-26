@@ -403,6 +403,14 @@ class MemoryEntry:
         }
 
 
+@dataclass(frozen=True)
+class MemoryImportResult:
+    """Selected entries, including duplicates already present, and the retained copy."""
+
+    entries: tuple[MemoryEntry, ...]
+    saved_source_path: Path | None
+
+
 def validate_memory_scope(scope: object) -> MemoryScope:
     if scope == "user":
         return "user"

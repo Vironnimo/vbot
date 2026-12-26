@@ -17,7 +17,7 @@ import core.memory._file_backend as memory_backend
 import core.memory._files as memory_module
 from core.agents import AgentStore
 from core.computers.ssh import SshDirectory
-from core.external_history import ExternalHistory
+from core.external_history import ExternalHistory, ExternalMemory
 from core.memory import MemoryError, MemoryService
 from core.memory._history import MemoryHistory
 from core.projects import ProjectStore
@@ -441,12 +441,12 @@ async def test_project_memory_import_rechecks_its_admitted_anchor_after_reading_
     entered = asyncio.Event()
     release = threading.Event()
 
-    def read_external(*args: Any) -> dict[str, str]:
+    def read_external(self: ExternalHistory, source: str, path: str) -> ExternalMemory:
         loop.call_soon_threadsafe(entered.set)
         assert release.wait(4)
-        return {"content": "A fact for the original Project."}
+        return ExternalMemory(source, Path(path), b"A fact for the original Project.")
 
-    monkeypatch.setattr(ExternalHistory, "read_memory", read_external)
+    monkeypatch.setattr(ExternalHistory, "read_memory_document", read_external)
     importing = asyncio.create_task(
         call(
             state,

@@ -10,4 +10,8 @@ The WebUI captures this version when opening an edit or deletion, and sends it a
 
 ## Imported facts
 
-After checking any supplied preview digest (`external-history/imports.md`), `memory.import` adds the selected facts under the owner's mutation lock. It drops duplicates and refuses an over-budget selection without truncation. Before committing changes it saves the original UTF-8 bytes, including BOM and line endings, under the Workspace or Project Anchor at `memory-sources/<source>/<content-hash>.md`, outside the pinned files. A failed copy raises a Memory error and leaves the facts unchanged. A later write failure can leave the recoverable copy. The selected additions use one file write and one best-effort edit revision. An all-duplicate import retains the source without adding an edit revision (`core/memory/_file_backend.py`, `tests/server/rpc/test_external_history_methods.py`).
+After checking any supplied preview digest (`external-history/imports.md`), `memory.import` adds the selected facts under the owner's mutation lock. It drops duplicates and refuses an over-budget selection without truncation. Before committing changes it saves the original UTF-8 bytes, including BOM and line endings, under the Workspace or Project Anchor at `memory-sources/<source>/<content-hash>.md`, outside the pinned files.
+
+Memory uses the bytes and digest from the same `ExternalMemory` read. `MemoryService.add_entries` returns the selected entries and the path it wrote in `MemoryImportResult`. Only a call without a source has no saved path. The RPC reports this path as `saved_source_path`.
+
+A failed copy raises a Memory error and leaves the facts unchanged. A later write failure can leave the recoverable copy. The selected additions use one file write and one best-effort edit revision. An all-duplicate import retains the source without adding an edit revision (`core/memory/_file_backend.py`, `tests/server/rpc/test_external_history_methods.py`).

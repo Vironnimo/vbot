@@ -11,7 +11,7 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from core.memory import _revert_journal as journal
 from core.memory._definitions import (
@@ -31,6 +31,7 @@ from core.memory._definitions import (
     MemoryBudgetError,
     MemoryEntry,
     MemoryError,
+    MemoryImportResult,
     MemoryInputError,
     MemoryMatchError,
     MemoryPromptMode,
@@ -70,6 +71,9 @@ from core.tools.file_state import FileRead
 from core.utils.atomic import sync_directory
 from core.utils.ids import is_safe_id, new_id
 from core.utils.log_conditions import LoggedConditions
+
+if TYPE_CHECKING:
+    from core.external_history import ExternalMemory
 
 _UNREADABLE_PROMPT_FILES = LoggedConditions()
 
@@ -189,33 +193,39 @@ class FilePinnedMemoryBackend:
         contents: Sequence[str],
         *,
         writer: MemoryWriter = _INTERNAL_WRITER,
-        source_document: tuple[str, str] | None = None,
-    ) -> list[MemoryEntry]:
+        source_document: ExternalMemory | None = None,
+    ) -> MemoryImportResult:
         """Add reviewed imported facts atomically, preserving existing entries."""
         validated_scope = validate_memory_scope(scope)
         path = self._path(workspace, validated_scope)
         normalized = list(dict.fromkeys(_normalize_entry_content(value) for value in contents))
-        if source_document is not None and not is_safe_id(source_document[0]):
+        if source_document is not None and not is_safe_id(source_document.source):
             raise MemoryError("Invalid Memory source name")
         with self._mutation_lock(path, writer):
             before = self._read_synced(path, validated_scope, writer)
             after = [*before, *(value for value in normalized if value not in before)]
             _enforce_scope_budget(validated_scope, after, _total(before))
+            source_path = None
             if source_document is not None:
-                source_name, original = source_document
-                source_path = memory_source_path(workspace, source_name, original)
+                source_path = (
+                    workspace
+                    / "memory-sources"
+                    / source_document.source
+                    / f"{source_document.digest}.md"
+                )
                 # Keep the original before committing the selected facts. If the
                 # Memory write fails, this inert source copy remains recoverable.
-                _write_memory_file(source_path, original.encode("utf-8"))
+                _write_memory_file(source_path, source_document.original)
             revision = (
                 self._commit(path, validated_scope, "added", before, after, writer)
                 if after != before
                 else None
             )
-            return [
+            entries = tuple(
                 MemoryEntry(after.index(value) + 1, validated_scope, value, revision)
                 for value in normalized
-            ]
+            )
+            return MemoryImportResult(entries, source_path)
 
     def replace_entry(
         self,
@@ -1191,9 +1201,3 @@ def _memory_entries(scope: MemoryScope, entries: list[str]) -> list[MemoryEntry]
     return [
         MemoryEntry(id=index, scope=scope, content=entry) for index, entry in enumerate(entries, 1)
     ]
-
-
-def memory_source_path(workspace: Path, source: str, content: str) -> Path:
-    """Immutable imported document, outside the pinned Memory files."""
-    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
-    return workspace / "memory-sources" / source / (digest + ".md")
