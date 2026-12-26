@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import stat
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,21 @@ _SOURCE_READ_ERRORS = (
     RecursionError,
 )
 _OPENCLAW_DATABASE = "openclaw-agent.sqlite"
+
+
+@dataclass(frozen=True)
+class ExternalMemory:
+    """A single read of a UTF-8 document, before preview normalization."""
+
+    source: str
+    path: Path
+    original: bytes = field(repr=False)
+    content: str = field(init=False, repr=False)
+    digest: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "content", self.original.decode("utf-8"))
+        object.__setattr__(self, "digest", hashlib.sha256(self.original).hexdigest())
 
 
 def _claude_provider_cache(project: Path, problems: list[str] | None = None) -> bool:
@@ -400,26 +416,30 @@ class ExternalHistory:
             ]
         return {**session.summary(), **_content_page(entries, offset, limit, char_offset)}
 
-    def read_memory(self, source: str, path: str) -> dict[str, Any]:
+    def read_memory_document(self, source: str, path: str) -> ExternalMemory:
         item = source_root(source, path)
         try:
             if not is_file_strict(item) or item.suffix.lower() != ".md":
                 raise ExternalHistoryError(
                     "Choose one Markdown Memory file from external.memories."
                 )
-            content = read_source_bytes(
+            original = read_source_bytes(
                 item, size_error=f"Memory file exceeds 256 MiB: {item.as_posix()}."
-            ).decode("utf-8")
-            return {
-                "path": item.as_posix(),
-                "name": item.name,
-                "content": content,
-                "characters": len(content),
-                "scope": "user" if item.name.upper() == "USER.MD" else "agent",
-                "digest": hashlib.sha256(content.encode()).hexdigest(),
-            }
+            )
+            return ExternalMemory(source, item, original)
         except (OSError, UnicodeError) as exc:
             raise ExternalHistoryError(f"Cannot read Memory at {item.as_posix()}: {exc}.") from exc
+
+    def read_memory(self, source: str, path: str) -> dict[str, Any]:
+        document = self.read_memory_document(source, path)
+        return {
+            "path": document.path.as_posix(),
+            "name": document.path.name,
+            "content": document.content,
+            "characters": len(document.content),
+            "scope": "user" if document.path.name.upper() == "USER.MD" else "agent",
+            "digest": document.digest,
+        }
 
     def memories(
         self,

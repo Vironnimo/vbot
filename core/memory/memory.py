@@ -26,6 +26,7 @@ from core.memory._definitions import (
     MemoryEntry,
     MemoryError,
     MemoryFileError,
+    MemoryImportResult,
     MemoryInputError,
     MemoryMatchError,
     MemoryPromptMode,
@@ -46,6 +47,7 @@ from core.memory._history import MemoryChange, MemoryHistory, MemoryRevertConfli
 from core.tools.file_state import FileRead
 
 if TYPE_CHECKING:
+    from core.external_history import ExternalMemory
     from core.prompts.blocks import BlockDefinition
 
 
@@ -111,8 +113,8 @@ class MemoryService:
         contents: Sequence[str],
         *,
         writer: MemoryWriter = _INTERNAL_WRITER,
-        source_document: tuple[str, str] | None = None,
-    ) -> list[MemoryEntry]:
+        source_document: ExternalMemory | None = None,
+    ) -> MemoryImportResult:
         """Import selected facts in one Memory revision and preserve the source."""
         return self._scope_backend(scope).add_entries(
             workspace, scope, contents, writer=writer, source_document=source_document
@@ -382,6 +384,7 @@ __all__ = [
     "MemoryEntry",
     "MemoryError",
     "MemoryFileError",
+    "MemoryImportResult",
     "MemoryInputError",
     "MemoryMatchError",
     "MemoryPromptMode",

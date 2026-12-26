@@ -14,18 +14,18 @@ from typing import Any, cast
 from weakref import WeakValueDictionary
 
 from core.agents import AgentNotFoundError
-from core.external_history import ExternalHistory, ExternalHistoryError
+from core.external_history import ExternalHistory, ExternalHistoryError, ExternalMemory
 from core.external_history.history import memory_entries
 from core.memory import (
     MemoryEntry,
     MemoryFileError,
+    MemoryImportResult,
     MemoryRevertIncompleteError,
     MemoryRevision,
     MemoryScope,
     MemoryWriter,
     ambiguous_revision_ids,
 )
-from core.memory._file_backend import memory_source_path
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools, settle_before_cancelling
 from server.events import RESOURCE_KIND_MEMORIES
 from server.extension_services import is_extension_service_call
@@ -140,15 +140,15 @@ async def _import_memory(state: Any, params: JsonObject) -> JsonObject:
     ):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "expected_digest must be a SHA-256 digest.")
 
-    def import_entries(document: JsonObject) -> JsonObject:
-        if expected_digest is not None and document["digest"] != expected_digest:
+    def import_entries(document: ExternalMemory) -> JsonObject:
+        if expected_digest is not None and document.digest != expected_digest:
             raise RpcError(
                 "external_memory_changed",
                 "The source Memory changed after preview. Read it again and review the facts.",
             )
         entries = params.get("entries")
         if entries is None:
-            entries = memory_entries(document["content"])
+            entries = memory_entries(document.content)
         if (
             not isinstance(entries, list)
             or not entries
@@ -158,26 +158,25 @@ async def _import_memory(state: Any, params: JsonObject) -> JsonObject:
                 RPC_ERROR_INVALID_REQUEST,
                 "entries must contain at least one non-empty fact. Nothing was imported.",
             )
-        saved = state.runtime.memory.add_entries(
+        saved: MemoryImportResult = state.runtime.memory.add_entries(
             owner.workspace,
             scope,
             entries,
             writer=owner.writer,
-            source_document=(source, document["content"]),
+            source_document=document,
         )
+        assert saved.saved_source_path is not None
         return {
             **_memory_response(state, owner, after_write=True),
-            "entries": [_entry_response(entry) for entry in saved],
+            "entries": [_entry_response(entry) for entry in saved.entries],
             "source": source,
             "source_path": path,
-            "saved_source_path": memory_source_path(
-                owner.workspace, source, document["content"]
-            ).as_posix(),
+            "saved_source_path": saved.saved_source_path.as_posix(),
         }
 
     try:
         workers = owner.workers
-        document = await workers.run(ExternalHistory().read_memory, source, path)
+        document = await workers.run(ExternalHistory().read_memory_document, source, path)
         result: JsonObject = await workers.run(
             _operate, state, owner, partial(import_entries, document)
         )

@@ -101,6 +101,20 @@ def test_hand_written_bullets_are_entries_and_other_lines_are_ignored(
     )
 
 
+def test_import_without_a_source_returns_positions_and_no_copy(
+    service: MemoryService, workspace: Path
+) -> None:
+    service.add_entry(workspace, "agent", "Existing fact.")
+    result = service.add_entries(workspace, "agent", ["New fact.", "Existing fact."])
+
+    assert [(entry.id, entry.content) for entry in result.entries] == [
+        (2, "New fact."),
+        (1, "Existing fact."),
+    ]
+    assert result.saved_source_path is None
+    assert not (workspace / "memory-sources").exists()
+
+
 def test_entries_keep_literal_backslash_and_leading_dash(
     service: MemoryService, workspace: Path
 ) -> None:

@@ -116,14 +116,15 @@ async def test_memory_import_preserves_original_deduplicates_and_refuses_over_bu
     path = tmp_path / "source.md"
     original = b"\xef\xbb\xbf# Original\r\n\r\nA long source document.\r\n\r\nOther facts."
     path.write_bytes(original)
+    source = "claude-code"
     params = {
-        "source": "claude-code",
+        "source": source,
         "path": str(path),
         "agent_id": "coder",
         "scope": "agent",
         "entries": ["Keep this fact.", "Keep this fact."],
     }
-    preview = await rpc_result(state, "external.memories", source=params["source"], path=str(path))
+    preview = await rpc_result(state, "external.memories", source=source, path=str(path))
     digest = preview["items"][0]["digest"]
     assert digest == hashlib.sha256(original).hexdigest()
     changed = original.replace(b"\r\n", b"\n")
@@ -136,9 +137,14 @@ async def test_memory_import_preserves_original_deduplicates_and_refuses_over_bu
     path.write_bytes(original)
     first = await rpc_result(state, "memory.import", **params, expected_digest=digest)
     again = await rpc_result(state, "memory.import", **params)
-    assert len(first["entries"]) == len(again["entries"]) == 1
-    copied = Path(first["saved_source_path"])
-    assert copied.stem == hashlib.sha256(original).hexdigest()
+    assert (
+        first["entries"]
+        == again["entries"]
+        == [{"id": 1, "scope": "agent", "content": "Keep this fact."}]
+    )
+    copied = tmp_path / "workspace" / "memory-sources" / source / f"{digest}.md"
+    assert first["source_path"] == again["source_path"] == str(path)
+    assert first["saved_source_path"] == again["saved_source_path"] == copied.as_posix()
     assert copied.read_bytes() == path.read_bytes() == original
     implicitly_selected = await rpc_result(
         state, "memory.import", **{**params, "scope": "user", "entries": None}
@@ -149,11 +155,13 @@ async def test_memory_import_preserves_original_deduplicates_and_refuses_over_bu
         "Other facts.",
     ]
     before = await rpc_result(state, "memory.list", agent_id="coder")
+    path.write_bytes(changed)
     error = await rpc_error(
         state, "memory.import", **{**params, "entries": ["a" * 1900, "b" * 1900, "c" * 1900]}
     )
-    assert error["code"]
+    assert error["code"] == "domain_error"
     assert await rpc_result(state, "memory.list", agent_id="coder") == before
+    assert list(copied.parent.iterdir()) == [copied]
 
 
 @pytest.mark.asyncio
