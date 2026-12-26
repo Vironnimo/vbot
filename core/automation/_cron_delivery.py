@@ -154,19 +154,6 @@ def is_silent(answer: str) -> bool:
     return SILENT_ANSWER in (lines[0], lines[-1])
 
 
-def failure_alert_due(job: CronJob) -> bool:
-    """Whether the failure of the Run in flight is one the user is alerted to.
-
-    Read before Cron records that failure: the second failure of a streak, or a
-    failure that stops the job (its last run, or the failure limit).
-    """
-    failures = job.consecutive_failures + 1
-    stops = job.remaining_runs == 0 or (
-        job.schedule_type != "once" and failures >= MAX_CONSECUTIVE_CRON_FAILURES
-    )
-    return failures == _FAILING_ALERT_AT or stops
-
-
 def completion_activity(job_of: Callable[[], CronJob | None]) -> CompletionActivity:
     """Decide whether a finished Run of a job delivering to vBot is reported there.
 
