@@ -519,6 +519,18 @@ async def test_a_limited_pattern_search_identifies_the_first_unchecked_line(
         page = await dispatch(project, {**arguments, "encoding": "utf-16-le"})
         assert page["data"].get("search_complete", True) is complete
 
+    # The decoder's last short read still contains a complete line. A search
+    # ending there succeeds, and an open search must not count the cut-off hit.
+    monkeypatch.setattr(_read_pattern, "_TEXT_STREAM_CHUNK_CHARACTERS", 16)
+    path.write_bytes(b"hit\nhit!\n")
+    search = {"path": path.name, "pattern": "hit"}
+    bounded = await dispatch(project, {**search, "view_range": [1, 1]})
+    assert "search_complete" not in bounded["data"] and "1| hit" in content(bounded)
+    page = await dispatch(project, search)
+    assert page["data"]["search_complete"] is False
+    assert "1| hit" in content(page) and "2| " not in content(page)
+    assert "offset=2" in content(page)
+
     # A real engine deadline and the same deadline for an escaped literal.
     monkeypatch.setattr(_read_pattern, "_MATCH_SECONDS", 0)
     for raw, pattern in [(b"hit\n", "^hit$"), (b"hit.\n", r"hit\.")]:

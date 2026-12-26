@@ -287,6 +287,10 @@ def make_read_handler(
                 with io.TextIOWrapper(io.BytesIO(), encoding=encoding):
                     pass
                 encoding = codecs.lookup(encoding).name
+                # The UTF-8 renderer handles the signature itself. The utf-8-sig
+                # decoder silently drops a file ending partway through that BOM.
+                if encoding == "utf-8-sig":
+                    encoding = "utf-8"
             except LookupError, ValueError:
                 return tool_failure(
                     "invalid_arguments",

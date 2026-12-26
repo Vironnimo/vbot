@@ -80,6 +80,11 @@ _DECODING_CHUNK_BYTES = 64 * 1024
 _NOTE_RANGES = 6
 
 
+def _needs_bom_strip(encoding: str | None) -> bool:
+    # These codecs already consume the signature. A second U+FEFF is content.
+    return encoding not in ("utf-8-sig", "utf-16", "utf-32")
+
+
 def _open_text(
     resolved: FileTarget, log: _LogDecoding | None = None, encoding: str | None = None
 ) -> IO[str]:
@@ -691,7 +696,7 @@ def _render_path(
     line_limited = False
     byte_limited = False
     held_carriage_return = ""
-    first_chunk = True
+    strip_bom = _needs_bom_strip(encoding)
 
     def append_bounded(text: str, character: int) -> bool:
         nonlocal rendered_bytes
@@ -790,8 +795,8 @@ def _render_path(
             chunk = handle.read(_TEXT_STREAM_CHUNK_CHARACTERS)
             if not chunk:
                 break
-            if first_chunk:
-                first_chunk = False
+            if strip_bom:
+                strip_bom = False
                 if chunk.startswith("\ufeff"):
                     chunk = chunk[1:]
                     if not chunk:
@@ -942,7 +947,7 @@ def count_lines(
             if last == b"\r" and chunk.startswith(b"\n"):
                 count -= 1
             last = chunk[-1:]
-    if size == len(UTF8_BOM_BYTES) and first == UTF8_BOM_BYTES:
+    if size == len(UTF8_BOM_BYTES) and first == UTF8_BOM_BYTES and _needs_bom_strip(encoding):
         return 0
     if size and last not in (b"\n", b"\r"):
         count += 1

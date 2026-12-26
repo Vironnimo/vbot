@@ -793,7 +793,7 @@ async def test_utf8_diagnostics_do_not_keep_skipped_lines(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
 async def test_bom_text_reads_automatically_and_with_an_explicit_encoding(
     tmp_path: Path, encoding: str
 ) -> None:
@@ -801,12 +801,21 @@ async def test_bom_text_reads_automatically_and_with_an_explicit_encoding(
     raw = ("\ufeffGrüße aus Köln\n上😀\n").encode(encoding)
     path.write_bytes(raw)
     shown = content(await read(tmp_path, {"path": path.name}))
-    chosen = encoding.rsplit("-", 1)[0]
+    chosen = "utf-8-sig" if encoding == "utf-8" else encoding.rsplit("-", 1)[0]
     filtered = content(await read(tmp_path, {"path": path.name, "pattern": "K.ln"}))
     assert shown.splitlines()[0] in filtered
     decoded = content(await read(tmp_path, {"path": path.name, "encoding": chosen}))
     assert shown == decoded == "1| Grüße aus Köln\n2| 上😀\n"
     assert path.read_bytes() == raw
+
+    # Only the first U+FEFF marks the encoding. The next one occupies a
+    # character in the source, even when it is the whole file.
+    path.write_bytes("\ufeff\ufeff".encode(encoding))
+    args = {"path": path.name, "encoding": chosen}
+    assert content(await read(tmp_path, {**args, "offset": -1})) == "1| \ufeff"
+    assert "1| \ufeff" in content(await read(tmp_path, {**args, "pattern": "\ufeff"}))
+    script = replace(make_context(tmp_path), programmatic=True)
+    assert content(await read(tmp_path, args, context=script)) == "\ufeff"
 
 
 @pytest.mark.asyncio
@@ -968,6 +977,8 @@ async def test_python_reads_exact_source_windows_without_model_pagination(tmp_pa
     assert await data(pattern="row", limit=1) == {"content": "row\n", "next_offset": 4}
     (tmp_path / "source.txt").write_bytes(b"bad:\xff")
     assert await data() == {"content": "bad:\ufffd", "invalid_utf8": True}
+    (tmp_path / "source.txt").write_bytes(b"\xef\xbb")
+    assert await data(encoding="utf-8-sig") == {"content": "\ufffd", "invalid_utf8": True}
     (tmp_path / "source.txt").write_bytes(b"")
     assert await data() == {"content": ""}
 
