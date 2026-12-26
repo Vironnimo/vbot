@@ -8,6 +8,11 @@ import {
   contributionMatches,
   normalizeContributionItems,
 } from '../contributions.js';
+import {
+  ApiClientError,
+  RPC_ERROR_NETWORK,
+  RPC_ERROR_RESPONSE,
+} from '../apiErrors.js';
 import { createContributions } from '../contributions.svelte.js';
 
 const settingsApi = vi.hoisted(() => ({
@@ -273,6 +278,111 @@ describe('public UI contribution composition', () => {
     expect(registry.layout(surface)).toEqual({ hidden: ['core:stop'] });
     disconnect();
     expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])(
+    'reconciles a lost layout reply before saving an undo (committed: %s)',
+    async (committed) => {
+      const initial = {
+        appearance: { ui_layout: { [surface]: { hidden: [] } } },
+      };
+      let saved = initial;
+      let offline = true;
+      const firstWrite = Promise.withResolvers();
+      const writeSettings = vi.fn(async ({ appearance }) => {
+        if (writeSettings.mock.calls.length === 1) {
+          await firstWrite.promise;
+          if (committed) saved = { appearance };
+          throw new ApiClientError(RPC_ERROR_NETWORK, 'lost reply');
+        }
+        return (saved = { appearance });
+      });
+      const readSettings = vi.fn(async () => {
+        if (offline) throw new ApiClientError(RPC_ERROR_NETWORK, 'offline');
+        return saved;
+      });
+      const registry = createContributions({
+        settings: initial,
+        readSettings,
+        writeSettings,
+      });
+      const hide = registry.save(surface, { hidden: ['core:send'] });
+      const undo = registry.save(surface, { hidden: [] });
+      firstWrite.resolve();
+      await expect(hide).resolves.toBe(false);
+      await expect(undo).resolves.toBe(false);
+      expect(registry.pending).toBe(true);
+      expect(registry.layout(surface).hidden).toEqual([]);
+      expect(writeSettings).toHaveBeenCalledOnce();
+      offline = false;
+      await registry.refresh();
+      expect(registry.layout(surface).hidden).toEqual([]);
+      await registry.participant.recover(() => true);
+      expect(registry.pending).toBe(false);
+      expect(registry.error).toBe('');
+      expect(saved).toEqual(initial);
+      expect(writeSettings).toHaveBeenCalledTimes(committed ? 2 : 1);
+      if (committed)
+        expect(
+          writeSettings.mock.calls[1][0].base.appearance.ui_layout[surface]
+            .hidden,
+        ).toEqual(['core:send']);
+    },
+  );
+
+  it.each([true, false])(
+    'retires the local layout only for a confirmed migration (matched: %s)',
+    async (matched) => {
+      const legacy = { [surface]: { hidden: ['core:send'] } };
+      localStorage.setItem('vbot.ui-layout.v1', JSON.stringify(legacy));
+      const writeSettings = vi
+        .fn()
+        .mockRejectedValue(new ApiClientError(RPC_ERROR_RESPONSE, 'lost'));
+      const readSettings = vi.fn(async () => ({
+        appearance: {
+          ui_layout: matched
+            ? writeSettings.mock.calls[0][0].appearance.ui_layout
+            : {},
+        },
+      }));
+      const registry = createContributions({
+        settings: { appearance: { ui_layout: null } },
+        readSettings,
+        writeSettings,
+      });
+      await expect(registry.migrate(true)).resolves.toBe(false);
+      expect(localStorage.getItem('vbot.ui-layout.v1')).toBeTruthy();
+      await registry.retry();
+      expect(writeSettings).toHaveBeenCalledOnce();
+      expect(registry.pending).toBe(false);
+      expect(localStorage.getItem('vbot.ui-layout.v1')).toBe(
+        matched ? null : JSON.stringify(legacy),
+      );
+    },
+  );
+
+  it('drains a queued invalidation even after a lost write reply', async () => {
+    const write = Promise.withResolvers();
+    const readSettings = vi.fn().mockResolvedValue({
+      appearance: {
+        ui_layout: {
+          [surface]: { hidden: ['core:send'], order: ['core:stop'] },
+        },
+      },
+    });
+    const registry = createContributions({
+      settings: { appearance: { ui_layout: { [surface]: { hidden: [] } } } },
+      writeSettings: () => write.promise,
+      readSettings,
+    });
+    const saving = registry.save(surface, { hidden: ['core:send'] });
+    await registry.refresh();
+    expect(readSettings).not.toHaveBeenCalled();
+    write.reject(new ApiClientError(RPC_ERROR_NETWORK, 'lost'));
+    await expect(saving).resolves.toBe(false);
+    expect(readSettings).toHaveBeenCalledOnce();
+    expect(registry.error).toContain('lost');
+    expect(registry.layout(surface).order).toEqual(['core:stop']);
   });
 
   it('honors a new preferences invalidation when the current read fails', async () => {

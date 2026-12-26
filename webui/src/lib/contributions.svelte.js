@@ -11,7 +11,11 @@ import {
   readExtensionContributionSources,
 } from './api.js';
 import { createContributionSources } from './contributionSources.js';
-import { createSettingsDraft, rebaseDraft } from './settingsSave.js';
+import {
+  createSettingsDraft,
+  InterruptedSettingsSave,
+  sameSettingsSections,
+} from './settingsSave.js';
 import { createAutosaveParticipant } from './autosave.js';
 import { t } from './i18n.js';
 
@@ -72,17 +76,55 @@ export function createContributions(source) {
   let readRevision = 0;
   let refreshQueued = false;
   let refreshPromise = null;
-  let connected = false;
+  let unconfirmed = $state(false);
+  let migration = null;
   const copy = (value) => JSON.parse(JSON.stringify(value));
   const fromSettings = (settings) => settings?.appearance?.ui_layout ?? null;
+  const toPayload = (ui_layout) => ({ appearance: { ui_layout } });
+  const sameLayout = (left, right) =>
+    sameSettingsSections(toPayload(left), toPayload(right), [
+      'appearance.ui_layout',
+    ]);
   const current = () => layouts ?? legacy;
   const pending = () =>
-    ready && JSON.stringify(layouts) !== JSON.stringify(baseline);
+    ready && (unconfirmed || !sameLayout(layouts, baseline));
   const migrationPending = () =>
     ready &&
     baseline === null &&
     layouts === null &&
     Object.keys(legacy).length > 0;
+
+  const draft = createSettingsDraft({
+    settings: null,
+    fromSettings,
+    read: () => layouts,
+    write: (value) => {
+      layouts = value;
+    },
+    toPayload,
+    submit: source.writeSettings ?? updateSettings,
+    reload: source.readSettings ?? getSettings,
+    recoverOnReconnect: true,
+  });
+
+  function commit(settings) {
+    baseline = copy(fromSettings(settings));
+    unconfirmed = false;
+    // A conflict also publishes Settings. Retire the backup only when
+    // a write or a recovery read confirms the chosen migration.
+    if (migration && baseline !== null) {
+      if (sameLayout(migration, baseline)) {
+        try {
+          localStorage.removeItem(STORAGE_KEY);
+        } catch {
+          /* denied storage cleanup leaves a harmless backup */
+        }
+        legacy = {};
+      }
+      migration = null;
+    }
+    source.onSettingsCommit?.(settings);
+  }
 
   function acceptSettings(settings) {
     if (!settings) return;
@@ -90,12 +132,10 @@ export function createContributions(source) {
       refreshQueued = true;
       return;
     }
-    const saved = copy(fromSettings(settings));
-    const { value, conflicts } = rebaseDraft(layouts, baseline, saved);
-    layouts = value;
-    baseline = saved;
+    const conflict = draft.adopt(settings);
+    baseline = copy(fromSettings(settings));
     ready = true;
-    if (conflicts.length) error = t('settings.saveConflict');
+    if (conflict) error = t('settings.saveConflict');
   }
 
   async function refresh() {
@@ -109,7 +149,7 @@ export function createContributions(source) {
         try {
           const settings = await (source.readSettings ?? getSettings)();
           if (revision !== readRevision) continue;
-          error = '';
+          if (!unconfirmed) error = '';
           acceptSettings(settings);
         } catch (failure) {
           if (revision !== readRevision) continue;
@@ -131,41 +171,25 @@ export function createContributions(source) {
     hasChanges: pending,
     save: async () => {
       ++readRevision;
-      const draft = createSettingsDraft({
-        reload: source.readSettings ?? getSettings,
-        settings: { appearance: { ui_layout: copy(baseline) } },
-        fromSettings,
-        read: () => layouts,
-        write: (value) => {
-          layouts = value;
-        },
-        toPayload: (ui_layout) => ({ appearance: { ui_layout } }),
-        submit: source.writeSettings ?? updateSettings,
-      });
-      const success = await draft.save({
-        onCommit: (settings) => {
-          baseline = copy(fromSettings(settings));
-          source.onSettingsCommit?.(settings);
-        },
-        onError: (message) => {
-          error = message;
-        },
-        setSaving: (value) => {
-          saving = value;
-        },
-      });
-      if (success && baseline !== null) {
-        // Only retire the browser copy after a confirmed server write. A
-        // denied storage cleanup is harmless: the saved server layout wins.
-        try {
-          localStorage.removeItem(STORAGE_KEY);
-        } catch {
-          /* retained backup */
-        }
-        legacy = {};
+      if (refreshPromise) refreshQueued = true;
+      try {
+        return await draft.save({
+          onCommit: commit,
+          onError: (message) => {
+            error = message;
+          },
+          setSaving: (value) => {
+            saving = value;
+          },
+        });
+      } catch (failure) {
+        // An undo can equal the old baseline while its first write is
+        // still unconfirmed. Keep Save available for that case too.
+        if (failure instanceof InterruptedSettingsSave) unconfirmed = true;
+        throw failure;
+      } finally {
+        if (refreshQueued) void refresh();
       }
-      if (connected && refreshQueued) void refresh();
-      return success;
     },
   });
   acceptSettings(source.settings);
@@ -237,6 +261,7 @@ export function createContributions(source) {
     migrate(useLegacy) {
       if (!migrationPending()) return Promise.resolve(false);
       layouts = useLegacy ? copy(legacy) : {};
+      migration = copy(layouts);
       return participant.runSave('manual');
     },
     get customized() {
@@ -291,7 +316,6 @@ export function createContributions(source) {
       return (await handler(JSON.parse(JSON.stringify(params)))) ?? {};
     },
     connect() {
-      connected = true;
       if (!ready) void refresh();
       const unsubscribe = source.subscribe?.((change) => {
         if (
@@ -310,7 +334,6 @@ export function createContributions(source) {
       };
       window.addEventListener('storage', changed);
       return () => {
-        connected = false;
         ++readRevision;
         refreshQueued = false;
         unsubscribe?.();
