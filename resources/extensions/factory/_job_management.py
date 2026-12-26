@@ -11,6 +11,7 @@ from core.utils.workers import settle_before_cancelling
 
 from ._job_agent_text import TRIGGER_SCHEMA
 from ._jobs_store import FINAL_JOB_RUN_STATES, _validate_name, _validate_triggers
+from ._native_values import INTEGER, B, S, schema
 from ._values import text
 from .store import FactoryError
 
@@ -22,83 +23,69 @@ if TYPE_CHECKING:
 type Json = dict[str, Any]
 _LOGGER = get_logger("extensions.factory")
 
-_S = {"type": "string"}
-_B = {"type": "boolean"}
-_INT = {"type": "integer", "minimum": 1}
-
-
-def _schema(properties: Json, required: tuple[str, ...] = ()) -> Json:
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": list(required),
-        "additionalProperties": False,
-    }
-
-
 JOB_SECRET_OPERATIONS: frozenset[str] = frozenset({"job.secret"})
 
 JOB_OPERATION_SCHEMAS: dict[str, Json] = {
-    "job.list": _schema(
-        {"factory_id": _S, "include_triggers_status": _B},
+    "job.list": schema(
+        {"factory_id": S, "include_triggers_status": B},
         ("factory_id",),
     ),
-    "job.get": _schema({"job_id": _S}, ("job_id",)),
-    "job.create": _schema(
+    "job.get": schema({"job_id": S}, ("job_id",)),
+    "job.create": schema(
         {
-            "factory_id": _S,
-            "name": _S,
-            "prompt": _S,
-            "description": _S,
-            "agent_member_id": _S,
+            "factory_id": S,
+            "name": S,
+            "prompt": S,
+            "description": S,
+            "agent_member_id": S,
             "triggers": {"type": "array", "items": TRIGGER_SCHEMA},
-            "enabled": _B,
-            "activate_leader": _B,
+            "enabled": B,
+            "activate_leader": B,
         },
         ("factory_id", "name", "prompt"),
     ),
-    "job.update": _schema(
+    "job.update": schema(
         {
-            "job_id": _S,
-            "name": _S,
-            "prompt": _S,
-            "description": _S,
-            "agent_member_id": _S,
+            "job_id": S,
+            "name": S,
+            "prompt": S,
+            "description": S,
+            "agent_member_id": S,
             "triggers": {"type": "array", "items": TRIGGER_SCHEMA},
-            "enabled": _B,
-            "activate_leader": _B,
-            "expected_revision": _INT,
+            "enabled": B,
+            "activate_leader": B,
+            "expected_revision": INTEGER,
         },
         ("job_id",),
     ),
-    "job.delete": _schema({"job_id": _S}, ("job_id",)),
-    "job.trigger": _schema(
-        {"job_id": _S, "member_id": _S, "input_note": _S},
+    "job.delete": schema({"job_id": S}, ("job_id",)),
+    "job.trigger": schema(
+        {"job_id": S, "member_id": S, "input_note": S},
         ("job_id",),
     ),
-    "job.secret": _schema(
-        {"factory_id": _S, "job_id": _S, "trigger_id": _S, "rotate": _B},
+    "job.secret": schema(
+        {"factory_id": S, "job_id": S, "trigger_id": S, "rotate": B},
         ("factory_id", "job_id", "trigger_id"),
     ),
-    "job_run.list": _schema(
+    "job_run.list": schema(
         {
-            "factory_id": _S,
-            "job_id": _S,
-            "state": _S,
+            "factory_id": S,
+            "job_id": S,
+            "state": S,
             "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
         },
         ("factory_id",),
     ),
-    "job_run.get": _schema({"run_id": _S}, ("run_id",)),
-    "job_run.reply": _schema(
-        {"run_id": _S, "text": _S, "attempt": _INT, "request_id": _S},
+    "job_run.get": schema({"run_id": S}, ("run_id",)),
+    "job_run.reply": schema(
+        {"run_id": S, "text": S, "attempt": INTEGER, "request_id": S},
         ("run_id", "text", "attempt", "request_id"),
     ),
-    "job_run.cancel": _schema({"run_id": _S}, ("run_id",)),
-    "job_run.dismiss": _schema({"run_id": _S}, ("run_id",)),
-    "dashboard.get": _schema(
+    "job_run.cancel": schema({"run_id": S}, ("run_id",)),
+    "job_run.dismiss": schema({"run_id": S}, ("run_id",)),
+    "dashboard.get": schema(
         {
-            "factory_id": _S,
+            "factory_id": S,
             "recent_limit": {"type": "integer", "minimum": 1, "maximum": 1000},
             "upcoming_limit": {"type": "integer", "minimum": 1, "maximum": 100},
         },

@@ -1,4 +1,4 @@
-"""Flat management contracts for permanent Factory teams and conversations."""
+"""Shared Factory management schemas and contracts for teams and conversations."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ type Json = dict[str, Any]
 S = {"type": "string"}
 INTEGER = {"type": "integer", "minimum": 1}
 A = {"type": "array", "items": S}
-OBJECT = {"type": "object"}
 CONFIG = {
     "type": "object",
     "properties": {
