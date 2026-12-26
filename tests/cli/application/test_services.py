@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from typing import override
 
 import pytest
@@ -177,7 +178,7 @@ def test_service_pins_the_reviewed_endpoint_when_the_name_moves_before_pull(
     managed, monkeypatch, kind
 ):
     service, commands = managed
-    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(prerequisites, "executable", lambda name: name if name == kind else None)
     monkeypatch.setattr(services, "discover_runtime", prerequisites.discover_runtime)
     if kind == "docker":
@@ -303,7 +304,7 @@ def test_service_remove_only_removes_owned_containers_and_keeps_runtime(managed)
 
 def test_service_resumes_machine_initialization_without_a_default_connection(managed, monkeypatch):
     service, commands = managed
-    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(
         prerequisites, "executable", lambda name: None if name == "docker" else name
     )
@@ -330,7 +331,7 @@ def test_service_removal_never_falls_back_from_a_missing_podman_connection(
     managed, monkeypatch, action, owned_machine
 ):
     service, commands = managed
-    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(prerequisites, "executable", lambda name: name)
     monkeypatch.setattr(services, "discover_runtime", prerequisites.discover_runtime)
     monkeypatch.setattr(services, "Commands", lambda: commands)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from types import SimpleNamespace
 from typing import override
 
 import pytest
@@ -83,7 +84,7 @@ def test_runtime_discovery_only_uses_local_container_endpoints(monkeypatch, endp
 def test_windows_podman_requires_verified_connection_before_probe(
     monkeypatch, connections, exit_code, saved
 ):
-    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(prerequisites, "executable", lambda name: name)
     commands = RuntimeCommands()
     commands.connections = connections
@@ -96,7 +97,7 @@ def test_windows_podman_requires_verified_connection_before_probe(
 
 
 def test_windows_prefers_stopped_local_docker_over_an_unbound_remote_podman_default(monkeypatch):
-    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(prerequisites, "executable", lambda name: name)
     commands = RuntimeCommands()
     commands.docker_ready = False
@@ -114,7 +115,7 @@ def test_windows_prefers_stopped_local_docker_over_an_unbound_remote_podman_defa
 
 
 def test_windows_podman_selects_an_explicit_local_connection(monkeypatch):
-    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(prerequisites, "executable", lambda name: name)
     commands = RuntimeCommands()
     commands.connections = json.dumps(
@@ -142,7 +143,7 @@ def test_windows_podman_selects_an_explicit_local_connection(monkeypatch):
 
 
 def test_windows_machine_setup_preserves_default_connection(monkeypatch):
-    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(prerequisites, "executable", lambda name: name)
     commands = RuntimeCommands()
     pending = prerequisites.discover_runtime(commands, preferred="podman")
@@ -163,7 +164,7 @@ def test_windows_machine_setup_preserves_default_connection(monkeypatch):
 
 @pytest.mark.parametrize("changed", [False, True])
 def test_existing_windows_docker_is_started_with_a_bounded_desktop_command(monkeypatch, changed):
-    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(prerequisites, "executable", lambda name: name)
     commands = RuntimeCommands()
     stopped = ContainerRuntime(
@@ -184,7 +185,7 @@ def test_existing_windows_docker_is_started_with_a_bounded_desktop_command(monke
 
 
 def test_windows_install_does_not_adopt_an_unreviewed_podman_connection(monkeypatch):
-    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(prerequisites, "executable", lambda name: name)
     commands = RuntimeCommands()
     commands.connections = '[{"Name":"other","URI":"ssh://localhost","Default":true}]'
