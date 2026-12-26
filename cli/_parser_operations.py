@@ -243,11 +243,17 @@ def _add_cron_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
     update_schedule_group = update_parser.add_mutually_exclusive_group()
     _add_cron_schedule_arguments(update_schedule_group)
     _add_cron_event_time_argument(update_parser)
-    update_parser.add_argument(
+    repeat_group = update_parser.add_mutually_exclusive_group()
+    repeat_group.add_argument(
         "--repeat",
         type=int,
         metavar="<count>",
         help="Replace the number of remaining fires",
+    )
+    repeat_group.add_argument(
+        "--clear-repeat",
+        action="store_true",
+        help="Remove the remaining Run limit from a recurring Automation.",
     )
     session_group = update_parser.add_mutually_exclusive_group()
     _add_cron_session_argument(session_group)

@@ -128,6 +128,7 @@ def test_area_aliases_parse_identically(subtests):
         ["automation", "update", "j", "--prompt", "message", "--file", "prompt.txt"],
 
         ["automation", "update", "job", "--session", "s", "--clear-session"],
+        ["automation", "update", "job", "--repeat", "2", "--clear-repeat"],
         ["uninstall", "--app-only", "--data-only"],
         ["update", "--discard", "--stash"],
         # Target options precede the area or follow the action, never split the command path.

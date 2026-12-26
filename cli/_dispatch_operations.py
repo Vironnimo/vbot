@@ -561,7 +561,7 @@ def _cron_changes_from_args(args: argparse.Namespace) -> dict[str, Any]:
         changes["schedule_type"] = "email"
     if args.event_time is not None:
         changes["event_time"] = args.event_time
-    if args.repeat is not None:
+    if args.repeat is not None or args.clear_repeat:
         changes["repeat"] = args.repeat
     if args.session is not None:
         changes["session_id"] = args.session
