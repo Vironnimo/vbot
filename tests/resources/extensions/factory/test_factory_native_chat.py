@@ -563,6 +563,63 @@ async def test_waiting_programmatic_input_rebinds_after_access_change(
     assert not await native.store.queued_conversations()
 
 
+async def test_restore_before_next_scheduler_pass_cannot_revive_archived_work(
+    factory_host: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api, service, host = factory_host
+    records = service.records()
+    factory = await records.native.create_factory(
+        "project", leader_agent_id="leader", leader_agent_proof="inc-1"
+    )
+    fid = factory["id"]
+    member = await records.native.add_member(fid, "worker", agent_proof="inc-1")
+    invalidated: list[str] = []
+    host.services.publish = invalidated.append
+    receipt = {"factory_id": fid, "request_id": "work"}
+    with monkeypatch.context() as paused:
+        paused.setattr(service, "request_schedule", lambda: None)
+        await service.management.submit({**receipt, "brief": "Research"}, "client")
+        job = await records.jobs.create_job(
+            fid, name="Report", prompt="Compare", activate_leader=True
+        )
+        run = await records.jobs.create_run(fid, job["id"], origin="manual")
+        await records.jobs.attempts.settle(run, "done")
+        # Leader Chat queues an explicit input. Specialist discussions use a post cursor.
+        for recipient in (factory["leader_member_id"], member["id"]):
+            await api.operations.invoke(
+                "conversation.send",
+                {
+                    "project_id": "project",
+                    "member_id": recipient,
+                    "text": "Check",
+                    "request_id": recipient,
+                },
+            )
+        invalidated.clear()
+        for action, patch in (("archive", {}), ("restore", {}), ("update", {"state": "active"})):
+            factory = (
+                await api.operations.invoke(
+                    f"factory.{action}",
+                    {"id": fid, "expected_revision": factory["revision"], **patch},
+                )
+            )["factory"]
+        await _settle(service)
+
+    await service.schedule()
+    await _settle(service)
+    assert not host.temporary_agents.started
+    assert "assignments" in invalidated
+    assert (await service.management.outcome(receipt, "client"))["state"] == "stopped"
+    assert (await records.jobs.run_detail(run["id"]))["review"]["state"] == "retired"
+    assert not await records.native.queued_conversations()
+    assert await records.jobs.get_job(job["id"]) == job
+    for recipient in (factory["leader_member_id"], member["id"]):
+        history = await api.operations.invoke(
+            "conversation.get", {"project_id": "project", "member_id": recipient}
+        )
+        assert [post["text"] for post in history["posts"]] == ["Check"]
+
+
 async def test_job_review_follows_root_successor_and_survives_pause(
     factory_host: Harness,
     monkeypatch: pytest.MonkeyPatch,

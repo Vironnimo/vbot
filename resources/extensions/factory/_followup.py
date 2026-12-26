@@ -156,17 +156,6 @@ def supervise(connection: sqlite3.Connection) -> list[str]:
 
     _returns.retire_revoked(connection)
 
-    archived = "SELECT id FROM native_factories WHERE state='archived'"
-    connection.execute(
-        f"UPDATE factory_assignments SET state='stopped',revision=revision+1,updated_at=? "
-        f"WHERE state IN ('active','paused','blocked','draft') AND factory_id IN ({archived})",
-        (utc_now_timestamp(),),
-    )
-    connection.execute(
-        "UPDATE factory_returns SET state='retired' WHERE state IN "
-        "('pending','bound','reviewing','blocked') "
-        f"AND factory_id IN ({archived})"
-    )
     connection.execute(
         "UPDATE factory_returns SET state='blocked',reason='The original Leader "
         "conversation closed.' "

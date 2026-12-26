@@ -93,6 +93,7 @@ class FakeHost:
     def __init__(self, directory: Path) -> None:
         self.authority: Literal["user", "authorized_task", "none"] = "none"
         self.pending_approvals = None
+        self.services: Any = None
         self.inspect_prompt: Callable[[Any, str | None], Awaitable[Json]] | None = None
         self.authority_calls: list[ToolContext] = []
         self.published: list[tuple[str, list[str], int]] = []
