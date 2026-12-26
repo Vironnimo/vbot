@@ -15,12 +15,12 @@ import json
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from threading import Lock, RLock
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from weakref import WeakValueDictionary
 
 from core.json_documents import (
@@ -28,7 +28,6 @@ from core.json_documents import (
     JsonDocumentWriteError,
     check_json_document_writable,
     document_change,
-    prepare_json_document,
     render_json_document,
     strip_unknown_fields,
     write_json_document,
@@ -110,7 +109,7 @@ ENV_KEY_PATTERN = CREDENTIAL_NAME_PATTERN
 
 type _Settings = dict[str, Any]
 type _BeforeSettingsWrite = Callable[[_Settings, _Settings], None]
-type _PrepareSettings[Result] = Callable[[_Settings, _Settings], tuple[_Settings, Result]]
+type _SettingsOperation = Literal["write", "preview"]
 
 
 class ConfigProtocol(Protocol):
@@ -465,44 +464,24 @@ class StorageManager:
             self.save_settings(merged_settings)
             return result
 
-    def _preview_settings_change(
-        self, prepare: _PrepareSettings[Any]
-    ) -> tuple[_Settings, _Settings]:
-        """Build a checked preview from one snapshot, leaving its unknown fields in Storage."""
-        with self._settings_lock:
-            previous, document = self._load_settings_for_update()
-        candidate, _ = prepare(previous, document)
-        self._check_settings_encoding(candidate, document)
-        return previous, candidate
-
-    def _check_settings_encoding(self, candidate: _Settings, document: _Settings) -> None:
-        # Keep the encoder at the same call depth as save_settings -> write_json_document.
-        # Even a single extra frame can prevent re-encoding a deeply nested unknown field.
-        try:
-            prepare_json_document(self.settings_path, candidate, SETTINGS_FORMAT, previous=document)
-        except JsonDocumentWriteError as exc:
-            raise StorageError(str(exc)) from exc
-        except (TypeError, ValueError) as exc:
-            raise StorageError(
-                f"Settings contain a value that cannot be serialized: {exc}"
-            ) from exc
-
     def _write_settings_change[Result](
         self,
-        prepare: _PrepareSettings[Result],
+        prepare: Callable[[_Settings, _Settings], tuple[_Settings, Result]],
         before_write: _BeforeSettingsWrite | None,
     ) -> tuple[_Settings, _Settings, Result]:
         """Check the full change before a side effect, then repeat it on the latest file."""
-        if before_write is not None:
-            previous, candidate = self._preview_settings_change(prepare)
+        while True:
+            operation: _SettingsOperation = "preview" if before_write is not None else "write"
+            gate = document_change(self.settings_path) if operation == "write" else nullcontext()
+            with gate, self._settings_lock:
+                previous, document = self._load_settings_for_update()
+                candidate, result = prepare(previous, document)
+                self._save_settings(candidate, operation)
+            if before_write is None:
+                return previous, candidate, result
             # Resolving inherited access can itself need Settings and other store locks.
             before_write(previous, candidate)
-
-        with document_change(self.settings_path), self._settings_lock:
-            previous, document = self._load_settings_for_update()
-            candidate, result = prepare(previous, document)
-            self.save_settings(candidate)
-            return previous, candidate, result
+            before_write = None
 
     def patch_settings(
         self,
@@ -948,33 +927,44 @@ class StorageManager:
 
         # Wait for a snapshot before taking the lock that loop-side readers use.
         with document_change(self.settings_path), self._settings_lock:
+            self._save_settings(settings, "write")
+
+    def _save_settings(self, settings: Mapping[str, Any], operation: _SettingsOperation) -> None:
+        """Run the same document checks for both passes. Only writes affect the cache."""
+        if operation == "write":
             self.ensure_directories()
             self._settings_cache_stamp = None
-            try:
-                committed = write_json_document(
-                    self.settings_path, settings, SETTINGS_FORMAT, data_dir=self.data_dir
-                )
-            except JsonDocumentWriteError as exc:
-                raise StorageError(str(exc)) from exc
-            except (TypeError, ValueError) as exc:
-                raise StorageError(
-                    f"Settings contain a value that cannot be serialized: {exc}"
-                ) from exc
-            except AtomicWriteSyncError as exc:
-                # The new entry is visible even if it is temporarily unreadable.
-                # Unknown fields merged by the writer do not enter the runtime view.
-                self._remember_saved_settings(
-                    render_json_document(settings, version=SETTINGS_FORMAT.version, sort_keys=True)
-                )
-                raise StorageError(
-                    f"Settings were saved to {self.settings_path}, but vBot could not confirm "
-                    f"that the change will survive a system crash: {exc}"
-                ) from exc
-            except OSError as exc:
-                raise StorageError(f"Cannot write {self.settings_path}: {exc}") from exc
-            else:
+        try:
+            committed = write_json_document(
+                self.settings_path,
+                settings,
+                SETTINGS_FORMAT,
+                data_dir=self.data_dir,
+                operation=operation,
+            )
+        except JsonDocumentWriteError as exc:
+            raise StorageError(str(exc)) from exc
+        except (TypeError, ValueError) as exc:
+            raise StorageError(
+                f"Settings contain a value that cannot be serialized: {exc}"
+            ) from exc
+        except AtomicWriteSyncError as exc:
+            # The new entry is visible even if it is temporarily unreadable.
+            # Unknown fields merged by the writer do not enter the runtime view.
+            self._remember_saved_settings(
+                render_json_document(settings, version=SETTINGS_FORMAT.version, sort_keys=True)
+            )
+            raise StorageError(
+                f"Settings were saved to {self.settings_path}, but vBot could not confirm "
+                f"that the change will survive a system crash: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise StorageError(f"Cannot write {self.settings_path}: {exc}") from exc
+        else:
+            if operation == "write":
                 self._remember_saved_settings(committed)
-            finally:
+        finally:
+            if operation == "write":
                 self._settings_revision += 1
 
     def _remember_saved_settings(self, committed: str) -> None:

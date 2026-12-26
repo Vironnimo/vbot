@@ -15,10 +15,12 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from starlette.responses import JSONResponse
 
+from core import json_documents
 from core.extensions.extensions import ExtensionDeclarations, ExtensionRecord
 from core.extensions.settings_schema import parse_settings_fields
 from core.model_tasks import TASK_TEXT_TO_SPEECH, TaskModelService
@@ -908,18 +910,15 @@ async def test_update_based_on_stale_values_is_refused_without_effects(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("method", "fields"),
+    ("method", "fields", "fail_encoding"),
     [
-        ("settings.update", '"future":1,"future":2'),
-        ("settings.patch", '"future":1e1000'),
-        # Readable on the Settings worker, but too deep to re-encode on the write path.
-        pytest.param(
-            "settings.update", '"future":' + "[" * 985 + "0" + "]" * 985, id="deep-unknown-field"
-        ),
+        pytest.param("settings.update", '"future":1,"future":2', False, id="duplicate-key"),
+        pytest.param("settings.patch", '"future":1e1000', False, id="overflow"),
+        pytest.param("settings.update", '"future":[]', True, id="encoder-recursion"),
     ],
 )
 async def test_unwritable_settings_leave_inherited_session_access_alone(
-    tmp_path: Path, method: str, fields: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str, fields: str, fail_encoding: bool
 ) -> None:
     state = make_state(tmp_path, StubAdapter())
     runtime = state.runtime
@@ -927,6 +926,11 @@ async def test_unwritable_settings_leave_inherited_session_access_alone(
     legacy = runtime.chat_sessions.create("legacy").address
     original = ('{"format_version":1,' + fields + "}").encode()
     runtime.storage.settings_path.write_bytes(original)
+    if fail_encoding:
+        # The encoder can reject deep unknown data that the decoder still accepts.
+        monkeypatch.setattr(
+            json_documents, "render_json_document", Mock(side_effect=RecursionError)
+        )
     rules = {"write": "scratch"}
     params = (
         {"defaults": {"agent": {"permission_rules": rules}}}
@@ -1118,18 +1122,21 @@ async def test_settings_update_applies_its_commit_when_the_file_cannot_be_read(
 ) -> None:
     state = _stored_state(tmp_path)
     storage = state.runtime.storage
-    save = storage.save_settings
+    publish = json_documents.atomic_write_text
+    denied = Mock(return_value=None)
     timezones: list[str] = []
 
-    def deny_reads_after_commit(settings: JsonObject) -> None:
-        save(settings)
-        monkeypatch.setattr(storage, "_load_usable_settings", lambda: None)
+    def deny_reads_after_commit(path: Path, text: str, **options: Any) -> None:
+        publish(path, text, **options)
+        if path == storage.settings_path:
+            monkeypatch.setattr(storage, "_load_usable_settings", denied)
 
-    monkeypatch.setattr(storage, "save_settings", deny_reads_after_commit)
+    monkeypatch.setattr(json_documents, "atomic_write_text", deny_reads_after_commit)
     monkeypatch.setattr(
         state.runtime, "reload_timezone", lambda settings: timezones.append(settings["timezone"])
     )
     result = await rpc_result(state, "settings.update", server={"timezone": "Asia/Tokyo"})
+    assert denied.called
     assert result["general"]["timezone"] == "Asia/Tokyo"
     assert timezones == ["Asia/Tokyo"]
 

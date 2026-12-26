@@ -26,7 +26,7 @@ Automations, Calendar events, Terminal groups and launch history and MCP connect
 
 ## Serialization
 
-`prepare_json_document` previews the same merge and serialization as the writer against a snapshot from `check_json_document_writable`. This lets Storage detect a refusal before binding Session access. The writer still checks the file under the write gate.
+`write_json_document(..., operation="preview")` runs the same file guard, merge and serialization as the write, then returns the rendered text without publishing or entering `document_change`. Storage uses this to detect a refusal before binding Session access. The write always checks the current file again under the change gate.
 
 The writer preserves escaped unpaired UTF-16 code units as JSON escapes. If a number overflows to infinity or the merged document exceeds the encoder's nesting limit, `JsonDocumentWriteError` leaves the original file in place. Unknown subtrees can be shared with the inputs to `preserve_unknown_fields`. Treat its result as read-only.
 
