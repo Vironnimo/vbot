@@ -414,6 +414,9 @@ export function createComposerInput(context) {
     set element(value) {
       inputElement = value;
     },
+    get width() {
+      return inputWidth;
+    },
     set width(value) {
       inputWidth = value;
     },
