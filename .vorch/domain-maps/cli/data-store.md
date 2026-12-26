@@ -2,6 +2,8 @@
 
 `vbot data-store` (`cli/data_store_management.py`) exposes the database kernel (`database.md`) to operators. This file covers when commands can use the local data directory instead of the server. `cli/_parser_data_store.py` owns the grammar.
 
+`_data_store_local.py` checks local targeting. `_data_store_backups.py` owns configuration backup operations and snapshot verification after restoration. `_data_store_secrets.py` owns local credential reads and writes, conversion and reset. `data_store_management.py` coordinates RPC fallback and the stop, change and restart sequence.
+
 Offline mutations share `core.utils.server_control.offline_data_change`: after stopping the selected target, restores, conversions and Secret Store resets check live server claims on every port of the same data directory and hold a server-admission lock through mutation and verification. Local credential writes and unregister use the same guard after their initial reachability check. A second server or competing offline operation refuses before mutation; new server claims cannot enter during it. The guard releases before any restart, and a missing data root stays missing. Coverage: `tests/cli/test_data_store.py`, `tests/core/utils/test_server_control.py`.
 
 ## Status

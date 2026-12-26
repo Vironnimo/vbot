@@ -2,7 +2,7 @@
 
 ## Parsing and dispatch
 
-`cli/parser.py` uses `argparse` builders from `_parser_<area>.py`. Known areas load their builder, root help loads area summaries and an unknown area loads the full tree for suggestions. `build_parser()` exposes the full static tree. Keep shared arguments, value readers, choices and help vocabulary in `_parser_common.py`.
+`cli/parser.py` uses `argparse` builders from `_parser_<area>.py`. Known areas load their builder, root help loads area summaries and an unknown area loads the full tree for suggestions. `build_parser()` exposes the full static tree. Agent and Project grammar lives in `_parser_agents.py`, Session and archive in `_parser_sessions.py`, chat and TUI in `_parser_chat.py`. Platform setup belongs with Channels in `_parser_channels.py`. Provider and Model grammar share `_parser_connections.py`. Keep shared arguments (including SSH location and Run wait), value readers, choices and help vocabulary in `_parser_common.py`.
 
 - Normalize explicit area aliases before dispatch. Use `COMMAND_PATHS` for related actions in nested groups. Help teaches the readable path. Legacy spellings must reach the same leaf with the same arguments and dispatch id (`tests/cli/test_cli_consistency.py`).
 - Parse errors say that nothing executed, suggest known commands, options or choice values and point to the selected command's help. With `--json` a bare group needs a subcommand. A usage error in this mode writes `invalid_arguments` on stdout as well as guidance on stderr and exits 2. Never echo unconsumed values for unknown options. They can be credentials. Reject conflicting setter and clear flags before calling a dispatcher.

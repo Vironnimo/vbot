@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import logging
 import os
 import subprocess
@@ -15,6 +14,15 @@ from typing import Any, Literal
 
 import psutil  # type: ignore[import-untyped]
 
+from cli._server_restart import (
+    _open_scheduled_restart_process,
+    _restart_arguments,
+    _restart_command,
+    _wait_for_caller,
+)
+from cli._server_start import _failed_start, _recorded_target, _server_command
+from cli._server_start import confined_server_warning as confined_server_warning
+from cli._server_start import start_server_process as start_server_process
 from cli._server_target import (
     DEFAULT_PROBE_TIMEOUT_SECONDS,
     HEALTH_PATH,
@@ -39,10 +47,9 @@ from cli._server_target import (
 )
 from core.access.config import AccessConfigError
 from core.storage.layout import initialize_data_directory
-from core.utils.config import DEFAULT_HOST
-from core.utils.logging import CONSOLE_LOGGING_ENV_VAR, LogManager
-from core.utils.outside_job import Confinement, start_outside_foreign_job
-from core.utils.processes import kill_process_tree, outside_service_unit, subprocess_creation_flags
+from core.utils.logging import LogManager
+from core.utils.outside_job import start_outside_foreign_job
+from core.utils.processes import kill_process_tree
 from core.utils.server_control import (
     CONTROL_INITIATOR_HEADER,
     CONTROL_SHUTDOWN_PATH,
@@ -92,89 +99,9 @@ PROCESS_CREATE_TIME_TOLERANCE_SECONDS = 0.001
 CLI_SERVER_LOGGER_NAME = "cli.server_management"
 
 
-_SCHEDULED_RESTART_WAIT_TIMEOUT_SECONDS = 60.0
-
-
-_SCHEDULED_RESTART_SETTLE_SECONDS = 0.5
-
-
-_RUN_CONTEXT_ENV_PREFIX = "VBOT_RUN_"
-
-
 # Where the user starts a development server that outlives the application whose
 # Job holds the caller.
 _OUTSIDE_JOB_REMEDY = "To keep it running, start it from a terminal outside that application."
-
-
-def confined_server_warning(confinement: Confinement, *, remedy: str) -> str:
-    """Warn that a server started inside another application's Windows Job ends with it."""
-
-    job = confinement.job
-    return (
-        f"the server runs inside the Windows Job of {job.name} (pid {job.pid}) and ends when "
-        f"that application closes; starting it outside that Job failed ({confinement.reason}). "
-        f"{remedy}"
-    )
-
-
-def _server_command(instance: ServerInstance) -> tuple[list[str], dict[str, str]]:
-    """The background server's command line and environment."""
-
-    environment = dict(os.environ)
-    environment[CONSOLE_LOGGING_ENV_VAR] = "0"
-    args = [
-        sys.executable,
-        "-m",
-        "server.main",
-        "--host",
-        instance.host,
-        "--port",
-        str(instance.port),
-        "--data-dir",
-        str(instance.data_dir),
-    ]
-    return args, environment
-
-
-def start_server_process(instance: ServerInstance) -> subprocess.Popen[bytes]:
-    """Start the foreground server entrypoint as a background subprocess."""
-
-    args, environment = _server_command(instance)
-    if sys.platform == "win32":
-        return _open_server_process(
-            args,
-            env=environment,
-            # Keep the long-lived server independent from the invoking shell and
-            # explicitly suppress a console. DETACHED_PROCESS alone can still
-            # leave Python with a visible console host in installer launch paths.
-            creationflags=subprocess_creation_flags(
-                new_process_group=True,
-                breakaway=True,
-                platform_name="nt",
-            ),
-        )
-    return _open_server_process(args, env=environment, start_new_session=True)
-
-
-def _open_server_process(
-    args: list[str],
-    *,
-    env: dict[str, str],
-    creationflags: int = 0,
-    start_new_session: bool = False,
-) -> subprocess.Popen[bytes]:
-    """Open the server subprocess with typed subprocess arguments."""
-
-    return subprocess.Popen(
-        args,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        stdin=subprocess.DEVNULL,
-        close_fds=True,
-        env=env,
-        creationflags=creationflags,
-        start_new_session=start_new_session,
-    )
 
 
 def start_server(
@@ -246,15 +173,8 @@ def start_server(
                     process.pid,
                     instance.url,
                 )
-                return _with_recovery_report(
-                    CommandResult(
-                        ok=False,
-                        message="server process exited before readiness",
-                        instance=instance,
-                        health=health,
-                        log_path=instance.log_path,
-                        process_id=process.pid,
-                    )
+                return _failed_start(
+                    instance, health, process.pid, "server process exited before readiness"
                 )
             if health.is_vbot and _spawned_server_is_ready(instance, process):
                 logger.info(
@@ -306,52 +226,11 @@ def start_server(
                 time.monotonic() - started_at,
             )
             _cleanup_spawned_process(process, timeout_seconds=DEFAULT_PROBE_TIMEOUT_SECONDS)
-            return _with_recovery_report(
-                CommandResult(
-                    ok=False,
-                    message="server readiness timed out",
-                    instance=instance,
-                    health=health,
-                    log_path=instance.log_path,
-                    process_id=process.pid,
-                )
-            )
+            return _failed_start(instance, health, process.pid, "server readiness timed out")
         _cleanup_spawned_process(process, timeout_seconds=DEFAULT_PROBE_TIMEOUT_SECONDS)
         return result
     finally:
         manager.close()
-
-
-def _with_recovery_report(result: CommandResult) -> CommandResult:
-    """Write the recovery report of a server process that did not become ready."""
-    from cli.recovery_report import attach_recovery_report
-
-    return attach_recovery_report(result, trigger="server_start")
-
-
-def _recorded_target(instance: ServerInstance) -> tuple[ServerInstance, tuple[str, ...]]:
-    """The target a start reaches, and a note when it is not the requested one.
-
-    A server started without access options binds the address its data directory
-    records (``core.access.server_record``), whatever ``--host`` says. The default
-    host counts as no choice; another requested host is reported as ignored.
-    Raises ``AccessConfigError`` for a record the server would refuse to start with.
-    """
-
-    from core.access.server_record import read_server_access
-
-    recorded = read_server_access(instance.data_dir)
-    if recorded is None or recorded.host == instance.host:
-        return instance, ()
-    target = resolve_instance(host=recorded.host, port=instance.port, data_dir=instance.data_dir)
-    if instance.host == DEFAULT_HOST:
-        return target, ()
-    return target, (
-        f"the data directory records access mode {recorded.access.mode} on {recorded.host}, "
-        f"so the server binds that address, not {instance.host}. To change it, start the "
-        "server once with: python -m server.main --access <mode> --host <address> "
-        f"--port {instance.port} --data-dir {instance.data_dir}",
-    )
 
 
 def _start_refusal_message(state: ServerState, health: HealthProbeResult) -> str:
@@ -384,11 +263,11 @@ def _cleanup_spawned_process(
     process: subprocess.Popen[bytes] | Any,
     *,
     timeout_seconds: float,
-) -> bool:
+) -> None:
     """Stop a just-spawned child, including a Windows launcher's interpreter."""
 
     if process.poll() is not None:
-        return False
+        return
 
     if sys.platform == "win32":
         # Terminating the launcher first would orphan its interpreter before
@@ -401,7 +280,7 @@ def _cleanup_spawned_process(
                 process.pid,
                 exc_info=True,
             )
-        return True
+        return
 
     process.terminate()
     try:
@@ -411,8 +290,6 @@ def _cleanup_spawned_process(
         # Preserve the authoritative startup failure even when the child ignores kill.
         with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=timeout_seconds)
-        return True
-    return False
 
 
 def stop_server(
@@ -833,30 +710,7 @@ def schedule_server_restart(
     wait_pid: int | None = None,
 ) -> CommandResult:
     """Detach one private restart attempt from the current server-owned process tree."""
-
-    parent_pid = _restart_handoff_wait_pid(instance) if wait_pid is None else wait_pid
-    # The helper outlives the server, so it also leaves the server's systemd unit.
-    arguments = outside_service_unit(
-        [
-            sys.executable,
-            "-m",
-            "cli.server_management",
-            "--scheduled-restart",
-            "--wait-pid",
-            str(parent_pid),
-            "--host",
-            instance.host,
-            "--port",
-            str(instance.port),
-            "--data-dir",
-            str(instance.data_dir),
-        ]
-    )
-    environment = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith(_RUN_CONTEXT_ENV_PREFIX)
-    }
+    arguments, environment = _restart_command(instance, wait_pid)
     try:
         process = _open_scheduled_restart_process(arguments, environment)
     except OSError as exc:
@@ -872,52 +726,9 @@ def schedule_server_restart(
     )
 
 
-def _restart_handoff_wait_pid(instance: ServerInstance) -> int:
-    """Return the outer server-owned launcher so Tool output can finish first."""
-
-    control = read_server_control(instance.data_dir, instance.port)
-    server_pid = control.pid if control is not None else None
-    try:
-        descendant = psutil.Process()
-        parent = descendant.parent()
-        while parent is not None:
-            if parent.pid == server_pid:
-                return int(descendant.pid)
-            descendant = parent
-            parent = descendant.parent()
-    except psutil.Error, OSError:
-        pass
-    return os.getppid()
-
-
-def _open_scheduled_restart_process(
-    arguments: list[str], environment: dict[str, str]
-) -> subprocess.Popen[bytes]:
-    """Spawn the sole process allowed to leave the old server's containment boundary."""
-
-    creationflags = subprocess_creation_flags(new_process_group=True, breakaway=True)
-    return subprocess.Popen(
-        arguments,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
-        env=environment,
-        creationflags=creationflags,
-        start_new_session=os.name != "nt",
-    )
-
-
 def _run_scheduled_restart(argv: list[str]) -> int:
     """Private detached entrypoint used only by ``schedule_server_restart``."""
-
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--scheduled-restart", action="store_true", required=True)
-    parser.add_argument("--wait-pid", type=int, required=True)
-    parser.add_argument("--host", required=True)
-    parser.add_argument("--port", type=int, required=True)
-    parser.add_argument("--data-dir", required=True)
-    arguments = parser.parse_args(argv)
+    arguments = _restart_arguments(argv)
     instance = resolve_instance(
         host=arguments.host,
         port=arguments.port,
@@ -926,21 +737,8 @@ def _run_scheduled_restart(argv: list[str]) -> int:
     manager = _create_cli_log_manager(instance)
     logger = manager.get_logger(CLI_SERVER_LOGGER_NAME)
     try:
-        if arguments.wait_pid <= 0 or arguments.wait_pid == os.getpid():
-            logger.error("Scheduled restart rejected invalid wait PID %s", arguments.wait_pid)
+        if not _wait_for_caller(arguments.wait_pid, logger):
             return 1
-        try:
-            caller = psutil.Process(arguments.wait_pid)
-            caller.wait(timeout=_SCHEDULED_RESTART_WAIT_TIMEOUT_SECONDS)
-        except psutil.NoSuchProcess:
-            pass
-        except psutil.TimeoutExpired:
-            logger.error(
-                "Scheduled restart abandoned because update process %s did not exit in time",
-                arguments.wait_pid,
-            )
-            return 1
-        time.sleep(_SCHEDULED_RESTART_SETTLE_SECONDS)
         result = _restart_target(instance)
         log = logger.info if result.ok else logger.error
         log("Scheduled update restart result: %s", result.message)

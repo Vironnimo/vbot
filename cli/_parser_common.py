@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from typing import TYPE_CHECKING, Any, override
 
 from core.channels import (
@@ -633,6 +634,39 @@ def _add_target_arguments(
         "--data-dir",
         action=_TargetArgument,
         help="Local instance configuration directory; does not redirect RPC state on the server",
+    )
+
+
+def _add_ssh_directory(parser: argparse._ActionsContainer) -> None:
+    parser.add_argument(
+        "--ssh",
+        nargs=2,
+        metavar=("<host>", "<absolute-path>"),
+        help=(
+            "Work in this directory on an SSH host known to the vBot server. "
+            "An SSH Run requires explicit Full Access for its Agent or Session. "
+            "An inherited restriction blocks the Run."
+        ),
+    )
+
+
+def _wait_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+        if math.isfinite(seconds) and seconds >= 0:
+            return seconds
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError(f"expected finite seconds of 0 or more, got {value!r}")
+
+
+def _add_wait_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--wait",
+        type=_wait_seconds,
+        metavar="SECONDS",
+        help="Wait this many seconds after the Run is confirmed. Use 0 for its current state. "
+        "If still pending, exit 0 with a read-only continuation. Omit to wait until it ends.",
     )
 
 
