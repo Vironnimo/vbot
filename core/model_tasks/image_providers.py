@@ -389,7 +389,7 @@ def _build_openrouter_image_payload(
     """Build the OpenRouter unified image API request payload.
 
     Top-level parameters are taken from the known unified keys that are
-    actually present in *options* â€” no defaults are invented for absent keys,
+    actually present in *options* — no defaults are invented for absent keys,
     so the provider's own defaults apply when the user has not pinned a
     value. Keys whose value is an empty placeholder (see
     :func:`core.providers.task_client.is_omittable_option`) are dropped so unset optional fields are

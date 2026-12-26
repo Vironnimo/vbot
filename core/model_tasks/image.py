@@ -316,7 +316,7 @@ class ImageService:
                     else None,
                 ) from exc
             except VBotError as exc:
-                # ProviderError / NetworkError / ProviderAuthError / â€¦ are
+                # ProviderError / NetworkError / ProviderAuthError / … are
                 # expected provider failures, not crashes.
                 safe_error = _safe_error_text(exc, target_ref)
                 _LOGGER.warning(

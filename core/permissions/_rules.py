@@ -572,7 +572,7 @@ def host_forms(host: str) -> tuple[str, ...]:
     A name with other characters than ASCII letters, digits, ``-``, ``_`` and
     ``.`` takes its UTS46 IDNA forms, since programs request different hosts for
     it: browsers, libidn2's curl and ``web_fetch`` the nontransitional form
-    (``faÃŸ.de`` -> ``xn--fa-hia.de``), Windows' curl.exe the transitional one
+    (``faß.de`` -> ``xn--fa-hia.de``), Windows' curl.exe the transitional one
     (``fass.de``). Empty when a program could request a host no form names: IDNA
     rejects the name (a bare zero-width joiner, which transitional processing
     drops), or it holds an ASCII character such as ``%``, which curl decodes.
