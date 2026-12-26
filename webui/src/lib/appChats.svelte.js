@@ -233,6 +233,7 @@ export function createAppChats(currentView) {
 
   function renameAgent(oldId, newId, replayActiveRuns, roster) {
     const rename = identityAgentRename(oldId, newId, replayActiveRuns, roster);
+    submit.renameAgent(rename);
     const moves = (address) =>
       !address?.project_id &&
       rename.moves(address?.agent_id, address?.session_id);

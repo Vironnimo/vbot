@@ -265,7 +265,7 @@ export function renameAgentInState(
     sessions[sessionState.key] = sessionState;
   }
   state.sessions = sessions;
-  return renamed;
+  return { rename, renamed };
 }
 
 // Request versions keyed by Session key, as their latest-request guards read

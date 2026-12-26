@@ -3,6 +3,7 @@
 import { expect, it, vi } from 'vitest';
 
 import { createSideChat, startChatRun } from '../api.js';
+import { ApiClientError } from '../apiErrors.js';
 import { createAppChats } from '../appChats.svelte.js';
 
 vi.mock('../api.js', () => ({
@@ -52,11 +53,15 @@ it('keeps a side draft and its fork under the current Identity Agent through ren
     ),
   );
   chats.renameAgent('while-forking', 'while-sending');
-  send.resolve({ accepted: true });
-  expect(await result).toMatchObject({
+  send.reject(new ApiClientError('network_error', 'Disconnected'));
+  await expect(result).rejects.toMatchObject({ code: 'network_error' });
+  vi.mocked(startChatRun).mockResolvedValue({ accepted: true });
+  expect(await chats.popup.sendFirst('question')).toMatchObject({
     address: { agent_id: 'while-sending', session_id: 'child' },
     draftKey: 'while-sending::child',
   });
+  const first = startChatRun.mock.calls[0][0];
+  expect(startChatRun.mock.calls).toEqual([[first], [first], [first]]);
 
   chats.renameAgent('while-sending', 'after-send');
   expect(chats.popup.launch.address.agent_id).toBe('after-send');

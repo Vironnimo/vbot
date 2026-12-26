@@ -982,6 +982,38 @@ describe('Review changes', () => {
     },
   );
 
+  it('keeps a successful undo when reads from before a rename and during undo finish late', async () => {
+    const beforeRename = deferred();
+    const reopened = deferred();
+    const undo = deferred();
+    const { chatState, controller } = setupController({
+      operationOverrides: {
+        loadLearningChanges: vi
+          .fn()
+          .mockReturnValueOnce(beforeRename.promise)
+          .mockReturnValueOnce(reopened.promise),
+        undoLearningChanges: vi.fn().mockReturnValue(undo.promise),
+      },
+    });
+    const source = reviewedSource(chatState);
+    const first = controller.loadReflectionChanges(source, 'review-one');
+    controller.renameAgent('alpha', 'renamed');
+    const undoing = controller.undoReflection(source, 'review-one');
+    const second = controller.loadReflectionChanges(source, 'review-one');
+    undo.resolve(runChanges(true));
+    expect(await undoing).toBe(true);
+
+    beforeRename.resolve(runChanges(false));
+    reopened.resolve(runChanges(false));
+    expect(await Promise.all([first, second])).toEqual([false, false]);
+    expect(source.reflectionTasks['review-one'].outcome.undone).toBe(true);
+    expect(source.reflectionDetails['review-one']).toMatchObject({
+      changes: runChanges(true).changes,
+      loading: false,
+      undoing: false,
+    });
+  });
+
   it('keeps a refused undo with the later change that blocks it until the list reopens', async () => {
     const conflict = {
       store: 'memory',
@@ -999,7 +1031,11 @@ describe('Review changes', () => {
       'domain_error',
       'The undo failed part-way. Undo again to finish.',
     );
-    const loadLearningChanges = vi.fn().mockResolvedValue(runChanges(false));
+    const pending = deferred();
+    const loadLearningChanges = vi
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(runChanges(true));
     const undoLearningChanges = vi
       .fn()
       .mockRejectedValueOnce(refusal)
@@ -1009,14 +1045,19 @@ describe('Review changes', () => {
     });
     const source = reviewedSource(chatState);
 
+    const loading = controller.loadReflectionChanges(source, 'review-one');
     expect(await controller.undoReflection(source, 'review-one')).toBe(false);
-
+    pending.resolve(runChanges(false));
+    expect(await loading).toBe(true);
     expect(source.reflectionDetails['review-one']).toMatchObject({
+      changes: REVIEW_CHANGES,
+      loading: false,
       undoing: false,
       undoError: { conflict, message: 'Nothing was undone.' },
     });
     expect(source.reflectionTasks['review-one'].outcome).toEqual(OUTCOME);
-    expect(loadLearningChanges).not.toHaveBeenCalled();
+    expect(loadLearningChanges).toHaveBeenCalledOnce();
+    loadLearningChanges.mockClear();
 
     // A failure while writing may leave part of the review undone, so the
     // review is read again.
@@ -1027,7 +1068,7 @@ describe('Review changes', () => {
     });
     await vi.waitFor(() =>
       expect(source.reflectionDetails['review-one'].changes).toEqual(
-        REVIEW_CHANGES,
+        runChanges(true).changes,
       ),
     );
     expect(loadLearningChanges).toHaveBeenCalledExactlyOnceWith(
