@@ -322,15 +322,19 @@ async def _evaluate_case(
 
 
 async def _probe_recall_workflow(adapter: Any, args: argparse.Namespace) -> dict[str, Any]:
-    selected = [
-        case
-        for case in recall_cases() + recall_matrix()
-        if (args.recall_case == "all" and not case["id"].startswith("matrix_"))
-        or (args.recall_case == "matrix" and case["id"].startswith("matrix_"))
-        or case["id"] in args.recall_case.split(",")
-    ]
+    if args.recall_case == "all":
+        selected = recall_cases()
+    elif args.recall_case == "matrix":
+        selected = recall_matrix()
+    else:
+        cases = recall_cases() + recall_matrix()
+        requested = set(args.recall_case.split(","))
+        unknown = requested - {case["id"] for case in cases}
+        if unknown:
+            raise ValueError(f"Unknown Recall workflow case(s): {sorted(unknown)}")
+        selected = [case for case in cases if case["id"] in requested]
     if not selected:
-        raise ValueError("Unknown Recall workflow case")
+        raise ValueError("No Recall workflow cases selected")
     rows = []
     semaphore = asyncio.Semaphore(3)
 

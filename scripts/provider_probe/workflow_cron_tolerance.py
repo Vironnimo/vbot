@@ -150,28 +150,3 @@ async def cron_case(adapter: Any, args: argparse.Namespace, case: dict[str, Any]
             "results": results,
             "stored": stored,
         }
-
-
-async def probe_cron_tolerance(adapter: Any, args: argparse.Namespace) -> dict[str, Any]:
-    rows = []
-    semaphore = asyncio.Semaphore(3)
-
-    async def run(case: dict[str, Any]) -> None:
-        async with semaphore:
-            try:
-                async with asyncio.timeout(args.total_timeout):
-                    row = await cron_case(adapter, args, case)
-            except Exception as error:
-                row = {"case": case["id"], "passed": False, "error": str(error)}
-            rows.append(row)
-            if args.tolerance_report:
-                args.tolerance_report.write_text(json.dumps(rows, indent=2), encoding="utf-8")
-
-    await asyncio.gather(
-        *(
-            run(case)
-            for case in cron_tolerance_cases()
-            if args.tolerance_case in {"all", case["id"]}
-        )
-    )
-    return {"passed": all(row["passed"] for row in rows), "cases": rows}

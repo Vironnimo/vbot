@@ -12,6 +12,7 @@ import asyncio
 import copy
 import json
 import socket
+from pathlib import Path
 from typing import Any, override
 from unittest.mock import Mock
 
@@ -20,7 +21,7 @@ import pytest
 from core.tools.contracts import compile_tool_contract
 from scripts.provider_probe.choices import PROBE_SCENARIOS
 from scripts.provider_probe.scenarios import _scenario
-from scripts.provider_probe.workflow_tolerance import _skill_case, skill_tolerance_cases
+from scripts.provider_probe.workflow_tolerance import _probe_tool_tolerance, skill_tolerance_cases
 from tests.scripts.provider_probe_helpers import PROBE
 
 
@@ -100,14 +101,27 @@ class _Adapter:
         return raw
 
 
+@pytest.mark.parametrize(("tool", "case_id"), [("skill_manage", ""), ("cron", "typo")])
+def test_tolerance_probe_rejects_an_empty_selection_before_calling_the_model(
+    tool: str, case_id: str
+) -> None:
+    args = PROBE._parser().parse_args(["--tolerance-tool", tool, "--tolerance-case", case_id])
+    adapter = _Adapter({})
+    with pytest.raises(ValueError):
+        asyncio.run(_probe_tool_tolerance(adapter, args))
+    assert adapter.calls == 0
+
+
 def test_skill_probe_checks_real_files_and_not_just_model_claims() -> None:
-    args = PROBE._parser().parse_args([])
+    args = PROBE._parser().parse_args(["--tolerance-case", "action_wrapper"])
     case = _case(skill_tolerance_cases(), "action_wrapper")
-    row = asyncio.run(_skill_case(_Adapter(case["arguments"]), args, case))
-    assert row["passed"], row
-    case = _case(skill_tolerance_cases(), "natural_empty")
-    row = asyncio.run(
-        _skill_case(
+    result = asyncio.run(_probe_tool_tolerance(_Adapter(case["arguments"]), args))
+    assert result["passed"], result
+    (row,) = result["cases"]
+    assert row["case"] == "action_wrapper" and "files" not in row
+    args.tolerance_case = "natural_empty"
+    result = asyncio.run(
+        _probe_tool_tolerance(
             _Adapter(
                 {
                     "action": "write_file",
@@ -117,15 +131,13 @@ def test_skill_probe_checks_real_files_and_not_just_model_claims() -> None:
                 }
             ),
             args,
-            case,
         )
     )
-    assert not row["passed"]
+    assert not result["passed"]
+    assert not result["cases"][0]["checks"]["file_effect"]
 
 
-def test_cron_probe_verifies_persisted_effects() -> None:
-    from scripts.provider_probe.workflow_cron_tolerance import cron_case, cron_tolerance_cases
-
+def test_cron_probe_verifies_persisted_effects(tmp_path: Path) -> None:
     class Adapter:
         async def send(self, messages, **kwargs):
             arguments = json.loads(
@@ -138,9 +150,14 @@ def test_cron_probe_verifies_persisted_effects() -> None:
         def normalize_response(self, raw, **kwargs):
             return raw
 
-    args = PROBE._parser().parse_args([])
-    row = asyncio.run(cron_case(Adapter(), args, _case(cron_tolerance_cases(), "alias")))
-    assert row["passed"], row
+    report = tmp_path / "cron.json"
+    args = PROBE._parser().parse_args(
+        ["--tolerance-tool", "cron", "--tolerance-case", "alias", "--tolerance-report", str(report)]
+    )
+    result = asyncio.run(_probe_tool_tolerance(Adapter(), args))
+    assert result == {"passed": True, "cases": json.loads(report.read_text(encoding="utf-8"))}
+    (row,) = result["cases"]
+    assert row["case"] == "alias" and row["observed"] and row["stored"]
 
 
 def test_channel_probe_checks_actual_receiver_and_saved_notes() -> None:

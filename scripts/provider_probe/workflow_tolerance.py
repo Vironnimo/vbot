@@ -221,11 +221,12 @@ async def _skill_case(
 
 
 async def _probe_tool_tolerance(adapter: Any, args: argparse.Namespace) -> dict[str, Any]:
-    if args.tolerance_tool == "cron":
-        from scripts.provider_probe.workflow_cron_tolerance import probe_cron_tolerance
+    is_cron = args.tolerance_tool == "cron"
+    if is_cron:
+        from scripts.provider_probe.workflow_cron_tolerance import cron_case, cron_tolerance_cases
 
-        return await probe_cron_tolerance(adapter, args)
-    if args.tolerance_tool == "skill":
+        runner, cases = cron_case, cron_tolerance_cases()
+    elif args.tolerance_tool == "skill":
         from scripts.provider_probe.workflow_skill_read_tolerance import (
             skill_read_case,
             skill_read_cases,
@@ -268,6 +269,10 @@ async def _probe_tool_tolerance(adapter: Any, args: argparse.Namespace) -> dict[
         runner, cases = channel_case, channel_tolerance_cases()
     else:
         runner, cases = _skill_case, skill_tolerance_cases()
+    if args.tolerance_case != "all":
+        cases = [case for case in cases if case["id"] == args.tolerance_case]
+    if not cases:
+        raise ValueError(f"Unknown {args.tolerance_tool} tolerance case: {args.tolerance_case!r}")
     rows = []
     semaphore = asyncio.Semaphore(
         1
@@ -293,14 +298,15 @@ async def _probe_tool_tolerance(adapter: Any, args: argparse.Namespace) -> dict[
             rows.append(row)
             if args.tolerance_report:
                 args.tolerance_report.write_text(
-                    json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8"
+                    json.dumps(rows, ensure_ascii=is_cron, indent=2), encoding="utf-8"
                 )
 
-    await asyncio.gather(
-        *(run(case) for case in cases if args.tolerance_case in {"all", case["id"]})
-    )
+    await asyncio.gather(*(run(case) for case in cases))
+    passed = all(row["passed"] for row in rows)
+    if is_cron:
+        return {"passed": passed, "cases": rows}
     return {
         "scenario": "tool_tolerance",
-        "passed": all(row["passed"] for row in rows),
+        "passed": passed,
         "cases": [{k: v for k, v in row.items() if k not in {"observed", "files"}} for row in rows],
     }

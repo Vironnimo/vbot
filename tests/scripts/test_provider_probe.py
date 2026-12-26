@@ -108,6 +108,36 @@ def test_probe_cli_runs_a_scenario_against_the_configured_adapter(
     assert adapter.turns == []
 
 
+def test_recall_probe_validates_the_whole_selection_before_starting_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.provider_probe import workflow_recall
+    from scripts.provider_probe.recall_cases import recall_cases, recall_matrix
+
+    started: list[str] = []
+
+    async def evaluate(_adapter: Any, _args: Any, case: dict[str, Any]) -> dict[str, Any]:
+        started.append(case["id"])
+        return {"case": case["id"], "passed": True}
+
+    monkeypatch.setattr(workflow_recall, "_evaluate_case", evaluate)
+    args = PROBE._parser().parse_args(["--scenario", "recall_workflow"])
+    adapter = ScriptedAdapter()
+    args.recall_case = "correction,typo"
+    with pytest.raises(ValueError):
+        asyncio.run(PROBE._probe_recall_workflow(adapter, args))
+    assert started == []
+
+    for selection, expected in (
+        ("all", [case["id"] for case in recall_cases()]),
+        ("matrix", [case["id"] for case in recall_matrix()]),
+        ("matrix_vector_query,correction", ["correction", "matrix_vector_query"]),
+    ):
+        args.recall_case = selection
+        result = asyncio.run(PROBE._probe_recall_workflow(adapter, args))
+        assert [row["case"] for row in result["cases"]] == expected
+
+
 def test_learning_evaluation_runs_a_text_pack_arm_and_compares_reports(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
