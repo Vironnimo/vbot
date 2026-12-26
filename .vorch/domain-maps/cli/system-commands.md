@@ -65,6 +65,8 @@ The MCP `explore` management operation offers the search/describe/call actions o
 
 ## Diagnostics areas
 
+`statistics_management.py` selects report sections and pages overlapping Runs. `_statistics_usage.py` renders activity, Usage and Runs. `_statistics_diagnostics.py` renders failures, Compaction, Tools and Skills. Both use the same limits and value formatting in `_statistics_format.py`.
+
 - `statistics run-activity --since ... --until ...` queries the exact overlap interval used in the WebUI's Provider limits view. `--limit`/`--offset` page matching Runs and `--all` reads every page. Text pages also fit 10,000 characters, starting with the first page even when the 200-Run default is implicit. The `runs` report counts Runs by start time.
 
 - `debug speech list` pages metadata; `--all` lists every recording. `show <recording-id>` includes the transcript or error. Both require Debug Mode. `clear --yes` permanently removes retained speech audio and transcripts, even when Debug Mode is off. Provider traces have an independent lifetime. A failed Model catalog probe exits 1. Trace inspection commands keep the same target. A trace save failure leaves the probe result intact, with a warning instead of a read command.
