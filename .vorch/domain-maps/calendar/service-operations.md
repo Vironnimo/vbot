@@ -12,7 +12,7 @@ The service logs a mutation at INFO with the event id, occurrence key where appl
 
 ## Series updates
 
-`CalendarService` in `core/calendar/service.py` manages events and occurrences. Updating a series preserves omitted fields. A new start keeps its length. An empty or null RRULE ends repetition. Exceptions follow a moved start when the new rule produces that key, stay at their old key if still valid, or drop. Distinct originals targeting one key refuse the entire change before persistence or callbacks and name both originals and their target (user decision 2026-10-23). Switching between timed and all-day maps exceptions by local date and gives moved instances the new length.
+`CalendarService` in `core/calendar/service.py` manages events and occurrences. `_series.py` applies patches and remaps exceptions before any job or storage changes. Updating a series preserves omitted fields. A new start keeps its length. An empty or null RRULE ends repetition. Exceptions follow a moved start when the new rule produces that key, stay at their old key if still valid, or drop. Distinct originals targeting one key refuse the entire change before persistence or callbacks and name both originals and their target (user decision 2026-10-23). Switching between timed and all-day maps exceptions by local date and gives moved instances the new length.
 
 ## Event-job binding
 

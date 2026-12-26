@@ -27,9 +27,7 @@ def cmd_directory(
     analysis: Analysis, context: Context, raw: RawCommand, name: str, arguments: Sequence[Word]
 ) -> None:
     """cmd's ``cd``, ``chdir``, ``pushd`` and ``popd``; *name* is lower-case."""
-    operands = [
-        word for word in arguments if not analysis.is_switch(context, raw, word, slash=True)
-    ]
+    operands = [word for word in arguments if not analysis.is_cmd_switch(context, raw, word)]
     if name == "popd":
         change_directory(analysis, context, raw, "pop", None)
         return

@@ -6,7 +6,7 @@ Provider-neutral image generation/edit execution, isolated image understanding, 
 
 Image binding/credential resolution and Adapter/client construction run on bounded workers: shared Task Model binding/client preparation plus the image-specific `image-setup` pool for availability and analysis Adapters. A cancelled Adapter setup settles and closes the constructed Adapter before returning cancellation.
 
-`core/model_tasks/` (`image*.py`, results in `image_types.py`) owns text-to-image, source-image editing, and text analysis of local images after Settings has selected concrete task-model targets. Generation resolves `image_generation` and routes provider media APIs through `ProviderImageClient`; understanding resolves `image_understanding` and uses the selected Provider's ordinary Chat Adapter for one isolated multimodal request. Both paths load bounded local image files and reject local targets. This module does not own model discovery, settings validation, UI controls, or Tool schemas; those live in `core/models/`, `core/settings/`, `webui/`, and `core/tools/image.py`.
+`core/model_tasks/` (`image.py`, shared errors in `_image_errors.py`, results in `image_types.py`) owns text-to-image, source-image editing, and text analysis of local images after Settings has selected concrete task-model targets. Generation resolves `image_generation` and routes provider media APIs through `ProviderImageClient`; understanding resolves `image_understanding` and uses the selected Provider's ordinary Chat Adapter for one isolated multimodal request. Both paths load bounded local files through `_image_inputs.py` and reject local targets. `_image_artifacts.py` publishes generated images after the service preflights the destination. This module does not own model discovery, settings validation, UI controls, or Tool schemas; those live in `core/models/`, `core/settings/`, `webui/`, and `core/tools/image.py`.
 
 ## Interfaces
 
@@ -55,7 +55,7 @@ The image Tool's `aspect_ratio`, `resolution` and `background` come from the tar
 
 ## Provider Wire Behavior
 
-xAI Images generation and JSON edits run in `_xai_image.py`. `ProviderImageClient` subclasses `core.providers.task_client.ProviderTaskClient`, which owns the shared plumbing (constructor tuple, `from_runtime` target resolution, auth headers, POST/classify/parse cycle, retry policy - see `providers/request-policy.md` -> Provider-backed task clients); this module owns only the image payload shapes and response parsing.
+The client in `image_providers.py` selects the wire and owns HTTP dispatch. `_google_image.py` and `_codex_image.py` encode requests and decode results, sharing inline image handling with the other wires through `_image_codec.py`. xAI Images generation and JSON edits run in `_xai_image.py`. `ProviderImageClient` subclasses `core.providers.task_client.ProviderTaskClient`, which owns the shared plumbing (constructor tuple, `from_runtime` target resolution, auth headers, POST/classify/parse cycle, retry policy - see `providers/request-policy.md` -> Provider-backed task clients); this module owns only the image payload shapes and response parsing.
 
 OpenRouter uses the selected provider connection's base URL (or provider base URL), connection auth header, provider `extra_headers`, and a 120-second HTTP timeout. Image generation/editing is billed and non-idempotent: connect/connect-timeout/pool-timeout failures and HTTP 429 are retryable, and OpenRouter's documented HTTP 503 refusal is an explicit endpoint-profile retry; ambiguous read/write/remote-protocol failures, 502/504 and other unverified 5xx responses, and unusable 2xx results are never automatically replayed. The request is `POST /images` (OpenRouter's dedicated unified image API - the legacy chat/completions `image_config` path is gone; OpenRouter adds new image models exclusively to the image API) with `model`, `prompt`, and the unified top-level parameters present in the merged options: `aspect_ratio`, `resolution`, `size`, `quality`, `output_format`, `background`, `output_compression`, `n`, `seed` (`_UNIFIED_IMAGE_KEYS`). Each source image becomes one ordered `input_references` entry containing an `image_url` Base64 data URL. Absent keys are never invented. Empty placeholder values (`None`, `""`, `[]`, `{}`) are treated as unset and dropped (the option schema's "Provider default" select value is `""`), while numeric `0`/`0.0` and `False` are real values and are kept - the shared rule lives in `core/providers/task_client.py` (`is_omittable_option`). The same empty-placeholder omission and non-idempotent retry policy apply to the OpenAI `/v1/images/generations`, multipart edit, and Subscription Codex Responses paths, except that their 503 responses have no verified safe-retry profile.
 
@@ -85,7 +85,7 @@ The filename extension is inferred from the result media type (`png`, `jpg`, `we
 
 ## Agent-facing text
 
-Source-image failure text (`image.py`, shared bounded input loader):
+The shared loader in `_image_inputs.py` reports source-file errors. `ImageService._prepare_analysis_images` in `image.py` reports when the selected Model accepts no available output format.
 
 | Text | Reason |
 |---|---|
@@ -96,7 +96,7 @@ Source-image failure text (`image.py`, shared bounded input loader):
 | `The file contains <media type> content, which cannot be used as an image for this request.` + `Render the required pages to PNG or JPEG and pass those paths.` / `Pass an image file, or export the original as PNG or JPEG.` | F5: a PDF requires rendering; unsupported source formats need a supported image. Existing generation admission rules stay unchanged. |
 | `The selected model cannot receive images in any available output format` | F5: this is a configuration failure, so the Tool names the Image understanding Settings entry rather than asking the Agent to choose an undefined "destination". |
 
-The Codex carrier instructions (`image_providers.py`, `_OPENAI_CODEX_IMAGE_INSTRUCTIONS`) are an auxiliary Model prompt:
+The Codex carrier instructions (`_codex_image.py`, `_OPENAI_CODEX_IMAGE_INSTRUCTIONS`) are an auxiliary Model prompt:
 
 | Text | Reason |
 |---|---|

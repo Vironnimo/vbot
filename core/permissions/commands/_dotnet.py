@@ -26,6 +26,7 @@ from core.permissions.commands._state import Context, Listing, items
 from core.permissions.commands._syntax import CallTarget, MemberCall, RawCommand, Word
 
 if TYPE_CHECKING:
+    from core.permissions.commands._access import AccessPlan
     from core.permissions.commands._analysis import Analysis
 
 type Effect = tuple[int, str]  # (argument index, "read" | "write" | "subtree" | "url" | "cwd")
@@ -240,7 +241,7 @@ def _variable_invalid(context: Context, raw: RawCommand, target: CallTarget) -> 
 
 
 def target_listing(
-    analysis: Analysis,
+    analysis: AccessPlan,
     context: Context,
     raw: RawCommand,
     target: CallTarget,

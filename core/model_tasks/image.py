@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -12,30 +11,51 @@ from typing import Any, Protocol, cast
 from weakref import WeakValueDictionary
 
 from core import model_tasks
-from core.attachments import sniff_media_type
 from core.attachments.images import (
     ImageConversionError,
     ImageConverter,
     ImageResolution,
     ImageTarget,
     PreparedImage,
-    raster_dimensions,
 )
 from core.debug import DebugContext
+from core.model_tasks._image_artifacts import write_guarded_image_batch, write_image_batch
+from core.model_tasks._image_errors import (
+    ImageAnalysisEmptyError,
+    ImageAnalysisFilteredError,
+    ImageAnalysisRefusedError,
+    ImageConfigurationError,
+    ImageError,
+    ImageExecutionError,
+    ImageInputError,
+    ImageOptionError,
+    ImageOutcomeUnknownError,
+    ImageReadError,
+    ImageRefusedError,
+    ImageTooLargeError,
+    ImageUnderstandingUnavailableError,
+    ImageUnsupportedMediaTypeError,
+    ImageUnsupportedTargetError,
+)
+from core.model_tasks._image_errors import (
+    ImageNotFoundError as ImageNotFoundError,
+)
+from core.model_tasks._image_inputs import _ensure_analysis_total_size, _load_image_inputs
 from core.model_tasks.artifacts import (
     BeforeOutputWrite,
-    OutputWriteError,
     ensure_output_dir,
-    guarded_artifact_path,
-    os_error_reason,
     persist_artifacts,
     prepare_guarded_output_dir,
 )
 from core.model_tasks.constants import TASK_IMAGE_GENERATION, TASK_IMAGE_UNDERSTANDING
 from core.model_tasks.image_profile import ImageCallOptionError, ImageProfile
 from core.model_tasks.image_types import (
-    GeneratedImage,
-    ImageArtifact,
+    GeneratedImage as GeneratedImage,
+)
+from core.model_tasks.image_types import (
+    ImageArtifact as ImageArtifact,
+)
+from core.model_tasks.image_types import (
     ImageArtifactBatch,
     ImageGenerationResult,
     ImageInput,
@@ -63,13 +83,11 @@ from core.providers.adapter import (
 from core.providers.errors import ProviderContentRefusedError, ProviderOutcomeUnknownError
 from core.providers.task_client import TaskClientRuntime, prepare_task_client
 from core.usage import UsageRecorder
-from core.utils.errors import ConfigError, TaskError, VBotError
-from core.utils.ids import write_exclusive_bytes, write_id_file
+from core.utils.errors import ConfigError, VBotError
+from core.utils.ids import write_id_file
 from core.utils.logging import get_logger
-from core.utils.paths import model_path
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 
-JsonObject = JsonObject
 _LOGGER = get_logger("image")
 DEFAULT_IMAGE_INPUT_MAX_BYTES = 20 * 1024 * 1024
 DEFAULT_IMAGE_ANALYSIS_MAX_IMAGES = 6
@@ -106,152 +124,6 @@ class ImageRuntime(TaskClientRuntime, Protocol):
     def get_adapter(self, connection: ConnectionRef) -> Any:
         """Build one configured Chat Adapter for image understanding."""
         ...
-
-
-class ImageError(TaskError):
-    """Base class for expected image task errors."""
-
-    code = "image_error"
-    retryable = False
-    attempts_made: int | None = None
-
-
-class ImageConfigurationError(ImageError):
-    """Raised when the requested image task is not configured."""
-
-
-class ImageUnsupportedTargetError(ImageError):
-    """Raised when a configured image target cannot execute the requested task."""
-
-
-class ImageUnderstandingUnavailableError(ImageConfigurationError):
-    """Raised when the configured image-understanding path cannot execute."""
-
-    code = "image_understanding_unavailable"
-
-
-class ImageExecutionError(ImageError):
-    """Raised when a provider image task request fails."""
-
-    code = "provider_error"
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        retryable: bool = False,
-        attempts_made: int | None = None,
-    ) -> None:
-        self.retryable = retryable
-        self.attempts_made = attempts_made
-        super().__init__(message)
-
-
-class ImageOutcomeUnknownError(ImageExecutionError):
-    """Raised when image generation may have completed at the provider."""
-
-    code = ProviderOutcomeUnknownError.code
-
-    def __init__(
-        self, message: str, *, operation_key: str, carrier_issue: str | None = None
-    ) -> None:
-        self.operation_key = operation_key
-        self.carrier_issue = carrier_issue
-        super().__init__(message)
-
-
-class ImageAnalysisEmptyError(ImageExecutionError):
-    """The analysis completed without text and without a reported refusal."""
-
-    code = "empty_analysis"
-
-    def __init__(self, *, output_truncated: bool = False) -> None:
-        self.output_truncated = output_truncated
-        super().__init__(
-            "Image-understanding model returned no text analysis", retryable=not output_truncated
-        )
-
-
-class ImageAnalysisRefusedError(ImageExecutionError):
-    """The Provider explicitly declined an image analysis."""
-
-    code = "analysis_refused"
-
-    def __init__(self, reason: str | None = None) -> None:
-        self.reason = reason
-        super().__init__(reason or "Image analysis was refused without a reason")
-
-
-class ImageAnalysisFilteredError(ImageAnalysisRefusedError):
-    """The content filter stopped the analysis before any text was returned."""
-
-    code = "analysis_filtered"
-
-    def __init__(self) -> None:
-        super().__init__("The provider's content filter stopped the analysis before any text")
-
-
-class ImageRefusedError(ImageExecutionError):
-    """Raised when the provider declined to create the requested image."""
-
-    code = ProviderContentRefusedError.code
-
-    def __init__(self, reason: str | None) -> None:
-        self.reason = reason
-        super().__init__(
-            f"Image generation was refused: {reason}"
-            if reason
-            else "Image generation was refused without a reason"
-        )
-
-
-class ImageOptionError(ImageError):
-    """Raised when a per-call option is not one the configured Model offers."""
-
-    code = "invalid_arguments"
-
-
-class ImageInputError(ImageError):
-    """Raised when a local source image cannot be loaded."""
-
-    code = "image_read_error"
-
-    def __init__(
-        self, message: str, *, image_index: int | None = None, source_path: Path | None = None
-    ) -> None:
-        self.detail = message
-        self.image_index = image_index
-        self.source_path = source_path
-        subject = f"Image {image_index + 1}" if image_index is not None else "Source image"
-        if source_path is not None:
-            subject += f" ({model_path(source_path)})"
-        super().__init__(
-            f"{subject}: {message}"
-            if image_index is not None or source_path is not None
-            else message
-        )
-
-
-class ImageNotFoundError(ImageInputError):
-    """Raised when a requested local image does not exist."""
-
-    code = "image_not_found"
-
-
-class ImageReadError(ImageInputError):
-    """Raised when a local image path cannot be read as a file."""
-
-
-class ImageTooLargeError(ImageInputError):
-    """Raised when image count or bytes exceed an analysis limit."""
-
-    code = "image_too_large"
-
-
-class ImageUnsupportedMediaTypeError(ImageInputError):
-    """Raised when an input is not an image or its image type cannot be carried."""
-
-    code = "unsupported_image_type"
 
 
 class ImageService:
@@ -763,57 +635,11 @@ class ImageService:
         )
         if before_output_write is None:
             saved = await persist_artifacts(
-                _write_image_batch, result, directory, resource=directory.absolute()
+                write_image_batch, result, directory, write_id_file, resource=directory.absolute()
             )
-            return ImageArtifactBatch(saved, result.failures, result.carrier_issue)
-        artifacts: list[ImageArtifact] = []
-        for image in result.images:
-            extension = _extension_for_media_type(image.media_type)
-
-            def write(
-                path: Path, *, item: GeneratedImage = image, suffix: str = extension
-            ) -> ImageArtifact:
-                return _write_image_artifact(
-                    item.data,
-                    output_dir=directory,
-                    extension=suffix,
-                    media_type=item.media_type,
-                    index=item.index,
-                    revised_prompt=item.revised_prompt,
-                    file_path=path,
-                )
-
-            artifact = await guarded_artifact_path(
-                directory,
-                "img",
-                extension,
-                before_output_write,
-                write,
-                saved=tuple(item.file_path for item in artifacts),
-            )
-            artifacts.append(artifact)
-        return ImageArtifactBatch(tuple(artifacts), result.failures, result.carrier_issue)
-
-
-def _write_image_batch(result: ImageGenerationResult, directory: Path) -> tuple[ImageArtifact, ...]:
-    """Publish the ordered batch as one admitted operation, retaining partial saves."""
-    artifacts: list[ImageArtifact] = []
-    for image in result.images:
-        try:
-            artifacts.append(
-                _write_image_artifact(
-                    image.data,
-                    output_dir=directory,
-                    extension=_extension_for_media_type(image.media_type),
-                    media_type=image.media_type,
-                    index=image.index,
-                    revised_prompt=image.revised_prompt,
-                )
-            )
-        except OutputWriteError as exc:
-            saved = tuple(artifact.file_path for artifact in artifacts)
-            raise OutputWriteError(exc.directory, exc.reason, saved=saved) from exc
-    return tuple(artifacts)
+        else:
+            saved = await write_guarded_image_batch(result, directory, before_output_write)
+        return ImageArtifactBatch(saved, result.failures, result.carrier_issue)
 
 
 def _set_analysis_debug_context(
@@ -881,107 +707,6 @@ async def load_image_inputs_async(
     )
 
 
-def _load_image_inputs(
-    source_paths: Sequence[str | Path],
-    *,
-    max_size_bytes: int,
-    max_total_bytes: int | None = None,
-    allow_conversion: bool = False,
-) -> tuple[ImageInput, ...]:
-    """Read bounded local image files without imposing a path allowlist."""
-
-    inputs: list[ImageInput] = []
-    total_bytes = 0
-    for index, source_path in enumerate(source_paths):
-        path = Path(source_path).expanduser()
-        try:
-            path = path.resolve()
-            status = path.stat()
-            if not stat.S_ISREG(status.st_mode):
-                raise ImageReadError("This path is not an image file. Pass a readable image file.")
-            reported_size = status.st_size
-            if reported_size > max_size_bytes:
-                raise ImageTooLargeError(
-                    f"The file exceeds the {max_size_bytes:,} byte per-image limit. "
-                    "Crop the relevant area or pass a smaller copy."
-                )
-            reported_total_bytes = total_bytes + reported_size
-            _ensure_analysis_total_size(reported_total_bytes, max_total_bytes)
-            with path.open("rb") as source_file:
-                data = source_file.read(max_size_bytes + 1)
-            if len(data) > max_size_bytes:
-                raise ImageTooLargeError(
-                    f"The file exceeds the {max_size_bytes:,} byte per-image limit. "
-                    "Crop the relevant area or pass a smaller copy."
-                )
-            total_bytes += len(data)
-            _ensure_analysis_total_size(total_bytes, max_total_bytes)
-
-            media_type = sniff_media_type(data, path.name)
-            # Only analysis converts formats; generation retains its upload contract.
-            directly_supported = media_type in {
-                "image/png",
-                "image/jpeg",
-                "image/gif",
-                "image/webp",
-            }
-            if not media_type.startswith("image/") or not (directly_supported or allow_conversion):
-                advice = (
-                    "Render the required pages to PNG or JPEG and pass those paths."
-                    if media_type == "application/pdf"
-                    else "Pass an image file, or export the original as PNG or JPEG."
-                )
-                raise ImageUnsupportedMediaTypeError(
-                    f"The file contains {media_type} content, which cannot be used as an image "
-                    f"for this request. {advice}"
-                )
-        except (FileNotFoundError, NotADirectoryError) as exc:
-            raise ImageNotFoundError(
-                "The file was not found. Check its path or obtain a fresh copy.",
-                image_index=index,
-                source_path=path,
-            ) from exc
-        except OSError as exc:
-            raise ImageReadError(
-                f"The file could not be read: {os_error_reason(exc)}. Pass a readable copy, "
-                "or ask the user to restore access.",
-                image_index=index,
-                source_path=path,
-            ) from exc
-        except ImageInputError as exc:
-            raise type(exc)(exc.detail, image_index=index, source_path=path) from exc
-        inputs.append(
-            ImageInput(
-                filename=_input_filename(path, media_type),
-                media_type=media_type,
-                data=data,
-            )
-        )
-    return tuple(inputs)
-
-
-def load_image_inputs(
-    source_paths: Sequence[str | Path],
-    *,
-    max_size_bytes: int = DEFAULT_IMAGE_INPUT_MAX_BYTES,
-) -> tuple[ImageInput, ...]:
-    """Load bounded local image inputs for another task-model workflow."""
-
-    return _load_image_inputs(source_paths, max_size_bytes=max_size_bytes)
-
-
-def _ensure_analysis_total_size(total_bytes: int, max_total_bytes: int | None) -> None:
-    """Reject an analysis payload whose cumulative source bytes exceed its whole-MiB limit."""
-
-    if max_total_bytes is None or total_bytes <= max_total_bytes:
-        return
-    mebibytes = max_total_bytes // (1024 * 1024)
-    raise ImageTooLargeError(
-        f"Image analysis input totals {total_bytes} bytes, exceeding the {mebibytes} MiB "
-        f"({max_total_bytes} bytes) limit. Pass fewer or smaller images and try again."
-    )
-
-
 def _analysis_content(
     prompt: str,
     input_images: Sequence[ImageInput],
@@ -1002,20 +727,6 @@ def _analysis_content(
     ]
 
 
-def _input_filename(path: Path, media_type: str) -> str:
-    """Give extensionless attachment blobs a provider-readable filename."""
-
-    if path.suffix:
-        return path.name
-    extension = {
-        "image/jpeg": ".jpg",
-        "image/png": ".png",
-        "image/gif": ".gif",
-        "image/webp": ".webp",
-    }.get(media_type, "")
-    return f"{path.name}{extension}"
-
-
 def _without_unchanged_revision(
     result: ImageGenerationResult, prompt: str
 ) -> ImageGenerationResult:
@@ -1032,57 +743,3 @@ def _without_unchanged_revision(
             for image in result.images
         ),
     )
-
-
-def _write_image_artifact(
-    payload: bytes,
-    *,
-    output_dir: Path,
-    extension: str,
-    media_type: str,
-    index: int,
-    revised_prompt: str | None = None,
-    file_path: Path | None = None,
-) -> ImageArtifact:
-    """Write one generated image without overwriting an existing workspace file."""
-
-    try:
-        if file_path is None:
-            file_path = write_id_file(output_dir, "img", f".{extension}", payload)
-        else:
-            write_exclusive_bytes(file_path, payload)
-    except FileExistsError:
-        raise
-    except OSError as exc:
-        raise OutputWriteError(output_dir, os_error_reason(exc)) from exc
-    width, height = raster_dimensions(payload) or (None, None)
-    return ImageArtifact(
-        id=file_path.stem,
-        filename=file_path.name,
-        media_type=media_type,
-        size_bytes=len(payload),
-        file_path=output_dir / file_path.name,
-        index=index,
-        revised_prompt=revised_prompt,
-        width=width,
-        height=height,
-    )
-
-
-def _extension_for_media_type(media_type: str) -> str:
-    """Infer a file extension from a MIME media type."""
-
-    media_type_lower = media_type.split(";", 1)[0].lower().strip()
-    if media_type_lower == "image/png":
-        return "png"
-    if media_type_lower in {"image/jpeg", "image/jpg"}:
-        return "jpg"
-    if media_type_lower == "image/webp":
-        return "webp"
-    if media_type_lower == "image/gif":
-        return "gif"
-    if media_type_lower == "image/bmp":
-        return "bmp"
-    if media_type_lower == "image/svg+xml":
-        return "svg"
-    return "png"

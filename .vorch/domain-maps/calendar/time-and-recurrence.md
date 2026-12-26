@@ -4,7 +4,7 @@ How recurrence expansion resolves local times across DST, how exact endpoints ar
 
 ## Time input
 
-`CalendarService(data_root, tz=...)` accepts the injected application zone. `_time.py` uses `tzlocal` only to resolve the host default, never per operation. Tests pass an explicit zone such as `Europe/Berlin`.
+`CalendarService(data_root, tz=...)` accepts the injected application zone. `_event_times.py` resolves event and occurrence edits with one captured zone per edit. `_time.py` uses `tzlocal` only to resolve the host default, never per operation. Tests pass an explicit zone such as `Europe/Berlin`.
 
 Convert an offset time to the event zone. Core and RPC interpret naive input in the application zone unless `timezone` is supplied. On updates the Tool uses the event's stored zone by default, and the WebUI edits in that zone and sends exact instants. Reject invalid offsets such as `+05:75` for event times, window bounds and timestamps supplied as `when`, even alongside an explicit start.
 

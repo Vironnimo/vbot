@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from core.permissions.commands._git_files import apply_writes
 from core.permissions.commands._state import UNRESOLVED_KIND, Context, joined_path
 from core.permissions.commands._syntax import Part, RawCommand, Word
 from core.permissions.commands.commands import PathAccessKind
@@ -18,6 +19,17 @@ if TYPE_CHECKING:
     from core.permissions.commands._analysis import Analysis
 
 
+# Subcommands that change the repository they work in (its worktree or .git).
+_GIT_WRITES = frozenset(
+    {
+        "add", "am", "bisect", "checkout", "checkout-index", "cherry-pick", "clean",
+        "clone", "commit", "fetch", "filter-branch", "format-patch", "gc", "init", "maintenance",
+        "merge", "mv", "notes", "prune", "pull", "read-tree", "rebase", "repack", "replace",
+        "reset", "restore", "revert", "rm", "sparse-checkout", "stash", "submodule", "switch",
+        "update-index", "worktree", "branch", "tag", "update-ref", "symbolic-ref", "reflog",
+        "remote", "config", "push", "lfs", "hash-object", "stage",
+    }
+)  # fmt: skip
 _CONFIG_VALUES = frozenset(
     {"-f", "--file", "-t", "--type", "--default", "--value", "--url", "--comment", "--blob"}
 )
@@ -125,8 +137,15 @@ def _arguments(
     return options, operands, named
 
 
-def writes(subcommand: str, arguments: Sequence[str | None], *, default: bool) -> bool:
-    """Distinguish metadata queries from mutations, including old/new config syntax."""
+def writes(command: Sequence[str | None]) -> bool:
+    """Classify the Git operation for both global options and the repository handler."""
+    if not command:
+        return False
+    subcommand = command[0] or ""
+    arguments = command[1:]
+    if subcommand == "apply":
+        return apply_writes(arguments)
+    default = subcommand in _GIT_WRITES
     if subcommand == "config":
         options, indices, _ = _arguments(arguments, _CONFIG_VALUES)
         operands = [arguments[index] for index in indices]

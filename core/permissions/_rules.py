@@ -8,7 +8,6 @@ and returns the normalized value that writers persist.
 
 from __future__ import annotations
 
-import ipaddress
 import re
 import sys
 from collections.abc import Iterable, Mapping
@@ -16,7 +15,7 @@ from dataclasses import dataclass
 from typing import Final, Literal, TypeGuard, cast, override
 from urllib.parse import urlsplit
 
-from core.permissions._addresses import canonical_host
+from core.permissions._addresses import address_form, canonical_host, literal_address
 from core.permissions._paths import DRIVE_RELATIVE_PATH, has_wildcard, is_inside, split_lexical
 from core.utils.errors import VBotError
 
@@ -453,12 +452,16 @@ def _command_covers(allowed: str, pattern: str) -> bool:
     return pattern == allowed[:-2] or pattern.startswith(allowed[:-1])
 
 
+def host_pattern_covers(allowed: str, pattern: str) -> bool:
+    """The Web coverage shared by intersections and a boundary's allowed summary."""
+    return allowed in ("*", pattern) or host_matches(allowed, pattern.removeprefix("*."))
+
+
 def _permits_host(rules: PermissionRules, pattern: str) -> bool:
     if rules.web in (None, "any"):
         return True
     return any(
-        allowed.pattern in ("*", pattern)
-        or host_matches(allowed.pattern, pattern.removeprefix("*."))
+        host_pattern_covers(allowed.pattern, pattern)
         for allowed in rules.allow or ()
         if allowed.kind == "Web"
     )
@@ -577,7 +580,7 @@ def host_forms(host: str) -> tuple[str, ...]:
     text = host.strip().lower().rstrip(".")
     bracketed = text.startswith("[") and text.endswith("]")
     text = text[1:-1] if bracketed else canonical_host(text)
-    address = _address_form(text)
+    address = address_form(text)
     if address is not None:
         return (address,)
     if text.isascii():
@@ -614,7 +617,7 @@ def host_matches(pattern: str, host: str) -> bool:
         return True
     if pattern.startswith("*."):
         return host.endswith(pattern[1:])
-    if _is_ip(pattern):
+    if literal_address(pattern) is not None:
         return host == pattern
     return host == pattern or host.endswith("." + pattern)
 
@@ -796,7 +799,7 @@ def _host_pattern(text: str) -> str:
         raise _RuleProblemError("a * can only start a host, as in Web(*.example.com).")
     bracketed = body.startswith("[") and body.endswith("]")
     unbracketed = body[1:-1] if bracketed else canonical_host(body)
-    address = _address_form(unbracketed)
+    address = address_form(unbracketed)
     if address is not None:
         if wildcard:
             raise _RuleProblemError("an IP address cannot have a *. prefix.")
@@ -814,29 +817,6 @@ def _host_pattern(text: str) -> str:
     if len(encoded) > 253 or any(_HOST_LABEL.match(label) is None for label in encoded.split(".")):
         raise _RuleProblemError(f"{body} is not a valid host name.")
     return ("*." if wildcard else "") + encoded
-
-
-def _address_form(text: str) -> str | None:
-    """The comparison form of an IP literal, else ``None``.
-
-    An IPv4-mapped IPv6 address (``::ffff:10.0.0.5``) reaches the IPv4 host, so
-    it takes the IPv4 address's dotted form.
-    """
-    try:
-        address = ipaddress.ip_address(text)
-    except ValueError:
-        return None
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        return str(address.ipv4_mapped)
-    return address.compressed
-
-
-def _is_ip(text: str) -> bool:
-    try:
-        ipaddress.ip_address(text)
-    except ValueError:
-        return False
-    return True
 
 
 def _not_an_object(value: object) -> str:
