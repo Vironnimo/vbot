@@ -508,15 +508,8 @@ def _http_answer(status: int | None) -> type[httpx2.AsyncClient]:
     return Answering
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("retained", [False, True])
-async def test_retained_http_call_has_no_response_deadline(host, monkeypatch, retained):
-    from resources.extensions.mcp._calls import _CURRENT_CALL
-    from resources.extensions.mcp._invocation import RETAINED_CALL, RetainedCall
-
-    seen = []
-
-    def answer(request):
+def _mock_http_runner(host, monkeypatch, on_call):
+    async def answer(request):
         if request.method != "POST":
             return httpx2.Response(405)
         message = json.loads(request.content)
@@ -533,10 +526,9 @@ async def test_retained_http_call_has_no_response_deadline(host, monkeypatch, re
         elif method == "tools/list":
             result = {"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}
         elif method == "tools/call":
-            current = _CURRENT_CALL.get()
-            seen.append(
-                (request.extensions["timeout"], current.retained is not None if current else None)
-            )
+            response = await on_call(request)
+            if response is not None:
+                return response
             result = {"content": [{"type": "text", "text": "http-result"}]}
         body = {"jsonrpc": "2.0", "id": message["id"]}
         if result is None:
@@ -550,12 +542,77 @@ async def test_retained_http_call_has_no_response_deadline(host, monkeypatch, re
             super().__init__(observer, **{**options, "transport": httpx2.MockTransport(answer)})
 
     monkeypatch.setattr(mcp_transport, "_ObservedHTTPClient", Observed)
-    runner = ConnectionRunner(
+    return ConnectionRunner(
         validate_connection({"id": "example", "transport": "http", "url": "https://mcp.test/mcp"}),
         host,
         InputRequests(),
         lambda *args: None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "interruption", ["handoff", "closed", "redirect", "lost", "connect_failure"]
+)
+async def test_interrupted_http_call_is_unsent_only_on_connect_failure(
+    host, monkeypatch, interruption
+):
+    received = asyncio.Event()
+
+    async def on_call(request):
+        if interruption == "connect_failure":
+            raise httpx2.ConnectError("connection refused", request=request)
+        if interruption == "redirect" and request.url.path != "/redirected":
+            return httpx2.Response(307, headers={"location": "/redirected"})
+        received.set()
+        await asyncio.Future()
+
+    runner = _mock_http_runner(host, monkeypatch, on_call)
+    if interruption == "handoff":
+        # The SDK has accepted the request and can still POST after a loss.
+        send = mcp_transport._ObservedHTTPClient.send
+
+        async def interrupt_before_post(client, request, **kwargs):
+            if request.method == "POST" and json.loads(request.content)["method"] == "tools/call":
+                runner._lose("test-owned-handoff")
+            return await send(client, request, **kwargs)
+
+        monkeypatch.setattr(mcp_transport._ObservedHTTPClient, "send", interrupt_before_post)
+
+    call = asyncio.create_task(runner.invoke("tools/call", {"name": "echo"}, context(host)))
+    try:
+        if interruption in {"closed", "redirect", "lost"}:
+            await received.wait()
+            if interruption == "closed":
+                await runner.close()
+            else:
+                runner._lose("test-owned-loss")
+        with pytest.raises(ValueError) as interrupted:
+            await call
+        assert isinstance(interrupted.value, InvocationNotSentError) is (
+            interruption == "connect_failure"
+        )
+    finally:
+        await runner.close()
+        call.cancel()
+        await asyncio.gather(call, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retained", [False, True])
+async def test_retained_http_call_has_no_response_deadline(host, monkeypatch, retained):
+    from resources.extensions.mcp._calls import _CURRENT_CALL
+    from resources.extensions.mcp._invocation import RETAINED_CALL, RetainedCall
+
+    seen = []
+
+    async def on_call(request):
+        current = _CURRENT_CALL.get()
+        seen.append(
+            (request.extensions["timeout"], current.retained is not None if current else None)
+        )
+
+    runner = _mock_http_runner(host, monkeypatch, on_call)
     token = RETAINED_CALL.set(RetainedCall() if retained else None)
     try:
         result = await runner.invoke("tools/call", {"name": "echo"}, context(host))

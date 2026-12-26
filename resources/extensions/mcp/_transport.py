@@ -51,11 +51,35 @@ class _ObservedHTTPClient(httpx2.AsyncClient):
         call = _CURRENT_CALL.get()
         if call is not None and call.retained and call.operation == "tools/call":
             request.extensions["timeout"] = {**request.extensions.get("timeout", {}), "read": None}
+        if call is not None and call.runner is not self._observer._runner:
+            call = None
+        identifier = (
+            await _request_id(request) if call is not None and request.method == "POST" else None
+        )
+        if call is not None and identifier is not None:
+            # A redirected POST supersedes the first response.
+            call.http_status = None
+            call.pending_http.add(identifier)
         try:
             response = await super().send(request, **kwargs)
         except Exception as error:
+            if (
+                call is not None
+                and identifier is not None
+                and isinstance(error, _UNSENT_HTTP_ERRORS)
+            ):
+                call.pending_http.discard(identifier)
             self._observer._http_failed(request, error)
             raise
+        if call is not None and identifier is not None:
+            # Keep the request pending while the SDK decides whether to follow
+            # a redirect. A final redirect is a refusal when the SDK reports it.
+            if not (300 <= response.status_code < 400):
+                call.pending_http.discard(identifier)
+            if response.status_code < 300 or response.status_code >= 500:
+                call.delivered = True
+            if response.status_code >= 300:
+                call.http_status = response.status_code
         await self._observer._http_answered(request, response)
         return response
 
@@ -158,21 +182,22 @@ class _ObservedWriteStream:
 
     async def send(self, item: SessionMessage) -> None:
         call = _CURRENT_CALL.get()
-        marked = (
-            self._marks_delivery
-            and call is not None
-            and call.runner is self._runner
-            and isinstance(item.message, types.JSONRPCRequest)
-        )
+        identifier = item.message.id if isinstance(item.message, types.JSONRPCRequest) else None
         previous = call.delivered if call is not None else False
-        if marked and call is not None:
-            # A started write counts: it can hand the request over and still raise.
-            call.delivered = True
+        if call is not None and call.runner is self._runner and identifier is not None:
+            # The SDK can send the request after the connection begins to close.
+            if self._marks_delivery:
+                call.delivered = True
+            else:
+                call.pending_http.add(identifier)
         try:
             await self._inner.send(item)
         except anyio.BrokenResourceError, anyio.ClosedResourceError:
-            if marked and call is not None:
-                call.delivered = previous
+            if call is not None and call.runner is self._runner and identifier is not None:
+                if self._marks_delivery:
+                    call.delivered = previous
+                else:
+                    call.pending_http.discard(identifier)
             self._runner._lose("the connection to the MCP server closed")
             raise
 
@@ -224,13 +249,16 @@ class _ObservedTransport:
         return await self._inner.__aexit__(exc_type, exc_val, exc_tb)
 
 
-def _carries_request(request: httpx2.Request) -> bool:
-    """Whether *request* may carry a JSON-RPC request, which the server would process."""
+async def _request_id(request: httpx2.Request) -> str | int | None:
+    """Identify a JSON-RPC request, excluding notifications and callback replies."""
     try:
-        message = json.loads(request.content)
-    except httpx2.RequestNotRead, ValueError:
-        return True
-    return not isinstance(message, dict) or ("method" in message and "id" in message)
+        # httpx2 reuses the original byte stream on redirects, without .content.
+        message = json.loads(await request.aread())
+    except httpx2.StreamError, ValueError:
+        # An unreadable POST cannot disprove the SDK's pending delivery.
+        return None
+    identifier = message.get("id") if isinstance(message, dict) and "method" in message else None
+    return identifier if isinstance(identifier, str | int) else None
 
 
 async def _reports_unknown_method(response: httpx2.Response) -> bool:
@@ -343,8 +371,6 @@ class ConnectionTransport:
         """An HTTP request of this connection failed without a response."""
         if request.method != "POST":
             return
-        if not isinstance(error, _UNSENT_HTTP_ERRORS) and _carries_request(request):
-            self._runner._mark_delivered()
         # Both SDK transports stop sending after a failed message POST.
         self._runner._lose(self._runner.safe_error(error))
 
@@ -368,15 +394,6 @@ class ConnectionTransport:
             return
         if request.method != "POST":
             return
-        # A redirect or a 4xx refusal leaves the request unprocessed; a 5xx may
-        # come after the server began to process it.
-        if _carries_request(request):
-            if status < 300 or status >= 500:
-                self._runner._mark_delivered()
-            if status >= 300:
-                call = _CURRENT_CALL.get()
-                if call is not None and call.runner is self._runner:
-                    call.http_status = status
         if self._runner.active_transport == "sse" and not 200 <= status < 300:
             # The legacy SSE transport stops sending after a refused message.
             self._runner._lose(f"the MCP server refused a message with HTTP {status}")
