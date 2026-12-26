@@ -18,11 +18,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from functools import partial
+from typing import TYPE_CHECKING
 
 from core.automation import AutomationReferences
 from core.skills import SkillPolicyError, SkillPolicyService, SkillReference
 from core.tools.tools import run_tool_worker
 from core.utils.logging import get_logger
+
+if TYPE_CHECKING:
+    from core.runtime.runtime import Runtime
 
 _LOGGER = get_logger("runtime.skill_merge")
 
@@ -39,6 +44,34 @@ class SkillMergeServices:
     mutation_guard: Callable[[], AbstractContextManager[None]]
     prepare_access: Callable[[str, str, str], tuple[str, ...]]
     preserve_access: Callable[[str, str], None]
+
+
+async def prepare_merge_services(
+    runtime: Runtime, owner_id: str, name: str, target: str | None
+) -> SkillMergeServices:
+    """Verify remote sources before taking the locks that protect the merge."""
+    if runtime._skill_policy is None:
+        raise RuntimeError("Skill policy service not available")
+
+    def agent_name(agent_id: str) -> str:
+        agent = runtime.agents.find(agent_id)
+        return agent.name if agent is not None and agent.name else agent_id
+
+    operations = runtime._skill_operations()
+    prepare_access = operations.prepare_skill_merge
+    if target is not None:
+        verified = await run_tool_worker(operations.verify_merge_projects, owner_id, name, target)
+        if verified:
+            prepare_access = partial(operations.prepare_skill_merge, verified=verified)
+    return SkillMergeServices(
+        policy=runtime._skill_policy,
+        automation=runtime.automation_references,
+        agent_name=agent_name,
+        shares_changed=lambda: runtime.invalidate_agent_skills(None),
+        mutation_guard=runtime._skill_operations().merge_guard,
+        prepare_access=prepare_access,
+        preserve_access=runtime._skill_operations().preserve_merged_skill_access,
+    )
 
 
 async def follow_skill_merge(

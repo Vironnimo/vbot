@@ -9,17 +9,13 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, contextmanager, suppress
-from functools import partial
+from contextlib import contextmanager, suppress
 from pathlib import Path, PurePosixPath
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Literal
 
 from core.agents.description import suggest_agent_description
-from core.chat.errors import ChatError
-from core.chat.status_report import StatusWireProfile
 from core.database import SnapshotBarrier, UnregisteredDatabase
-from core.debug import ProviderDebugRecorder
 from core.extensions import (
     ExtensionRegistry,
     InteractionEvent,
@@ -29,16 +25,6 @@ from core.extensions.oauth_redirects import OAuthRedirects
 from core.extensions.operations import ExtensionHost
 from core.extensions.runtime import ExtensionRuntime
 from core.extensions.services import ExtensionServiceCatalog
-from core.models.models import Model
-from core.providers._wire_profile_files import WireProfileFile
-from core.providers.accounts import ConnectionRef, split_connection_id
-from core.providers.adapter import ProviderAdapter
-from core.providers.providers import ConnectionConfig
-from core.providers.reasoning import ReasoningIntent
-from core.providers.runtime import ProviderRuntime
-from core.providers.token_getter import TokenGetter
-from core.providers.wire_observations import ObservedFacts
-from core.providers.wire_profile import ProfileStatus, Verification, WireProfile
 from core.runs import RunNotFoundError
 from core.runtime import _settings
 from core.runtime._agent_rename import (
@@ -52,12 +38,13 @@ from core.runtime._configuration import _resolve_data_dir
 from core.runtime._credential_names import CredentialNames, known_credential_names
 from core.runtime._extension_host import ExtensionHostFactory
 from core.runtime._extension_sampling import sample_extension
+from core.runtime._extension_wiring import build_host_factory, extension_tool_agent
 from core.runtime._prompt_blocks import refresh_prompt_blocks
+from core.runtime._provider_access import RuntimeProviders
 from core.runtime._recall import RecallIntegration
-from core.runtime._service_graph import RuntimeServiceGraph
 from core.runtime._settings import SettingsChangeEffects, apply_settings_change
 from core.runtime._shutdown import run_shutdown, run_shutdown_async
-from core.runtime._skill_merge import SkillMergeServices, follow_skill_merge
+from core.runtime._skill_merge import follow_skill_merge, prepare_merge_services
 from core.runtime._workers import _RUNTIME_WORKERS
 from core.runtime.interfaces import (
     ConfigProtocol,
@@ -75,14 +62,12 @@ from core.skills.runtime import SkillRuntime
 from core.skills.skills import SkillMetadata, SkillRegistry
 from core.tools.shell_environment import NO_CLI_LAUNCHERS, CliLaunchers
 from core.utils.config import DEFAULT_HOST
-from core.utils.errors import ConfigError
 from core.utils.logging import LogManager
 
 if TYPE_CHECKING:
     from core.channels import ChannelService
     from core.permissions import PermissionBoundary, PermissionCeiling
     from core.projects import Project, RuntimeAgent
-    from core.providers.http import ProviderHTTPTransportScope
     from core.sessions import SessionAddress
     from core.tools.tools import ToolContext
 
@@ -92,7 +77,7 @@ if TYPE_CHECKING:
 _ENVIRONMENT_NAMES_IGNORE_CASE = os.name == "nt"
 
 
-class Runtime(RuntimeServiceGraph):
+class Runtime(RuntimeProviders):
     """Bootstraps and manages the vBot application lifecycle.
 
     Constructor injection via :class:`ConfigProtocol` keeps the
@@ -215,58 +200,7 @@ class Runtime(RuntimeServiceGraph):
     def _host_operations(self) -> ExtensionHostFactory:
         self._ensure_started()
         if self._extension_host_factory is None:
-            assert self._temporary_agents is not None
-            self._extension_host_factory = ExtensionHostFactory(
-                host=ExtensionHost(
-                    data_dir=self.storage.data_dir,
-                    sample=self._sample_extension,
-                    resolve_agent=self.agent_resolver.resolve_agent,
-                    resolve_tool_agent=self._extension_tool_agent,
-                    resolve_tool_agent_async=self._extension_tool_agent_async,
-                    store_attachment=partial(self.attachment_store.store, require_known_type=True),
-                    resolve_credential=self.resolve_environment_credential,
-                    set_credential=partial(_settings.set_extension_credential, self),
-                    set_credential_async=partial(_settings.set_extension_credential_async, self),
-                    resolve_cwd=self._extension_cwd,
-                    resolve_permissions=self._extension_permissions,
-                    oauth_redirects=self.oauth_redirects,
-                ),
-                computers=self.computers,
-                ensure_started=self._ensure_started,
-                agent_resolver=self.agent_resolver,
-                chat_loop=self.chat_loop,
-                chat_run_manager=self.chat_run_manager,
-                temporary_agents=self._temporary_agents,
-                projects=self.projects,
-                agents=self.agents,
-                sessions=self.chat_sessions,
-                secrets=self.agent_secrets,
-                secret_store=self.storage.secrets,
-                statistics_index=self.statistics_index,
-                usage_recorder=self.usage_recorder,
-                tools=self.tools,
-                models=self.models,
-                providers=self.providers,
-                provider_credentials=self.provider_credentials,
-                system_prompts=self.system_prompts,
-                get_registry=lambda: self._extensions,
-                get_skills=lambda: self.skills,
-                skills_for=self.skills_for,
-                project_skill_names=self.project_skill_names,
-                resources=(self.terminal_manager, self.command_manager, self.trigger_service),
-                terminals=self.terminal_manager,
-                commands=self.command_manager,
-                triggers=self.trigger_service,
-                portals=self._portals,
-                scratch_areas=self.scratch_areas,
-                get_change_publisher=lambda: self._extension_change_publisher,
-                get_notification_publisher=lambda: self._extension_notification_publisher,
-                get_title_service=lambda: self._session_title_service,
-                session_boundary=self._session_boundary,
-                logger=self.logger,
-                decisions=self._decisions,
-                cron=self._cron_service,
-            )
+            self._extension_host_factory = build_host_factory(self)
         return self._extension_host_factory
 
     def _extension_host(self) -> ExtensionHost:
@@ -367,33 +301,6 @@ class Runtime(RuntimeServiceGraph):
         """Blocking: what reaches the server besides loopback, for restricted boundaries."""
         return self._server_hosts() if self._server_hosts is not None else ()
 
-    def _extension_cwd(self, project_id: str | None, agent_id: str) -> Path:
-        # No Session is at hand: the Agent works where its new Sessions would.
-        agent = self.agent_resolver.resolve_agent(project_id, agent_id)
-        working_project_id = self.agent_resolver.new_session_working_project(project_id, agent)
-        if working_project_id is not None:
-            cwd = self.projects.get(working_project_id).local_cwd
-            if cwd is None:
-                raise ValueError("This Extension operation requires a server working directory.")
-            return cwd
-        return Path(agent.workspace)
-
-    async def _extension_permissions(
-        self, project_id: str | None, agent_id: str
-    ) -> PermissionBoundary:
-        """The boundary of a new Session of the addressed Agent, as ``_extension_cwd``."""
-        return await _RUNTIME_WORKERS.run(self._new_session_boundary, project_id, agent_id)
-
-    def _new_session_boundary(self, project_id: str | None, agent_id: str) -> PermissionBoundary:
-        agent = self.agent_resolver.resolve_agent(project_id, agent_id)
-        working_project_id = self.agent_resolver.new_session_working_project(project_id, agent)
-        project_root = (
-            self.projects.get(working_project_id).local_cwd
-            if working_project_id is not None
-            else None
-        )
-        return self._session_boundary(agent, project_root, None, None)
-
     def _session_boundary(
         self,
         agent: RuntimeAgent,
@@ -419,33 +326,7 @@ class Runtime(RuntimeServiceGraph):
         )
 
     def _extension_tool_agent(self, context: Any) -> Any:
-        from core.sessions import SessionAddress, SessionNotFoundError
-
-        address = SessionAddress(context.project_id, context.agent_id, context.session_id)
-        try:
-            binding = self.chat_sessions.temporary_binding(address)
-        except SessionNotFoundError:
-            # A temporary invocation needs its live Session. A call outside any
-            # Session (Extension management such as MCP ``invoke``) runs as the
-            # addressed Agent, which no Session overrides.
-            if context.execution_owner is not None:
-                raise ValueError("Temporary Tool invocation no longer owns this Session") from None
-            return self.agent_resolver.resolve_agent(context.project_id, context.agent_id)
-        if binding is not None:
-            owner = context.execution_owner
-            if owner is None or (
-                owner.extension != binding.owner_name
-                or owner.group_id != binding.group_id
-                or owner.participant_id != binding.participant_id
-                or owner.generation_id != binding.generation_id
-            ):
-                raise ValueError("Temporary Tool invocation no longer owns this Session")
-            return self.agent_resolver.resolve_temporary_agent(
-                address, generation_id=binding.generation_id, session=address
-            )
-        return self.agent_resolver.resolve_agent(
-            context.project_id, context.agent_id, session_id=context.session_id
-        )
+        return extension_tool_agent(self, context)
 
     async def _extension_tool_agent_async(self, context: Any) -> Any:
         return await self.chat_sessions.run_async(self._extension_tool_agent, context)
@@ -541,23 +422,6 @@ class Runtime(RuntimeServiceGraph):
         # The logger remains available to callers after its manager closes.
         if self._log_manager is not None and self.logger is not None:
             self.logger.debug("Runtime stopped")
-
-    def _live_extension_config(self, name: str) -> dict[str, Any]:
-        """Read one extension's persisted config **live** from ``settings.json``.
-
-        Backs ``ExtensionAPI.get_config()``: ``settings.update`` writes the
-        ``extensions.config`` section, and the next call here sees it without a
-        restart. Storage isolates malformed sections and normalizes the usable
-        configuration with the same rules as initial registration.
-        """
-        if self._storage is None:
-            return {}
-        extensions_settings = self._storage.load_extensions_settings()
-        config = extensions_settings.get("config", {})
-        if not isinstance(config, dict):
-            return {}
-        value = config.get(name, {})
-        return value if isinstance(value, dict) else {}
 
     def _start_terminal_manager(self) -> None:
         if self._terminal_manager is None:
@@ -715,34 +579,8 @@ class Runtime(RuntimeServiceGraph):
         ``delete(followed)`` deletes the Skill and records ``followed``; returns
         what did not move (``core/runtime/_skill_merge.py``).
         """
-        if self._skill_policy is None:
-            raise RuntimeError("Skill policy service not available")
-        from functools import partial
-
-        from core.tools.tools import run_tool_worker
-
-        operations = self._skill_operations()
-        prepare_access = operations.prepare_skill_merge
-        if target is not None:
-            verified = await run_tool_worker(
-                operations.verify_merge_projects, owner_id, name, target
-            )
-            if verified:
-                prepare_access = partial(operations.prepare_skill_merge, verified=verified)
-        services = SkillMergeServices(
-            policy=self._skill_policy,
-            automation=self.automation_references,
-            agent_name=self._agent_name,
-            shares_changed=lambda: self.invalidate_agent_skills(None),
-            mutation_guard=self._skill_operations().merge_guard,
-            prepare_access=prepare_access,
-            preserve_access=self._skill_operations().preserve_merged_skill_access,
-        )
+        services = await prepare_merge_services(self, owner_id, name, target)
         return await follow_skill_merge(services, owner_id, name, target, delete)
-
-    def _agent_name(self, agent_id: str) -> str:
-        agent = self.agents.find(agent_id)
-        return agent.name if agent is not None and agent.name else agent_id
 
     def run_started_at(self, run_id: str) -> str | None:
         """When the Run ``run_id`` was created, while the Run manager still holds it."""
@@ -1143,247 +981,3 @@ class Runtime(RuntimeServiceGraph):
         ``ExtensionDatabases.unregister``).
         """
         return await self._host_operations().databases.unregister(name)
-
-    # ------------------------------------------------------------------
-    # Adapter factory
-    # ------------------------------------------------------------------
-
-    def _provider_operations(self) -> ProviderRuntime:
-        self._ensure_started()
-        if self._provider_runtime is None:
-            raise RuntimeError("Provider runtime not available")
-        self._provider_runtime.rebind(
-            providers=self.providers,
-            models=self.models,
-            credentials=self.provider_credentials,
-            token_store=self.token_store,
-            storage=self.storage,
-            logger=self.logger,
-        )
-        return self._provider_runtime
-
-    async def close_session_transports(self, sessions: Iterable[SessionAddress]) -> None:
-        """Close the Provider transports kept open for these Session addresses.
-
-        A Codex WebSocket outlives its Run for the Session's next one; an
-        archived Session no longer needs it.
-        """
-        if self._provider_runtime is not None:
-            await self._provider_runtime.close_session_transports(sessions)
-
-    async def close_connection_transports(
-        self, provider_id: str, connection_id: str | None = None
-    ) -> None:
-        """Close the Provider transports kept open on a Connection whose credentials changed.
-
-        ``connection_id`` is the local id (``subscription``); without it every
-        Connection of the Provider closes.
-        """
-        if self._provider_runtime is not None:
-            await self._provider_runtime.close_connection_transports(provider_id, connection_id)
-
-    def get_adapter(self, connection: ConnectionRef) -> ProviderAdapter:
-        """Return a fully wired Adapter for one exact Provider Connection."""
-        return self._provider_operations().get_adapter(connection)
-
-    def prepare_provider_http(
-        self, connection: ConnectionRef
-    ) -> tuple[TokenGetter, ProviderHTTPTransportScope]:
-        """Bind fresh credentials and reusable connections to one effective Account."""
-        return self._provider_operations().prepare_provider_http(connection)
-
-    def get_connection_token_getter(self, connection: ConnectionRef) -> TokenGetter:
-        """Return the refresh-capable token getter for one Provider Connection."""
-        return self._provider_operations().get_connection_token_getter(connection)
-
-    def provider_debug_recorder(
-        self, *, body_limit: int | None = None
-    ) -> ProviderDebugRecorder | None:
-        """Return a new Provider trace recorder while debug mode is on, else None."""
-        return self._provider_operations().debug_recorder(body_limit=body_limit)
-
-    def get_connection_token_extra(self, connection: ConnectionRef) -> Mapping[str, str]:
-        """Return persisted OAuth metadata for one Provider Connection."""
-        return self._provider_operations().get_connection_token_extra(connection)
-
-    def wire_profile(self, provider_id: str, connection_id: str, model_id: str) -> WireProfile:
-        """Return the wire profile requests use for one Model on one local Connection id."""
-        return self._provider_operations().wire_profile(provider_id, connection_id, model_id)
-
-    def wire_status(
-        self, provider_id: str, connection_id: str, model_id: str
-    ) -> tuple[ProfileStatus, Verification | None]:
-        """Return the wire profile ``(status, verification)`` without resolving the profile."""
-        return self._provider_operations().wire_status(provider_id, connection_id, model_id)
-
-    def forget_wire_facts(
-        self, provider_id: str, connection_id: str | None = None, model_id: str | None = None
-    ) -> int:
-        """Drop what live traffic taught about a Provider, a Connection, or one Model."""
-        return self._provider_operations().forget_wire_facts(provider_id, connection_id, model_id)
-
-    def wire_profile_files(self) -> Mapping[str, WireProfileFile]:
-        """Return the wire profile data by Provider id, Custom Provider blocks included."""
-        return self._provider_operations().wire_profile_files
-
-    def learned_wire_facts(
-        self, provider_id: str, connection_id: str, model_id: str
-    ) -> ObservedFacts:
-        """Return what live traffic showed for one Model on one local Connection id."""
-        return self._provider_operations().learned_wire_facts(provider_id, connection_id, model_id)
-
-    def describe_agent_wire_profile(self, agent: Any) -> StatusWireProfile | None:
-        """Describe the wire profile of the Connection the Agent's Model resolves to.
-
-        Returns ``None`` when the Model cannot resolve to a Connection.
-        """
-        target = self._agent_wire_target(agent)
-        if target is None:
-            return None
-        provider_id, connection_id, local_connection_id, model_id = target
-        profile = self.wire_profile(provider_id, local_connection_id, model_id)
-        return StatusWireProfile(
-            connection_id=connection_id,
-            status=profile.status,
-            verified_at=profile.verification.date if profile.verification is not None else None,
-            learned=self.learned_wire_facts(provider_id, local_connection_id, model_id),
-        )
-
-    def describe_agent_reasoning_render(self, agent: Any) -> ReasoningIntent | None:
-        """Describe the reasoning a request with the Agent's thinking effort carries.
-
-        Describes the wire profile of the Connection the Agent's Model resolves
-        to, learned facts included; ``None`` when the Model cannot resolve to a
-        Connection.
-        """
-        target = self._agent_wire_target(agent)
-        if target is None:
-            return None
-        provider_id, _connection_id, local_connection_id, model_id = target
-        return self._provider_operations().describe_reasoning_render(
-            provider_id, local_connection_id, model_id, agent.thinking_effort
-        )
-
-    def _agent_wire_target(self, agent: Any) -> tuple[str, str, str, str] | None:
-        """Return ``(provider, connection, local connection, model)`` of the Agent's Model.
-
-        Resolves the Connection as chat does (a pinned ``::connection`` suffix,
-        else the first usable Connection); ``None`` when the Model cannot
-        resolve to one.
-        """
-        from core.chat.model_resolution import resolve_agent_model_target
-
-        try:
-            provider_id, model_id, connection_id = resolve_agent_model_target(self, agent)
-            local_connection_id, _account = split_connection_id(provider_id, connection_id)
-        except ChatError, ConfigError, KeyError:
-            return None
-        return provider_id, connection_id, local_connection_id, model_id
-
-    def model_database_refresh(self) -> AbstractAsyncContextManager[None]:
-        """Coordinate manual and automatic Model DB refresh transactions."""
-        return self._provider_operations().model_database_refresh()
-
-    async def refresh_model_database(
-        self, *, provider_id: str | None = None, target: str = "runtime"
-    ) -> dict[str, Any]:
-        """Refresh and publish Provider catalogs through the Provider owner."""
-        return await self._provider_operations().refresh_model_database(
-            provider_id=provider_id, target=target
-        )
-
-    def provider_discovery_credential(
-        self, provider_id: str, connection_id: str, connection: ConnectionConfig
-    ) -> AbstractAsyncContextManager[tuple[ConnectionConfig, str | TokenGetter]]:
-        """Resolve a catalog credential and its current token-derived endpoint."""
-        return self._provider_operations().discovery_credential(
-            provider_id, connection_id, connection
-        )
-
-    def external_connection_status(self, provider_id: str, connection_id: str) -> dict[str, Any]:
-        """Read the cached native-program login status."""
-        return self._provider_operations().external_connection_status(provider_id, connection_id)
-
-    def add_external_status_changed_callback(
-        self, callback: Callable[[], None]
-    ) -> Callable[[], None]:
-        """Subscribe to cached native login changes."""
-        return self._provider_operations().add_external_status_changed_callback(callback)
-
-    async def claude_code_login_executable(self) -> str:
-        """Resolve the Claude Code program used by the server's subscription Connection."""
-        return await self._provider_operations().claude_code_login_executable()
-
-    async def refresh_external_connection(
-        self,
-        provider_id: str,
-        connection_id: str,
-        *,
-        status_only: bool = False,
-        recheck_rejected: bool = False,
-    ) -> dict[str, Any]:
-        """Check the external login and refresh its available Models."""
-        return await self._provider_operations().refresh_external_connection(
-            provider_id, connection_id, status_only=status_only, recheck_rejected=recheck_rejected
-        )
-
-    def start_auto_catalog_refresh(self) -> asyncio.Task[None]:
-        """Refresh local and account-specific Model availability for startup or listing."""
-        return self._provider_operations().start_auto_catalog_refresh()
-
-    def start_account_catalog_refresh(self, provider_id: str) -> asyncio.Task[None] | None:
-        """Refresh a Provider's private account catalogs after login or enablement."""
-        return self._provider_operations().start_account_catalog_refresh(provider_id)
-
-    def start_external_catalog_refresh(self) -> asyncio.Task[None] | None:
-        """Start native discovery separately from local HTTP listing sweeps."""
-        return self._provider_operations().start_external_catalog_refresh()
-
-    def start_installation_catalog_restore(self) -> asyncio.Task[None] | None:
-        """Restore a lost installation catalog once, before local startup sweeps."""
-        return self._provider_operations().start_installation_catalog_restore()
-
-    async def shutdown_catalog_refreshes(self) -> None:
-        """Cancel and drain the Provider owner's background catalog operations."""
-        if self._provider_runtime is not None:
-            await self._provider_runtime.shutdown_catalog_refreshes()
-
-    async def maybe_refresh_local_catalogs(self, *, force: bool = False) -> None:
-        """Refresh enabled local Provider catalogs without disrupting live registries."""
-        if self._provider_runtime is None:
-            return
-        await self._provider_operations().maybe_refresh_local_catalogs(force=force)
-
-    def add_model_catalog_changed_callback(
-        self, callback: Callable[[], None]
-    ) -> Callable[[], None]:
-        """Subscribe to automatic catalog changes and successful startup restores.
-
-        Returns an unsubscribe function.
-        """
-        return self._provider_operations().add_catalog_changed_callback(callback)
-
-    def connection_reachability(self, connection_id: str) -> bool | None:
-        """Return the latest local catalog probe outcome for one Connection."""
-        if self._provider_runtime is None:
-            return None
-        return self._provider_operations().connection_reachability(connection_id)
-
-    def local_context_windows(self) -> Mapping[str, Any]:
-        """Return live context windows for local Models.
-
-        The user's Settings, overridden by the window LM Studio reports for a loaded instance.
-        """
-        return self._provider_operations().local_context_windows()
-
-    def has_provider_credentials(self, provider_id: str) -> bool:
-        """Return whether a Provider has usable configured credentials."""
-        return self._provider_operations().has_provider_credentials(provider_id)
-
-    def get_provider_credentials(self, provider_id: str) -> str:
-        """Return the configured credential value for a Provider."""
-        return self._provider_operations().get_provider_credentials(provider_id)
-
-    def get_model(self, provider_id: str, model_id: str) -> Model:
-        """Look up one Model through the live Provider-owned registry view."""
-        return self._provider_operations().get_model(provider_id, model_id)
