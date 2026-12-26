@@ -3,8 +3,11 @@
   import { SvelteMap } from 'svelte/reactivity';
 
   import {
+    clippedLabelHint,
     computePanelPosition,
-    optionDecorations,
+    groupOptions,
+    nextDropdownIndex,
+    openDropdownFromKey,
     portal,
   } from '$lib/dropdownPanel.js';
   import { t } from '$lib/i18n.js';
@@ -12,6 +15,15 @@
   import { holdModelFavoriteOrder } from '$lib/modelFavorites.svelte.js';
   import { tooltip } from '$lib/tooltip.js';
   import { createDropdownPanel } from './dropdown.svelte.js';
+  import {
+    buildTreeRows,
+    filterOptions,
+    groupKey,
+    normalizeGroups,
+    normalizeOptions,
+    optionKey,
+  } from './searchableOptions.js';
+  import { chunkOptions, visibleSections } from './searchableViewport.js';
   import OptionMarker from './OptionMarker.svelte';
 
   // The panel's chrome around the scrolling options, for when it cannot be
@@ -88,6 +100,7 @@
     keydown: handleDocumentKeyDown,
     reset: resetPanel,
     onOpenChange: (open) => onOpenChange(open),
+    onValueChange: (value, option) => onValueChange(value, option),
   });
   // Seeded from the prop at creation (the dropdown is recreated per use); the
   // close() reset re-applies the current default filter reactively.
@@ -98,15 +111,25 @@
   let activeKey = $state('');
 
   let normalizedOptions = $derived(normalizeOptions(options));
-  let groupsById = $derived(
-    new Map(normalizeGroups(groups).map((group) => [group.id, group])),
-  );
+  let groupsById = $derived(normalizeGroups(groups));
   let searching = $derived(searchQuery.trim().length > 0);
-  let filteredOptions = $derived(filterOptions(normalizedOptions, searchQuery));
+  let filteredOptions = $derived(
+    filterOptions(normalizedOptions, searchQuery, {
+      collapsibleGroups,
+      groupsById,
+    }),
+  );
   // Consecutive options that name the same `group` render under its label.
   let optionSections = $derived(groupOptions(filteredOptions));
   let treeRows = $derived(
-    collapsibleGroups ? buildTreeRows(filteredOptions) : [],
+    collapsibleGroups
+      ? buildTreeRows(filteredOptions, {
+          searching,
+          expandedGroups,
+          groupsById,
+          listboxId,
+        })
+      : [],
   );
   // The rows the arrow keys move through, in display order.
   let navigableRows = $derived(
@@ -135,11 +158,6 @@
     triggerTooltip ||
       (hasSelection ? clippedLabelHint(selectedOption, 'top') : ''),
   );
-  const clippedLabelHint = (option, placement) => ({
-    text: [option.label, option.secondaryLabel].filter(Boolean).join('\n'),
-    placement,
-    whenTruncated: true,
-  });
   let listboxId = $derived(id ? `${id}-listbox` : `${componentId}-listbox`);
   let activeRow = $derived(
     navigableRows.find((row) => row.key === activeKey) ?? null,
@@ -155,41 +173,7 @@
     const count = collapsibleGroups ? treeRows.length : filteredOptions.length;
     if (count <= 96) return [];
     const sections = collapsibleGroups ? [{ items: treeRows }] : optionSections;
-    const ungroupedSize = sections.reduce(
-      (size, section) => size + (section.label ? 0 : section.items.length),
-      0,
-    );
-    let ungroupedStart = 0;
-    return sections.map((section, index) => {
-      const chunks = [];
-      const startOffset = section.label ? 0 : ungroupedStart;
-      if (!section.label) ungroupedStart += section.items.length;
-      for (let start = 0; start < section.items.length; start += 16) {
-        const items = section.items.slice(start, start + 16);
-        // A favorite toggle publishes fresh options in the same order. Keep the
-        // measured height and mounted DOM for these same rows under the pointer.
-        const key = JSON.stringify([
-          index,
-          section.label ?? null,
-          items.map((row) => row.key ?? optionKey(row.option.value)),
-        ]);
-        chunks.push({
-          key,
-          items,
-          heading: Boolean(section.label && !start),
-          separated: Boolean(
-            section.label && !start && sections[index - 1]?.label,
-          ),
-          start: startOffset + start,
-        });
-      }
-      return {
-        index,
-        label: section.label,
-        setSize: section.label ? section.items.length : ungroupedSize,
-        chunks,
-      };
-    });
+    return chunkOptions(sections);
   });
   let chunks = $derived(chunkSections.flatMap((section) => section.chunks));
   $effect(() => {
@@ -211,47 +195,14 @@
       ),
     ),
   );
-  let sectionWindows = $derived.by(() => {
-    const windows = [];
-    const heightInView = viewportHeight || 200;
-    let offset = 0;
-    let skippedSections = 0;
-    for (const { index, label, setSize, chunks } of chunkSections) {
-      const parts = [];
-      let skipped = 0;
-      for (const chunk of chunks) {
-        const height =
-          chunkHeights.get(chunk.key) ??
-          chunk.items.length * 32 + (chunk.heading ? 28 : 0);
-        const end = offset + height;
-        // Overscan one viewport to keep wheel and touch scrolling continuous.
-        if (
-          chunk === activeChunk ||
-          (end >= scrollOffset - heightInView &&
-            offset <= scrollOffset + 2 * heightInView)
-        ) {
-          if (skipped) parts.push({ key: 'gap-' + chunk.key, height: skipped });
-          skipped = 0;
-          parts.push({ key: chunk.key, chunk });
-        } else {
-          skipped += height;
-        }
-        offset = end;
-      }
-      if (!parts.length) {
-        skippedSections += skipped;
-        continue;
-      }
-      if (skippedSections) {
-        windows.push({ key: 'gap-' + index, height: skippedSections });
-        skippedSections = 0;
-      }
-      if (skipped) parts.push({ key: 'tail', height: skipped });
-      windows.push({ key: 'section-' + index, label, setSize, parts });
-    }
-    if (skippedSections) windows.push({ key: 'tail', height: skippedSections });
-    return windows;
-  });
+  let sectionWindows = $derived(
+    visibleSections(chunkSections, {
+      viewportHeight,
+      scrollOffset,
+      chunkHeights,
+      activeChunk,
+    }),
+  );
 
   function measureChunk(node, key) {
     if (typeof ResizeObserver === 'undefined') return;
@@ -273,158 +224,6 @@
     else if (row.bottom > view.bottom)
       optionsElement.scrollTop += row.bottom - view.bottom;
     scrollOffset = optionsElement.scrollTop;
-  }
-
-  function optionKey(optionValue) {
-    return `option:${optionValue}`;
-  }
-
-  function groupKey(groupId) {
-    return `group:${groupId}`;
-  }
-
-  function normalizeOptions(items) {
-    return items.map((option) => {
-      if (typeof option === 'string') {
-        return {
-          value: option,
-          label: option,
-          searchText: option,
-          searchKey: option.toLowerCase(),
-          disabled: false,
-          labelLead: '',
-          ...optionDecorations(null),
-        };
-      }
-
-      const label = option?.label ?? option?.value ?? '';
-      const secondaryLabel = option?.secondaryLabel ?? '';
-      const searchText =
-        option?.searchText ?? `${label} ${secondaryLabel}`.trim();
-
-      return {
-        value: option?.value ?? '',
-        label,
-        disabled: Boolean(option?.disabled),
-        // A leading part of `label` shown muted, e.g. a Model id's provider
-        // path, so the rest of the label stands out.
-        labelLead: labelLead(label, option?.labelLead),
-        secondaryLabel,
-        // Shown on the trigger in place of `label` while selected.
-        triggerLabel: option?.triggerLabel ?? '',
-        group: option?.group ?? '',
-        searchText,
-        searchKey: searchText.toLowerCase(),
-        groupSearchKey: String(option?.group ?? '').toLowerCase(),
-        // `{ active, toggle }`: the row offers a star next to its option.
-        favorite: option?.favorite ?? null,
-        ...optionDecorations(option),
-      };
-    });
-  }
-
-  function labelLead(label, lead) {
-    return typeof lead === 'string' &&
-      lead.length < label.length &&
-      label.startsWith(lead)
-      ? lead
-      : '';
-  }
-
-  function normalizeGroups(items) {
-    return (Array.isArray(items) ? items : [])
-      .filter((group) => typeof group?.id === 'string' && group.id)
-      .map((group) => fallbackGroup(group.id, group));
-  }
-
-  function fallbackGroup(groupId, group = null) {
-    return {
-      id: groupId,
-      label: group?.label ?? groupId,
-      searchKey: String(group?.label ?? groupId).toLowerCase(),
-      warning: typeof group?.warning === 'string' ? group.warning : '',
-      ...optionDecorations(group),
-    };
-  }
-
-  // One row per shown option and, in collapsible mode, one header row before
-  // each group's options; a closed group's options have no rows. While a
-  // search runs every group with a match is open and its header is only a
-  // label, so the arrow keys move through the matches alone.
-  function buildTreeRows(items) {
-    const rows = [];
-    const siblingCounts = Object.create(null);
-    function addRow(row) {
-      const parent = row.groupId || '';
-      row.position = (siblingCounts[parent] ?? 0) + 1;
-      siblingCounts[parent] = row.position;
-      rows.push(row);
-    }
-    let openGroup = null;
-    let lastGroup = null;
-    items.forEach((option) => {
-      const groupId = option.group;
-      if (groupId && groupId !== lastGroup) {
-        const expanded = searching || expandedGroups.includes(groupId);
-        addRow({
-          key: groupKey(groupId),
-          kind: 'group',
-          group: groupsById.get(groupId) ?? fallbackGroup(groupId),
-          expanded,
-          level: 1,
-          navigable: !searching,
-          domId: `${listboxId}-row-${rows.length}`,
-        });
-        openGroup = expanded ? groupId : null;
-      }
-      lastGroup = groupId;
-      if (groupId && groupId !== openGroup) {
-        return;
-      }
-      addRow({
-        key: optionKey(option.value),
-        kind: 'option',
-        option,
-        groupId,
-        level: groupId ? 2 : 1,
-        navigable: !option.disabled,
-        domId: `${listboxId}-row-${rows.length}`,
-      });
-    });
-    for (const row of rows) row.setSize = siblingCounts[row.groupId || ''];
-    return rows;
-  }
-
-  function groupOptions(items) {
-    const sections = [];
-    items.forEach((option, index) => {
-      const last = sections.at(-1);
-      if (last && last.label === option.group) {
-        last.items.push({ option, index });
-      } else {
-        sections.push({ label: option.group, items: [{ option, index }] });
-      }
-    });
-    return sections;
-  }
-
-  function filterOptions(items, query) {
-    const normalizedQuery = query.trim().toLowerCase();
-
-    if (!normalizedQuery) {
-      return items;
-    }
-
-    // In collapsible mode a group's name matches all of its options.
-    return items.filter(
-      (option) =>
-        option.searchKey.includes(normalizedQuery) ||
-        (collapsibleGroups &&
-          option.group &&
-          (
-            groupsById.get(option.group)?.searchKey ?? option.groupSearchKey
-          ).includes(normalizedQuery)),
-    );
   }
 
   // Also opens the panel from a related control elsewhere (via bind:this).
@@ -480,26 +279,6 @@
     scrollToActiveRow();
   }
 
-  async function moveActiveOption(direction) {
-    const rows = navigableRows;
-    if (rows.length === 0) {
-      activeKey = '';
-      return;
-    }
-    const currentIndex = rows.findIndex((row) => row.key === activeKey);
-    let nextIndex;
-    if (direction === 'first') {
-      nextIndex = 0;
-    } else if (direction === 'last' || (direction === -1 && currentIndex < 0)) {
-      nextIndex = rows.length - 1;
-    } else if (direction === 1) {
-      nextIndex = (currentIndex + 1 + rows.length) % rows.length;
-    } else {
-      nextIndex = (currentIndex - 1 + rows.length) % rows.length;
-    }
-    await activateKey(rows[nextIndex].key);
-  }
-
   // Closing a group moves the active row from its options to its header.
   function toggleGroup(groupId) {
     onGroupToggle(groupId, !expandedGroups.includes(groupId));
@@ -535,20 +314,6 @@
       return true;
     }
     return false;
-  }
-
-  function handleTriggerKeyDown(event) {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-      return;
-    }
-    event.preventDefault();
-    const focus =
-      event.key === 'ArrowDown'
-        ? 'selected'
-        : event.key === 'Home'
-          ? 'first'
-          : 'last';
-    open({ focus });
   }
 
   async function handleSearchInput(event) {
@@ -596,7 +361,7 @@
       if (row) {
         event.preventDefault();
         triggerElement?.focus();
-        selectOption(row.option);
+        panel.selectOption(row.option);
       }
       return;
     }
@@ -609,17 +374,19 @@
       event.preventDefault();
       return;
     }
-    const directions = {
-      ArrowDown: 1,
-      ArrowUp: -1,
-      Home: 'first',
-      End: 'last',
-    };
-    if (!(event.key in directions)) {
+    const rows = navigableRows;
+    const nextIndex = nextDropdownIndex(
+      event.key,
+      rows.indexOf(activeRow),
+      rows.length,
+    );
+    if (nextIndex === null) return;
+    event.preventDefault();
+    if (nextIndex < 0) {
+      activeKey = '';
       return;
     }
-    event.preventDefault();
-    await moveActiveOption(directions[event.key]);
+    await activateKey(rows[nextIndex].key);
   }
 
   function updatePanelPosition() {
@@ -660,15 +427,6 @@
     }
   }
 
-  function selectOption(option) {
-    if (option.disabled) {
-      return;
-    }
-
-    onValueChange(option.value, option);
-    panel.close();
-  }
-
   // A changed favorite moves its row once the panel has closed.
   $effect(() => {
     if (!panel.isOpen) {
@@ -695,7 +453,7 @@
     aria-selected={option.value === value}
     use:tooltip={option.tooltip || clippedLabelHint(option, 'right')}
     class:active={optionKey(option.value) === activeRow?.key}
-    onclick={() => selectOption(option)}
+    onclick={() => panel.selectOption(option)}
   >
     {#if option.statusDot}
       <span
@@ -837,7 +595,7 @@
     aria-controls={panel.isOpen ? listboxId : undefined}
     use:tooltip={triggerHint}
     onclick={toggleOpen}
-    onkeydown={handleTriggerKeyDown}
+    onkeydown={(event) => openDropdownFromKey(event, open)}
   >
     {#if triggerContent}
       {@render triggerContent()}

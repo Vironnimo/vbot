@@ -4,7 +4,7 @@ Read when adding or changing a Desktop bridge method, a capability, the page pol
 
 ## Methods
 
-`webui/src/lib/desktopBridge.js` detects the main Desktop through `?accessor=desktop` and calls `window.pywebview.api`. While injection is pending or a call fails transiently, `app/desktop.svelte.js` retries discovery. Do not treat failures as authoritative disabled capabilities or empty Voice state. The Python facade delegates speech state to `VoiceController`, `MicrophoneService` and `DictationController`.
+`webui/src/lib/desktopBridge.js` detects the main Desktop through `?accessor=desktop`. Its private `desktopBridge/client.js` calls `window.pywebview.api` and caches capabilities per bridge. `voice.js` handles Desktop Voice, wakeword models and recording settings. `shortcuts.js` handles Quick Chat and dictation, including popup readiness and push ordering. While injection is pending or a call fails transiently, `app/desktop.svelte.js` retries discovery. Do not treat failures as authoritative disabled capabilities or empty Voice state. The Python facade delegates speech state to `VoiceController`, `MicrophoneService` and `DictationController`.
 
 - The main window's `getDesktopCapabilities()` gates native actions independently. `dictation`, `zoom` and `taskbarBadge` require Windows, `restart` a packaged launch, and `signIn` a connection controller (`selectServer` can open a login ticket or the pairing offer). The WebUI enables Voice only for `voiceApi === 4`.
 - Clipboard/browser: both windows expose `setClipboardText` (bounded plain text, confirmation on another server) and `openExternalUrl` (validated absolute HTTP(S) only). Only the main window exposes `getClipboardText`.

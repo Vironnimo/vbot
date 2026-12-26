@@ -1,24 +1,10 @@
 <script module>
-  const loadContributionPreferences = () =>
-    import('./components/extensions/ContributionPreferences.svelte');
   import { t } from '$lib/i18n.js';
 
   const loadSessionPopup = () =>
     import('./components/chat/SessionPopup.svelte');
   const loadChangelogDialog = () => import('./app/ChangelogDialog.svelte');
   const loadOnboardingView = () => import('./components/OnboardingView.svelte');
-  const loadExtensionPage = () => import('./components/ExtensionPage.svelte');
-  const loadAgentsView = () => import('./components/AgentsView.svelte');
-  const loadTerminalsView = () => import('./components/TerminalsView.svelte');
-  const loadProjectsView = () => import('./components/ProjectsView.svelte');
-  const loadCalendarView = () => import('./components/CalendarView.svelte');
-  const loadCronView = () => import('./components/CronView.svelte');
-  const loadSkillsView = () => import('./components/skills/SkillsView.svelte');
-  const loadSettingsView = () => import('./components/SettingsView.svelte');
-  const loadStatisticsView = () => import('./components/StatisticsView.svelte');
-  const loadDesktopConnectionSettings = () =>
-    import('./components/settings/DesktopConnectionSettings.svelte');
-
   export const NAVIGATION_ITEMS = Object.freeze([
     {
       id: 'chat',
@@ -89,11 +75,10 @@
     listProjects,
   } from '$lib/api.js';
   import { readSpeechPlayback, resolvePermissionApproval } from '$lib/api.js';
+  import MainViews, { loadTerminalsView } from './app/MainViews.svelte';
+  import AppDialogs from './app/AppDialogs.svelte';
   import AppShell from './components/AppShell.svelte';
-  import Button from './components/ui/Button.svelte';
   import LazyContent from './components/ui/LazyContent.svelte';
-  import ExtensionRequests from './components/ExtensionRequests.svelte';
-  import NewToolsDialog from './components/tools/NewToolsDialog.svelte';
   import LiveVoice from './components/voice/LiveVoiceHost.svelte';
   import ChatWorkspace from './components/ChatWorkspace.svelte';
   import { isAndroidAccessor } from '$lib/clientIdentity.js';
@@ -104,15 +89,6 @@
   import { dateTimePrefs } from '$lib/dateTimePrefs.svelte.js';
   import ToastStack from './components/ToastStack.svelte';
   import ClaudeCodeLoginDialog from './components/ClaudeCodeLoginDialog.svelte';
-  import {
-    CLAUDE_CODE_LOGIN_CONTEXT,
-    claudeCodeAuth,
-    claudeCodeLoginNeeded,
-    claudeCodeWarningDelay,
-    describeClaudeCodeLogin,
-  } from '$lib/claudeCodeLogin.js';
-  import Modal from './components/ui/Modal.svelte';
-  import ConfirmDialog from './components/ui/ConfirmDialog.svelte';
   import { onDestroy, onMount, setContext, tick, untrack } from 'svelte';
   import {
     createSpeechAudio,
@@ -168,10 +144,12 @@
     createContributions,
     provideContributions,
   } from '$lib/contributions.svelte.js';
-  import { createAppNotices } from './app/notices.svelte.js';
+  import {
+    createAppNotices,
+    createClaudeCodeLogin,
+  } from './app/notices.svelte.js';
   import { createLiveUiActions } from './app/liveUiActions.js';
   import { createAppAutosave } from './app/autosave.svelte.js';
-  import AutosaveTransitionPrompt from './app/AutosaveTransitionPrompt.svelte';
   import { createAppChatNavigation } from './app/chatNavigation.svelte.js';
   import './styles/shell.css';
 
@@ -208,75 +186,7 @@
     },
   });
   setContext('desktopCapabilities', () => desktop.desktopCapabilities);
-  const claudeAuth = $derived(
-    claudeCodeAuth(setup.settings?.providers?.items ?? []),
-  );
-  let claudeLoginOpen = $state(false);
-  const openClaudeCodeLogin = () => (claudeLoginOpen = true);
-  setContext(CLAUDE_CODE_LOGIN_CONTEXT, {
-    nativeAvailable: () =>
-      desktop.desktopCapabilities?.claudeCodeLogin === true,
-    open: openClaudeCodeLogin,
-  });
-  let warnedClaudeExpiry = null;
-  let reportedClaudeSignOut = false;
-  let claudeNotice = null;
-
-  $effect(() => {
-    const auth = claudeAuth;
-    const expiresAt = auth?.login_expires_at;
-    const signedOut = claudeCodeLoginNeeded(auth);
-    const suppressNotice = setup.onboardingActive || claudeLoginOpen;
-    if (!auth || auth.connected === true) reportedClaudeSignOut = false;
-    const noticeKey = signedOut ? 'signed-out' : expiresAt;
-    let timer;
-    function showLoginNotice() {
-      const delay = claudeCodeWarningDelay(auth);
-      if (
-        claudeNotice &&
-        (suppressNotice ||
-          claudeNotice.key !== noticeKey ||
-          (!signedOut && delay === null))
-      ) {
-        untrack(() => desktop.dismissAppToast(claudeNotice.id));
-        claudeNotice = null;
-      }
-      if (suppressNotice) return;
-      if (signedOut) {
-        if (reportedClaudeSignOut) return;
-        reportedClaudeSignOut = true;
-      } else {
-        if (delay === null || warnedClaudeExpiry === expiresAt) return;
-        if (delay > 0) {
-          timer = setTimeout(
-            showLoginNotice,
-            Math.min(delay, 24 * 60 * 60 * 1000),
-          );
-          return;
-        }
-        warnedClaudeExpiry = expiresAt;
-      }
-      const id = untrack(() =>
-        desktop.showToast({
-          title: signedOut
-            ? describeClaudeCodeLogin(auth)
-            : t('claudeCodeLogin.warningTitle'),
-          message: signedOut ? '' : t('claudeCodeLogin.warningBody'),
-          variant: 'warn',
-          autoDismiss: false,
-          actions: [
-            {
-              label: t('claudeCodeLogin.open'),
-              onClick: openClaudeCodeLogin,
-            },
-          ],
-        }),
-      );
-      claudeNotice = { key: noticeKey, id };
-    }
-    showLoginNotice();
-    return () => clearTimeout(timer);
-  });
+  const claudeLogin = createClaudeCodeLogin({ setup, desktop });
   const extensions = createAppExtensions({
     get navigationItems() {
       return navigationItems;
@@ -336,7 +246,6 @@
     }),
   );
   onMount(() => contributions.connect());
-  let layoutEditorOpen = $state(false);
 
   // Main menu indicators by view id (`{count, tone, label}`), each reported
   // by the view that owns its meaning.
@@ -367,39 +276,17 @@
   // where the user left the document.
   let settingsScrollPosition = $state(null);
   let settingsView = $state(null);
+  let extensionProfile = $state.raw(null);
   // Cron is unmounted as well; a changed new job waits here until its form
   // opens again.
   let cronNewJobDraft = $state.raw(null);
   let restartDiscardConfirmOpen = $state(false);
 
   let modelsRefreshToken = $derived(appControllerState.modelsRefreshToken);
-  let recallIndexStatus = $derived(appControllerState.recallIndexStatus);
-  let backgroundActivity = $derived(appControllerState.backgroundActivity);
-  let secretStore = $derived(appControllerState.secretStore);
-  let memoriesRefreshToken = $derived(appControllerState.memoriesRefreshToken);
-  let projectsRefreshToken = $derived(appControllerState.projectsRefreshToken);
   let sessionsRefreshToken = $derived(appControllerState.sessionsRefreshToken);
-  let archiveRefreshToken = $derived(appControllerState.archiveRefreshToken);
   let dataStoreIncident = $derived(appControllerState.dataStoreIncident);
   let sessionDeletion = $derived(appControllerState.sessionDeletion);
-  let clientsRefreshToken = $derived(appControllerState.clientsRefreshToken);
-  let devicesRefreshToken = $derived(appControllerState.devicesRefreshToken);
-  let credentialsRefreshToken = $derived(
-    appControllerState.credentialsRefreshToken,
-  );
-  let agentSecretsRefreshToken = $derived(
-    appControllerState.agentSecretsRefreshToken,
-  );
-  let channelsRefreshToken = $derived(appControllerState.channelsRefreshToken);
   let cronRefreshToken = $derived(appControllerState.cronRefreshToken);
-  let calendarRefreshToken = $derived(appControllerState.calendarRefreshToken);
-  let skillsRefreshToken = $derived(appControllerState.skillsRefreshToken);
-  let debugTracesRefreshToken = $derived(
-    appControllerState.debugTracesRefreshToken,
-  );
-  let terminalsRefreshToken = $derived(
-    appControllerState.terminalsRefreshToken,
-  );
   let connectionState = $derived(appControllerState.connectionState);
   let serverNoticeState = $derived(appControllerState.serverNoticeState);
   let serverRecoveryGeneration = $derived(
@@ -580,36 +467,6 @@
     return open();
   };
 
-  // Another view chose a different Agent: Chat follows the shared selection
-  // when it is shown next instead of returning to its old place.
-  const selectAgentFromView = (agentOrId) => {
-    const agentId =
-      typeof agentOrId === 'string' ? agentOrId : (agentOrId?.id ?? '');
-    if (agentId && agentId !== selection.selectedAgentId) {
-      navigator.forget('chat');
-    }
-    selection.selectAgent(agentId);
-  };
-
-  // Open chat on an Agent row: Chat shows that Agent, at its last place when
-  // the Agent was already selected, else at its current Session.
-  let extensionProfile = $state.raw(null);
-
-  function editExtensionAgent(agentId, options) {
-    const revision = navigator.location.revision;
-    autosave.requestTransition(() => {
-      if (revision === navigator.location.revision) {
-        extensionProfile = { agentId, ...options, revision };
-      }
-    });
-  }
-
-  const openAgentChat = (agentId) => {
-    if (!agentId) return false;
-    selectAgentFromView(agentId);
-    return openView('chat');
-  };
-
   const liveUiActions = createLiveUiActions({
     selection,
     navigator,
@@ -685,9 +542,6 @@
       });
     });
 
-  const openCronJobFromCalendar = (jobId) =>
-    navigator.navigate('cron', typeof jobId === 'string' ? [jobId] : []);
-
   // Shared defaults have one owner in Agents, including links from Projects;
   // 'agent' names the selected Agent's own editor.
   const navigateToAgentDefaults = (panelId = 'defaults') =>
@@ -708,29 +562,9 @@
 
   const navigateToProviders = () => navigateToSettingsPanel('providers');
 
-  const rememberSettingsScrollPosition = (position) => {
-    settingsScrollPosition = position;
-  };
-
   const navigateToVoiceSettings = () => {
     navigateToSettingsPanel('voice');
   };
-
-  // Deep-link to the System Prompt editor in Agents with a given Agent's
-  // scope; it falls back to the default scope when that scope does not exist.
-  const navigateToAgentPromptScope = (agentId) =>
-    navigator.navigate('agents', [
-      '~system-prompt',
-      'edit',
-      ...(agentId ? [`agent:${agentId}`] : []),
-    ]);
-
-  // Deep-link to one Skill's page in the Skills manager, seen from an Agent.
-  const navigateToAgentSkill = (agentId, skillId) =>
-    navigator.navigate('skills', [`agent:${agentId}`, skillId]);
-
-  const navigateToProjectSkill = (projectId, skillId) =>
-    navigator.navigate('skills', [`project:${projectId}`, skillId]);
 
   appController = createAppController({
     state: appControllerState,
@@ -1033,212 +867,24 @@
         onSessionListShownChange={(shown) => (chatSessionListShown = shown)}
         onMenuSessionsSource={(source) => (menuSessions = source)}
       />
-      {#if activeViewId.startsWith('extension:')}
-        {@const page = extensions.extensionPages.find(
-          (item) => item.route === activeViewId,
-        )}
-        <LazyContent load={loadExtensionPage}>
-          {#snippet children(Component)}
-            <Component
-              descriptor={page}
-              apiCapabilities={extensions.apiCapabilities}
-              navigation={navigator.view(activeViewId)}
-              theme={{ ...extensions.extensionPageTheme }}
-              locale={setup.settings?.appearance?.language ?? 'en'}
-              timezone={dateTimePrefs.timeZone}
-              subscribeInvalidations={extensions.subscribeInvalidations}
-              onToast={(message, variant) =>
-                desktop.showToast({ title: message, variant })}
-              onOpenSession={(address) =>
-                chatNavigation.openSessionLink(address)}
-              onOpenAgent={editExtensionAgent}
-            />
-          {/snippet}
-        </LazyContent>
-        {#if extensionProfile && extensionProfile.revision === navigator.location.revision}
-          {#key extensionProfile}
-            <Modal
-              title={t('agents.profile.edit')}
-              size="xl"
-              variant="sheet"
-              onClose={() =>
-                autosave.requestTransition(() => (extensionProfile = null))}
-            >
-              {#snippet body()}
-                <LazyContent load={loadAgentsView}>
-                  {#snippet children(Component)}
-                    <Component
-                      profile={extensionProfile}
-                      agentsRefreshToken={selection.agentsRefreshToken}
-                      {memoriesRefreshToken}
-                      {modelsRefreshToken}
-                      {projectsRefreshToken}
-                      {skillsRefreshToken}
-                      onToast={desktop.showToast}
-                      onNavigateToSettingsPanel={navigateToSettingsPanel}
-                      onNavigateToAgentPrompt={navigateToAgentPromptScope}
-                      onOpenSkill={navigateToAgentSkill}
-                    />
-                  {/snippet}
-                </LazyContent>
-              {/snippet}
-            </Modal>
-          {/key}
-        {/if}
-      {:else if activeViewId === 'agents'}
-        <LazyContent load={loadAgentsView}>
-          {#snippet children(Component)}
-            <Component
-              navigation={navigator.view('agents')}
-              sharedSelectedAgentId={selection.selectedAgentId}
-              onAgentsChanged={selection.refreshAgents}
-              onAgentSelected={selectAgentFromView}
-              onOpenChat={openAgentChat}
-              onOpenInSplit={chatNavigation.openAgentInSplit}
-              onToast={desktop.showToast}
-              onNavigateToSettingsPanel={navigateToSettingsPanel}
-              onNavigateToAgentPrompt={navigateToAgentPromptScope}
-              onOpenSkill={navigateToAgentSkill}
-              subscribeAgentRenames={selection.subscribeAgentRenames}
-              agentsRefreshToken={selection.agentsRefreshToken}
-              {memoriesRefreshToken}
-              {modelsRefreshToken}
-              {projectsRefreshToken}
-              {skillsRefreshToken}
-            />
-          {/snippet}
-        </LazyContent>
-      {:else if activeViewId === 'terminals'}
-        <LazyContent load={loadTerminalsView}>
-          {#snippet children(Component)}
-            <Component
-              bind:this={terminalsView}
-              navigation={navigator.view('terminals')}
-              {terminalsRefreshToken}
-              {serverUnavailable}
-              onToast={desktop.showToast}
-              onOpenSession={chatNavigation.navigateToSession}
-            />
-          {/snippet}
-        </LazyContent>
-      {:else if activeViewId === 'projects'}
-        <LazyContent load={loadProjectsView}>
-          {#snippet children(Component)}
-            <Component
-              navigation={navigator.view('projects')}
-              selectedProjectId={selection.managedProjectId}
-              {memoriesRefreshToken}
-              onProjectSelected={selection.selectManagedProject}
-              onToast={desktop.showToast}
-              onNavigateToSettingsPanel={navigateToSettingsPanel}
-              onOpenSkill={navigateToProjectSkill}
-              agentsRefreshToken={selection.agentsRefreshToken}
-              {modelsRefreshToken}
-              {projectsRefreshToken}
-              {skillsRefreshToken}
-            />
-          {/snippet}
-        </LazyContent>
-      {:else if activeViewId === 'calendar'}
-        <LazyContent load={loadCalendarView}>
-          {#snippet children(Component)}
-            <Component
-              navigation={navigator.view('calendar')}
-              onToast={desktop.showToast}
-              {serverUnavailable}
-              {calendarRefreshToken}
-              {cronRefreshToken}
-              subscribeAgentRenames={selection.subscribeAgentRenames}
-              agentsRefreshToken={selection.agentsRefreshToken}
-              onOpenCronJob={openCronJobFromCalendar}
-              onOpenSession={chatNavigation.navigateToSession}
-            />
-          {/snippet}
-        </LazyContent>
-      {:else if activeViewId === 'cron'}
-        <LazyContent load={loadCronView}>
-          {#snippet children(Component)}
-            <Component
-              navigation={navigator.view('cron')}
-              {modelsRefreshToken}
-              subscribeAgentRenames={selection.subscribeAgentRenames}
-              bind:newJobDraft={cronNewJobDraft}
-              scheduleActivity={schedules.jobs}
-              activityError={schedules.error}
-              onRefreshActivity={schedules.refresh}
-              onOpenSession={chatNavigation.navigateToSession}
-              onToast={desktop.showToast}
-              {serverUnavailable}
-              {cronRefreshToken}
-              agentsRefreshToken={selection.agentsRefreshToken}
-              {projectsRefreshToken}
-            />
-          {/snippet}
-        </LazyContent>
-      {:else if activeViewId === 'skills'}
-        <LazyContent load={loadSkillsView}>
-          {#snippet children(Component)}
-            <Component
-              navigation={navigator.view('skills')}
-              onToast={desktop.showToast}
-              settings={setup.settings}
-              onSettingsCommit={setup.acceptEditorSettings}
-              onOpenSession={chatNavigation.navigateToSession}
-              {skillsRefreshToken}
-              agentsRefreshToken={selection.agentsRefreshToken}
-              {projectsRefreshToken}
-            />
-          {/snippet}
-        </LazyContent>
-      {:else if activeViewId === 'settings'}
-        <LazyContent load={loadSettingsView}>
-          {#snippet children(Component)}
-            <Component
-              bind:this={settingsView}
-              navigation={navigator.view('settings')}
-              onSettingsCommit={setup.acceptEditorSettings}
-              onNavigateToAgentDefaults={navigateToAgentDefaults}
-              {providerAuthEvent}
-              onToast={desktop.showToast}
-              agents={selection.agents}
-              projects={selection.projects}
-              desktopCapabilities={desktop.desktopCapabilities}
-              desktopVoice={desktop.desktopVoice}
-              desktopZoom={desktop.desktopZoom}
-              quickChatRevision={desktop.quickChatRevision}
-              {debugTracesRefreshToken}
-              onOpenSetupGuide={setup.reopenOnboarding}
-              {modelsRefreshToken}
-              {recallIndexStatus}
-              {backgroundActivity}
-              {secretStore}
-              {clientsRefreshToken}
-              {devicesRefreshToken}
-              {credentialsRefreshToken}
-              {agentSecretsRefreshToken}
-              {channelsRefreshToken}
-              {archiveRefreshToken}
-              agentsRefreshToken={selection.agentsRefreshToken}
-              {projectsRefreshToken}
-              {sessionsRefreshToken}
-              {skillsRefreshToken}
-              onOpenSession={chatNavigation.navigateToSession}
-              initialScrollPosition={settingsScrollPosition}
-              onScrollPositionChange={rememberSettingsScrollPosition}
-              subscribeExtensionInvalidations={extensions.subscribeInvalidations}
-            />
-          {/snippet}
-        </LazyContent>
-      {:else if activeViewId === 'statistics'}
-        <LazyContent load={loadStatisticsView}>
-          {#snippet children(Component)}
-            <Component
-              navigation={navigator.view('statistics')}
-              refreshToken={appControllerState.statisticsRefreshToken}
-            />
-          {/snippet}
-        </LazyContent>
-      {/if}
+      <MainViews
+        {appControllerState}
+        {serverUnavailable}
+        {setup}
+        {selection}
+        {desktop}
+        {schedules}
+        {extensions}
+        {chatNavigation}
+        {openView}
+        {navigateToSettingsPanel}
+        {navigateToAgentDefaults}
+        bind:extensionProfile
+        bind:settingsScrollPosition
+        bind:terminalsView
+        bind:settingsView
+        bind:cronNewJobDraft
+      />
     {/if}
   {/key}
   <ToastStack
@@ -1253,10 +899,10 @@
       />
     {/if}
   </ToastStack>
-  {#if claudeLoginOpen}
+  {#if claudeLogin.isOpen}
     <ClaudeCodeLoginDialog
-      auth={claudeAuth}
-      onClose={() => (claudeLoginOpen = false)}
+      auth={claudeLogin.auth}
+      onClose={claudeLogin.close}
     />
   {/if}
   {#each appChats.popups as popup (popup.instance)}
@@ -1273,116 +919,17 @@
   {/each}
 </AppShell>
 
-{#if contributions.customized}
-  <div class="interface-layout-recovery">
-    <Button variant="secondary" onClick={() => (layoutEditorOpen = true)}>
-      {t('contributions.title')}
-    </Button>
-  </div>
-{/if}
-{#if layoutEditorOpen}
-  <Modal
-    title={t('contributions.title')}
-    size="lg"
-    onClose={() => (layoutEditorOpen = false)}
-  >
-    {#snippet body()}
-      <div class="modal-body">
-        <LazyContent load={loadContributionPreferences}>
-          {#snippet children(Component)}
-            <div class="s-group"><Component /></div>
-          {/snippet}
-        </LazyContent>
-      </div>
-    {/snippet}
-  </Modal>
-{/if}
-
-<ExtensionRequests
+<AppDialogs
+  {desktop}
+  {acknowledgeDataStoreRecovery}
+  {dataStoreIncident}
+  {autosave}
+  {confirmRestartDiscardingCronDraft}
+  bind:restartDiscardConfirmOpen
+  bind:serverSwitcherOpen
+  customized={contributions.customized}
   subscribeInvalidations={extensions.subscribeInvalidations}
-  onNoticeChange={(notice) => (extensionNotice = notice)}
+  onExtensionNotice={(notice) => (extensionNotice = notice)}
+  newToolsRefreshToken={`${appControllerState.newToolsRefreshToken}:${selection.agentsRefreshToken}:${serverRecoveryGeneration}`}
+  onboardingActive={setup.onboardingActive}
 />
-
-<NewToolsDialog
-  onToast={desktop.showToast}
-  refreshToken={`${appControllerState.newToolsRefreshToken}:${selection.agentsRefreshToken}:${serverRecoveryGeneration}`}
-  paused={setup.onboardingActive}
-/>
-
-{#if dataStoreIncident}
-  <!-- Data may be missing, so this is confirmed, not closed. -->
-  <Modal title={t('dataStore.recoveredTitle')} closeDisabled>
-    {#snippet body()}
-      <div class="modal-body app-data-store-incident" role="alert">
-        <p>{t('dataStore.recoveredMessage')}</p>
-        <p class="app-data-store-incident__meta">
-          {t('dataStore.database')}: {dataStoreIncident.database}
-          · {t('dataStore.snapshot')}: {dataStoreIncident.restored_snapshot_id}
-          · {t('dataStore.possibleLoss')}: {dataStoreIncident
-            .possible_loss_interval?.start}
-          → {dataStoreIncident.possible_loss_interval?.end}
-        </p>
-      </div>
-    {/snippet}
-    {#snippet footer()}
-      <Button variant="primary" onClick={acknowledgeDataStoreRecovery}>
-        {t('dataStore.acknowledge')}
-      </Button>
-    {/snippet}
-  </Modal>
-{/if}
-
-<AutosaveTransitionPrompt transition={autosave} />
-
-{#if restartDiscardConfirmOpen}
-  <ConfirmDialog
-    title={t('app.desktopRestart.cronDraftTitle')}
-    body={t('app.desktopRestart.cronDraftBody')}
-    confirmLabel={t('app.desktopRestart.cronDraftConfirm')}
-    onConfirm={confirmRestartDiscardingCronDraft}
-    onCancel={() => (restartDiscardConfirmOpen = false)}
-  />
-{/if}
-
-{#if serverSwitcherOpen}
-  <Modal
-    title={t('settings.desktop.switchModalTitle')}
-    labelledById="desktop-server-switch-title"
-    size="lg"
-    onClose={() => (serverSwitcherOpen = false)}
-  >
-    {#snippet body()}
-      <div class="modal-body">
-        <LazyContent load={loadDesktopConnectionSettings}>
-          {#snippet children(Component)}
-            <Component
-              idPrefix="desktop-outage-server"
-              onToast={desktop.showToast}
-            />
-          {/snippet}
-        </LazyContent>
-      </div>
-    {/snippet}
-  </Modal>
-{/if}
-
-<style>
-  .interface-layout-recovery {
-    position: fixed;
-    right: var(--space-md);
-    bottom: var(--space-md);
-    z-index: 1050;
-  }
-
-  .app-data-store-incident p {
-    margin: 0;
-    color: var(--text-med);
-    font-size: var(--fs-body-sm);
-  }
-
-  .app-data-store-incident .app-data-store-incident__meta {
-    margin-top: var(--space-sm);
-    overflow-wrap: anywhere;
-    font-size: var(--fs-caption);
-  }
-</style>

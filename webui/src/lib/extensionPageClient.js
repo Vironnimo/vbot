@@ -3,11 +3,18 @@ import { observeSessionSlot } from './extensionSessionSlot.js';
 import { validPageChatContext } from './extensionChatContext.js';
 import { validPaneWidth } from './extensionPaneWidths.js';
 
-const BRIDGE_VERSION = 1;
-const MAX_MESSAGE_BYTES = 64 * 1024;
-const MAX_VIEW_MEMORY_BYTES = 1024 * 1024;
-const MAX_HOST_MESSAGE_BYTES = 8 * 1024 * 1024;
-const MAX_REQUEST_ID_LENGTH = 128;
+import {
+  BRIDGE_VERSION,
+  frameEnvelope,
+  isPlainObject,
+  matchesContext,
+  MAX_HOST_MESSAGE_BYTES,
+  MAX_VIEW_MEMORY_BYTES,
+  serializeMessage,
+  validChange,
+  validRequestId,
+} from './extensionPageProtocol.js';
+
 const REQUEST_TIMEOUT_MS = 30_000;
 
 export function createExtensionPageClient({ target = window.parent } = {}) {
@@ -37,10 +44,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
     target.postMessage(
       {
         type,
-        version: BRIDGE_VERSION,
-        nonce: context.nonce,
-        epoch: context.epoch,
-        descriptor: context.descriptor,
+        ...frameEnvelope(context),
         ...values,
       },
       '*',
@@ -123,34 +127,6 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
     window[listen]('mouseup', onHistoryButton);
   }
 
-  function isPlainObject(value) {
-    if (!value || typeof value !== 'object') return false;
-    const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null;
-  }
-
-  function validMessage(value, maxBytes = MAX_MESSAGE_BYTES) {
-    try {
-      return (
-        isPlainObject(value) &&
-        new TextEncoder().encode(JSON.stringify(value)).byteLength <= maxBytes
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  function matchesContext(data) {
-    return (
-      context &&
-      data.version === BRIDGE_VERSION &&
-      data.nonce === context.nonce &&
-      data.epoch === context.epoch &&
-      data.descriptor?.owner === context.descriptor.owner &&
-      data.descriptor?.page === context.descriptor.page
-    );
-  }
-
   function rejectPending(message) {
     for (const request of pending.values()) request.reject(new Error(message));
     pending.clear();
@@ -177,17 +153,9 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
   // the page refreshes everything it shows (reload, reconnect, recovery).
   function invalidation(data) {
     const change = data.change;
-    const valid =
-      isPlainObject(change) &&
-      typeof change.resource === 'string' &&
-      change.resource.length > 0 &&
-      Array.isArray(change.ids) &&
-      change.ids.every((id) => typeof id === 'string' && id.length > 0) &&
-      Number.isInteger(change.revision) &&
-      change.revision >= 0;
     return Object.freeze({
       reason: typeof data.reason === 'string' ? data.reason : null,
-      change: valid
+      change: validChange(change)
         ? Object.freeze({
             resource: change.resource,
             ids: Object.freeze([...change.ids]),
@@ -200,7 +168,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
   const onMessage = (event) => {
     if (
       event.source !== target ||
-      !validMessage(event.data, MAX_HOST_MESSAGE_BYTES)
+      !serializeMessage(event.data, MAX_HOST_MESSAGE_BYTES)
     )
       return;
     const data = event.data;
@@ -237,16 +205,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
           isPlainObject(data.paneWidths) ? data.paneWidths : {},
         ).filter(([key, width]) => validPaneWidth(key, width)),
       );
-      target.postMessage(
-        {
-          type: 'vbot.extension.ready',
-          version: BRIDGE_VERSION,
-          nonce: context.nonce,
-          epoch: context.epoch,
-          descriptor: context.descriptor,
-        },
-        '*',
-      );
+      hostMessage('vbot.extension.ready');
       for (const listener of contextListeners) listener(context);
       for (const listener of paneListeners) listener();
       if (autosaveParticipant) notifyAutosave();
@@ -257,7 +216,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
         hostMessage('vbot.extension.content.height', { height: contentHeight });
       return;
     }
-    if (!matchesContext(data)) return;
+    if (!matchesContext(data, context)) return;
     if (data.type === 'vbot.extension.session.reference') {
       if (typeof data.href === 'string')
         sessionListeners.get(data.slot)?.onReference?.(data.href);
@@ -355,19 +314,17 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
     if (!context)
       return Promise.reject(new Error(t('extensions.page.hostUnavailable')));
     const id = String(++nextId);
-    if (id.length > MAX_REQUEST_ID_LENGTH || !isPlainObject(params))
+    if (!validRequestId(id) || !isPlainObject(params))
       return Promise.reject(new Error(t('extensions.page.requestInvalid')));
     const message = {
       type: 'vbot.extension.call',
-      version: BRIDGE_VERSION,
-      nonce: context.nonce,
-      epoch: context.epoch,
-      descriptor: context.descriptor,
+      ...frameEnvelope(context),
       id,
       method,
       params,
     };
-    if (!validMessage(message))
+    const json = serializeMessage(message);
+    if (!json)
       return Promise.reject(new Error(t('extensions.page.requestTooLarge')));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -385,7 +342,7 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
         },
       });
       try {
-        target.postMessage(JSON.parse(JSON.stringify(message)), '*');
+        target.postMessage(JSON.parse(json), '*');
       } catch (error) {
         pending.get(id).reject(error);
         pending.delete(id);
@@ -574,15 +531,8 @@ export function createExtensionPageClient({ target = window.parent } = {}) {
     viewMemory: {
       read: () => viewMemory,
       write(value) {
-        if (!isPlainObject(value)) return;
-        let json;
-        try {
-          json = JSON.stringify(value);
-        } catch {
-          return;
-        }
-        if (new TextEncoder().encode(json).byteLength > MAX_VIEW_MEMORY_BYTES)
-          return;
+        const json = serializeMessage(value, MAX_VIEW_MEMORY_BYTES);
+        if (!json) return;
         viewMemory = JSON.parse(json);
         hostMessage('vbot.extension.view_memory', { value: viewMemory });
       },

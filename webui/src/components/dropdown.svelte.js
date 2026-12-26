@@ -10,6 +10,7 @@ export function createDropdownPanel({
   keydown,
   reset,
   onOpenChange,
+  onValueChange,
 }) {
   let isOpen = $state(false);
 
@@ -24,6 +25,15 @@ export function createDropdownPanel({
     isOpen = false;
     reset();
     onOpenChange(false);
+  }
+
+  function selectOption(option) {
+    if (option.disabled) {
+      return;
+    }
+
+    onValueChange(option.value, option);
+    close();
   }
 
   function outsidePress({ target }) {
@@ -62,6 +72,7 @@ export function createDropdownPanel({
     get isOpen() {
       return isOpen;
     },
+    selectOption,
     open,
     close,
   };
