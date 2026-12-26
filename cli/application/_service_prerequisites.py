@@ -8,7 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,6 +16,8 @@ from cli.application.state import ApplicationError
 from core.utils.processes import subprocess_creation_flags
 
 _START_RUNTIME = "Start the selected container runtime, then resume setup."
+_DOCKER_UNAVAILABLE = "Restore the selected local Docker context, then resume setup."
+PLAN_CHANGED = "The installation plan changed. Review the current plan before continuing"
 
 
 class ActionRequiredError(ApplicationError):
@@ -76,6 +78,7 @@ class ContainerRuntime:
     executable: str
     options: tuple[str, ...] = ()
     ready: bool = False
+    endpoint: str = ""
 
     def command(self, *args: str) -> list[str]:
         return [self.executable, *self.options, *args]
@@ -103,13 +106,13 @@ def _json(commands: Commands, args: list[str]) -> object:
         return None
 
 
-def _podman_connection(
+def _windows_podman(
     commands: Commands, path: str, saved_options: tuple[str, ...] | None
-) -> tuple[str, ...]:
+) -> ContainerRuntime:
     """An empty target means first-time machine setup, never an implicit connection."""
     connections = _json(commands, [path, "system", "connection", "list", "--format", "json"])
     if connections == [] and saved_options is None:
-        return ()
+        return ContainerRuntime("podman", path)
     error = (
         "Podman could not verify a local connection. Check Podman connections, then resume setup."
     )
@@ -133,7 +136,7 @@ def _podman_connection(
         raise ActionRequiredError(error) from exc
     if not endpoint.scheme or endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}:
         raise ActionRequiredError(error)
-    return ("--connection", name)
+    return ContainerRuntime("podman", path, ("--connection", name), endpoint=uri)
 
 
 def _valid_target(kind: str, options: tuple[str, ...]) -> bool:
@@ -141,6 +144,27 @@ def _valid_target(kind: str, options: tuple[str, ...]) -> bool:
         return options == ("--remote=false",)
     selector = {"docker": "--context", "podman": "--connection"}.get(kind)
     return len(options) == 2 and options[0] == selector and bool(options[1].strip())
+
+
+def _docker_runtime(
+    commands: Commands, path: str, saved_options: tuple[str, ...] | None
+) -> ContainerRuntime | None:
+    selected = saved_options[1:] if saved_options else ()
+    contexts = _json(commands, [path, "context", "inspect", *selected])
+    if not isinstance(contexts, list) or len(contexts) != 1 or not isinstance(contexts[0], dict):
+        return None
+    context = contexts[0]
+    endpoints = context.get("Endpoints")
+    docker = endpoints.get("docker") if isinstance(endpoints, dict) else None
+    endpoint = docker.get("Host") if isinstance(docker, dict) else None
+    name = context.get("Name")
+    if not isinstance(endpoint, str) or not _local_docker_endpoint(endpoint):
+        return None
+    if not isinstance(name, str) or not name.strip():
+        return None
+    if saved_options and name != saved_options[1]:
+        return None
+    return ContainerRuntime("docker", path, ("--context", name), endpoint=endpoint)
 
 
 def discover_runtime(
@@ -153,42 +177,30 @@ def discover_runtime(
     pending = None
     for name in names:
         path = executable(name)
-        if path is None:
+        if name == "docker":
+            docker = _docker_runtime(commands, path, saved_options) if path else None
+            if docker is None:
+                if saved_options:
+                    raise ActionRequiredError(_DOCKER_UNAVAILABLE)
+                continue
+            runtime = docker
+        elif path is None:
             if name == "podman" and sys.platform == "win32" and saved_options is not None:
                 raise ActionRequiredError(_START_RUNTIME)
             continue
-        options: tuple[str, ...] = ()
-        if name == "docker":
-            selected_context = list(saved_options[1:]) if saved_options else []
-            contexts = _json(commands, [path, "context", "inspect", *selected_context])
-            if not isinstance(contexts, list) or not contexts or not isinstance(contexts[0], dict):
-                continue
-            context = contexts[0]
-            endpoint = context.get("Endpoints", {}).get("docker", {}).get("Host", "")
-            if not _local_docker_endpoint(endpoint):
-                continue
-            context_name = context.get("Name")
-            if not isinstance(context_name, str):
-                continue
-            options = ("--context", context_name)
         elif sys.platform == "win32":
-            options = _podman_connection(commands, path, saved_options)
-            if not options:
-                return pending or ContainerRuntime(name, path)
+            runtime = _windows_podman(commands, path, saved_options)
+            if not runtime.options:
+                return pending or runtime
         else:
-            options = ("--remote=false",)
-        runtime = ContainerRuntime(name, path, options)
-        ready = commands.run(runtime.command("info", "--format", "json"), timeout=5).returncode == 0
-        runtime = ContainerRuntime(name, path, options, ready)
-        if ready:
-            return runtime
+            runtime = ContainerRuntime(name, path, ("--remote=false",))
+        if commands.run(runtime.command("info", "--format", "json"), timeout=5).returncode == 0:
+            return replace(runtime, ready=True)
         pending = pending or runtime
     return pending
 
 
-def _local_docker_endpoint(endpoint: object) -> bool:
-    if not isinstance(endpoint, str):
-        return False
+def _local_docker_endpoint(endpoint: str) -> bool:
     try:
         uri = urlsplit(endpoint.replace("\\", "/"))
     except ValueError:
@@ -246,11 +258,10 @@ def package_command() -> list[str] | None:
     return None
 
 
-def local_package_command() -> list[str] | None:
+def local_package_command(command: list[str] | None) -> list[str] | None:
     """A fixed command a local human terminal can authenticate without RPC passwords."""
     if sys.platform == "win32" or not sys.platform.startswith("linux"):
         return None
-    command = package_command()
     if command is None:
         return None
     if Path(command[0]).stem in {"sudo", "pkexec"}:
@@ -272,7 +283,7 @@ def install_local_prerequisites() -> None:
         raise ActionRequiredError(
             "Installing system prerequisites needs a local interactive terminal"
         )
-    command = local_package_command()
+    command = local_package_command(package_command())
     if command is None:
         raise ActionRequiredError("Install Docker or Podman on this computer, then resume setup")
     try:
@@ -290,11 +301,14 @@ def install_local_prerequisites() -> None:
 
 
 def prepare_runtime(
-    commands: Commands, runtime: ContainerRuntime | None, *, machine: str
+    commands: Commands,
+    runtime: ContainerRuntime | None,
+    *,
+    machine: str,
+    package: list[str] | None = None,
 ) -> ContainerRuntime:
     """Execute only after the accessor explicitly approved the inspected prerequisites."""
     if runtime is None:
-        package = package_command()
         if package is None:
             raise ActionRequiredError(
                 "Install Docker or Podman on this computer, then resume setup."
@@ -305,12 +319,17 @@ def prepare_runtime(
             raise ActionRequiredError(
                 "Podman installation finished. Restart vBot, then resume setup."
             )
+        if sys.platform == "win32" and runtime.options:
+            # A pre-existing connection was invisible when the operator reviewed the package.
+            raise ActionRequiredError(PLAN_CHANGED)
     if runtime.ready:
         return runtime
     if runtime.kind == "docker" and sys.platform == "win32":
         commands.checked([runtime.executable, "desktop", "start", "--timeout", "120"], timeout=150)
         ready = discover_runtime(commands, preferred="docker", saved_options=runtime.options)
         if ready is not None and ready.ready:
+            if ready != replace(runtime, ready=True):
+                raise ActionRequiredError(PLAN_CHANGED)
             return ready
         raise ActionRequiredError(
             "Docker Desktop started but its Linux engine is not ready. "
@@ -365,4 +384,8 @@ def prepare_runtime(
     result = discover_runtime(commands, preferred="podman", saved_options=target)
     if result is None or not result.ready:
         raise ActionRequiredError(_START_RUNTIME)
+    if result.executable != runtime.executable or (
+        runtime.options and result != replace(runtime, ready=True)
+    ):
+        raise ActionRequiredError(PLAN_CHANGED)
     return result

@@ -80,16 +80,16 @@ class ServiceOperations:
                     fields["search_before"] = search
                 await _WORKERS.run(service.save, record, **fields)
         self.task = asyncio.create_task(
-            self._execute(action, allow_prerequisites), name="managed-service:searxng"
+            self._execute(action, plan_id, allow_prerequisites), name="managed-service:searxng"
         )
         return await self.status()
 
-    async def _execute(self, action: str, allow_prerequisites: bool) -> None:
+    async def _execute(self, action: str, plan_id: str | None, allow_prerequisites: bool) -> None:
         service = self.service
         assert service is not None
         try:
             url = await _WORKERS.run(
-                service.execute, action, allow_prerequisites=allow_prerequisites
+                service.execute, action, plan_id=plan_id, allow_prerequisites=allow_prerequisites
             )
             if action in {"install", "update"} and url is not None:
                 await self._select_search(url)
@@ -165,7 +165,7 @@ class ServiceOperations:
         assert service is not None
         try:
             await _WORKERS.run(service.admit, "start", plan_id=None, allow_prerequisites=False)
-            await self._execute("start", False)
+            await self._execute("start", None, False)
         except ApplicationError, OSError:
             _LOGGER.warning("Managed service startup was refused (service=searxng)", exc_info=True)
 

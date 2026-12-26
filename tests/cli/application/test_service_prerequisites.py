@@ -137,16 +137,39 @@ def test_windows_machine_setup_preserves_default_connection(monkeypatch):
     assert all(call[-1] == "vbot-test" for call in [init, start])
 
 
-def test_existing_windows_docker_is_started_with_a_bounded_desktop_command(monkeypatch):
+@pytest.mark.parametrize("changed", [False, True])
+def test_existing_windows_docker_is_started_with_a_bounded_desktop_command(monkeypatch, changed):
     monkeypatch.setattr(prerequisites.sys, "platform", "win32")
-    monkeypatch.setattr(
-        prerequisites,
-        "discover_runtime",
-        lambda *args, **kwargs: ContainerRuntime("docker", "docker", ready=True),
-    )
+    monkeypatch.setattr(prerequisites, "executable", lambda name: name)
     commands = RuntimeCommands()
-    runtime = prerequisites.prepare_runtime(
-        commands, ContainerRuntime("docker", "docker"), machine="vbot-test"
+    stopped = ContainerRuntime(
+        "docker", "docker", ("--context", "local"), endpoint=commands.endpoint
     )
-    assert runtime.ready
-    assert commands.calls == [["docker", "desktop", "start", "--timeout", "120"]]
+    if changed:
+        commands.endpoint = "unix:///changed.sock"
+        with pytest.raises(ActionRequiredError):
+            prerequisites.prepare_runtime(commands, stopped, machine="vbot-test")
+    else:
+        runtime = prerequisites.prepare_runtime(commands, stopped, machine="vbot-test")
+        assert runtime.ready
+    assert commands.calls == [
+        ["docker", "desktop", "start", "--timeout", "120"],
+        ["docker", "context", "inspect", "local"],
+        ["docker", "--context", "local", "info", "--format", "json"],
+    ]
+
+
+def test_windows_install_does_not_adopt_an_unreviewed_podman_connection(monkeypatch):
+    monkeypatch.setattr(prerequisites.sys, "platform", "win32")
+    monkeypatch.setattr(prerequisites, "executable", lambda name: name)
+    commands = RuntimeCommands()
+    commands.connections = '[{"Name":"other","URI":"ssh://localhost","Default":true}]'
+    with pytest.raises(ActionRequiredError):
+        prerequisites.prepare_runtime(
+            commands, None, machine="vbot-test", package=["winget", "install", "Podman.CLI"]
+        )
+    assert commands.calls == [
+        ["winget", "install", "Podman.CLI"],
+        ["podman", "system", "connection", "list", "--format", "json"],
+        ["podman", "--connection", "other", "info", "--format", "json"],
+    ]

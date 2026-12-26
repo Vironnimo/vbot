@@ -8,9 +8,11 @@ import os
 import secrets
 import socket
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from cli.application._service_prerequisites import (
+    PLAN_CHANGED,
     ActionRequiredError,
     Commands,
     ContainerRuntime,
@@ -38,6 +40,97 @@ IMAGE = "docker.io/searxng/searxng:latest"
 OWNER_LABEL = "io.vbot.installation"
 SERVICE_LABEL = "io.vbot.service"
 ACTIONS = frozenset({"install", "start", "stop", "update", "remove"})
+
+
+@dataclass(frozen=True)
+class _InstallationPlan:
+    """Use the exact target and package command behind the reviewed id."""
+
+    runtime: ContainerRuntime | None
+    package: list[str] | None
+    installed: bool
+
+    @property
+    def id(self) -> str:
+        runtime = self.runtime
+        fingerprint = json.dumps(
+            {
+                "runtime": runtime.kind if runtime else None,
+                "executable": runtime.executable if runtime else None,
+                "options": runtime.options if runtime else None,
+                "endpoint": runtime.endpoint if runtime else None,
+                "ready": runtime.ready if runtime else False,
+                "installed": self.installed,
+                "image": IMAGE,
+                "package": self.package,
+            },
+            sort_keys=True,
+        )
+        return hashlib.sha256(fingerprint.encode()).hexdigest()
+
+    @property
+    def requires_prerequisites(self) -> bool:
+        return self.runtime is None or not self.runtime.ready
+
+    @property
+    def can_install(self) -> bool:
+        return self.runtime is not None or self.package is not None
+
+    def require_approval(self, plan_id: str | None, *, allow_prerequisites: bool) -> None:
+        if plan_id != self.id:
+            raise ActionRequiredError(PLAN_CHANGED)
+        if self.requires_prerequisites and not allow_prerequisites:
+            raise ActionRequiredError(
+                "Approve the displayed container prerequisites, or keep the "
+                "current web search settings"
+            )
+        if not self.can_install:
+            raise ActionRequiredError(
+                "Install Docker or Podman on this computer, then resume setup"
+            )
+
+    def public(self) -> JsonObject:
+        steps = []
+        if self.runtime is None:
+            steps.append(
+                {"id": "runtime", "label": "Install Podman using the system package manager"}
+            )
+        if self.requires_prerequisites:
+            steps.append(
+                {
+                    "id": "runtime_start",
+                    "label": (
+                        "Prepare the local container runtime; Windows can request WSL "
+                        "2 and a restart"
+                    ),
+                }
+            )
+        steps.extend(
+            [
+                {
+                    "id": "container",
+                    "label": (
+                        "Download SearXNG and create a vBot-owned container bound "
+                        "only to this computer"
+                    ),
+                },
+                {
+                    "id": "configure",
+                    "label": (
+                        "Enable JSON search, run a test search, and select SearXNG "
+                        "for vBot web search"
+                    ),
+                },
+            ]
+        )
+        return {
+            "id": self.id,
+            "steps": steps,
+            "requires_prerequisites": self.requires_prerequisites,
+            "can_install": self.can_install,
+            "local_authorization": self.runtime is None and needs_local_authorization(),
+            "prerequisite_command": local_package_command(self.package),
+        }
 
 
 class ManagedService:
@@ -100,61 +193,27 @@ class ManagedService:
             ):
                 raise ApplicationError("The managed service runtime target is invalid")
             saved = target
+        # A prerequisite-only record can predate the first target write. Until
+        # a container was possible, the operator can still review an initial plan.
+        target_required = record.get("installed") or "port" in record
         return discover_runtime(
             self.commands,
             preferred=preferred,
-            saved_options=tuple(saved) if preferred or saved else None,
+            saved_options=tuple(saved) if target_required or saved else None,
+        )
+
+    def _plan(self, record: JsonObject) -> _InstallationPlan:
+        runtime = self._runtime(record)
+        return _InstallationPlan(
+            runtime=runtime,
+            package=package_command() if runtime is None else None,
+            installed=record.get("installed", False),
         )
 
     def status(self, *, active: bool = False) -> JsonObject:
         record = self.read()
-        runtime = self._runtime(record)
-        prerequisites = runtime is None or not runtime.ready
-        steps = []
-        if runtime is None:
-            steps.append(
-                {"id": "runtime", "label": "Install Podman using the system package manager"}
-            )
-        if prerequisites:
-            steps.append(
-                {
-                    "id": "runtime_start",
-                    "label": (
-                        "Prepare the local container runtime; Windows can request WSL "
-                        "2 and a restart"
-                    ),
-                }
-            )
-        steps.extend(
-            [
-                {
-                    "id": "container",
-                    "label": (
-                        "Download SearXNG and create a vBot-owned container bound "
-                        "only to this computer"
-                    ),
-                },
-                {
-                    "id": "configure",
-                    "label": (
-                        "Enable JSON search, run a test search, and select SearXNG "
-                        "for vBot web search"
-                    ),
-                },
-            ]
-        )
-        fingerprint = json.dumps(
-            {
-                "runtime": runtime.kind if runtime else None,
-                "executable": runtime.executable if runtime else None,
-                "options": runtime.options if runtime else None,
-                "ready": runtime.ready if runtime else False,
-                "installed": record.get("installed", False),
-                "image": IMAGE,
-                "package": package_command() if runtime is None else None,
-            },
-            sort_keys=True,
-        )
+        plan = self._plan(record)
+        runtime = plan.runtime
         phase = record.get("phase", "")
         state = record["state"]
         message = record.get("message", "")
@@ -184,14 +243,7 @@ class ManagedService:
             "runtime": runtime.kind if runtime else None,
             "running": running if not active else record.get("running", False),
             "health": health,
-            "plan": {
-                "id": hashlib.sha256(fingerprint.encode()).hexdigest(),
-                "steps": steps,
-                "requires_prerequisites": prerequisites,
-                "can_install": runtime is not None or package_command() is not None,
-                "local_authorization": runtime is None and needs_local_authorization(),
-                "prerequisite_command": local_package_command() if runtime is None else None,
-            },
+            "plan": plan.public(),
             "actions": (
                 ["start", "stop", "update", "remove"] if record.get("installed") else ["install"]
             ),
@@ -205,23 +257,12 @@ class ManagedService:
         if action not in ACTIONS:
             raise ApplicationError("Unknown managed service action")
         with exclusive(self.install.root, "operation", timeout=5):
-            status = self.status()
-            plan = status["plan"]
-            if action in {"install", "update"}:
-                if plan_id != plan["id"]:
-                    raise ApplicationError(
-                        "The installation plan changed. Review the current plan before continuing"
-                    )
-                if plan["requires_prerequisites"] and not allow_prerequisites:
-                    raise ActionRequiredError(
-                        "Approve the displayed container prerequisites, or keep the "
-                        "current web search settings"
-                    )
-                if not plan["can_install"]:
-                    raise ActionRequiredError(
-                        "Install Docker or Podman on this computer, then resume setup"
-                    )
             record = self.read()
+            plan = self._plan(record)
+            if plan.runtime is not None and plan.runtime.ready:
+                self._container(plan.runtime)
+            if action in {"install", "update"}:
+                plan.require_approval(plan_id, allow_prerequisites=allow_prerequisites)
             self.save(
                 record,
                 state="running",
@@ -240,13 +281,35 @@ class ManagedService:
             phase,
         )
 
-    def execute(self, action: str, *, allow_prerequisites: bool) -> str | None:
+    def execute(
+        self, action: str, *, plan_id: str | None = None, allow_prerequisites: bool
+    ) -> str | None:
         """Reconcile one admitted operation; return the tested URL for Settings coordination."""
+        if action not in ACTIONS:
+            raise ApplicationError("Unknown managed service action")
         with exclusive(self.install.root, "operation", timeout=5):
             record = self.read()
             try:
-                runtime = self._runtime(record)
-                if (
+                plan = self._plan(record)
+                runtime = plan.runtime
+                if action in {"install", "update"}:
+                    plan.require_approval(plan_id, allow_prerequisites=allow_prerequisites)
+                    if plan.requires_prerequisites:
+                        self.transition(
+                            record,
+                            "prerequisites",
+                            "Preparing the container runtime; approve any system "
+                            "authorization dialog",
+                        )
+                        runtime = prepare_runtime(
+                            self.commands, runtime, machine=self.machine, package=plan.package
+                        )
+                        record["machine"] = (
+                            self.machine
+                            if runtime.options == ("--connection", self.machine)
+                            else ""
+                        )
+                elif (
                     action == "start"
                     and runtime is not None
                     and not runtime.ready
@@ -264,21 +327,6 @@ class ManagedService:
                         timeout=300,
                     )
                     runtime = self._runtime(record)
-                if action in {"install", "update"} and (runtime is None or not runtime.ready):
-                    if not allow_prerequisites:
-                        raise ActionRequiredError(
-                            "The container runtime changed. Review and approve its "
-                            "prerequisites before resuming"
-                        )
-                    self.transition(
-                        record,
-                        "prerequisites",
-                        "Preparing the container runtime; approve any system authorization dialog",
-                    )
-                    runtime = prepare_runtime(self.commands, runtime, machine=self.machine)
-                    record["machine"] = (
-                        self.machine if runtime.options == ("--connection", self.machine) else ""
-                    )
                 if runtime is None or not runtime.ready:
                     raise ActionRequiredError(
                         "Start the container runtime, then resume the selected operation"

@@ -21,14 +21,21 @@ class ContainerCommands(Commands):
         self.containers: dict[str, dict] = {}
         self.image = "sha256:" + "a" * 64
         self.connections: list[dict] = []
+        self.context = "first"
+        self.endpoint = "unix:///first.sock"
 
     @override
     def run(self, args: list[str], *, timeout: float = 30) -> subprocess.CompletedProcess[str]:
         del timeout
         self.calls.append(args)
         command = args[1:]
+        if command[0] == "--context":
+            command = command[2:]
         output = ""
-        if command[:3] == ["system", "connection", "list"]:
+        if command[:2] == ["context", "inspect"]:
+            context = {"Name": self.context, "Endpoints": {"docker": {"Host": self.endpoint}}}
+            output = json.dumps([context] if self.context else [])
+        elif command[:3] == ["system", "connection", "list"]:
             output = json.dumps(self.connections)
         elif command[:2] == ["container", "ls"]:
             output = "\n".join(self.containers)
@@ -75,7 +82,7 @@ def managed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def install_service(service: ManagedService) -> str:
     plan = service.status()["plan"]
     service.admit("install", plan_id=plan["id"], allow_prerequisites=False)
-    url = service.execute("install", allow_prerequisites=False)
+    url = service.execute("install", plan_id=plan["id"], allow_prerequisites=False)
     service.finish()
     assert url is not None
     return url
@@ -111,12 +118,68 @@ def test_service_requires_reviewed_plan_and_explicit_prerequisite_consent(manage
     assert all(call[1] == "container" for call in commands.calls)
 
 
+@pytest.mark.parametrize(
+    "action,change",
+    [("install", "context"), ("update", "endpoint"), ("update", "missing")],
+)
+def test_service_execution_rechecks_the_docker_target_before_mutation(
+    managed, monkeypatch, action, change
+):
+    service, commands = managed
+    monkeypatch.setattr(
+        prerequisites, "executable", lambda name: "docker" if name == "docker" else None
+    )
+    monkeypatch.setattr(services, "discover_runtime", prerequisites.discover_runtime)
+    if action == "update":
+        install_service(service)
+    else:
+        # An interruption after preparing Docker can leave only the runtime kind.
+        service.save(service.read(), runtime="docker", machine="")
+    plan_id = service.status()["plan"]["id"]
+    service.admit(action, plan_id=plan_id, allow_prerequisites=True)
+    commands.calls.clear()
+    if change == "endpoint":
+        commands.endpoint = "unix:///changed.sock"
+    else:
+        commands.context = "second" if change == "context" else ""
+    with pytest.raises(ActionRequiredError):
+        service.execute(action, plan_id=plan_id, allow_prerequisites=True)
+    record = service.read()
+    assert record["state"] == "action_required"
+    assert record.get("runtime_options") == (["--context", "first"] if action == "update" else None)
+    assert commands.calls[0][:3] == ["docker", "context", "inspect"]
+    assert all("info" in call for call in commands.calls[1:])
+    if change == "missing":
+        with pytest.raises(ActionRequiredError):
+            service.status()
+    else:
+        assert service.status()["plan"]["id"] != plan_id
+
+
+def test_service_executes_only_the_reviewed_package_command(managed, monkeypatch):
+    service, commands = managed
+    monkeypatch.setattr(services, "discover_runtime", lambda *args, **kwargs: None)
+    plan_id = service.status()["plan"]["id"]
+    service.admit("install", plan_id=plan_id, allow_prerequisites=True)
+    monkeypatch.setattr(services, "package_command", lambda: ["other-manager", "install", "podman"])
+    with pytest.raises(ActionRequiredError):
+        service.execute("install", plan_id=plan_id, allow_prerequisites=True)
+    assert not commands.calls
+    plan_id = service.status()["plan"]["id"]
+    service.admit("install", plan_id=plan_id, allow_prerequisites=True)
+    monkeypatch.setattr(prerequisites, "discover_runtime", lambda *args, **kwargs: None)
+    with pytest.raises(ActionRequiredError):
+        service.execute("install", plan_id=plan_id, allow_prerequisites=True)
+    assert commands.calls == [["other-manager", "install", "podman"]]
+
+
 @pytest.mark.parametrize("action", ["install", "start", "stop", "update", "remove"])
 def test_service_never_mutates_foreign_container(managed, action):
     service, commands = managed
+    plan_id = service.status()["plan"]["id"]
     commands.containers[service.name] = {"Config": {"Labels": {}}, "State": {"Running": True}}
     with pytest.raises(ApplicationError):
-        service.execute(action, allow_prerequisites=False)
+        service.execute(action, plan_id=plan_id, allow_prerequisites=False)
     assert commands.containers[service.name]["State"]["Running"] is True
     assert all(call[1] == "container" for call in commands.calls)
 
@@ -131,9 +194,10 @@ def test_service_failed_update_restores_working_container(managed, monkeypatch):
         raise ActionRequiredError("Test search unavailable")
 
     monkeypatch.setattr(ManagedService, "_probe", staticmethod(refuse))
-    service.admit("update", plan_id=service.status()["plan"]["id"], allow_prerequisites=False)
+    plan_id = service.status()["plan"]["id"]
+    service.admit("update", plan_id=plan_id, allow_prerequisites=False)
     with pytest.raises(ActionRequiredError):
-        service.execute("update", allow_prerequisites=False)
+        service.execute("update", plan_id=plan_id, allow_prerequisites=False)
     assert commands.containers[service.name]["Image"] == old_image
     assert commands.containers[service.name]["State"]["Running"] is True
     assert service.name + "-previous" not in commands.containers
@@ -146,8 +210,9 @@ def test_service_resume_reconciles_interrupted_replacement_and_keeps_unknown_fie
     commands.containers[service.name + "-previous"] = commands.containers.pop(service.name)
     record = service.read()
     service.save(record, state="running", phase="container", future={"retained": True})
-    assert service.status()["state"] == "action_required"
-    service.execute("install", allow_prerequisites=False)
+    status = service.status()
+    assert status["state"] == "action_required"
+    service.execute("install", plan_id=status["plan"]["id"], allow_prerequisites=False)
     service.finish()
     assert service.read()["future"] == {"retained": True}
     assert list(commands.containers) == [service.name]

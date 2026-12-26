@@ -738,6 +738,8 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | `resume an interrupted operation by id from your own terminal`, `update resume uses the saved request`, and the server reference's `If an update worker exited ...` | Recovery by id can finish another Run's accepted work, including an operator-authorized data rollback. Direct the user to the recorded operation without substituting the current Run's authority, issuing a new request or changing the original settings. |
 | `Service ...: unavailable` / `Managed services are unavailable on this server.` | An unowned development server cannot install a managed service. Its explanation survives the absence of an installation plan. |
 | `Podman could not verify a local connection.` / `Check Podman connections, then resume setup.` | A missing or unverifiable target needs repair before retry. Using the default could remove a container on another machine or leave the owned one behind. |
+| `Restore the selected local Docker context, then resume setup.` | Installing Podman cannot recover a service on an unavailable Docker context. |
+| `The installation plan changed.` / `Review the current plan before continuing` | A different target or package command needs fresh review even after prerequisite consent. |
 | `Show the device requesting this pairing code without approving or denying it` | Gives the read-only inspection goal its own command instead of a potentially mutating approval prompt. |
 | Logout help `Deletes the local sign-in even without a server reply` / `If revocation is unconfirmed, check ...` | A response lost in transit leaves the server's decision unknown when local deletion succeeds. |
 
