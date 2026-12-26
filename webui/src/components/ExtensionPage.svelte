@@ -5,14 +5,26 @@
 <script>
   import '$lib/i18n/installViews.js';
   import { getContext, onDestroy, onMount, tick } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
-  import { t } from '$lib/i18n.js';
-  import { isSignedFileUrl } from '$lib/mediaUrls.js';
-  import { formatAgentAddress } from '$lib/agentAddress.js';
   import {
-    createExtensionRunStream,
-    RUN_STREAM_TIMEOUT_MS,
-  } from '$lib/extensionRunStream.js';
+    captureDescriptor,
+    descriptorIdentity,
+    frameEnvelope,
+    isPlainObject,
+    newNonce,
+    pageUrl,
+    receiveMessage,
+    requestFailure,
+    safeId,
+    sendMessage,
+    validCall,
+    validListing,
+    validRelatedAgent,
+    searchIndex,
+  } from './extensionPage/messages.js';
+  import { createPageHistory } from './extensionPage/history.js';
+  import { createPageInvalidations } from './extensionPage/invalidations.js';
+  import { t } from '$lib/i18n.js';
+  import { formatAgentAddress } from '$lib/agentAddress.js';
   import { noteExtensionPageInvalidation } from '$lib/clientMetrics.js';
   import {
     isDesktopAccessor,
@@ -39,75 +51,10 @@
     invokeExtensionPageOperation,
     invokeExtensionPageService,
     listModelFavorites,
-    openExtensionPageRun,
-    cancelExtensionPageToolCall,
     openExtensionPageSpecialist,
-    readExtensionPageHistory,
-    readExtensionPageTimelineChildren,
-    readExtensionPageToolCall,
     listServerDirectory,
     setModelFavorite,
-    subscribeRunEvents,
   } from '$lib/api.js';
-
-  const BRIDGE_VERSION = 1;
-  const MAX_MESSAGE_BYTES = 64 * 1024;
-  // A page's remembered state (at most 1 MiB, `extensionPageClient.js`) plus
-  // the message envelope may be larger than an ordinary message.
-  const MAX_VIEW_MEMORY_BYTES = 1024 * 1024 + MAX_MESSAGE_BYTES;
-  const MAX_HOST_MESSAGE_BYTES = 8 * 1024 * 1024;
-  const MAX_REQUEST_ID_LENGTH = 128;
-  const safeId = (value) =>
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= 256 &&
-    !/[\s/\\@?#\p{C}]/u.test(value);
-  function validRelatedAgent(item) {
-    if (
-      !isPlainObject(item) ||
-      !safeId(item.id) ||
-      typeof item.name !== 'string' ||
-      item.name.length > 512
-    )
-      return false;
-    if (item.placement == null) return true;
-    const placement = item.placement;
-    if (!isPlainObject(placement)) return false;
-    if (placement.kind === 'private')
-      return (
-        safeId(placement.owner_id) && typeof placement.orphaned === 'boolean'
-      );
-    return placement.kind === 'chat' || placement.kind === 'helper';
-  }
-
-  const METHODS = new Set([
-    'operation',
-    'history.read',
-    'history.children',
-    'history.tool_call',
-    'link.open',
-    'session.open',
-    'agent.open',
-    'session.embed',
-    'chat.open_specialist',
-    'chat.open_app',
-    'media.open',
-    'route.push',
-    'route.replace',
-    'toast',
-    'run.subscribe',
-    'run.unsubscribe',
-    'run.cancel_tool',
-    'directory.list',
-    'favorite_models.list',
-    'favorite_models.set',
-    'service.describe',
-    'service.query',
-    'service.execute',
-    'ui.command',
-    'external.open',
-    'search.index',
-  ]);
 
   let {
     descriptor,
@@ -147,7 +94,6 @@
   let layerCloseTimer;
   let contentHeight = $state(null);
   let searchEntries = $state([]);
-  const runSubscriptions = new SvelteMap();
   const embeds = createExtensionSessionEmbeds(
     (context, slot, href) => {
       post(context, {
@@ -215,38 +161,6 @@
     });
   }
 
-  function descriptorIdentity(value) {
-    if (!value || typeof value !== 'object') return '';
-    return [value.extension, value.page, value.epoch, value.entry_url].join(
-      '\u0000',
-    );
-  }
-
-  function newNonce() {
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
-    return Array.from(bytes, (value) =>
-      value.toString(16).padStart(2, '0'),
-    ).join('');
-  }
-
-  function isPlainObject(value) {
-    if (!value || typeof value !== 'object') return false;
-    const prototype = Object.getPrototypeOf(value);
-    return prototype === Object.prototype || prototype === null;
-  }
-
-  function serialize(value, maxBytes) {
-    try {
-      if (!isPlainObject(value)) return null;
-      const json = JSON.stringify(value);
-      return new TextEncoder().encode(json).byteLength <= maxBytes
-        ? json
-        : null;
-    } catch {
-      return null;
-    }
-  }
-
   // The page's last reported state, kept by App while it lives and handed back
   // with every init, so a revisited page renders its previous state before its
   // first read returns. A new registration epoch starts empty.
@@ -254,60 +168,9 @@
   const viewMemoryKey = (captured) =>
     `extension:${captured.owner}:${captured.page}:${captured.epoch}`;
 
-  function captureDescriptor(value) {
-    if (
-      !value ||
-      typeof value.extension !== 'string' ||
-      typeof value.page !== 'string' ||
-      typeof value.epoch !== 'string'
-    )
-      return null;
-    return { owner: value.extension, page: value.page, epoch: value.epoch };
-  }
-
-  function matchesContext(data, context) {
-    return (
-      data?.version === BRIDGE_VERSION &&
-      data.nonce === context.nonce &&
-      data.epoch === context.descriptor.epoch &&
-      data.descriptor?.owner === context.descriptor.owner &&
-      data.descriptor?.page === context.descriptor.page
-    );
-  }
-
   function post(context, data, fallback = null) {
     if (disposed || frameContext !== context || !context.window) return;
-    // Replies include catalogs and canonical history, not just small commands.
-    // Never drop a reply silently: onMessage returns this failure to its caller.
-    const json =
-      serialize(data, MAX_HOST_MESSAGE_BYTES) ??
-      (fallback && serialize(fallback, MAX_HOST_MESSAGE_BYTES));
-    if (!json) throw new Error(t('extensions.page.responseTooLarge'));
-    context.window.postMessage(JSON.parse(json), '*');
-  }
-
-  function pageUrl(context, value, external) {
-    if (typeof value !== 'string' || !value)
-      throw new Error(t('extensions.page.invalidLink'));
-    let url;
-    try {
-      url = new URL(value, external ? undefined : window.location.origin);
-    } catch {
-      throw new Error(t('extensions.page.invalidLink'));
-    }
-    if (!external && url.protocol === 'mailto:') return url;
-    if (
-      !['https:', 'http:'].includes(url.protocol) ||
-      url.username ||
-      url.password
-    )
-      throw new Error(t('extensions.page.invalidLink'));
-    if (url.origin === window.location.origin) {
-      const localUrl = `${url.pathname}${url.search}`;
-      if (!context.allowedUrls.has(localUrl))
-        throw new Error(t('extensions.page.fileUnavailable'));
-    }
-    return url;
+    sendMessage(context, data, fallback);
   }
 
   // The owning page projects the editor's related identities in bounded reads.
@@ -334,10 +197,7 @@
   function contextPayload(context) {
     return {
       type: 'vbot.extension.context',
-      version: BRIDGE_VERSION,
-      nonce: context.nonce,
-      epoch: context.descriptor.epoch,
-      descriptor: context.descriptor,
+      ...frameEnvelope(context),
       route,
       theme: isPlainObject(theme) ? theme : {},
       locale: typeof locale === 'string' && locale ? locale : 'en',
@@ -371,10 +231,7 @@
           }, 2000);
           post(context, {
             type: 'vbot.extension.layers.close',
-            version: BRIDGE_VERSION,
-            nonce: context.nonce,
-            epoch: context.descriptor.epoch,
-            descriptor: context.descriptor,
+            ...frameEnvelope(context),
           });
         },
       }) ?? (() => {});
@@ -392,21 +249,16 @@
     previous?.specialist?.close();
     searchEntries = [];
     if (previous) showPageLayers(previous, false);
-    for (const request of previous?.runReads ?? []) request.abort();
+    previous?.history.dispose();
     for (const finish of previous?.autosaveFlushes.values() ?? []) {
       finish(false);
     }
-    for (const subscription of runSubscriptions.values()) subscription.close();
-    runSubscriptions.clear();
     if (previous?.window) {
       noteExtensionPageInvalidation(reason);
       previous.window.postMessage(
         {
           type: 'vbot.extension.invalidate',
-          version: BRIDGE_VERSION,
-          nonce: previous.nonce,
-          epoch: previous.descriptor.epoch,
-          descriptor: previous.descriptor,
+          ...frameEnvelope(previous),
           reason,
         },
         '*',
@@ -430,7 +282,6 @@
       allowedUrls: new Set(),
       historyScope: { key: null },
       autosaveFlushes: new Map(),
-      runReads: new Set(),
       // What changed while the browser tab was hidden (`{revision, change}`),
       // delivered once it shows again.
       heldInvalidation: null,
@@ -439,149 +290,25 @@
       // which never reach the App window.
       forwardsHistoryInput: shell?.handlesInput === true,
     };
+    context.history = createPageHistory(context, {
+      isCurrent: () => frameContext === context,
+      post,
+      contextPayload,
+    });
     frameContext = context;
     post(context, {
+      ...contextPayload(context),
       type: 'vbot.extension.init',
-      version: BRIDGE_VERSION,
-      nonce: context.nonce,
-      epoch: captured.epoch,
-      descriptor: captured,
-      route,
-      theme: isPlainObject(theme) ? theme : {},
-      locale: typeof locale === 'string' && locale ? locale : 'en',
-      timezone: typeof timezone === 'string' && timezone ? timezone : 'UTC',
-      ui: isPlainObject(uiContext) ? uiContext : {},
-      api: apiCapabilities,
       forwardHistoryInput: context.forwardsHistoryInput,
       paneWidths: readPaneWidths(captured.owner),
       viewMemory: viewMemories.read(viewMemoryKey(captured)) ?? null,
     });
   }
 
-  function validCall(data) {
-    return (
-      data.type === 'vbot.extension.call' &&
-      METHODS.has(data.method) &&
-      typeof data.id === 'string' &&
-      data.id.length > 0 &&
-      data.id.length <= MAX_REQUEST_ID_LENGTH &&
-      isPlainObject(data.params)
-    );
-  }
-
-  function validListing(params) {
-    return (
-      (params.path == null || typeof params.path === 'string') &&
-      (params.root === undefined || typeof params.root === 'string') &&
-      (params.include_files === undefined ||
-        typeof params.include_files === 'boolean') &&
-      (params.prefix == null || typeof params.prefix === 'string')
-    );
-  }
-
-  // Domain codes survive every bridge call; listings additionally keep their
-  // structured reason for the shared PathField's recovery choices.
-  function requestFailure(error, method) {
-    const failure = {};
-    if (typeof error?.code === 'string' && error.code)
-      failure.code = error.code;
-    const reason = error?.details?.data?.reason;
-    if (method === 'directory.list' && typeof reason === 'string' && reason)
-      failure.reason = reason;
-    if (method.startsWith('service.') && isPlainObject(error?.details?.data))
-      failure.data = error.details.data;
-    return failure;
-  }
-
-  function validRunSubscription(params) {
-    return (
-      typeof params.group_id === 'string' &&
-      params.group_id.length > 0 &&
-      typeof params.run_id === 'string' &&
-      params.run_id.length > 0 &&
-      (params.timeline === undefined || typeof params.timeline === 'boolean') &&
-      (params.after_sequence === undefined ||
-        (Number.isInteger(params.after_sequence) &&
-          params.after_sequence >= 0)) &&
-      (params.child_limit === undefined ||
-        (params.timeline === true && validStepCount(params.child_limit)))
-    );
-  }
-
-  function validStepCount(value) {
-    return Number.isInteger(value) && value >= 1 && value <= 200;
-  }
-
-  function validChildrenRead(params) {
-    return (
-      [
-        'group_id',
-        'participant_id',
-        'run_id',
-        'before',
-        'history_generation',
-      ].every(
-        (key) => typeof params[key] === 'string' && params[key].length > 0,
-      ) &&
-      (params.limit === undefined || validStepCount(params.limit))
-    );
-  }
-
-  function validToolCallRead(params) {
-    return [
-      'group_id',
-      'participant_id',
-      'run_id',
-      'tool_id',
-      'history_generation',
-    ].every((key) => typeof params[key] === 'string' && params[key].length > 0);
-  }
-
-  // Each selection has its own identity, even on a return to the same
-  // participant. A late read or stream from an earlier visit grants nothing.
-  function grantHistoryFiles(context, scope, result) {
-    if (context.historyScope !== scope || !Array.isArray(result?.file_urls))
-      return;
-    for (const url of result.file_urls)
-      if (isSignedFileUrl(url)) context.allowedUrls.add(url);
-  }
-
-  function enterHistoryScope(context, groupId, participantId) {
-    const key = JSON.stringify([groupId, participantId]);
-    if (context.historyScope.key !== key) {
-      // Streams may be opened before the page reads its first History.
-      if (context.historyScope.key === null) context.historyScope.key = key;
-      else context.historyScope = { key };
-      context.allowedUrls.clear();
-    }
-    return context.historyScope;
-  }
-
-  function runOptions(params) {
-    return {
-      timeline: params.timeline === true,
-      ...(params.child_limit === undefined
-        ? {}
-        : { childLimit: params.child_limit }),
-    };
-  }
-
   async function onMessage(event) {
     const context = frameContext;
-    const data = event.data;
-    if (
-      event.origin !== 'null' ||
-      !context ||
-      event.source !== context.window ||
-      !serialize(
-        data,
-        data?.type === 'vbot.extension.view_memory'
-          ? MAX_VIEW_MEMORY_BYTES
-          : MAX_MESSAGE_BYTES,
-      ) ||
-      !matchesContext(data, context)
-    )
-      return;
+    const data = receiveMessage(event, context);
+    if (!data) return;
     if (data.type === 'vbot.extension.ready') {
       context.ready = true;
       post(context, contextPayload(context));
@@ -682,35 +409,7 @@
           data.params.params ?? {},
         );
       } else if (data.method === 'search.index') {
-        const entries = data.params.entries;
-        const ids = [];
-        if (
-          !Array.isArray(entries) ||
-          entries.length > 200 ||
-          entries.some((entry) => {
-            if (
-              !isPlainObject(entry) ||
-              typeof entry.id !== 'string' ||
-              !entry.id ||
-              entry.id.length > 128 ||
-              ids.includes(entry.id) ||
-              typeof entry.label !== 'string' ||
-              !entry.label ||
-              entry.label.length > 256 ||
-              typeof entry.terms !== 'string' ||
-              entry.terms.length > 4096
-            )
-              return true;
-            ids.push(entry.id);
-            return false;
-          })
-        )
-          throw new Error(t('extensions.page.requestInvalid'));
-        searchEntries = entries.map(({ id, label, terms }) => ({
-          id,
-          label,
-          terms,
-        }));
+        searchEntries = searchIndex(data.params.entries);
         result = {};
       } else if (data.method === 'ui.command') {
         if (
@@ -742,168 +441,10 @@
           { id: context.descriptor.page, epoch: context.descriptor.epoch },
         );
       else if (
-        data.method === 'history.read' &&
-        typeof data.params.group_id === 'string' &&
-        data.params.group_id &&
-        typeof data.params.participant_id === 'string' &&
-        data.params.participant_id &&
-        (data.params.query === undefined || isPlainObject(data.params.query))
+        data.method.startsWith('history.') ||
+        data.method.startsWith('run.')
       ) {
-        const historyScope = enterHistoryScope(
-          context,
-          data.params.group_id,
-          data.params.participant_id,
-        );
-        result = await readExtensionPageHistory(
-          context.descriptor.owner,
-          { id: context.descriptor.page, epoch: context.descriptor.epoch },
-          data.params.group_id,
-          data.params.participant_id,
-          data.params.query ?? {},
-        );
-        if (frameContext !== context) return;
-        grantHistoryFiles(context, historyScope, result);
-      } else if (
-        data.method === 'history.children' &&
-        validChildrenRead(data.params)
-      ) {
-        const historyScope = enterHistoryScope(
-          context,
-          data.params.group_id,
-          data.params.participant_id,
-        );
-        result = await readExtensionPageTimelineChildren(
-          context.descriptor.owner,
-          { id: context.descriptor.page, epoch: context.descriptor.epoch },
-          data.params.group_id,
-          data.params.participant_id,
-          {
-            runId: data.params.run_id,
-            before: data.params.before,
-            historyGeneration: data.params.history_generation,
-            ...(data.params.limit === undefined
-              ? {}
-              : { limit: data.params.limit }),
-          },
-        );
-        if (frameContext !== context) return;
-        grantHistoryFiles(context, historyScope, result);
-      } else if (
-        data.method === 'history.tool_call' &&
-        validToolCallRead(data.params)
-      ) {
-        const historyScope = enterHistoryScope(
-          context,
-          data.params.group_id,
-          data.params.participant_id,
-        );
-        result = await readExtensionPageToolCall(
-          context.descriptor.owner,
-          { id: context.descriptor.page, epoch: context.descriptor.epoch },
-          data.params.group_id,
-          data.params.participant_id,
-          {
-            runId: data.params.run_id,
-            toolId: data.params.tool_id,
-            historyGeneration: data.params.history_generation,
-          },
-        );
-        if (frameContext !== context) return;
-        grantHistoryFiles(context, historyScope, result);
-      } else if (
-        data.method === 'run.subscribe' &&
-        validRunSubscription(data.params)
-      ) {
-        const historyScope = context.historyScope;
-        const afterSequence = data.params.after_sequence ?? 0;
-        const openRun = (sequence, options) =>
-          openExtensionPageRun(
-            context.descriptor.owner,
-            { id: context.descriptor.page, epoch: context.descriptor.epoch },
-            data.params.group_id,
-            data.params.run_id,
-            sequence,
-            { ...runOptions(data.params), ...options },
-          );
-        const request = new AbortController();
-        context.runReads.add(request);
-        const timer = setTimeout(() => request.abort(), RUN_STREAM_TIMEOUT_MS);
-        request.signal.addEventListener('abort', () => clearTimeout(timer), {
-          once: true,
-        });
-        const opened = await openRun(afterSequence, {
-          signal: request.signal,
-        }).finally(() => {
-          clearTimeout(timer);
-          context.runReads.delete(request);
-        });
-        if (frameContext !== context) return;
-        if (request.signal.aborted)
-          throw new Error(t('extensions.page.requestTimedOut'));
-        const url = opened?.stream?.url;
-        if (typeof url === 'string' && url.startsWith('/api/extension-runs/')) {
-          const runScope =
-            typeof opened.participant_id === 'string'
-              ? JSON.stringify([data.params.group_id, opened.participant_id])
-              : null;
-          const subscription = createExtensionRunStream({
-            opened,
-            afterSequence,
-            subscribeRunEvents,
-            openRun,
-            onResync: () => {
-              noteExtensionPageInvalidation('run_stream_recovered');
-              post(context, {
-                ...contextPayload(context),
-                type: 'vbot.extension.invalidate',
-                reason: 'run_stream_recovered',
-              });
-            },
-            onEvent: ({ type, data: payload }) => {
-              const event = { ...payload, type };
-              if (
-                frameContext === context &&
-                serialize(event, MAX_HOST_MESSAGE_BYTES)
-              ) {
-                if (
-                  runScope !== null &&
-                  (historyScope.key === null || historyScope.key === runScope)
-                )
-                  grantHistoryFiles(context, historyScope, event);
-                post(context, {
-                  type: 'vbot.extension.stream',
-                  version: BRIDGE_VERSION,
-                  nonce: context.nonce,
-                  epoch: context.descriptor.epoch,
-                  descriptor: context.descriptor,
-                  id: data.id,
-                  event,
-                });
-              }
-            },
-          });
-          runSubscriptions.get(data.id)?.close();
-          runSubscriptions.set(data.id, subscription);
-          result = {
-            live: true,
-            subscription_id: data.id,
-            replay_through_sequence: opened.replay_through_sequence,
-            timeline_version: opened.stream?.timeline_version,
-          };
-        } else result = { live: false };
-      } else if (
-        data.method === 'run.cancel_tool' &&
-        validRunSubscription(data.params) &&
-        typeof data.params.tool_call_id === 'string' &&
-        data.params.tool_call_id.length > 0
-      ) {
-        result = await cancelExtensionPageToolCall(
-          context.descriptor.owner,
-          { id: context.descriptor.page, epoch: context.descriptor.epoch },
-          data.params.group_id,
-          data.params.run_id,
-          data.params.tool_call_id,
-        );
+        result = await context.history.request(data);
       } else if (
         data.method === 'directory.list' &&
         validListing(data.params)
@@ -915,13 +456,6 @@
           include_files: data.params.include_files === true,
           prefix: data.params.prefix ?? null,
         });
-      } else if (
-        data.method === 'run.unsubscribe' &&
-        typeof data.params.id === 'string'
-      ) {
-        runSubscriptions.get(data.params.id)?.close();
-        runSubscriptions.delete(data.params.id);
-        result = {};
       } else if (
         (data.method === 'route.push' || data.method === 'route.replace') &&
         typeof data.params.route === 'string'
@@ -1038,20 +572,14 @@
       } else throw new Error('Extension capability is unavailable');
       post(context, {
         type: 'vbot.extension.result',
-        version: BRIDGE_VERSION,
-        nonce: context.nonce,
-        epoch: context.descriptor.epoch,
-        descriptor: context.descriptor,
+        ...frameEnvelope(context),
         id: data.id,
         result,
       });
     } catch (error) {
       post(context, {
         type: 'vbot.extension.error',
-        version: BRIDGE_VERSION,
-        nonce: context.nonce,
-        epoch: context.descriptor.epoch,
-        descriptor: context.descriptor,
+        ...frameEnvelope(context),
         id: data.id,
         error: error.message,
         ...requestFailure(error, data.method),
@@ -1093,120 +621,11 @@
     if (context.ready) post(context, payload);
   });
 
-  function validChange(change) {
-    return (
-      isPlainObject(change) &&
-      typeof change.resource === 'string' &&
-      change.resource.length > 0 &&
-      Array.isArray(change.ids) &&
-      change.ids.every((id) => typeof id === 'string' && id.length > 0) &&
-      Number.isInteger(change.revision) &&
-      change.revision >= 0
-    );
-  }
-
-  // An invalidation without `owner` refreshes whichever page is open. One
-  // with `owner` reaches only that Extension's page, carrying the records it
-  // changed as `change`; an unusable change degrades to a full refresh.
-  //
-  // While the browser tab is hidden, the frame's invalidations wait: the page
-  // would only refresh what nobody sees. Showing the tab delivers them as one:
-  // the records they all named when they name one resource, else a full
-  // refresh. A reload drops what waited, as the new frame reads everything.
-  function forwardInvalidation(next) {
-    const context = frameContext;
-    if (!context?.ready) return;
-    if (next.serviceResource) {
-      if (
-        next.serviceResource.epoch !== context.descriptor.epoch ||
-        !next.serviceResource.services.some((name) =>
-          context.services.includes(name),
-        )
-      )
-        return;
-    } else if (next.owner != null && next.owner !== context.descriptor.owner)
-      return;
-    const invalidation = {
-      publicResource: next.owner == null,
-      revision: next.revision ?? null,
-      change: validChange(next.change)
-        ? {
-            resource: next.change.resource,
-            ids: next.change.ids,
-            revision: next.change.revision,
-          }
-        : null,
-    };
-    if (document.hidden) {
-      context.heldInvalidation = mergeInvalidations(
-        context.heldInvalidation,
-        invalidation,
-      );
-      return;
-    }
-    postInvalidation(context, invalidation);
-  }
-
-  function postInvalidation(context, { revision, change, publicResource }) {
-    if (!change || !publicResource || change.resource === 'sessions')
-      embeds.refresh();
-    noteExtensionPageInvalidation('change');
-    const message = {
-      type: 'vbot.extension.invalidate',
-      version: BRIDGE_VERSION,
-      nonce: context.nonce,
-      epoch: context.descriptor.epoch,
-      descriptor: context.descriptor,
-      revision,
-    };
-    post(
-      context,
-      change
-        ? {
-            ...message,
-            change,
-            ...(publicResource ? { reason: 'public_resource_changed' } : {}),
-          }
-        : message,
-      change ? message : null,
-    );
-  }
-
-  // Beyond this many records a held change becomes a full refresh.
-  const MAX_HELD_CHANGE_IDS = 1000;
-
-  function mergeInvalidations(held, next) {
-    if (!held) return next;
-    const sameResource =
-      held.change &&
-      next.change &&
-      held.change.resource === next.change.resource &&
-      held.publicResource === next.publicResource;
-    const ids = sameResource
-      ? [...new Set([...held.change.ids, ...next.change.ids])]
-      : [];
-    return {
-      revision: next.revision,
-      publicResource: sameResource && next.publicResource,
-      change:
-        sameResource && ids.length <= MAX_HELD_CHANGE_IDS
-          ? {
-              resource: next.change.resource,
-              ids,
-              revision: Math.max(held.change.revision, next.change.revision),
-            }
-          : null,
-    };
-  }
-
-  function onVisibilityChange() {
-    const context = frameContext;
-    if (document.hidden || !context?.heldInvalidation) return;
-    const held = context.heldInvalidation;
-    context.heldInvalidation = null;
-    postInvalidation(context, held);
-  }
-
+  const { forwardInvalidation, onVisibilityChange } = createPageInvalidations({
+    getContext: () => frameContext,
+    post,
+    refreshEmbeds: () => embeds.refresh(),
+  });
   $effect(() => subscribeInvalidations?.(forwardInvalidation));
 
   onMount(() => {
