@@ -153,6 +153,7 @@ describe('SystemPromptView blocks', () => {
     rpcMock.mockImplementation(async (method, params) =>
       method === 'prompt.set_layout'
         ? {
+            catalog_changed: true,
             layout: blocks.map(({ id, enabled, source }) => ({
               id,
               enabled,

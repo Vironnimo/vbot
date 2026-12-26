@@ -252,7 +252,7 @@ Credential values go only to the dedicated operation and are never added to conn
 
 Scope deep links (`['edit', 'agent:<id>']`) open Edit blocks. Without Agents the place is `[tab, 'default']`. Edit blocks remain mounted across tabs, retaining drafts and expansion state. In an Agent scope, both bundled and edited Default text are inherited. Reset removes an override. A user-created block can be deleted and has no default to reset to. Inspect reads generated block content from the same `prompt.preview` response as the full text (`prompts/block-editing-and-preview.md`).
 
-When `prompt.set_layout` returns different block ids than submitted, reload the list for the same scope. The layout has no editable text. Retain pending edits to surviving blocks by id.
+When `prompt.set_layout` reports `catalog_changed`, reload the list for the same scope. The persisted layout can omit new contributors and has no editable text. Retain pending edits to surviving blocks by id.
 
 `prompt/scope.svelte.js` binds edits and preview to one target. A scope switch clears the previous editor, including confirmations, before loading blocks. A failed load offers Retry without showing stale rows or allowing writes. Even on returning to that scope, late replies cannot update the new editor. An Agent rename keeps the edit target and drafts, remapping the id via `subscribeAgentRenames` before App updates the place. Coverage: `SystemPromptView.scope-and-preview.test.js`.
 

@@ -199,7 +199,8 @@ class PromptBlockCatalog:
         store prunes any entry whose id has no live definition on this write, so a
         reorder never errors on a contributor that vanished. Existing custom blocks
         omitted by the caller are appended. Returns the persisted effective layout
-        as ``[{id, enabled, source}]``.
+        as ``[{id, enabled, source}]``. Flag a mismatch with the submitted
+        catalog even when a new contributor has no persisted layout entry.
         """
         prompt_scope = self._resolve_edit_scope(scope)
         entries = self._parse_layout_payload(layout)
@@ -213,7 +214,10 @@ class PromptBlockCatalog:
         )
         self._block_store.prune_layout(scope_key, entries, known_ids)
         live_entries = [entry for entry in entries if entry.id in known_ids]
-        return {"layout": [self._layout_entry_dict(entry) for entry in live_entries]}
+        return {
+            "layout": [self._layout_entry_dict(entry) for entry in live_entries],
+            "catalog_changed": known_ids != requested_ids,
+        }
 
     def create_block(
         self,

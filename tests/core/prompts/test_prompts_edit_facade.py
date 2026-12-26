@@ -255,6 +255,7 @@ def test_set_layout_persists_order_keeps_user_blocks_and_prunes_inert_ids(
         ("core:tools", True),
     ]
     assert [entry["id"] for entry in result["layout"]] == [entry.id for entry in persisted]
+    assert result["catalog_changed"] is True
 
     # A stale layout payload can omit a custom block added by another editor.
     manager.set_layout([{"id": "core:tools", "enabled": True}])
@@ -262,6 +263,13 @@ def test_set_layout_persists_order_keeps_user_blocks_and_prunes_inert_ids(
         ("core:tools", True),
         ("user:note", True),
     ]
+
+    # A newly available contributor is absent from the saved layout until
+    # the editor lists it and explicitly submits it.
+    layout = [{"id": block["id"], "enabled": block["enabled"]} for block in manager.list_blocks()]
+    partial = [entry for entry in layout if entry["id"] != "core:skills"]
+    assert manager.set_layout(partial)["catalog_changed"] is True
+    assert manager.set_layout(layout)["catalog_changed"] is False
 
 
 def test_layouts_holding_case_variant_custom_blocks_keep_every_entry(tmp_path: Path) -> None:

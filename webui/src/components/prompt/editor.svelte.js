@@ -370,12 +370,9 @@ export function createPromptEditor(context) {
     try {
       const result = await setPromptLayout(context.scopedParams({ layout }));
       if (context.editTarget !== target) return;
-      // The server prunes vanished blocks and appends omitted custom blocks.
-      // Only a fresh list has their editable text and inheritance metadata.
-      if (
-        result.layout.length !== layout.length ||
-        result.layout.some(({ id }, index) => id !== layout[index].id)
-      ) {
+      // The persisted layout can omit new contributors. Only a fresh list
+      // has all live blocks, editable text and inheritance metadata.
+      if (result.catalog_changed) {
         await context.reloadBlocks();
       } else {
         context.schedulePreviewRefresh();
