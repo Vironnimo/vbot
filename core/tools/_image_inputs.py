@@ -598,6 +598,18 @@ async def _check_local(
         if similar is not None:
             missing.append((index, items[index], similar))
     if missing:
+        # A later input can outlive the grant that exposed an earlier suggestion.
+        # Check every candidate against the same final boundary, without prompting.
+        await context.revalidate_permissions()
+        boundary = context.permissions
+        if boundary.restricted:
+            for _, _, suggestions in missing:
+                suggestions[:] = [
+                    path
+                    for path in suggestions
+                    if await _INPUT_CHECKS.for_owner(path).run(boundary.check_path, path, "read")
+                    is None
+                ]
         raise UnusableImageError(
             "image_not_found", _missing_message(items, missing, field, cwd, single)
         )
