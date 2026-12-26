@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import threading
 import time
@@ -372,6 +373,31 @@ def _log_slow_extension_handler(
 HANDLER_FAILED = object()
 
 
+def _guard_current_handler(
+    handler: Callable[..., Any], current: Callable[[], bool]
+) -> Callable[..., Any]:
+    """Check registration at invocation, including after worker admission waits.
+
+    A running handler may finish; one waiting behind another callback or for a
+    worker must not start after its registration has been removed.
+    """
+    if inspect.iscoroutinefunction(handler):
+
+        async def asynchronous(*args: Any, **kwargs: Any) -> Any:
+            if not current():
+                return HANDLER_FAILED
+            return await handler(*args, **kwargs)
+
+        return asynchronous
+
+    def synchronous(*args: Any, **kwargs: Any) -> Any:
+        if not current():
+            return HANDLER_FAILED
+        return handler(*args, **kwargs)
+
+    return synchronous
+
+
 async def invoke_lifecycle_fail_open(
     phase: str, extension_name: str, handler: LifecycleHandler
 ) -> None:
@@ -481,3 +507,29 @@ async def invoke_hook_fail_open(
             handler_kind=event,
             started_at=started_at,
         )
+
+
+async def invoke_config_change(
+    name: str,
+    handler: Callable[..., Any],
+    previous: dict[str, Any],
+    current: dict[str, Any],
+    available: Callable[[], bool],
+) -> None:
+    """Recheck the live declaration on the handler's own worker or Event Loop."""
+    if inspect.iscoroutinefunction(handler):
+
+        async def invoke_async() -> None:
+            if available():
+                await handler(copy.deepcopy(previous), copy.deepcopy(current))
+
+        invoke: Callable[[], Any] = invoke_async
+    else:
+
+        def invoke_sync() -> Any:
+            if available():
+                return handler(copy.deepcopy(previous), copy.deepcopy(current))
+            return None
+
+        invoke = invoke_sync
+    await invoke_lifecycle_fail_open("config change", name, invoke)
