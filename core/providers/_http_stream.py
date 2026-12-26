@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import httpx
 
@@ -17,9 +17,6 @@ from core.providers.errors import (
 from core.utils.retry import (
     stream_packet_received,
 )
-
-if TYPE_CHECKING:
-    pass
 
 
 @dataclass(frozen=True)

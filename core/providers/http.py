@@ -14,7 +14,7 @@ import math
 from collections.abc import Callable, Mapping
 from compression import zstd
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 import httpx
 
@@ -57,9 +57,6 @@ from core.providers.errors import (
 )
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
-
-if TYPE_CHECKING:
-    pass
 
 _LOGGER = get_logger("providers.http")
 
