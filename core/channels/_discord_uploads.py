@@ -36,11 +36,9 @@ class DiscordUploads:
     def _destination(target: Any) -> tuple[int, int]:
         guild = getattr(target, "guild", None)
         limit = getattr(guild, "filesize_limit", None)
-        # discord.py derives this value from a bundled boost-tier table; older
-        # versions still report 10 MiB for tiers whose standard is now 20 MiB.
         if type(limit) is not int:
             limit = _DEFAULT_FILE_LIMIT
-        return (guild or target).id, min(max(limit, _DEFAULT_FILE_LIMIT), _REQUEST_FILE_BUDGET)
+        return (guild or target).id, limit
 
     def learned_budget(self, target: Any, size: int) -> int | None:
         key, advertised = self._destination(target)
@@ -55,7 +53,10 @@ class DiscordUploads:
 
     def fallback_budget(self, target: Any, rejected_size: int) -> int:
         _, advertised = self._destination(target)
-        return advertised if rejected_size > advertised else max(1, rejected_size // 2)
+        # The SDK tier table can lag the standard limit. Clamp the copy budget
+        # only, so even a tier change below the floor expires the cached fit.
+        budget = min(max(advertised, _DEFAULT_FILE_LIMIT), _REQUEST_FILE_BUDGET)
+        return budget if rejected_size > budget else max(1, rejected_size // 2)
 
     def remember(self, target: Any, rejected_size: int, budget: int) -> None:
         key, advertised = self._destination(target)

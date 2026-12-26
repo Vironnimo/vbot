@@ -131,7 +131,8 @@ async def test_stop_drains_backfill_and_waiting_gateway_callbacks(tmp_path: Path
             await release_history.wait()
         except asyncio.CancelledError:
             history_cancelled.set()
-            raise
+            # A transport can finish a read normally after receiving cancellation.
+            return
         if False:
             yield None
 
@@ -504,11 +505,21 @@ async def test_unavailable_command_reports_why_on_discord(
 
 
 @pytest.mark.asyncio
-async def test_thread_inherits_parent_allowlist_and_uses_own_session(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cached", [True, False])
+async def test_thread_inherits_parent_allowlist_and_uses_own_session(
+    tmp_path: Path, cached: bool
+) -> None:
     thread = FakeChannel(101, guild=SimpleNamespace(id=1), parent_id=100)
     h = make_adapter(tmp_path, target=thread, allowed_chat_ids=[100], response_mode="all")
+    message = make_message(thread, message_id=201, author_id=50, content="thread message")
+    if not cached:
+        message.channel = SimpleNamespace(id=101, guild_id=1)
+        message.guild = None
+        h.client._channels.clear()
+        h.client.fetch_channel.side_effect = None
+        h.client.fetch_channel.return_value = thread
 
-    await h.receive(make_message(thread, message_id=201, author_id=50, content="thread message"))
+    await h.receive(message)
     await h.drain()
 
     metadata = h.sessions.get_metadata(session_address(101))
@@ -517,6 +528,60 @@ async def test_thread_inherits_parent_allowlist_and_uses_own_session(tmp_path: P
     # Group roles are scoped to the parent Discord channel, not to the thread.
     assert h.access.participants == {"100": {"50": "Alice"}}
     await h.adapter.stop()
+
+
+@pytest.mark.asyncio
+async def test_uncached_guild_channel_never_routes_as_a_dm(tmp_path: Path) -> None:
+    channel = FakeChannel(100, guild=SimpleNamespace(id=1))
+    h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
+    message = make_message(channel, message_id=201, author_id=50, content="ordinary group post")
+    message.channel = SimpleNamespace(id=100, guild_id=1)
+    message.guild = None
+    try:
+        await h.receive(message)
+        assert h.access.participants == {"100": {"50": "Alice"}}
+        h.client._channels.clear()
+        message.content = "hello <@999>"
+        message.mentions = [BOT_MENTION]
+        await h.receive(message)
+        h.client.fetch_channel.assert_awaited_once_with(100)
+        h.reserve_waiting_work.assert_not_called()
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
+async def test_uncached_group_quote_checks_sensitive_descriptions_before_download(
+    tmp_path: Path,
+) -> None:
+    channel = FakeChannel(100, guild=SimpleNamespace(id=1))
+    h = make_adapter(
+        tmp_path, target=channel, allowed_chat_ids=[100], attachment_store=AttachmentStore(tmp_path)
+    )
+    key = "ghp_" + ("AbCdEf0123456789" * 3)[:36]
+    file = FakeAttachment(300, "plan.txt", b"plan", description=key)
+    original = make_message(
+        channel, message_id=199, author_id=77, content="Plan", attachments=[file]
+    )
+    original.channel = SimpleNamespace(id=100, guild_id=1)
+    original.guild = None
+    try:
+        await h.receive(
+            make_message(
+                channel,
+                message_id=200,
+                author_id=50,
+                content="Check <@999>",
+                mentions=[BOT_MENTION],
+                reference=SimpleNamespace(resolved=original, message_id=199),
+            )
+        )
+        await h.drain()
+        file.read.assert_not_awaited()
+        h.trigger.assert_not_awaited()
+        channel.fetch_message.assert_awaited_once_with(199)
+    finally:
+        await h.adapter.stop()
 
 
 @pytest.mark.asyncio
