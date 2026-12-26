@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.extensions import ExtensionAPI
 from core.extensions.operations import PENDING_INPUTS_RESOURCE, ExtensionHost
+from core.secrets import credential_name_key
 from core.secrets.agent_secrets import EMPTY_MASKER
 from core.storage import SettingsConflictError
 from core.tools._programmatic_results import result_too_large
@@ -1253,14 +1254,18 @@ class MCPService:
         rejected = self.store.rejected_ids if self.store is not None else set()
         return self.connections.keys() | rejected
 
-    def _check_import_credentials(self, names: Iterable[str]) -> None:
-        """Refuse generated names that would share another connection's credential."""
-        used = {name for config in self.connections.values() for name in _credential_names(config)}
+    def _check_import_credentials(
+        self, generated: Iterable[str], *, references: Iterable[str] = ()
+    ) -> None:
+        """Only explicit references may share a credential."""
+        used = _connection_credential_keys(self.connections.values())
+        used.update(credential_name_key(name) for name in references)
         host = self._host()
-        for name in names:
-            if name in used or host.resolve_credential(name):
+        for name in generated:
+            key = credential_name_key(name)
+            if key in used or host.resolve_credential(name):
                 raise _import_credential_conflict(name)
-            used.add(name)
+            used.add(key)
 
     async def _rollback_import_credentials(
         self, written: dict[str, str], *, check_saved: bool
@@ -1280,10 +1285,10 @@ class MCPService:
                     type(error).__name__,
                 )
                 return
-        used = {name for config in records.values() for name in _credential_names(config)}
+        used = _connection_credential_keys(records.values())
         for name, secret in written.items():
             try:
-                if name not in used:
+                if credential_name_key(name) not in used:
                     await self._host().set_credential_async(name, "", expected=secret)
             except Exception as error:
                 self.api.logger.warning(
@@ -1394,6 +1399,10 @@ class MCPService:
         finally:
             if not self._closing:
                 self.api.operations.replace_tools(identifier, [])
+
+
+def _connection_credential_keys(configs: Iterable[dict[str, Any]]) -> set[str]:
+    return {credential_name_key(name) for config in configs for name in _credential_names(config)}
 
 
 def _import_credential_conflict(name: str) -> ValueError:
