@@ -167,6 +167,8 @@ export function rebaseDraft(
  * @param {(params: object) => Promise<object>} params.submit - Sends the
  *   sections plus `base` and resolves to the saved Settings.
  * @param {() => Promise<object>} params.reload - Re-reads saved Settings after a conflict.
+ * @param {() => void} [params.onConflict] - Called when adoption replaces a
+ *   conflicting local edit, including during lost-reply recovery.
  * @param {number} [params.leafDepth] - Draft depth at which a value merges as
  *   a whole (see `rebaseDraft`).
  */
@@ -178,6 +180,7 @@ export function createSettingsDraft({
   toPayload,
   submit,
   reload,
+  onConflict,
   leafDepth = Infinity,
   recoverOnReconnect = false,
 }) {
@@ -214,6 +217,7 @@ export function createSettingsDraft({
     });
     origin = saved;
     replaceDraft(value);
+    if (conflicts.length) onConflict?.();
     return conflicts.length > 0;
   }
 

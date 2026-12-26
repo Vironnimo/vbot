@@ -58,6 +58,7 @@
       reloaded = true;
       return claudeProvider(await getSettings());
     },
+    onConflict: () => onConflict?.(),
     recoverOnReconnect: automatic,
   });
 
@@ -95,10 +96,7 @@
     if (current === observedPath) return;
     observedPath = current;
     untrack(() => {
-      if (draft.adopt(provider)) {
-        onConflict?.();
-        error = t('settings.saveConflict');
-      }
+      if (draft.adopt(provider)) error = t('settings.saveConflict');
       baseline = current;
     });
   });

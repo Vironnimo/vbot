@@ -11,6 +11,7 @@ import {
 import { init, t } from '../../lib/i18n.js';
 import { CLAUDE_CODE_LOGIN_CONTEXT } from '../../lib/claudeCodeLogin.js';
 import { SETTINGS_CONFLICT_CODE } from '../../lib/settingsSave.js';
+import { ApiClientError, RPC_ERROR_NETWORK } from '../../lib/apiErrors.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 import { rpcBackedApiMock } from './apiMock.support.js';
 
@@ -58,6 +59,7 @@ describe('SettingsProvidersPanel', () => {
     }
     document.body.innerHTML = '';
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   it('opens key verification for the newly saved Custom Provider without waiting for catalog publication', async () => {
@@ -803,6 +805,7 @@ describe('SettingsProvidersPanel', () => {
   );
 
   it('keeps unchecked external setup editable and localizes readiness', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const writes = [];
     rpcMock.mockImplementation(async (method, params) => {
       if (method === 'settings.get')
@@ -906,8 +909,8 @@ describe('SettingsProvidersPanel', () => {
     // A prior acknowledgement must not roll back the following successful save.
     expect(executable.value).toBe('C:/native/unsaved.exe');
 
-    const retry = () => {
-      executable.value = 'C:/native/retry.exe';
+    const retry = (value = 'C:/native/retry.exe') => {
+      executable.value = value;
       executable.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
       findButton('Save').click();
@@ -942,6 +945,19 @@ describe('SettingsProvidersPanel', () => {
     writes[5].resolve();
     await waitForCondition(settled);
     expect(executable.value).toBe('C:/native/retry.exe');
+
+    // A lost reply can reveal the same conflict only during reconciliation.
+    retry('C:/native/offline.exe');
+    await waitForCondition(() => writes.length === 7);
+    writes[6].reject(new ApiClientError(RPC_ERROR_NETWORK, 'lost reply'));
+    await waitForCondition(() => settled() && findButton('Save'));
+    findButton('Save').click();
+    await waitForCondition(() => executable.value === 'C:/other/claude.exe');
+    expect(document.body.textContent).toContain(t('settings.saveConflict'));
+    const beforeFocus = checks();
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(checks()).toBe(beforeFocus);
   });
 
   it('adds a fresh keyless local provider through Add provider', async () => {
