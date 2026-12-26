@@ -11,8 +11,9 @@ from core.extensions.databases import Database
 from core.utils.timestamps import canonical_timestamp, parse_timestamp, utc_now_timestamp
 
 from ._job_agent_text import build_job_run_message
-from ._jobs_store import _change_run, _dump, _error, _get_run
+from ._jobs_store import _change_run, _get_run
 from ._native_agent_text import _data
+from ._native_records import _dump, _error
 
 type Json = dict[str, Any]
 

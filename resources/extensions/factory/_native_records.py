@@ -1,7 +1,7 @@
-"""Shared native record persistence and structural validation.
+"""Shared Factory persistence helpers and native record validation.
 
-Actor authority is established by the service; this owner validates references,
-revisions, execution epochs and the lifecycle facts that must commit together.
+The service establishes actor authority. This module validates references and
+revisions and records lifecycle events in the same transaction as the change.
 """
 
 from __future__ import annotations
@@ -17,10 +17,6 @@ from core.utils.timestamps import utc_now_timestamp
 
 type Json = dict[str, Any]
 
-TASK_STATES = frozenset(
-    {"backlog", "ready", "working", "blocked", "paused", "review", "done", "cancelled"}
-)
-FINAL_TASK_STATES = frozenset({"done", "cancelled"})
 _TABLES = {
     "factory": ("native_factories", ("project_id", "state")),
     "member": ("native_members", ("factory_id", "agent_id", "state")),
@@ -52,7 +48,6 @@ def _new_id(connection: sqlite3.Connection, prefix: str) -> str:
     table, column = {
         "fac": ("native_factories", "id"),
         "fmb": ("native_members", "id"),
-        "ftk": ("native_tasks", "id"),
         "ftp": ("native_topics", "id"),
         "fpt": ("native_posts", "id"),
         "fex": ("native_executions", "id"),
@@ -171,15 +166,9 @@ def _insert(connection: sqlite3.Connection, kind: str, record: Json, actor: str)
     return value
 
 
-def _revision(
-    record: Json, expected_revision: int | None, expected_epoch: int | None = None
-) -> None:
+def _revision(record: Json, expected_revision: int | None) -> None:
     if expected_revision is not None and expected_revision != record["revision"]:
         raise _error("revision_conflict", "The record changed elsewhere. Refresh before saving.")
-    if expected_epoch is not None and expected_epoch != record.get("epoch"):
-        raise _error(
-            "stale_execution", "This execution no longer owns the task. Refresh its assignment."
-        )
 
 
 def _save(
@@ -245,111 +234,6 @@ def _ids(value: Any, field: str, maximum: int = 100) -> list[str]:
     ):
         raise _error("invalid_field", f"{field} must contain at most {maximum} exact ids.")
     return sorted(set(value))
-
-
-def _task_links(connection: sqlite3.Connection, record: Json, previous: Json | None = None) -> None:
-    """Validate the proposed hierarchy and dependency graph before writing."""
-    task_id, factory_id = record["id"], record["factory_id"]
-    parent_id = record["parent_id"]
-    visited = {task_id}
-    while parent_id:
-        if parent_id in visited:
-            raise _error("task_cycle", "A task cannot be its own ancestor.")
-        visited.add(parent_id)
-        parent = _get(connection, "task", parent_id)
-        if parent["factory_id"] != factory_id:
-            raise _error("factory_mismatch", "Parent tasks must belong to the same Factory.")
-        if (
-            parent["id"] == record["parent_id"]
-            and parent["state"] in {"done", "review"}
-            and (previous is None or previous["parent_id"] != record["parent_id"])
-        ):
-            raise _error(
-                "parent_finished", "Reopen the parent before adding unfinished child work."
-            )
-        parent_id = parent["parent_id"]
-    dependencies = _ids(record["dependencies"], "dependencies")
-    for dependency_id in dependencies:
-        dependency = _get(connection, "task", dependency_id)
-        if dependency["factory_id"] != factory_id:
-            raise _error("factory_mismatch", "Dependencies must belong to the same Factory.")
-        if dependency_id == task_id:
-            raise _error("task_cycle", "A task cannot depend on itself.")
-        cycle = connection.execute(
-            "WITH RECURSIVE reachable(id) AS (SELECT ? UNION SELECT d.dependency_id "
-            "FROM native_task_dependencies d JOIN reachable r ON d.task_id = r.id) "
-            "SELECT 1 FROM reachable WHERE id = ? LIMIT 1",
-            (dependency_id, task_id),
-        ).fetchone()
-        if cycle:
-            raise _error("task_cycle", "Task dependencies must not form a cycle.")
-    if record["assignee_id"]:
-        _member(
-            connection,
-            factory_id,
-            record["assignee_id"],
-            active=previous is None or previous["assignee_id"] != record["assignee_id"],
-        )
-    if record.get("reviewer_id"):
-        _member(
-            connection,
-            factory_id,
-            record["reviewer_id"],
-            active=previous is None or previous.get("reviewer_id") != record["reviewer_id"],
-        )
-    # Completion waits both for explicit prerequisites and child tasks. Check
-    # their combined graph: an individually acyclic hierarchy/dependency graph
-    # can otherwise deadlock when a child depends on its parent.
-    added_edges = [(task_id, dependency) for dependency in dependencies]
-    if record["parent_id"]:
-        added_edges.append((record["parent_id"], task_id))
-    additions = "".join(" UNION SELECT ?, ?" for _ in added_edges)
-    parameters: list[Any] = [task_id, task_id]
-    for source, target in added_edges:
-        parameters.extend((source, target))
-    parameters.extend((task_id, task_id))
-    cycle = connection.execute(
-        "WITH RECURSIVE edges(source, target) AS ("
-        "SELECT task_id, dependency_id FROM native_task_dependencies WHERE task_id != ? "
-        "UNION SELECT parent_id, id FROM native_tasks WHERE parent_id != '' AND id != ?"
-        + additions
-        + "), reachable(id) AS (SELECT target FROM edges WHERE source = ? "
-        "UNION SELECT e.target FROM edges e JOIN reachable r ON e.source = r.id) "
-        "SELECT 1 FROM reachable WHERE id = ? LIMIT 1",
-        parameters,
-    ).fetchone()
-    if cycle:
-        raise _error("task_cycle", "Task prerequisites and child completion must not form a cycle.")
-
-
-def _write_dependencies(connection: sqlite3.Connection, record: Json) -> None:
-    connection.execute("DELETE FROM native_task_dependencies WHERE task_id = ?", (record["id"],))
-    connection.executemany(
-        "INSERT INTO native_task_dependencies (task_id, dependency_id) VALUES (?, ?)",
-        [(record["id"], item) for item in record["dependencies"]],
-    )
-
-
-def _completion_ready(connection: sqlite3.Connection, task: Json) -> None:
-    if not task["assignee_id"]:
-        raise _error("unassigned_task", "Assign a responsible member before completing this task.")
-    unfinished = connection.execute(
-        "SELECT id FROM native_tasks WHERE parent_id = ? AND state != 'done' LIMIT 1", (task["id"],)
-    ).fetchone()
-    if unfinished:
-        raise _error(
-            "children_unfinished",
-            "Complete the required child tasks before completing their parent.",
-        )
-    unfinished = connection.execute(
-        "SELECT d.dependency_id FROM native_task_dependencies d JOIN native_tasks t "
-        "ON t.id = d.dependency_id WHERE d.task_id = ? AND t.state != 'done' LIMIT 1",
-        (task["id"],),
-    ).fetchone()
-    if unfinished:
-        raise _error(
-            "dependencies_unfinished", "Complete the prerequisites before completing this task."
-        )
 
 
 class NativeRecordStore:

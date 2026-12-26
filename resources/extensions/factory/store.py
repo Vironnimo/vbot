@@ -17,15 +17,14 @@ from ._board_schema import SCHEMA_SQL as BOARD_SCHEMA_SQL
 from ._jobs_schema import ATTEMPT_MIGRATION
 from ._jobs_schema import SCHEMA_SQL as JOBS_SCHEMA_SQL
 from ._jobs_store import MAX_WEBHOOK_RUNS, FactoryJobsStore, receipt_position
+from ._native_records import _dump
 from ._native_schema import SCHEMA_SQL as NATIVE_SCHEMA_SQL
 from ._native_store import NativeFactoryStore
 from ._returns import SCHEMA_SQL as RETURNS_SCHEMA_SQL
 
 type Json = dict[str, Any]
 
-STATES = frozenset({"proposal", "queued", "working", "waiting", "done", "discarded"})
 FINAL_STATES = frozenset({"done", "discarded"})
-ORIGINS = frozenset({"operator", "user", "automation", "agent", "trigger", "workflow"})
 #: Version of a Card's runtime: per-step execution state.
 RUNTIME_VERSION = 2
 DATABASE_NAME = "factory"
@@ -83,61 +82,6 @@ CREATE INDEX comments_card ON comments(card_id, id);
 SCHEMA_SQL += NATIVE_SCHEMA_SQL
 SCHEMA_SQL += JOBS_SCHEMA_SQL
 SCHEMA_SQL += ASSIGNMENTS_SCHEMA_SQL + RETURNS_SCHEMA_SQL + BOARD_SCHEMA_SQL
-
-_OUTPUT_FIELDS = (
-    "stage_id",
-    "stage_name",
-    "kind",
-    "lane",
-    "pass",
-    "participant_id",
-    "summary",
-    "result",
-    "checks",
-    "branch",
-    "base",
-    "base_sha",
-    "head_sha",
-    "verdict",
-    "recommendation",
-    "findings_json",
-    "target",
-)
-_OUTPUT_COLUMNS = ("id", *_OUTPUT_FIELDS, "created_at")
-
-
-def _output(row: sqlite3.Row) -> Json:
-    """One recorded output: ``work`` hands in a result, ``changes`` sends work back.
-
-    Rows from the stage model recorded reviews as verdicts; an approval reads as
-    the reviewer's hand-in and requested changes as a send-back.
-    """
-    value = dict(row)
-    kind = value["kind"]
-    result = value["result"]
-    if kind not in {"work", "changes"}:
-        if value["verdict"] == "changes_requested":
-            kind = "changes"
-        else:
-            kind, result = "work", value["recommendation"]
-    return {
-        "id": value["id"],
-        "step": value["stage_id"],
-        "step_name": value["stage_name"],
-        "kind": kind,
-        "pass": value["pass"],
-        "participant_id": value["participant_id"],
-        "summary": value["summary"],
-        "result": result,
-        "branch": value["branch"],
-        "findings": json.loads(value["findings_json"]),
-        "target": value["target"],
-        "created_at": value["created_at"],
-    }
-
-
-def _dump(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 def _short_id(prefix: str) -> str:
