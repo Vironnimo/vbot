@@ -118,8 +118,6 @@ class _PairingWait:
     label: str | None
     open_session: SessionLink | None
     location: str | None
-    # The connection screen shows the code; failures are shown there too.
-    on_screen: bool
     stop: threading.Event = field(default_factory=threading.Event)
 
 

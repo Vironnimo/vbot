@@ -45,13 +45,25 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from desktop import connection_types as state
 from desktop import servers
+from desktop._connection_attempts import (
+    DESKTOP_SESSION_QUERY_PARAM,
+    SIGN_IN_LANDING_SECONDS,
+    ConnectionAttempts,
+    build_target,
+)
+from desktop._connection_attempts import (
+    OPEN_AGENT_QUERY_PARAM as OPEN_AGENT_QUERY_PARAM,
+)
+from desktop._connection_attempts import (
+    OPEN_SESSION_QUERY_PARAM as OPEN_SESSION_QUERY_PARAM,
+)
 from desktop._windows import url_origin
-from desktop.access import TICKET_PATH_PREFIX, AccessFailure, ServerAccess
+from desktop.access import TICKET_PATH_PREFIX, ServerAccess
 from desktop.connection_screen import (
     STATUS_PAIRING_DENIED,
     STATUS_PAIRING_EXPIRED,
@@ -59,28 +71,19 @@ from desktop.connection_screen import (
     STATUS_SIGN_IN_FAILED,
     STATUS_SWITCH_CANCELLED,
     PairingOffer,
-    PairingView,
     build_connection_html,
 )
 from desktop.probe import (
-    ACCESS_MODE_AUTHENTICATED,
-    ACCESSOR_QUERY_PARAM,
-    PROBE_INVALID_TARGET,
     PROBE_SERVER_UNREACHABLE,
     PROBE_WEBUI_AVAILABLE,
     DesktopProbeResult,
     DesktopTarget,
-    probe_target,
 )
 from desktop.server_address import ServerAddress, parse_server_address
 from desktop.window import SessionLink
 
 logger = logging.getLogger("vbot.desktop.connection")
 
-DESKTOP_SESSION_QUERY_PARAM = "desktop_session"
-# The WebUI opens this Session once it has loaded and removes both parameters.
-OPEN_AGENT_QUERY_PARAM = "open_agent"
-OPEN_SESSION_QUERY_PARAM = "open_session"
 LAUNCH_WAIT_SECONDS = 60.0
 """How long the launch connect keeps trying a server that is unreachable."""
 LAUNCH_RETRY_SECONDS = 0.25
@@ -89,8 +92,6 @@ LAUNCH_RETRY_SECONDS = 0.25
 A loopback attempt fails within 0.2 s (``LOOPBACK_CONNECT_TIMEOUT_SECONDS``), so a
 short interval lets the window connect soon after a starting server answers.
 """
-SIGN_IN_LANDING_SECONDS = 60.0
-"""How long a window sign-in may take to land: a login ticket's validity."""
 # close() waits this long for a background connect step to stop. It never
 # touches the window once ended, so a longer request in flight may finish on its own.
 _CLOSE_JOIN_SECONDS = 1.0
@@ -122,13 +123,12 @@ class ConnectionController:
     ) -> None:
         self._settings_file = settings_file
         self._window = window
-        self._probe = probe
         self._access = access
         self._clock = clock
         # WebView2 reuses this persistent profile across Desktop restarts. A
         # launch-specific document URL prevents a previously cached SPA entry
         # from selecting an obsolete content-hashed asset bundle after an update.
-        self._desktop_session_id = uuid4().hex
+        self._attempts = ConnectionAttempts(uuid4().hex, access, probe, clock)
         # Notified with the base WebUI URL on every successful connect, so the
         # voice worker follows the window's active server (wired to the bridge in
         # the launcher — the controller stays decoupled from the voice stack).
@@ -318,7 +318,7 @@ class ConnectionController:
         """
 
         launch = state._LaunchConnect(
-            target=self._build_target(host, port),
+            target=build_target(host, port),
             label=label,
             open_session=open_session,
             location=location,
@@ -335,7 +335,7 @@ class ConnectionController:
                 return DesktopProbeResult(STATUS_SWITCH_CANCELLED, launch.target)
             self._end_pending_locked()
             self._pending = launch
-        attempt = self._attempt(launch.target, self._app_path(launch.open_session))
+        attempt = self._attempts.connect(launch.target, launch.open_session)
         with self._lock:
             if self._pending is not launch:
                 return attempt.result
@@ -400,8 +400,8 @@ class ConnectionController:
         """
 
         with self._user_choice() as (revision, _):
-            target = self._build_target(host, port)
-            attempt = self._attempt(target, self._app_path(None))
+            target = build_target(host, port)
+            attempt = self._attempts.connect(target, None)
             with self._lock:
                 if (
                     self._closed
@@ -429,43 +429,13 @@ class ConnectionController:
         """
 
         with self._user_choice() as (revision, offer):
-            target = self._build_target(host, port)
-            address = target.address
-            if address is None or self._access is None:
-                return state._failed(
-                    DesktopProbeResult(PROBE_INVALID_TARGET, target), PROBE_INVALID_TARGET
-                )
-            result = DesktopProbeResult(PROBE_WEBUI_AVAILABLE, target, ACCESS_MODE_AUTHENTICATED)
-            if offer is not None and offer.target.address != address:
-                offer = None
-            try:
-                request = self._access.start_pairing(address, name)
-            except AccessFailure as exc:
-                logger.warning("Desktop pairing with %s failed to start (%s)", address.display, exc)
-                return state._failed(result, exc.error_code)
-            view = PairingView(
-                code=request.code, server=address.display, origin=address.origin, target=target
-            )
-            logger.info("Desktop waiting for %s to approve its pairing", address.display)
-            wait = state._PairingWait(
-                request,
-                target,
-                offer.label if offer is not None else None,
-                offer.open_session if offer is not None else None,
-                offer.location if offer is not None else None,
-                on_screen=True,
-            )
-            with self._lock:
-                if self._closed or revision != self._connect_revision:
-                    return state._failed(result, STATUS_SWITCH_CANCELLED)
-                self._wait_for_pairing_locked(wait)
-            return state.PreparedConnection(
-                result=result,
-                failure=STATUS_PAIRING_REQUIRED,
-                error_title=view.title,
-                error_body=view.body,
-                pairing=view,
-            )
+            prepared, wait = self._attempts.request_pairing(build_target(host, port), name, offer)
+            if wait is not None:
+                with self._lock:
+                    if self._closed or revision != self._connect_revision:
+                        return state._failed(prepared.result, STATUS_SWITCH_CANCELLED)
+                    self._wait_for_pairing_locked(wait)
+            return prepared
 
     def cancel_pairing(self) -> bool:
         """End a pairing waiting for approval; reports whether one was waiting.
@@ -546,7 +516,7 @@ class ConnectionController:
                 step = "refused"
             elif self._clock() > landing.expires_at or parse_qs(parts.query).get(
                 DESKTOP_SESSION_QUERY_PARAM
-            ) == [self._desktop_session_id]:
+            ) == [self._attempts.session_id]:
                 return
             else:
                 step = "app"
@@ -570,74 +540,12 @@ class ConnectionController:
         if thread is not None and thread is not threading.current_thread():
             thread.join(_CLOSE_JOIN_SECONDS)
 
-    def is_active_server(self, host: str, port: Any) -> bool:
-        """Whether ``host:port`` (or an ``https://`` address) is the window's server."""
-
-        try:
-            origin = parse_server_address(host, port).origin
-        except ValueError:
-            return False
-        with self._window_lock:
-            return self._active_address is not None and self._active_address.origin == origin
-
     def show_connection_screen(self) -> None:
         """Render the connection screen with no inline error."""
 
         self._show_connection_screen(probe_result=None)
 
     # -- Internal ------------------------------------------------------------
-
-    def _build_target(self, host: Any, port: Any) -> DesktopTarget:
-        """Validate host/port into a :class:`DesktopTarget`, carrying any error.
-
-        Invalid values are folded into ``configuration_error`` so the probe
-        classifies them as an invalid target and the UI can keep the attempted
-        values visible without a bridge exception.
-        """
-
-        try:
-            address = parse_server_address(host, port)
-        except ValueError as exc:
-            return DesktopTarget(
-                host=str(host or ""),
-                port=_display_port(port),
-                url="",
-                configuration_error=str(exc),
-            )
-        return DesktopTarget.for_address(address)
-
-    def _attempt(self, target: DesktopTarget, landing: str, *, pair: bool = True) -> state._Attempt:
-        """Probe the target; sign in when its server is in the access mode ``authenticated``.
-
-        The sign-in's ticket lands on ``landing`` (:meth:`_app_path`). Without a
-        credential the attempt says the server needs pairing, unless ``pair`` is
-        false (a sign-in right after an approved pairing must not pair again).
-        """
-
-        address = target.address
-        with (
-            self._access.client(address)
-            if self._probe is None and self._access is not None and address is not None
-            else nullcontext(None)
-        ) as client:
-            result = self._probe(target) if self._probe else probe_target(target, client=client)
-            if (
-                self._access is None
-                or address is None
-                or result.status != PROBE_WEBUI_AVAILABLE
-                or result.access_mode != ACCESS_MODE_AUTHENTICATED
-            ):
-                return state._Attempt(result)
-            sign_in = self._access.sign_in(address, landing, client=client)
-        if sign_in.ticket_path is not None:
-            return state._Attempt(result, ticket_path=sign_in.ticket_path)
-        if sign_in.error_code is not None:
-            return state._Attempt(result, failure=sign_in.error_code)
-        if not sign_in.pairing_required:
-            return state._Attempt(result)
-        if not pair:
-            return state._Attempt(result, failure=STATUS_SIGN_IN_FAILED)
-        return state._Attempt(result, pair=True)
 
     def _keep_trying(self, launch: state._LaunchConnect) -> None:
         """Try the launch target again until it answers, the deadline passes or it ends."""
@@ -651,7 +559,7 @@ class ConnectionController:
                 max(0.0, attempt_started + LAUNCH_RETRY_SECONDS - self._clock())
             ):
                 attempt_started = self._clock()
-                attempt = self._attempt(launch.target, self._app_path(launch.open_session))
+                attempt = self._attempts.connect(launch.target, launch.open_session)
                 with self._lock:
                     if self._pending is not launch:
                         return
@@ -709,7 +617,7 @@ class ConnectionController:
             if wait.stop.is_set():
                 return
             attempt = (
-                self._attempt(wait.target, self._app_path(wait.open_session), pair=False)
+                self._attempts.connect(wait.target, wait.open_session, pair=False)
                 if outcome.status == "approved"
                 else None
             )
@@ -732,11 +640,10 @@ class ConnectionController:
                             "Desktop server switch after pairing failed (%s)", type(error).__name__
                         )
                         prepared = state._failed(attempt.result, STATUS_SWITCH_CANCELLED)
-                    if prepared.navigation_url is not None or wait.on_screen:
-                        self._apply(prepared)
+                    self._apply(prepared)
                     return
                 failure = _PAIRING_FAILURES.get(outcome.status, outcome.error_code)
-                if failure is not None and wait.on_screen:
+                if failure is not None:
                     self._show_connection_screen(DesktopProbeResult(failure, wait.target))
         except Exception:
             logger.exception("Desktop pairing with %s stopped unexpectedly", wait.target.display)
@@ -806,39 +713,16 @@ class ConnectionController:
                 offer=offer,
             )
 
-        base = address.url.rstrip("/")
-        # A fragment of the ticket URL stays with the ticket's redirect.
-        fragment = location or ""
-        app_url = f"{base}{self._app_path(open_session)}{fragment}"
-        ticket_url = (
-            None if attempt.ticket_path is None else f"{base}{attempt.ticket_path}{fragment}"
-        )
-        landing = (
-            None
-            if ticket_url is None
-            else state._Landing(
-                address, ticket_url, app_url, self._clock() + SIGN_IN_LANDING_SECONDS
-            )
-        )
+        prepared, landing = self._attempts.navigation(address, attempt, open_session, location)
         if not self._activate(address, landing, document_is_current=document_is_current):
             return state._failed(result, STATUS_SWITCH_CANCELLED)
         logger.info(
             "Desktop connecting to %s%s%s",
             address.display,
-            " (signing in)" if ticket_url is not None else "",
+            " (signing in)" if landing is not None else "",
             waited_note,
         )
-        if ticket_url is None:
-            return state.PreparedConnection(result=result, navigation_url=app_url)
-        return state.PreparedConnection(
-            result=result, navigation_url=state.SIGN_IN_PAGE, ticket_url=ticket_url
-        )
-
-    def _app_path(self, open_session: SessionLink | None) -> str:
-        """The WebUI page the window opens: ``/`` with the Desktop's query parameters."""
-
-        path = _with_accessor_param("/", self._desktop_session_id)
-        return path if open_session is None else _with_session_link(path, open_session)
+        return prepared
 
     def _remember(self, address: ServerAddress, label: str | None) -> None:
         """Remember a server that answered; a connect without a name keeps the saved one."""
@@ -1043,32 +927,3 @@ class ConnectionController:
         if self._window is None:
             raise RuntimeError("ConnectionController has no window attached")
         return self._window
-
-
-def _with_accessor_param(url: str, desktop_session_id: str) -> str:
-    """Mark a Desktop WebUI URL and make its document cache key launch-specific."""
-
-    separator = "&" if "?" in url else "?"
-    return (
-        f"{url}{separator}{ACCESSOR_QUERY_PARAM}&{DESKTOP_SESSION_QUERY_PARAM}={desktop_session_id}"
-    )
-
-
-def _with_session_link(url: str, link: SessionLink) -> str:
-    """Ask the WebUI behind ``url`` to open one Session once it has loaded."""
-
-    separator = "&" if "?" in url else "?"
-    query = urlencode(
-        {OPEN_AGENT_QUERY_PARAM: link.agent, OPEN_SESSION_QUERY_PARAM: link.session},
-        quote_via=quote,
-    )
-    return f"{url}{separator}{query}"
-
-
-def _display_port(value: Any) -> int:
-    """Return a safe form-prefill port for an invalid target."""
-
-    try:
-        return int(value)
-    except TypeError, ValueError, OverflowError:
-        return 0
