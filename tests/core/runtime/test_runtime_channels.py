@@ -170,7 +170,7 @@ def test_runtime_messaging_tools_follow_enabled_channel_platforms(
     try:
         tools = {tool.name for tool in runtime.tools.list_tools()}
         assert tools & {"telegram", "channel_send"} == offered
-        assert runtime.channel_service.has_enabled_channels() is True
+        assert runtime.channel_service.enabled_channel_platforms() == {platform}
         assert runtime.channel_service.has_active_channels() is False
     finally:
         runtime.stop()

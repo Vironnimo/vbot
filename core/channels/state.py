@@ -53,8 +53,8 @@ from core.channels._run_button_bindings import (
     _run_button_binding,
 )
 from core.channels._state_schema import DATABASE_NAME, channel_database_spec
-from core.channels._telegram_inbox import TelegramInbox, offset_cutoff, write_offset
-from core.channels._telegram_messages import telegram_binding_target
+from core.channels._telegram_inbox import TelegramInbox, offset_cutoff
+from core.channels._telegram_messages import _telegram_id, telegram_binding_target
 from core.channels._whatsapp_state import WhatsAppAccountState
 from core.channels.adapter import (
     InboundClaim,
@@ -65,7 +65,6 @@ from core.channels.adapter import (
 )
 from core.channels.config import (
     ChannelConfigError,
-    ChannelError,
     ChannelNotFoundError,
     _normalize_channel_id,
 )
@@ -638,25 +637,6 @@ class ChannelStateStore(_GroupAccess, _ConversationState, _ReplyState):
         if row is None or row[0] != normalized_bot_id or row[2] <= offset_cutoff():
             return 0
         return int(row[1])
-
-    def save_update_offset(self, channel_id: str, bot_id: int, update_id: int) -> None:
-        """Raise the bot's fresh high-water mark; another bot's or an expired mark yields to any."""
-        normalized_id = _normalize_channel_id(channel_id)
-        normalized_bot_id = _telegram_id(bot_id, "Telegram bot id", minimum=1)
-        normalized_update_id = _telegram_id(update_id, "Telegram update id", minimum=0)
-
-        def save(connection: sqlite3.Connection) -> None:
-            _registered_self_user_id(connection, normalized_id)
-            write_offset(connection, normalized_id, normalized_bot_id, normalized_update_id)
-
-        self._database.write(save)
-
-
-def _telegram_id(value: int, name: str, *, minimum: int) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value < 2**63:
-        qualifier = "positive" if minimum > 0 else "non-negative"
-        raise ChannelError(f"{name} must be a {qualifier} integer that fits in 64 bits")
-    return value
 
 
 def _telegram_outbound_target(chat_id: str, thread_id: str | None) -> tuple[str, str | None]:

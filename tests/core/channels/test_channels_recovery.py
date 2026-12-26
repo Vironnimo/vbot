@@ -251,7 +251,7 @@ async def test_a_crashing_adapter_restarts_with_capped_backoff_until_it_recovers
         assert service.failure_reason("tg-assistant") is None
         # Crashes never change the Tool registration, which follows config only.
         assert hook_calls == 0
-        assert service.has_enabled_channels() is True
+        assert service.enabled_channel_platforms() == {"telegram"}
         # The exponent is capped before conversion, even after years offline.
         assert original_delay(1025) == original_delay(1_000_000) == 30.0
         # Every restarted adapter serves the same conversations: queued work and

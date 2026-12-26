@@ -36,6 +36,7 @@ from core.utils.timestamps import format_canonical_timestamp
 from tests.core.channels.channels_test_support import (
     BlockingAdapter,
     DelayedStopAdapter,
+    checkpoint_telegram_update,
     make_config,
     make_service,
     wait_until,
@@ -179,7 +180,7 @@ def test_channel_service_start_degrades_per_channel(tmp_path: Path) -> None:
     try:
         assert [config.id for config in service.list_channels()] == ["tg-orphan", "tg-valid"]
         assert service.has_active_channels() is False
-        assert service.has_enabled_channels() is True
+        assert service.enabled_channel_platforms() == {"telegram"}
         assert service.is_failed("tg-orphan") is True
         assert "assistant" in (service.failure_reason("tg-orphan") or "")
         assert service.is_failed("tg-valid") is False
@@ -225,12 +226,12 @@ async def test_tool_registration_follows_enabled_configs_not_adapter_liveness(
             service._connections, "start_validated_channel", lambda *_args, **_kwargs: None
         )
         await service.create_channel(make_config(enabled=True))
-        assert service.has_enabled_channels() is True
+        assert service.enabled_channel_platforms() == {"telegram"}
         assert service.has_active_channels() is False
         assert published[-1] == {"telegram"}
 
         await service.delete_channel("tg-assistant")
-        assert service.has_enabled_channels() is False
+        assert not service.enabled_channel_platforms()
         assert published[-1] == set()
     finally:
         await service.aclose()
@@ -364,16 +365,17 @@ async def test_channel_state_follows_channel_create_and_delete(tmp_path: Path) -
     service = make_service(tmp_path)
     try:
         await service.create_channel(make_config(enabled=False))
-        await service._state.snapshot_participant_role("tg-assistant", "-100", "50", "Alice")
-        service._state.save_update_offset("tg-assistant", 7001, 42)
+        await service._state.snapshot_participant_access("tg-assistant", "-100", "50", "Alice")
+        inbox = service._state.telegram_inbox("tg-assistant", 7001, "assistant")
+        await checkpoint_telegram_update(inbox, 42)
 
         await service.delete_channel("tg-assistant")
 
         # A late write of a stopping adapter cannot resurrect deleted state.
         with pytest.raises(ChannelNotFoundError):
-            service._state.save_update_offset("tg-assistant", 7001, 43)
+            inbox.receive([telegram_inbox.TelegramInput(43, None)])
         with service.database.read() as connection:
-            for table in ("channel_participants", "channel_polling"):
+            for table in ("channel_participants", "channel_polling", "channel_telegram_inbox"):
                 assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
         await service.create_channel(make_config(enabled=False))
@@ -515,7 +517,7 @@ async def test_config_changes_persist_off_the_event_loop_before_touching_the_ada
         assert not service.is_running("tg-assistant")
         # Readers never acquire the writer's file-I/O lock or expose its pending save.
         assert not service.list_channels()[0].enabled
-        assert not service.has_enabled_channels()
+        assert not service.enabled_channel_platforms()
         with pytest.raises(ChannelError, match="current change of this Channel"):
             await service.disable_channel("tg-assistant")
         with pytest.raises(ChannelError, match="current change of this Channel"):
@@ -530,7 +532,7 @@ async def test_config_changes_persist_off_the_event_loop_before_touching_the_ada
         # Persist before disrupting the healthy adapter.
         assert service.is_running("tg-assistant")
         assert service.list_channels()[0].enabled
-        assert service.has_enabled_channels()
+        assert service.enabled_channel_platforms() == {"telegram"}
         with pytest.raises(ChannelError, match="current change of this Channel"):
             await service.update_channel("tg-assistant", observe_unaddressed=True)
         release.set()

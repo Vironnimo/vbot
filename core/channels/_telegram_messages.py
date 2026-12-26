@@ -9,9 +9,16 @@ from typing import Any, TypeGuard
 
 from core.channels._message_chunks import split_message
 from core.channels._message_chunks import utf16_length as _utf16_length
-from core.channels.config import ChannelConfigError
+from core.channels.config import ChannelConfigError, ChannelError
 
 TELEGRAM_MESSAGE_LIMIT = 4096
+
+
+def _telegram_id(value: int, name: str, *, minimum: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value < 2**63:
+        qualifier = "positive" if minimum > 0 else "non-negative"
+        raise ChannelError(f"{name} must be a {qualifier} integer that fits in 64 bits")
+    return value
 
 
 def split_telegram_message(message: str, max_chars: int = TELEGRAM_MESSAGE_LIMIT) -> list[str]:

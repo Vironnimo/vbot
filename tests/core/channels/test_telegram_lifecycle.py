@@ -33,6 +33,7 @@ from core.chat.content_blocks import TextBlock
 from core.utils.timestamps import format_canonical_timestamp
 from core.utils.tls import shared_ssl_context
 
+from .channels_test_support import checkpoint_telegram_update
 from .engine_test_support import (
     QUEUE_DRAIN_TIMEOUT_SECONDS,
     channel_state,
@@ -226,7 +227,9 @@ async def test_start_polls_as_the_resolved_bot_and_stop_drains_before_shutdown(
 ) -> None:
     earlier_tasks = asyncio.all_tasks()
     storage = channel_state(tmp_path)
-    storage.save_update_offset("tg-assistant", _BOT, 7)
+    await checkpoint_telegram_update(
+        storage.telegram_inbox("tg-assistant", _BOT, "original-owner"), 7
+    )
     trigger = AsyncMock(side_effect=lambda *_args, **_kwargs: make_completed_run(output_text="ok"))
     adapter, _sessions, _trigger, bot = make_adapter(
         tmp_path,

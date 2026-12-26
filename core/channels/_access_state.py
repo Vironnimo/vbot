@@ -217,19 +217,6 @@ class _GroupAccess:
     _access_lock: threading.Lock
     _roles: dict[str, _AccessRoles]
 
-    async def snapshot_participant_role(
-        self,
-        channel_id: str,
-        access_scope_id: str,
-        user_id: str,
-        display_name: str,
-    ) -> GroupRole:
-        """Record one seen participant and return its role."""
-        role, _policy = await self.snapshot_participant_access(
-            channel_id, access_scope_id, user_id, display_name
-        )
-        return role
-
     async def snapshot_participant_access(
         self, channel_id: str, access_scope_id: str, user_id: str, display_name: str
     ) -> tuple[GroupRole, ToolAccess]:
