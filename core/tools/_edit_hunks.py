@@ -10,7 +10,6 @@ from itertools import groupby
 from core.tools._decorated_insert import place_before_decorators
 from core.tools._edit_diagnostics import _ambiguity, _candidates, _line_list, _not_found
 from core.tools._edit_locations import (
-    _BREAK,
     _GUTTER_WARNING,
     DeviationNote,
     EditSpan,
@@ -36,6 +35,7 @@ from core.tools._fuzzy_differences import first_difference
 from core.tools._fuzzy_text import _indent_unit, _meaningful_indents, _reindent_replacement
 from core.tools._patch_syntax import _amid_additions, _Hunk, _PatchError, quoted
 from core.tools.arguments import (
+    TEXT_LINE_BREAK,
     count_line_breaks,
     split_text_lines,
 )
@@ -166,7 +166,7 @@ def _locate_hints(content: str, hunk: _Hunk, path: object) -> _Section:
             raise _context_not_found(content, hint, hunk, path)
         start = offset + found.before_spans[0][0]
         offset += found.before_spans[0][1]
-        ending = _BREAK.match(content, offset)
+        ending = TEXT_LINE_BREAK.match(content, offset)
         if ending:
             offset = ending.end()
     return _Section(start, offset, repeated)
@@ -218,7 +218,9 @@ def _insert(content: str, hunk: _Hunk, position: int, path: object) -> str:
     # distinguish a retry from an intentional repeated append.
     if hunk.hints and inserted.strip() and content[position:].startswith(inserted):
         return content
-    separator = ending if position and not _BREAK.search(content[position - 1 : position]) else ""
+    separator = (
+        ending if position and not TEXT_LINE_BREAK.search(content[position - 1 : position]) else ""
+    )
     return content[:position] + separator + inserted + content[position:]
 
 
@@ -342,7 +344,7 @@ def _unmarked_additions(
     below = [read[i][1] for i in unmarked if i > old[-1]]
     previous = split_text_lines(content[: start + begin])[-len(above) - 2 :] if above else []
     rest = window[end:]
-    ending = _BREAK.match(rest)
+    ending = TEXT_LINE_BREAK.match(rest)
     following = split_text_lines(rest[ending.end() if ending else 0 :])[: len(below) + 2]
     if any(
         _resembles(text, line)
@@ -567,7 +569,7 @@ def _splice(
     """
     window = content[offset:]
     start, end = found.before_spans[0]
-    trailing = _BREAK.match(window, end)
+    trailing = TEXT_LINE_BREAK.match(window, end)
     through_ending = trailing.end() if trailing else end
     if hunk.no_newline and through_ending != len(window):
         raise _PatchError(

@@ -43,7 +43,6 @@ def _deviations(notes: list[str]) -> list[str]:
 
 
 _GUTTER_WARNING = "Removed read-output line-number prefixes before applying the change."
-_BREAK = TEXT_LINE_BREAK
 _GUTTER = re.compile(r"^\s*[1-9][0-9]*(?::[1-9][0-9]*)?\|")
 
 
@@ -113,7 +112,7 @@ def _covers_lines(content: str, new: str, start: int, end: int) -> bool:
         return False
     if new.endswith(("\n", "\r")):
         return True
-    after = _BREAK.search(content, end)
+    after = TEXT_LINE_BREAK.search(content, end)
     return not content[end : after.start() if after else len(content)].strip()
 
 
@@ -290,7 +289,7 @@ class PlacedEdit(NamedTuple):
 def _line_parts(content: str) -> list[tuple[str, str]]:
     parts: list[tuple[str, str]] = []
     start = 0
-    for match in _BREAK.finditer(content):
+    for match in TEXT_LINE_BREAK.finditer(content):
         parts.append((content[start : match.start()], match.group()))
         start = match.end()
     if start < len(content):

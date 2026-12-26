@@ -10,7 +10,6 @@ from dataclasses import replace
 from core.tools._decorated_insert import place_before_decorators
 from core.tools._edit_diagnostics import _ambiguity, _candidates, _not_found
 from core.tools._edit_locations import (
-    _BREAK,
     _GUTTER_WARNING,
     AlreadyApplied,
     DeviationNote,
@@ -435,7 +434,7 @@ def _refuse_join(content: str, found: FuzzyReplacement, hunk: _Hunk, path: objec
         return
     stop = end - 2 if content[end - 2 : end] == "\r\n" else end - 1
     start = max(content.rfind("\n", 0, stop), content.rfind("\r", 0, stop)) + 1
-    after = _BREAK.search(content, end)
+    after = TEXT_LINE_BREAK.search(content, end)
     line = content[start:stop].strip()
     following = content[end : after.start() if after else len(content)].strip()
     if len(line) > _JOINED_SIDE_CHARACTERS:
@@ -532,7 +531,7 @@ def _joined_lines(content: str, found: FuzzyReplacement) -> list[str]:
         return []
     at = joined[0]
     first = max(text.rfind("\n", 0, at), text.rfind("\r", 0, at)) + 1
-    after = _BREAK.search(text, at)
+    after = TEXT_LINE_BREAK.search(text, at)
     # The joined line around the join: the end of the new text, then the next line.
     head = text[first:at].lstrip()
     tail = text[at : after.start() if after else len(text)].rstrip()

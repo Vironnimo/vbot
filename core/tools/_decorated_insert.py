@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
 
-from core.tools._edit_locations import EditSpan, PlacedEdit
+from core.tools._edit_locations import EditSpan, PlacedEdit, _line_parts
 from core.tools.arguments import TEXT_LINE_BREAK, count_line_breaks, text_line_start
 
 type Spans = Sequence[tuple[tuple[int, int], tuple[int, int]]]
@@ -129,7 +129,7 @@ def _place(
     # The region starts a line, or follows only its indentation.
     if before[text_line_start(before, old[0]) : old[0]].strip():
         return None
-    old_texts = [text for text, _ in _lines(before)]
+    old_texts = [text for text, _ in _line_parts(before)]
     old_first = count_line_breaks(before, 0, old[0])
     indent = _indent(old_texts[old_first])
     old_last = count_line_breaks(before, 0, old[1] - 1)
@@ -137,7 +137,7 @@ def _place(
     name = None if definition is None else _name(old_texts[definition])
     if name is None:
         return None
-    lines = _lines(after)
+    lines = _line_parts(after)
     texts = [text for text, _ in lines]
     first = count_line_breaks(after, 0, new[0])
     last = count_line_breaks(after, 0, new[1] - 1)
@@ -309,14 +309,3 @@ def _indent(text: str) -> str:
 def _within(text: str, indent: str) -> bool:
     """Whether a line is blank or indented at least as deeply as ``indent``."""
     return not text.strip() or _indent(text).startswith(indent)
-
-
-def _lines(text: str) -> list[tuple[str, str]]:
-    parts: list[tuple[str, str]] = []
-    start = 0
-    for match in TEXT_LINE_BREAK.finditer(text):
-        parts.append((text[start : match.start()], match.group()))
-        start = match.end()
-    if start < len(text):
-        parts.append((text[start:], ""))
-    return parts
