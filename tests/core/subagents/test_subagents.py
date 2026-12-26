@@ -39,6 +39,7 @@ from core.projects.resolver import AgentResolver, ModelConfigurationChecker
 from core.projects.store import ProjectStore
 from core.providers.errors import ProviderRateLimitError, ProviderUsageLimitError
 from core.runs import (
+    SILENT_ANSWER,
     Run,
     RunAdmission,
     RunAdmissionBlockedError,
@@ -745,9 +746,9 @@ async def test_new_subagent_captures_the_running_parent_or_its_other_agent(
     assert await harness.resolver.session_overrides_async(child) == stored
 
 
-@pytest.mark.parametrize("manual", [True, False])
+@pytest.mark.parametrize("ending", ["manual", "answer", "silent"])
 async def test_only_a_turn_with_an_answer_wakes_the_parent_after_compaction(
-    harness: SubAgentHarness, manual: bool
+    harness: SubAgentHarness, ending: str
 ) -> None:
     data = await harness.spawn("review")
     await harness.settle()
@@ -761,15 +762,19 @@ async def test_only_a_turn_with_an_answer_wakes_the_parent_after_compaction(
             compacted_token_count=1,
         )
         await session.append_many_async([checkpoint])
-        if manual:
+        if ending == "manual":
             return checkpoint
-        return ChatMessage.assistant(model="fixture", content="Returned answer.")
+        return ChatMessage.assistant(
+            model="fixture",
+            content=SILENT_ANSWER if ending == "silent" else "Returned answer.",
+            message_id=checkpoint.id,
+        )
 
     run = await harness.manager.start(child, compact)
     await run.wait()
     await harness.settle()
     forwarded = [n for n in harness.triggers.to(harness.parent) if n.origin_run_id == run.id]
-    if manual:
+    if ending != "answer":
         assert not forwarded
     else:
         [notice] = forwarded
@@ -1057,12 +1062,14 @@ async def test_failure_preserves_complete_answers_before_the_latest_partial(
 
     async def execute(run: Run) -> ChatMessage:
         session = (await harness.sessions.get_async(child)).for_run(run.id)
+        # A returned partial can share the id of an earlier saved fragment.
+        saved = replace(partial, content="Working") if ending == "rate-limit" else partial
         await session.append_many_async(
             [
                 main,
                 ChatMessage.user("Follow up"),
                 ChatMessage.assistant(model="fixture", content="Working", phase="commentary"),
-                partial,
+                saved,
             ]
         )
         if ending == "interrupted":
