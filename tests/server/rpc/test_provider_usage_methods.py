@@ -213,6 +213,15 @@ async def test_provider_usage_history_returns_automatic_samples_within_the_windo
     assert result["samples"][0]["providers"][0]["account"] == "default"
     assert before["samples"] == []
 
+    sampled_at = result["samples"][0]["sampled_at"]
+    exact = await rpc_result(
+        history_state,
+        "provider.usage_history",
+        since=sampled_at.removesuffix("Z"),
+        until=sampled_at,
+    )
+    assert exact["samples"] == result["samples"]
+
 
 @pytest.mark.asyncio
 async def test_provider_usage_history_clear_is_explicit(history_state: SimpleNamespace) -> None:
@@ -251,6 +260,9 @@ async def test_provider_usage_history_clear_is_explicit(history_state: SimpleNam
             {"since": "2026-08-01Z"},
             "params.since must be an ISO 8601 timestamp string",
         ),
+        ("provider.usage_history", {"since": "2026-08-01T00:00:00+05:75"}, "params.since"),
+        ("provider.usage_history", {"since": "0001-01-01T00:00:00+00:01"}, "params.since"),
+        ("provider.usage_history", {"until": "9999-12-31T23:59:59-00:01"}, "params.until"),
     ],
 )
 async def test_malformed_provider_usage_requests_reach_no_service(

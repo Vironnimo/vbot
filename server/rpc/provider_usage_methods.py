@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from core.providers.usage import ProviderUsageService
+from core.utils.timestamps import parse_schedule_datetime
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.validation import _reject_unsupported, rpc_request_fields
@@ -73,15 +74,15 @@ def _optional_utc_timestamp(params: JsonObject, key: str) -> datetime | None:
             f"params.{key} must be an ISO 8601 timestamp string",
         )
     try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError as exc:
+        parsed = parse_schedule_datetime(value)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError) as exc:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST,
             f"params.{key} must be an ISO 8601 timestamp string",
         ) from exc
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def _usage_service(state: Any) -> ProviderUsageService:
