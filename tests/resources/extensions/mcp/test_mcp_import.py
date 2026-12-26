@@ -309,9 +309,8 @@ async def test_preview_reads_each_client_format_without_saving(host, monkeypatch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("competing_id", ["race", "race_api"])
 async def test_import_stores_secrets_as_credentials_and_never_replaces_a_connection(
-    host, monkeypatch, caplog, competing_id
+    host, monkeypatch, caplog
 ):
     started: list[str] = []
     monkeypatch.setattr(ConnectionRunner, "start", lambda runner: started.append(runner.id))
@@ -359,9 +358,28 @@ async def test_import_stores_secrets_as_credentials_and_never_replaces_a_connect
         assert started == ["github", "notion_remote"]
         assert _TOKEN not in json.dumps(saved) + json.dumps(result) + caplog.text
         assert "MCP connections imported" in caplog.text
+    finally:
+        await service.close()
 
-        # A competing import that loses the connection name must not change
-        # the credentials of the import that saved it.
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("competing_id", "winner", "expected"),
+    [
+        pytest.param("race", "accepted-secret", "accepted-secret", id="same-id"),
+        pytest.param("race_api", "accepted-secret", "accepted-secret", id="same-credential"),
+        # Only the check under the save lock sees this missing reference
+        # after both preflights pass.
+        pytest.param("race_api", "${env:mcp_race_api_key}", "", id="windows-missing-reference"),
+    ],
+)
+async def test_competing_import_cannot_change_the_winning_connection_or_credential(
+    host, monkeypatch, competing_id, winner, expected
+):
+    monkeypatch.setattr(ConnectionRunner, "start", lambda runner: None)
+    monkeypatch.setattr("core.secrets.store.CREDENTIAL_NAMES_IGNORE_CASE", True)
+    service, _registry = await start_service(host)
+    try:
         saving, release, competing = asyncio.Event(), asyncio.Event(), asyncio.Event()
         store_connections = service._store_connections
 
@@ -391,7 +409,7 @@ async def test_import_stores_secrets_as_credentials_and_never_replaces_a_connect
                 },
             )
 
-        first = asyncio.create_task(import_competing("accepted-secret"))
+        first = asyncio.create_task(import_competing(winner))
         await saving.wait()
         second = asyncio.create_task(import_competing("rejected-secret", announce=True))
         await competing.wait()
@@ -399,7 +417,8 @@ async def test_import_stores_secrets_as_credentials_and_never_replaces_a_connect
         outcomes = await asyncio.gather(first, second, return_exceptions=True)
         assert isinstance(outcomes[0], dict)
         assert isinstance(outcomes[1], ValueError)
-        assert host.resolve_credential("MCP_RACE_API_KEY") == "accepted-secret"
+        assert host.resolve_credential("MCP_RACE_API_KEY") == expected
+        assert service.store is not None and set(service.store.load()) == {"race"}
     finally:
         await service.close()
 
@@ -409,15 +428,19 @@ def _server_status(result: dict[str, Any], identifier: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("occupied", ["value", "binding", "batch", "concurrent"])
+@pytest.mark.parametrize(
+    "occupied", ["value", "binding", "batch", "concurrent", "reference-first", "reference-last"]
+)
 async def test_import_generated_credentials_do_not_share_an_occupied_name(
     host, monkeypatch, occupied
 ):
     monkeypatch.setattr(ConnectionRunner, "start", lambda runner: None)
     name = "MCP_TEAM_SERVICE_API_KEY"
+    alias = {"command": "unused", "env": {"API_KEY": "${env:" + name + "}"}}
 
     async def write(key, value, *, expected=None):
-        if occupied == "concurrent" and key == name and value:
+        assert occupied == "concurrent", "Preflight must reject the conflict before any write"
+        if key == name and value:
             # An equal value arrived after preflight. It must survive rollback.
             host.set_credential(name, value)
         return await host.set_credential_async(key, value, expected=expected)
@@ -444,6 +467,10 @@ async def test_import_generated_credentials_do_not_share_an_occupied_name(
             )
         elif occupied == "batch":
             servers["team"] = {"command": "unused", "env": {"SERVICE_API_KEY": "other-secret"}}
+        elif occupied == "reference-first":
+            servers = {"alias": alias, **servers}
+        elif occupied == "reference-last":
+            servers["alias"] = alias
         assert service.store is not None
         before = service.store.load()
         secret_before = "new-secret" if occupied == "concurrent" else host.resolve_credential(name)
@@ -452,36 +479,81 @@ async def test_import_generated_credentials_do_not_share_an_occupied_name(
         assert service.store.load() == before
         assert host.resolve_credential(name) == secret_before
 
-        # Explicit references opt into sharing and remain valid, including a
-        # missing value that the user will supply later.
+        # Explicit references may share even a missing credential. The deselected
+        # server that would generate the same name does not participate.
         await invoke(
             "import",
             {
-                "source": json.dumps(
-                    {
-                        "mcpServers": {
-                            "alias": {
-                                "command": "unused",
-                                "env": {"API_KEY": "${env:" + name + "}"},
-                            }
-                        }
-                    }
-                ),
+                "source": json.dumps({"mcpServers": {**servers, "alias": alias, "other": alias}}),
+                "servers": ["alias", "other"],
                 "apply": True,
             },
         )
-        assert service.store.load()["alias"]["credential_environment"] == {"API_KEY": name}
+        saved = service.store.load()
+        assert saved["alias"]["credential_environment"] == {"API_KEY": name}
+        assert saved["other"]["credential_environment"] == {"API_KEY": name}
         assert host.resolve_credential(name) == secret_before
     finally:
         await service.close()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["store", "credential", "committed", "cancelled", "changed"])
-async def test_failed_import_cleans_only_uncommitted_unchanged_credentials(
-    host, monkeypatch, failure
+@pytest.mark.parametrize("ignore_case", [True, False], ids=["windows", "linux"])
+@pytest.mark.parametrize(
+    "reference_first", [True, False], ids=["reference-first", "reference-last"]
+)
+async def test_import_compares_selected_references_by_host_credential_name(
+    host, monkeypatch, ignore_case, reference_first
 ):
     monkeypatch.setattr(ConnectionRunner, "start", lambda runner: None)
+    monkeypatch.setattr("core.secrets.store.CREDENTIAL_NAMES_IGNORE_CASE", ignore_case)
+    service, _registry = await start_service(host)
+    servers = {
+        "team": {"command": "unused", "env": {"API_KEY": _TOKEN}},
+        "alias": {"url": "https://example.com", "headers": {"X-Key": "${env:mcp_team_api_key}"}},
+    }
+    if reference_first:
+        servers = dict(reversed(servers.items()))
+    try:
+        assert service.store is not None
+        arguments = {"source": json.dumps({"mcpServers": servers}), "apply": True}
+        if ignore_case:
+            with pytest.raises(ValueError):
+                await service.management.manage("import", arguments)
+            assert service.store.load() == {}
+            assert host.resolve_credential("MCP_TEAM_API_KEY") == ""
+        else:
+            await service.management.manage("import", arguments)
+            saved = service.store.load()
+            assert saved["alias"]["credential_headers"] == {"X-Key": "mcp_team_api_key"}
+            assert saved["alias"]["enabled"] is False
+            assert host.resolve_credential("MCP_TEAM_API_KEY") == _TOKEN
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "expected_key"),
+    [
+        ("store", ""),
+        ("credential", ""),
+        ("committed", "key-secret"),
+        ("cancelled", "key-secret"),
+        ("changed", "newer-external-value"),
+        ("reference-windows", "key-secret"),
+        ("reference-linux", ""),
+    ],
+)
+async def test_failed_import_cleans_only_uncommitted_unchanged_credentials(
+    host, monkeypatch, failure, expected_key
+):
+    monkeypatch.setattr(ConnectionRunner, "start", lambda runner: None)
+    other_reference = failure in {"reference-windows", "reference-linux"}
+    if other_reference:
+        monkeypatch.setattr(
+            "core.secrets.store.CREDENTIAL_NAMES_IGNORE_CASE", failure == "reference-windows"
+        )
     set_credential = host.set_credential
 
     async def set_value(name, value, *, expected=None):
@@ -507,6 +579,20 @@ async def test_failed_import_cleans_only_uncommitted_unchanged_credentials(
     store_connections = service._store_connections
 
     async def fail_save(records):
+        if other_reference:
+            # The failed save left a different connection on disk. Its only
+            # reference differs in case from one of the credentials just written.
+            assert service.store is not None
+            service.store.save(
+                {
+                    "other": {
+                        "id": "other",
+                        "transport": "stdio",
+                        "command": "unused",
+                        "credential_environment": {"TOKEN": "mcp_retry_api_key"},
+                    }
+                }
+            )
         if failure in {"committed", "cancelled"}:
             # Model a worker that commits before returning an error or deferred
             # cancellation, leaving the service's in-memory projection behind.
@@ -527,9 +613,7 @@ async def test_failed_import_cleans_only_uncommitted_unchanged_credentials(
         assert host.resolve_credential("MCP_RETRY_CLIENT_SECRET") == (
             "client-secret" if committed else ""
         )
-        assert host.resolve_credential("MCP_RETRY_API_KEY") == (
-            "key-secret" if committed else "newer-external-value" if failure == "changed" else ""
-        )
+        assert host.resolve_credential("MCP_RETRY_API_KEY") == expected_key
         if failure in {"store", "credential"}:
             service.host = host
             monkeypatch.setattr(service, "_store_connections", store_connections)

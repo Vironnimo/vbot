@@ -764,12 +764,16 @@ class ConnectionManagement:
         ]
         if problems:
             raise ValueError("Cannot import " + "; ".join(problems))
-        self._service._check_import_credentials(
-            credential.name
-            for draft, _ in chosen
-            for credential in draft.credentials
-            if credential.state != "reference"
-        )
+        # Reserve every explicit reference before checking even the first generated name.
+        references: set[str] = set()
+        generated: list[str] = []
+        for draft, _ in chosen:
+            for credential in draft.credentials:
+                if credential.state == "reference":
+                    references.add(credential.name)
+                else:
+                    generated.append(credential.name)
+        self._service._check_import_credentials(generated, references=references)
         imported = []
         for draft, item in chosen:
             connection = {**draft.connection, "enabled": item["enabled"]}
