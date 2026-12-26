@@ -478,10 +478,13 @@ def test_background_protection_resolves_each_home_once_and_keeps_owner_precedenc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["unreadable", "invalid_unordered", "missing", "directory"])
 async def test_incomplete_roster_blocks_group_undo_but_allows_a_single_skill_revert(
-    runtime: Runtime, deny_access: Callable[[Path], None]
+    runtime: Runtime, deny_access: Callable[[Path], None], damage: str
 ) -> None:
-    runtime.agents.create("other")
+    runtime.agents.create(
+        "other", extension_owner="factory" if damage == "invalid_unordered" else None
+    )
     state = SimpleNamespace(
         runtime=runtime, agent_delete_lock=asyncio.Lock(), event_bus=ServerEventBus()
     )
@@ -498,7 +501,15 @@ async def test_incomplete_roster_blocks_group_undo_but_allows_a_single_skill_rev
             "---\nname: demo\ndescription: Test skill.\n---\n\n# Demo\n",
             writer=writer,
         )
-    deny_access(shared.parent / "agent.json")
+    profile = shared.parent / "agent.json"
+    if damage == "unreadable":
+        deny_access(profile)
+    elif damage == "invalid_unordered":
+        profile.write_bytes(b"{")
+    else:
+        profile.unlink()
+        if damage == "directory":
+            profile.mkdir()
 
     handlers = skill_methods.method_handlers()
     [group] = (await call_rpc(handlers, "skill.activity", state, {}))["groups"]

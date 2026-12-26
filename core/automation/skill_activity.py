@@ -13,6 +13,7 @@ from core.automation._librarian_state import LibrarianPass
 from core.automation.learning import reflection_skill_version, undone_revision_ids
 from core.automation.librarian import LibrarianService
 from core.skills import SkillAuthoringService, SkillRevision
+from core.skills.authoring import skill_owner_roster
 
 _GROUP_LIMIT = 20
 _GLOBAL = ""  # An Agent id is never empty.
@@ -114,7 +115,7 @@ def recent_skill_activity(
     by_run: dict[str, str] = {}
     by_archive: dict[tuple[str, int], str] = {}
     with agents.lifecycle_guard(), authoring.exclusive():
-        roster = agents.list_with_order()
+        roster = skill_owner_roster(agents, include_builtins=False)
         incarnations = {agent.id: agent.incarnation for agent in roster.agents}
         running: dict[str, str] = {}
         for owner in incarnations:

@@ -88,18 +88,22 @@ class AgentRoster:
         order = self._load_agent_order(strict=strict_order)
         complete = True
         invalid_ids: set[str] = set()
+        unresolved: list[Path] = []
         loaded: list[tuple[Path, Agent]] = []
         owners: dict[str, Agent] = {}
         for entry in entries:
             agent_path = entry / "agent.json"
             try:
                 if not is_file_strict(agent_path):
+                    if is_valid_agent_id(entry.name):
+                        unresolved.append(entry)
                     continue
                 agent = self._owner._load_seeded_agent(agent_path)
                 if personal_only and agent.extension_owner is None and agent.builtin is None:
                     agent = ensure_incarnation(self._owner, agent)
             except (AgentError, OSError) as error:
                 invalid_ids.add(entry.name)
+                unresolved.append(entry)
                 if (
                     isinstance(error, OSError)
                     or isinstance(error.__cause__, JsonDocumentWriteError)
@@ -178,6 +182,7 @@ class AgentRoster:
                 persisted=persisted,
                 placements=placements,
                 complete=complete,
+                unresolved=tuple(unresolved),
             )
 
         order_path = self._owner._agent_order_path()
@@ -210,6 +215,7 @@ class AgentRoster:
             order_revision=order.revision if order is not None else 0,
             persisted=persisted,
             placements=placements,
+            unresolved=tuple(unresolved),
         )
 
     def reorder(

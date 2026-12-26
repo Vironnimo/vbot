@@ -121,6 +121,7 @@ from core.runs import RunKind, RunNotFoundError
 from core.sessions import SESSION_AUTO_TITLE_INITIALIZED_KEY, SESSION_AUTO_TITLE_KEY
 from core.settings import is_valid_agent_id
 from core.skills import SkillAuthoringError, SkillAuthoringService, SkillRegistry, SkillWriter
+from core.skills.authoring import skill_owner_roster
 from core.statistics.skills import SkillActivationUse
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
@@ -1239,7 +1240,7 @@ class LibrarianService:
             owners = set(agent_ids)
             incomplete = False
             if shared:
-                roster = self._runtime.agents.list_with_order(include_builtins=True)
+                roster = skill_owner_roster(self._runtime.agents)
                 owners.update(agent.id for agent in roster.agents)
                 incomplete = not roster.complete
             history: dict[str, list[SkillRevision]] = {}
