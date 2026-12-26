@@ -28,15 +28,29 @@ import json
 import math
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
-from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime
 from itertools import batched
 from pathlib import Path
 from typing import Any, cast, override
 
 from core.database import APPLICATION_IDS, DISPOSABLE, DatabaseCorruptError, DatabaseSpec
-from core.model_tasks import EmbeddingResult, EmbeddingSpaceIdentity, EmbeddingUsage
+from core.model_tasks import EmbeddingUsage
+from core.recall._embedding_space import (
+    _VECTOR_TABLE,
+    _VECTOR_TRIGGER,
+    INDEX_POLICY,
+    PassageIndexError,
+    SpaceMovedError,
+    VectorHeader,
+    _create_vector_trigger,
+    _drop_vectors,
+    _insert_vectors,
+    _read_header,
+    _read_pinned_header,
+    _use_space,
+    space_change_reason,
+)
 from core.recall._index_spend import (
     IndexSpent,
     SpentMeasure,
@@ -44,32 +58,29 @@ from core.recall._index_spend import (
     ensure_indexer_state,
     read_spent,
 )
+from core.recall._knn import KnnMatches, _count_pending, _UnrankableVectorsError, nearest_passages
+from core.recall._literal_passages import (
+    _TOKEN_TABLE,
+    _TRIGRAM_TABLE,
+    TRIGRAM_RANKING,
+    LiteralQuery,
+    _matching_passages,
+    literal_query,
+)
 from core.recall._passage_catalog import (
     CATALOG_SCHEMA,
-    VIEWED_BY_SESSIONS,
     Candidates,
     PassageCatalog,
     StoredPassage,
     candidate_refs,
     delete_sessions,
     fts_overrides,
-    passage_columns,
     projection_version,
-    refs_parameter,
-    reported_sessions,
-    stored_passage,
     stored_scope,
-    time_bounds,
-)
-from core.recall.passages import (
-    PASSAGE_OVERLAP_CHARS,
-    PASSAGE_POLICY_VERSION,
-    PASSAGE_TARGET_CHARS,
 )
 from core.recall.recall import RecallSearchRequest
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
-from core.sessions.search_content import LiteralSearchQuery
-from core.utils.timestamps import format_canonical_timestamp, parse_canonical_timestamp
+from core.utils.timestamps import format_canonical_timestamp
 
 INDEX_DIR_NAME = "recall"
 INDEX_FILE_NAME = "passage_index.sqlite"
@@ -78,21 +89,7 @@ INDEX_FILE_NAME = "passage_index.sqlite"
 _LAYOUT_VERSION = 1
 # sqlite-vec rejects a vec0 KNN query whose ``k`` exceeds this limit.
 KNN_MAX_K = 4096
-# The Passage construction policy every stored vector was embedded under.
-INDEX_POLICY = (
-    f"passage-v{PASSAGE_POLICY_VERSION}:target={PASSAGE_TARGET_CHARS}:"
-    f"overlap={PASSAGE_OVERLAP_CHARS}"
-)
-
-_VECTOR_TABLE = "passage_vectors"
 _VECTOR_REUSE_BATCH = 64
-_VECTOR_TRIGGER = "passages_drop_vector"
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-_MICROSECOND = timedelta(microseconds=1)
-_TRIGRAM_TABLE = "passages_fts"
-_TOKEN_TABLE = "passages_fts_tokens"
-TRIGRAM_RANKING = "bm25_trigram"
-_TOKEN_RANKING = "bm25_token"
 
 _INDEX_SCHEMA = """
 CREATE TABLE passage_rank_revision (
@@ -206,118 +203,12 @@ _FTS_TRIGGERS = {
 }
 
 
-class PassageIndexError(RuntimeError):
-    """An index operation was used wrongly; the database itself is intact.
-
-    It is never a SQLite error, so the kernel never takes it for damage.
-    """
-
-
-class SpaceMovedError(PassageIndexError):
-    """Another writer changed the pinned space during an embedding operation."""
-
-
-class _UnrankableVectorsError(PassageIndexError):
-    """A legacy stored vector has no cosine distance to a valid query."""
-
-    def __init__(self, generation: str, refs: list[int], query: bytes) -> None:
-        super().__init__("stored embeddings returned an undefined cosine distance")
-        self.generation = generation
-        self.refs = refs
-        self.query = query
-
-
 def _cosine_blob(vector: Sequence[float]) -> bytes:
     # Positive scaling preserves cosine and keeps float32 products in range.
     scale = max(map(abs, vector), default=0.0)
     if not scale or not all(map(math.isfinite, vector)):
         raise PassageIndexError("cosine search requires a finite, nonzero embedding")
     return cast(bytes, _sqlite_vec().serialize_float32([value / scale for value in vector]))
-
-
-@dataclass(frozen=True)
-class VectorHeader:
-    """Header row pinning the embedding space that produced the stored vectors."""
-
-    provider_id: str
-    model_id: str
-    dimension: int
-    space_fingerprint: str = ""
-    index_policy: str = ""
-    # The model the provider reported serving when the space was pinned. It is
-    # informational, not identity: a router such as OpenRouter may answer one
-    # configured model from several hosts that report different names.
-    response_model_id: str = field(default="", compare=False)
-    # Physical pin identity for pagination, independent of the embedding space.
-    generation: str = field(default="", compare=False)
-
-    @classmethod
-    def for_space(cls, identity: EmbeddingSpaceIdentity) -> VectorHeader:
-        """The configured space before an embedding revealed its dimension."""
-        return cls(
-            provider_id=identity.provider_id,
-            model_id=identity.model_id,
-            dimension=0,
-            space_fingerprint=identity.fingerprint,
-            index_policy=INDEX_POLICY,
-        )
-
-    @classmethod
-    def from_result(cls, result: EmbeddingResult) -> VectorHeader:
-        """The space one embedding response landed in."""
-        return cls(
-            provider_id=result.provider_id,
-            model_id=result.model_id,
-            dimension=result.dimension,
-            space_fingerprint=result.space_fingerprint,
-            index_policy=INDEX_POLICY,
-            response_model_id=result.actual_model_id,
-        )
-
-    def same_space(self, other: VectorHeader) -> bool:
-        """Same configured space and policy; dimension aside."""
-        return self._binding_fields() == other._binding_fields()
-
-    @property
-    def supported_dimension(self) -> bool:
-        """Whether sqlite-vec accepts this dimension for a vec0 column."""
-        return 1 <= self.dimension <= 8192
-
-    def _binding_fields(self) -> tuple[str, str, str, str]:
-        return self.provider_id, self.model_id, self.space_fingerprint, self.index_policy
-
-
-def space_change_reason(stored: VectorHeader | None, header: VectorHeader) -> str:
-    """Why pinning *header* over *stored* drops the stored vectors, as a log value."""
-    if stored is None:
-        return "first"
-    if not stored.same_space(header):
-        return "binding"
-    return "dimension"
-
-
-@dataclass(frozen=True)
-class KnnMatches:
-    """The nearest Passages of one KNN query, nearest first.
-
-    ``truncated`` is true when the query asked for more than :data:`KNN_MAX_K`
-    rows and the capped query returned a full set: more Passages exist than
-    the index can rank.
-    """
-
-    matches: tuple[tuple[StoredPassage, str, float], ...]
-    truncated: bool = False
-    generation: str = ""
-    pending: int = 0
-
-
-@dataclass(frozen=True)
-class LiteralQuery:
-    """The indexed MATCH arms and ranking label of one literal Passage query."""
-
-    parts: tuple[tuple[str, str], ...]
-    ranking: str
-    scan_nul: bool = False
 
 
 @dataclass(frozen=True)
@@ -812,104 +703,21 @@ class PassageIndex(PassageCatalog):
                 f"{header.dimension} for model {header.provider_id}/{header.model_id}"
             )
 
-        def search(connection: sqlite3.Connection) -> KnnMatches:
-            embedding = _cosine_blob(query_vector)
-            pinned = _read_header(connection)
-            if pinned is None or pinned != header:
-                raise PassageIndexError(
-                    "the pinned embedding space is missing or differs from the requested one"
-                )
-            refs = candidate_refs(connection, candidates)
-            if not refs:
-                return KnnMatches((), generation=pinned.generation)
-            clauses = [
-                "embedding MATCH ?",
-                "k = ?",
-                "scope_key = ?",
-                f"rowid IN ({VIEWED_BY_SESSIONS})",
-            ]
-            parameters: list[object] = [
-                _scope_key(candidates.project, candidates.agent_id),
-                refs_parameter(refs),
-            ]
-            if since is not None:
-                clauses.append("end_timestamp >= ?")
-                parameters.append(_datetime_micros(since))
-            if until is not None:
-                clauses.append("start_timestamp <= ?")
-                parameters.append(_datetime_micros(until))
-            sql = f"""
-                WITH knn AS (
-                  SELECT rowid, distance FROM {_VECTOR_TABLE}
-                  WHERE {" AND ".join(clauses)}
-                )
-                SELECT {passage_columns("p")}, knn.distance
-                FROM knn JOIN passages AS p ON p.passage_ref = knn.rowid
-                ORDER BY knn.distance, p.passage_id, p.passage_ref
-            """
-            k = min(limit + 1, KNN_MAX_K)
-            try:
-                while True:
-                    rows = connection.execute(sql, (embedding, k, *parameters)).fetchall()
-                    invalid = [
-                        int(row["passage_ref"])
-                        for row in rows
-                        if row["distance"] is None or not math.isfinite(row["distance"])
-                    ]
-                    if invalid:
-                        raise _UnrankableVectorsError(pinned.generation, invalid, embedding)
-                    # vec0 can cut an equal-distance group before our tie-break.
-                    # Expand only if this page ends inside such a group.
-                    if (
-                        k == KNN_MAX_K
-                        or len(rows) < k
-                        or rows[limit - 1]["distance"] != rows[-1]["distance"]
-                    ):
-                        break
-                    k = min(k * 2, KNN_MAX_K)
-            except sqlite3.OperationalError as error:
-                if _is_knn_parameter_error(error):
-                    raise PassageIndexError(f"invalid KNN query: {error}") from None
-                raise
-            rows = rows[:limit]
-            reported = reported_sessions(
-                connection, [int(row["passage_ref"]) for row in rows], refs
-            )
-            return KnnMatches(
-                tuple(
-                    (stored_passage(row), reported[int(row["passage_ref"])], float(row["distance"]))
-                    for row in rows
-                ),
-                truncated=limit > KNN_MAX_K and len(rows) >= KNN_MAX_K,
-                generation=pinned.generation,
-                pending=_count_pending(connection, refs, since, until),
-            )
-
         try:
-            return await self.read(search)
+            return await self.read(
+                lambda connection: nearest_passages(
+                    connection,
+                    embedding=_cosine_blob(query_vector),
+                    header=header,
+                    limit=limit,
+                    max_k=KNN_MAX_K,
+                    candidates=candidates,
+                    since=since,
+                    until=until,
+                )
+            )
         except _UnrankableVectorsError as error:
-            # Older versions admitted zero vectors. Requeue only affected rows
-            # still invalid under the same pin; another search may have fixed them.
-            generation, refs, embedding = error.generation, error.refs, error.query
-
-            def requeue(connection: sqlite3.Connection) -> None:
-                current = _read_header(connection)
-                if current is None or current.generation != generation:
-                    return
-                for ref in refs:
-                    row = connection.execute(
-                        f"SELECT vec_distance_cosine(embedding, ?) FROM {_VECTOR_TABLE} "
-                        "WHERE rowid = ?",
-                        (embedding, ref),
-                    ).fetchone()
-                    if row is None or (row[0] is not None and math.isfinite(row[0])):
-                        continue
-                    connection.execute(f"DELETE FROM {_VECTOR_TABLE} WHERE rowid = ?", (ref,))
-                    connection.execute(
-                        "INSERT INTO pending_vectors (passage_ref) VALUES (?)", (ref,)
-                    )
-
-            await self.write(requeue)
+            await self.write(error.requeue)
             raise
 
     async def literal_search(
@@ -965,243 +773,6 @@ class PassageIndex(PassageCatalog):
         await self.write(remove)
 
 
-# -- Literal search ------------------------------------------------------------------
-
-
-def literal_query(request: RecallSearchRequest) -> LiteralQuery | None:
-    """Select the word and substring index expressions required by the query."""
-    literal = LiteralSearchQuery(request.query, request.match_mode)
-    # FTS5 terminates MATCH expressions at a NUL, even inside a quoted term.
-    # Only any_term can also match Passages without a NUL via the other terms.
-    scan_nul = "\0" in request.query
-    if scan_nul:
-        terms = [term for term in literal.values if "\0" not in term]
-        if request.match_mode != "any_term" or not terms:
-            return LiteralQuery((), "substring_scan_newest", scan_nul=True)
-        literal = LiteralSearchQuery(" ".join(terms), request.match_mode)
-    parts = literal.index_expressions(_TOKEN_TABLE, _TRIGRAM_TABLE)
-    if not parts:
-        return LiteralQuery((), "substring_scan_newest") if literal.compact else None
-    ranking = TRIGRAM_RANKING if parts[0][0] == _TRIGRAM_TABLE else _TOKEN_RANKING
-    return LiteralQuery(parts, ranking, scan_nul=scan_nul)
-
-
-def _matching_passages(
-    connection: sqlite3.Connection,
-    request: RecallSearchRequest,
-    candidates: Candidates,
-    query: LiteralQuery,
-    wanted: int,
-) -> list[tuple[StoredPassage, str, float]]:
-    """Return up to *wanted* ranked Passages whose text matches the query literally.
-
-    FTS supplies candidates in rank order; a token-index candidate matches
-    whole tokens only (``C#`` is the token ``c``), so each candidate is checked
-    before it counts and pages stay full. Each Passage carries the candidate
-    Session it is reported for.
-    """
-
-    refs = candidate_refs(connection, candidates)
-    if not refs:
-        return []
-    bounds, bound_parameters = time_bounds("p", request.since, request.until)
-    selects = []
-    parameters: list[Any] = []
-    scope = [f"p.passage_ref IN ({VIEWED_BY_SESSIONS})", *bounds]
-    if query.scan_nul or not query.parts:
-        # A scan covers alternatives that have no FTS anchor. Only restrict
-        # it to NUL-bearing rows when every unindexed match requires a NUL.
-        nul_filter = " AND instr(p.text, char(0)) > 0" if query.scan_nul else ""
-        selects.append(
-            "SELECT p.passage_ref, 0.0 AS score FROM passages AS p "
-            f"WHERE {' AND '.join(scope)}{nul_filter}"
-        )
-        parameters.extend((refs_parameter(refs), *bound_parameters))
-    for table, expression in query.parts:
-        conditions = [f"{table} MATCH ?", *scope]
-        selects.append(
-            f"SELECT p.passage_ref, bm25({table}) AS score FROM {table} "
-            f"JOIN passages AS p ON p.passage_ref = {table}.rowid WHERE {' AND '.join(conditions)}"
-        )
-        parameters.extend((expression, refs_parameter(refs), *bound_parameters))
-    ranking = "SELECT passage_ref, score AS rank FROM arms"
-    if len(selects) > 1:
-        ranking = "SELECT passage_ref, SUM(score) AS rank FROM arms GROUP BY passage_ref"
-        if request.match_mode != "any_term":
-            ranking += " HAVING count(*) = 2"
-    # Keep complete texts out of SQLite's sort for broad queries. Both the
-    # ranking and the point reads below share the same read transaction.
-    sql = f"""
-        WITH arms AS MATERIALIZED ({" UNION ALL ".join(selects)}), ranked AS ({ranking})
-        SELECT p.passage_ref, ranked.rank FROM ranked
-        JOIN passages AS p ON p.passage_ref = ranked.passage_ref
-        ORDER BY ranked.rank, p.start_timestamp DESC, p.passage_id ASC, p.passage_ref ASC
-    """
-    lookup = f"SELECT {passage_columns('p')} FROM passages AS p WHERE p.passage_ref = ?"
-    matched: list[tuple[StoredPassage, float]] = []
-    literal = LiteralSearchQuery(request.query, request.match_mode)
-    with closing(connection.execute(sql, parameters)) as cursor:
-        for passage_ref, rank in cursor:
-            # A scan or a short token can reject many candidates. Decode
-            # the remaining source metadata only for confirmed hits.
-            text, left, right = connection.execute(
-                "SELECT text, starts_inside_word, ends_inside_word FROM passages "
-                "WHERE passage_ref = ?",
-                (passage_ref,),
-            ).fetchone()
-            if literal.matches(
-                str(text),
-                whole_short_terms=True,
-                word_cuts=(bool(left), bool(right)),
-            ):
-                row = connection.execute(lookup, (passage_ref,)).fetchone()
-                matched.append((stored_passage(row), float(rank)))
-                if len(matched) >= wanted:
-                    break
-    reported = reported_sessions(connection, [passage.passage_ref for passage, _ in matched], refs)
-    return [(passage, reported[passage.passage_ref], rank) for passage, rank in matched]
-
-
-# -- Vector rows ---------------------------------------------------------------------
-
-
-def _count_pending(
-    connection: sqlite3.Connection,
-    refs: Mapping[int, Any],
-    since: datetime | None,
-    until: datetime | None,
-) -> int:
-    if not refs:
-        return 0
-    conditions = [
-        f"q.passage_ref IN ({VIEWED_BY_SESSIONS})",
-        "p.text_hash NOT IN (SELECT text_hash FROM skipped_texts)",
-    ]
-    bounds, bound_parameters = time_bounds("p", since, until)
-    conditions.extend(bounds)
-    row = connection.execute(
-        # In a fully indexed store no candidate view needs to be enumerated.
-        "SELECT CASE WHEN EXISTS(SELECT 1 FROM pending_vectors) THEN ("
-        "SELECT COUNT(*) FROM pending_vectors AS q "
-        "JOIN passages AS p ON p.passage_ref = q.passage_ref "
-        f"WHERE {' AND '.join(conditions)}) ELSE 0 END",
-        (refs_parameter(refs), *bound_parameters),
-    ).fetchone()
-    return int(row[0])
-
-
-def _read_header(connection: sqlite3.Connection) -> VectorHeader | None:
-    row = connection.execute(
-        "SELECT provider_id, model_id, response_model_id, space_fingerprint, index_policy, "
-        "dimension, generation FROM store_header WHERE singleton = 1"
-    ).fetchone()
-    if row is None:
-        return None
-    return VectorHeader(
-        provider_id=str(row["provider_id"]),
-        model_id=str(row["model_id"]),
-        response_model_id=str(row["response_model_id"]),
-        dimension=int(row["dimension"]),
-        space_fingerprint=str(row["space_fingerprint"]),
-        index_policy=str(row["index_policy"]),
-        generation=str(row["generation"]),
-    )
-
-
-def _read_pinned_header(connection: sqlite3.Connection) -> VectorHeader | None:
-    header = _read_header(connection)
-    if header is not None and (
-        connection.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (_VECTOR_TABLE,)
-        ).fetchone()
-        is None
-    ):
-        raise DatabaseCorruptError("recall_index: the vector table of the pinned space is missing")
-    return header
-
-
-def _drop_vectors(connection: sqlite3.Connection) -> None:
-    """Remove the vector table, the pinned space and its bookkeeping; queue everything."""
-    connection.execute(f"DROP TRIGGER IF EXISTS {_VECTOR_TRIGGER}")
-    connection.execute(f"DROP TABLE IF EXISTS {_VECTOR_TABLE}")
-    connection.execute("DELETE FROM store_header")
-    connection.execute("DELETE FROM skipped_texts")
-    connection.execute("DELETE FROM indexer_state")
-    connection.execute(
-        "INSERT OR IGNORE INTO pending_vectors (passage_ref) SELECT passage_ref FROM passages"
-    )
-
-
-def _use_space(connection: sqlite3.Connection, header: VectorHeader) -> bool:
-    # A vec0 constructor rejection would be mistaken for index damage.
-    if not header.supported_dimension:
-        raise PassageIndexError(f"unsupported embedding dimension: {header.dimension}")
-    if _read_header(connection) == header:
-        return False
-    _drop_vectors(connection)
-    connection.execute(
-        "INSERT INTO store_header (singleton, provider_id, model_id, response_model_id, "
-        "space_fingerprint, index_policy, dimension, generation) "
-        "VALUES (1, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(16))))",
-        (
-            header.provider_id,
-            header.model_id,
-            header.response_model_id,
-            header.space_fingerprint,
-            header.index_policy,
-            header.dimension,
-        ),
-    )
-    # vec0 needs a fixed dimension at creation; the space pins it.
-    connection.execute(
-        f"""
-        CREATE VIRTUAL TABLE {_VECTOR_TABLE} USING vec0(
-          scope_key TEXT partition key,
-          start_timestamp INTEGER,
-          end_timestamp INTEGER,
-          embedding float[{header.dimension}] distance_metric=cosine
-        )
-        """
-    )
-    _create_vector_trigger(connection)
-    return True
-
-
-def _create_vector_trigger(connection: sqlite3.Connection) -> None:
-    # vec0 resolves only ``rowid = ?`` as a point lookup.
-    connection.execute(
-        f"""
-        CREATE TRIGGER {_VECTOR_TRIGGER} AFTER DELETE ON passages BEGIN
-          DELETE FROM {_VECTOR_TABLE} WHERE rowid = old.passage_ref;
-        END
-        """
-    )
-
-
-def _insert_vectors(
-    connection: sqlite3.Connection, rows: Sequence[sqlite3.Row], embedding: bytes
-) -> None:
-    for row in rows:
-        passage_ref = int(row["passage_ref"])
-        connection.execute(
-            f"INSERT INTO {_VECTOR_TABLE} (rowid, scope_key, start_timestamp, end_timestamp, "
-            "embedding) VALUES (?, ?, ?, ?, ?)",
-            (
-                passage_ref,
-                _scope_key(str(row["project_id"]), str(row["agent_id"])),
-                _timestamp_micros(row["start_timestamp"], passage_ref),
-                _timestamp_micros(row["end_timestamp"], passage_ref),
-                embedding,
-            ),
-        )
-        connection.execute("DELETE FROM pending_vectors WHERE passage_ref = ?", (passage_ref,))
-
-
-def _is_knn_parameter_error(error: sqlite3.OperationalError) -> bool:
-    """sqlite-vec rejected the KNN query's ``k``, not the database."""
-    return "k value in knn quer" in str(error).lower()
-
-
 # -- Bookkeeping -----------------------------------------------------------------------
 
 
@@ -1249,32 +820,6 @@ def _counts(connection: sqlite3.Connection) -> IndexCounts:
 
 
 # -- Values ----------------------------------------------------------------------------
-
-
-def _scope_key(project: str, agent_id: str) -> str:
-    return f"{project}\0{agent_id}"
-
-
-def _timestamp_micros(value: object, passage_ref: int) -> int:
-    """A stored Passage timestamp as microseconds since the epoch.
-
-    Passages carry the Session's canonical timestamps, so any other value means
-    the projection cannot be trusted and is rebuilt.
-    """
-    try:
-        parsed = parse_canonical_timestamp(value if isinstance(value, str) else "")
-    except ValueError as error:
-        raise DatabaseCorruptError(
-            f"recall_index: Passage {passage_ref} has a non-canonical timestamp {value!r}"
-        ) from error
-    return _datetime_micros(parsed)
-
-
-def _datetime_micros(value: datetime) -> int:
-    """An aware *value* as whole microseconds since the epoch."""
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError("timestamp must include timezone information")
-    return (value - _EPOCH) // _MICROSECOND
 
 
 __all__ = [

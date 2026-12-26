@@ -85,7 +85,7 @@ retained between reads.
   corrections, edits, deletions, Usage revisions and repricing. Identify
   old and new contributions or the affected unit for every new mutation.
   Extend this equality contract in `test_statistics_rollups.py`.
-- **Bump `_PROJECTION_VERSION`** in `index.py` for new fact or aggregate
+- **Bump `_PROJECTION_VERSION`** in `_index_schema.py` for new fact or aggregate
   tables and changes in row meaning. Kernel schema reconciliation can
   create a table empty but cannot populate its history. Adding only a
   database index needs no bump.

@@ -27,6 +27,7 @@ from core.model_tasks import TASK_TEXT_TO_SPEECH, TaskModelService
 from core.models import Capabilities, Model, ReasoningCapabilities
 from core.projects import AgentOverrides
 from core.settings.agent_defaults import SHIPPED_AGENT_TOOLS
+from core.settings.paths import build_effective_settings
 from core.storage import StorageError, StorageManager
 from core.utils.config import DEFAULT_PORT
 from server.rpc.methods import dispatch_rpc
@@ -817,7 +818,7 @@ async def test_rejected_settings_changes_persist_nothing(
     storage = state.runtime.storage
     storage.save_settings({"web_search": {"provider": "brave"}})
     original = storage.settings_path.read_bytes()
-    appearance = storage.load_appearance_settings()
+    appearance = build_effective_settings(storage.load_settings())["appearance"]
 
     error = await rpc_error(state, method, **params)
 
@@ -825,7 +826,7 @@ async def test_rejected_settings_changes_persist_nothing(
     if named is not None:
         assert named in error["message"]
     assert storage.load_settings() == {"web_search": {"provider": "brave"}}
-    assert storage.load_appearance_settings() == appearance
+    assert build_effective_settings(storage.load_settings())["appearance"] == appearance
     assert resource_changes(state) == []
     assert storage.settings_path.read_bytes() == original
     assert JSONResponse({"ok": False, "error": error}).status_code == 200

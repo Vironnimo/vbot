@@ -50,6 +50,18 @@ NOTIFICATION_DEFAULTS = {
 Read = Callable[[StorageManager], Any]
 
 
+def _appearance(storage: StorageManager) -> Any:
+    return build_effective_settings(storage.load_settings())["appearance"]
+
+
+def _notifications(storage: StorageManager) -> Any:
+    return build_effective_settings(storage.load_settings())["notifications"]
+
+
+def _skill_directories(storage: StorageManager) -> Any:
+    return build_effective_settings(storage.load_settings())["skills"]["directories"]
+
+
 def _read_server(storage: StorageManager) -> dict[str, Any]:
     """The public ``server`` section persists as flat top-level keys."""
     settings = storage.load_settings()
@@ -62,7 +74,7 @@ def _read_server(storage: StorageManager) -> dict[str, Any]:
 
 # (accessor, an invalid persisted section, the accessor's defaults)
 ACCESSOR_DEFAULTS: list[tuple[Read, dict[str, Any], Any]] = [
-    (StorageManager.load_appearance_settings, {"appearance": []}, APPEARANCE_DEFAULTS),
+    (_appearance, {"appearance": []}, APPEARANCE_DEFAULTS),
     (
         StorageManager.load_speech_settings,
         {"speech": []},
@@ -79,7 +91,7 @@ ACCESSOR_DEFAULTS: list[tuple[Read, dict[str, Any], Any]] = [
         {"max_subagent_depth": "deep"},
         {"max_subagent_depth": 2, "max_active_subagents": 10, "max_active_subagents_total": 50},
     ),
-    (StorageManager.load_skill_directory_settings, {"skill_directories": "~/skills"}, []),
+    (_skill_directories, {"skill_directories": "~/skills"}, []),
     (
         StorageManager.load_compaction_settings,
         {"compaction": {"enabled": "yes"}},
@@ -135,7 +147,7 @@ ACCESSOR_DEFAULTS: list[tuple[Read, dict[str, Any], Any]] = [
     ),
     (StorageManager.load_model_task_settings, {"model_tasks": []}, {}),
     (
-        StorageManager.load_notification_settings,
+        _notifications,
         {"notifications": {"run_failed": "yes"}},
         NOTIFICATION_DEFAULTS,
     ),
@@ -207,7 +219,7 @@ SECTION_UPDATES: dict[str, tuple[dict[str, Any], dict[str, Any], Read, Any]] = {
     "appearance-display-preferences": (
         {},
         {"appearance": {"language": "en", "chat_width": "wide", "chat_working_mode": "compact"}},
-        StorageManager.load_appearance_settings,
+        _appearance,
         {"language": "en", "chat_width": "wide", "chat_working_mode": "compact", "ui_layout": None},
     ),
     "appearance-unknown-values-stay-out-of-effective-settings": (
@@ -233,7 +245,7 @@ SECTION_UPDATES: dict[str, tuple[dict[str, Any], dict[str, Any], Read, Any]] = {
     "skills-persist-trimmed-directories": (
         {},
         {"skills": {"directories": ["~/skills", " C:/skills/team "]}},
-        lambda storage: {"directories": storage.load_skill_directory_settings()},
+        lambda storage: build_effective_settings(storage.load_settings())["skills"],
         {"directories": ["~/skills", "C:/skills/team"]},
     ),
     "subagents-persist-flat-keys": (
@@ -457,7 +469,7 @@ SECTION_UPDATES: dict[str, tuple[dict[str, Any], dict[str, Any], Read, Any]] = {
     "notifications-merge-into-stored-section": (
         {"notifications": {"run_completed": False}},
         {"notifications": {"server_stopped": False}},
-        StorageManager.load_notification_settings,
+        _notifications,
         {**NOTIFICATION_DEFAULTS, "run_completed": False, "server_stopped": False},
     ),
     "session-titles-trim-model": (
@@ -506,7 +518,7 @@ def test_debug_section_update_preserves_unrecognized_stored_fields(tmp_path: Pat
 
 def test_shared_ui_layout_round_trips_and_survives_sparse_and_path_edits(tmp_path: Path) -> None:
     storage = StorageManager(tmp_path)
-    assert storage.load_appearance_settings()["ui_layout"] is None
+    assert _appearance(storage)["ui_layout"] is None
     layout = {
         "future.surface": {
             "hidden": ["future:contribution"],
@@ -534,17 +546,17 @@ def test_shared_ui_layout_round_trips_and_survives_sparse_and_path_edits(tmp_pat
             [{"op": "set", "path": "appearance.chat_working_mode", "value": "compact"}]
         )
     )
-    assert storage.load_appearance_settings()["ui_layout"] == layout
+    assert _appearance(storage)["ui_layout"] == layout
     for value in ({}, layout, None):
         storage.patch_settings(
             parse_patch_operations([{"op": "set", "path": "appearance.ui_layout", "value": value}])
         )
-        assert storage.load_appearance_settings()["ui_layout"] == value
+        assert _appearance(storage)["ui_layout"] == value
     storage.update_settings_sections({"appearance": {"ui_layout": layout}})
     storage.patch_settings(
         parse_patch_operations([{"op": "unset", "path": "appearance.ui_layout"}])
     )
-    assert storage.load_appearance_settings()["ui_layout"] is None
+    assert _appearance(storage)["ui_layout"] is None
 
 
 @pytest.mark.parametrize(

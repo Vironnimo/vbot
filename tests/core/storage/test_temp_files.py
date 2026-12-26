@@ -16,6 +16,7 @@ import pytest
 from core.storage import DataDirectoryLayout, TemporaryFileManager
 from core.storage import temp_files as temp_files_module
 from core.storage.temp_files import artifact_owner, terminal_log_scope
+from core.utils.file_lock import acquire_file_lock
 from tests.directory_links import link_directory
 
 
@@ -24,10 +25,13 @@ def _age(path: Path, *, seconds: float) -> None:
     os.utime(path, (timestamp, timestamp))
 
 
-def test_provider_directory_spares_live_turns_and_removes_crash_leftovers(tmp_path: Path) -> None:
+def test_sweep_reclaims_only_expired_unlocked_provider_work_directories(tmp_path: Path) -> None:
     manager = TemporaryFileManager(tmp_path)
-    other = TemporaryFileManager(tmp_path)
-    with manager.provider_directory() as active:
+    parent = manager.provider_root()
+    active = parent / "work_111111111111"
+    active.mkdir()
+    with (active / ".vbot-lease").open("xb") as lease:
+        acquire_file_lock(lease.fileno())
         (active / "transcript").write_text("running", encoding="utf-8")
         _age(active, seconds=600)
         orphan = active.with_name("work_000000000000")
@@ -39,10 +43,11 @@ def test_provider_directory_spares_live_turns_and_removes_crash_leftovers(tmp_pa
         (outside / "intact").touch()
         link_directory(orphan / "link", outside)
         _age(orphan, seconds=600)
-        other.sweep()
+        manager.sweep()
         assert (active / "transcript").is_file()
         assert not orphan.exists()
         assert (outside / "intact").exists()
+    manager.sweep()
     assert not active.exists()
 
 

@@ -13,35 +13,19 @@ from __future__ import annotations
 import copy
 import json
 import os
-import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
-from functools import cached_property
+from contextlib import contextmanager
 from pathlib import Path
-from threading import Lock, RLock
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
-from weakref import WeakValueDictionary
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from core.json_documents import (
-    FORMAT_VERSION_FIELD,
-    JsonDocumentWriteError,
-    check_json_document_writable,
-    document_change,
-    render_json_document,
-    strip_unknown_fields,
-    write_json_document,
-)
+from core.json_documents import document_change
 from core.secrets import (
     CREDENTIAL_NAME_PATTERN,
     CREDENTIALS,
     SecretStore,
-    SecretTransaction,
-    credential_name_key,
     fold_credential_names,
 )
 from core.settings import (
-    SETTINGS_FORMAT,
     SettingsValidationError,
     load_runtime_settings_json,
     load_validated_settings_json,
@@ -50,8 +34,6 @@ from core.settings import (
 from core.settings import updates as settings_updates
 from core.settings.normalizers import (
     SUPPORTED_APPEARANCE_LANGUAGES,
-    custom_provider_revision,
-    normalize_appearance_settings,
     normalize_archive_settings,
     normalize_compaction_settings,
     normalize_custom_provider_id,
@@ -63,12 +45,10 @@ from core.settings.normalizers import (
     normalize_local_models_settings,
     normalize_model_favorites,
     normalize_model_task_settings,
-    normalize_notification_settings,
     normalize_providers_settings,
     normalize_recall_settings,
     normalize_reflection_settings,
     normalize_session_title_settings,
-    normalize_skill_directories,
     normalize_speech_settings,
     normalize_subagent_integer,
     normalize_web_fetch_settings,
@@ -81,13 +61,19 @@ from core.settings.paths import (
 )
 from core.settings.settings import SETTINGS_UPDATE_SECTIONS
 from core.settings.setup_state import SetupStateStore
-from core.settings.validation import decode_runtime_settings_json
+from core.storage._credentials import change_credential
+from core.storage._provider_settings import (
+    delete_custom_provider,
+    save_custom_provider,
+    set_connection_enabled,
+    update_custom_provider,
+)
+from core.storage._settings_file import SettingsFile, _BeforeSettingsWrite, _Settings
 from core.storage.errors import SettingsConflictError, StorageError
 from core.storage.layout import DataDirectoryLayout, initialize_data_directory
 from core.storage.prompt_blocks import PromptBlockStore
 from core.storage.prompt_fragments import PromptFragmentStore
 from core.storage.temp_files import TemporaryFileManager
-from core.utils.atomic import AtomicWriteSyncError
 from core.utils.config import build_environment_snapshot
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
@@ -97,19 +83,10 @@ if TYPE_CHECKING:
 
     from core.prompts import LayoutEntry
 
-# A settings file modified this recently may change again within the same
-# filesystem timestamp tick, so its stat stamp cannot prove it unchanged yet.
-_SETTINGS_RACY_WINDOW_NS = 3_000_000_000
-_SETTINGS_LOCKS: WeakValueDictionary[str, RLock] = WeakValueDictionary()
-_SETTINGS_LOCKS_GUARD = Lock()
 _LOGGER = get_logger("storage")
 
 DEFAULT_DATA_DIR = Path.home() / ".vbot"
 ENV_KEY_PATTERN = CREDENTIAL_NAME_PATTERN
-
-type _Settings = dict[str, Any]
-type _BeforeSettingsWrite = Callable[[_Settings, _Settings], None]
-type _SettingsOperation = Literal["write", "preview"]
 
 
 class ConfigProtocol(Protocol):
@@ -153,16 +130,6 @@ def permission_profile_assignment(
         yield
 
 
-@dataclass(frozen=True)
-class _SettingsVersion:
-    encoded: str
-
-    @cached_property
-    def values(self) -> dict[str, Any]:
-        """Parse once for section reads without exposing these containers."""
-        return cast(dict[str, Any], json.loads(self.encoded))
-
-
 class StorageManager:
     """Owns data-directory setup, settings JSON, and prompt fragments."""
 
@@ -180,13 +147,11 @@ class StorageManager:
         self._directory_conditions = LoggedConditions()
         #: The data directory's Secret Store; one instance per data directory and process.
         self.secrets = secrets if secrets is not None else SecretStore(self.data_dir)
-        self._settings_lock = _settings_lock(self.layout.settings_file)
+        self._settings = SettingsFile(
+            self.data_dir, self.layout.settings_file, self.ensure_directories
+        )
+        self._settings_lock = self._settings.lock
         self._settings_diagnostic_signature: tuple[str, ...] | None = None
-        # The stat stamp qualifies the last loaded version for unchanged-file reuse.
-        self._settings_cache_stamp: tuple[int, int, int] | None = None
-        # Keep a private parsed view alongside the exact encoded snapshot.
-        self._settings_last_loaded: _SettingsVersion | None = None
-        self._settings_revision = 0
         self.setup = SetupStateStore(self.data_dir)
         self.temporary_files = TemporaryFileManager(self.data_dir)
         self._prompt_fragments = PromptFragmentStore(
@@ -214,7 +179,7 @@ class StorageManager:
         external edit is therefore noticed by the next load, not by this value
         alone. Read it before the Settings it validates.
         """
-        return self._settings_revision
+        return self._settings.revision
 
     @property
     def prompts_dir(self) -> Path:
@@ -270,7 +235,7 @@ class StorageManager:
 
         if not value:
             raise StorageError("Credential value must not be empty")
-        return self._change_data_dir_credential(key, value)
+        return change_credential(self.secrets, self.ensure_directories, key, value)
 
     def remove_data_dir_credential(self, key: str) -> bool:
         """Remove one data-directory credential, on Windows every spelling of it.
@@ -280,7 +245,7 @@ class StorageManager:
         environment leaves that credential resolvable.
         """
 
-        return self._change_data_dir_credential(key, "")
+        return change_credential(self.secrets, self.ensure_directories, key, "")
 
     def compare_and_set_data_dir_credential(self, key: str, expected: str, value: str) -> bool:
         """Return whether the precondition matched and the write was accepted.
@@ -290,35 +255,9 @@ class StorageManager:
         expected value. Empty value removes the stored credential.
         """
 
-        return self._change_data_dir_credential(key, value, expected=expected)
-
-    def _change_data_dir_credential(
-        self, key: str, value: str, *, expected: str | None = None
-    ) -> bool:
-        if not ENV_KEY_PATTERN.fullmatch(key):
-            raise StorageError(f"Invalid environment key: {key}")
-        if "\n" in value or "\r" in value:
-            raise StorageError("Credential value must be a single line")
-        if value:
-            self.ensure_directories()
-
-        def change(transaction: SecretTransaction) -> bool:
-            names = _spellings(transaction, key)
-            if expected == "":
-                if names or key in os.environ:
-                    return False
-            elif expected is not None and (
-                not names or any(transaction.get(CREDENTIALS, name) != expected for name in names)
-            ):
-                return False
-            for name in names:
-                if not value or name != key:
-                    transaction.remove(CREDENTIALS, name)
-            if value:
-                transaction.set(CREDENTIALS, key, value)
-            return expected is not None or transaction.changed
-
-        return self.secrets.update(change)
+        return change_credential(
+            self.secrets, self.ensure_directories, key, value, expected=expected
+        )
 
     def build_environment_snapshot(self) -> dict[str, str]:
         """Return process-env-over-data-dir merged credentials without mutation."""
@@ -346,45 +285,17 @@ class StorageManager:
         independent copy.
         """
 
-        loaded = self._read_settings()
+        loaded = self._settings.read(self._load_usable_settings)
         return (
             loaded if isinstance(loaded, dict) else cast(dict[str, Any], json.loads(loaded.encoded))
         )
 
     def _settings_section(self, name: str) -> Any:
-        loaded = self._read_settings()
+        loaded = self._settings.read(self._load_usable_settings)
         if isinstance(loaded, dict):
             return loaded.get(name)
         # A section normalizer must never receive the cached mutable containers.
         return copy.deepcopy(loaded.values.get(name))
-
-    def _read_settings(self) -> dict[str, Any] | _SettingsVersion:
-        with self._settings_lock:
-            stamp = self._settings_stamp()
-            last = self._settings_last_loaded
-            if stamp is not None and stamp == self._settings_cache_stamp and last is not None:
-                return last
-            settings = self._load_usable_settings()
-            if settings is None:
-                if last is not None:
-                    return last
-                # Nothing was loaded yet, so default Permission Rules may be unknown.
-                return unusable_settings_fallback(self.settings_path)
-            encoded = json.dumps(settings)
-            if last is None or encoded != last.encoded:
-                self._settings_revision += 1
-            self._settings_last_loaded = _SettingsVersion(encoded)
-            self._settings_cache_stamp = None
-            if stamp is not None and time.time_ns() - stamp[0] >= _SETTINGS_RACY_WINDOW_NS:
-                self._settings_cache_stamp = stamp
-            return settings
-
-    def _settings_stamp(self) -> tuple[int, int, int] | None:
-        try:
-            stat = self.settings_path.stat()
-        except OSError:
-            return None
-        return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
 
     def _load_usable_settings(self) -> dict[str, Any] | None:
         """Read and validate ``settings.json``, logging each new degradation once.
@@ -439,16 +350,6 @@ class StorageManager:
         self._settings_diagnostic_signature = signature
         _LOGGER.warning(message, self.settings_path, details)
 
-    def _load_settings_for_update(self) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Check writability before calling a mutator. Keep raw fields for patch pruning."""
-        try:
-            document = check_json_document_writable(self.settings_path, SETTINGS_FORMAT) or {}
-        except JsonDocumentWriteError as exc:
-            raise StorageError(str(exc)) from exc
-        fields = cast("dict[str, Any]", strip_unknown_fields(document, SETTINGS_FORMAT.shape))
-        fields.pop(FORMAT_VERSION_FIELD, None)
-        return fields, document
-
     def update_settings[SettingsUpdateResult](
         self,
         mutator: Callable[[dict[str, Any]], SettingsUpdateResult],
@@ -459,29 +360,10 @@ class StorageManager:
             raise StorageError("Settings mutator must be callable")
 
         with document_change(self.settings_path), self._settings_lock:
-            merged_settings, _ = self._load_settings_for_update()
+            merged_settings, _ = self._settings.load_for_update()
             result = mutator(merged_settings)
             self.save_settings(merged_settings)
             return result
-
-    def _write_settings_change[Result](
-        self,
-        prepare: Callable[[_Settings, _Settings], tuple[_Settings, Result]],
-        before_write: _BeforeSettingsWrite | None,
-    ) -> tuple[_Settings, _Settings, Result]:
-        """Check the full change before a side effect, then repeat it on the latest file."""
-        while True:
-            operation: _SettingsOperation = "preview" if before_write is not None else "write"
-            gate = document_change(self.settings_path) if operation == "write" else nullcontext()
-            with gate, self._settings_lock:
-                previous, document = self._load_settings_for_update()
-                candidate, result = prepare(previous, document)
-                self._save_settings(candidate, operation)
-            if before_write is None:
-                return previous, candidate, result
-            # Resolving inherited access can itself need Settings and other store locks.
-            before_write(previous, candidate)
-            before_write = None
 
     def patch_settings(
         self,
@@ -506,7 +388,7 @@ class StorageManager:
                 validate_candidate(previous, candidate)
             return candidate, changed_paths
 
-        return self._write_settings_change(prepare, before_write)
+        return self._settings.change(prepare, before_write)
 
     def update_settings_sections(
         self,
@@ -540,7 +422,7 @@ class StorageManager:
             candidate = copy.deepcopy(settings)
             return candidate, settings_updates.apply_settings_update(candidate, settings_update)
 
-        return self._write_settings_change(prepare, before_write)[2]
+        return self._settings.change(prepare, before_write)[2]
 
     def update_permission_profiles(
         self,
@@ -587,20 +469,10 @@ class StorageManager:
 
         return sorted(SUPPORTED_APPEARANCE_LANGUAGES)
 
-    def load_appearance_settings(self) -> dict[str, Any]:
-        """Return normalized persisted Appearance settings."""
-
-        return normalize_appearance_settings(self._settings_section("appearance"))
-
     def load_speech_settings(self) -> dict[str, Any]:
         """Return live Provider-facing transcription audio settings."""
 
         return normalize_speech_settings(self._settings_section("speech"))
-
-    def load_skill_directory_settings(self) -> list[str]:
-        """Return normalized extra skill directory settings."""
-
-        return normalize_skill_directories(self._settings_section("skill_directories"))
 
     def load_model_favorites(self) -> list[str]:
         """Return the user's favorite Model ids."""
@@ -611,7 +483,7 @@ class StorageManager:
         """Return the resulting favorite ids and whether the selection changed."""
 
         with document_change(self.settings_path), self._settings_lock:
-            settings, _ = self._load_settings_for_update()
+            settings, _ = self._settings.load_for_update()
             favorites = normalize_model_favorites(settings.get("model_favorites"))
             if (model in favorites) == favorite:
                 return favorites, False
@@ -629,7 +501,7 @@ class StorageManager:
     def load_subagent_settings(self) -> dict[str, int]:
         """Return normalized persisted Sub-Agent settings."""
 
-        loaded = self._read_settings()
+        loaded = self._settings.read(self._load_usable_settings)
         settings = loaded if isinstance(loaded, dict) else loaded.values
         return {
             key: normalize_subagent_integer(key, settings.get(key), default)
@@ -702,28 +574,11 @@ class StorageManager:
         normalized_id = normalize_custom_provider_id(provider_id)
         normalized_provider = normalize_custom_provider_settings(normalized_id, provider)
 
-        def _mutate(settings: dict[str, Any]) -> dict[str, Any]:
-            current = normalize_providers_settings(settings.get("providers"))
-            custom = dict(current["custom"])
-            if expected_revision is not None:
-                stored = custom.get(normalized_id)
-                revision = "absent" if stored is None else custom_provider_revision(stored)
-                if revision != expected_revision:
-                    raise SettingsConflictError((f"providers.custom.{normalized_id}",))
-            custom[normalized_id] = normalized_provider
-            connections = dict(current["connections"])
-            connections.setdefault(f"{normalized_id}:default", True)
-            settings["providers"] = normalize_providers_settings(
-                {
-                    "connections": connections,
-                    "custom": custom,
-                    "openrouter": current["openrouter"],
-                    "claude_agent": current["claude_agent"],
-                }
+        return self.update_settings(
+            lambda settings: save_custom_provider(
+                settings, normalized_id, normalized_provider, expected_revision
             )
-            return dict(settings["providers"]["custom"][normalized_id])
-
-        return self.update_settings(_mutate)
+        )
 
     def update_custom_provider_settings(
         self,
@@ -740,51 +595,18 @@ class StorageManager:
 
         normalized_id = normalize_custom_provider_id(provider_id)
 
-        def _mutate(settings: dict[str, Any]) -> dict[str, Any]:
-            current = normalize_providers_settings(settings.get("providers"))
-            custom = dict(current["custom"])
-            existing = custom.get(normalized_id)
-            if existing is None:
-                raise StorageError(f"Custom Provider '{normalized_id}' does not exist")
-            custom[normalized_id] = normalize_custom_provider_settings(
-                normalized_id, update(copy.deepcopy(dict(existing)))
-            )
-            settings["providers"] = normalize_providers_settings(
-                {
-                    "connections": current["connections"],
-                    "custom": custom,
-                    "openrouter": current["openrouter"],
-                    "claude_agent": current["claude_agent"],
-                }
-            )
-            return dict(settings["providers"]["custom"][normalized_id])
-
-        return self.update_settings(_mutate)
+        return self.update_settings(
+            lambda settings: update_custom_provider(settings, normalized_id, update)
+        )
 
     def delete_custom_provider_settings(self, provider_id: str) -> dict[str, Any] | None:
         """Delete one Custom Provider and its Connection override atomically."""
 
         normalized_id = normalize_custom_provider_id(provider_id)
 
-        def _mutate(settings: dict[str, Any]) -> dict[str, Any] | None:
-            current = normalize_providers_settings(settings.get("providers"))
-            custom = dict(current["custom"])
-            removed = custom.pop(normalized_id, None)
-            if removed is None:
-                return None
-            connections = dict(current["connections"])
-            connections.pop(f"{normalized_id}:default", None)
-            settings["providers"] = normalize_providers_settings(
-                {
-                    "connections": connections,
-                    "custom": custom,
-                    "openrouter": current["openrouter"],
-                    "claude_agent": current["claude_agent"],
-                }
-            )
-            return dict(removed)
-
-        return self.update_settings(_mutate)
+        return self.update_settings(
+            lambda settings: delete_custom_provider(settings, normalized_id)
+        )
 
     def load_openrouter_routing_settings(self) -> dict[str, Any]:
         """Return the normalized OpenRouter default and per-Model routing policy."""
@@ -805,22 +627,9 @@ class StorageManager:
         if not isinstance(enabled, bool):
             raise StorageError("Provider connection enabled value must be a boolean")
 
-        def _mutate(settings: dict[str, Any]) -> None:
-            connections = dict(
-                normalize_providers_settings(settings.get("providers"))["connections"]
-            )
-            connections[connection_key] = enabled
-            current = normalize_providers_settings(settings.get("providers"))
-            settings["providers"] = normalize_providers_settings(
-                {
-                    "connections": connections,
-                    "custom": current["custom"],
-                    "openrouter": current["openrouter"],
-                    "claude_agent": current["claude_agent"],
-                }
-            )
-
-        self.update_settings(_mutate)
+        self.update_settings(
+            lambda settings: set_connection_enabled(settings, connection_key, enabled)
+        )
 
     def load_debug_settings(self) -> dict[str, Any]:
         """Return normalized persisted debug settings."""
@@ -863,11 +672,6 @@ class StorageManager:
         """Return normalized persisted Librarian settings."""
 
         return normalize_librarian_settings(self._settings_section("librarian"))
-
-    def load_notification_settings(self) -> dict[str, bool]:
-        """Return all persisted desktop-notification switches."""
-
-        return normalize_notification_settings(self._settings_section("notifications"))
 
     def load_web_fetch_settings(self) -> dict[str, Any]:
         return normalize_web_fetch_settings(self._settings_section("web_fetch"))
@@ -927,55 +731,7 @@ class StorageManager:
 
         # Wait for a snapshot before taking the lock that loop-side readers use.
         with document_change(self.settings_path), self._settings_lock:
-            self._save_settings(settings, "write")
-
-    def _save_settings(self, settings: Mapping[str, Any], operation: _SettingsOperation) -> None:
-        """Run the same document checks for both passes. Only writes affect the cache."""
-        if operation == "write":
-            self.ensure_directories()
-            self._settings_cache_stamp = None
-        try:
-            committed = write_json_document(
-                self.settings_path,
-                settings,
-                SETTINGS_FORMAT,
-                data_dir=self.data_dir,
-                operation=operation,
-            )
-        except JsonDocumentWriteError as exc:
-            raise StorageError(str(exc)) from exc
-        except (TypeError, ValueError) as exc:
-            raise StorageError(
-                f"Settings contain a value that cannot be serialized: {exc}"
-            ) from exc
-        except AtomicWriteSyncError as exc:
-            # The new entry is visible even if it is temporarily unreadable.
-            # Unknown fields merged by the writer do not enter the runtime view.
-            self._remember_saved_settings(
-                render_json_document(settings, version=SETTINGS_FORMAT.version, sort_keys=True)
-            )
-            raise StorageError(
-                f"Settings were saved to {self.settings_path}, but vBot could not confirm "
-                f"that the change will survive a system crash: {exc}"
-            ) from exc
-        except OSError as exc:
-            raise StorageError(f"Cannot write {self.settings_path}: {exc}") from exc
-        else:
-            if operation == "write":
-                self._remember_saved_settings(committed)
-        finally:
-            if operation == "write":
-                self._settings_revision += 1
-
-    def _remember_saved_settings(self, committed: str) -> None:
-        """Keep the published Settings available while the new file cannot be read."""
-        try:
-            usable, _ignored = decode_runtime_settings_json(committed, self.settings_path)
-        except SettingsValidationError:
-            # A subsequent readable load can report any degraded file.
-            self._settings_last_loaded = None
-        else:
-            self._settings_last_loaded = _SettingsVersion(json.dumps(usable))
+            self._settings.save(settings, "write")
 
     def copy_agent_prompt_fragments(self, agent_id: str, *, overwrite: bool = False) -> list[Path]:
         """Seed an Agent prompt scope from the currently effective default fragments."""
@@ -1072,23 +828,3 @@ class StorageManager:
         if resources_dir is not None:
             return Path(resources_dir)
         return Path(__file__).resolve().parents[2] / "resources"
-
-
-def _settings_lock(path: Path) -> RLock:
-    # Resolve directory aliases only: a save replaces the file's own entry.
-    key = os.path.normcase(os.path.join(os.path.realpath(path.parent), path.name))
-    with _SETTINGS_LOCKS_GUARD:
-        lock = _SETTINGS_LOCKS.get(key)
-        if lock is None:
-            lock = RLock()
-            _SETTINGS_LOCKS[key] = lock
-        return lock
-
-
-def _spellings(transaction: SecretTransaction, key: str) -> tuple[str, ...]:
-    """Every stored credential name that is ``key`` on this system, damaged ones included."""
-
-    wanted = credential_name_key(key)
-    return tuple(
-        name for name in transaction.names(CREDENTIALS) if credential_name_key(name) == wanted
-    )

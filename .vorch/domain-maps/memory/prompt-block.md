@@ -14,7 +14,7 @@ The Agent's Project Memory switch follows the same timing as the personal mode. 
 
 `memory_block_definition` in `core/memory/memory.py` declares one sortable text block with owner `memory`. The default `<memory>...</memory>` wrapper holds the guidance and `{generated:memory_files}` marker together. The factory imports Prompts lazily to avoid an import cycle. The Prompts producer wraps `read_memory_files` for personal scopes.
 
-The marker expands to rendered entries only: each selected scope under its heading label with `(used/limit chars used)`, counted as the sum of entry content lengths against the mutation budget, then its bullets or an explicit `No entries yet.` placeholder for missing/empty scopes (zero usage and identical framing before/after creation; reading never creates files), `""` when no selected scope renders. Guidance/wrapper live in the declaration; `read_prompt_files` renders personal entries and `read_prompt_scopes` renders Project entries, preceded by their JSON-quoted Project id.
+`_rendering.py` formats both Tool listings and prompt entries. The marker expands to rendered entries only: each selected scope under its heading label with `(used/limit chars used)`, counted as the sum of entry content lengths against the mutation budget, then its bullets or an explicit `No entries yet.` placeholder for missing/empty scopes (zero usage and identical framing before/after creation; reading never creates files), `""` when no selected scope renders. Guidance/wrapper live in the declaration; `read_prompt_files` renders personal entries and `read_prompt_scopes` renders Project entries, preceded by their JSON-quoted Project id.
 
 ## Read stamps and failures
 

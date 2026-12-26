@@ -53,6 +53,7 @@ from core.runtime import AgentRenameOutcome, SettingsChangeEffects
 from core.runtime._agent_rename import AgentRenameServices, rename_identity_agent
 from core.runtime.runtime import Runtime
 from core.sessions import SessionAddress
+from core.settings.paths import build_effective_settings
 from core.skills import SkillAuthoringService
 from core.skills.policy import SkillPolicyService
 from core.storage import StorageManager
@@ -259,7 +260,9 @@ class ReloadableStubRuntimeSkills:
     def list_all(self) -> list[StubSkill]:
         return [
             StubSkill(name, f"{name} skill.")
-            for name in self._runtime.storage.load_skill_directory_settings()
+            for name in build_effective_settings(self._runtime.storage.load_settings())["skills"][
+                "directories"
+            ]
         ]
 
     def filter_allowed(self, allowed_skills: list[str]) -> list[StubSkill]:
