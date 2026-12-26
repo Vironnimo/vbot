@@ -327,13 +327,11 @@ class _Child(Protocol):
 class _WorkerProcess(JsonLineWorker):
     """The serving child: one blocking request/reply exchange at a time."""
 
-    def __init__(self, python: Path, spec: Mapping[str, Any], threads: int) -> None:
+    def __init__(self, python: Path) -> None:
         super().__init__(python, _WORKER, ["--serve"], environment={"HF_HUB_OFFLINE": "1"})
-        try:
-            self._exchange({"op": "load", "model": dict(spec), "threads": threads}, "loaded")
-        except BaseException:
-            self.close()
-            raise
+
+    def load(self, spec: Mapping[str, Any], threads: int) -> None:
+        self._exchange({"op": "load", "model": dict(spec), "threads": threads}, "loaded")
 
     def embed(self, texts: list[str]) -> tuple[list[list[float]], list[int]]:
         reply = self._exchange({"op": "embed", "texts": texts}, "embedded")
@@ -442,7 +440,7 @@ class LocalEmbeddingExecutor:
         self.targets = LocalTaskTargetRegistry(
             [self._descriptor(model) for model in self._models.values()]
         )
-        self._child_factory: ChildFactory = child_factory or _WorkerProcess
+        self._child_factory = child_factory
         self._workers = BoundedWorkerPool(name="embedding-local", max_workers=1, daemon=True)
         self._turns = _Turns()
         self._child: _Child | None = None
@@ -590,6 +588,21 @@ class LocalEmbeddingExecutor:
                 raise
             raise LocalEmbeddingError("The local embedding engine failed") from error
 
+    def _start_child(self, python: Path, spec: Mapping[str, Any], threads: int) -> _Child:
+        child = _WorkerProcess(python)
+        # Shutdown must be able to interrupt the load exchange itself. Only
+        # publish the loaded key once the child has confirmed the model.
+        with self._child_lock:
+            self._child = child
+        try:
+            if self._closing:
+                raise LocalEmbeddingUnavailableError("Local embedding is shutting down")
+            child.load(spec, threads)
+        except BaseException:
+            self._unload()
+            raise
+        return child
+
     def _loaded_child(self, model: LocalEmbeddingModel, key: tuple[str, int]) -> _Child:
         if self._child is not None and self._child_key == key:
             return self._child
@@ -597,9 +610,8 @@ class LocalEmbeddingExecutor:
         setup = self._setups[model.id]
         assert setup.model_directory is not None
         try:
-            child = self._child_factory(
-                setup.python, _model_spec(model, setup.model_directory), key[1]
-            )
+            factory = self._child_factory or self._start_child
+            child = factory(setup.python, _model_spec(model, setup.model_directory), key[1])
         except LocalEmbeddingError:
             raise
         except Exception as error:

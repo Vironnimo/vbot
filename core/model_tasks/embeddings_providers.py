@@ -43,7 +43,6 @@ from core.usage import request_token_count
 JsonObject = dict[str, Any]
 EMBEDDINGS_ENDPOINT = "/embeddings"
 DEFAULT_EMBEDDING_TIMEOUT = 60.0
-_PAYLOAD_DETAIL_LIMIT = 500
 type _EmbeddingEncoding = Literal["base64", "float"] | None
 _BASE64_CONNECTIONS = frozenset({("openai", "api-key"), ("openrouter", "api-key")})
 
@@ -588,36 +587,22 @@ def _non_negative_number(value: Any) -> float | None:
 
 
 def _describe_payload(payload: Any) -> str:
-    """Summarize an unexpected embeddings payload for the error message.
-
-    A 200 with no usable ``data`` array is almost always an OpenRouter
-    ``error`` object (``{"error": {"message": ..., "code": ...}}``) —
-    routing, credit, or model-availability failures arrive this way. We
-    extract that message so the failure is diagnosable from the log
-    instead of a bare "no data". When there is no ``error`` object, we
-    fall back to a truncated JSON dump of whatever did arrive.
-    """
+    """Keep error diagnostics without dumping echoed inputs or upstream metadata."""
 
     if isinstance(payload, dict):
         error = payload.get("error")
         if isinstance(error, dict):
             parts: list[str] = []
             message = error.get("message")
-            if message:
-                parts.append(str(message))
+            if isinstance(message, str) and message:
+                parts.append(message)
             code = error.get("code")
-            if code is not None:
+            if isinstance(code, str | int) and not isinstance(code, bool):
                 parts.append(f"code={code}")
             return "; ".join(parts) or "unspecified provider error"
         elif isinstance(error, str) and error:
             return error
-    try:
-        rendered = json.dumps(payload, ensure_ascii=False, default=str)
-    except TypeError, ValueError:
-        rendered = repr(payload)
-    if len(rendered) > _PAYLOAD_DETAIL_LIMIT:
-        rendered = rendered[:_PAYLOAD_DETAIL_LIMIT] + "…"
-    return rendered
+    return f"unexpected response type {type(payload).__name__}"
 
 
 def _coerce_vector(raw: list[Any]) -> list[float]:

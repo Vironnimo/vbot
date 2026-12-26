@@ -313,6 +313,42 @@ async def test_search_and_indexing_share_only_the_current_targets_transport_outa
     assert len(client.embed_calls) == 6
 
 
+@pytest.mark.asyncio
+async def test_late_client_setup_preserves_the_new_targets_retry_after() -> None:
+    tasks = _ModelTasks(OPENROUTER_TARGET)
+    service = EmbeddingService(tasks, MagicMock())
+    preparing, resume = asyncio.Event(), asyncio.Event()
+    error = ProviderRateLimitError("throttled")
+    error.retry_after = 3600
+    current = _FakeProviderClient(embed_exception=error)
+
+    async def prepare(_runtime, target, **_kwargs):
+        if target.target == OPENROUTER_TARGET:
+            preparing.set()
+            await resume.wait()
+            return _FakeProviderClient()
+        return current
+
+    with patch(
+        "core.model_tasks.embeddings.ProviderEmbeddingClient.from_runtime_async",
+        side_effect=prepare,
+    ):
+        earlier = asyncio.create_task(service.embed(["earlier search"], purpose="query"))
+        try:
+            await asyncio.wait_for(preparing.wait(), 2)
+            tasks._target = "openrouter/another-model::api-key"
+            with pytest.raises(EmbeddingExecutionError):
+                await service.embed(["index"], purpose="document")
+        finally:
+            resume.set()
+            await earlier
+
+        current._embed_exception = None
+        with pytest.raises(EmbeddingExecutionError):
+            await service.embed(["new search"], purpose="query")
+        assert len(current.embed_calls) == 1
+
+
 _QWEN_QUERY_PREFIX = (
     "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:"
 )

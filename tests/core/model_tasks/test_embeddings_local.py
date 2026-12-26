@@ -527,8 +527,9 @@ def test_worker_wire_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     popen = Mock(return_value=process)
     monkeypatch.setattr(_worker_process.subprocess, "Popen", popen)
     monkeypatch.setattr(_worker_process.JsonLineWorker, "_make_nonblocking", lambda _: None)
-    parent = _WorkerProcess(Path("worker-python"), {"graph": "g"}, 2)
+    parent = _WorkerProcess(Path("worker-python"))
     try:
+        parent.load({"graph": "g"}, 2)
         vectors, tokens = parent.embed(["ab", "Grüße"])
         assert (vectors, tokens) == ([[2.0, 0.5, 0.25], [5.0, 0.5, 0.25]], [7, 7])
         with pytest.raises(LocalEmbeddingInputTooLongError) as too_long:
@@ -582,9 +583,11 @@ def test_worker_exit_releases_the_exchange_while_an_inherited_output_pipe_is_ope
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ["loading", "embedding"])
-async def test_unresponsive_worker_is_ended_and_the_next_request_loads_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+@pytest.mark.parametrize(
+    ("phase", "shutdown"), [("loading", False), ("embedding", False), ("loading", True)]
+)
+async def test_unresponsive_worker_is_ended_by_deadline_or_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, shutdown: bool
 ) -> None:
     armed: Future[Any] = Future()
     timers: list[Any] = []
@@ -641,7 +644,16 @@ async def test_unresponsive_worker_is_ended_and_the_next_request_loads_again(
         request = asyncio.create_task(executor.embed(GRANITE.id, ["first"], query=True, options={}))
         timer = await asyncio.wrap_future(armed)
         assert timer.interval == embeddings_local._EXCHANGE_TIMEOUT_S
-        await asyncio.to_thread(timer.fire)
+        if shutdown:
+            assert not executor.memory_status()["models"][0]["loaded"]
+            closing = asyncio.create_task(executor.aclose())
+            try:
+                assert await asyncio.to_thread(stopped.wait, 2)
+            finally:
+                stopped.set()
+                await closing
+        else:
+            await asyncio.to_thread(timer.fire)
         with pytest.raises(LocalEmbeddingError):
             await request
         assert not executor.memory_status()["models"][0]["loaded"]
@@ -649,9 +661,11 @@ async def test_unresponsive_worker_is_ended_and_the_next_request_loads_again(
         processes[0].wait.assert_called_once()
         processes[0].stdin.close.assert_called_once()
         processes[0].stdout.close.assert_called_once()
-        assert (await executor.embed(GRANITE.id, ["next"], query=True, options={})).tokens == (7,)
-        assert len(processes) == 2
-        assert executor.memory_status()["models"][0]["loaded"]
+        if not shutdown:
+            result = await executor.embed(GRANITE.id, ["next"], query=True, options={})
+            assert result.tokens == (7,)
+            assert len(processes) == 2
+            assert executor.memory_status()["models"][0]["loaded"]
         assert all(timer.cancelled for timer in timers)
     finally:
         stopped.set()

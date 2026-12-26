@@ -199,9 +199,20 @@ class EmbeddingService:
         self._local = local_executor
         self._secret_masker = secret_masker
         self._availability: _EmbeddingAvailability | None = None
+        self._request_id = 0
+        self._availability_request_id = 0
         self._resolver = TaskBindingResolver(
             model_tasks, configuration_error=EmbeddingConfigurationError
         )
+
+    def _remember_availability(
+        self, request_id: int, availability: _EmbeddingAvailability | None
+    ) -> None:
+        # Binding and client preparation can finish out of order. A late setup
+        # for an old route must not evict a newer route's outage or encoding.
+        if request_id > self._availability_request_id:
+            self._availability_request_id = request_id
+            self._availability = availability
 
     async def embed(
         self,
@@ -239,12 +250,14 @@ class EmbeddingService:
         if purpose is not None and purpose not in EMBEDDING_PURPOSES:
             raise EmbeddingConfigurationError(f"Unsupported embedding purpose: {purpose}")
 
+        self._request_id += 1
+        request_id = self._request_id
         _binding, options, target_ref = await self._resolver.resolve_async(TASK_TEXT_EMBEDDING)
         masker = self._secret_masker()
         texts = [masker.mask(text) for text in texts]
 
         if target_ref.kind == "local":
-            self._availability = None
+            self._remember_availability(request_id, None)
             return await self._embed_local(texts, purpose, options, target_ref)
 
         identity = self._space_identity(target_ref, options)
@@ -270,9 +283,8 @@ class EmbeddingService:
                 identity.fingerprint,
                 route,
             ):
-                availability = self._availability = _EmbeddingAvailability(
-                    identity.fingerprint, route
-                )
+                availability = _EmbeddingAvailability(identity.fingerprint, route)
+            self._remember_availability(request_id, availability)
             availability.begin()
             probing = availability.probing
             revision = availability.revision
