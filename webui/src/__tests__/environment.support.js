@@ -1,3 +1,10 @@
+import { vi } from 'vitest';
+
+// A reused vmForks worker can bind static imports to the first file's API
+// mock. Reset before any app import so the view catalogs stay on the same
+// i18n instance as the components under test.
+vi.hoisted(() => vi.resetModules());
+
 // Isolated components can mount any management editor directly.
 import '../lib/i18n/installViews.js';
 
