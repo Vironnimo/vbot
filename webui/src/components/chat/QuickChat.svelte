@@ -66,6 +66,10 @@
     newLaunch().id;
   const captures = createQuickChatCaptures(windowId);
   setContext('quickChatCaptures', captures);
+  // SessionView remounts when the address changes. Keep even memory-only
+  // pending submissions with this window across those remounts.
+  const submit = createChatSubmissions(startChatRun);
+  setContext('chatPopupOrigin', () => ({ submit }));
   const draftKey = `~quick:${windowId}`;
   setContext('quickChatEphemeralDraft', () =>
     native?.mode === 'ephemeral' ? draftKey : '',
@@ -143,6 +147,7 @@
         serverAgents,
       );
       renameComposerAgent(oldId, newId, replayActiveRuns, serverAgents);
+      submit.renameAgent(rename);
       if (rename.moves(agentId, sessionId)) {
         agentId = newId;
         rememberTarget();
@@ -177,6 +182,9 @@
       void setup.refreshSettings();
       void refreshAgents();
     } else if (native.agent !== next.agent && agentId === native.agent) {
+      // A target change retires this popup. Only a rename changes its Agent
+      // in place, and Desktop can report it before this window's server feed.
+      submit.renameAgent(identityAgentRename(native.agent, next.agent));
       agentId = next.agent;
       void refreshAgents();
     }
@@ -238,7 +246,6 @@
     }
   }
 
-  const submit = createChatSubmissions(startChatRun);
   const draftFiles = $derived.by(() => {
     const id = agentId;
     return (request) => listFiles(id, request);

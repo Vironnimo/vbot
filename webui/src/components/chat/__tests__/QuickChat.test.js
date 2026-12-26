@@ -278,6 +278,75 @@ describe('Desktop Quick Chat', () => {
     expect(rpcCalls('chat.stream')[3].content).toBe('Follow up');
   });
 
+  it.each([
+    ['server', 'Question', true],
+    ['Desktop', 'Question about sk-private-token', false],
+  ])(
+    'retains a fixed Session retry when %s reports a rename first',
+    async (origin, content, persisted) => {
+      const target = { mode: 'fixed', session: 'session-1', captures: [] };
+      bridge(target);
+      const agents = [{ id: 'alpha' }];
+      const rpc = createChatRpcMock({
+        agents,
+        streamHandler: vi
+          .fn()
+          .mockRejectedValueOnce({ code: 'network_error' })
+          .mockRejectedValueOnce({ code: 'network_error' })
+          .mockResolvedValue({
+            accepted: true,
+            agent_id: 'beta',
+            session_id: 'session-1',
+            session_moved: true,
+            session_available: true,
+            generation_id: 'original',
+          }),
+      });
+      rpcMock.mockImplementation(async (method, params) => {
+        const result = await rpc(method, params);
+        if (method === 'chat.timeline') result.history_generation = 'original';
+        return result;
+      });
+      chat.mount({ target: document.body }, QuickChat);
+      await waitForText('Hello');
+      sendComposerMessage(content);
+      await waitForCondition(() => document.querySelector('[role=alert]'));
+      const [first] = rpcCalls('chat.stream');
+      expect(first).toMatchObject({
+        agent_id: 'alpha',
+        expected_generation_id: 'original',
+      });
+      expect(Boolean(sessionStorage.getItem('vbot.pending-chat-inputs'))).toBe(
+        persisted,
+      );
+
+      agents.splice(0, 1, { id: 'beta' });
+      if (origin === 'Desktop') {
+        push({ ...target, agent: 'beta', version: 2 });
+      } else {
+        subscribeServerEventsMock.mock.calls.at(-1)[0].onEvent({
+          type: 'resource_changed',
+          payload: {
+            kind: 'agents',
+            scope: { old_agent_id: 'alpha', new_agent_id: 'beta' },
+          },
+        });
+      }
+      await waitForCondition(
+        () =>
+          rpcCalls('chat.timeline').at(-1)?.agent_id === 'beta' &&
+          input() &&
+          !input().disabled,
+      );
+      await waitForText('Hello');
+      expect(rpcCalls('chat.stream')).toHaveLength(2);
+      sendComposerMessage(content);
+      await waitForCondition(() => input()?.value === '');
+      expect(rpcCalls('chat.stream')).toEqual([first, first, first]);
+      expect(sessionStorage.getItem('vbot.pending-chat-inputs')).toBeNull();
+    },
+  );
+
   it('keeps a window title with a possible API key out of retry storage', async () => {
     window.history.replaceState(
       null,
