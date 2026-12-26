@@ -19,13 +19,15 @@ from typing import TYPE_CHECKING, Any
 
 from core.agents import _delegation
 from core.agents._config import (
-    AGENT_FORMAT,
-    AGENT_FORMAT_VERSION,
     _agent_document,
     _agent_from_dict,
     _apply_defaults,
     _validate_agent_id,
     _validate_new_agent_id,
+)
+from core.agents._config_schema import (
+    AGENT_FORMAT,
+    AGENT_FORMAT_VERSION,
     _validated_agent_data,
     load_validated_agent_json,
 )
@@ -142,7 +144,7 @@ def remove_delegation_grants(
                     "index": allowed.index(agent_id),
                     **_delegation.archived_binding(store, agent_id, holder),
                 }
-                for holder, allowed in store._allow_lists_naming(agent_id)
+                for holder, allowed in _delegation.allow_lists_naming(store, agent_id)
             ]
         except OSError as error:
             _LOGGER.warning(
@@ -153,7 +155,7 @@ def remove_delegation_grants(
             return ()
         if grants:
             record(grants)
-        return store._remove_from_allow_lists(agent_id, best_effort=True)
+        return _delegation.remove_from_allow_lists(store, agent_id, best_effort=True)
 
 
 def inspect_archived(store: AgentStore, source: Path) -> ArchivedAgentPayload:

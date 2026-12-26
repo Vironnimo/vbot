@@ -8,6 +8,8 @@ creation transaction; an aborted creation never consumes a future grant.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
@@ -35,9 +37,12 @@ from core.json_documents import (
     write_json_document,
 )
 from core.settings import is_valid_agent_id
+from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp, utc_now_timestamp
 
-from ._types import Agent, AgentError
+from ._types import Agent, AgentError, RuntimeDelegationBinding, ScopedDelegationBinding
+
+_LOGGER = get_logger("agents")
 
 if TYPE_CHECKING:
     from .agents import AgentStore
@@ -157,7 +162,7 @@ def _stamp(store: AgentStore, target: str) -> str | None:
 
 def new_creation_timestamp(store: AgentStore) -> str:
     """Keep the existing creation identity unique even with a repeated clock."""
-    from ._config import _validated_agent_data
+    from ._config_schema import _validated_agent_data
 
     stamps = {
         stamp
@@ -268,7 +273,7 @@ def revoke_future_grants(store: AgentStore, target: str) -> None:
 
 def target_allowed(store: AgentStore, target: str, binding: str | int) -> bool:
     """Compare a captured grant with the current persisted target identity."""
-    from ._config import _validated_agent_data
+    from ._config_schema import _validated_agent_data
 
     if not store.exists(target):
         return False
@@ -330,3 +335,102 @@ def archived_binding(store: AgentStore, target: str, agent: Agent) -> dict[str, 
     except AgentError, OSError:
         pass
     return {"target_created_at": None}
+
+
+def remove_from_allow_lists(
+    store: AgentStore, agent_id: str, *, best_effort: bool = False, preserve_own: bool = False
+) -> tuple[str, ...]:
+    """Remove a bare Identity Agent id from every delegation allow-list.
+
+    Returns the ids of the Agents whose configs changed. An allow-list that
+    named only ``agent_id`` becomes empty, which means self-delegation only,
+    so no grant widens. With ``best_effort``, a config that cannot be
+    written keeps its entry and the failure is logged instead of raised.
+    """
+    try:
+        naming = list(allow_lists_naming(store, agent_id))
+    except OSError as error:
+        if not best_effort:
+            raise
+        _LOGGER.warning(
+            "Could not read delegation lists to remove an Agent (agent=%s): %s",
+            agent_id,
+            error,
+        )
+        return ()
+    changed: list[str] = []
+    for agent, allowed_agents in naming:
+        if preserve_own and agent.id == agent_id:
+            continue
+        tools = deepcopy(agent.tools)
+        tools["subagent"]["allowed_agents"] = [item for item in allowed_agents if item != agent_id]
+        try:
+            store._write_agent(replace(agent, tools=tools, updated_at=utc_now_timestamp()))
+        except (AgentError, OSError) as error:
+            if not best_effort:
+                raise
+            _LOGGER.warning(
+                "Could not remove an Agent from a delegation list; the entry stays "
+                "(agent=%s policy_agent=%s): %s",
+                agent_id,
+                agent.id,
+                error,
+            )
+            continue
+        changed.append(agent.id)
+    return tuple(changed)
+
+
+def allow_lists_naming(store: AgentStore, agent_id: str) -> Iterator[tuple[Agent, list[str]]]:
+    """Yield each Agent whose delegation allow-list names bare ``agent_id``, with that list.
+
+    Project-qualified addresses such as ``builder@project`` name Config Agents
+    and are a separate address space, so they never match. Configs are read
+    side-effect free, and an invalid one is skipped as the roster skips it.
+    """
+    for agent_path in sorted((store._data_dir / "agents").glob("*/agent.json")):
+        try:
+            agent = store._read_agent_config(agent_path)
+        except AgentError, OSError:
+            continue
+        subagent = agent.tools.get("subagent")
+        if not isinstance(subagent, dict):
+            continue
+        allowed_agents = subagent.get("allowed_agents")
+        if isinstance(allowed_agents, list) and agent_id in allowed_agents:
+            yield agent, allowed_agents
+
+
+def for_write(agent: Agent) -> Agent:
+    """Keep only proven grants and bindings for targets still in the allow-list."""
+    agent = without_unbound_grants(agent)
+    allowed = agent.tools.get("subagent", {}).get("allowed_agents", [])
+    return replace(
+        agent,
+        delegation_bindings={
+            key: value for key, value in agent.delegation_bindings.items() if key in allowed
+        },
+    )
+
+
+def delegation_target_allowed(
+    store: AgentStore, target_id: str, binding: RuntimeDelegationBinding
+) -> bool:
+    """Whether a captured explicit grant still addresses this Identity Agent.
+
+    Config loads exclude explicit Identity grants without bindings. This
+    check fails closed for unavailable or invalid identity history.
+    """
+    with store._write_lock:
+        try:
+            if isinstance(binding, ScopedDelegationBinding):
+                target = store.find(target_id)
+                if target is None:
+                    return False
+                proofs = binding.helper if target.placement is not None else binding.chat
+                return proofs is not None and all(
+                    target_allowed(store, target_id, proof) for proof in proofs
+                )
+            return target_allowed(store, target_id, binding)
+        except AgentError, OSError:
+            return False

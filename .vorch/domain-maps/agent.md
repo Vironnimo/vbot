@@ -12,7 +12,7 @@ For Agent kinds and the Chat, Helper and Private roles see GLOSSARY -> Agent and
 
 ## Data Model
 
-`agent.json` and `<data_dir>/agents/order.json` are Generation 1 documents (`json-documents.md`). An Agent config needs only `format_version` and `id`. Missing optional fields default. Explicit null is field-specific, for example `placement: null` is invalid. Malformed values fail that Agent's load (`_config.py`, `tests/core/agents/test_validation.py`).
+`agent.json` and `<data_dir>/agents/order.json` are Generation 1 documents (`json-documents.md`). An Agent config needs only `format_version` and `id`. Missing optional fields default. Explicit null is field-specific, for example `placement: null` is invalid. Malformed values fail that Agent's load (`_config_schema.py`, `tests/core/agents/test_validation.py`).
 
 - `id` must match the directory exactly and changes only through coordinated rename. An id with different case is missing, a stored id disagreeing with its directory is a configuration error.
 - Empty Model choices and null temperature, top_p or thinking effort have no own override. `get`, roster reads and mutation results apply live `defaults.agent` without writing them back. Run-local Model fallback never changes the saved choices (`chat/run-execution.md`).

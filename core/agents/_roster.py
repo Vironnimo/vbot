@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import builtins
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from core.agents._config import (
+from core.agents import _current_session
+from core.agents import _workspace as workspace_ops
+from core.agents._config import _agent_from_dict, _agent_order_document, _apply_defaults
+from core.agents._config_schema import (
     AGENT_ORDER_FORMAT,
     AGENT_ORDER_SHAPE,
-    _agent_order_document,
-    _apply_defaults,
+    _validated_agent_data,
     validate_agent_order_data,
 )
 from core.agents._delegation import ensure_incarnation
@@ -31,7 +34,7 @@ from core.json_documents import (
     strip_unknown_fields,
     write_json_document,
 )
-from core.settings import is_valid_agent_id
+from core.settings import AgentDefaults, is_valid_agent_id
 from core.utils.file_status import exists_strict, is_file_strict
 from core.utils.logging import get_logger
 from core.utils.user_order import apply_order, reorder_state, validated_reorder_request
@@ -46,6 +49,126 @@ _LOGGER = get_logger("agents")
 class AgentRoster:
     def __init__(self, owner: AgentStore) -> None:
         self._owner = owner
+
+    def resolve_incarnations(self, stamps: Iterable[str]) -> dict[str, str]:
+        """Resolve only unique live creation stamps for comparison with recorded ids.
+
+        Read the validated configs once, without stamping legacy records,
+        seeding Workspaces or repairing Sessions. A copied stamp is ambiguous
+        even when one of the Agents still has the recorded id.
+        """
+        requested = set(stamps)
+        matches: dict[str, builtins.list[str]] = {}
+        with self._owner._write_lock:
+            try:
+                entries = list((self._owner._data_dir / "agents").iterdir())
+            except OSError:
+                return {}
+            for entry in entries:
+                if not is_valid_agent_id(entry.name):
+                    continue
+                try:
+                    document = self._owner._documents.read(
+                        entry / "agent.json", _validated_agent_data
+                    )
+                except AgentError, OSError:
+                    continue
+                stamp = document.get("created_at")
+                if isinstance(stamp, str) and stamp in requested:
+                    matches.setdefault(stamp, []).append(entry.name)
+        return {stamp: ids[0] for stamp, ids in matches.items() if len(ids) == 1}
+
+    def workspace_paths(self) -> builtins.list[str]:
+        """The configured roots, including built-ins, without seeding or Session repairs."""
+        with self._owner._write_lock:
+            agents_dir = self._owner._data_dir / "agents"
+            try:
+                entries = list(agents_dir.iterdir())
+            except FileNotFoundError:
+                return []
+            paths = []
+            for entry in entries:
+                config = entry / "agent.json"
+                try:
+                    if not is_file_strict(config):
+                        continue
+                    data = self._owner._documents.read(config, _validated_agent_data)
+                    workspace = workspace_ops._workspace_from_data(
+                        data.get("workspace"),
+                        data_dir=self._owner._data_dir,
+                        default_workspace=self._owner._default_workspace(entry.name),
+                    )
+                    paths.append(str(workspace))
+                except (AgentError, OSError) as error:
+                    _LOGGER.warning("Skipping invalid Agent config %s: %s", config, error)
+            return paths
+
+    def migrate_inherited_access(self) -> tuple[str, ...]:
+        """Materialize ``tool_access`` and ``allowed_skills`` on legacy inheriting Agents.
+
+        One-time idempotent startup migration: every non-built-in ``agent.json``
+        missing either field (or storing ``null``) receives the currently
+        effective ``defaults.agent`` value (falling back to
+        ``shipped_agent_default``). Agents that already store both fields are
+        untouched.
+        """
+        with self._owner._change():
+            agents_dir = self._owner._data_dir / "agents"
+            try:
+                entries = sorted(agents_dir.iterdir())
+            except FileNotFoundError:
+                return ()
+            except OSError as error:
+                _LOGGER.warning("Could not scan Agent configs for migration: %s", error)
+                return ()
+
+            defaults: AgentDefaults | None = None
+            migrated: list[str] = []
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                agent_path = entry / "agent.json"
+                try:
+                    if not is_file_strict(agent_path):
+                        continue
+                    data = _validated_agent_data(agent_path)
+                except (AgentError, OSError) as error:
+                    _LOGGER.warning(
+                        "Skipping invalid Agent config during migration %s: %s",
+                        agent_path,
+                        error,
+                    )
+                    continue
+                if data.get("builtin") is not None:
+                    continue
+                missing_tools = data.get("tool_access") is None
+                missing_skills = data.get("allowed_skills") is None
+                if not missing_tools and not missing_skills:
+                    continue
+                if defaults is None:
+                    defaults = self._owner._agent_defaults()
+                patched = {
+                    **data,
+                    **({"tool_access": defaults.tool_access} if missing_tools else {}),
+                    **({"allowed_skills": list(defaults.allowed_skills)} if missing_skills else {}),
+                }
+                agent = _agent_from_dict(
+                    patched,
+                    data_dir=self._owner._data_dir,
+                    default_workspace=self._owner._default_workspace(entry.name),
+                )
+                try:
+                    self._owner._write_agent(agent)
+                except (AgentError, OSError) as error:
+                    _LOGGER.warning("Could not migrate Agent %s: %s", agent.id, error)
+                    continue
+                migrated.append(agent.id)
+            if migrated:
+                _LOGGER.info(
+                    "Migrated inherited Tool access and Skills for %d Agent(s)",
+                    len(migrated),
+                )
+            return tuple(migrated)
 
     def list(self) -> list[Agent]:
         """Enumerate personal and Extension-owned identities, excluding built-ins."""
@@ -122,7 +245,7 @@ class AgentRoster:
             if not personal_only or agent.extension_owner is None:
                 loaded.append((agent_path, agent))
         # One Session read verifies every current pointer of the roster.
-        live = self._owner._live_current_session_agent_ids([agent for _path, agent in loaded])
+        live = _current_session.live_agent_ids(self._owner, [agent for _path, agent in loaded])
         agents: list[Agent] = []
         extension_agents: list[Agent] = []
         builtin_agents: dict[str, Agent] = {}
@@ -130,7 +253,7 @@ class AgentRoster:
         for agent_path, raw_agent in loaded:
             try:
                 if raw_agent.current_session_id and raw_agent.id not in live:
-                    raw_agent = self._owner._repair_current_session(raw_agent)
+                    raw_agent = _current_session.repair(self._owner, raw_agent)
                 if raw_agent.builtin is not None:
                     builtin_agents[raw_agent.id] = _apply_defaults(raw_agent, defaults)
                     persisted[raw_agent.id] = raw_agent

@@ -8,6 +8,8 @@ Temporary Agents involve no Identity creation, workspace seeding or roster opera
 
 Owned completion delivery carries an optional expected target Session generation through the Runtime host and `continue_completion` into Chat admission. The group's Participant generation validates ownership; a normal descendant Session has its own target generation and must also match (`automation/completion-delivery.md`).
 
+`_temporary_inputs.py` handles operator reservations, committed Run publication and Queue revalidation. `_temporary_close.py` drains Runs and resources and releases participant Sessions for both deletion and archival.
+
 Closing a group fences admission while owned Runs settle and resources drain. An error waits for other drains in the same phase to finish. A later close or open retries a failed drain in the same epoch with its original reason and retained Run ids. A successful close is shared until the group opens a new epoch.
 
 The optional Session runtime input policy admits operator Chat for individual root participants. `chat_owner` checks the current registration, exact live binding and group epoch, preflight and owner consent. `reserve_input` lets the owner defer a start, returns unused reservations and publishes the committed Run before execution. Pending publication blocks further starts on that participant until reconciled or the epoch finishes draining. `owned_run_by_accessor_input` recovers the committed Run by human input id across restarts.

@@ -12,11 +12,10 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
-from core.agents import _archive, _delegation, _placement
+from core.agents import _archive, _current_session, _delegation, _placement
 from core.agents import _workspace as workspace_ops
 from core.agents._builtins import BuiltinAgents
 from core.agents._config import (
-    AGENT_FORMAT,
     DEFAULT_ALLOWED_ITEMS,
     DEFAULT_FALLBACK_MODELS,
     DEFAULT_MODEL,
@@ -27,9 +26,12 @@ from core.agents._config import (
     _apply_defaults,
     _validate_agent_id,
     _validate_new_agent_id,
+    normalize_agent_tools,
+)
+from core.agents._config_schema import (
+    AGENT_FORMAT,
     _validated_agent_data,
     load_validated_agent_json,
-    normalize_agent_tools,
     validate_agent_data,
     validate_agent_file,
     validate_agent_order_data,
@@ -76,7 +78,6 @@ from core.agents._types import (
     InvalidAgentOrderError,
     LibrarianProblem,
     RuntimeDelegationBinding,
-    ScopedDelegationBinding,
     is_builtin_agent,
     is_librarian,
     is_live_agent,
@@ -95,10 +96,9 @@ from core.database import MemberFrozenError, SnapshotBarrier
 from core.json_documents import JsonDocumentWriteError, document_change, write_json_document
 from core.memory import DEFAULT_MEMORY_PROMPT_MODE, MemoryPromptMode
 from core.permissions import PermissionRules
-from core.sessions import ChatSessionManager, SessionAddress
+from core.sessions import ChatSessionManager
 from core.settings import AgentDefaults, is_valid_agent_id
 from core.tools.availability import ToolAccess
-from core.utils.file_status import is_file_strict
 from core.utils.ids import has_id_entry
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
@@ -171,10 +171,6 @@ _LOGGER = get_logger("agents")
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 _DEFAULT_TEMPLATE_DIR = _PROJECT_ROOT / "resources" / "workspace-templates"
-
-
-def _current_selection(data: Mapping[str, Any]) -> tuple[str | None, str | None, str]:
-    return (data.get("created_at"), data.get("updated_at"), data.get("current_session_id") or "")
 
 
 class AgentStore:
@@ -366,17 +362,10 @@ class AgentStore:
         return await sessions.run_async(self.get, agent_id)
 
     def get_raw(self, agent_id: str) -> Agent:
-        """Load an agent with its **un-baked** persisted values (no defaults applied).
+        """Seed the Workspace but keep the saved values for configuration provenance.
 
-        Same config load as :meth:`get` (including workspace seeding) but **without**
-        the ``defaults.agent`` injection, so the returned Agent carries the raw
-        ``model``/``fallback_models`` ("" / [] when unset) and raw
-        ``temperature``/``thinking_effort`` (``None`` when unset). This is the
-        provenance seam the resolver's identity ``effective_config`` reads to tell an
-        own persisted value from a baked global default; ``get``/``list``/``update``
-        keep baking for every other consumer. Provenance readers never use the
-        current-Session pointer, so it is returned as stored, unverified; read it
-        through :meth:`get`.
+        This omits live defaults and leaves the current Session unverified. Use
+        :meth:`get` to resolve defaults and repair a dangling selection.
         """
 
         def read() -> Agent:
@@ -424,24 +413,7 @@ class AgentStore:
         seeding Workspaces or repairing Sessions. A copied stamp is ambiguous
         even when one of the Agents still has the recorded id.
         """
-        requested = set(stamps)
-        matches: dict[str, builtins.list[str]] = {}
-        with self._write_lock:
-            try:
-                entries = list((self._data_dir / "agents").iterdir())
-            except OSError:
-                return {}
-            for entry in entries:
-                if not is_valid_agent_id(entry.name):
-                    continue
-                try:
-                    document = self._documents.read(entry / "agent.json", _validated_agent_data)
-                except AgentError, OSError:
-                    continue
-                stamp = document.get("created_at")
-                if isinstance(stamp, str) and stamp in requested:
-                    matches.setdefault(stamp, []).append(entry.name)
-        return {stamp: ids[0] for stamp, ids in matches.items() if len(ids) == 1}
+        return self._roster.resolve_incarnations(stamps)
 
     def list_with_builtins(self) -> builtins.list[Agent]:
         """Return the roster followed by the built-in Agents that are available."""
@@ -449,28 +421,7 @@ class AgentStore:
 
     def workspace_paths(self) -> builtins.list[str]:
         """The configured roots, including built-ins, without seeding or Session repairs."""
-        with self._write_lock:
-            agents_dir = self._data_dir / "agents"
-            try:
-                entries = list(agents_dir.iterdir())
-            except FileNotFoundError:
-                return []
-            paths = []
-            for entry in entries:
-                config = entry / "agent.json"
-                try:
-                    if not is_file_strict(config):
-                        continue
-                    data = self._documents.read(config, _validated_agent_data)
-                    workspace = workspace_ops._workspace_from_data(
-                        data.get("workspace"),
-                        data_dir=self._data_dir,
-                        default_workspace=self._default_workspace(entry.name),
-                    )
-                    paths.append(str(workspace))
-                except (AgentError, OSError) as error:
-                    _LOGGER.warning("Skipping invalid Agent config %s: %s", config, error)
-            return paths
+        return self._roster.workspace_paths()
 
     def builtin_agent(self, builtin: BuiltinAgent) -> Agent | None:
         """Return a built-in Agent with defaults applied, ``None`` while unavailable."""
@@ -494,71 +445,8 @@ class AgentStore:
         return self._builtins.librarian_problem()
 
     def migrate_inherited_access(self) -> tuple[str, ...]:
-        """Materialize ``tool_access`` and ``allowed_skills`` on legacy inheriting Agents.
-
-        One-time idempotent startup migration: every non-built-in ``agent.json``
-        missing either field (or storing ``null``) receives the currently
-        effective ``defaults.agent`` value (falling back to
-        ``shipped_agent_default``). Agents that already store both fields are
-        untouched.
-        """
-        with self._change():
-            agents_dir = self._data_dir / "agents"
-            try:
-                entries = sorted(agents_dir.iterdir())
-            except FileNotFoundError:
-                return ()
-            except OSError as error:
-                _LOGGER.warning("Could not scan Agent configs for migration: %s", error)
-                return ()
-
-            defaults: AgentDefaults | None = None
-            migrated: list[str] = []
-            for entry in entries:
-                if entry.name.startswith("."):
-                    continue
-                agent_path = entry / "agent.json"
-                try:
-                    if not is_file_strict(agent_path):
-                        continue
-                    data = _validated_agent_data(agent_path)
-                except (AgentError, OSError) as error:
-                    _LOGGER.warning(
-                        "Skipping invalid Agent config during migration %s: %s",
-                        agent_path,
-                        error,
-                    )
-                    continue
-                if data.get("builtin") is not None:
-                    continue
-                missing_tools = data.get("tool_access") is None
-                missing_skills = data.get("allowed_skills") is None
-                if not missing_tools and not missing_skills:
-                    continue
-                if defaults is None:
-                    defaults = self._agent_defaults()
-                patched = {
-                    **data,
-                    **({"tool_access": defaults.tool_access} if missing_tools else {}),
-                    **({"allowed_skills": list(defaults.allowed_skills)} if missing_skills else {}),
-                }
-                agent = _agent_from_dict(
-                    patched,
-                    data_dir=self._data_dir,
-                    default_workspace=self._default_workspace(entry.name),
-                )
-                try:
-                    self._write_agent(agent)
-                except (AgentError, OSError) as error:
-                    _LOGGER.warning("Could not migrate Agent %s: %s", agent.id, error)
-                    continue
-                migrated.append(agent.id)
-            if migrated:
-                _LOGGER.info(
-                    "Migrated inherited Tool access and Skills for %d Agent(s)",
-                    len(migrated),
-                )
-            return tuple(migrated)
+        """Materialize ``tool_access`` and ``allowed_skills`` on legacy inheriting Agents."""
+        return self._roster.migrate_inherited_access()
 
     def apply_access_defaults(
         self,
@@ -669,37 +557,10 @@ class AgentStore:
         external_references: Iterable[str] = (),
         channel_reply_keys: tuple[tuple[str, str], ...] = (),
     ) -> AgentRenameResult:
-        """Start renaming one Identity Agent and apply the Agent-owned half.
+        """Rename the tree and Sessions, leaving a recovery record for other owners.
 
-        Sessions, prompts, private Skills, the default Workspace, and every other
-        Agent-owned file live below the same directory, so moving that directory
-        preserves the whole identity. A Workspace anywhere inside the tree is
-        rebased to the same relative location; an external Workspace is unchanged.
-        Live and archived Session addresses, the Sub-Agent parent links to them,
-        the roster order and delegation allow-lists move to the new id with it;
-        only archived Sessions that an archived Agent of the old id holds or that
-        an Extension manages stay behind.
-
-        The new id must be unused. No Agent, live Session, archived Session that
-        a rename moves or ``external_references`` entry (the references other
-        owners hold to ``new_agent_id``) may name it; references and archive
-        entries holding such Sessions (``archive:<entry id>``) raise
-        :class:`AgentReferencedError` naming each of them. Reverting a rename
-        moves what names the new id back to the old one, so it would take along a
-        reference that named the new id before the rename. A delegation allow-list
-        entry that names the unused id grants nothing - a leftover of a deleted
-        Agent, or a grant made before any Agent had the id - so instead of
-        refusing, the rename removes it before it starts: the renamed Agent does
-        not inherit it, and a revert cannot move it to the old id.
-
-        ``agents/rename-pending.json`` records the rename before its first change
-        and every step converges when repeated, so a rename interrupted at any
-        point completes on the next start (:meth:`recover_rename`). The record
-        stays pending after a successful return: the caller retargets the
-        references other domains hold and then calls :meth:`finish_rename`, or
-        :meth:`revert_rename` when that fails. A failure here reverts the
-        Agent-owned half and removes the record. While a rename is pending, no
-        other rename starts and neither id can be created.
+        Call finish_rename after retargeting their references, or revert_rename
+        on failure. Both ids stay reserved until the record is cleared.
         """
         return self._renames.rename(
             agent_id,
@@ -709,13 +570,7 @@ class AgentStore:
         )
 
     def revert_rename(self, rename: AgentRename) -> AgentRename:
-        """Start or resume the pending ``rename``'s rollback.
-
-        Returns the reversed record, which stays pending until the caller has
-        retargeted the other domains' references back and calls
-        :meth:`finish_rename` with it. On failure the reversed record stays, and
-        the next start completes the rollback.
-        """
+        """Roll back the pending rename. Call finish_rename after retargeting references."""
         return self._renames.revert_rename(rename)
 
     def finish_rename(self, rename: AgentRename) -> None:
@@ -723,81 +578,11 @@ class AgentStore:
         return self._renames.finish_rename(rename)
 
     def recover_rename(self) -> AgentRename | None:
-        """Bring an interrupted rename's Agent-owned half to one consistent end.
+        """Resume the recorded direction at startup, leaving other references to the caller.
 
-        Runs at startup before the roster is read. A failed forward attempt
-        starts a rollback; a failed rollback never resumes the forward rename.
-        Returns the record whose Agent-owned half is now complete: the
-        caller retargets the other domains' references in its direction and calls
-        :meth:`finish_rename`. Returns ``None`` when no rename is pending, and when
-        the record cannot be read or rollback cannot complete; that record
-        stays for the next start and the failure is logged.
+        An incomplete recovery logs the failure and leaves its record pending.
         """
         return self._renames.recover_rename()
-
-    def _remove_from_allow_lists(
-        self, agent_id: str, *, best_effort: bool = False, preserve_own: bool = False
-    ) -> tuple[str, ...]:
-        """Remove a bare Identity Agent id from every delegation allow-list.
-
-        Returns the ids of the Agents whose configs changed. An allow-list that
-        named only ``agent_id`` becomes empty, which means self-delegation only,
-        so no grant widens. With ``best_effort``, a config that cannot be
-        written keeps its entry and the failure is logged instead of raised.
-        """
-        try:
-            naming = builtins.list(self._allow_lists_naming(agent_id))
-        except OSError as error:
-            if not best_effort:
-                raise
-            _LOGGER.warning(
-                "Could not read delegation lists to remove an Agent (agent=%s): %s",
-                agent_id,
-                error,
-            )
-            return ()
-        changed: builtins.list[str] = []
-        for agent, allowed_agents in naming:
-            if preserve_own and agent.id == agent_id:
-                continue
-            tools = deepcopy(agent.tools)
-            tools["subagent"]["allowed_agents"] = [
-                item for item in allowed_agents if item != agent_id
-            ]
-            try:
-                self._write_agent(replace(agent, tools=tools, updated_at=utc_now_timestamp()))
-            except (AgentError, OSError) as error:
-                if not best_effort:
-                    raise
-                _LOGGER.warning(
-                    "Could not remove an Agent from a delegation list; the entry stays "
-                    "(agent=%s policy_agent=%s): %s",
-                    agent_id,
-                    agent.id,
-                    error,
-                )
-                continue
-            changed.append(agent.id)
-        return tuple(changed)
-
-    def _allow_lists_naming(self, agent_id: str) -> Iterator[tuple[Agent, builtins.list[str]]]:
-        """Yield each Agent whose delegation allow-list names bare ``agent_id``, with that list.
-
-        Project-qualified addresses such as ``builder@project`` name Config Agents
-        and are a separate address space, so they never match. Configs are read
-        side-effect free, and an invalid one is skipped as the roster skips it.
-        """
-        for agent_path in sorted((self._data_dir / "agents").glob("*/agent.json")):
-            try:
-                agent = self._read_agent_config(agent_path)
-            except AgentError, OSError:
-                continue
-            subagent = agent.tools.get("subagent")
-            if not isinstance(subagent, dict):
-                continue
-            allowed_agents = subagent.get("allowed_agents")
-            if isinstance(allowed_agents, list) and agent_id in allowed_agents:
-                yield agent, allowed_agents
 
     def agents_rooted_in(self, project_id: str) -> builtins.list[Agent]:
         """Return Identity Agents explicitly referencing one Project."""
@@ -937,28 +722,10 @@ class AgentStore:
     def reset_current_after_session_removed(
         self, agent_id: str, removed_session_id: str, *, expected_incarnation: str | None = None
     ) -> Agent:
-        """Re-point an identity agent's current session after one is gone.
-
-        Invoked as the final step of removing a session from this home — a move
-        to another agent, or a deletion. If the removed session was this agent's
-        current session, the pointer lands on the most recently active
-        *remaining* session (max ``last_active_at``), or is cleared when none
-        remain: the Agent then opens a new Session with its next message. If the
-        removed session was not the current one, the pointer is left untouched.
-
-        Read the stored config before any normalization to respect a newer selection.
-        """
-        with self._change():
-            agent_path = self._require_agent_path(agent_id)
-            agent = self._read_agent_config(agent_path)
-            persisted_creation = agent.created_at if agent.creation_time_persisted else None
-            if (
-                expected_incarnation is not None and persisted_creation != expected_incarnation
-            ) or agent.current_session_id != removed_session_id:
-                return _apply_defaults(agent, self._agent_defaults())
-
-            updated_agent = self._repair_current_session(agent, removed=True)
-            return _apply_defaults(updated_agent, self._agent_defaults())
+        """Re-point an identity agent's current session after one is gone."""
+        return _current_session.reset_current_after_session_removed(
+            self, agent_id, removed_session_id, expected_incarnation=expected_incarnation
+        )
 
     def configuration_revision(self, agent_id: str) -> str:
         """Fingerprint the persisted document, including old files without an update timestamp."""
@@ -968,7 +735,9 @@ class AgentStore:
     def current_session_selection(self, agent_id: str) -> tuple[str | None, str | None, str]:
         """Snapshot an Identity Agent's exact selection and persisted revision."""
         with self._write_lock:
-            return _current_selection(_validated_agent_data(self._require_agent_path(agent_id)))
+            return _current_session.selection(
+                _validated_agent_data(self._require_agent_path(agent_id))
+            )
 
     def select_session_after_takeover(
         self, agent_id: str, session_id: str, expected_selection: tuple[str | None, str | None, str]
@@ -977,9 +746,9 @@ class AgentStore:
         with self._change():
             agent_path = self._require_agent_path(agent_id)
             data = _validated_agent_data(agent_path)
-            if _current_selection(data) != expected_selection:
+            if _current_session.selection(data) != expected_selection:
                 return False
-            if not self._can_be_current(agent_id, session_id):
+            if not _current_session.can_be_current(self, agent_id, session_id):
                 return False
             agent = self._read_agent_config(agent_path)
             self._write_agent(
@@ -1059,14 +828,7 @@ class AgentStore:
         """Write one config; it never waits under the lock (see ``_repairing_read``)."""
         agent_path = self._agent_path(agent.id)
         original = agent
-        agent = _delegation.without_unbound_grants(agent)
-        allowed = agent.tools.get("subagent", {}).get("allowed_agents", [])
-        agent = replace(
-            agent,
-            delegation_bindings={
-                key: value for key, value in agent.delegation_bindings.items() if key in allowed
-            },
-        )
+        agent = _delegation.for_write(agent)
         with self._write_lock, document_change(agent_path, wait=False):
             persisted = _agent_document(
                 agent,
@@ -1076,7 +838,7 @@ class AgentStore:
                 write_json_document(agent_path, persisted, AGENT_FORMAT)
             except JsonDocumentWriteError as error:
                 raise AgentError(str(error)) from error
-        if agent is not original and agent.tools != original.tools:
+        if agent.tools != original.tools:
             _LOGGER.info("Unproven delegation grants revoked (agent=%s)", agent.id)
 
     def resolved_placement(
@@ -1132,24 +894,8 @@ class AgentStore:
             )
 
     def delegation_target_allowed(self, target_id: str, binding: RuntimeDelegationBinding) -> bool:
-        """Whether a captured explicit grant still addresses this Identity Agent.
-
-        Config loads exclude explicit Identity grants without bindings. This
-        check fails closed for unavailable or invalid identity history.
-        """
-        with self._write_lock:
-            try:
-                if isinstance(binding, ScopedDelegationBinding):
-                    target = self.find(target_id)
-                    if target is None:
-                        return False
-                    proofs = binding.helper if target.placement is not None else binding.chat
-                    return proofs is not None and all(
-                        _delegation.target_allowed(self, target_id, proof) for proof in proofs
-                    )
-                return _delegation.target_allowed(self, target_id, binding)
-            except AgentError, OSError:
-                return False
+        """Whether a captured explicit grant still addresses this Identity Agent."""
+        return _delegation.delegation_target_allowed(self, target_id, binding)
 
     def capture_creation_identity(self, agent_id: str) -> str:
         """Bind new work to the persisted Agent incarnation, stamping legacy configs once.
@@ -1182,18 +928,19 @@ class AgentStore:
     def _load_verified_agent(self, agent_path: Path) -> Agent:
         """Load a seeded config whose current pointer is empty or names a live personal chat."""
         with self._write_lock:
-            return self._with_live_current_sessions([self._load_seeded_agent(agent_path)])[0]
+            agent = self._load_seeded_agent(agent_path)
+            if agent.current_session_id and not _current_session.can_be_current(
+                self, agent.id, agent.current_session_id
+            ):
+                return _current_session.repair(self, agent)
+            return agent
 
     def _load_seeded_agent(self, agent_path: Path) -> Agent:
         """Load a config, seeding its Workspace; the current-Session pointer is unverified."""
         with self._write_lock:
             data = self._documents.read(agent_path, _validated_agent_data)
             workspace_missing = _is_missing_workspace(data.get("workspace"))
-            agent = _agent_from_dict(
-                deepcopy(data),
-                data_dir=self._data_dir,
-                default_workspace=self._default_workspace(data["id"]),
-            )
+            agent = self._decode(data)
             current = _delegation.without_unbound_grants(agent)
             self._seed_workspace(Path(agent.workspace))
             if workspace_missing or current is not agent:
@@ -1209,87 +956,15 @@ class AgentStore:
         delegation grants are filtered in memory, without writing.
         """
         data = self._documents.read(agent_path, _validated_agent_data)
-        return _delegation.without_unbound_grants(
-            _agent_from_dict(
-                deepcopy(data),
-                data_dir=self._data_dir,
-                default_workspace=self._default_workspace(data["id"]),
-            )
+        return _delegation.without_unbound_grants(self._decode(data))
+
+    def _decode(self, data: dict[str, Any]) -> Agent:
+        """Copy cached fields before constructing the independently mutable Agent."""
+        return _agent_from_dict(
+            deepcopy(data),
+            data_dir=self._data_dir,
+            default_workspace=self._default_workspace(data["id"]),
         )
-
-    def _with_live_current_sessions(self, agents: builtins.list[Agent]) -> builtins.list[Agent]:
-        live = self._live_current_session_agent_ids(agents)
-        return [
-            agent
-            if agent.id in live or not agent.current_session_id
-            else self._repair_current_session(agent)
-            for agent in agents
-        ]
-
-    def _live_current_session_agent_ids(self, agents: builtins.list[Agent]) -> set[str]:
-        """Return the ids of *agents* whose current-Session pointer names a live personal chat.
-
-        The pointer lives in ``agent.json`` and Sessions live in SQLite, with no
-        transaction across both. Session removal re-aims it at write time
-        (``reset_current_after_session_removed``), but a failed or interrupted
-        re-aim, a restored Session store, or an offline edit can still leave it
-        dangling, so reads that return the pointer keep verifying it - all
-        pointers of a roster in one Session read.
-        """
-        pointers = {
-            SessionAddress(None, agent.id, agent.current_session_id): agent.id
-            for agent in agents
-            if agent.current_session_id
-        }
-        if not pointers:
-            return set()
-        live = self._session_manager().existing_addresses(
-            builtins.list(pointers), personal_only=True
-        )
-        return {pointers[address] for address in live}
-
-    def _repair_current_session(self, agent: Agent, *, removed: bool = False) -> Agent:
-        """Reads racing archive or Agent Takeover follow-up make the same selection."""
-        sessions = self._session_manager()
-        if not removed:
-            removed = sessions.archive_ledger.pending_current_repair(
-                agent.id, agent.current_session_id
-            ) or sessions.pending_takeover_current_repair(
-                agent.id,
-                agent.current_session_id,
-                agent.created_at if agent.creation_time_persisted else None,
-            )
-        if not removed:
-            # A failed startup recovery can leave Sessions and the Agent tree
-            # on opposite sides of the move. The selection is not dangling.
-            pending = self._renames._load_rename_record()
-            if pending and agent.id in (pending.source_id, pending.target_id):
-                other = pending.target_id if agent.id == pending.source_id else pending.source_id
-                if self._can_be_current(other, agent.current_session_id):
-                    raise AgentError("Current Session is waiting for Agent rename recovery")
-        landing = sessions.newest_session_id(agent.id) if removed else None
-        # A repair that a data snapshot defers retries after it (``_repairing_read``).
-        with document_change(self._agent_path(agent.id), wait=False):
-            updated_agent = replace(
-                agent, current_session_id=landing or "", updated_at=utc_now_timestamp()
-            )
-            self._write_agent(updated_agent)
-        if not removed:
-            _LOGGER.info("Dangling current Session pointer cleared (agent=%s)", agent.id)
-        return updated_agent
-
-    def _validate_current_session(self, agent_id: str, session_id: Any) -> None:
-        if not isinstance(session_id, str) or not session_id:
-            raise AgentError("current_session_id must be a non-empty string")
-        if not self._can_be_current(agent_id, session_id):
-            address = SessionAddress(None, agent_id, session_id)
-            if not self._session_manager().exists(address):
-                raise AgentError(f"current session does not exist: {session_id}")
-            raise AgentError("Only a personal chat can be the current Session.")
-
-    def _can_be_current(self, agent_id: str, session_id: str) -> bool:
-        address = SessionAddress(project_id=None, agent_id=agent_id, session_id=session_id)
-        return bool(self._session_manager().existing_addresses([address], personal_only=True))
 
     def _session_manager(self) -> ChatSessionManager:
         with self._write_lock:

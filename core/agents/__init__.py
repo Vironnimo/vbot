@@ -1,6 +1,6 @@
 """core.agents — agent persistence and workspace lifecycle."""
 
-from core.agents._config import AGENT_FORMAT_VERSION
+from core.agents._config_schema import AGENT_FORMAT_VERSION
 from core.agents._delegation import validate_agent_retirements_file
 from core.agents.agents import (
     BUILTIN_AGENT_IDS,
