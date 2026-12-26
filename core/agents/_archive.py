@@ -44,7 +44,7 @@ from core.agents._workspace import (
     _resolve_workspace,
     _workspace_for_storage,
 )
-from core.config_validation import decode_json_document
+from core.config_validation import decode_json_document_for_update
 from core.json_documents import JsonDocumentWriteError, document_version_state, write_json_document
 from core.settings import is_valid_agent_id
 from core.utils.atomic import atomic_write_bytes
@@ -160,7 +160,7 @@ def inspect_archived(store: AgentStore, source: Path) -> ArchivedAgentPayload:
     """Read an archived Agent payload, the directory holding its ``agent.json``."""
     path = source / "agent.json"
     try:
-        raw = decode_json_document(path.read_text(encoding="utf-8"))
+        raw = decode_json_document_for_update(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return ArchivedAgentPayload(None, "payload_missing")
     except OSError, ValueError, RecursionError:

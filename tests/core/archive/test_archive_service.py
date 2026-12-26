@@ -587,6 +587,15 @@ async def test_a_project_archived_in_format_1_returns_once_converted(
     assert not (await world.service.restore_check(archived.entry_id)).blockers
     assert document.read_bytes() == original
     assert world.entry(archived.entry_id).facts["payload_format"] == 1
+    ambiguous = b'{"auto_load":[],' + original[1:]
+    document.write_bytes(ambiguous)
+    assert (await world.service.restore_check(archived.entry_id)).blockers
+    if explicit_conversion:
+        with pytest.raises(ValueError, match="Repair the archived Project"):
+            convert_archived_projects(world.data_dir, world.sessions.archive_ledger)
+    assert world.entry(archived.entry_id).facts["payload_format"] == 1
+    assert document.read_bytes() == ambiguous
+    document.write_bytes(original)
     if explicit_conversion:
         assert convert_archived_projects(world.data_dir, world.sessions.archive_ledger) == (
             archived.entry_id,

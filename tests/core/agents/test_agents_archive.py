@@ -346,6 +346,11 @@ def test_restore_files_rewrites_the_payload_to_the_target_and_keeps_unknown_fiel
         pytest.param(None, "payload_missing", id="missing"),
         pytest.param("{ not json", "payload_invalid", id="invalid"),
         pytest.param(
+            '{"format_version":1,"id":"worker","id":"coder"}',
+            "payload_invalid",
+            id="duplicate-id",
+        ),
+        pytest.param(
             '{"format_version":1,"format_version":99,"id":"coder"}',
             "payload_invalid",
             id="duplicate-version",

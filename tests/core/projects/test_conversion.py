@@ -171,15 +171,16 @@ def test_conversion_keeps_the_instruction_files_a_project_loaded(
 
 
 @pytest.mark.parametrize(
-    "invalid",
+    ("invalid", "older_version"),
     [
-        b"{not json",
-        b"\xff",
-        b'{"format_version":99,"format_version":2,"project_id":"broken","cwd":"."}',
+        (b"{not json", False),
+        (b"\xff", False),
+        (b'{"format_version":99,"format_version":2,"project_id":"broken","cwd":"."}', False),
+        (b'{"format_version":2,"project_id":"broken","cwd":"first","cwd":"second"}', True),
     ],
 )
 def test_conversion_changes_only_documents_of_older_versions(
-    data_dir: Path, tmp_path: Path, invalid: bytes
+    data_dir: Path, tmp_path: Path, invalid: bytes, older_version: bool
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -195,7 +196,10 @@ def test_conversion_changes_only_documents_of_older_versions(
     newer = data_dir / "projects" / "newer" / "project.json"
     newer.parent.mkdir()
     newer.write_text(json.dumps({"format_version": PROJECT_FORMAT_VERSION + 1}), encoding="utf-8")
-    assert pending_project_documents(data_dir) == ()
+    # The version can be known even when duplicate fields prevent conversion.
+    assert pending_project_documents(data_dir) == (
+        ("projects/broken/project.json",) if older_version else ()
+    )
     result = convert_project_documents(data_dir)
 
     assert result.converted == ()

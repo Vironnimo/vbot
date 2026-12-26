@@ -331,6 +331,7 @@ def test_write_json_document_keeps_unmodeled_map_entries_of_drop_empty_maps(
     [
         ("{not json", False),
         (r'{"format_version":2,"format\u005fversion":1}', False),
+        (r'{"format_version":1,"title":"ok","future":[{"x":1,"\u0078":2}]}', False),
         pytest.param("[" * 100_000 + "0" + "]" * 100_000, False, id="decoder-nesting-limit"),
         (json.dumps({"title": "missing version"}), False),
         (json.dumps({"format_version": 2, "title": "newer"}), False),

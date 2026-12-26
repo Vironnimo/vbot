@@ -1111,6 +1111,13 @@ class TestPersistence:
         with caplog.at_level(logging.WARNING, logger="vbot.calendar.service"):
             assert service.list_events() == []
         assert "earlier vBot version" in caplog.text
+        legacy = _events_path(tmp_path).read_bytes()
+        ambiguous = b'{"format_version":1,"events":[],"events":[]}'
+        _events_path(tmp_path).write_bytes(ambiguous)
+        with pytest.raises(CalendarStorageError, match="Duplicate JSON key"):
+            service.create_event(title="Blocked", start="2026-09-15")
+        assert _events_path(tmp_path).read_bytes() == ambiguous
+        _events_path(tmp_path).write_bytes(legacy)
         new = service.create_event(title="New", start="2026-09-15")
 
         rewritten = json.loads(_events_path(tmp_path).read_text(encoding="utf-8"))

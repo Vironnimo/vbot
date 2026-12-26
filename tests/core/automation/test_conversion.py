@@ -106,17 +106,19 @@ async def test_migrated_jobs_keep_their_credentials_and_startup_receipts(tmp_pat
     assert not startup.exists()
 
 
-@pytest.mark.parametrize("duplicate_version", [False, True])
-def test_conflicting_catalogs_remain_untouched(tmp_path, duplicate_version):
+@pytest.mark.parametrize("conflict", ["already exists", "format_version", "Duplicate JSON key"])
+def test_conflicting_catalogs_remain_untouched(tmp_path, conflict):
     old = {"id": "same-id", "name": "Configured", "agent_id": "main"}
     catalog = _write(tmp_path, "cron/jobs.json", jobs=[old])
-    if duplicate_version:
+    if conflict == "format_version":
         catalog.write_text('{"format_version":99,"format_version":1,"jobs":[]}', encoding="utf8")
-    source = _write(tmp_path, "automation/inputs.json", inputs=[] if duplicate_version else [old])
+    source = _write(tmp_path, "automation/inputs.json", inputs=[old])
+    if conflict == "Duplicate JSON key":
+        source.write_text(
+            '{"format_version":1,"inputs":[{"id":"one","id":"two"}]}', encoding="utf8"
+        )
     before = [path.read_bytes() for path in (catalog, source)]
-    with pytest.raises(
-        ValueError, match="format_version" if duplicate_version else "already exists"
-    ):
+    with pytest.raises(ValueError, match=conflict):
         convert_automation_documents(tmp_path)
     assert [path.read_bytes() for path in (catalog, source)] == before
 

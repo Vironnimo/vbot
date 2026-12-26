@@ -50,7 +50,12 @@ def convert_archived_projects(data_dir: Path, ledger: SessionArchiveLedger) -> t
             for tree in entry.trees:
                 if tree.role == ARCHIVE_TREE_PROJECT:
                     anchor = Path(tree.path)
-                    convert_archived_project(anchor if anchor.is_absolute() else data_dir / anchor)
+                    if not anchor.is_absolute():
+                        anchor = data_dir / anchor
+                    if convert_archived_project(anchor) == "invalid":
+                        raise ValueError(
+                            f"Repair the archived Project before conversion at {anchor}"
+                        )
             ledger.update_facts(entry.entry_key, {"payload_format": PROJECT_FORMAT_VERSION})
             converted.append(entry.entry_id)
         if page.next_cursor is None:

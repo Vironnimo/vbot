@@ -386,6 +386,23 @@ def test_patch_still_rejects_new_unknown_fields(tmp_path: Path) -> None:
     assert storage.settings_path.read_bytes() == original
 
 
+def test_duplicate_keys_use_the_last_value_but_block_settings_writes(tmp_path: Path) -> None:
+    storage = StorageManager(tmp_path)
+    original = rb'{"format_version":1,"debug":{"enabled":true,"\u0065nabled":false}}'
+    _write_raw(storage, original)
+    assert storage.load_settings()["debug"]["enabled"] is False
+    report = validate_settings_file(storage.settings_path)
+    assert report.ok
+    assert [(item.code, item.path) for item in report.diagnostics] == [
+        ("duplicate_key", "$.debug.enabled")
+    ]
+    with pytest.raises(StorageError, match=r"debug\.enabled"):
+        storage.patch_settings(
+            parse_patch_operations([{"op": "set", "path": "server.keep_awake", "value": True}])
+        )
+    assert storage.settings_path.read_bytes() == original
+
+
 def test_settings_written_by_a_newer_vbot_are_not_used_or_overwritten(tmp_path: Path) -> None:
     storage = StorageManager(tmp_path)
     original = '{"format_version": 2, "keep_awake": true}'

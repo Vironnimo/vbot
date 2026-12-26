@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from core.config_validation import decode_json_document
+from core.config_validation import decode_json_document, decode_json_document_for_update
 from core.json_documents import document_change
 from core.utils.atomic import atomic_write_text, sync_directory
 from core.utils.file_status import exists_strict, is_link_status, stat_or_none
@@ -122,8 +122,12 @@ def _bind_scheduled_targets(
                 row["operator_approval"] = job.approval_scope()
 
 
-def _read(path: Path) -> dict[str, Any]:
-    value = decode_json_document(path.read_text(encoding="utf-8"))
+def _read(path: Path, *, for_update: bool = False) -> dict[str, Any]:
+    decode = decode_json_document_for_update if for_update else decode_json_document
+    try:
+        value = decode(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(value, dict) or type(value.get("format_version")) is not int:
         raise ValueError(f"{path}: invalid configuration document")
     return value
@@ -245,7 +249,9 @@ def convert_automation_documents(
     if not pending_automation_documents(data_dir):
         return False
     path = _guard_path(data_dir, CATALOG)
-    catalog = _read(path) if exists_strict(path) else {"format_version": 1, "jobs": []}
+    catalog = (
+        _read(path, for_update=True) if exists_strict(path) else {"format_version": 1, "jobs": []}
+    )
     version = catalog["format_version"]
     jobs = catalog.get("jobs")
     if version not in {1, 2} or not isinstance(jobs, list):
@@ -261,7 +267,7 @@ def convert_automation_documents(
         source = _guard_path(data_dir, relative)
         if not exists_strict(source):
             continue
-        document = _read(source)
+        document = _read(source, for_update=True)
         rows = document.get(collection)
         if document["format_version"] != 1 or not isinstance(rows, list):
             raise ValueError(f"{source}: unsupported configuration document")

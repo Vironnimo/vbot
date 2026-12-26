@@ -466,12 +466,17 @@ def check_json_document_writable(path: Path, fmt: JsonDocumentFormat) -> Any:
     """Return the decoded document on disk, or ``None`` when there is none.
 
     Raises :class:`JsonDocumentWriteError` when the file exists but fails to load
-    under ``fmt.validate``: it must be repaired or reset before any write.
+    under ``fmt.validate`` or contains duplicate keys.
     """
 
     report, data = read_json_file(path, fmt.validate, missing_ok=True)
     if not report.exists:
         return None
+    if any(item.code == "duplicate_key" for item in report.diagnostics):
+        details = "; ".join(format_report_diagnostics(report))
+        raise JsonDocumentWriteError(
+            f"Refusing to overwrite {fmt.name} {path}: {details}", diagnostics=report.diagnostics
+        )
     if not report.ok:
         raise JsonDocumentWriteError(
             _refusal_message(path, fmt, report), diagnostics=report.diagnostics
