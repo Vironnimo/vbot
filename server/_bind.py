@@ -2,21 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any, TypedDict
+from typing import Any
 
-from core.utils.config import DEFAULT_HOST, DEFAULT_PORT, Config, resolve_server_bind
-
-JsonObject = dict[str, Any]
+from core.utils.config import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    Config,
+    coerce_server_port,
+    resolve_server_bind,
+)
+from core.utils.config import ServerBind as ServerBindState
 
 DEFAULT_SERVER_PORT_SOURCE = "default"
-
-
-class ServerBindState(TypedDict):
-    """Resolved bind metadata persisted in FastAPI app state."""
-
-    listen_host: str
-    listen_port: int
-    port_source: str
 
 
 def _resolve_server_bind(
@@ -25,7 +22,7 @@ def _resolve_server_bind(
     if server_bind is not None:
         return {
             "listen_host": _coerce_bind_host(server_bind.get("listen_host")),
-            "listen_port": _coerce_bind_port(
+            "listen_port": coerce_server_port(
                 server_bind.get("listen_port"),
                 source="server_bind.listen_port",
             ),
@@ -58,16 +55,6 @@ def _coerce_bind_host(value: Any) -> str:
     if not isinstance(value, str) or not value:
         return DEFAULT_HOST
     return value
-
-
-def _coerce_bind_port(value: Any, *, source: str) -> int:
-    try:
-        port = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{source} must be an integer port") from exc
-    if port < 1 or port > 65535:
-        raise ValueError(f"{source} must be between 1 and 65535")
-    return port
 
 
 def _coerce_bind_port_source(value: Any) -> str:
