@@ -714,11 +714,13 @@ describe('Projects controller editing', () => {
     controller.updateEditField('display_name', 'Renamed');
     const save = controller.autosave.runSave('manual');
     const adding = controller.addSkillFolders(['missing']);
+    const leaving = controller.autosave.flush();
     running.resolve({
       project: { project_id: 'demo', display_name: 'Renamed' },
       scan: {},
     });
     await expect(save).resolves.toBe(true);
+    await expect(leaving).resolves.toBe(false);
     const result = await adding;
 
     expect(result.ok).toBe(false);
@@ -734,18 +736,26 @@ describe('Projects controller editing', () => {
   it('keeps a confirmed Skill folder when the following Team write fails', async () => {
     const scan = { team: [{ agent_id: 'builder' }] };
     const project = { project_id: 'demo', sources: [] };
+    const folderWrite = deferred();
     const { controller, state, operations } = await loadedController(project, {
       listProjects: vi.fn(async () => ({ projects: [project] })),
       showProject: vi.fn().mockResolvedValue({ scan }),
       setProject: vi.fn(async (_id, changes) => {
+        if (changes.sources) await folderWrite.promise;
         Object.assign(project, changes);
         return { project, scan };
       }),
       setOverride: vi.fn().mockRejectedValue(new Error('Team refused')),
     });
-    controller.updateOverrideDraft('builder', 'model', 'test/new');
+    controller.updateEditField('display_name', 'Renamed');
+    const initial = controller.autosave.runSave('manual');
     const adding = controller.addSkillFolders(['shared']);
-    await expect(controller.autosave.flush()).resolves.toBe(false);
+    const leaving = controller.autosave.flush();
+    await expect(initial).resolves.toBe(true);
+    expect(operations.setProject).toHaveBeenCalledTimes(2);
+    controller.updateOverrideDraft('builder', 'model', 'test/new');
+    folderWrite.resolve();
+    await expect(leaving).resolves.toBe(false);
     await expect(adding).resolves.toEqual({ ok: true, error: '' });
     expect(operations.setOverride).toHaveBeenCalledOnce();
     expect(state.editForm.sources).toEqual([

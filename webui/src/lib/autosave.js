@@ -169,8 +169,11 @@ export function createAutosaveParticipant({
       if (coveredByReleasedSave()) {
         return true;
       }
-      if (activeSave && !(await activeSave)) {
-        return false;
+      if (activeSave) {
+        if (!(await activeSave)) return false;
+        // A queued edit may already have started its own save. Join it
+        // instead of scheduling a transition retry behind it.
+        continue;
       }
 
       if (!interrupted && !hasChanges()) {

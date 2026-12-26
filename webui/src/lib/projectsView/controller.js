@@ -107,7 +107,7 @@ export function createProjectsController({
   let toolAccessOverrideAutoSaveTimer = null;
   // A folder picker needs the Project result alone, even if saving the
   // Team afterwards fails. Only the write that saw the addition can settle it.
-  let pendingFolder = null;
+  let rejectPendingFolder = null;
   const autosave = createAutosaveParticipant({
     cancelPending() {
       clearAutoSave({ flushPending: false });
@@ -122,13 +122,15 @@ export function createProjectsController({
     hasChanges: () =>
       hasManageChanges(pendingChanges()) || overrideDraftsHaveChanges(),
     async save(reason) {
-      const folder = pendingFolder;
-      if (!active || (reason === 'folder' && !folder)) return true;
-      pendingFolder = null;
-      if (hasManageChanges(pendingChanges())) {
-        const saved = await saveSelectedProject();
-        if (folder) folder.saved = saved;
-        if (!saved) return false;
+      const rejectFolder = rejectPendingFolder;
+      if (!active || (reason === 'folder' && !rejectFolder)) return true;
+      rejectPendingFolder = null;
+      if (
+        hasManageChanges(pendingChanges()) &&
+        !(await saveSelectedProject())
+      ) {
+        rejectFolder?.();
+        return false;
       }
       return savePendingOverrides({ completeOnly: reason === 'auto' });
     },
@@ -212,7 +214,7 @@ export function createProjectsController({
 
   function resetSelectionState(project = null) {
     selectionVersion += 1;
-    pendingFolder = null;
+    rejectPendingFolder = null;
     overrideEditVersions.clear();
     overrideSeeds.clear();
     clearToolAccessOverrideAutoSave({ flushPending: false });
@@ -656,21 +658,22 @@ export function createProjectsController({
     const previous = JSON.stringify(before);
     const added = JSON.stringify(next);
     const selection = selectionVersion;
-    const folder = { saved: null };
-    pendingFolder = folder;
+    let result = { ok: true, error: '' };
+    function rejectFolder() {
+      if (!active || selection !== selectionVersion) return;
+      result = { ok: false, error: state.editError };
+      if (JSON.stringify(state.editForm.sources) === added) {
+        state.editForm.sources = JSON.parse(previous);
+        state.editError = '';
+      }
+    }
+    rejectPendingFolder = rejectFolder;
     updateEditField('sources', next);
     await autosave.runSave('folder');
-    if (pendingFolder === folder) pendingFolder = null;
-    if (!active || selection !== selectionVersion) {
-      return { ok: false, error: '' };
-    }
-    if (folder.saved !== false) return { ok: true, error: '' };
-    const error = state.editError;
-    if (JSON.stringify(state.editForm.sources) === added) {
-      state.editForm.sources = JSON.parse(previous);
-      state.editError = '';
-    }
-    return { ok: false, error };
+    if (rejectPendingFolder === rejectFolder) rejectPendingFolder = null;
+    return active && selection === selectionVersion
+      ? result
+      : { ok: false, error: '' };
   }
 
   function moveAutoLoadEntry(from, to) {
