@@ -59,7 +59,7 @@
     estimated: () => t('statistics.chart.segment.estimated'),
     input: () => t('statistics.chart.segment.input'),
     output: () => t('statistics.chart.segment.output'),
-    finished: () => t('statistics.chart.segment.finished'),
+    nonfailed: () => t('statistics.chart.segment.nonfailed'),
     failed: () => t('statistics.chart.segment.failed'),
   };
   const GRANULARITY_LABELS = {

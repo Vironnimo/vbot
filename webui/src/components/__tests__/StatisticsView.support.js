@@ -896,12 +896,24 @@ function makeUsageReport(overrides = {}) {
  * (`reportFor(params)` may replace the answer), Limits RPCs answer from
  * `usageReport`.
  */
-function routedRpc(usageReport = makeUsageReport(), reportFor = null) {
+function routedRpc(
+  usageReport = makeUsageReport(),
+  reportFor = null,
+  periodStart = () => null,
+) {
   return (method, params) => {
     if (method === 'statistics.report') {
-      const request = Promise.resolve(
+      const started_at = params.period ? periodStart() : null;
+      let request = Promise.resolve(
         reportFor ? reportFor(params) : makeReport(params?.sections),
       );
+      if (params.period) {
+        request = request.then((report) => ({
+          ...report,
+          measurement_period: { started_at },
+          window: { ...report.window, since: started_at },
+        }));
+      }
       if (!params?.usage_detail) return request;
       return request.then((report) => {
         const { recent_calls, ...summary } = report.usage;

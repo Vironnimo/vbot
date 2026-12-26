@@ -19,6 +19,7 @@ import {
 const EM_DASH = '\u2014';
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
+const NANO_USD = 1_000_000_000;
 
 export const RUN_ORIGINS = Object.freeze([
   'user',
@@ -147,12 +148,22 @@ export function rollupSeries(series, granularity = 'day') {
         // An empty day's zero does not price another day's calls.
         const contribution =
           field === 'cost_usd' && row.calls === 0 ? null : value;
-        period[field] = addValue(period[field], contribution);
+        // Sum currency in the same integer units as the report. Adding USD
+        // floats can move a half-cent total below its rounding boundary.
+        const amount =
+          field.endsWith('_usd') && contribution !== null
+            ? Math.round(contribution * NANO_USD)
+            : contribution;
+        period[field] = addValue(period[field], amount);
       }
     }
   }
   const result = [...periods.values()];
   for (const period of result) {
+    for (const [field, value] of Object.entries(period)) {
+      if (field.endsWith('_usd') && value !== null)
+        period[field] = value / NANO_USD;
+    }
     if (period.calls === 0 && 'cost_usd' in period) period.cost_usd = 0;
   }
   return result;
@@ -177,7 +188,7 @@ const TREND_METRICS = Object.freeze({
     integer: true,
     segments: Object.freeze([
       [
-        'finished',
+        'nonfailed',
         (row) => toFiniteNumber(row.runs) - toFiniteNumber(row.failed_runs),
       ],
       ['failed', (row) => row.failed_runs],

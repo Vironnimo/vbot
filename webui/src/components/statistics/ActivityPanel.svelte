@@ -27,6 +27,7 @@
 
   let {
     section,
+    generatedAt,
     measurementPeriod = false,
     metric = $bindable('runs'),
   } = $props();
@@ -35,13 +36,13 @@
   const WAR_AND_PEACE_TOKENS = 730_000;
 
   const locale = $derived(activeLocaleTag());
-  const today = $derived(dateKeyInApplicationZone());
+  const today = $derived(dateKeyInApplicationZone(generatedAt));
   const totals = $derived(section.totals ?? {});
   const streaks = $derived(section.streaks ?? {});
   const records = $derived(section.records ?? {});
-  const hasActivity = $derived(
-    (section.days ?? []).some((day) => day.runs > 0 || day.tokens > 0),
-  );
+  // The server sends a day for every Run or request, including requests
+  // outside Runs that have a price but no token counters.
+  const hasActivity = $derived(section.days?.length > 0);
   const dayCount = $derived(daysBetween(totals.first_active, today));
   const peakHour = $derived(peakIndex(section.by_hour));
   const peakWeekday = $derived(peakIndex(section.by_weekday));
@@ -93,7 +94,8 @@
 
   function cellValueText(cell) {
     if (metric === 'tokens') return formatTokens(cell.value, locale);
-    if (metric === 'cost') return formatCost(cell.day?.cost_usd ?? 0, locale);
+    if (metric === 'cost')
+      return formatCost(cell.day ? cell.day.cost_usd : 0, locale);
     return runsCount(cell.value);
   }
 
@@ -113,7 +115,7 @@
   function cellTooltip(cell) {
     const title = cellDate(cell);
     const day = cell.day;
-    if (!day || (day.runs === 0 && day.tokens === 0)) {
+    if (!day) {
       return { title, text: t('statistics.activity.noActivity') };
     }
     const rows = [

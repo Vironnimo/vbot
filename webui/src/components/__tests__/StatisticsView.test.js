@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 import { activeLocaleTag, t } from '../../lib/i18n.js';
+import { signalAccessLoss } from '../../lib/api/accessLoss.js';
 import { setApplicationTimeZone } from '../../lib/dateTimePrefs.svelte.js';
 import { createStandaloneNavigation } from '../../lib/navigation.svelte.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
@@ -42,7 +43,7 @@ function overviewCalls() {
 
 function mockPeriodRead(reportFor) {
   const period = { start: '2026-06-13T10:37:12.123456Z', unavailable: false };
-  const routed = routedRpc(undefined, reportFor);
+  const routed = routedRpc(undefined, reportFor, () => period.start);
   rpcMock.mockImplementation((method, params) => {
     if (method !== 'statistics.period') return routed(method, params);
     return period.unavailable
@@ -68,11 +69,15 @@ describe('StatisticsView', () => {
     setApplicationTimeZone('Europe/Berlin');
     const overview = deferred();
     rpcMock.mockImplementation(
-      routedRpc(undefined, (params) =>
-        params.sections.includes('overview')
-          ? overview.promise
-          : makeReport(params.sections),
-      ),
+      routedRpc(undefined, (params) => {
+        if (params.sections.includes('overview')) return overview.promise;
+        const report = makeReport(params.sections);
+        if (report.activity) {
+          report.generated_at = '2026-06-13T22:15:00.000000Z';
+          report.activity.days[0].cost_usd = null;
+        }
+        return report;
+      }),
     );
 
     suite.mountedComponent = mount(StatisticsView, { target: document.body });
@@ -107,6 +112,7 @@ describe('StatisticsView', () => {
     ).toBeTruthy();
     const cells = hero.querySelectorAll('button.stats-heatmap__cell');
     expect(cells.length).toBeGreaterThan(52 * 7);
+    expect(cells[cells.length - 1].dataset.date).toBe('2026-06-14');
     const dayFormat = new Intl.DateTimeFormat(activeLocaleTag(), {
       dateStyle: 'full',
       timeZone: 'UTC',
@@ -128,6 +134,12 @@ describe('StatisticsView', () => {
     );
     await waitForCondition(() => document.activeElement === cells[0]);
     expect(cells[0].tabIndex).toBe(0);
+    buttonNamed('statistics.activity.metric.cost').click();
+    flushSync();
+    const costLabel = (date) =>
+      hero.querySelector(`[data-date="${date}"]`).getAttribute('aria-label');
+    expect(costLabel('2026-06-11')).toMatch(/: —$/);
+    expect(costLabel('2026-06-13')).toMatch(/: \$0\.00$/);
     expect(hero.textContent).toContain(
       t('statistics.activity.days.many', { count: '2' }),
     );
@@ -175,7 +187,14 @@ describe('StatisticsView', () => {
   });
 
   it('requests only the sections of the tab it shows', async () => {
-    rpcMock.mockImplementation(routedRpc());
+    const now = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    rpcMock.mockImplementation(
+      routedRpc(undefined, (params) => {
+        const report = makeReport(params.sections);
+        if (params.since) report.window.since = params.since;
+        return report;
+      }),
+    );
     const navigation = createStandaloneNavigation(['overview']);
     suite.mountedComponent = mount(StatisticsView, {
       target: document.body,
@@ -208,10 +227,18 @@ describe('StatisticsView', () => {
           reportCalls().some((params) => params.usage_detail === 'calls'),
         ).toBe(false);
         const failure = `${t('statistics.failureClass.rate_limit')} · 429`;
+        const summarySince = reportCalls().at(-1).since;
+        now.mockReturnValue(NOW + 86_400_000);
         openRecentCalls();
         await waitForCondition(() => panel().textContent.includes(failure));
         expect(reportCalls().at(-1).usage_detail).toEqual('calls');
+        expect(reportCalls().at(-1).since).toBe(summarySince);
         expect(reportCalls().at(-1)).not.toHaveProperty('sparse_usage_series');
+        buttonNamed('common.refresh').click();
+        const details = () =>
+          reportCalls().filter((params) => params.usage_detail === 'calls');
+        await waitForCondition(() => details().length === 2);
+        expect(details().at(-1).since).not.toBe(summarySince);
       }
       if (failure) expect(panel().textContent).toContain(failure);
     }
@@ -363,6 +390,22 @@ describe('StatisticsView', () => {
     expect(
       document.querySelector('.stats-toolbar__meta').textContent,
     ).not.toContain(t('statistics.updating'));
+
+    // A new login on the same page must neither see the previous cache nor
+    // share a pending request with the previous login.
+    buttonNamed('common.refresh').click();
+    await waitForCondition(() => answers.length === 3);
+    await unmount(suite.mountedComponent);
+    signalAccessLoss('auth_required');
+    suite.mountedComponent = mount(StatisticsView, { target: document.body });
+    await waitForCondition(() => answers.length === 4);
+    answers[2].resolve(updated);
+    await answers[2].promise;
+    flushSync();
+    expect(tileText('statistics.overview.cost')).toBeNull();
+    answers[3].resolve(makeReport(['overview']));
+    await waitForOverview();
+    expect(tileText('statistics.overview.cost').value).toBe('$12.50');
   });
 
   it('remembers the chosen range across visits', async () => {
@@ -406,7 +449,7 @@ describe('StatisticsView', () => {
     let fail = false;
     const first = '2026-06-13T10:37:12.123456Z';
     const next = '2026-06-13T11:14:00.000000Z';
-    const routed = routedRpc();
+    const routed = routedRpc(undefined, null, () => startedAt);
     rpcMock.mockImplementation((method, params) => {
       if (method === 'statistics.period')
         return Promise.resolve({ started_at: startedAt });
@@ -492,6 +535,26 @@ describe('StatisticsView', () => {
     ).toBe('true');
     expect(reportCalls().at(-1)).not.toHaveProperty('period');
     expect(buttonNamed('statistics.period.clear')).toBeUndefined();
+  });
+
+  it('rejects an all-time report if another device cleared the selected measurement start', async () => {
+    const period = mockPeriodRead((params) => {
+      const report = makeReport(params.sections);
+      if (report.usage && params.period) report.usage.totals.cost_usd = 7777;
+      return report;
+    });
+    suite.mountedComponent = mount(StatisticsView, { target: document.body });
+    await waitForOverview();
+    period.start = null;
+    buttonNamed('statistics.subview.usage').click();
+    await waitForCondition(() =>
+      panel().querySelector('#statistics-usage-breakdown'),
+    );
+    expect(buttonNamed('statistics.range.period')).toBeUndefined();
+    expect(
+      buttonNamed('statistics.range.all').getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(tileText('statistics.overview.cost').value).toBe('$12.50');
   });
 
   it.each(['7d', 'period'])(
@@ -673,8 +736,10 @@ describe('StatisticsView', () => {
     let fail = true;
     rpcMock.mockImplementation(
       routedRpc(undefined, (params) =>
-        fail && params.sections.includes('overview')
-          ? Promise.reject(new Error('report-error-sentinel'))
+        fail && ['overview', 'activity'].includes(params.sections[0])
+          ? Promise.reject(
+              new Error(`${params.sections[0]}-report-error-sentinel`),
+            )
           : makeReport(params.sections),
       ),
     );
@@ -694,6 +759,10 @@ describe('StatisticsView', () => {
     fail = true;
     buttonNamed('common.refresh').click();
     await waitForCondition(() => panel().querySelector('.banner--error'));
+    expect(document.body.textContent).toContain(
+      'activity-report-error-sentinel',
+    );
+    expect(document.querySelector('.stats-activity')).toBeTruthy();
     expect(tileText('statistics.overview.cost').value).toBe('$12.50');
 
     fail = false;

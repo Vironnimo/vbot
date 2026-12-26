@@ -171,7 +171,7 @@ export function statisticsReportSelection(
     preference === 'period' && !periodStartedAt ? 'all' : preference;
   return {
     range,
-    query(tab) {
+    query(tab, summarySince = null) {
       // The activity calendar covers all time outside a measurement period.
       const reportRange =
         tab === 'activity' && range !== 'period' ? 'all' : range;
@@ -180,19 +180,28 @@ export function statisticsReportSelection(
         reportRange,
         timeZone,
         periodStartedAt,
+        tab === 'calls' && range !== 'period' ? summarySince : null,
       );
     },
   };
 }
 
 /** One report's cache identity and request window. The window is resolved
- * at request time, so a retained query never freezes a rolling range. */
+ * at request time. The Recent calls disclosure shares the start of the
+ * displayed summary, even if it opens after an hour or day boundary. */
 export class StatisticsReportQuery {
-  constructor(tab, range, timeZone = 'UTC', periodStartedAt = null) {
+  constructor(
+    tab,
+    range,
+    timeZone = 'UTC',
+    periodStartedAt = null,
+    summarySince = null,
+  ) {
     this.tab = tab;
     this.range = range;
     this.timeZone = timeZone;
     this.periodStartedAt = periodStartedAt;
+    this.summarySince = summarySince;
     Object.freeze(this);
   }
 
@@ -201,14 +210,17 @@ export class StatisticsReportQuery {
     const detail = Object.hasOwn(USAGE_DETAILS, this.tab)
       ? `|${USAGE_DETAILS[this.tab]}`
       : '';
-    return `${statisticsTabSections(this.tab).join('+')}|${this.range}|${this.timeZone}${period}${detail}`;
+    const since = this.summarySince ? `|${this.summarySince}` : '';
+    return `${statisticsTabSections(this.tab).join('+')}|${this.range}|${this.timeZone}${period}${detail}${since}`;
   }
 
   params(now = Date.now()) {
     return {
       ...(this.range === 'period'
         ? { period: true }
-        : statisticsWindow(this.range, this.timeZone, now)),
+        : this.summarySince
+          ? { since: this.summarySince }
+          : statisticsWindow(this.range, this.timeZone, now)),
       timezone: this.timeZone,
       sections: [...statisticsTabSections(this.tab)],
       ...(Object.hasOwn(USAGE_DETAILS, this.tab)

@@ -248,4 +248,34 @@ describe('LimitHistory', () => {
 
     expect(document.querySelectorAll('.limit-trace')).toHaveLength(0);
   });
+
+  it('drops other ranges while loading and after failure, even if an older request settles last', async () => {
+    const older = Promise.withResolvers();
+    const latest = Promise.withResolvers();
+    rpcMock.mockImplementation(routeHistory([]));
+    mountedComponent = mount(LimitHistory, { target: document.body });
+    await waitForCondition(() =>
+      document.querySelector('.limit-activity__summary'),
+    );
+    rpcMock
+      .mockImplementationOnce(() => older.promise)
+      .mockImplementationOnce(() => latest.promise);
+    buttonsLabelled(t('statistics.limits.rangeAll'))[0].click();
+    flushSync();
+    buttonsLabelled(t('statistics.limits.range24h'))[0].click();
+    flushSync();
+    expect(document.querySelector('.limit-history__summary')).toBeNull();
+    expect(document.querySelector('.limit-activity')).toBeNull();
+    latest.reject(new Error('history-failure-sentinel'));
+    await waitForCondition(() =>
+      document.body.textContent.includes('history-failure-sentinel'),
+    );
+    older.resolve(historyReport());
+    await older.promise;
+    flushSync();
+    expect(document.querySelector('.limit-trace')).toBeNull();
+    expect(document.querySelector('.limit-history > .empty-state')).toBeNull();
+    buttonsLabelled(t('common.retry'))[0].click();
+    await waitForCondition(() => document.querySelector('.limit-trace'));
+  });
 });
