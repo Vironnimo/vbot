@@ -76,8 +76,16 @@ async def test_startup_failure_closes_initialized_services_without_hiding_the_er
     monkeypatch.setattr("server.app.AccessService.close", access_close)
     if stage == "runtime":
         monkeypatch.setattr(runtime, "start_async", AsyncMock(side_effect=error))
+    unsubscribe = Mock()
     if stage == "state":
-        monkeypatch.setattr("server.app._initialize_app_state", Mock(side_effect=error))
+        # Failure between two callbacks of one bridge still releases the first
+        # callback and every earlier bridge.
+        monkeypatch.setattr(
+            runtime.cron_service, "add_changed_callback", Mock(return_value=unsubscribe)
+        )
+        monkeypatch.setattr(
+            runtime.cron_service, "add_failure_alert_callback", Mock(side_effect=error)
+        )
     on_stopped = Mock()
     app = create_app(
         runtime=runtime,
@@ -96,6 +104,11 @@ async def test_startup_failure_closes_initialized_services_without_hiding_the_er
     assert runtime.aclose_called is (stage != "runtime")
     assert log_viewer.aclose.await_count == int(stage not in {"runtime", "log_viewer"})
     assert access_close.await_count == int(stage in {"access", "ready"})
+    if stage == "state":
+        unsubscribe.assert_called_once_with()
+        assert app.state.run_event_bridge_unsubscribe is None
+        assert app.state.usage_unsubscribe is None
+        assert runtime._extension_notification_publisher is None
     if stage == "runtime":
         on_stopped.assert_not_called()
     else:
@@ -103,8 +116,9 @@ async def test_startup_failure_closes_initialized_services_without_hiding_the_er
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancelled", ["caller", "cleanup", "child"])
 async def test_lifespan_cancellation_finishes_app_cleanup_before_reporting_stopped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancelled: str
 ) -> None:
     runtime = _AsyncCloseRuntime(tmp_path)
     entered = asyncio.Event()
@@ -113,6 +127,13 @@ async def test_lifespan_cancellation_finishes_app_cleanup_before_reporting_stopp
     async def close_live_calls(*_args: Any) -> None:
         entered.set()
         await release.wait()
+        if cancelled == "child":
+            raise asyncio.CancelledError
+        if cancelled == "cleanup":
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+            await asyncio.sleep(0)
 
     log_viewer = SimpleNamespace(aclose=AsyncMock())
     access_close = AsyncMock()
@@ -127,14 +148,18 @@ async def test_lifespan_cancellation_finishes_app_cleanup_before_reporting_stopp
     closing = asyncio.create_task(lifespan.__aexit__(None, None, None))
     try:
         await entered.wait()
-        closing.cancel()
-        await asyncio.sleep(0)
+        if cancelled == "caller":
+            closing.cancel()
+            await asyncio.sleep(0)
+            closing.cancel()
         on_stopped.assert_not_called()
-        closing.cancel()
     finally:
         release.set()
-        with pytest.raises(asyncio.CancelledError):
+        if cancelled == "child":
             await closing
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await closing
         # Also keep a failing regression from leaving its activity task alive.
         await app.state.activity.aclose()
         await app.state.live_calls.aclose()
@@ -143,7 +168,7 @@ async def test_lifespan_cancellation_finishes_app_cleanup_before_reporting_stopp
     access_close.assert_awaited_once()
     assert app.state.run_event_bridge_unsubscribe is None
     assert runtime.aclose_called is True
-    on_stopped.assert_called_once_with(True)
+    on_stopped.assert_called_once_with(cancelled == "caller")
 
 
 @pytest.mark.asyncio
@@ -399,6 +424,9 @@ def test_stub_runtime_lifespan_wires_state_and_closes_services(tmp_path: Path, c
         app.state.device_flow_engine = engine
 
     assert engine.aclose_called is True
+    assert runtime._extension_notification_publisher is None
+    assert runtime._extension_change_publisher is None
+    assert runtime._new_tools_publisher is None
     # The stopped hook runs once, after the Runtime closed, and learns whether it
     # closed cleanly. The Runtime logged a failed step, so leaving the lifespan
     # raises nothing that uvicorn would log again.

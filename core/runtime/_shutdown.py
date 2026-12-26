@@ -42,8 +42,7 @@ class _Step:
 
 def run_shutdown(runtime: Runtime) -> None:
     """Run every synchronous shutdown step, release the Runtime, then report failures."""
-    runtime._log_shutdown()
-    _raise_failures(_run_synchronous_steps(runtime))
+    _raise_failures(_run_synchronous_steps(runtime, failed_startup=False))
 
 
 def clean_up_failed_startup(runtime: Runtime) -> None:
@@ -52,16 +51,18 @@ def clean_up_failed_startup(runtime: Runtime) -> None:
     Step failures are logged with their step but not raised, so the caller
     re-raises the startup error unchanged.
     """
-    _run_synchronous_steps(runtime)
+    _run_synchronous_steps(runtime, failed_startup=True)
 
 
-def _run_synchronous_steps(runtime: Runtime) -> list[tuple[str, Exception]]:
+def _run_synchronous_steps(
+    runtime: Runtime, *, failed_startup: bool
+) -> list[tuple[str, Exception]]:
     # Synchronous shutdown cannot drain admitted Extension work, so it withdraws
     # readiness before its first step.
     runtime._started = False
     failures: list[tuple[str, Exception]] = []
     try:
-        for step in _steps(runtime, asynchronous=False):
+        for step in _steps(runtime, asynchronous=False, failed_startup=failed_startup):
             if step.stop is None:
                 continue
             try:
@@ -75,7 +76,6 @@ def _run_synchronous_steps(runtime: Runtime) -> list[tuple[str, Exception]]:
 
 async def run_shutdown_async(runtime: Runtime) -> None:
     """Run every asynchronous shutdown step, release the Runtime, then report failures."""
-    runtime._log_shutdown()
     closing = asyncio.current_task()
     failures: list[tuple[str, Exception]] = []
     try:
@@ -112,7 +112,9 @@ def _close_extensions(runtime: Runtime) -> Iterator[_Step]:
         yield _Step("extension_databases", host.databases.close, host.databases.aclose)
 
 
-def _steps(runtime: Runtime, *, asynchronous: bool) -> Iterator[_Step]:
+def _steps(
+    runtime: Runtime, *, asynchronous: bool, failed_startup: bool = False
+) -> Iterator[_Step]:
     """Yield every shutdown step in dependency order, each just before it runs.
 
     Producers stop before the work they feed drains. Active Runs drain before
@@ -123,6 +125,8 @@ def _steps(runtime: Runtime, *, asynchronous: bool) -> Iterator[_Step]:
     files and handed-off Debug traces needs the Event Loop, so those steps have no
     synchronous operation.
     """
+    if not failed_startup:
+        yield _Step("shutdown_log", runtime._log_shutdown, runtime._log_shutdown)
     if not asynchronous:
         yield from _close_extensions(runtime)
     elif runtime._extension_runtime is not None:
@@ -286,13 +290,20 @@ def _withdraw_readiness(runtime: Runtime) -> None:
 def _record_failure(
     failures: list[tuple[str, Exception]], step: str, error: Exception | asyncio.CancelledError
 ) -> None:
-    _LOGGER.error("Runtime shutdown step failed (step=%s)", step, exc_info=error)
+    failures.append((step, _step_exception(step, error)))
+    try:
+        _LOGGER.error("Runtime shutdown step failed (step=%s)", step, exc_info=error)
+    except (Exception, asyncio.CancelledError) as logging_error:
+        # A failing handler cannot prevent later services from closing.
+        failures.append(("logging", _step_exception("logging", logging_error)))
+
+
+def _step_exception(step: str, error: Exception | asyncio.CancelledError) -> Exception:
     if isinstance(error, asyncio.CancelledError):
         failure = RuntimeError(f"Runtime shutdown step was cancelled: {step}")
         failure.__cause__ = error
-        failures.append((step, failure))
-    else:
-        failures.append((step, error))
+        return failure
+    return error
 
 
 def _release(runtime: Runtime, failures: list[tuple[str, Exception]]) -> None:
@@ -300,7 +311,7 @@ def _release(runtime: Runtime, failures: list[tuple[str, Exception]]) -> None:
     runtime._clear_service_references()
     try:
         runtime._close_log_manager()
-    except Exception as error:
+    except (Exception, asyncio.CancelledError) as error:
         _record_failure(failures, "logging", error)
 
 
