@@ -4,6 +4,7 @@
 
 ## Ownership
 
+- `_execution_grants.py` validates edits and binds saved grants to their source. `_execution_scope.py` retains handlers and pending work across reconnects. `_execution_socket.py` validates the handshake and dispatches requests, keeping replies bound to the original socket.
 - `ComputerSharing` owns one async loop on a native thread, independent of the loaded WebUI document. `main.py` starts it after the first connection attempt, follows `ConnectionController`'s selected server, and closes it when the window ends.
 - `TerminalCapability` (`desktop/terminal_execution.py`) owns native PTYs and their output retention. Replay, ordered writes and native controls run on separate workers of the actual PTY. Confirmed kill releases its input waiters, while the retained output stays readable until release. Shutdown stops separate PTYs concurrently. Server TerminalManager continues owning the operator/Agent catalog, screen rendering, attachment and completion behavior (`tools/terminal.md`).
 - `ComputerExecution` (`desktop/computer_execution.py`) owns the native desktop worker and emergency stop. The Computer Use Extension owns Agent grants, screenshot references and action interpretation (`extensions/computer-use.md`).
