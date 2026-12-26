@@ -2,6 +2,8 @@
 
 Supplementary to `cli.md`. Covers `vbot chat`, which sends one message to an Agent Session and follows the Run it starts: Session choice, attachments, Run following over SSE, output and exit codes.
 
+`_chat_submission.py` prepares and submits one input, including any deduplicated retry. `_chat_events.py` feeds the Run timeline from a bounded queue. `chat_management.py` handles receipts, stream recovery and the final result for both chat and Session wait.
+
 ## Command
 
 - `chat [--command] [<prompt> | --file <path>] [--wait SECONDS] [--agent <agent|agent@project>] [-c | --session <id> | --project <project-id> | --workspace] [--ephemeral] [--attach <path>]... [--model] [--thinking-effort] [--temperature] [--top-p] [--json]` (`cli/chat_management.py`, translated by `_dispatch_agents.dispatch_chat_command`) sends one message and follows the Run it starts to its end. The message is the positional, a local `--file` (encodings: `cli/system-commands.md` -> Content files), or piped UTF-8 stdin when the positional is `-` or both text sources are omitted; an omitted message with a terminal stdin is a parse-time usage error (exit 2, no RPC), except: with only `--agent`, `-c`, `--session` or `--project` and a terminal stdout too, `cli/parser._check_chat_arguments` sets `open_tui` and the command opens `vbot tui` on that Agent and Session instead (`_dispatch_tui.open_tui_for_chat`; `-c` resolves through `chat_management.latest_conversation`); with `--attach`, the files alone are the message. `--agent` defaults to `main`. Hidden aliases: `--temporary`/`--temp` for `--ephemeral`, `--resume` for `--session`.
