@@ -98,6 +98,48 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             paths=("read w/p/src", "read w/p/src/*"),
         ),
         case(
+            "$files=Get-ChildItem docs -Filter *.md | Where-Object { $_.Name -ne 'skip.md' }; "
+            "$matchesFound=@(); foreach ($file in $files) { "
+            "$text=Get-Content $file.FullName -Raw }",
+            id="assigned filtered listing keeps the children through foreach",
+            paths=("read w/p/docs", "read w/p/docs/*"),
+        ),
+        case(
+            "$files=Get-ChildItem docs -Recurse; "
+            "$files | ForEach-Object { Get-Content $_.FullName }",
+            id="assigned listing retains recursive pipeline bounds",
+            paths=("read w/p/docs/**",),
+        ),
+        case(
+            "$prefixes='aa','bb'; foreach ($p in $prefixes) { "
+            '$f=Get-ChildItem "src/$p*.md" | Select-Object -First 1; '
+            'Write-Output "== $($f.Name)"; if ($f) { Get-Content $f.FullName -Raw } }',
+            id="local selection carries each loop glob through the name and presence checks",
+            paths=("read w/p/src/aa*.md", "read w/p/src/bb*.md"),
+        ),
+        case(
+            "$first=Get-ChildItem docs | Select-Object -First 1; Get-Content $first.FullName",
+            id="assigned first item still checks all possible children",
+            paths=("read w/p/docs", "read w/p/docs/*"),
+        ),
+        *(
+            case(
+                f"$files=Get-ChildItem docs{suffix}; "
+                "foreach ($f in $files) { Get-Content $f.FullName }",
+                id=f"untrusted assigned listing {label} stays unresolved",
+                paths=("read w/p/docs",),
+                unresolved=("path_read",),
+            )
+            for label, suffix in (
+                ("alias", "; $copy=$files"),
+                ("variable output", "; Write-Output value -OutVariable files"),
+                ("merged stream", " 2>&1"),
+                ("injected input", " | Select-Object -InputObject $other"),
+                ("projection", " | Select-Object -Property FullName"),
+                ("variable provider", "; (Get-Variable files).Value[0]=$other"),
+            )
+        ),
+        case(
             "$prefixes='aa','bb'; foreach ($p in $prefixes) { "
             'Get-ChildItem "src/$p*.md" | ForEach-Object { Get-Content $_.FullName } }',
             id="assigned prefixes preserve every filtered listing",

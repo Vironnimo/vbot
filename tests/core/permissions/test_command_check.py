@@ -689,6 +689,17 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "listing-loop-inside",
                 ),
                 (
+                    "$files = Get-ChildItem .; foreach ($f in $files) { Get-Content $f.FullName }",
+                    "deny_rule",
+                    "assigned-listing-still-checks-denied-children",
+                ),
+                (
+                    "$files = Get-ChildItem src; "
+                    "foreach ($f in $files) { Set-Content $f.FullName x }",
+                    "unanalyzable",
+                    "assigned-listing-only-proves-reads",
+                ),
+                (
                     "Get-ChildItem secrets | ForEach-Object { Get-Content $_.FullName }",
                     "deny_rule",
                     "listing-loop-denied",

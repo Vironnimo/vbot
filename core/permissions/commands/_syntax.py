@@ -123,6 +123,7 @@ class CallTarget:
     variable: str | None = None
     receiver: CallTarget | None = None
     list_variable: str | None = None
+    capture: str | None = None  # An assigned intermediate, proven only for reads.
     children: bool = False
     recursive: bool = False
 

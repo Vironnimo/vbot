@@ -228,6 +228,8 @@ def _variable_invalid(context: Context, raw: RawCommand, target: CallTarget) -> 
     names = {target.variable}
     if target.list_variable is not None:
         names.add(target.list_variable)
+    if target.capture is not None:
+        names.add(target.capture)
     if target.variable in ("_", "psitem"):
         names.update(("_", "psitem"))
     return (

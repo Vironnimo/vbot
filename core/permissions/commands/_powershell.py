@@ -540,6 +540,7 @@ def _target(raw: dict[str, Any]) -> CallTarget:
         variable=raw.get("variable"),
         receiver=_target(raw["receiver"]) if raw.get("receiver") else None,
         list_variable=raw.get("list_variable"),
+        capture=raw.get("capture"),
         children=bool(raw.get("children")),
     )
 

@@ -1331,7 +1331,7 @@ class Analysis:
                 if (
                     listing is not None
                     and listing.roots is not None
-                    and (kind == "read" or not listing.full_names)
+                    and (kind == "read" or (not listing.full_names and not item.target.capture))
                 ):
                     self.listed_targets(listing, kind, subtree=subtree)
                     continue
