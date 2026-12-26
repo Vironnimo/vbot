@@ -1,10 +1,6 @@
 export const TERMINAL_STREAM_IDLE = 'idle';
 
-export const TERMINAL_STREAM_CONNECTING = 'connecting';
-
 export const TERMINAL_STREAM_CONNECTED = 'connected';
-
-export const TERMINAL_STREAM_RECONNECTING = 'reconnecting';
 
 export const TERMINAL_STREAM_ERROR = 'error';
 

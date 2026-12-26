@@ -9,8 +9,6 @@ import { formatDateTimeInApplicationZone } from './dateTimePrefs.svelte.js';
 export const ARCHIVE_PAGE_SIZE = 50;
 // `archive.purge` names at most this many entries per call.
 export const ARCHIVE_PURGE_BATCH = 100;
-// `archive.show` returns at most this many member Sessions by default.
-export const ARCHIVE_SESSION_LIMIT = 100;
 
 export const ARCHIVE_STATE_ARCHIVED = 'archived';
 export const ARCHIVE_STATE_PURGING = 'purging';
