@@ -80,7 +80,7 @@ def _decode_state_object(payload: str, name: str) -> JsonObject:
 
 
 def _completion_activity_from_state(state: Any) -> JsonObject:
-    """Decode one row of ``_store_values._COMPLETION_ACTIVITY_COLUMNS``."""
+    """Decode one row of ``_store_visibility._COMPLETION_ACTIVITY_COLUMNS``."""
     extra = {
         key: state[key]
         for key in (

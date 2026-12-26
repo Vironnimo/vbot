@@ -1,6 +1,6 @@
 # Session search and FTS
 
-Source: `core/sessions/_search_events.py` records canonical invalidations, `_store_fts.py` owns projection and coverage, `_store_search.py` owns query execution, and `store.py` admits a matching index or falls back. Recall's use of this search is in `recall.md`.
+Source: `core/sessions/_search_events.py` records canonical invalidations, `_store_fts.py` owns projection and coverage, `_store_search.py` owns query execution, and `_search_reads.py` admits a matching index or falls back. Recall's use of this search is in `recall.md`.
 
 ## Indexes
 

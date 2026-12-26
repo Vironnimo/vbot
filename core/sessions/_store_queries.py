@@ -1,460 +1,108 @@
-"""Session catalog, list summaries, metadata and revision queries in a supplied snapshot."""
+"""Session summaries, pinned and ordinary pages, Project groups and completion activity."""
 # ruff: noqa: E501
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from itertools import batched
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 from core.chat.errors import ChatSessionError
-from core.runs.run import FORWARDED_RUN_KINDS
-from core.sessions import _store_values
+from core.sessions import _store_metadata, _store_values, _store_visibility
 from core.sessions._metadata import _completion_activity_from_state
+from core.sessions._store_catalog import ARCHIVED_WORKING_PROJECT
+from core.sessions._store_change_stats import change_totals
 from core.sessions._types import (
     SESSION_GOAL_META_KEY,
     JsonObject,
     SessionAddress,
-    SessionDescriptorSource,
-    SessionHistoryRevision,
     SessionListCursor,
     SessionListPage,
     SessionProjectGrouping,
-    SessionWorkingProject,
-    SubagentLinkSnapshot,
 )
-from core.sessions.errors import SessionNotFoundError
 
 if TYPE_CHECKING:
-    from core.sessions._types import SessionListFilters, SessionRecallVisibility
+    from core.sessions._types import SessionListFilters
 
-_LIST_FROM = f"FROM sessions AS s {_store_values._SESSION_LIST_JOINS}"
-ARCHIVED_WORKING_PROJECT = (
-    "EXISTS(SELECT 1 FROM session_working_project_archives a WHERE a.session_key = s.session_key)"
+
+_SESSION_LIST_JOINS = (
+    f"{_store_values._DERIVED_METADATA_JOIN} {_store_visibility._COMPLETION_ACTIVITY_JOIN}"
 )
+_SESSION_LIST_COLUMNS = f"""
+    s.session_key,
+    s.project_id,
+    s.agent_id,
+    s.session_id,
+    s.created_at,
+    s.last_activity_at,
+    s.title,
+    s.auto_title,
+    s.source_channel_id,
+    s.platform,
+    s.platform_conv_id,
+    s.is_subagent,
+    s.subagent_parent_id,
+    s.subagent_parent_project_id,
+    s.subagent_parent_agent_id,
+    s.subagent_parent_session_id,
+    s.subagent_parent_run_id,
+    s.subagent_parent_tool_call_id,
+    s.subagent_parent_tool_call_index,
+    s.forked_at,
+    s.fork_point_seq,
+    fork_parent.state AS fork_parent_state,
+    s.compaction_policy_json,
+    s.agent_overrides_json,
+    s.working_project_id, s.ssh_directory_json,
+    s.pinned_at,
+    s.latest_completion_status,
+    s.metadata_json -> '$.goal' AS goal_json,
+    json_extract(s.metadata_json, '$.fast_mode') AS fast_mode,
+    CASE WHEN s.agent_id = 'live-voice' AND s.project_id = '' THEN (
+      SELECT backend.session_id FROM sessions AS backend INDEXED BY sessions_live_backend_voice_order
+      WHERE backend.state = 'live' AND backend.project_id = ''
+        AND backend.agent_id = 'live-backend'
+        AND json_extract(backend.metadata_json, '$.live_voice_session_id') IS NOT NULL
+        AND CAST(json_extract(backend.metadata_json, '$.live_voice_session_id') AS TEXT) = s.session_id
+      ORDER BY backend.last_activity_at DESC, backend.session_id LIMIT 1
+    ) END AS live_backend_session_id,
+    {_store_visibility._COMPLETION_ACTIVITY_COLUMNS},
+    {_store_values._DERIVED_METADATA_COLUMNS}
+"""
+
+
+# Summary values a Session list may add on request, by name.
+_SUMMARY_METADATA_COLUMNS = {
+    "execution": "s.metadata_json -> '$.execution'",
+    # The plan the Agent keeps with update_plan (owner: ``core/tools/update_plan.py``).
+    "plan": "s.metadata_json -> '$.plan'",
+    "generation_id": "json_quote(s.generation_id)",
+    "seen_skills": (
+        "CASE WHEN s.seen_skills_initialized = 1 THEN "
+        "(SELECT json_group_array(k.skill_name) FROM (SELECT skill_name FROM session_seen_skills "
+        "WHERE session_key = s.session_key ORDER BY skill_name) AS k) END"
+    ),
+}
+
+_LIST_FROM = f"FROM sessions AS s {_SESSION_LIST_JOINS}"
+
+
 # Pinned Sessions one split list reads per group; pins are chosen by hand, so few exist.
 _PINNED_READ_LIMIT = 200
-
-
-def exists(connection: sqlite3.Connection, address: SessionAddress) -> bool:
-    """Probe the live address index for one Session."""
-    return (
-        connection.execute(
-            "SELECT 1 FROM sessions WHERE project_id = ? AND agent_id = ? AND session_id = ? "
-            "AND state = 'live'",
-            _store_values._scope(address),
-        ).fetchone()
-        is not None
-    )
-
-
-def latest_side_chat(
-    connection: sqlite3.Connection, source: SessionAddress
-) -> tuple[str, SessionAddress | None]:
-    """Return the latest child and its generation, or the source generation for a draft."""
-    state = _store_values._require_live(connection, source)
-    _store_values._reject_owner_managed_mutation(connection, state)
-    child = connection.execute(
-        "SELECT project_id, agent_id, session_id, generation_id FROM sessions WHERE fork_parent_key = ? "
-        "AND state = 'live' AND project_id = ? AND agent_id = ? "
-        "AND json_type(metadata_json, '$.side_chat') = 'true' "
-        "ORDER BY session_key DESC LIMIT 1",
-        (state["session_key"], source.project_id or "", source.agent_id),
-    ).fetchone()
-    if child is None:
-        return str(state["generation_id"]), None
-    return str(child["generation_id"]), _store_values._address(child)
-
-
-def working_project(
-    connection: sqlite3.Connection, address: SessionAddress
-) -> SessionWorkingProject:
-    """Read the Working Project and its archive binding in one live snapshot."""
-    row = connection.execute(
-        "SELECT s.project_id, s.working_project_id, s.ssh_directory_json, s.generation_id, "
-        f"{ARCHIVED_WORKING_PROJECT} AS archived FROM sessions s "
-        "WHERE s.project_id = ? AND s.agent_id = ? AND s.session_id = ? AND s.state = 'live'",
-        _store_values._scope(address),
-    ).fetchone()
-    if row is None:
-        raise SessionNotFoundError(f"session does not exist: {address.session_id}")
-    ssh_directory = None
-    if row["ssh_directory_json"] is not None:
-        from core.computers.ssh import SshDirectory
-
-        ssh_directory = SshDirectory.from_dict(
-            _store_values._json_from_payload(row["ssh_directory_json"], "Session SSH directory")
-        )
-    return SessionWorkingProject(
-        ssh_directory=ssh_directory,
-        generation_id=str(row["generation_id"]),
-        project_id=_store_values._working_project_from_state(row),
-        archived=bool(row["archived"]),
-    )
-
-
-# Three bound values per address keep one batch well below SQLite's variable limit.
-_EXISTING_ADDRESS_BATCH_SIZE = 300
-
-
-def existing_addresses(
-    connection: sqlite3.Connection,
-    addresses: Sequence[SessionAddress],
-    *,
-    personal_only: bool = False,
-) -> set[SessionAddress]:
-    """Return the live subset of *addresses*, one indexed statement per batch."""
-    visibility = (
-        f" AND {_store_values._session_list_listable_sql()} AND {_store_values._PERSONAL_CHAT_SQL}"
-        if personal_only
-        else ""
-    )
-    wanted = list(dict.fromkeys(addresses))
-    found: set[SessionAddress] = set()
-    for batch in batched(wanted, _EXISTING_ADDRESS_BATCH_SIZE, strict=False):
-        rows = connection.execute(
-            "SELECT project_id, agent_id, session_id FROM sessions AS s WHERE state = 'live' "
-            "AND (project_id, agent_id, session_id) IN (VALUES "
-            + ", ".join("(?, ?, ?)" for _ in batch)
-            + ")"
-            + visibility,
-            [value for address in batch for value in _store_values._scope(address)],
-        ).fetchall()
-        found.update(_store_values._address(row) for row in rows)
-    return found
-
-
-_SUBAGENT_TURN_KINDS_SQL = ", ".join(f"'{kind}'" for kind in sorted(FORWARDED_RUN_KINDS))
-_SUBAGENT_LATEST_RUN_JOIN = f"""
-    LEFT JOIN runs AS latest_turn ON latest_turn.run_key = (
-        SELECT r.run_key FROM runs AS r
-        WHERE r.session_key = s.session_key
-          AND r.inherited = 0
-          AND r.status != 'running'
-          AND r.run_kind IN ({_SUBAGENT_TURN_KINDS_SQL})
-        ORDER BY r.start_seq DESC, r.run_key DESC
-        LIMIT 1)
-"""
-_SUBAGENT_LINK_COLUMNS = (
-    f"{_store_values._SESSION_STATE_COLUMNS}, {_store_values._DERIVED_METADATA_COLUMNS}, "
-    "latest_turn.status AS latest_turn_status, latest_turn.completion_reason AS latest_turn_reason"
-)
-_SUBAGENT_LINK_JOINS = f"{_store_values._DERIVED_METADATA_JOIN} {_SUBAGENT_LATEST_RUN_JOIN}"
-_SUBAGENT_LIVE_PARENT = """
-    (COALESCE(s.subagent_parent_generation_id, '') = ''
-     OR s.subagent_parent_generation_id = (
-        SELECT parent.generation_id FROM sessions AS parent
-        WHERE parent.state = 'live'
-          AND parent.project_id = COALESCE(s.subagent_parent_project_id, '')
-          AND parent.agent_id = s.subagent_parent_agent_id
-          AND parent.session_id = s.subagent_parent_session_id))
-"""
-
-
-def subagent_children(
-    connection: sqlite3.Connection, parent: SessionAddress
-) -> list[SessionAddress]:
-    """Return the live Sub-Agent Sessions whose Parent link names *parent*, oldest first."""
-    rows = connection.execute(
-        "SELECT project_id, agent_id, session_id FROM sessions WHERE state = 'live' "
-        "AND subagent_parent_agent_id = ? AND subagent_parent_session_id = ? "
-        "AND subagent_parent_project_id IS ? "
-        "AND (COALESCE(subagent_parent_generation_id, '') = '' "
-        "OR subagent_parent_generation_id = (SELECT generation_id FROM sessions AS parent "
-        "WHERE parent.project_id = ? AND parent.agent_id = ? "
-        "AND parent.session_id = ? AND parent.state = 'live')) "
-        "ORDER BY created_at, session_key",
-        (parent.agent_id, parent.session_id, parent.project_id, *_store_values._scope(parent)),
-    ).fetchall()
-    return [_store_values._address(row) for row in rows]
-
-
-def subagent_session(connection: sqlite3.Connection, subagent_id: str) -> SessionAddress | None:
-    """Return the live Sub-Agent Session whose Parent link carries *subagent_id*."""
-    row = connection.execute(
-        "SELECT project_id, agent_id, session_id FROM sessions WHERE state = 'live' "
-        "AND subagent_parent_id = ? ORDER BY session_key DESC LIMIT 1",
-        (subagent_id,),
-    ).fetchone()
-    return _store_values._address(row) if row is not None else None
-
-
-def subagent_link_metadata(
-    connection: sqlite3.Connection, address: SessionAddress
-) -> SubagentLinkSnapshot | None:
-    """Read a Parent link and its live generation in the same canonical snapshot."""
-    row = connection.execute(
-        f"SELECT {_SUBAGENT_LINK_COLUMNS}, {_SUBAGENT_LIVE_PARENT} AS parent_is_live "
-        f"FROM sessions AS s {_SUBAGENT_LINK_JOINS} WHERE {_store_values._LIVE_ADDRESS}",
-        _store_values._scope(address),
-    ).fetchone()
-    if row is None:
-        raise SessionNotFoundError(f"session does not exist: {address.session_id}")
-    if row["subagent_parent_session_id"] is None or not row["parent_is_live"]:
-        return None
-    return _subagent_link_snapshot(row)
-
-
-def _subagent_link_snapshot(row: sqlite3.Row) -> SubagentLinkSnapshot:
-    generation = row["subagent_parent_generation_id"]
-    return SubagentLinkSnapshot(
-        metadata=_store_values._session_metadata_from_state(row),
-        parent_generation_id=str(generation) if generation else None,
-        generation_id=str(row["generation_id"]),
-        last_run_status=str(row["latest_turn_status"]) if row["latest_turn_status"] else None,
-        last_run_reason=str(row["latest_turn_reason"]) if row["latest_turn_reason"] else None,
-    )
-
-
-def subagent_child_links(
-    connection: sqlite3.Connection, parents: Sequence[SessionAddress], *, strict: bool
-) -> dict[SessionAddress, dict[SessionAddress, SubagentLinkSnapshot]]:
-    """Read one breadth-first level, keeping oldest-first order for each Parent."""
-    result: dict[SessionAddress, dict[SessionAddress, SubagentLinkSnapshot]] = {}
-    for batch in batched(dict.fromkeys(parents), _EXISTING_ADDRESS_BATCH_SIZE, strict=False):
-        rows = connection.execute(
-            "WITH wanted(project_id, agent_id, session_id) AS (VALUES "
-            + ", ".join("(?, ?, ?)" for _ in batch)
-            + "), parents AS MATERIALIZED ("
-            "SELECT wanted.project_id, wanted.agent_id, wanted.session_id, parent.generation_id "
-            "FROM wanted LEFT JOIN sessions AS parent "
-            "ON parent.state = 'live' AND parent.project_id = COALESCE(wanted.project_id, '') "
-            "AND parent.agent_id = wanted.agent_id AND parent.session_id = wanted.session_id) "
-            f"SELECT {_SUBAGENT_LINK_COLUMNS} FROM parents CROSS JOIN sessions AS s "
-            f"{_SUBAGENT_LINK_JOINS} "
-            "WHERE s.state = 'live' AND s.subagent_parent_agent_id = parents.agent_id "
-            "AND s.subagent_parent_session_id = parents.session_id "
-            "AND s.subagent_parent_project_id IS parents.project_id "
-            "AND (COALESCE(s.subagent_parent_generation_id, '') = '' "
-            "OR s.subagent_parent_generation_id = parents.generation_id) "
-            "ORDER BY s.created_at, s.session_key",
-            [
-                value
-                for parent in batch
-                for value in (parent.project_id, parent.agent_id, parent.session_id)
-            ],
-        )
-        for row in rows:
-            try:
-                link = _subagent_link_snapshot(row)
-            except Exception:
-                if strict:
-                    raise
-                continue
-            parent = SessionAddress(
-                row["subagent_parent_project_id"],
-                row["subagent_parent_agent_id"],
-                row["subagent_parent_session_id"],
-            )
-            result.setdefault(parent, {})[_store_values._address(row)] = link
-    return result
-
-
-def _subagent_link_rows(
-    connection: sqlite3.Connection, addresses: Sequence[SessionAddress], *, metadata: bool
-) -> Iterator[sqlite3.Row]:
-    """Share the live Parent generation check between both link projections."""
-    columns = (
-        _SUBAGENT_LINK_COLUMNS
-        if metadata
-        else (
-            "s.project_id, s.agent_id, s.session_id, s.subagent_parent_id, s.subagent_parent_project_id, "
-            "s.subagent_parent_agent_id, s.subagent_parent_session_id"
-        )
-    )
-    joins = _SUBAGENT_LINK_JOINS if metadata else ""
-    for batch in batched(dict.fromkeys(addresses), _EXISTING_ADDRESS_BATCH_SIZE, strict=False):
-        yield from connection.execute(
-            f"SELECT {columns} FROM sessions AS s {joins} "
-            "WHERE s.state = 'live' AND s.subagent_parent_session_id IS NOT NULL "
-            "AND (s.project_id, s.agent_id, s.session_id) IN (VALUES "
-            + ", ".join("(?, ?, ?)" for _ in batch)
-            + f") AND {_SUBAGENT_LIVE_PARENT}",
-            [value for address in batch for value in _store_values._scope(address)],
-        )
-
-
-def subagent_parents(
-    connection: sqlite3.Connection, addresses: Sequence[SessionAddress]
-) -> dict[SessionAddress, SessionAddress]:
-    """Read only the projected addresses, independent of other Session metadata."""
-    return {
-        _store_values._address(row): SessionAddress(
-            row["subagent_parent_project_id"],
-            row["subagent_parent_agent_id"],
-            row["subagent_parent_session_id"],
-        )
-        for row in _subagent_link_rows(connection, addresses, metadata=False)
-        # A partial link cannot identify a Sub-Agent or its Parent.
-        if row["subagent_parent_id"]
-        and row["subagent_parent_agent_id"]
-        and row["subagent_parent_session_id"]
-    }
-
-
-def subagent_links_metadata(
-    connection: sqlite3.Connection, addresses: Sequence[SessionAddress], *, strict: bool = False
-) -> dict[SessionAddress, SubagentLinkSnapshot]:
-    """Read the valid Sub-Agent links among the supplied Session addresses."""
-    result: dict[SessionAddress, SubagentLinkSnapshot] = {}
-    for row in _subagent_link_rows(connection, addresses, metadata=True):
-        try:
-            link = _subagent_link_snapshot(row)
-        except Exception:
-            if strict:
-                raise
-            continue
-        result[_store_values._address(row)] = link
-    return result
-
-
-def live_addresses_with_metadata_field(
-    connection: sqlite3.Connection, key: str, field: str, value: str
-) -> dict[SessionAddress, str]:
-    """Return matching addresses and their generations in one snapshot."""
-    if not key.isidentifier() or not field.isidentifier():
-        raise ValueError(f"invalid Session metadata path: {key}.{field}")
-    rows = connection.execute(
-        "SELECT project_id, agent_id, session_id, generation_id FROM sessions WHERE state = 'live' "
-        "AND json_extract(metadata_json, ?) = ? ORDER BY session_key",
-        (f"$.{key}.{field}", value),
-    ).fetchall()
-    return {_store_values._address(row): str(row["generation_id"]) for row in rows}
-
-
-def _by_scope(addresses: Sequence[SessionAddress]) -> dict[tuple[str, str], list[str]]:
-    by_scope: dict[tuple[str, str], list[str]] = {}
-    for address in addresses:
-        by_scope.setdefault((address.project_id or "", address.agent_id), []).append(
-            address.session_id
-        )
-    return by_scope
-
-
-def descriptor_sources(
-    connection: sqlite3.Connection, addresses: Sequence[SessionAddress]
-) -> Callable[[], dict[SessionAddress, SessionDescriptorSource]]:
-    """Load each live Session's metadata, Recall visibility and generation together."""
-    selected: list[sqlite3.Row] = []
-    for (project_id, agent_id), session_ids in _by_scope(addresses).items():
-        for chunk in batched(
-            session_ids, _store_values._DESCRIPTOR_SOURCE_BATCH_SIZE, strict=False
-        ):
-            selected.extend(
-                connection.execute(
-                    f"SELECT {_store_values._SESSION_STATE_COLUMNS}, "
-                    f"{_store_values._DERIVED_METADATA_COLUMNS}, "
-                    f"{_store_values._RECALL_VISIBILITY_SQL} AS recall_visibility "
-                    f"FROM sessions AS s {_store_values._DERIVED_METADATA_JOIN} "
-                    "WHERE s.project_id = ? AND s.agent_id = ? "
-                    "AND s.state = 'live' AND s.session_id IN (SELECT value FROM json_each(?))",
-                    (project_id, agent_id, _store_values._json_list(chunk)),
-                )
-            )
-    return lambda: {
-        _store_values._address(row): SessionDescriptorSource(
-            metadata=_store_values._session_metadata_from_state(row),
-            recall_visibility=cast("SessionRecallVisibility", str(row["recall_visibility"])),
-            generation_id=str(row["generation_id"]),
-        )
-        for row in selected
-    }
-
-
-def _live_scope_filter(
-    *,
-    project_id: str | None,
-    agent_id: str | None,
-    include_all_scopes: bool,
-    exclude_owner_managed: bool,
-) -> tuple[str, list[str]]:
-    clauses = ["s.state = 'live'"]
-    params: list[str] = []
-    if not include_all_scopes:
-        clauses.append("s.project_id = ?")
-        params.append(project_id or "")
-    if agent_id is not None:
-        clauses.append("s.agent_id = ?")
-        params.append(agent_id)
-    if exclude_owner_managed:
-        clauses.append(_store_values._EXCLUDE_OWNER_MANAGED_SQL)
-    return " AND ".join(clauses), params
-
-
-def list_addresses(
-    connection: sqlite3.Connection,
-    *,
-    project_id: str | None = None,
-    agent_id: str | None = None,
-    include_all_scopes: bool = False,
-    exclude_owner_managed: bool = False,
-) -> list[SessionAddress]:
-    where, params = _live_scope_filter(
-        project_id=project_id,
-        agent_id=agent_id,
-        include_all_scopes=include_all_scopes,
-        exclude_owner_managed=exclude_owner_managed,
-    )
-    rows = connection.execute(
-        "SELECT s.project_id, s.agent_id, s.session_id FROM sessions AS s "
-        f"WHERE {where} ORDER BY s.session_id",
-        params,
-    ).fetchall()
-    return [_store_values._address(row) for row in rows]
-
-
-def expired_ephemeral_addresses(
-    connection: sqlite3.Connection, before: str, limit: int, offset: int = 0
-) -> list[SessionAddress]:
-    """Live Ephemeral Sessions last active before *before*, least recently active first."""
-    rows = connection.execute(
-        "SELECT s.project_id, s.agent_id, s.session_id FROM sessions AS s "
-        "WHERE s.state = 'live' "
-        f"AND (s.list_visibility_mask & {_store_values._LIST_VISIBILITY_EPHEMERAL}) != 0 "
-        "AND s.last_activity_at < ? ORDER BY s.last_activity_at, s.session_key LIMIT ? OFFSET ?",
-        (before, limit, offset),
-    ).fetchall()
-    return [_store_values._address(row) for row in rows]
-
-
-def list_agent_ids(
-    connection: sqlite3.Connection, project_id: str | None, *, exclude_owner_managed: bool
-) -> list[str]:
-    """Return each Agent id owning a live Session in one scope, sorted."""
-    where, params = _live_scope_filter(
-        project_id=project_id,
-        agent_id=None,
-        include_all_scopes=False,
-        exclude_owner_managed=exclude_owner_managed,
-    )
-    rows = connection.execute(
-        f"SELECT DISTINCT s.agent_id FROM sessions AS s WHERE {where} ORDER BY s.agent_id",
-        params,
-    ).fetchall()
-    return [str(row["agent_id"]) for row in rows]
-
-
-def metadata_value(connection: sqlite3.Connection, address: SessionAddress, key: str) -> Any:
-    """Read one live Session's metadata facade value; a missing key reads as ``None``."""
-    row = _store_values._find_live_metadata_row(connection, address)
-    if row is None:
-        raise SessionNotFoundError(f"session does not exist: {address.session_id}")
-    return _store_values._session_metadata_from_state(row).get(key)
 
 
 def _summary_metadata_columns(metadata_keys: Sequence[str]) -> tuple[tuple[str, ...], str]:
     """Validate requested summary values and select each key as ``metadata_<key>_json``."""
     selected_keys = tuple(dict.fromkeys(metadata_keys))
-    unknown = set(selected_keys) - _store_values._SUMMARY_METADATA_COLUMNS.keys()
+    unknown = set(selected_keys) - _SUMMARY_METADATA_COLUMNS.keys()
     if unknown:
         raise ChatSessionError(
             f"unsupported Session summary metadata: {', '.join(sorted(unknown))}"
         )
     return selected_keys, "".join(
-        f", {_store_values._SUMMARY_METADATA_COLUMNS[key]} AS metadata_{key}_json"
-        for key in selected_keys
+        f", {_SUMMARY_METADATA_COLUMNS[key]} AS metadata_{key}_json" for key in selected_keys
     )
 
 
@@ -484,11 +132,11 @@ def _summary(state: sqlite3.Row, metadata_keys: Sequence[str] = ()) -> JsonObjec
     parent = _store_values._subagent_parent_from_state(state)
     if parent is not None:
         summary["subagent_parent"] = parent
-    summary.update(_store_values._derived_metadata_from_state(state))
+    summary.update(_store_metadata._derived_metadata_from_state(state))
     # A new live Session can already occupy the archived source's address.
     if state["fork_parent_state"] == "archived":
-        summary[_store_values._FORK_SOURCE_KEY]["archived"] = True
-    summary.setdefault(_store_values._WORKING_PROJECT_KEY, None)
+        summary[_store_metadata._FORK_SOURCE_KEY]["archived"] = True
+    summary.setdefault(_store_metadata._WORKING_PROJECT_KEY, None)
     if state["pinned_at"] is not None:
         summary["pinned_at"] = str(state["pinned_at"])
     if state["compaction_policy_json"] is not None:
@@ -496,7 +144,7 @@ def _summary(state: sqlite3.Row, metadata_keys: Sequence[str] = ()) -> JsonObjec
             str(state["compaction_policy_json"]), "Session compaction policy"
         )
     if state["agent_overrides_json"] is not None:
-        summary[_store_values._AGENT_OVERRIDES_KEY] = _store_values._json_from_payload(
+        summary[_store_metadata._AGENT_OVERRIDES_KEY] = _store_values._json_from_payload(
             str(state["agent_overrides_json"]), "Session agent overrides"
         )
     summary.update(_completion_activity_from_state(state))
@@ -539,7 +187,7 @@ def list_summaries(
     """
     selected_keys, metadata_columns = _summary_metadata_columns(metadata_keys)
     rows = connection.execute(
-        f"SELECT {_store_values._SESSION_LIST_COLUMNS}{metadata_columns} {_LIST_FROM} "
+        f"SELECT {_SESSION_LIST_COLUMNS}{metadata_columns} {_LIST_FROM} "
         "WHERE s.state = 'live' AND s.project_id = ? AND s.agent_id = ? "
         "ORDER BY s.last_activity_at DESC, s.session_id",
         (project_id or "", agent_id),
@@ -564,7 +212,7 @@ def _parent_filter_sql(
 
 
 def _visibility_sql(filters: SessionListFilters) -> tuple[str, list[Any]]:
-    return _store_values._session_list_visibility_sql(
+    return _store_visibility._session_list_visibility_sql(
         include_subagents=filters.include_subagents,
         include_memory_reflections=filters.include_memory_reflections,
         include_skill_reflections=filters.include_skill_reflections,
@@ -652,7 +300,7 @@ def list_summaries_page(
             # Count a selected Session once even if it is hidden from both lists.
             counted_sql = _counted_sql(visibility_sql, filters)
             required_row = connection.execute(
-                f"SELECT {_store_values._SESSION_LIST_COLUMNS}, "
+                f"SELECT {_SESSION_LIST_COLUMNS}, "
                 f"CASE WHEN {live_scope_sql} AND ({counted_sql}) THEN 1 ELSE 0 END AS counted "
                 f"{_LIST_FROM} WHERE s.state = 'live' AND s.project_id = ? "
                 "AND s.agent_id = ? AND s.session_id = ?",
@@ -679,7 +327,7 @@ def _unpinned_sql(filters: SessionListFilters) -> str:
 
 
 def _pinned_sql() -> str:
-    return f"s.pinned_at IS NOT NULL AND {_store_values._session_list_listable_sql()}"
+    return f"s.pinned_at IS NOT NULL AND {_store_visibility._session_list_listable_sql()}"
 
 
 def _ordered_page(
@@ -713,7 +361,7 @@ def _ordered_page(
         )
         page_params.extend((timestamp, timestamp, *_store_values._scope(address)))
     fetched = connection.execute(
-        f"SELECT {_store_values._SESSION_LIST_COLUMNS} {_LIST_FROM} "
+        f"SELECT {_SESSION_LIST_COLUMNS} {_LIST_FROM} "
         f"WHERE {base_where}{page_where} "
         f"ORDER BY {column} DESC, s.project_id, s.agent_id, s.session_id LIMIT ?",
         (*base_params, *page_params, limit + 1),
@@ -768,10 +416,10 @@ def _grouped_page_rows(
         "PARTITION BY list_group ORDER BY list_order DESC, project_id, agent_id, "
         "session_id) AS list_position FROM listed), "
         "totals AS (SELECT list_group, COUNT(*) AS list_group_total FROM listed GROUP BY list_group) "
-        f"SELECT {_store_values._SESSION_LIST_COLUMNS}, r.list_group, totals.list_group_total "
+        f"SELECT {_SESSION_LIST_COLUMNS}, r.list_group, totals.list_group_total "
         "FROM ranked AS r JOIN totals USING (list_group) "
         "JOIN sessions AS s ON s.session_key = r.session_key "
-        f"{_store_values._SESSION_LIST_JOINS} "
+        f"{_SESSION_LIST_JOINS} "
         "WHERE r.list_position <= ? ORDER BY r.list_group, r.list_position",
         (*params, limit),
     ).fetchall()
@@ -949,8 +597,7 @@ def summary(
         params.extend(parent_params)
         params.extend(visibility_params)
     row = connection.execute(
-        f"SELECT {_store_values._SESSION_LIST_COLUMNS}{metadata_columns} {_LIST_FROM} "
-        f"WHERE {where}",
+        f"SELECT {_SESSION_LIST_COLUMNS}{metadata_columns} {_LIST_FROM} WHERE {where}",
         params,
     ).fetchone()
     if row is None:
@@ -966,108 +613,6 @@ def _with_changes(
     if totals is not None:
         summary["change_stats"] = totals
     return summary
-
-
-# Session keys per change-totals statement, far below SQLite's variable limit.
-_CHANGE_TOTALS_BATCH_SIZE = 500
-
-# Changed files listed by one Session's change statistics, in path order.
-MAX_SESSION_CHANGE_PATHS = 500
-
-
-def change_totals(
-    connection: sqlite3.Connection, session_keys: Sequence[int]
-) -> dict[int, JsonObject]:
-    """Return ``{files, added, removed}`` per Session that changed files.
-
-    Totals sum the Session's own Runs (inherited fork history excluded),
-    running ones with the statistics recorded so far. ``files`` counts each
-    changed file once, and at least as many as any one Run reported.
-    """
-    totals: dict[int, JsonObject] = {}
-    for batch in batched(dict.fromkeys(session_keys), _CHANGE_TOTALS_BATCH_SIZE, strict=False):
-        placeholders = ", ".join("?" for _key in batch)
-        listed = {
-            int(row["session_key"]): int(row["listed"])
-            for row in connection.execute(
-                "SELECT r.session_key, COUNT(DISTINCT p.path) AS listed "
-                "FROM runs AS r JOIN run_change_paths AS p ON p.run_key = r.run_key "
-                f"WHERE r.session_key IN ({placeholders}) AND r.inherited = 0 "
-                "GROUP BY r.session_key",
-                batch,
-            )
-        }
-        for row in connection.execute(
-            "SELECT session_key, MAX(changed_files) AS most_files, "
-            "SUM(lines_added) AS added, SUM(lines_removed) AS removed FROM runs "
-            f"WHERE session_key IN ({placeholders}) AND inherited = 0 "
-            "AND changed_files IS NOT NULL GROUP BY session_key",
-            batch,
-        ):
-            session_key = int(row["session_key"])
-            files = max(int(row["most_files"]), listed.get(session_key, 0))
-            if files:
-                totals[session_key] = {
-                    "files": files,
-                    "added": int(row["added"] or 0),
-                    "removed": int(row["removed"] or 0),
-                }
-    return totals
-
-
-def session_change_stats(
-    connection: sqlite3.Connection,
-    address: SessionAddress,
-    merged: Sequence[SessionAddress] = (),
-) -> JsonObject | None:
-    """Return one Session's change statistics with its changed files, or ``None``.
-
-    Adds to ``change_totals`` the ``file_stats`` of up to
-    ``MAX_SESSION_CHANGE_PATHS`` files in path order, each with its lines summed
-    over the Runs; a count is ``None`` when a Run recorded the file without one.
-    The own Runs of the live Sessions in *merged* count as the Session's own;
-    absent ones are skipped. Paths are absolute, so a file several of them
-    changed counts once.
-    """
-    keys = [int(_store_values._require_live(connection, address)["session_key"])]
-    for other in merged:
-        row = _store_values._find_live(connection, other)
-        if row is not None:
-            keys.append(int(row["session_key"]))
-    # One bound JSON array keeps any tree size below SQLite's variable limit.
-    selected = json.dumps(list(dict.fromkeys(keys)))
-    in_tree = "r.session_key IN (SELECT value FROM json_each(?)) AND r.inherited = 0"
-    totals_row = connection.execute(
-        "SELECT MAX(r.changed_files) AS most_files, SUM(r.lines_added) AS added, "
-        "SUM(r.lines_removed) AS removed, "
-        "(SELECT COUNT(DISTINCT p.path) FROM runs AS r "
-        f"JOIN run_change_paths AS p ON p.run_key = r.run_key WHERE {in_tree}) AS listed "
-        f"FROM runs AS r WHERE {in_tree} AND r.changed_files IS NOT NULL",
-        (selected, selected),
-    ).fetchone()
-    files = max(int(totals_row["most_files"] or 0), int(totals_row["listed"] or 0))
-    if not files:
-        return None
-    rows = connection.execute(
-        "SELECT p.path, SUM(p.lines_added) AS added, SUM(p.lines_removed) AS removed, "
-        "COUNT(*) = COUNT(p.lines_added) AND COUNT(*) = COUNT(p.lines_removed) AS known "
-        "FROM runs AS r JOIN run_change_paths AS p ON p.run_key = r.run_key "
-        f"WHERE {in_tree} GROUP BY p.path ORDER BY p.path LIMIT ?",
-        (selected, MAX_SESSION_CHANGE_PATHS),
-    ).fetchall()
-    return {
-        "files": files,
-        "added": int(totals_row["added"] or 0),
-        "removed": int(totals_row["removed"] or 0),
-        "file_stats": [
-            {
-                "path": str(row["path"]),
-                "added": int(row["added"]) if row["known"] else None,
-                "removed": int(row["removed"]) if row["known"] else None,
-            }
-            for row in rows
-        ],
-    }
 
 
 # Two bound values per scope; the chunk stays far below SQLite's variable limit.
@@ -1091,12 +636,12 @@ def list_completion_activity(
         for state in connection.execute(
             f"WITH scopes(project_id, agent_id) AS (VALUES {values}) "
             "SELECT s.project_id, s.agent_id, s.session_id, "
-            f"{_store_values._COMPLETION_ACTIVITY_COLUMNS} "
+            f"{_store_visibility._COMPLETION_ACTIVITY_COLUMNS} "
             "FROM scopes JOIN sessions AS s "
             "ON s.project_id = scopes.project_id AND s.agent_id = scopes.agent_id "
-            f"{_store_values._COMPLETION_ACTIVITY_JOIN} "
+            f"{_store_visibility._COMPLETION_ACTIVITY_JOIN} "
             "WHERE s.state = 'live' AND s.latest_completion_run_key IS NOT NULL "
-            f"AND {_store_values._NON_EPHEMERAL_SESSION_SQL} "
+            f"AND {_store_visibility._NON_EPHEMERAL_SESSION_SQL} "
             "ORDER BY s.project_id, s.agent_id, s.session_id",
             [value for scope in chunk for value in scope],
         ).fetchall():
@@ -1104,73 +649,3 @@ def list_completion_activity(
                 {"id": state["session_id"], **_completion_activity_from_state(state)}
             )
     return result
-
-
-_HISTORY_REVISION_COLUMNS = (
-    "s.project_id, s.agent_id, s.session_id, s.generation_id, s.history_revision, "
-    f"s.session_key, {_store_values._RECALL_VISIBILITY_SQL} AS recall_visibility"
-)
-
-
-def list_history_revisions(
-    connection: sqlite3.Connection, project_id: str | None, agent_id: str
-) -> list[SessionHistoryRevision]:
-    """Return every live Session version of one scope with its Recall visibility."""
-    rows = connection.execute(
-        f"SELECT {_HISTORY_REVISION_COLUMNS} FROM sessions AS s "
-        "WHERE s.state = 'live' AND s.project_id = ? AND s.agent_id = ? ORDER BY s.session_id",
-        (project_id or "", agent_id),
-    ).fetchall()
-    return [_history_revision(row) for row in rows]
-
-
-def list_all_history_revisions(
-    connection: sqlite3.Connection,
-) -> Callable[[], list[SessionHistoryRevision]]:
-    """Select every live Session version of every scope with its Recall visibility.
-
-    Rows follow the live address index, ordered by scope and Session id; the
-    returned decoder builds the records after the read transaction.
-    """
-    rows = connection.execute(
-        f"SELECT {_HISTORY_REVISION_COLUMNS} FROM sessions AS s "
-        "WHERE s.state = 'live' ORDER BY s.project_id, s.agent_id, s.session_id"
-    ).fetchall()
-    return lambda: [_history_revision(row) for row in rows]
-
-
-def _history_revision(row: sqlite3.Row) -> SessionHistoryRevision:
-    return SessionHistoryRevision(
-        _store_values._address(row),
-        str(row["generation_id"]),
-        int(row["history_revision"]),
-        cast("SessionRecallVisibility", str(row["recall_visibility"])),
-        int(row["session_key"]),
-    )
-
-
-def list_history_versions(
-    connection: sqlite3.Connection, addresses: Sequence[SessionAddress]
-) -> dict[SessionAddress, tuple[str, int]]:
-    """Return the generation id and history revision for many addresses at once.
-
-    Addresses without a live row are absent. Derived projections (Statistics,
-    Recall indexes) refresh their freshness stamps with one query per scope
-    chunk instead of one query per Session.
-    """
-    versions: dict[SessionAddress, tuple[str, int]] = {}
-    for (project_id, agent_id), session_ids in _by_scope(addresses).items():
-        for chunk in batched(
-            session_ids, _store_values._DESCRIPTOR_SOURCE_BATCH_SIZE, strict=False
-        ):
-            for row in connection.execute(
-                "SELECT project_id, agent_id, session_id, generation_id, history_revision "
-                "FROM sessions WHERE project_id = ? AND agent_id = ? AND state = 'live' "
-                "AND session_id IN (SELECT value FROM json_each(?))",
-                (project_id, agent_id, _store_values._json_list(chunk)),
-            ):
-                versions[_store_values._address(row)] = (
-                    str(row["generation_id"]),
-                    int(row["history_revision"]),
-                )
-    return versions

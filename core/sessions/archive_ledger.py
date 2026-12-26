@@ -13,7 +13,14 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from core.sessions import _store_archive, _store_archive_backfill, _store_mutations
+from core.sessions import (
+    _store_archive,
+    _store_archive_backfill,
+    _store_archive_purge,
+    _store_archive_queries,
+    _store_archive_restore,
+    _store_mutations,
+)
 from core.sessions._archive_types import (
     ArchiveAdoption,
     ArchiveEntry,
@@ -94,7 +101,7 @@ class SessionArchiveLedger:
     def scope_addresses(self, scope: ArchiveScope) -> tuple[SessionAddress, ...]:
         """Live scope Sessions and their review followers, including other owners."""
         return self._store._read(
-            lambda connection: _store_archive.scope_addresses(connection, scope)
+            lambda connection: _store_archive_queries.scope_addresses(connection, scope)
         )
 
     def commit_scope(
@@ -129,7 +136,7 @@ class SessionArchiveLedger:
     def pending_current_repair(self, agent_id: str, session_id: str) -> bool:
         """Whether a missing personal chat still awaits its archive cleanup."""
         return self._store._read(
-            lambda connection: _store_archive.pending_current_repair(
+            lambda connection: _store_archive_queries.pending_current_repair(
                 connection, agent_id, session_id
             )
         )
@@ -158,7 +165,7 @@ class SessionArchiveLedger:
     def begin_restore(self, entry_id: str, plan: Mapping[str, Any]) -> ArchiveEntry:
         """Claim an ``archived`` entry for a restore (state ``restoring``)."""
         return self._store._execute_write(
-            lambda connection: _store_archive.begin_restore(connection, entry_id, plan)
+            lambda connection: _store_archive_restore.begin_restore(connection, entry_id, plan)
         )
 
     def commit_restore(
@@ -170,9 +177,12 @@ class SessionArchiveLedger:
         session_id: str | None = None,
         strip_channel_keys: bool = False,
     ) -> tuple[SessionAddress, ...]:
-        """Make the entry's Sessions live again (state ``restored``); see ``_store_archive``."""
+        """Make the entry's Sessions live again (state ``restored``).
+
+        See ``_store_archive_restore.commit_restore`` for the address and routing rules.
+        """
         return self._store._execute_write(
-            lambda connection: _store_archive.commit_restore(
+            lambda connection: _store_archive_restore.commit_restore(
                 connection,
                 entry_key,
                 project_id=project_id,
@@ -185,14 +195,14 @@ class SessionArchiveLedger:
     def abort_restore(self, entry_key: int, *, returned_workspace: str | None = None) -> None:
         """Reopen an entry, releasing a Workspace already returned to its original location."""
         self._store._execute_write(
-            lambda connection: _store_archive.abort_restore(
+            lambda connection: _store_archive_restore.abort_restore(
                 connection, entry_key, returned_workspace=returned_workspace
             )
         )
 
     def finish_restore(self, entry_key: int) -> None:
         self._store._execute_write(
-            lambda connection: _store_archive.finish_restore(connection, entry_key)
+            lambda connection: _store_archive_restore.finish_restore(connection, entry_key)
         )
 
     # -- Purge -------------------------------------------------------------------
@@ -202,18 +212,18 @@ class SessionArchiveLedger:
     ) -> ArchiveEntry:
         """Claim an entry for permanent deletion, optionally checking it in the transaction."""
         return self._store._execute_write(
-            lambda connection: _store_archive.begin_purge(connection, entry_id, check=check)
+            lambda connection: _store_archive_purge.begin_purge(connection, entry_id, check=check)
         )
 
     def purge_next_session(self, entry_key: int) -> bool:
         """Delete one member Session, newest first; ``False`` once none remain."""
         return self._store._execute_write(
-            lambda connection: _store_archive.purge_next_session(connection, entry_key)
+            lambda connection: _store_archive_purge.purge_next_session(connection, entry_key)
         )
 
     def finish_purge(self, entry_key: int) -> None:
         self._store._execute_write(
-            lambda connection: _store_archive.finish_purge(connection, entry_key)
+            lambda connection: _store_archive_purge.finish_purge(connection, entry_key)
         )
 
     # -- Repair ------------------------------------------------------------------
@@ -256,17 +266,19 @@ class SessionArchiveLedger:
     def unproven_parent_link_count(self, entry_key: int) -> int:
         """Count children whose original Parent incarnation cannot be established."""
         return self._store._read(
-            lambda connection: _store_archive.unproven_parent_link_count(connection, entry_key)
+            lambda connection: _store_archive_restore.unproven_parent_link_count(
+                connection, entry_key
+            )
         )
 
     def entry(self, entry_id: str) -> ArchiveEntry | None:
         return self._store._read(
-            lambda connection: _store_archive.entry_by_id(connection, entry_id)
+            lambda connection: _store_archive_queries.entry_by_id(connection, entry_id)
         )
 
     def entry_by_key(self, entry_key: int) -> ArchiveEntry | None:
         return self._store._read(
-            lambda connection: _store_archive.entry_by_key(connection, entry_key)
+            lambda connection: _store_archive_queries.entry_by_key(connection, entry_key)
         )
 
     def page(
@@ -278,7 +290,7 @@ class SessionArchiveLedger:
     ) -> ArchiveEntryPage:
         """One page of entries, newest first."""
         return self._store._read(
-            lambda connection: _store_archive.page(connection, filters, cursor, limit)
+            lambda connection: _store_archive_queries.page(connection, filters, cursor, limit)
         )
 
     def members(
@@ -286,19 +298,21 @@ class SessionArchiveLedger:
     ) -> tuple[ArchiveMember, ...]:
         """The entry's member Sessions in archive order: the first ``limit``, all for ``None``."""
         return self._store._read(
-            lambda connection: _store_archive.members(connection, entry_key, limit, offset)
+            lambda connection: _store_archive_queries.members(connection, entry_key, limit, offset)
         )
 
     def member_working_locations(self, entry_key: int) -> tuple[SessionWorkingProject, ...]:
         """Locations the archived members would regain when restored."""
         return self._store._read(
-            lambda connection: _store_archive.member_working_locations(connection, entry_key)
+            lambda connection: _store_archive_queries.member_working_locations(
+                connection, entry_key
+            )
         )
 
     def member_agent_overrides(self, entry_key: int) -> tuple[dict[str, Any], ...]:
         """Stored Agent overrides of every member generation that carries them."""
         return self._store._read(
-            lambda connection: _store_archive.member_agent_overrides(connection, entry_key)
+            lambda connection: _store_archive_queries.member_agent_overrides(connection, entry_key)
         )
 
     def holds_one_session(self, entry_key: int) -> bool:
@@ -308,16 +322,16 @@ class SessionArchiveLedger:
         (:meth:`commit_restore`).
         """
         return self._store._read(
-            lambda connection: _store_archive.holds_one_session(connection, entry_key)
+            lambda connection: _store_archive_queries.holds_one_session(connection, entry_key)
         )
 
     def unsettled(self) -> tuple[ArchiveEntry, ...]:
         """Entries an interrupted operation left in a transient state or with pending cleanup."""
-        return self._store._read(_store_archive.unsettled)
+        return self._store._read(_store_archive_queries.unsettled)
 
     def pending_purges(self) -> tuple[ArchiveEntry, ...]:
         """Started purges and expired Ephemeral Session entries awaiting their purge."""
-        return self._store._read(_store_archive.pending_purges)
+        return self._store._read(_store_archive_queries.pending_purges)
 
     def due(
         self, before: str, *, after: ArchiveEntry | None = None, limit: int = 100
@@ -328,7 +342,7 @@ class SessionArchiveLedger:
         call) continues the walk behind it.
         """
         return self._store._read(
-            lambda connection: _store_archive.due(connection, before, after, limit)
+            lambda connection: _store_archive_queries.due(connection, before, after, limit)
         )
 
     def taken_addresses(
@@ -344,7 +358,7 @@ class SessionArchiveLedger:
         The replacements mean what they mean for :meth:`commit_restore`.
         """
         return self._store._read(
-            lambda connection: _store_archive.taken_addresses(
+            lambda connection: _store_archive_restore.taken_addresses(
                 connection,
                 entry_key,
                 project_id=project_id,
@@ -362,18 +376,18 @@ class SessionArchiveLedger:
         (``ChatSessionManager.retarget_identity_agent_sessions``).
         """
         return self._store._read(
-            lambda connection: _store_archive.identity_agent_entry_ids(connection, agent_id)
+            lambda connection: _store_archive_queries.identity_agent_entry_ids(connection, agent_id)
         )
 
     def newest_entry_id(self, kind: str, subject_id: str) -> str | None:
         return self._store._read(
-            lambda connection: _store_archive.newest_entry_id(connection, kind, subject_id)
+            lambda connection: _store_archive_queries.newest_entry_id(connection, kind, subject_id)
         )
 
     def agent_entry_ids(self, agent_id: str) -> tuple[str, ...]:
         """Entries holding this Agent, alone or in its owner's group, newest first."""
         return self._store._read(
-            lambda connection: _store_archive.agent_entry_ids(connection, agent_id)
+            lambda connection: _store_archive_queries.agent_entry_ids(connection, agent_id)
         )
 
     def unrecorded(self, directories: Sequence[str]) -> tuple[str, ...]:
@@ -382,7 +396,7 @@ class SessionArchiveLedger:
             lambda connection: tuple(
                 directory
                 for directory in directories
-                if not _store_archive.is_recorded(connection, directory)
+                if not _store_archive_queries.is_recorded(connection, directory)
             )
         )
 

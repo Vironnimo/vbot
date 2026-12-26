@@ -1,6 +1,6 @@
 # Session lineage, edits and deletion
 
-Task-gated detail for `sessions.md`: how forks share history, how a history edit supersedes, and how deletion materializes copies. Current view and own audit are defined in `.vorch/GLOSSARY.md`. Lineage, fork point, superseded entry and materialized copy are defined in `sessions.md` -> Terms. Source: `core/sessions/_store_lineage.py`, `_store_mutations.py` (fork, move, delete and detachment), `_store_operations.py` (edit), `_store_copies.py` (`copy_entries`). Tests: `tests/core/sessions/test_lineage_model.py` (random appends, forks, edits and deletes against a reference model: every live Session's current view and own audit, the narrow reads (status facts, User count, newest prefixed Note, and the own spend that excludes a fork's inherited prefix), and search coverage of exactly the entries some view shows, each reported once), `test_lineage_storage.py`, `test_store_query_plans.py` (records the statements of every Session read over a fork and fails on a plan that scans a canonical table or builds an `AUTOMATIC` index).
+Task-gated detail for `sessions.md`: how forks share history, how a history edit supersedes, and how deletion materializes copies. Current view and own audit are defined in `.vorch/GLOSSARY.md`. Lineage, fork point, superseded entry and materialized copy are defined in `sessions.md` -> Terms. Source: `core/sessions/_store_lineage.py`, `_store_transfers.py` (fork and move), `_store_mutations.py` (delete and detachment), `_store_operations.py` (edit), `_store_copies.py` (`copy_entries`). Tests: `tests/core/sessions/test_lineage_model.py` (random appends, forks, edits and deletes against a reference model: every live Session's current view and own audit, the narrow reads (status facts, User count, newest prefixed Note, and the own spend that excludes a fork's inherited prefix), and search coverage of exactly the entries some view shows, each reported once), `test_lineage_storage.py`, `test_store_query_plans.py` (records the statements of every Session read over a fork and fails on a plan that scans a canonical table or builds an `AUTOMATIC` index).
 
 ## Views
 
@@ -13,7 +13,7 @@ Task-gated detail for `sessions.md`: how forks share history, how a history edit
 
 ## Fork
 
-An ordinary fork (`_store_mutations.fork`) creates a new generation under a fresh id in one write transaction and shares inherited entries. `target_project_id=None` places the fork outside any Project.
+An ordinary fork (`_store_transfers.fork`) creates a new generation under a fresh id in one write transaction and shares inherited entries. `target_project_id=None` places the fork outside any Project.
 
 An ordinary fork refuses from the admission of a History Edit Run in the source generation until that Run settles. The fork transaction checks the stored Run's edit flag, so it sees either a settled history or the temporary refusal. An edit linked to a Run through the Session storage API sets the same flag in its edit transaction. A side conversation can still freeze the currently committed view.
 

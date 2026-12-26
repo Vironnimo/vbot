@@ -1,6 +1,6 @@
 # Extension-owned Session execution
 
-Task-gated detail for `sessions.md` -> Extension-owned execution: owner bindings, delivery receipts, owned Runs and group titles, plus the other durable receipts and checkpoints (external Notes, deferred Extension Tool results, background commands). Source: `core/sessions/_store_owned.py`, `_store_runs.py` (`admit_run`), `_store_external_notes.py`, `_store_extension_results.py`, `_store_commands.py`, `sessions.py`. The owner-bound creation/admission facade is `core/agents/temporary_execution.py`; domain state belongs to the Extension.
+Task-gated detail for `sessions.md` -> Extension-owned execution: owner bindings, delivery receipts, owned Runs and group titles, plus the other durable receipts and checkpoints (external Notes, deferred Extension Tool results, background commands). Source: `core/sessions/_store_owned.py`, `_store_runs.py` (`admit_run`), `_store_external_notes.py`, `_store_extension_results.py`, `_store_commands.py`, `_session_deliveries.py`, `sessions.py`. The owner-bound creation/admission facade is `core/agents/temporary_execution.py`; domain state belongs to the Extension.
 
 ## Relations
 

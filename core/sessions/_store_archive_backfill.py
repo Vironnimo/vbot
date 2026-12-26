@@ -26,7 +26,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core.sessions import _store_archive, _store_values
+from core.sessions import _store_archive, _store_archive_queries, _store_values
 from core.sessions._archive_types import (
     ARCHIVE_KIND_AGENT,
     ARCHIVE_KIND_FILES,
@@ -339,7 +339,9 @@ def _legacy_trees(connection: sqlite3.Connection, data_dir: Path) -> Iterator[_L
             except OSError as error:
                 _unreadable(container, error)
                 continue
-            if tree is not None and not _store_archive.is_recorded(connection, tree.container):
+            if tree is not None and not _store_archive_queries.is_recorded(
+                connection, tree.container
+            ):
                 yield tree
 
 

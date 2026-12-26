@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Sequence
 
 from core.chat.errors import ChatSessionError
-from core.sessions import _store_values
+from core.sessions import _store_values, _store_visibility
 from core.sessions._types import JsonObject, SessionAddress
 from core.sessions.notifications import NotificationPolicy
 
@@ -368,7 +368,7 @@ def run_status(connection: sqlite3.Connection, address: SessionAddress, run_id: 
     key = int(_store_values._require_live(connection, address)["session_key"])
     row = connection.execute(
         "SELECT n.schedule_id, n.eligible, n.is_read, r.status, "
-        f"{_store_values._CHAT_NOTIFICATION_POLICY_SQL} AS policy "
+        f"{_store_visibility._CHAT_NOTIFICATION_POLICY_SQL} AS policy "
         "FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key "
         "JOIN sessions AS s ON s.session_key = n.session_key "
         "WHERE n.session_key = ? AND r.run_id = ?",

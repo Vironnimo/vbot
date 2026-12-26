@@ -64,5 +64,5 @@ WebUI and TUI own formatting, local drafts, scroll/selection, disclosure and nav
 
 - Reducer and durable adapter: `core/runs/_timeline.py`, `core/chat/timeline.py`; contracts in `tests/core/runs/test_runs_timeline.py` and `tests/core/chat/test_timeline.py`.
 - Public stream, bounded updates and file sanitization: `server/timeline.py`, `server/app.py`; `tests/server/test_timeline.py`.
-- Complete-Run paging and exact durable lookup: `core/sessions/_store_timeline.py`, `_store_history.py`, `session.py`, `store.py`. Session lineage, timeline and Chat History tests.
+- Complete-Run paging and exact durable lookup: `core/sessions/_store_timeline.py`, `_store_run_history.py`, `session.py`, `_history_transactions.py`. Session lineage, timeline and Chat History tests.
 - Extension capability integration: `server/rpc/extensions_methods.py`; `tests/server/rpc/test_extensions_methods.py`, `tests/server/test_app.py`, `tests/server/test_file_delivery.py`.

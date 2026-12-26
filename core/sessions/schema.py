@@ -202,7 +202,7 @@ CREATE INDEX sessions_by_working_project
   WHERE working_project_id IS NOT NULL;
 
 -- Live Ephemeral Sessions by last activity (their expiry). 4096 is
--- ``_store_values._LIST_VISIBILITY_EPHEMERAL``.
+-- ``_store_visibility._LIST_VISIBILITY_EPHEMERAL``.
 CREATE INDEX sessions_ephemeral_by_activity
   ON sessions (last_activity_at)
   WHERE state = 'live' AND (list_visibility_mask & 4096) != 0;

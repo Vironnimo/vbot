@@ -13,10 +13,13 @@ from core.chat.errors import ChatSessionError
 from core.runs import RunExecutionOwner
 from core.sessions import (
     _store_archive,
+    _store_archive_purge,
     _store_codec,
+    _store_metadata,
     _store_mutations,
     _store_queries,
     _store_values,
+    _store_visibility,
 )
 from core.sessions._archive_types import ArchiveEntryRef
 from core.sessions._metadata import _decode_state_object
@@ -140,7 +143,7 @@ def temporary_agent_binding(
         f"SELECT {_BINDING_COLUMNS} FROM temporary_session_bindings AS b "
         "JOIN sessions AS s ON s.session_key = b.session_key "
         "WHERE s.project_id = ? AND s.agent_id = ? AND s.state = 'live' "
-        f"AND {_store_values._TEMPORARY_AGENT_SQL} LIMIT 2",
+        f"AND {_store_visibility._TEMPORARY_AGENT_SQL} LIMIT 2",
         (project_id or "", agent_id),
     ).fetchall()
     return lambda: _temporary_binding(rows[0]) if len(rows) == 1 else None
@@ -182,7 +185,7 @@ def delete_temporary_group(
         "DELETE FROM temporary_group_titles WHERE owner_name = ? AND group_id = ?",
         (owner_name, group_id),
     )
-    _store_archive.delete_empty_owner_group_entries(
+    _store_archive_purge.delete_empty_owner_group_entries(
         connection, owner_name=owner_name, group_id=group_id
     )
     return len(keys)
@@ -326,7 +329,7 @@ def statistics_sessions(
     skill_columns = ""
     if include_skills:
         skill_columns = (
-            f", {_store_values._SUMMARY_METADATA_COLUMNS['seen_skills']} AS seen_skills, "
+            f", {_store_queries._SUMMARY_METADATA_COLUMNS['seen_skills']} AS seen_skills, "
             "CASE WHEN s.working_project_id IS NOT NULL AND NOT EXISTS ("
             "SELECT 1 FROM session_working_project_archives a WHERE a.session_key = s.session_key"
             ") THEN s.working_project_id END AS working_project_id, "
@@ -357,10 +360,10 @@ def statistics_sessions(
                 "is_subagent_session": bool(row["is_subagent"]),
             }
             if include_skills:
-                summary["working_project_id"] = _store_values._working_project_from_state(row)
+                summary["working_project_id"] = _store_metadata._working_project_from_state(row)
                 if row["seen_skills"] is not None:
                     summary["seen_skills"] = json.loads(row["seen_skills"])
-                summary[_store_values._RUN_KINDS_KEY] = json.loads(row["run_kinds"])
+                summary[_store_visibility._RUN_KINDS_KEY] = json.loads(row["run_kinds"])
             if row["owner_name"] is not None:
                 owned.append(_owned_session_summary(row, summary))
             else:
@@ -387,11 +390,11 @@ def owned_session_summaries(
         raise ValueError("a temporary group filter requires its owner")
     selected_keys, metadata_columns = _store_queries._summary_metadata_columns(metadata_keys)
     rows = connection.execute(
-        f"SELECT {_store_values._SESSION_LIST_COLUMNS}{metadata_columns}, "
+        f"SELECT {_store_queries._SESSION_LIST_COLUMNS}{metadata_columns}, "
         f"{_OWNER_LABELS} "
         "FROM temporary_session_bindings AS b "
         "JOIN sessions AS s ON s.session_key = b.session_key "
-        f"{_store_values._SESSION_LIST_JOINS} "
+        f"{_store_queries._SESSION_LIST_JOINS} "
         f"{_GROUP_TITLE_JOIN} "
         "WHERE s.state = 'live' "
         "AND (? IS NULL OR b.owner_name = ?) AND (? IS NULL OR b.group_id = ?) "
