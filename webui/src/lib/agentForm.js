@@ -133,17 +133,32 @@ export function createAgentFormValues(agent = {}) {
 // user's value. Taken values are `saved`'s own objects.
 export function rebaseAgentFormValues(values, baseline, saved) {
   const rebased = { ...values };
+  const { payload, errors } = normalizeAgentForm(values, {
+    mode: AGENT_FORM_MODE_EDIT,
+    initialValues: baseline,
+  });
   // A named profile and inline rules are alternative forms of one choice.
   const permissionsEdited =
     values.permission_profile !== baseline.permission_profile ||
     !valuesEqual(values.permission_rules, baseline.permission_rules);
   for (const [field, value] of Object.entries(saved)) {
+    if (field === 'tools' && payload.subagent_allow) {
+      rebased.tools = withSubagentAllowedAgents(value, payload.subagent_allow);
+      continue;
+    }
     if (
       permissionsEdited &&
       (field === 'permission_rules' || field === 'permission_profile')
     )
       continue;
-    if (JSON.stringify(values[field]) === JSON.stringify(baseline[field])) {
+    // Keep in-progress formatting until this field actually changes on the
+    // server. A spelling such as 0,10 for 0.1 must not undo that change.
+    if (
+      valuesEqual(values[field], baseline[field]) ||
+      (!valuesEqual(value, baseline[field]) &&
+        !Object.hasOwn(payload, field) &&
+        !Object.hasOwn(errors, field))
+    ) {
       rebased[field] = value;
     }
   }
@@ -568,6 +583,21 @@ function filterChangedFields(payload, baselinePayload) {
   for (const fieldName of EDITABLE_AGENT_FIELDS) {
     if (valuesEqual(payload[fieldName], baselinePayload[fieldName])) {
       continue;
+    }
+
+    // Changing delegation must not replace Tool settings another writer
+    // changed since the draft was opened, e.g. permanent environment grants.
+    if (fieldName === 'tools') {
+      const targets = subagentAllowedAgents(payload.tools);
+      if (
+        valuesEqual(
+          payload.tools,
+          withSubagentAllowedAgents(baselinePayload.tools, targets),
+        )
+      ) {
+        changedPayload.subagent_allow = targets;
+        continue;
+      }
     }
 
     changedPayload[fieldName] = payload[fieldName];

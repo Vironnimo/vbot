@@ -2103,6 +2103,7 @@ describe('App navigation', () => {
     await waitForCondition(() => {
       expect(rpcMock).toHaveBeenCalledWith('agent.update', {
         id: 'alpha',
+        expected_incarnation: baseAgent().created_at,
         tool_access: { mode: 'all', denied: ['write'] },
       });
     });

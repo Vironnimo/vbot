@@ -67,11 +67,16 @@
   let projectDropdownOptions = $derived(buildProjectDropdownOptions());
   let isSuggesting = $state(false);
   let suggestError = $state('');
+  let descriptionEdits = 0;
 
   // Drafts a description from the saved Agent's files; the user reviews and
   // saves it like any other edit.
   async function suggestDescription() {
     if (isSuggesting || !formValues.id) return;
+    const previous = formValues.description;
+    const edits = descriptionEdits;
+    const unchanged = () =>
+      edits === descriptionEdits && previous === formValues.description;
     isSuggesting = true;
     suggestError = '';
     try {
@@ -79,10 +84,15 @@
         formValues.id,
         agentProfileParams(binding, formValues.id),
       );
-      if (typeof result?.description === 'string' && result.description) {
+      if (
+        unchanged() &&
+        typeof result?.description === 'string' &&
+        result.description
+      ) {
         formValues.description = result.description;
       }
     } catch (error) {
+      if (!unchanged()) return;
       suggestError = t('agents.form.descriptionSuggestError', {
         error: error?.message || t('errors.generic'),
       });
@@ -140,6 +150,7 @@
       placeholder={t('agents.form.descriptionEmpty')}
       maxlength={AGENT_DESCRIPTION_MAX_LENGTH}
       onInput={(next) => {
+        descriptionEdits++;
         formValues.description = next;
         suggestError = '';
       }}

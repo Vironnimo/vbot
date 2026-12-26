@@ -10,6 +10,7 @@ import {
   effortOptionsForReasoning,
   effortForReasoning,
   normalizeAgentForm,
+  rebaseAgentFormValues,
   reasoningForModelValue,
   subagentAllowedAgents,
   withSubagentAllowedAgents,
@@ -321,6 +322,24 @@ describe('normalizeAgentForm', () => {
       top_p: 0.5,
       temperature: null,
     });
+
+    // The targets changed here while a new environment grant arrived.
+    const fresh = createAgentFormValues({
+      id: 'coder',
+      tools: { bash: { allowed_env: ['NEW'] } },
+    });
+    const draft = rebaseAgentFormValues(
+      { ...initialValues, tools: withSubagentAllowedAgents({}, ['worker']) },
+      initialValues,
+      fresh,
+    );
+    expect(draft.tools.bash).toEqual(fresh.tools.bash);
+    expect(
+      normalizeAgentForm(draft, {
+        mode: AGENT_FORM_MODE_EDIT,
+        initialValues: fresh,
+      }).payload,
+    ).toEqual({ id: 'coder', subagent_allow: ['worker'] });
   });
 
   it('omits Tool access and Skills on create so the server seeds them, and sends own edits', () => {

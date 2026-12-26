@@ -347,6 +347,7 @@ describe('AgentsView', () => {
       expect(getAgentUpdateCalls()).toHaveLength(1);
       expect(getAgentUpdateCalls()[0][1]).toEqual({
         id: 'alpha',
+        expected_incarnation: baseAgent().created_at,
         subagent_allow: ['*', 'helper'],
       });
     } finally {
@@ -401,6 +402,7 @@ describe('AgentsView', () => {
     await waitForCondition(() => getAgentUpdateCalls().length === 1);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       placement: { kind: 'private', owner_id: 'bravo' },
     });
   });
@@ -998,6 +1000,7 @@ describe('AgentsView', () => {
     );
     expect(rpcMock).toHaveBeenCalledWith('agent.soul.set', {
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       content: '# Alpha\n\nCurious.\nBrief.\n',
       revision: 'r1',
     });
@@ -1402,6 +1405,39 @@ describe('AgentsView', () => {
     expect(roster).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps an Agent save when the reorder response still contains the old row', async () => {
+    const alpha = baseAgent();
+    const bravo = { ...alpha, id: 'bravo', name: 'Bravo' };
+    const agents = [alpha, bravo];
+    const reordered = Promise.withResolvers();
+    rpcMock.mockImplementation(
+      createAgentsRpcMock({
+        agents,
+        agentReorder: () => reordered.promise,
+        agentUpdate: (params) => {
+          const saved = { ...alpha, name: params.name };
+          agents.splice(0, 2, bravo, saved);
+          return saved;
+        },
+      }),
+    );
+    mountedComponent = mount(AgentsView, { target: document.body });
+    await waitForCondition(() => listedAgentIds().length === 2);
+    pressMoveUp(agentButton('bravo'));
+    await waitForCondition(() =>
+      rpcMock.mock.calls.some(([method]) => method === 'agent.reorder'),
+    );
+    setTextInputValue('agent-name', 'Updated');
+    submitAgentForm();
+    await waitForCondition(() =>
+      agentButton('alpha').textContent.includes('Updated'),
+    );
+    reordered.resolve({ agents: [bravo, alpha], order_revision: 2 });
+    await flushAsyncUpdates(12);
+    expect(listedAgentIds()).toEqual(['bravo', 'alpha']);
+    expect(textInputValue('agent-name')).toBe('Updated');
+  });
+
   it('offers Open chat, Open in split view, Copy ID and a confirmed Delete on another Agent row', async () => {
     const onOpenChat = vi.fn();
     const onOpenInSplit = vi.fn();
@@ -1657,6 +1693,7 @@ describe('AgentsView', () => {
       await waitForCondition(() => getAgentUpdateCalls().length === 1, 100);
       expect(getAgentUpdateCalls()[0][1]).toEqual({
         id: 'alpha',
+        expected_incarnation: baseAgent().created_at,
         workspace: 'D:/agents/moved',
         copy_workspace_identity_files: copyIdentityFiles,
       });
@@ -1740,6 +1777,7 @@ describe('AgentsView', () => {
 
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       workspace: defaultWorkspace,
       copy_workspace_identity_files: false,
     });
@@ -1785,6 +1823,7 @@ describe('AgentsView', () => {
     expect(getAgentUpdateCalls()).toHaveLength(1);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       name: 'Alpha Prime',
       root_project_id: 'demo',
     });
@@ -1827,6 +1866,7 @@ describe('AgentsView', () => {
     expect(getAgentUpdateCalls()).toHaveLength(1);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       model: 'openai/gpt-5.2::subscription',
     });
     expect(toastMock).not.toHaveBeenCalled();
@@ -1853,6 +1893,7 @@ describe('AgentsView', () => {
     expect(getAgentUpdateCalls()).toHaveLength(1);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       name: 'Alpha Manual',
     });
 
@@ -1864,31 +1905,46 @@ describe('AgentsView', () => {
 
   it('rebases a newer draft on the saved Agent response field by field', async () => {
     const write = Promise.withResolvers();
-    const current = { ...baseAgent(), workspace: 'D:/other-writer' };
+    const agents = [baseAgent()];
+    const current = {
+      ...baseAgent(),
+      name: 'Alpha edited',
+      workspace: 'D:/other-writer',
+    };
     rpcMock.mockImplementation(
       createAgentsRpcMock({
+        agents,
         agentUpdate: async (params) => {
           await write.promise;
-          return { ...current, name: 'Alpha edited', ...params };
+          return { ...current, ...params };
         },
       }),
     );
-    mountedComponent = mount(AgentsView, { target: document.body });
+    const props = reactiveProps({ agentsRefreshToken: 0 });
+    mountedComponent = mount(AgentsView, { target: document.body, props });
     await waitForCondition(() => textInputValue('agent-name') === 'Alpha');
     setTextInputValue('agent-name', 'Alpha edited');
     submitAgentForm();
     await waitForCondition(() => getAgentUpdateCalls().length === 1);
 
     setTextInputValue('agent-description', 'A newer edit');
+    // Undo the name while the roster echoes the pending write before its reply.
+    setTextInputValue('agent-name', 'Alpha');
+    agents[0] = current;
+    props.agentsRefreshToken++;
+    await flushAsyncUpdates(8);
     write.resolve();
     await waitForCondition(
       () => textInputValue('agent-workspace') === 'D:/other-writer',
     );
     expect(textInputValue('agent-description')).toBe('A newer edit');
+    expect(textInputValue('agent-name')).toBe('Alpha');
     submitAgentForm();
     await waitForCondition(() => getAgentUpdateCalls().length === 2);
     expect(getAgentUpdateCalls()[1][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
+      name: 'Alpha',
       description: 'A newer edit',
     });
   });
@@ -1983,6 +2039,8 @@ describe('AgentsView', () => {
 
     // No automatic save may land meanwhile; it would rebase the form itself.
     vi.useFakeTimers();
+    // Formatting alone must not turn an external change into an edit.
+    setTextInputValue('agent-name', 'Alpha ');
     chooseSegment(
       'agent-memory-prompt-mode',
       t('agents.form.memoryModeShort.off'),
@@ -2004,8 +2062,68 @@ describe('AgentsView', () => {
     expect(getAgentUpdateCalls()).toHaveLength(1);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha',
+      expected_incarnation: baseAgent().created_at,
       memory_prompt_mode: 'off',
     });
+  });
+
+  it('keeps a draft across incomplete reads but never gives it to a replacement at the same id', async () => {
+    let roster = { agents: [baseAgent()] };
+    const write = Promise.withResolvers();
+    const fallback = createAgentsRpcMock({ agentUpdate: () => write.promise });
+    rpcMock.mockImplementation((method, params) =>
+      method === 'agent.list' ? roster : fallback(method, params),
+    );
+    const props = reactiveProps({ agentsRefreshToken: 0 });
+    mountedComponent = mount(AgentsView, { target: document.body, props });
+    await waitForCondition(() => textInputValue('agent-name') === 'Alpha');
+    vi.useFakeTimers();
+    setTextInputValue('agent-name', 'Draft');
+    roster = { agents: [], complete: false };
+    props.agentsRefreshToken++;
+    await vi.advanceTimersByTimeAsync(800);
+    expect(getAgentUpdateCalls()).toHaveLength(0);
+    roster = { agents: [baseAgent()] };
+    props.agentsRefreshToken++;
+    await flushAsyncUpdates(8);
+    expect(textInputValue('agent-name')).toBe('Draft');
+    submitAgentForm();
+    await flushAsyncUpdates();
+    expect(getAgentUpdateCalls()[0][1].expected_incarnation).toBe(
+      baseAgent().created_at,
+    );
+    setTextInputValue('agent-name', 'Another edit');
+    roster = {
+      agents: [
+        { ...baseAgent(), created_at: 'replacement', name: 'Replacement' },
+      ],
+    };
+    props.agentsRefreshToken++;
+    await flushAsyncUpdates(8);
+    write.resolve({ ...baseAgent(), name: 'Draft' });
+    await vi.advanceTimersByTimeAsync(800);
+    expect(textInputValue('agent-name')).toBe('Replacement');
+    expect(getAgentUpdateCalls()).toHaveLength(1);
+  });
+
+  it('keeps a description typed while the Model suggestion is pending', async () => {
+    const suggestion = Promise.withResolvers();
+    const fallback = createAgentsRpcMock();
+    rpcMock.mockImplementation((method, params) =>
+      method === 'agent.suggest_description'
+        ? suggestion.promise
+        : fallback(method, params),
+    );
+    mountedComponent = mount(AgentsView, { target: document.body });
+    await waitForCondition(() => textInputValue('agent-name') === 'Alpha');
+    vi.useFakeTimers();
+    getButton(t('agents.form.descriptionSuggest')).click();
+    flushSync();
+    setTextInputValue('agent-description', 'Typed by the user');
+    suggestion.resolve({ description: 'Late suggestion' });
+    await vi.advanceTimersByTimeAsync(800);
+    expect(getAgentUpdateCalls()[0][1].description).toBe('Typed by the user');
+    expect(textInputValue('agent-description')).toBe('Typed by the user');
   });
 
   it('keeps the open editor and its draft when the shown Agent is renamed elsewhere', async () => {
@@ -2038,6 +2156,7 @@ describe('AgentsView', () => {
     expect(getAgentUpdateCalls()).toHaveLength(1);
     expect(getAgentUpdateCalls()[0][1]).toEqual({
       id: 'alpha-2',
+      expected_incarnation: baseAgent().created_at,
       name: 'Alpha Draft',
     });
   });

@@ -465,6 +465,20 @@ export function createAgentsRpcMock(options = {}) {
         return options.agentUpdate(params, method);
       }
 
+      if (params.subagent_allow) {
+        const agent = agents.find((entry) => entry.id === params.id);
+        return {
+          ...agent,
+          tools: {
+            ...agent.tools,
+            subagent: {
+              ...agent.tools?.subagent,
+              allowed_agents: params.subagent_allow,
+            },
+          },
+        };
+      }
+
       return { ...params, current_session_id: 'session-saved' };
     }
 
