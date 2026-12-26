@@ -77,6 +77,10 @@ The in-memory wait after a participant's completed Run in which it used no Tool 
   updates. Failed editor loads leave the overview usable (`SwarmPage.test.js`).
   Profile refreshes retain the loaded page depth and fetch through the selected
   profile, so a selection beyond the first 100 entries survives invalidation.
+  `mergeProfiles` in `pageRefresh.js` reconciles list pages and save replies by profile ID. The list
+  and Run selection keep the highest revision. A reload respects deletions but
+  retains saves that overtook its read. The mounted editor advances its write
+  base only from its own save reply, even if the list already shows a newer revision.
 - The profile editor is one continuous configuration page in the shared
   section grammar (`webui/design.md` -> Settings, Agents, Projects, and
   Schedules): Swarm, Participants, Working directory, Instructions, Tool access,

@@ -747,37 +747,64 @@ describe('Swarm profile saving', () => {
     expect(saveStateText()).toBe('');
   });
 
-  it('flushes newer edits made during an in-flight save with the returned revision', async () => {
-    const { bridge, operation } = createBridge();
-    await openEditor(bridge);
-    const saved = {
-      ...structuredClone(profile),
-      name: 'First edit',
-      revision: 2,
-    };
-    let complete;
-    operation.mockImplementationOnce(
-      () => new Promise((resolve) => (complete = resolve)),
-    );
-    fill('swarm-profile-name', 'First edit');
-    await tick();
-    const flushing = bridge.autosave.flush();
-    await tick();
-    fill('swarm-profile-name', 'Second edit');
-    await tick();
-    complete({ profile: saved });
-    await expect(flushing).resolves.toBe(true);
-    const writes = callsTo(operation, 'profiles.save');
-    expect(writes).toHaveLength(2);
-    expect(writes[1][1]).toMatchObject({
-      expected_revision: 2,
-      profile: { name: 'Second edit' },
-    });
-    expect(document.getElementById('swarm-profile-name').value).toBe(
-      'Second edit',
-    );
-    expect(bridge.autosave.hasPending()).toBe(false);
-  });
+  it.each(['save', 'list'])(
+    'keeps the latest profile but flushes edits against its own revision when the %s arrives first',
+    async (first) => {
+      const { bridge, operation } = createBridge();
+      await openEditor(bridge);
+      vi.useFakeTimers();
+      const saved = {
+        ...structuredClone(profile),
+        name: 'First edit',
+        revision: 2,
+      };
+      const conflict = first === 'list';
+      const save = Promise.withResolvers();
+      const list = Promise.withResolvers();
+      overrideOperations(operation, {
+        'profiles.list': () => list.promise,
+        'profiles.save': (args, fallback) => {
+          if (args.expected_revision === 1) return save.promise;
+          if (conflict) throw new Error('revision_conflict');
+          return fallback();
+        },
+      });
+      fill('swarm-profile-name', 'First edit');
+      await tick();
+      const flushing = bridge.autosave.flush();
+      await tick();
+      fill('swarm-profile-name', 'Second edit');
+      await tick();
+      bridge.invalidate({ resource: 'profiles', ids: [profile.id] });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(callsTo(operation, 'profiles.list')).toHaveLength(2);
+      if (conflict) {
+        list.resolve({
+          entries: [{ ...saved, name: 'Another writer', revision: 3 }],
+        });
+        await settle();
+      }
+      save.resolve({ profile: saved });
+      await expect(flushing).resolves.toBe(!conflict);
+      if (!conflict) {
+        list.resolve({ entries: [saved] });
+        await settle();
+      }
+      const writes = callsTo(operation, 'profiles.save');
+      expect(writes).toHaveLength(2);
+      expect(writes[1][1]).toMatchObject({
+        expected_revision: 2,
+        profile: { name: 'Second edit' },
+      });
+      expect(document.getElementById('swarm-profile-name').value).toBe(
+        'Second edit',
+      );
+      expect(bridge.autosave.hasPending()).toBe(conflict);
+      expect(
+        document.querySelector('[data-profile-id="prf-a"]').textContent,
+      ).toContain(conflict ? 'Another writer' : 'Second edit');
+    },
+  );
 
   it('keeps the profile navigation and draft mounted during invalidation without Refresh in the editor', async () => {
     const { bridge, operation } = createBridge();
@@ -901,21 +928,55 @@ describe('Swarm profile saving', () => {
     expect(callsTo(operation, 'profiles.save')).toHaveLength(0);
   });
 
-  it('leaves no new Swarm draft behind once it is created', async () => {
-    const { bridge, operation } = createBridge();
-    await openNewProfile(bridge);
-    fill('swarm-profile-name', 'Created draft');
-    await choose('swarm-model-0', 'demo/model');
-    fill('swarm-directory', 'C:/work');
-    await tick();
-    button(CREATE_SWARM).click();
-    await settle();
-    expect(lastSaved(operation)).toMatchObject({ name: 'Created draft' });
-    button(NEW_SWARM).click();
-    await vi.waitFor(() =>
-      expect(document.getElementById('swarm-profile-name')?.value).toBe(''),
-    );
-  });
+  it.each(['save', 'list'])(
+    'keeps one created Swarm and clears the draft when the %s reply arrives first',
+    async (first) => {
+      const { bridge, operation } = createBridge();
+      await openNewProfile(bridge);
+      fill('swarm-profile-name', 'Created draft');
+      await choose('swarm-model-0', 'demo/model');
+      fill('swarm-directory', 'D:/created');
+      await tick();
+      vi.useFakeTimers();
+      const save = Promise.withResolvers();
+      const list = Promise.withResolvers();
+      overrideOperations(operation, {
+        'profiles.save': () => save.promise,
+        'profiles.list': () => list.promise,
+      });
+      button(CREATE_SWARM).click();
+      await settle();
+      const created = { ...lastSaved(operation), id: 'prf-new', revision: 1 };
+      expect(created.name).toBe('Created draft');
+      bridge.invalidate({ resource: 'profiles', ids: [created.id] });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(callsTo(operation, 'profiles.list')).toHaveLength(2);
+      if (first === 'list') {
+        list.resolve({ entries: [profile, created] });
+        await settle();
+        save.resolve({ profile: created });
+      } else {
+        save.resolve({ profile: created });
+        await settle();
+        list.resolve({ entries: [profile] });
+      }
+      await settle();
+      expect(
+        document.querySelectorAll('[data-profile-id="prf-new"]'),
+      ).toHaveLength(1);
+      expect(bridge.route).toBe('/profiles/prf-new');
+      button(t('swarm.newRun')).click();
+      await settle();
+      expect(document.getElementById('swarm-start-directory').value).toBe(
+        'D:/created',
+      );
+      vi.useRealTimers();
+      button(NEW_SWARM).click();
+      await vi.waitFor(() =>
+        expect(document.getElementById('swarm-profile-name')?.value).toBe(''),
+      );
+    },
+  );
 });
 
 describe('Swarm profile deletion', () => {

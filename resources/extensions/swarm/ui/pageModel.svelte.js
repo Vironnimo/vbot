@@ -17,6 +17,7 @@ import { sameServerPath } from '@vbot/extension-sdk/lib/pathPicker.js';
 import {
   createPageRefresh,
   everythingChanged,
+  mergeProfiles,
   swarmChanged,
 } from './pageRefresh.js';
 import { createSwarmPageBoard } from './pageBoard.svelte.js';
@@ -601,34 +602,39 @@ export function createSwarmPageModel(host) {
 
   async function loadProfiles() {
     const request = ++profilesRequest;
-    const wanted = profiles.length;
-    const selectedId = start.selectedProfile?.id;
+    const before = profiles;
     let result = await call('profiles.list', { limit: 100 });
-    let loadedProfiles = page(result);
+    let loadedProfiles = mergeProfiles([], page(result));
     while (
       result.cursor &&
-      (loadedProfiles.length < wanted ||
-        (selectedId && !loadedProfiles.some((item) => item.id === selectedId)))
+      (loadedProfiles.length < before.length ||
+        (start.selectedProfile &&
+          !loadedProfiles.some((item) => item.id === start.selectedProfile.id)))
     ) {
       if (disposed || request !== profilesRequest) return;
       result = await call('profiles.list', {
         limit: 100,
         cursor: result.cursor,
       });
-      loadedProfiles = appendNew(loadedProfiles, page(result));
+      loadedProfiles = mergeProfiles(loadedProfiles, page(result));
     }
     if (disposed || request !== profilesRequest) return;
-    profiles = loadedProfiles;
+    applyProfiles(loadedProfiles, { replacing: before });
     profilesCursor = result.cursor ?? null;
     profilesLoaded = true;
     if (routeWaits) void applyRoute(route);
+  }
+
+  function applyProfiles(rows, { replacing, selectId } = {}) {
     const previousProfile = start.selectedProfile;
-    if (!start.selectedProfile) start.selectedProfile = profiles[0] ?? null;
-    if (start.selectedProfile)
-      start.selectedProfile =
-        profiles.find((item) => item.id === start.selectedProfile.id) ??
-        profiles[0] ??
-        null;
+    profiles = replacing
+      ? mergeProfiles(rows, profiles, replacing)
+      : mergeProfiles(profiles, rows);
+    const selectedId = selectId ?? previousProfile?.id;
+    // Only a reload can establish that a selection outside this page is gone.
+    start.selectedProfile =
+      profiles.find((item) => item.id === selectedId) ??
+      (replacing ? (profiles[0] ?? null) : previousProfile);
     // Another chosen Swarm, or on the start page a default directory that
     // changed or failed to load and that the user has not edited, loads the
     // form's directory again.
@@ -718,7 +724,7 @@ export function createSwarmPageModel(host) {
         cursor: profilesCursor,
       });
       if (disposed || request !== profilesRequest) return;
-      profiles = appendNew(profiles, page(result));
+      applyProfiles(page(result));
       profilesCursor = result.cursor ?? null;
     } catch (cause) {
       if (!disposed) error = failureText(cause);
@@ -748,24 +754,20 @@ export function createSwarmPageModel(host) {
   }
 
   async function saveProfile(profile) {
+    const key = editorKey;
     const saved = await call('profiles.save', {
       profile,
       expected_revision: profile.revision || null,
     });
-    if (!profile.id) {
-      profiles = [...profiles, saved.profile];
-      start.selectedProfile = saved.profile;
-      // The new profile's editor becomes its saved profile's editor.
-      if (editor === 'new') {
-        editor = saved.profile;
-        syncRoute({ step: false });
-      }
-    } else {
-      profiles = profiles.map((item) =>
-        item.id === saved.profile.id ? saved.profile : item,
-      );
+    const created = !profile.id && editor === 'new' && key === editorKey;
+    applyProfiles([saved.profile], {
+      selectId: created ? saved.profile.id : null,
+    });
+    if (created) {
+      editor = saved.profile;
+      syncRoute({ step: false });
     }
-    start.selectedProfile = saved.profile;
+    // Only our own write can advance the draft's expected revision.
     return saved.profile;
   }
 

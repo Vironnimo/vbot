@@ -99,6 +99,20 @@ export function createPageRefresh(refresh) {
   };
 }
 
+// Preserve row order and take the newest revision per id. On a full reload,
+// absent rows from the start of that read are gone, but a concurrent save
+// can have added or advanced a profile since then.
+export function mergeProfiles(rows, updates, replaced = []) {
+  const previous = new Map(replaced.map((row) => [row.id, row.revision]));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  for (const row of updates) {
+    const revision = byId.get(row.id)?.revision ?? previous.get(row.id);
+    if (revision === undefined || row.revision > revision)
+      byId.set(row.id, row);
+  }
+  return [...byId.values()];
+}
+
 // The Swarm Extension names what changed: `profiles` carries profile ids; the
 // `discussion_posts` carries Swarm/discussion pairs; the other resources
 // carry Swarm ids and name a part of that Swarm's view:
