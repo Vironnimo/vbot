@@ -401,6 +401,7 @@ def test_session_list_prints_one_row_per_session(rpc: FakeRpc, run_cli: RunCli) 
                     "created_at": "2026-06-01T08:00:00+00:00",
                     "last_active_at": "2026-06-02T09:00:00+00:00",
                     "title": "Zürich\nNext: injected\u202e",
+                    "auto_title": "Overridden",
                     "pinned_at": "2026-06-02T09:00:00+00:00",
                     "compaction_policy_override": None,
                     "compaction_policy_effective": {"mode": "test sentinel"},
@@ -409,6 +410,8 @@ def test_session_list_prints_one_row_per_session(rpc: FakeRpc, run_cli: RunCli) 
                     "id": "session-two",
                     "created_at": "2026-06-03T10:00:00+00:00",
                     "last_active_at": "2026-06-03T11:00:00+00:00",
+                    "title": None,
+                    "auto_title": "Weekly review",
                     "source_channel_id": "tg-main",
                     "compaction_policy_override": {"mode": "test sentinel"},
                 },
@@ -427,6 +430,8 @@ def test_session_list_prints_one_row_per_session(rpc: FakeRpc, run_cli: RunCli) 
     assert all(f"id=session-{name}" in row for name, row in zip(("one", "two"), rows, strict=True))
     assert "compaction=inherited" in rows[0] and "compaction=override" in rows[1]
     assert "channel=tg-main" in rows[1]
+    assert "Zürich" in rows[0] and "Overridden" not in out
+    assert 'title="Weekly review"' in rows[1]
     assert "pinned=yes" in rows[0] and "pinned=yes" not in rows[1]
     assert "last_active_at=2026-06-03T11:00:00+00:00" in rows[1]
     assert "test sentinel" not in out and "\u202e" not in out
@@ -544,7 +549,7 @@ def test_session_list_bounds_text_without_skipping_sessions_and_keeps_json_compl
             "id": f"sess_{index:012d}",
             "last_active_at": "2026-10-23T10:30:00.000000Z",
             "created_at": "2026-10-22T10:30:00.000000Z",
-            "title": "Überblick zu den Projektarbeiten. " * 60,
+            "auto_title": "Überblick zu den Projektarbeiten. " * 60,
             "activity_state": "waiting",
             "source_channel_id": "telegram-project-planning",
             "compaction_policy_override": None,

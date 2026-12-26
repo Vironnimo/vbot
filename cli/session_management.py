@@ -644,12 +644,7 @@ def _format_session_rows(
         )
     if reduced:
         lines.append(f"Note: page size reduced to {limit} to fit the text output limit.")
-    previews = any(
-        isinstance(session, dict)
-        and isinstance(session.get("title"), str)
-        and len(inline_text(session["title"])) > _TITLE_PREVIEW_CHARS
-        for session in sessions
-    )
+    previews = any(len(_session_title(session)) > _TITLE_PREVIEW_CHARS for session in sessions)
     if previews:
         lines.append(
             "Note: long titles are previews ending in ...; --json includes complete records."
@@ -680,6 +675,13 @@ def _format_session_rows(
     return "\n".join(lines)
 
 
+def _session_title(session: object) -> str:
+    if not isinstance(session, dict):
+        return ""
+    title = session.get("title") or session.get("auto_title")
+    return inline_text(title) if isinstance(title, str) else ""
+
+
 def _format_session_row(session: object) -> str:
     if not isinstance(session, dict):
         return "- invalid session entry"
@@ -707,9 +709,7 @@ def _format_session_row(session: object) -> str:
     last_run = session.get("latest_completion_status")
     if isinstance(last_run, str) and last_run:
         fields.append(f"last_run={inline_text(last_run)}")
-    title = session.get("title")
-    if isinstance(title, str) and title:
-        title = inline_text(title)
+    if title := _session_title(session):
         if len(title) > _TITLE_PREVIEW_CHARS:
             title = title[:_TITLE_PREVIEW_CHARS] + "..."
         fields.append(f"title={json.dumps(title, ensure_ascii=False)}")
