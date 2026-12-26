@@ -107,6 +107,7 @@ from server.rpc.validation import (
     _optional_bool,
     _optional_string,
     _reject_unsupported,
+    _required_order_revision,
     _required_string,
     _validate_string_list,
     rpc_request_fields,
@@ -329,16 +330,7 @@ async def _reorder_projects(state: Any, params: JsonObject) -> JsonObject:
     """
     _reject_unsupported(params, rpc_request_fields("project.reorder"), "project.reorder")
     project_ids = _validate_string_list("project_ids", params.get("project_ids"))
-    expected_revision = params.get("expected_revision")
-    if (
-        isinstance(expected_revision, bool)
-        or not isinstance(expected_revision, int)
-        or expected_revision < 0
-    ):
-        raise RpcError(
-            RPC_ERROR_INVALID_REQUEST,
-            "params.expected_revision must be a non-negative integer",
-        )
+    expected_revision = _required_order_revision(params)
     try:
         listing = await _PROJECT_ORDER.run(
             _projects(state).reorder, project_ids, expected_revision=expected_revision

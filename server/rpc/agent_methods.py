@@ -83,6 +83,7 @@ from server.rpc.validation import (
     _ensure_model_connection_supported,
     _optional_bool,
     _reject_unsupported,
+    _required_order_revision,
     _required_string,
     _validate_string_list,
     rpc_request_fields,
@@ -114,16 +115,7 @@ async def _list_agents(state: Any, params: JsonObject) -> JsonObject:
 async def _reorder_agents(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("agent.reorder"), "agent.reorder")
     agent_ids = _validate_string_list("agent_ids", params.get("agent_ids"))
-    expected_revision = params.get("expected_revision")
-    if (
-        isinstance(expected_revision, bool)
-        or not isinstance(expected_revision, int)
-        or expected_revision < 0
-    ):
-        raise RpcError(
-            RPC_ERROR_INVALID_REQUEST,
-            "params.expected_revision must be a non-negative integer",
-        )
+    expected_revision = _required_order_revision(params)
 
     try:
         async with _agent_reference_lock(state):

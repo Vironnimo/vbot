@@ -304,6 +304,37 @@ def _required_bool(params: JsonObject, key: str) -> bool:
     return value
 
 
+def _required_order_revision(params: JsonObject) -> int:
+    expected_revision = params.get("expected_revision")
+    if (
+        isinstance(expected_revision, bool)
+        or not isinstance(expected_revision, int)
+        or expected_revision < 0
+    ):
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST,
+            "params.expected_revision must be a non-negative integer",
+        )
+    return expected_revision
+
+
+def _required_revision_ids(params: JsonObject) -> list[int]:
+    revision_ids = params.get("revisions")
+    if (
+        not isinstance(revision_ids, list)
+        or not revision_ids
+        or any(
+            isinstance(item, bool) or not isinstance(item, int) or item <= 0
+            for item in revision_ids
+        )
+    ):
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST,
+            "params.revisions must be a non-empty list of positive integers",
+        )
+    return revision_ids
+
+
 def _required_string_list(params: JsonObject, key: str) -> list[str]:
     value = params.get(key)
     if not isinstance(value, list):
