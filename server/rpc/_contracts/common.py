@@ -35,6 +35,10 @@ def string(description: str = "") -> JsonObject:
     return result
 
 
+def nonempty(description: str = "") -> JsonObject:
+    return {**string(description), "minLength": 1}
+
+
 def boolean(description: str = "") -> JsonObject:
     result: JsonObject = {"type": "boolean"}
     if description:
