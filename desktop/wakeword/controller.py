@@ -64,6 +64,7 @@ if TYPE_CHECKING:
         CommandOutcome,
         RecordingResult,
     )
+    from desktop.wakeword.config import ServerVoiceProfile
     from desktop.wakeword.detection import Detection
 
 logger = logging.getLogger("vbot.desktop.wakeword.controller")
@@ -124,9 +125,9 @@ class VoiceController:
         self._lock = threading.Lock()
 
         self._destination = SpeechDestination(server_url, own_server)
+        self._server_url = _normalized_url(server_url)
         self._config = self._read_config()
         self._catalog.adopt_existing_models(self._config.selected_model_ids)
-        self._server_url = _normalized_url(server_url)
         self._listeners = listener.ListenerFactory(
             microphone,
             self._catalog,
@@ -261,7 +262,9 @@ class VoiceController:
         return self._parse_config(section)
 
     def _parse_config(self, section: dict[str, Any]) -> VoiceConfig:
-        return parse_voice_config({**section, "enabled": self._destination.enabled(section)})
+        return parse_voice_config(
+            {**section, "enabled": self._destination.enabled(section)}, server_url=self._server_url
+        )
 
     def set_enabled(self, enabled: object) -> dict[str, Any]:
         """Persist and apply the enable switch; returns ``{enabled, error_code}``.
@@ -289,7 +292,7 @@ class VoiceController:
     def update_config(self, changes: object) -> dict[str, Any]:
         """Validate, persist and apply one partial config change; returns the status."""
         with self._mutation_lock:
-            self._update_config_locked(changes)
+            self._update_config_locked(lambda _raw: changes)
         return self.status()
 
     def shared_routing(self, origin: str, update: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -299,19 +302,31 @@ class VoiceController:
                 raise VoiceConfigError("Desktop Voice is no longer connected to this server.")
             if update is None:
                 return routing_status(self.status())
-            previous = self._config.profile_for(self._server_url)
-            self._update_config_locked(routing_changes(self._config, self._server_url, update))
+
+            previous: ServerVoiceProfile
+
+            def changes(raw: dict[str, Any]) -> dict[str, Any]:
+                # The stored action may have changed since the listener loaded it.
+                nonlocal previous
+                config = parse_voice_config(raw, server_url=self._server_url)
+                previous = config.profile_for(self._server_url)
+                return routing_changes(config, self._server_url, update)
+
+            self._update_config_locked(changes)
             return {
                 **routing_status(self.status()),
                 "changed": previous != self._config.profile_for(self._server_url),
             }
 
-    def _update_config_locked(self, changes: object) -> None:
+    def _update_config_locked(self, changes: Callable[[dict[str, Any]], object]) -> None:
         known_models = self._refresh_labels()
         section = desktop_settings.update_section(
             desktop_settings.WAKEWORD_KEY,
             lambda raw: apply_voice_changes(
-                raw, changes, server_url=self._server_url, known_model_ids=known_models.__contains__
+                raw,
+                changes(raw),
+                server_url=self._server_url,
+                known_model_ids=known_models.__contains__,
             ),
             self._settings_path,
         )

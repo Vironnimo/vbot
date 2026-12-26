@@ -319,7 +319,7 @@ def voice_limits() -> dict[str, Any]:
 # -- Tolerant parsing ----------------------------------------------------------
 
 
-def parse_voice_config(raw: object) -> VoiceConfig:
+def parse_voice_config(raw: object, *, server_url: str = "") -> VoiceConfig:
     """Build a :class:`VoiceConfig` from the stored section, never raising.
 
     A missing or non-object section yields the defaults. Each malformed field
@@ -328,8 +328,12 @@ def parse_voice_config(raw: object) -> VoiceConfig:
     phrases; malformed sensitivities, profiles and phrase actions are dropped
     entry by entry. Unknown keys are ignored; the retired ``model_actions`` is
     carried over into the stored profiles first (see the module docstring).
+    With no profiles yet, preview what the first write for ``server_url``
+    would inherit without creating a stored profile.
     """
     section = _writable_section(raw)
+    if _KEY_RETIRED_MODEL_ACTIONS in section and (key := canonical_profile_key(server_url)):
+        _writable_profile(section, key)
     enabled = section.get(_KEY_ENABLED)
     model_ids = _parse_active_model_ids(section.get(_KEY_ACTIVE_MODEL_IDS))
     if model_ids is None:
