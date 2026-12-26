@@ -128,6 +128,8 @@ Report-wide rules:
 
 `StatisticsView.svelte` asks `statistics.report` per tab for only that tab's sections, with `since` from the selected range (calendar days start at midnight in the zone, 24 hours is rolling; all time sends no `since`) and the Settings time zone as `timezone`: Overview -> `overview` plus a second report of `activity` for its activity hero (all-time except in the measurement period), Costs & tokens -> `usage`, Runs -> `runs`, Tools & skills -> `tools` + `skills`, Extensions -> `extensions`, Diagnostics -> `diagnostics`; Limits asks no report. The Extensions tab shows only when that range's `extensions` section lists an Extension; it is asked after the shown tab settles. The `compactions` place opens Diagnostics. Report cache, panels and presentation: `webui/source-map.md`, `webui/design.md`.
 
+`LimitHistory.svelte` and `RunTable.svelte` share Run status labels and badge variants from `lib/statisticsView.js`. The `running` status is informational and unknown statuses keep their raw label on a neutral badge. Limit history overrides only `cancelled` to show a warning.
+
 The activity calendar ends on the report's `generated_at` date in the Settings time zone, the same date used for streaks. A listed day can have a charge without Runs or tokens. An absent day has no activity.
 
 The Costs & tokens tab requests the `usage` section with `usage_detail: "summary"`, which skips the recent-call query. Opening its Recent calls disclosure requests only `usage.recent_calls` with `usage_detail: "calls"`. It uses the displayed summary's effective start and measurement selection even across a change of day or hour. The report cache keys those projections independently. Default requests continue to include both.

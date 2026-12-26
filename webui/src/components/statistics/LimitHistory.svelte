@@ -15,12 +15,14 @@
     getProviderUsageHistory,
     getStatisticsRunActivity,
   } from '$lib/api.js';
-  import { activeLocaleTag, t, tOr } from '$lib/i18n.js';
+  import { activeLocaleTag, t } from '$lib/i18n.js';
   import {
     formatDateTime,
     formatDurationMs,
     formatInteger,
     formatTokensExact,
+    runStatusLabel,
+    runStatusVariant,
     sessionTooltip,
   } from '$lib/statisticsView.js';
   import {
@@ -268,19 +270,6 @@
       : interval.delta > 0
         ? 'warn'
         : 'neutral';
-  }
-
-  function runStatusVariant(status) {
-    if (status === 'failed') {
-      return 'error';
-    }
-    if (status === 'cancelled') {
-      return 'warn';
-    }
-    if (status === 'interrupted') {
-      return 'warn';
-    }
-    return 'success';
   }
 
   function slotTabIndex(seriesKey, position, count) {
@@ -631,8 +620,12 @@
                             >{run.session_title ?? run.session_id}</span
                           >
                         </div>
-                        <Badge variant={runStatusVariant(run.status)}>
-                          {tOr(`statistics.status.${run.status}`, run.status)}
+                        <Badge
+                          variant={run.status === 'cancelled'
+                            ? 'warn'
+                            : runStatusVariant(run.status)}
+                        >
+                          {runStatusLabel(run.status)}
                         </Badge>
                       </div>
                       <div class="limit-run__meta">

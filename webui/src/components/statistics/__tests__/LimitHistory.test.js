@@ -134,6 +134,16 @@ describe('LimitHistory', () => {
           estimated_input_tokens: 5,
           estimated_output_tokens: 2,
         },
+        ...['running', 'cancelled', 'future-status'].map((status) => ({
+          agent_id: 'main',
+          session_id: `s-${status}`,
+          run_id: `run-${status}`,
+          status,
+          started_at: '2026-07-25T10:20:00+00:00',
+          duration_ms: status === 'running' ? null : 1000,
+          models: [],
+          tool_calls: 0,
+        })),
       ]),
     );
 
@@ -149,9 +159,17 @@ describe('LimitHistory', () => {
     expect(document.querySelector('.limit-run__tokens').textContent).toContain(
       '127',
     );
-    expect(document.querySelector('.limit-run__head').textContent).toContain(
-      'Completed',
-    );
+    const badges = document.querySelectorAll('.limit-run__head .badge');
+    expect([...badges].map((badge) => badge.textContent.trim())).toEqual([
+      t('statistics.status.completed'),
+      t('statistics.status.running'),
+      t('statistics.status.cancelled'),
+      'future-status',
+    ]);
+    expect(badges[0].classList).toContain('badge--success');
+    expect(badges[1].classList).toContain('badge--info');
+    expect(badges[2].classList).toContain('badge--warn');
+    expect(badges[3].classList).toContain('badge--neutral');
 
     // Every snapshot is a focusable slot; the trace keeps one Tab stop, on
     // the latest snapshot, and arrow keys move it between snapshots.
