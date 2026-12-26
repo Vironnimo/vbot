@@ -32,6 +32,7 @@ from core.skills.skills import (
     SkillMetadata,
     SkillRegistry,
 )
+from core.statistics.skills import SkillActivationUse
 from core.tools import ToolContext
 from core.utils.config import Config
 from server.events import ServerEventBus
@@ -1249,6 +1250,40 @@ def _write_skill_requiring(root: Path, name: str, dependency: str) -> None:
         }
     )
     (package / "SKILL.md").write_text(f"---\n{frontmatter}---\n", encoding="utf-8")
+
+
+def test_inventory_follows_the_activated_package_through_a_directory_link(
+    runtime: Runtime,
+) -> None:
+    # One document is offered through two sources. Its resolved folder also
+    # names an unrelated private package with a history record.
+    global_root = runtime.global_skills_dir
+    target = write_skill(global_root, "deploy", "Global.").rename(global_root / "my.package")
+    home = runtime.agent_skills_dir("main")
+    write_skill(home, "other", "Private.").rename(home / target.name)
+    link_directory(home / "deploy", target)
+    runtime.reload_skills()
+    activated = runtime.skills_for(None, "main").get("deploy").package_ref
+    assert activated == SkillPackageRef("agent", "deploy", "main")
+
+    async def usage(*, restored_names: frozenset[str]) -> list[SkillActivationUse]:
+        return [SkillActivationUse(1, "main", "deploy", "2026-09-01T10:00:00.000000Z", activated)]
+
+    state = SimpleNamespace(
+        runtime=runtime,
+        event_bus=ServerEventBus(),
+        statistics_service=SimpleNamespace(skill_package_usage_async=usage),
+    )
+    inventory = asyncio.run(call_rpc(skill_methods.method_handlers(), "skill.inventory", state, {}))
+    entries = {(entry["name"], entry["owner_id"]): entry for entry in inventory["skills"]}
+    private = entries["deploy", "main"]
+    assert private["package"] == activated.to_dict()
+    assert private["uses"] == 1 and entries["deploy", None]["uses"] == 0
+    assert entries["other", "main"]["created_at"] is not None
+    assert private["created_at"] is None
+    [agent] = inventory["agents"]
+    grant = next(row for row in agent["skills"] if row["name"] == "deploy")
+    assert (grant["own"], grant["grant"], grant["package_id"]) == (True, "own", private["id"])
 
 
 def test_manager_projects_each_agents_effective_skill_access(

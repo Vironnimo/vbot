@@ -36,6 +36,9 @@ if TYPE_CHECKING:
     from core.skills.runtime import SkillRuntime, _ProjectSkillBundle
 
 
+type _PackageIds = dict[tuple[SkillPackageRef, str | None], str]
+
+
 class SkillInventory:
     def __init__(self, owner: SkillRuntime) -> None:
         self._owner = owner
@@ -391,7 +394,7 @@ class SkillInventory:
         records = self._home_records(agents)
         creations: dict[str, dict[str, Any]] = {}
         skills: list[dict[str, Any]] = []
-        package_ids: dict[tuple[Path, str | None], str] = {}
+        package_ids: _PackageIds = {}
         for skill, source, warnings, loadable in raw_entries:
             root, origin, owner_id = source.root, source.origin, source.owner_id
             if loadable:
@@ -416,18 +419,26 @@ class SkillInventory:
             shared_receivers = owner_shared.get(skill.name, frozenset())
             unconfirmed = policy.unconfirmed.get(owner_id, {}).get(skill.name) if owner_id else None
             entry_id = source.entry_id(skill.path, scan.path_key)
-            if loadable:
-                package_ids.setdefault((skill.path, source.project_id), entry_id)
+            # Activations and history follow the scanned package directory, even
+            # if resolving its document leads into a different package or home.
+            package = skill.package_ref
+            if package is None:
+                # Invalid entries have diagnostics but no registry identity.
+                package = source.package_ref(skill.path.parent.name) or SkillPackageRef(
+                    "folder",
+                    skill.path.parent.name,
+                    source.location or scan.path_key(root).as_posix(),
+                )
+            else:
+                if source.kind == "project" and source.location is not None:
+                    package = replace(package, location=source.location)
+                package_ids.setdefault((package, source.project_id), entry_id)
             editable_scope = (
                 (f"agent:{owner_id}" if owner_id else "global" if source.kind == "home" else None)
                 if loadable
                 else None
             )
-            record = (
-                records.get(editable_scope, {}).get(skill.path.parent.name)
-                if editable_scope
-                else None
-            )
+            record = records.get(editable_scope, {}).get(package.name) if editable_scope else None
             if record is not None and (record.recorded_creation or record.archived_periods):
                 creations[entry_id] = {
                     "created_at": record.created_at if record.recorded_creation else None,
@@ -435,11 +446,6 @@ class SkillInventory:
                     "session_generation_id": record.creation_session_generation_id,
                     "archived_periods": record.archived_periods,
                 }
-            # Policy entries use the visible name; usage must distinguish the
-            # concrete loaded directory even when frontmatter names collide.
-            package = source.package_ref(skill.path.parent.name) or SkillPackageRef(
-                "folder", skill.path.parent.name, source.location or scan.path_key(root).as_posix()
-            )
             skills.append(
                 {
                     "id": entry_id,
@@ -548,7 +554,7 @@ class SkillInventory:
     def _agent_skill_access(
         self,
         agent: Agent,
-        package_ids: dict[tuple[Path, str | None], str],
+        package_ids: _PackageIds,
         projects: dict[str, Project],
         bundles: dict[str, _ProjectSkillBundle],
         scan: SkillScan,
@@ -578,14 +584,14 @@ class SkillInventory:
             scan=scan,
             policy=policy,
         )
-        home = scan.path_key(self._owner.agent_skills_dir(agent.id))
         wildcard = WILDCARD_ALLOWLIST in agent.allowed_skills
         selected = set(agent.allowed_skills)
         excluded = set(agent.excluded_skills)
         skills: list[dict[str, Any]] = []
         for skill in registry.list_all():
-            path = skill.path
-            own = path.is_relative_to(home)
+            package = skill.package_ref
+            assert package is not None
+            own = package.source == "agent" and package.location == agent.id
             if own and skill.name not in excluded:
                 grant = "own"
             elif skill.name in registry.always_allowed:
@@ -603,7 +609,7 @@ class SkillInventory:
             skills.append(
                 {
                     "name": skill.name,
-                    "package_id": package_ids.get((path, project_id if in_project else None)),
+                    "package_id": package_ids.get((package, project_id if in_project else None)),
                     "own": own,
                     "grant": grant,
                     "available": availability.state == "available",
@@ -623,7 +629,7 @@ class SkillInventory:
     def _project_skill_access(
         self,
         project: Project,
-        package_ids: dict[tuple[Path, str | None], str],
+        package_ids: _PackageIds,
         bundle: _ProjectSkillBundle,
     ) -> dict[str, Any]:
         """Project one Project's own Skills and which ones are active."""
@@ -631,7 +637,9 @@ class SkillInventory:
         entries = [
             {
                 "name": skill.name,
-                "package_id": package_ids.get((skill.path, project.project_id)),
+                "package_id": package_ids.get((skill.package_ref, project.project_id))
+                if skill.package_ref is not None
+                else None,
                 "active": skill.name in active,
             }
             for skill in bundle.own_skills
