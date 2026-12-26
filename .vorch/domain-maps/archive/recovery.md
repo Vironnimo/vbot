@@ -1,6 +1,6 @@
 # Archive startup recovery
 
-Task-gated detail for `archive.md` -> Recovery: what `recover()` finds and does at startup, interrupted archive and restore states, and the provenance limits of restores. Source: `core/archive/_recovery.py`, `_restore.py`. Tests: `tests/core/archive/test_archive_recovery.py`, `test_archive_service.py`. Adoption of archived Sessions without an entry: `archive/legacy-adoption.md`.
+Task-gated detail for `archive.md` -> Recovery: what `recover()` finds and does at startup, interrupted archive and restore states, and the provenance limits of restores. Source: `core/archive/_recovery.py`, `_restore_recovery.py` and the shared follow-up in `_restore.py`. Tests: `tests/core/archive/test_archive_recovery.py`, `test_archive_service.py`. Adoption of archived Sessions without an entry: `archive/legacy-adoption.md`.
 
 ## Order and failure handling
 

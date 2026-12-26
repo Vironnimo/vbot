@@ -72,6 +72,8 @@ from core.tools.terminal_manager import TerminalOwner
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
 
+from . import _restore_plan
+
 if TYPE_CHECKING:
     from core.agents import AgentStore
     from core.automation import AutomationReferences
@@ -634,7 +636,7 @@ class ArchiveService:
     async def restore_check(self, entry_id: str, *, target_id: str | None = None) -> RestoreCheck:
         """What a restore would meet: every blocker and warning at once; changes nothing."""
         return await self._services.sessions.run_async(
-            _restore.check, self._services, entry_id, target_id
+            _restore_plan.check, self._services, entry_id, target_id
         )
 
     async def restore(
@@ -892,7 +894,7 @@ class ArchiveService:
         resolved = [entry for entry in found_entries.values() if entry is not None]
         for entry in resolved:
             if entry.state not in (ARCHIVE_STATE_ARCHIVED, ARCHIVE_STATE_PURGING):
-                raise _restore.busy_error(entry)
+                raise _restore_plan.busy_error(entry)
         return resolved, ()
 
     # -- Reads -------------------------------------------------------------------

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from core.agents import AGENT_FORMAT_VERSION
-from core.archive import _purge, _restore, _retention
+from core.archive import _purge, _retention
 from core.archive._operations import private_agent_facts, stored_path
 from core.archive._types import ArchiveEntryDetail, ArchiveListing, ArchivePage
 from core.archive.errors import ArchiveRetentionUnknownError
@@ -26,6 +26,8 @@ from core.sessions import (
     ArchiveEntryNotFoundError,
 )
 from core.utils.file_status import exists_strict, is_dir_strict
+
+from . import _restore_plan
 
 if TYPE_CHECKING:
     from core.archive.archive import ArchiveServices
@@ -97,7 +99,7 @@ def show(
         retention_unknown=unknown,
         sessions=ledger.members(entry.entry_key, limit=session_limit, offset=session_offset),
         files=files,
-        restore=_restore.check(services, entry_id, None),
+        restore=_restore_plan.check(services, entry_id, None),
         user_folders=_purge.user_folder_trees(entry),
         external_workspace=external_workspace,
         restores_access=_restores_session_access(services, entry),
@@ -136,7 +138,7 @@ def listing(
         reason,
         _retention.purge_at(entry, retention_days),
         _purge.may_hold_user_folders(entry),
-        _restore.accepts_target_id(entry),
+        _restore_plan.accepts_target_id(entry),
         tuple(members or ()),
     )
 
@@ -152,7 +154,7 @@ def _not_restorable_reason(
     services: ArchiveServices, entry: ArchiveEntry, members: list[dict[str, Any]] | None
 ) -> str | None:
     """Why a list already knows an entry cannot be restored, from cheap facts only."""
-    if entry.kind not in _restore.RESTORABLE_KINDS:
+    if entry.kind not in _restore_plan.RESTORABLE_KINDS:
         return "kind_not_restorable"
     if entry.state != ARCHIVE_STATE_ARCHIVED:
         return "entry_busy"
