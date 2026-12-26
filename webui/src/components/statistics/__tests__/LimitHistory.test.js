@@ -214,7 +214,8 @@ describe('LimitHistory', () => {
     expect(runs()).toHaveLength(12);
   });
 
-  it('deletes the history only after confirmation', async () => {
+  it('keeps deletion failures across refreshes and retries only on confirmation', async () => {
+    vi.useFakeTimers();
     rpcMock.mockImplementation(routeHistory([]));
 
     mountedComponent = mount(LimitHistory, { target: document.body });
@@ -227,12 +228,67 @@ describe('LimitHistory', () => {
     expect(document.querySelector('[role="dialog"]')).toBeTruthy();
     expect(clearCalls()).toBe(0);
 
-    buttonsLabelled(t('statistics.limits.deleteHistoryConfirm')).at(-1).click();
+    const confirm = buttonsLabelled(
+      t('statistics.limits.deleteHistoryConfirm'),
+    ).at(-1);
+    const deletion = Promise.withResolvers();
+    const refresh = Promise.withResolvers();
+    rpcMock
+      .mockReturnValueOnce(deletion.promise)
+      .mockReturnValueOnce(refresh.promise);
+    confirm.click();
+    flushSync();
+    expect(confirm.disabled).toBe(true);
+    expect(buttonsLabelled(t('common.cancel'))[0].disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    deletion.reject(new Error('delete-failure-sentinel'));
+    const error = () =>
+      document.querySelector('[role="dialog"] [role="alert"]');
+    await waitForCondition(error);
+    expect(error().textContent).toContain('delete-failure-sentinel');
+    expect(buttonsLabelled(t('common.retry'))).toHaveLength(0);
+
+    refresh.reject(new Error('read-failure-sentinel'));
+    await waitForCondition(() =>
+      document.body.textContent.includes('read-failure-sentinel'),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    flushSync();
+    expect(document.body.textContent).not.toContain('read-failure-sentinel');
+    expect(error().textContent).toContain('delete-failure-sentinel');
+    expect(clearCalls()).toBe(1);
+
+    confirm.click();
     await waitForCondition(() =>
       document.querySelector('.limit-history > .empty-state'),
     );
-    expect(clearCalls()).toBe(1);
+    expect(clearCalls()).toBe(2);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.querySelectorAll('.limit-trace')).toHaveLength(0);
+  });
+
+  it('dismisses a failed deletion on cancel and keeps the history', async () => {
+    rpcMock.mockImplementation(routeHistory([]));
+    mountedComponent = mount(LimitHistory, { target: document.body });
+    await waitForCondition(() =>
+      document.querySelector('.limit-activity .empty-state'),
+    );
+    const open = buttonsLabelled(t('statistics.limits.deleteHistory'))[0];
+    open.click();
+    flushSync();
+    rpcMock.mockRejectedValueOnce(new Error('delete-failure-sentinel'));
+    buttonsLabelled(t('statistics.limits.deleteHistoryConfirm')).at(-1).click();
+    await waitForCondition(() =>
+      document.querySelector('[role="dialog"] [role="alert"]'),
+    );
+    buttonsLabelled(t('common.cancel'))[0].click();
+    flushSync();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.querySelector('.limit-trace')).toBeTruthy();
+    open.click();
+    flushSync();
+    expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeNull();
+    expect(clearCalls()).toBe(1);
   });
 
   it('shows a baseline empty state before the first snapshot exists', async () => {

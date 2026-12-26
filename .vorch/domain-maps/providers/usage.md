@@ -41,7 +41,7 @@ Schema (Generation 1, `core/providers/usage_history.py`): `usage_samples` (AUTOI
 
 All store I/O runs on the database's worker pool, off the Event Loop. The sampler's `DatabaseError` and invalid-sample failures log a warning and skip that attempt. `provider.usage_history` accepts an inclusive optional `{since?, until?}` ISO-8601 window and returns samples oldest first. The RPC uses `parse_schedule_datetime` and rejects malformed offsets and bounds outside the representable UTC range with `invalid_request`.
 
-`provider.usage_history.clear` deletes every sample in one transaction and returns `{deleted_samples}`. The database file itself always remains. The WebUI places an explicit confirmation in front of that destructive RPC. The CLI is `provider history list|clear --yes`.
+`provider.usage_history.clear` deletes every sample in one transaction and returns `{deleted_samples}`. The database file itself always remains. The WebUI keeps the confirmation dialog locked during deletion. A failure stays there until cancellation or explicit reconfirmation. History refreshes and read retries never dismiss or retry a failed deletion. The CLI is `provider history list|clear --yes`.
 
 ## Concurrency, cache, and failures
 

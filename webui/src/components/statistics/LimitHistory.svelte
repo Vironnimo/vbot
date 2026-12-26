@@ -57,11 +57,12 @@
   let activityLoading = $state(false);
   let activityError = $state('');
   let clearConfirmOpen = $state(false);
+  let clearing = $state(false);
+  let clearError = $state('');
   let showAllRuns = $state(false);
   // Per trace, the snapshot slot that takes the Tab stop (the latest by
   // default); arrow keys move between the snapshots of one trace.
   let activeSlots = $state({});
-  let clearing = $state(false);
   let pageVisible = $state(true);
   let destroyed = false;
   let historyGeneration = 0;
@@ -189,15 +190,16 @@
   }
 
   async function clearHistory() {
-    clearConfirmOpen = false;
+    if (clearing) return;
     clearing = true;
-    historyError = '';
+    clearError = '';
     historyNotice = '';
     try {
       const result = await clearProviderUsageHistory();
       if (destroyed) {
         return;
       }
+      clearConfirmOpen = false;
       historyGeneration += 1;
       activityGeneration += 1;
       historyLoading = false;
@@ -213,7 +215,7 @@
       });
     } catch (error) {
       if (!destroyed) {
-        historyError = errorMessageText(
+        clearError = errorMessageText(
           error,
           t('statistics.limits.historyClearError'),
         );
@@ -695,7 +697,6 @@
       disabledReason={historySummary.samples === 0
         ? t('statistics.limits.noHistoryToDelete')
         : ''}
-      loading={clearing}
       onClick={() => (clearConfirmOpen = true)}
     >
       {t('statistics.limits.deleteHistory')}
@@ -708,7 +709,12 @@
     title={t('statistics.limits.deleteHistoryTitle')}
     body={t('statistics.limits.deleteHistoryBody')}
     confirmLabel={t('statistics.limits.deleteHistoryConfirm')}
+    busy={clearing}
+    error={clearError}
     onConfirm={clearHistory}
-    onCancel={() => (clearConfirmOpen = false)}
+    onCancel={() => {
+      clearConfirmOpen = false;
+      clearError = '';
+    }}
   />
 {/if}
