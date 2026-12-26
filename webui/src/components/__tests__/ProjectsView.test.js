@@ -764,8 +764,10 @@ describe('ProjectsView Project settings', () => {
         if (!method.startsWith('memory.')) return catalogs(method, params);
         expect(params.project_id).toBe('demo');
         expect(params).not.toHaveProperty('agent_id');
-        if (method === 'memory.list' && deferMemoryRead)
+        if (method === 'memory.list' && deferMemoryRead) {
+          deferMemoryRead = false;
           return refreshing.promise;
+        }
         if (method === 'memory.add')
           entries = [
             ...entries,
@@ -783,11 +785,13 @@ describe('ProjectsView Project settings', () => {
         if (method === 'memory.remove')
           entries = entries.filter((entry) => entry.id !== params.entry_id);
         if (method === 'memory.revert') {
-          if (refreshOutcome === 'late success') await reverting.promise;
           scopeVersion = 'after-revert';
           entries = entries.filter((entry) => entry.id !== 2);
           if (refreshOutcome === 'early failure')
             return { project_id: 'demo', refresh_required: true };
+          const result = response();
+          await reverting.promise;
+          return result;
         }
         if (method === 'memory.history')
           return {
@@ -901,7 +905,6 @@ describe('ProjectsView Project settings', () => {
         scope.textContent.includes('Agree on rollout before deployment.'),
       );
       if (refreshOutcome === 'late success') refreshing.resolve(staleResponse);
-      deferMemoryRead = false;
       await refreshing.promise.catch(() => {});
       await wait(0);
       flushSync();
@@ -940,7 +943,15 @@ describe('ProjectsView Project settings', () => {
         expect(row.textContent).toContain(t('memory.history.ambiguousId'));
         expect(row.querySelector('button')).toBeNull();
       }
-      buttonWithTextContent(t('memory.history.revert')).click();
+      const revert = buttonWithTextContent(t('memory.history.revert'));
+      add.value = 'Unsubmitted entry';
+      add.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      expect(revert.disabled).toBe(true);
+      add.value = '';
+      add.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      revert.click();
       flushSync();
       confirmDialog(t('memory.history.revert'));
       if (refreshOutcome === 'late success') {
@@ -948,8 +959,16 @@ describe('ProjectsView Project settings', () => {
         manage.click();
         flushSync();
         expect(document.querySelector('.memory-history')).toBeNull();
+        // Another writer changed the remaining entry after the revert
+        // committed. Reopening reads that change before the reply arrives.
+        scopeVersion = 'after-external-edit';
+        entries = [{ ...entries[0], content: 'External edit after revert.' }];
+        const readsBeforeReopen = rpcCalls('memory.list');
         manage.click();
         flushSync();
+        await waitForCondition(
+          () => rpcCalls('memory.list') > readsBeforeReopen,
+        );
         const reopened = document.querySelector('.agents-view__memory-scope');
         expect(buttonWithTextContent(t('common.edit'), reopened).disabled).toBe(
           true,
@@ -966,7 +985,11 @@ describe('ProjectsView Project settings', () => {
       }
       await waitForCondition(
         () =>
-          document.querySelectorAll('.agents-view__memory-entry').length === 1,
+          document.querySelectorAll('.agents-view__memory-entry').length ===
+            1 &&
+          document
+            .querySelector('.agents-view__memory-entry-content')
+            ?.textContent.includes(entries[0].content),
       );
       scope = document.querySelector('.agents-view__memory-scope');
       expect(buttonWithTextContent(t('common.edit'), scope).disabled).toBe(
@@ -977,10 +1000,6 @@ describe('ProjectsView Project settings', () => {
         project_id: 'demo',
         revisions: [2],
       });
-      expect(scope.textContent).toContain(
-        'Agree on rollout before deployment.',
-      );
-
       buttonWithTextContent(t('common.delete'), scope).click();
       flushSync();
       confirmDialog(t('memory.deleteConfirmAction'));
@@ -991,7 +1010,7 @@ describe('ProjectsView Project settings', () => {
         project_id: 'demo',
         scope: 'project',
         entry_id: 1,
-        expected_scope_version: 'after-revert',
+        expected_scope_version: scopeVersion,
       });
       expect(onToast.mock.calls.map(([toast]) => toast)).toEqual([
         { title: t('memory.updated'), variant: 'success' },
