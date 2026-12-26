@@ -65,6 +65,9 @@ CLIENT_PAGE_INVALIDATION_REASONS = frozenset(
 )
 MAX_CLIENT_REPORT_NAMES = 200
 MAX_CLIENT_REPORT_AMOUNT = 1_000_000
+# JavaScript's safe integer range in milliseconds leaves ample room to sum
+# up to a million readings per report and accumulate them across reports.
+MAX_CLIENT_DURATION_MS = (1 << 53) - 1
 CLIENT_REPORTS_PER_MINUTE = 60
 _MAX_SKIPPED_NAMES = 20
 
@@ -203,10 +206,13 @@ def _client_report(state: Any, params: JsonObject) -> JsonObject:
             accepted += 1
         else:
             skipped.append(name)
+    invalidations = 0
     for name, amount in parsed_counters.items():
         if _known_client_counter(name):
             count(name, amount)
             accepted += 1
+            if name.startswith(CLIENT_INVALIDATIONS_PREFIX):
+                invalidations += amount
         else:
             skipped.append(name)
     rpc = parsed_histograms.get("webui.rpc")
@@ -218,11 +224,7 @@ def _client_report(state: Any, params: JsonObject) -> JsonObject:
             "rpcs": rpc.count if rpc else 0,
             "long_tasks": long_tasks.count if long_tasks else 0,
             "long_task_max_ms": long_tasks.max_ms if long_tasks else 0,
-            "invalidations": sum(
-                amount
-                for name, amount in parsed_counters.items()
-                if name.startswith(CLIENT_INVALIDATIONS_PREFIX)
-            ),
+            "invalidations": invalidations,
         },
     )
     # Unknown names come from a newer or older WebUI; the rest still counts.
@@ -258,6 +260,10 @@ def _client_histogram(name: str, value: Any) -> ExternalHistogram:
     durations = [value[key] for key in ("sum_ms", "min_ms", "max_ms")]
     if not all(_finite_number(duration) for duration in durations):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, f"{name} durations must be finite numbers")
+    if value["max_ms"] > MAX_CLIENT_DURATION_MS:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, f"{name}.max_ms must not exceed {MAX_CLIENT_DURATION_MS}"
+        )
     raw_buckets = value["buckets"]
     if not isinstance(raw_buckets, dict):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, f"{name}.buckets must be an object")

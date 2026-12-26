@@ -131,7 +131,7 @@ def test_event_buffer_is_bounded_and_marks_truncation() -> None:
                 span, start, start + 0.01, name="w", category="worker", args=None, keep=True
             )
         recording.counter("level", index, f"counter-{index}", start)
-        recording.add_instant(f"event-{index}", start, name="event", category="test", args=None)
+        recording.count("event", 1, f"event-{index}", start, category="test", args=None)
         recording.add_stall({"duration_ms": 300}, start, f"stall-{index}")
         recording.observe("test.kept", 1)
 
@@ -145,6 +145,7 @@ def test_event_buffer_is_bounded_and_marks_truncation() -> None:
     assert len(recording._tracks) <= 3
     assert sum(len(track.lanes) for track in recording._tracks.values()) <= 3
     assert recording.summary()["metrics"]["test.kept"]["count"] == 10
+    assert recording.summary()["counters"] == {"event": 10}
 
 
 def test_gauges_emit_counters_and_keep_window_maxima(tmp_path: Path) -> None:
@@ -155,11 +156,14 @@ def test_gauges_emit_counters_and_keep_window_maxima(tmp_path: Path) -> None:
     recording.counter("event_loop.lag", 3.5, "runtime", 100.4)
     recording.observe("rpc.chat.send", 12.0)
 
-    recording.close(101.0, "requested")
+    recording.close(101.000123, "requested")
     result = write_recording(recording, tmp_path, keep=20)
     events = json.loads(Path(result["trace_path"]).read_bytes())["traceEvents"]
     summary = result["summary"]
 
+    document = json.loads((tmp_path / f"{recording.recording_id}{SUMMARY_SUFFIX}").read_bytes())
+    assert document["stopped_at"] == "2026-09-24T12:00:01.000123+00:00"
+    assert document["duration_seconds"] == 1.0
     assert [event["args"]["value"] for event in events if event["ph"] == "C"] == [2, 5, 1, 3.5]
     assert summary["gauges_max"] == {"runs.active": 5}
     assert summary["metrics"]["rpc.chat.send"]["count"] == 1
@@ -273,6 +277,13 @@ def test_listing_returns_complete_recordings_newest_first(
         invalid.read_text(encoding="utf-8").replace("+00:00", "+01:72"), encoding="utf-8"
     )
     (tmp_path / f"perf_000000000006{TRACE_SUFFIX}").write_text("{}", encoding="utf-8")
+    overflow = _write_summary(tmp_path, "perf_000000000007", 7)
+    overflow.write_text(
+        overflow.read_text(encoding="utf-8").replace("60.0", "1e400"), encoding="utf-8"
+    )
+    (tmp_path / f"perf_000000000007{TRACE_SUFFIX}").write_text("{}", encoding="utf-8")
+    # An orphan can have a file time outside the Windows C runtime's range.
+    monkeypatch.setattr("core.performance._recording._mtime_ns", lambda _: -(10**19))
     bad_summary = tmp_path / f"perf_000000000005{SUMMARY_SUFFIX}"
     bad_summary.write_text("decoder-limit", encoding="utf-8")
     load = json.loads
@@ -340,6 +351,18 @@ def test_pruning_keeps_the_newest_recordings_by_start_and_spares_unfinished_writ
     assert [entry["recording_id"] for entry in list_recordings(tmp_path, limit=10)] == [
         "perf_000000000003",
         "perf_000000000002",
+    ]
+
+    # Even after a backwards clock jump, stop must return a usable trace path.
+    recording = _recording()
+    recording.started_at = datetime(2026, 8, 1, tzinfo=UTC)
+    recording.close(101.0, "requested")
+    # One slot still belongs to the unfinished trace from October.
+    result = write_recording(recording, tmp_path, keep=3)
+    assert Path(result["trace_path"]).is_file()
+    assert [entry["recording_id"] for entry in list_recordings(tmp_path, limit=10)] == [
+        "perf_000000000003",
+        recording.recording_id,
     ]
 
 

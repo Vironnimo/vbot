@@ -150,6 +150,7 @@ async def test_history_selects_windows_by_time_and_name_and_skips_torn_lines(
         handle.write(b"decoder-limit\n")
         invalid = {**_window(DAY), "started_at": "2026-09-20T10:10:00+01:72"}
         handle.write(json.dumps(invalid).encode() + b"\n")
+        handle.write(json.dumps(_window(DAY, gauges={"a": float("inf")})).encode() + b"\n")
         handle.write(b'{"started_at": "2026-09-20T10:10:00+00:00", "torn": "\xe2\x80')
     load = json.loads
 
