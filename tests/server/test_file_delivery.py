@@ -10,6 +10,7 @@ import re
 import threading
 from collections.abc import MutableMapping
 from compression import zstd
+from contextlib import closing
 from datetime import UTC, datetime
 from html import unescape
 from pathlib import Path
@@ -118,8 +119,12 @@ def test_capability_binding_is_recipient_specific_and_cannot_transfer_or_extend(
     assert first["preview"]["token"] in first["preview"]["url"]
     assert first["page"]["token"] in first["page"]["url"]
     assert delivery.resolve_token(first["file"].removeprefix(FILE_URL_PREFIX)) is not None
-    assert delivery.preview_file(first["preview"]["token"], "index.html").path == entry
-    assert delivery.extension_page_asset(first["page"]["token"], "index.html")[1].path == entry
+    with closing(
+        delivery.open_preview_file(first["preview"]["token"], "index.html")
+    ) as opened_preview:
+        assert opened_preview.presentation.path == entry
+    with closing(delivery.open_extension_asset(first["page"]["token"], "index.html")) as asset:
+        assert asset.presentation.path == entry
     wrong_domain = first["preview"]["url"].replace("preview-assets", "files")
     assert delivery.access_claims(wrong_domain) is None
     assert delivery.access_claims(file_url) is None
@@ -453,7 +458,7 @@ def test_preview_changes_track_assets_additions_and_removal(tmp_path: Path) -> N
     (dependency / "index.js").write_text("private dependency sentinel")
     assert delivery.preview_revision(token) == preview["revision"]
     with pytest.raises(ValueError):
-        delivery.preview_file(token, "NODE_MODULES/index.js")
+        delivery.open_preview_file(token, "NODE_MODULES/index.js").close()
     asset = tmp_path / "style.css"
     asset.write_text("body {}")
     added = delivery.preview_revision(token)
@@ -498,7 +503,7 @@ def test_preview_rejects_traversal_private_and_unsupported_paths(
     delivery = FileDelivery()
     preview = delivery.open_preview(str(entry))
     with pytest.raises(ValueError):
-        delivery.preview_file(preview["token"], relative)
+        delivery.open_preview_file(preview["token"], relative).close()
 
 
 def test_preview_capabilities_cannot_be_replayed_as_file_tokens_or_after_restart(
@@ -537,7 +542,7 @@ def test_preview_rejects_symlink_escape_and_oversized_tree(
         pass
     else:
         with pytest.raises(ValueError):
-            delivery.preview_file(token, "escape.html")
+            delivery.open_preview_file(token, "escape.html").close()
     external_assets = tmp_path / "external"
     external_assets.mkdir()
     (external_assets / "style.css").write_text("external")
@@ -1415,14 +1420,15 @@ def test_extension_page_capability_is_epoch_bound_and_scopes_assets(tmp_path: Pa
     )
     assert page["url"].startswith(EXTENSION_ASSET_URL_PREFIX)
     token = page["token"]
-    claims, asset = delivery.extension_page_asset(token, "app.js")
+    claims = delivery.extension_page_claims(token)
     assert claims["extension"] == "fixture"
     assert claims["epoch"] == "epoch-1"
-    assert asset.path == root / "app.js"
+    with closing(delivery.open_extension_asset(token, "app.js")) as asset:
+        assert asset.presentation.path == root / "app.js"
     with pytest.raises(ValueError):
-        delivery.extension_page_asset(token, "../private.py")
+        delivery.open_extension_asset(token, "../private.py").close()
     with pytest.raises(ValueError):
-        delivery.extension_page_asset(token, "app.py")
+        delivery.open_extension_asset(token, "app.py").close()
     policy = delivery.extension_page_headers("http://localhost:8420/", token)[
         "Content-Security-Policy"
     ]
