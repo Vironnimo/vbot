@@ -86,12 +86,32 @@ WSL_BOOTSTRAP = (
     "rm -rf $cache/checkout; mkdir $cache/checkout; tar -x -C $cache/checkout; "
     "exec bash $cache/checkout/scripts/linux/push_tests.sh $cache/checkout"
 )
-# WSL can report a user-session startup timeout even though the user manager
-# becomes ready shortly afterwards. Wait for its bus before requesting a scope.
+# Include setup, every worker and their file cache in one budget. At 3 GiB
+# kill the whole scope so a retry cannot hide an OOM. No global WSL limit.
+WSL_SCOPE = (
+    "systemd-run",
+    "--user",
+    "--scope",
+    "--quiet",
+    "--property=MemoryHigh=2560M",
+    "--property=MemoryMax=3G",
+    "--property=MemorySwapMax=0",
+    "--property=OOMPolicy=kill",
+)
+# Allow a late user bus, then prove the same scope can actually start.
+# Keep the probe independent of the checkout, test cache and its lock.
+WSL_START_ATTEMPTS = 3
+WSL_START_TIMEOUT = 45
+WSL_IDLE_SECONDS = 25
+WSL_READY = "vbot-push-scope-ready"
 WSL_USER_READY = (
-    "for attempt in {1..150}; do "
-    "systemctl --user show-environment >/dev/null 2>&1 && exit 0; sleep 0.2; done; "
-    "echo linux tests: WSL systemd user manager did not become ready; exit 1"
+    "if [[ ! -d /run/systemd/system && $(</proc/1/comm) != systemd ]] "
+    "|| ! command -v systemd-run >/dev/null; then "
+    "echo linux tests: WSL 2 with systemd and systemd-run is required; exit 78; fi; "
+    "for attempt in {1..5}; do "
+    "systemctl --user show --property=Version >/dev/null 2>&1 && break; sleep 1; done; "
+    f"{' '.join(WSL_SCOPE)} echo {WSL_READY} && exit 0; "
+    "systemctl show user@$UID.service --property=ActiveState,SubState,Result; exit 1"
 )
 FLAKY_PREFIX = "flaky: "
 
@@ -117,7 +137,9 @@ def _git(root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+def _run(
+    command: list[str], cwd: Path, *, timeout: float | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run *command* with its output and errors in order in ``stdout``."""
     environment = {**os.environ, "NO_COLOR": "1"}
     # A local -k filter, --collect-only or a CI shard can all exit successfully
@@ -140,6 +162,7 @@ def _run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
             encoding="utf-8",
             errors="replace",
             env=environment,
+            timeout=timeout,
             check=False,
         )
     except OSError as exc:
@@ -245,6 +268,40 @@ def _pytest_step(checkout: Path, log: TextIO, python: str) -> Step:
     return Step("pytest", False, seconds, details, note)
 
 
+def _prepare_wsl_scope(wsl: str, checkout: Path, log: TextIO) -> str | None:
+    """Retry only the cold start. Never replay a test run or touch another session."""
+    command = [wsl, "--exec", "bash", "-c", WSL_USER_READY]
+    for attempt in range(1, WSL_START_ATTEMPTS + 1):
+        if attempt > 1:
+            # WSL can remember a failed login for this distribution's lifetime.
+            # Wait on Windows so an idle distribution can exit on its own.
+            print(
+                f"WSL user scope unavailable, retrying in {WSL_IDLE_SECONDS}s "
+                f"({attempt}/{WSL_START_ATTEMPTS})...",
+                flush=True,
+            )
+            time.sleep(WSL_IDLE_SECONDS)
+        start = time.monotonic()
+        try:
+            probe = _run(command, checkout, timeout=WSL_START_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            probe = subprocess.CompletedProcess(
+                command, 124, f"WSL startup timed out after {WSL_START_TIMEOUT}s"
+            )
+        output = probe.stdout.replace("\x00", "")
+        seconds = time.monotonic() - start
+        _log(log, f"WSL startup {attempt}", command, probe.returncode, seconds, output)
+        if probe.returncode == 0 and WSL_READY in output.splitlines():
+            return None
+        if probe.returncode in (78, 127):
+            return _excerpt(output)
+    return (
+        f"linux tests: WSL systemd user scope failed after {WSL_START_ATTEMPTS} attempts. "
+        "Check `systemctl --user status` and `systemctl status user@$UID.service` in WSL.\n"
+        + _excerpt(output)
+    )
+
+
 def _linux_pytest_step(checkout: Path, log: TextIO) -> Step:
     """Run the complete suite of *checkout*'s commit on Linux in WSL."""
     label = "linux pytest"
@@ -258,41 +315,15 @@ def _linux_pytest_step(checkout: Path, log: TextIO) -> Step:
             "WSL is not installed; the Linux tests need it. Install a distribution with "
             "python3, its venv module and systemd (`wsl --install -d Ubuntu`) and run again.",
         )
-    # Let WSL finish booting before connecting to its systemd user manager. On a
-    # cold start the first invocation can precede the user's D-Bus socket.
-    for boot_command in (
-        [wsl, "--exec", "true"],
-        [wsl, "--exec", "bash", "-c", WSL_USER_READY],
-    ):
-        boot = _run(boot_command, checkout)
-        boot.stdout = boot.stdout.replace("\x00", "")
-        if boot.stdout or boot.returncode:
-            _log(log, label, boot_command, boot.returncode, time.monotonic() - start, boot.stdout)
-        if boot.returncode:
-            return Step(label, False, time.monotonic() - start, _excerpt(boot.stdout))
     with tempfile.TemporaryDirectory() as temporary:
         archive = Path(temporary) / "commit.tar"
         packed = _git(checkout, "archive", "--format=tar", "-o", str(archive), "HEAD")
         if packed.returncode != 0:
             return Step(label, False, 0.0, f"git archive failed: {packed.stderr.strip()}")
-        # Include setup, every worker and their file cache in one budget. Reclaim
-        # cache above 2.5 GiB; at 3 GiB kill the whole scope rather than hiding an
-        # OOM behind the ordinary retry of failed tests. No global WSL limit.
-        command = [
-            wsl,
-            "--exec",
-            "systemd-run",
-            "--user",
-            "--scope",
-            "--quiet",
-            "--property=MemoryHigh=2560M",
-            "--property=MemoryMax=3G",
-            "--property=MemorySwapMax=0",
-            "--property=OOMPolicy=kill",
-            "bash",
-            "-c",
-            WSL_BOOTSTRAP,
-        ]
+        problem = _prepare_wsl_scope(wsl, checkout, log)
+        if problem is not None:
+            return Step(label, False, time.monotonic() - start, problem)
+        command = [wsl, "--exec", *WSL_SCOPE, "bash", "-c", WSL_BOOTSTRAP]
         with archive.open("rb") as stdin:
             try:
                 result = subprocess.run(
