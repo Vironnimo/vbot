@@ -436,6 +436,73 @@ describe('App', () => {
     expect(rpcMock).toHaveBeenCalledWith('setup.finish');
   });
 
+  it.each(['main menu', 'shared progress'])(
+    'saves Web Search edits before leaving the setup step via %s',
+    async (source) => {
+      const read = createOnboardingRpcMock();
+      let step = 'services';
+      const finish = Promise.withResolvers();
+      let count = 8;
+      let fail = true;
+      rpcMock.mockImplementation(async (method, params) => {
+        if (method === 'setup.get') return { ...(await read(method)), step };
+        if (method === 'setup.finish') await finish.promise;
+        if (method === 'managed_service.get')
+          return { available: false, state: 'idle' };
+        if (method === 'settings.update') {
+          if (fail) throw new Error('save-failure-sentinel');
+          count = params.web_search.default_count;
+        }
+        if (method === 'settings.get' || method === 'settings.update')
+          return {
+            ...(await read('settings.get')),
+            web_search: { default_count: count },
+          };
+        return read(method, params);
+      });
+      const handlers = mountApp();
+      const field = () =>
+        document.getElementById('settings-web-search-default-count');
+      await waitForCondition(() => expect(field()).toBeTruthy());
+      field().value = '16';
+      field().dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      if (source === 'main menu') sidebarNavButton('settings').click();
+      else {
+        step = 'provider';
+        handlers.onEvent({
+          type: 'resource_changed',
+          sequence: 1,
+          payload: { kind: 'setup' },
+        });
+      }
+      const retry = () =>
+        buttonWithText('[role="dialog"] button', t('common.retry'));
+      await waitForCondition(() => expect(retry()).toBeTruthy());
+      expect(field().value).toBe('16');
+      expect(rpcMock).not.toHaveBeenCalledWith('setup.finish');
+      fail = false;
+      retry().click();
+      if (source === 'main menu') {
+        await waitForCondition(() =>
+          expect(rpcMock).toHaveBeenCalledWith('setup.finish'),
+        );
+        expect(field().closest('.onboarding-panel').inert).toBe(true);
+        finish.resolve();
+      }
+      await waitForCondition(() => expect(field()).toBeNull());
+      expect(count).toBe(16);
+      if (source === 'main menu') {
+        expect(sidebarNavButton('settings').getAttribute('aria-current')).toBe(
+          'page',
+        );
+      } else {
+        expect(document.querySelector('.onboarding-catalog')).toBeTruthy();
+        expect(rpcMock).not.toHaveBeenCalledWith('setup.finish');
+      }
+    },
+  );
+
   it('opens an explicit setup link even after completion and consumes the link', async () => {
     rpcMock.mockImplementation(createOnboardingRpcMock({ connected: true }));
     window.history.replaceState(null, '', '/?setup=1');
@@ -974,7 +1041,14 @@ describe('App', () => {
     const agentReads = () =>
       rpcMock.mock.calls.filter(([method]) => method === 'agent.list').length;
     const agentReadsBeforeRecovery = agentReads();
-    subscribeServerEventsMock.mock.calls.at(-1)[0].onOpen();
+    const recovered = subscribeServerEventsMock.mock.calls.at(-1)[0];
+    recovered.onOpen();
+    flushSync();
+    expect(document.querySelector('.server-availability-notice')).toBe(
+      offlineNotice,
+    );
+    expect(document.querySelector('.app-shell__content')?.inert).toBe(true);
+    recovered.onEvent({ type: 'connection_ready', active_runs: [] });
     flushSync();
 
     const restoredNotice = document.querySelector(
@@ -984,10 +1058,6 @@ describe('App', () => {
     expect(
       document.querySelector('.app-shell__content')?.inert,
     ).toBeUndefined();
-    subscribeServerEventsMock.mock.calls.at(-1)[0].onEvent({
-      type: 'connection_ready',
-      active_runs: [],
-    });
     await Promise.resolve();
     expect(agentReads()).toBe(agentReadsBeforeRecovery + 1);
 

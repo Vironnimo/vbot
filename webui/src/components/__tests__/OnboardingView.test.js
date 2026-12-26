@@ -368,6 +368,13 @@ describe('OnboardingView', () => {
     );
     expect(rpcMock).toHaveBeenCalledWith('model.list');
 
+    // Clicking the current step must leave the Model untouched.
+    document
+      .querySelector('.onboarding-progress [aria-current="step"]')
+      .click();
+    flushSync();
+    expect(byText('button', t('onboarding.model.back')).disabled).toBe(false);
+
     // Adding another Provider keeps the user on the Provider step after connecting.
     byText('button', t('onboarding.model.back')).click();
     await waitFor(() =>
@@ -898,7 +905,12 @@ describe('OnboardingView', () => {
     },
   );
 
-  it.each(['multiple Accounts', 'only work usable', 'only work allowed'])(
+  it.each([
+    'multiple Accounts',
+    'only work usable',
+    'only work allowed',
+    'inherited Model',
+  ])(
     'keeps the saved Account when finishing setup with %s',
     async (scenario) => {
       server.state.connected = true;
@@ -914,6 +926,7 @@ describe('OnboardingView', () => {
           await lateSettings.promise;
         if (method === 'agent.get' && params.id === 'other') {
           result.model = saved;
+          if (scenario === 'inherited Model') result.config = { model: '' };
           result.id = 'other';
         }
         if (method === 'connection.list') {
@@ -960,6 +973,47 @@ describe('OnboardingView', () => {
       await waitFor(() => expect(server.state.setup.status).toBe('completed'));
       // The Agent form omits an unchanged Model.
       expect(server.state.lastAgentUpdate).toEqual({ id: 'other' });
+    },
+  );
+
+  it.each(['Agent', 'Model'])(
+    'asks for review when another client replaces the %s before saving',
+    async (changed) => {
+      vi.useFakeTimers();
+      server.state.setup.step = 'model';
+      server.state.connected = true;
+      const agent = { ...mainAgent(), created_at: 'original' };
+      rpcMock.mockImplementation((method, params) =>
+        method === 'agent.get'
+          ? Promise.resolve({ ...agent })
+          : server.rpc(method, params),
+      );
+      mountedComponent = mount(OnboardingView, { target: document.body });
+      await vi.advanceTimersByTimeAsync(0);
+      const start = () => byText('button', t('onboarding.model.start'));
+      expect(start().disabled).toBe(false);
+      if (changed === 'Agent') agent.created_at = 'replacement';
+      else agent.model = 'openrouter/meta/llama-3-8b:free::api-key';
+      start().click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.state.lastAgentUpdate).toBeNull();
+      expect(document.querySelector('[role="alert"]')).toBeTruthy();
+      if (changed === 'Agent') {
+        expect(start().disabled).toBe(true);
+        await openModelPicker();
+        byText('.s-dropdown-opt', ':free').click();
+        flushSync();
+      }
+      expect(byText('.onboarding-selection', 'Llama 3')).toBeTruthy();
+      start().click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(server.state.lastAgentUpdate).toEqual({
+        id: 'main',
+        expected_incarnation: agent.created_at,
+        ...(changed === 'Agent' && {
+          model: 'openrouter/meta/llama-3-8b:free::api-key',
+        }),
+      });
     },
   );
 
@@ -1158,55 +1212,69 @@ describe('OnboardingView', () => {
     expect(document.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it('switches between connected Providers in the Model step and clears the old selection', async () => {
-    server.state.connected = true;
-    rpcMock.mockImplementation(async (method, params) => {
-      const result = await server.rpc(method, params);
-      if (method === 'settings.get') {
-        result.providers.items[1].connections[0].usable = true;
+  it.each(['picker', 'disconnection'])(
+    'switches the Model Provider via %s without retaining the old Provider filter',
+    async (change) => {
+      server.state.connected = true;
+      rpcMock.mockImplementation(async (method, params) => {
+        const result = await server.rpc(method, params);
+        if (method === 'settings.get') {
+          result.providers.items[1].connections[0].usable = true;
+        }
+        if (method === 'connection.list') {
+          result.connections.push({
+            id: 'openai:api-key',
+            provider_id: 'openai',
+            usable: true,
+            accounts: [{ id: 'default', usable: true }],
+          });
+        }
+        if (method === 'model.list') {
+          result.models.push({
+            ...openrouterModels()[0],
+            id: 'openai/test-model',
+            model_id: 'test-model',
+            provider_id: 'openai',
+            name: 'Other Model',
+          });
+        }
+        return result;
+      });
+      const props = reactiveProps({ modelsRefreshToken: 0 });
+      mountedComponent = mount(OnboardingView, {
+        target: document.body,
+        props,
+      });
+      await continueToModels();
+      await openModelPicker();
+      byText('.s-dropdown-opt', 'Claude Sonnet').click();
+      flushSync();
+      expect(byText('button', 'Start chatting').disabled).toBe(false);
+      if (change === 'picker') {
+        document.querySelector('#onboarding-model-provider').click();
+        flushSync();
+        byText('.s-dropdown-opt', 'OpenAI').click();
+        flushSync();
+        expect(
+          document.querySelector('.onboarding-selection')?.textContent,
+        ).toContain('Other Model');
+        expect(byText('button', 'Start chatting').disabled).toBe(false);
+      } else {
+        document.querySelector('.onboarding-free-filter').click();
+        flushSync();
+        server.state.connected = false;
+        props.modelsRefreshToken++;
+        await waitFor(() =>
+          expect(document.querySelector('.onboarding-free-filter')).toBeNull(),
+        );
       }
-      if (method === 'connection.list') {
-        result.connections.push({
-          id: 'openai:api-key',
-          provider_id: 'openai',
-          usable: true,
-          accounts: [{ id: 'default', usable: true }],
-        });
-      }
-      if (method === 'model.list') {
-        result.models.push({
-          ...openrouterModels()[0],
-          id: 'openai/test-model',
-          model_id: 'test-model',
-          provider_id: 'openai',
-          name: 'Other Model',
-        });
-      }
-      return result;
-    });
-    mountedComponent = mount(OnboardingView, { target: document.body });
-    await continueToModels();
-    await openModelPicker();
-    byText('.s-dropdown-opt', 'Claude Sonnet').click();
-    flushSync();
-    expect(byText('button', 'Start chatting').disabled).toBe(false);
-    document.querySelector('#onboarding-model-provider').click();
-    flushSync();
-    byText('.s-dropdown-opt', 'OpenAI').click();
-    flushSync();
-    expect(
-      document.querySelector('.onboarding-selection')?.textContent,
-    ).toContain('Other Model');
-    expect(
-      document.querySelector('.onboarding-selection')?.textContent,
-    ).not.toContain('Claude Sonnet');
-    expect(byText('button', 'Start chatting').disabled).toBe(false);
-    document.querySelector('#onboarding-model').click();
-    flushSync();
-    expect(byText('.s-dropdown-opt', 'Other Model')).toBeTruthy();
-    expect(byText('.s-dropdown-opt', 'Claude Sonnet')).toBeFalsy();
-    expect(document.querySelector('.onboarding-free-filter')).toBeNull();
-  });
+      document.querySelector('#onboarding-model').click();
+      flushSync();
+      expect(byText('.s-dropdown-opt', 'Other Model')).toBeTruthy();
+      expect(byText('.s-dropdown-opt', 'Claude Sonnet')).toBeFalsy();
+      expect(document.querySelector('.onboarding-free-filter')).toBeNull();
+    },
+  );
 
   it('lets users leave while a catalog read is pending and ignores its late result', async () => {
     server.state.connected = true;
@@ -1541,6 +1609,34 @@ describe('OnboardingView', () => {
       ),
     ).toBe(false);
   });
+
+  it.each(['retry', 'shared'])(
+    'recovers the saved step after an initial setup read failure via %s',
+    async (source) => {
+      const props = reactiveProps({ initialSetup: null });
+      server.state.setup.step = 'components';
+      let fail = true;
+      rpcMock.mockImplementation((method, params) =>
+        method === 'setup.get' && fail
+          ? Promise.reject(new Error('setup-read-failure'))
+          : server.rpc(method, params),
+      );
+      mountedComponent = mount(OnboardingView, {
+        target: document.body,
+        props,
+      });
+      const retry = () =>
+        byText('[role="alert"] button', t('onboarding.retry'));
+      await waitFor(() => expect(retry()).toBeTruthy());
+      fail = false;
+      if (source === 'retry') retry().click();
+      else props.initialSetup = server.state.setup;
+      await waitFor(() =>
+        expect(document.querySelector('.onboarding-components')).toBeTruthy(),
+      );
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+    },
+  );
 
   it.each(['local', 'shared'])(
     'keeps newer %s setup progress when the initial read answers late',
