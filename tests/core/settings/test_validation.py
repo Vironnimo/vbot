@@ -364,7 +364,7 @@ def test_validate_settings_file_reports_the_document(
         # The decoder's nesting limit varies between Python builds and hosts.
         decoder_error = content
 
-        def fail_json(_text: str) -> None:
+        def fail_json(_text: str, **_options: object) -> None:
             raise decoder_error
 
         monkeypatch.setattr(json, "loads", fail_json)
