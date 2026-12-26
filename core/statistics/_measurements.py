@@ -1,14 +1,11 @@
-"""Pure normalization of Statistics usage, timing, envelope and count measurements."""
+"""Pure normalization of Statistics usage, timing and count measurements."""
 
 from __future__ import annotations
 
-import json
 import math
-from typing import Any
 
 from core.chat.model_resolution import parse_bare_model
 from core.statistics.report import JsonObject
-from core.tools import is_tool_result_envelope
 from core.usage import bounded_usage_count, historical_output_window, request_token_count
 
 UNKNOWN_MODEL_KEY = "unknown"
@@ -24,23 +21,6 @@ def _provider_model_key(model: str | None) -> str:
 def _provider_of(model_key: str) -> str:
     """Return the Provider part of a bare Model key, the key itself without one."""
     return model_key.split("/", 1)[0] if "/" in model_key else model_key
-
-
-def _parse_envelope(content: Any) -> JsonObject | None:
-    """Parse a tool result envelope; return ``None`` when it is not one.
-
-    Only ``ok`` and ``error.code`` are consumed — tool arguments and result data
-    never enter the report.
-    """
-    if not isinstance(content, str):
-        return None
-    try:
-        parsed = json.loads(content)
-    except ValueError, TypeError:
-        return None
-    if not isinstance(parsed, dict) or not is_tool_result_envelope(parsed):
-        return None
-    return parsed
 
 
 def _duration_ms(timing: JsonObject | None) -> int | None:

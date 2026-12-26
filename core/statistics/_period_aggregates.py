@@ -10,14 +10,9 @@ from __future__ import annotations
 import sqlite3
 
 from core.statistics._projection import MICROSECONDS_PER_HOUR, hour_sql
-from core.statistics._rollups import (
-    _FIRST_TOKEN_COLUMNS,
-    _USAGE_COLUMNS,
-    _usage_select,
-    judged_cache_turns_sql,
-    run_origin_sql,
-    session_origin_sql,
-)
+from core.statistics._rollup_sql import TOOL_ORIGIN_SQL
+from core.statistics._rollups import judged_cache_turns_sql
+from core.statistics._usage_rollups import _FIRST_TOKEN_COLUMNS, _USAGE_COLUMNS, _usage_select
 
 _COLUMNS = {
     "agg_usage": _USAGE_COLUMNS,
@@ -50,10 +45,6 @@ def _edge_select(table: str, since: int, end: int) -> str:
     if table in {"agg_usage", "agg_first_token"}:
         return _usage_select("stat_usage_records r", where, first_token=table == "agg_first_token")
     if table in {"agg_tools", "agg_tool_latency"}:
-        origin = (
-            f"CASE WHEN rr.run_id IS NOT NULL THEN {run_origin_sql('s', 'rr.run_kind')} "
-            f"ELSE {session_origin_sql('s')} END"
-        )
         latency = table == "agg_tool_latency"
         measures = (
             "r.latency_bucket, COUNT(*)"
@@ -63,13 +54,13 @@ def _edge_select(table: str, since: int, end: int) -> str:
             "COALESCE(SUM(r.duration_ms), 0), MAX(r.duration_ms)"
         )
         return f"""
-            SELECT {hour}, r.session_key, {origin}, r.name, {measures}
+            SELECT {hour}, r.session_key, {TOOL_ORIGIN_SQL}, r.name, {measures}
             FROM stat_tools r
             JOIN stat_sessions s ON s.session_key = r.session_key
             LEFT JOIN stat_run_records rr
                 ON rr.session_key = r.session_key AND rr.run_id = r.run_id
             WHERE {where} {"AND r.latency_bucket IS NOT NULL" if latency else ""}
-            GROUP BY {hour}, r.session_key, {origin}, r.name
+            GROUP BY {hour}, r.session_key, {TOOL_ORIGIN_SQL}, r.name
                 {", r.latency_bucket" if latency else ""}
         """
     if table == "agg_records":
