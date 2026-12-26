@@ -660,13 +660,9 @@ class SessionStore:
     def descriptor_sources(
         self, addresses: Sequence[SessionAddress]
     ) -> dict[SessionAddress, SessionDescriptorSource]:
-        sources = self._read_decoded(
+        return self._read_decoded(
             lambda connection: _store_queries.descriptor_sources(connection, addresses)
         )
-        return {
-            address: SessionDescriptorSource(metadata, visibility)
-            for address, (metadata, visibility) in sources.items()
-        }
 
     def replace_metadata(self, address: SessionAddress, metadata: JsonObject) -> None:
         return self._execute_write(
@@ -1255,6 +1251,7 @@ class SessionStore:
         address: SessionAddress,
         message_id: str,
         *,
+        expected_generation_id: str | None = None,
         message_index: int | None = None,
         include_source: bool = False,
         full_text_bytes: int | None = None,
@@ -1265,6 +1262,7 @@ class SessionStore:
                 connection,
                 address,
                 message_id,
+                expected_generation_id=expected_generation_id,
                 message_index=message_index,
                 include_source=include_source,
                 full_text_bytes=full_text_bytes,

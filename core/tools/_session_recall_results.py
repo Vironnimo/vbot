@@ -19,7 +19,7 @@ from core.sessions import (
     SessionAddress,
     recall_visibilities,
 )
-from core.sessions.errors import SessionPageTooLargeError
+from core.sessions.errors import SessionNotFoundError, SessionPageTooLargeError
 from core.tools._programmatic_results import MAX_RESPONSE_BYTES
 from core.tools._session_search_arguments import SESSION_SEARCH_DEFAULT_LIMIT
 from core.tools.tools import (
@@ -64,6 +64,7 @@ class _RequestEcho:
 @dataclass(frozen=True)
 class _SearchSessionContext:
     descriptor: JsonObject
+    generation_id: str | None
     conversations: dict[tuple[str, int | None], list[JsonObject]]
     is_subagent: bool
     excerpts: dict[RecallSearchHit, Callable[[int, int], str] | None]
@@ -556,34 +557,39 @@ def _search_context_for_hits(
                 )
         loaded[session_id] = _SearchSessionContext(
             descriptor=descriptor,
+            generation_id=source.generation_id,
             conversations={},
             is_subagent=source.recall_visibility == "subagent",
             excerpts={},
         )
     kept: list[RecallSearchHit] = []
-    targets: list[JsonObject] = []
     sources_by_anchor: dict[
         tuple[str, str, int | None], tuple[str, Callable[[int, int], str] | None]
     ] = {}
-    remaining = MAX_RESPONSE_BYTES
+    bytes_by_session: dict[str, int] = {}
     for hit in hits:
         context = loaded.get(hit.session_id)
-        if context is None:
+        if context is None or (
+            hit.generation_id is not None and hit.generation_id != context.generation_id
+        ):
             continue
-        if programmatic and len(hit.text) > remaining:
-            raise SessionPageTooLargeError
-        target: JsonObject = {"agent_id": agent_id}
-        if include_subagents and context.is_subagent:
-            target["include_subagents"] = True
+        remaining = MAX_RESPONSE_BYTES - sum(bytes_by_session.values())
         anchor = (hit.message_id, hit.message_index)
         if sessions is not None and anchor not in context.conversations:
-            neighbors = sessions.recall_context(
-                addresses[hit.session_id],
-                hit.message_id,
-                message_index=hit.message_index,
-                include_source=bool(masker),
-                full_text_bytes=remaining if programmatic else None,
-            )
+            try:
+                neighbors = sessions.recall_context(
+                    addresses[hit.session_id],
+                    hit.message_id,
+                    expected_generation_id=context.generation_id,
+                    message_index=hit.message_index,
+                    include_source=bool(masker),
+                    full_text_bytes=remaining if programmatic else None,
+                )
+            except SessionNotFoundError:
+                # Earlier hits for this Session are stale too.
+                del loaded[hit.session_id]
+                bytes_by_session.pop(hit.session_id, None)
+                continue
             context.conversations[anchor] = []
             for item in neighbors:
                 text = item["text"]
@@ -601,6 +607,8 @@ def _search_context_for_hits(
                     )
                     item = {**item, "text": shown, "truncated": end < len(text)}
                 context.conversations[anchor].append(item)
+        if programmatic and len(hit.text) > remaining:
+            raise SessionPageTooLargeError
         entry = sources_by_anchor.get((hit.session_id, *anchor))
         if (
             entry
@@ -623,13 +631,19 @@ def _search_context_for_hits(
         if programmatic:
             # Stop accumulating neighboring messages before serialization.
             # The bridge checks the final masked, JSON-encoded envelope.
-            remaining -= len(hit.text.encode("utf-8"))
-            remaining -= sum(
+            size = len(hit.text.encode("utf-8")) + sum(
                 len(part["text"].encode("utf-8")) for part in context.conversations[anchor]
             )
-            if remaining < 0:
+            if size > remaining:
                 raise SessionPageTooLargeError
+            bytes_by_session[hit.session_id] = bytes_by_session.get(hit.session_id, 0) + size
         kept.append(hit)
+    kept = [hit for hit in kept if hit.session_id in loaded]
+    targets: list[JsonObject] = []
+    for hit in kept:
+        target: JsonObject = {"agent_id": agent_id}
+        if include_subagents and loaded[hit.session_id].is_subagent:
+            target["include_subagents"] = True
         targets.append(target)
     return kept, targets, loaded
 

@@ -17,6 +17,7 @@ from core.sessions._types import (
     SESSION_GOAL_META_KEY,
     JsonObject,
     SessionAddress,
+    SessionDescriptorSource,
     SessionHistoryRevision,
     SessionListCursor,
     SessionListPage,
@@ -334,8 +335,8 @@ def _by_scope(addresses: Sequence[SessionAddress]) -> dict[tuple[str, str], list
 
 def descriptor_sources(
     connection: sqlite3.Connection, addresses: Sequence[SessionAddress]
-) -> Callable[[], dict[SessionAddress, tuple[JsonObject, SessionRecallVisibility]]]:
-    """Load each live Session's metadata and Recall visibility in set-oriented reads."""
+) -> Callable[[], dict[SessionAddress, SessionDescriptorSource]]:
+    """Load each live Session's metadata, Recall visibility and generation together."""
     selected: list[sqlite3.Row] = []
     for (project_id, agent_id), session_ids in _by_scope(addresses).items():
         for chunk in batched(
@@ -353,9 +354,10 @@ def descriptor_sources(
                 )
             )
     return lambda: {
-        _store_values._address(row): (
-            _store_values._session_metadata_from_state(row),
-            cast("SessionRecallVisibility", str(row["recall_visibility"])),
+        _store_values._address(row): SessionDescriptorSource(
+            metadata=_store_values._session_metadata_from_state(row),
+            recall_visibility=cast("SessionRecallVisibility", str(row["recall_visibility"])),
+            generation_id=str(row["generation_id"]),
         )
         for row in selected
     }

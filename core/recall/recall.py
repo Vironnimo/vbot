@@ -104,6 +104,8 @@ class RecallSearchHit:
     source_length: int | None = None
     message_index: int | None = None
     word_cuts: tuple[bool, bool] = (False, False)
+    # Built-in backends identify the reported Session. Extensions can omit this.
+    generation_id: str | None = None
 
 
 @dataclass(frozen=True)

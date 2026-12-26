@@ -286,6 +286,7 @@ class VectorRecallBackend(CanonicalSessionRecallBackend):
             RecallSearchHit(
                 result_type="passage",
                 session_id=session_id,
+                generation_id=candidates.versions[session_id][0],
                 message_id=passage.start_message_id,
                 role=passage.start_role,
                 timestamp=passage.start_timestamp,
