@@ -244,7 +244,11 @@ class InboundClaim(Protocol):
         ...
 
     def __call__(self, connection: sqlite3.Connection, /) -> bool:
-        """Consume every expected inbox row; return False if already consumed."""
+        """Take this delivery once, returning False if already consumed."""
+        ...
+
+    async def settle(self) -> bool:
+        """Take this delivery when no queued work needs to be recorded."""
         ...
 
 
@@ -284,6 +288,8 @@ class ReceivedMessageStore(Protocol):
     """Durable inbound receipt window for platforms that redeliver after reconnects."""
 
     async def has_received(self, channel_id: str, message_ref: str, *aliases: str) -> bool: ...
+
+    def receipt_claim(self, channel_id: str, message_ref: str) -> InboundClaim: ...
 
     async def record_received(self, channel_id: str, message_ref: str) -> None: ...
 

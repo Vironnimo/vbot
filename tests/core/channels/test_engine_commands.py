@@ -98,7 +98,11 @@ async def test_a_command_unavailable_on_channels_is_refused_by_name(tmp_path: Pa
         ),
     )
 
-    await engine.handle_inbound_text(make_conversation(), "/workflow planner")
+    claim = stored_telegram_update(tmp_path)
+    for _ in range(2):
+        await engine.handle_inbound_text(
+            make_conversation(), "/workflow planner", inbox_claim=claim
+        )
 
     handler.assert_not_called()
     trigger_mock.assert_not_awaited()
