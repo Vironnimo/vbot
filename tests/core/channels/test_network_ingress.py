@@ -175,12 +175,14 @@ async def test_inbound_uses_real_engine_and_persists_dedup(
     incoming = event(platform, direct=not observe)
     if media:
         h.adapter.build_media_blocks = AsyncMock(return_value=[TextBlock(type="text", text="file")])
-        if platform == "slack":
-            incoming["files"] = [{"id": "F1"}]
-        else:
-            post = json.loads(incoming["post"])
-            post["file_ids"] = ["F1"]
-            incoming["post"] = json.dumps(post)
+    if platform == "slack":
+        incoming["files"] = [None, {"id": "F1"}] if media else None
+    else:
+        post = json.loads(incoming["post"])
+        post["props"] = None
+        post["file_ids"] = [None, "F1"] if media else None
+        incoming["post"] = json.dumps(post)
+        incoming["mentions"] = "null"
     try:
         h.reserve_waiting_work.side_effect = WaitingWorkLimitError("full")
         await h.adapter.handle_event(incoming)
@@ -196,6 +198,8 @@ async def test_inbound_uses_real_engine_and_persists_dedup(
                 h.adapter.build_media_blocks.assert_not_awaited()
         else:
             h.trigger.assert_awaited_once()
+            if media:
+                h.adapter.build_media_blocks.assert_awaited_once()
             assert h.posted_texts()[-1] == "reply"
         reservations = h.reserve_waiting_work.call_count
         await h.adapter.handle_event(incoming)
@@ -248,7 +252,8 @@ async def test_failed_attachment_preserves_caption_and_other_file(
 
     def files(request: httpx.Request) -> httpx.Response | None:
         if request.url.path == "/api/files.info":
-            file_id = json.loads(request.content)["file"]
+            assert request.method == "GET"
+            file_id = request.url.params["file"]
             reads.append(file_id)
             if file_id == "SMALL" and reads.count(file_id) == 1:
                 return httpx.Response(503)

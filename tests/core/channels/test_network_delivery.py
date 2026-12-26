@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -27,6 +28,38 @@ def _message_text(request: httpx.Request) -> str:
     return str(payload.get("text", payload.get("message")))
 
 
+@pytest.mark.parametrize(
+    ("platform", "incomplete"),
+    [
+        ("slack", {"ok": True}),
+        ("slack", {"ok": True, "channel": {"is_im": True}}),
+        ("mattermost", {}),
+        ("mattermost", {"type": "D", "name": "OTHER__U1"}),
+    ],
+    ids=["missing-channel", "missing-peer", "missing-type", "unrelated-dm"],
+)
+async def test_incomplete_destination_never_posts_or_caches_a_guess(
+    tmp_path: Path, platform: str, incomplete: object
+) -> None:
+    def lookup(request: httpx.Request) -> httpx.Response | None:
+        if not recovered and not _is_message_post(request):
+            return httpx.Response(200, json=incomplete)
+        return None
+
+    recovered = False
+    h = make_adapter(tmp_path, platform, http=lookup)
+    try:
+        with pytest.raises(ChannelError) as error:
+            await h.adapter.send("first", "C1")
+        assert not error.value.possibly_delivered
+        assert len(h.requests) == 4 and not h.posted_texts()
+        recovered = True
+        await h.adapter.send("second", "C1")
+        assert len(h.requests) == 6 and h.posted_texts() == ["second"]
+    finally:
+        await h.adapter.stop()
+
+
 async def test_slack_upload_flow_threads_and_auth(tmp_path: Path) -> None:
     def slack(request: httpx.Request) -> None:
         if request.url.host == "files.slack.com":
@@ -35,6 +68,13 @@ async def test_slack_upload_flow_threads_and_auth(tmp_path: Path) -> None:
             assert request.content == b"payload"
         else:
             assert request.headers["authorization"] == "Bearer secret-BOT"
+        if request.url.path == "/api/conversations.info":
+            assert request.method == "GET"
+            assert request.url.params["channel"] == "C1"
+        if request.url.path == "/api/files.getUploadURLExternal":
+            assert request.method == "POST"
+            assert request.headers["content-type"] == "application/x-www-form-urlencoded"
+            assert parse_qs(request.content.decode()) == {"filename": ["test.txt"], "length": ["7"]}
 
     h = make_adapter(tmp_path, "slack", http=slack)
     try:
@@ -456,7 +496,8 @@ def _pool_timeout(request: httpx.Request) -> httpx.Response:
             True,
         ),
         (lambda _: httpx.Response(200, json={"ok": False}), "chat.postMessage", False, None, False),
-        # Slack sends lookups as POST too, but a lookup cannot have changed the chat.
+        # Lookups cannot have changed the chat, including the read-only POST methods.
+        (_connection_lost, "auth.test", True, None, False),
         (_connection_lost, "conversations.info", True, None, False),
         (lambda _: httpx.Response(200, json={}), "conversations.info", True, None, False),
         (lambda _: httpx.Response(200, content=b"!"), "conversations.info", True, None, False),
@@ -470,6 +511,7 @@ def _pool_timeout(request: httpx.Request) -> httpx.Response:
         "array",
         "string-ok",
         "refused",
+        "lost-auth",
         "lost-lookup",
         "missing-lookup-ok",
         "invalid-lookup-json",

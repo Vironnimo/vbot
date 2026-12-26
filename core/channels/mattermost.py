@@ -75,17 +75,21 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
         if not target.isalnum():
             raise ChannelError("Mattermost target must be a channel id")
         channel = await self.api("GET", f"/channels/{quote(target, safe='')}")
+        if not isinstance(channel, dict) or channel.get("type") not in ("D", "G", "O", "P"):
+            raise self.invalid_response(write=False)
         peer = target
-        if channel.get("type") == "D":
-            peer = next(
-                (p for p in channel.get("name", "").split("__") if p != self._bot_id), target
-            )
+        if channel["type"] == "D":
+            name = channel.get("name")
+            members = name.split("__") if isinstance(name, str) else []
+            if len(members) != 2 or self._bot_id not in members or not all(members):
+                raise self.invalid_response(write=False)
+            peer = members[1] if members[0] == self._bot_id else members[0]
         return ConversationFacts(
             platform=self.platform,
             channel_id=self._config.id,
             chat_id=target,
             user_id=peer,
-            kind="direct" if channel.get("type") == "D" else "group",
+            kind="direct" if channel["type"] == "D" else "group",
             access_scope_id=target,
         )
 
@@ -97,7 +101,7 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
             post.get("type")
             or not post.get("user_id")
             or post["user_id"] == self._bot_id
-            or post.get("props", {}).get("from_bot")
+            or (post.get("props") or {}).get("from_bot")
         ):
             return
         chat = post.get("channel_id")
@@ -117,7 +121,7 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
             access_scope_id=chat,
             message_id=post["id"],
             thread_id=post.get("root_id") or None,
-            mentioned_bot=self._bot_id in mentions,
+            mentioned_bot=isinstance(mentions, list) and self._bot_id in mentions,
         )
         await self.receive(
             facts,
@@ -125,7 +129,11 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
                 "text": text,
                 "display_name": data.get("channel_display_name"),
                 "quoted": bool(post.get("root_id")),
-                "files": [{"id": file_id} for file_id in post.get("file_ids", [])],
+                "files": [
+                    {"id": file_id}
+                    for file_id in post.get("file_ids") or []
+                    if isinstance(file_id, str) and file_id
+                ],
             },
         )
 
