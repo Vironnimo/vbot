@@ -810,14 +810,5 @@
       padding-inline: 10px;
       gap: 4px;
     }
-    .chat-workspace__body :global(.agent-tab) {
-      padding-inline: 8px;
-    }
-    .chat-workspace__body :global(.chat-header__project-dropdown) {
-      max-width: 145px;
-    }
-    .chat-workspace__body :global(.chat-activity-panel) {
-      max-width: calc(100% - 24px);
-    }
   }
 </style>
