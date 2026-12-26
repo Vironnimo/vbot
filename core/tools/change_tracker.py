@@ -23,13 +23,13 @@ new segment. No git repository or external process is involved.
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MethodType
 from typing import TYPE_CHECKING
 
 from core.tools._line_diff import line_change_counts
-from core.tools._ssh_files import FileTarget, SshFile
+from core.tools._ssh_files import FileKey, FileTarget, SshFile, file_key
 from core.tools.arguments import split_text_lines
 
 if TYPE_CHECKING:
@@ -65,13 +65,21 @@ class _Segment:
         return len(self.base or "") + len(self.current or "")
 
 
+@dataclass(slots=True)
+class _RunChanges:
+    # Writes use the file locks' identity. Creating a directory entry selects
+    # its actual spelling, keeping both sides of a case-only move.
+    paths: dict[FileKey, str] = field(default_factory=dict)
+    files: dict[str, list[_Segment]] = field(default_factory=dict)
+
+
 class ChangeTracker:
     """Runtime-owned registry of the change statistics of running Runs."""
 
     def __init__(self, *, scratch_root: Path | None = None) -> None:
         self._scratch_root = scratch_root.resolve() if scratch_root is not None else None
         # Per running Run, each written file's segments in write order.
-        self._runs: dict[RunKey, dict[str, list[_Segment]]] = {}
+        self._runs: dict[RunKey, _RunChanges] = {}
         self._retained = 0
         self._lock = threading.Lock()
 
@@ -92,6 +100,7 @@ class ChangeTracker:
         after: str,
         *,
         line_diff: TextLineDiff | None = None,
+        new_entry: bool = False,
     ) -> None:
         if (
             isinstance(resolved, Path)
@@ -100,9 +109,13 @@ class ChangeTracker:
         ):
             return
         with self._lock:
-            files = self._runs.setdefault(run_key, {})
-            key = _path_key(resolved)
-            segments = files.setdefault(key, [])
+            run = self._runs.get(run_key)
+            if run is None:
+                run = self._runs[run_key] = _RunChanges()
+            key = file_key(resolved)
+            if new_entry or key not in run.paths:
+                run.paths[key] = _display_path(resolved)
+            segments = run.files.setdefault(run.paths[key], [])
             last = segments[-1] if segments else None
             if last is not None and last.current is not None and last.current == before:
                 self._retained -= last.retained
@@ -150,8 +163,9 @@ class ChangeTracker:
     ) -> None:
         """Use a display's raw counts only for a matching retained Run segment."""
         with self._lock:
-            segments = self._runs.get(run_key, {}).get(_path_key(resolved))
-            if segments:
+            run = self._runs.get(run_key)
+            if run is not None and (path := run.paths.get(file_key(resolved))) is not None:
+                segments = run.files[path]
                 last = segments[-1]
                 if last.base == before and last.current == after:
                     last.counts = counts
@@ -167,7 +181,7 @@ class ChangeTracker:
             run = self._runs.get(run_key)
             if run is None:
                 return None
-            files = _snapshot(run)
+            files = _snapshot(run.files)
         counted = _count_files(files)
         with self._lock:
             for path, segments in files.items():
@@ -184,7 +198,7 @@ class ChangeTracker:
             run = self._runs.get(run_key)
             if run is None:
                 return None
-            files = _snapshot(run)
+            files = _snapshot(run.files)
             self._discard_locked(run_key)
         return _stats(_count_files(files))
 
@@ -194,7 +208,10 @@ class ChangeTracker:
             self._discard_locked(run_key)
 
     def _discard_locked(self, run_key: RunKey) -> None:
-        for segments in self._runs.pop(run_key, {}).values():
+        run = self._runs.pop(run_key, None)
+        if run is None:
+            return
+        for segments in run.files.values():
             for item in segments:
                 self._retained -= item.retained
                 item.base = item.current = None
@@ -207,7 +224,7 @@ class ChangeTracker:
             return chosen
         skipped = {id(item) for item in exclude}
         for run in self._runs.values():
-            for segments in run.values():
+            for segments in run.files.values():
                 for item in segments:
                     if item.retained and id(item) not in skipped:
                         chosen.append(item)
@@ -236,7 +253,7 @@ def _counts(before: str | None, after: str | None) -> tuple[int, int]:
     )
 
 
-def _path_key(resolved: FileTarget) -> str:
+def _display_path(resolved: FileTarget) -> str:
     if isinstance(resolved, SshFile):
         return f"ssh://{resolved.files.directory.host}{resolved}"
     return str(resolved)

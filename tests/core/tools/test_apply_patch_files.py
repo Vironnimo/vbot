@@ -783,10 +783,10 @@ def test_json_syntax_location_uses_the_file_line_breaks(tmp_path, newline, inval
 
 
 @pytest.mark.parametrize("written", [True, False], ids=["merged", "left-as-it-was"])
-@pytest.mark.parametrize("destination", [None, "moved.py", "FILE.py"])
+@pytest.mark.parametrize("destinations", [(), ("moved.py",), ("FILE.py",), ("temp.py", "FILE.py")])
 @pytest.mark.asyncio
 async def test_current_content_stamps_stats_and_notes_an_external_change(
-    tmp_path, written, destination
+    tmp_path, written, destinations
 ):
     path = tmp_path / "file.py"
     path.write_bytes(b"value = 1\n")
@@ -806,11 +806,9 @@ async def test_current_content_stamps_stats_and_notes_an_external_change(
         assert "Note: file.py changed after this Session last read it" in text(result)
         stats = tracker.peek_run_stats(run_key)
         assert stats["added"] == 1 and stats["removed"] == 1
-    if destination is not None:
-        moved = await tools.dispatch(
-            ctx,
-            {"patch": f"*** Begin Patch\n*** Move File: file.py -> {destination}\n*** End Patch"},
-        )
+    for destination in destinations:
+        move = f"*** Move File: {path.name} -> {destination}"
+        moved = await tools.dispatch(ctx, {"patch": f"*** Begin Patch\n{move}\n*** End Patch"})
         assert moved["ok"], moved
         path = tmp_path / destination
         assert path.read_bytes() == after

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,13 @@ def _stats(*file_stats: tuple[str, int, int]) -> dict[str, object]:
                 ("a.txt", "line1\nline2b\nline3\n", "line1\nline2c\nline3\n"),
             ],
             _stats(("a.txt", 1, 1)),
+        ),
+        # Windows aliases name one file. POSIX paths remain case-sensitive.
+        (
+            [("Test.txt", "a\n", "b\n"), ("test.txt", "b\n", "c\n")],
+            _stats(("Test.txt", 1, 1))
+            if sys.platform == "win32"
+            else _stats(("Test.txt", 1, 1), ("test.txt", 1, 1)),
         ),
         ([("new.txt", "", "x\ny\n")], _stats(("new.txt", 2, 0))),
         ([("gone.txt", "x\ny\n", "")], _stats(("gone.txt", 0, 2))),
