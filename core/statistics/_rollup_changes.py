@@ -7,12 +7,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.statistics._projection import (
-    hour_sql,
-)
-from core.statistics._rollup_sql import (
-    TOOL_ORIGIN_SQL,
-)
+from core.statistics._projection import hour_sql
+from core.statistics._rollup_sql import TOOL_ORIGIN_SQL
 from core.statistics._usage_rollups import _USAGE_COLUMNS, _usage_select
 
 # Session cubes: additive on validated tails, recomputed after replacement.

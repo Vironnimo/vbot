@@ -18,9 +18,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from core.json_documents import (
-    document_change,
-)
+from core.json_documents import document_change
 from core.secrets import (
     CREDENTIAL_NAME_PATTERN,
     CREDENTIALS,

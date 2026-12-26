@@ -8,13 +8,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Literal
 
-from core.model_tasks import (
-    EmbeddingSpaceIdentity,
-)
+from core.model_tasks import EmbeddingSpaceIdentity
 from core.models.pricing import TokenPricing
-from core.recall._index_failures import (
-    IndexFailure,
-)
+from core.recall._index_failures import IndexFailure
 from core.recall.passage_index import (
     IndexCounts,
     IndexSpent,

@@ -12,7 +12,7 @@ A read, decoding or size failure preserves the file. `MemoryFileError` identifie
 
 `_entries.py` normalizes supplied content to a single line by collapsing whitespace. Each entry must remain non-empty, UTF-8 encodable and at most 2,000 characters. Sum the entry text lengths before rendering. The `agent` scope allows 4,000 characters, `user` and `project` 3,000 each (`_definitions.py`).
 
-Text selection in `_matching.py` runs under the same file lock as mutation. An exact duplicate add returns the existing entry. When an edit by id or text would change an entry into an existing exact match, remove the edited entry and keep the survivor before checking usage. Reject only growth past the character budget with `MemoryBudgetError` (a `MemoryError` carrying scope, resulting total and budget). A non-increasing edit can reduce an already over-budget file incrementally. The encoded cap still applies.
+For edits by text, the backend holds the same file lock through selection in `_matching.py` and the write. An exact duplicate add returns the existing entry. When an edit by id or text would change an entry into an existing exact match, remove the edited entry and keep the survivor before checking usage. Reject only growth past the character budget with `MemoryBudgetError` (a `MemoryError` carrying scope, resulting total and budget). A non-increasing edit can reduce an already over-budget file incrementally. The encoded cap still applies.
 
 ## Mutation log
 

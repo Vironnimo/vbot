@@ -57,17 +57,9 @@ from core.sessions import (
 )
 from core.statistics._accounting import UsageSourceError, reconcile_usage
 from core.statistics._costs import PricingLookup, prune_pricing, refresh_retrospective_costs
-from core.statistics._rollups import RollupChanges, maintain_rollups
-from core.utils.errors import VBotError
-from core.utils.logging import get_logger
-
-if TYPE_CHECKING:
-    from core.statistics._extensions import ExtensionSliceKey
-    from core.usage import UsageRecorder
-
-
 from core.statistics._index_schema import _SCHEMA, _prepare_connection, statistics_database_spec
 from core.statistics._index_schema import SESSION_FACT_TABLES as SESSION_FACT_TABLES
+from core.statistics._rollups import RollupChanges, maintain_rollups
 from core.statistics._session_facts import (
     IndexedSession,
     _delete_facts,
@@ -79,8 +71,13 @@ from core.statistics._session_facts import (
     _StoredSession,
     _write_flags,
 )
+from core.statistics.report import JsonObject
+from core.utils.errors import VBotError
+from core.utils.logging import get_logger
 
-JsonObject = dict[str, Any]
+if TYPE_CHECKING:
+    from core.statistics._extensions import ExtensionSliceKey
+    from core.usage import UsageRecorder
 
 _LOGGER = get_logger("statistics")
 

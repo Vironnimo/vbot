@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from core.database import (
     APPLICATION_IDS,
@@ -16,11 +15,7 @@ from core.statistics._projection import (
     CALL_COLUMNS,
     CALL_TABLE_DEFINITION,
 )
-from core.statistics._rollups import ROLLUP_SCHEMA
-
-if TYPE_CHECKING:
-    pass
-
+from core.statistics._rollup_schema import ROLLUP_SCHEMA
 
 # The kernel discards and rebuilds an index built for another projection
 # version. Bump it when the fact or aggregate tables or the meaning of their

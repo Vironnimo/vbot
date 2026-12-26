@@ -7,14 +7,12 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
+from core.memory._revision_changes import _apply_values, _diff_values, _position, diff_entries
+from core.memory._revision_codec import MemoryChange, MemoryRevision
 from core.memory._revision_links import MemoryRevisionLinks
 
 if TYPE_CHECKING:
     from core.memory.memory import MemoryScope
-
-
-from core.memory._revision_changes import _apply_values, _diff_values, _position, diff_entries
-from core.memory._revision_codec import MemoryChange, MemoryRevision
 
 
 @dataclass(frozen=True)

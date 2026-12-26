@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from core.sessions import (
     ChatSession,
@@ -16,20 +16,14 @@ from core.sessions import (
     SessionRunRecord,
     SessionToolInvocationBatch,
 )
+from core.statistics._index_schema import _INSERT_ROWS, _RUN_RECORD_COLUMNS, SESSION_FACT_TABLES
 from core.statistics._projection import (
     ProjectedRows,
     timestamp_instant,
 )
-from core.statistics._rollups import RollupChanges
+from core.statistics._rollup_changes import RollupChanges
 from core.statistics._tool_lifecycle import project_tool_invocations
-
-if TYPE_CHECKING:
-    pass
-
-
-from core.statistics._index_schema import _INSERT_ROWS, _RUN_RECORD_COLUMNS, SESSION_FACT_TABLES
-
-JsonObject = dict[str, Any]
+from core.statistics.report import JsonObject
 
 
 @dataclass(frozen=True)

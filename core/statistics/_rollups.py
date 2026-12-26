@@ -49,7 +49,6 @@ from core.statistics._projection import (
     hour_sql,
 )
 from core.statistics._rollup_changes import _WORK_TABLES, RollupChanges, _collect, _names
-from core.statistics._rollup_schema import ROLLUP_SCHEMA as ROLLUP_SCHEMA
 from core.statistics._rollup_schema import ROLLUP_TABLES
 from core.statistics._rollup_sql import _HOUR, TOOL_ORIGIN_SQL, _additive_update
 from core.statistics._rollup_sql import _NUSD as _NUSD
