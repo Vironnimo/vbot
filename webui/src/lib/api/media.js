@@ -22,6 +22,7 @@ import {
   reportRefusedResponse,
 } from './accessLoss.js';
 import { isPlainObject } from '../values.js';
+import { readTransferPayload } from './mediaTransfers.js';
 
 export const openFilePreview = (source, options = {}) =>
   rpc('file.preview_open', { source }, options);
@@ -196,39 +197,7 @@ export async function uploadAttachment(file, options = {}) {
     );
   }
 
-  let payload;
-  try {
-    payload = await response.json();
-  } catch (error) {
-    throw new ApiClientError(
-      RPC_ERROR_RESPONSE,
-      'Attachment upload response body must be valid JSON',
-      {
-        method: 'upload_attachment',
-        status: response.status,
-        cause: error,
-      },
-    );
-  }
-
-  if (!response.ok) {
-    reportRefusedResponse(
-      response.status,
-      payload,
-      response.headers?.get?.('retry-after'),
-    );
-    throw new ApiClientError(
-      RPC_ERROR_HTTP,
-      isNonEmptyString(payload?.detail)
-        ? payload.detail
-        : `Attachment upload failed with HTTP ${response.status}`,
-      {
-        method: 'upload_attachment',
-        status: response.status,
-        details: isPlainObject(payload) ? payload : null,
-      },
-    );
-  }
+  const payload = await readTransferPayload(response, 'upload_attachment');
 
   if (
     !isPlainObject(payload) ||
@@ -479,25 +448,7 @@ export async function transcribeSpeech(audioBlob, options = {}) {
     response.ok &&
     response.headers.get('content-type')?.includes('application/x-ndjson')
       ? await readSpeechProgress(response, options.onProgress)
-      : await readJsonHttpPayload(response, 'speech.transcribe');
-  if (!response.ok) {
-    reportRefusedResponse(
-      response.status,
-      payload,
-      response.headers?.get?.('retry-after'),
-    );
-    throw new ApiClientError(
-      RPC_ERROR_HTTP,
-      isNonEmptyString(payload?.detail)
-        ? payload.detail
-        : `Speech transcription failed with HTTP ${response.status}`,
-      {
-        method: 'speech.transcribe',
-        status: response.status,
-        details: isPlainObject(payload) ? payload : null,
-      },
-    );
-  }
+      : await readTransferPayload(response, 'speech.transcribe');
   if (!isPlainObject(payload) || typeof payload.text !== 'string') {
     throw new ApiClientError(
       RPC_ERROR_RESPONSE,

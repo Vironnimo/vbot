@@ -89,7 +89,9 @@ class QueuedChatInput:
                 async def cancel_unused(_status: object) -> None:
                     task.cancel()
 
-                future.result().add_completion_observer(cancel_unused)
+                # Notification can close before the Queue callback gets a turn.
+                if not future.result().add_completion_observer(cancel_unused):
+                    task.cancel()
 
         item.future.add_done_callback(settled)
         # A withdrawal can leave an already failed preparation without a consumer.

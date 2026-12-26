@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as api from '../api.js';
 import { defaultChatOperations } from '../api/chatOperations.js';
 import { jsonResponse } from './api.support.js';
@@ -1480,6 +1480,57 @@ describe('HTTP media transfers', () => {
   });
 
   it.each(['attachment', 'transcription'])(
+    'keeps HTTP refusals distinct from uncertain %s results across draft handoff',
+    async (kind) => {
+      const { createMediaTransfer, interruptedTransfer } =
+        await import('../api/mediaTransfers.js');
+      vi.useFakeTimers({ toFake: ['Date'] });
+      onTestFinished(() => vi.useRealTimers());
+      const send =
+        kind === 'attachment' ? api.uploadAttachment : api.transcribeSpeech;
+      const file = new File(['a'], 'a.txt');
+      for (const [status, body, retryAfter, interrupted] of [
+        [413, '<html>Too large</html>', null, false],
+        [415, '', null, false],
+        [503, '{"detail":"offline"}', 120, true],
+        [200, '{', null, true],
+      ]) {
+        const response = new Response(body, {
+          status,
+          headers: retryAfter ? { 'Retry-After': String(retryAfter) } : {},
+        });
+        const transfer = createMediaTransfer(kind);
+        const fetch = vi
+          .fn()
+          .mockResolvedValueOnce(jsonResponse({ ticket: 'ticket' }))
+          .mockResolvedValueOnce(response);
+        const attempt = () => send(file, { fetch, transfer });
+        const error = await attempt().catch((reason) => reason);
+        expect(error).toMatchObject({
+          status,
+          code: status === 200 ? RPC_ERROR_RESPONSE : RPC_ERROR_HTTP,
+        });
+        expect(error.retryAt).toBe(
+          retryAfter ? Date.now() + retryAfter * 1000 : undefined,
+        );
+        expect(interruptedTransfer(error)).toBe(interrupted);
+        if (!interrupted || retryAfter) {
+          // A composer reopening after the previous one was torn down
+          // must not even query the ticket until the refusal allows it.
+          await expect(attempt()).rejects.toBe(error);
+          expect(fetch).toHaveBeenCalledTimes(2);
+        }
+        if (retryAfter) {
+          vi.setSystemTime(error.retryAt);
+          fetch.mockResolvedValueOnce(new Response('', { status: 410 }));
+          await expect(attempt()).rejects.toHaveProperty('status', 410);
+          expect(fetch.mock.calls[2][1].method).toBe('GET');
+        }
+      }
+    },
+  );
+
+  it.each(['attachment', 'transcription'])(
     'recovers the lost %s result without uploading a second time',
     async (kind) => {
       const { createMediaTransfer } = await import('../api/mediaTransfers.js');
@@ -1535,6 +1586,7 @@ describe('HTTP media transfers', () => {
       .mockResolvedValueOnce(jsonResponse({ ticket: 'ticket' }))
       .mockRejectedValueOnce(new TypeError('answer lost'))
       .mockResolvedValueOnce(new Response('null', { status: 502 }))
+      .mockResolvedValueOnce(new Response('null', { status: 200 }))
       .mockResolvedValueOnce(jsonResponse(result))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const send = () =>
@@ -1544,10 +1596,12 @@ describe('HTTP media transfers', () => {
     const error = await send().catch((reason) => reason);
     expect(error).toHaveProperty('status', 502);
     expect(interruptedTransfer(error)).toBe(true);
+    await expect(send()).rejects.toHaveProperty('code', RPC_ERROR_RESPONSE);
     await expect(send()).resolves.toEqual(result);
     expect(fetch.mock.calls.map(([, request]) => request.method)).toEqual([
       'POST',
       'POST',
+      'GET',
       'GET',
       'GET',
       'DELETE',

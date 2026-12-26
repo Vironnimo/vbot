@@ -38,7 +38,7 @@ Responses require unique JSON field names and exactly one answer per sent questi
 
 Missing evidence is not a negative judgment or an out-of-category case. When an unanswered question needs an explicit result, use a `choice` with an `unknown` option for insufficient information and a separate catch-all for other categories. Use code for exact counts, calculations, date comparisons and exact missing-field tests. This guidance does not assert that every Decision Model has Jev's limitations; it keeps deterministic checks out of probabilistic judgments. Native contracts: [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions), [Ollama System One](https://docs.ollama.com/api/systemone), [TypeSafe primitives](https://docs.typesafe.ai/primitives), [Google Decisions API](https://aistudio.google.com/docs/decisions-api).
 
-When a score includes probabilities, `validate_answers` compares it with the probability-weighted mean of the zero-based levels, normalized by the reported sum. An absolute difference above 0.02 levels is `invalid_result`; rounding within that tolerance preserves both original values.
+When a score includes probabilities, `validate_answers` compares it with the probability-weighted mean of the zero-based levels, normalized by the reported sum. Both the probability sum and the score allow an absolute difference of up to 0.02 from 1 and the normalized mean respectively, allowing for floating-point error at the boundary. Use the reported probabilities as given, without assuming a Provider's rounding precision. A larger discrepancy is `invalid_result`.
 
 ## Selection facts and limits
 

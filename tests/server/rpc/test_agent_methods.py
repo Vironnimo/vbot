@@ -24,7 +24,7 @@ from core.providers.providers import GLOBAL_CONTEXT_WINDOW_FLOOR
 from core.secrets.agent_secrets import SecretMasker
 from core.sessions import ChatSessionManager
 from core.settings.agent_defaults import SHIPPED_AGENT_TOOLS
-from core.storage import StorageManager
+from core.storage import StorageError, StorageManager
 from core.tools import ToolRegistry
 from core.tools.known_tools import KnownTools
 from core.tools.tool_loading import DEFAULT_ALWAYS_LOADED_TOOLS
@@ -880,6 +880,38 @@ def _write_prompt_copy(prompts_dir: Path, content: str) -> None:
 
     prompts_dir.mkdir(parents=True, exist_ok=True)
     (prompts_dir / "runtime.md").write_text(content, encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_agent_creation_can_retry_after_prompt_seeding_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = _real_agent_state(tmp_path, {})
+    state.agent_delete_lock = asyncio.Lock()
+    state.event_bus = SimpleNamespace(publish=lambda _event, _payload: None)
+    storage = state.runtime.storage
+    scope = storage.agent_prompts_dir("writer")
+
+    def fail_layout(*_args: Any) -> None:
+        assert (scope / "runtime.md").is_file()
+        assert not (scope.parent / "agent.json").exists()
+        raise StorageError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "seed_agent_block_layout", fail_layout)
+        error = await rpc_error(
+            state, "agent.create", id="writer", custom_system_prompt_enabled=True
+        )
+    assert error["code"] == "domain_error"
+    assert not scope.parent.exists()
+
+    _write_prompt_copy(storage.prompts_dir, "updated default")
+    created = await rpc_result(
+        state, "agent.create", id="writer", custom_system_prompt_enabled=True
+    )
+    assert created["custom_system_prompt_enabled"] is True
+    assert storage.read_agent_prompt_fragment("writer", "runtime.md") == "updated default"
+    assert storage.read_block_layout("writer") == load_bundled_default_layout()
 
 
 @pytest.mark.asyncio

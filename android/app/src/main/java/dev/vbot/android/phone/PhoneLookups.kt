@@ -28,10 +28,8 @@ internal class CalendarWindow(params: JSONObject) {
     }
 
     init {
-        if (start < 0 || end <= start || end - start > 31 * DAY_MS + 3_600_000L ||
-            end > 253_402_300_799_999L
-        ) {
-            refuse("Use a positive calendar range of at most 31 days after 1970.")
+        if (start < 0 || end <= start || end > 253_402_300_799_999L) {
+            refuse("Use a positive range within UTC years 1970 through 9999.")
         }
     }
 
@@ -40,6 +38,13 @@ internal class CalendarWindow(params: JSONObject) {
 
     private val firstDay = dateAtUtcMidnight(start)
     private val afterLastDay = dateAtUtcMidnight(end - 1) + DAY_MS
+
+    init {
+        if (afterLastDay - firstDay > 31 * DAY_MS) {
+            refuse("Split when into windows of at most 31 days each.")
+        }
+    }
+
     val queryStart = minOf(start, firstDay).coerceAtLeast(0)
     val queryEnd = maxOf(end, afterLastDay)
 

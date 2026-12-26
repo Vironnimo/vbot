@@ -16,7 +16,7 @@ Read when adding or changing a Desktop bridge method, a capability, the page pol
 - For Voice operations and status see `desktop/voice.md` -> Bridge methods, for the Live voice shortcut `desktop/live-voice.md` and for dictation `desktop/dictation.md` -> Bridge and status.
 - Quick Chat: `getQuickChat`, `setQuickChat` and `renameQuickChatAgent` on the main bridge. Only the secondary window exposes the restricted screenshot and popup API (`desktop/quick-chat.md`).
 - Window zoom: `getZoom()` / `setZoom(percent)`, both answering `{supported, percent, levels, default}`; a value that is no level rejects as `zoom_invalid` (`desktop/window.md` -> Window zoom).
-- Taskbar badge: `setTaskbarBadge(count)` answers `{count}`; 0 removes the badge, anything but a whole number >= 0 rejects as `badge_invalid` (`desktop/window.md` -> Taskbar badge).
+- Taskbar badge: `setTaskbarBadge(count)` answers `{count}`; 0 removes the badge. Anything but a whole number >= 0 rejects as `badge_invalid`. A failed or timed-out Windows overlay update rejects as `badge_unavailable` (`desktop/window.md` -> Taskbar badge).
 - Update restart: `getDesktopUpdate()` (`{pending, restarting, failed}`), `restartDesktop()` (`{accepted: true}`; rejects `no_update_pending`, `restart_unavailable`) - `desktop/update-restart.md`.
 - Computer sharing: `getComputerSharing` / `setComputerSharing`, capability `computerSharing`; public local status and per-server grants (`desktop/computer-sharing.md`). `reloadDesktopExtensions()` rescans only fixed local package roots and accepts no code or paths. Enabling a remote server's capability or requesting native Extension reload needs native consent for its still-loaded page, and no registration key reaches this bridge.
 

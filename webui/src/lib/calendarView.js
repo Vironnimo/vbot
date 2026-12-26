@@ -27,7 +27,12 @@ import {
   utcDate as dayKeyToUtcDate,
   utcMilliseconds,
 } from './dateTimeFields.js';
-import { formatDateKey } from './dateTimePrefs.svelte.js';
+import {
+  dateTimeFormat,
+  formatDateKey,
+  timeZoneOffsetMilliseconds,
+  wallTimeInstants,
+} from './dateTimePrefs.svelte.js';
 import { renameCronJob, trackCronRequest } from './cronView.js';
 
 export const CALENDAR_VIEWS = ['month', 'week', 'day', 'agenda'];
@@ -137,11 +142,39 @@ export function formatTimeInZone(
   timeZone,
   locale = activeLocaleTag(),
 ) {
-  return new Intl.DateTimeFormat(locale, {
+  const instant = Date.parse(instantIso);
+  return dateTimeFormat(locale, {
     timeZone,
     hour: '2-digit',
     minute: '2-digit',
-  }).format(new Date(instantIso));
+    ...(repeatedClock(instant, timeZone)
+      ? { timeZoneName: 'shortOffset' }
+      : {}),
+  }).format(instant);
+}
+
+function repeatedClock(instant, timeZone) {
+  const wall = instant + timeZoneOffsetMilliseconds(instant, timeZone);
+  return wallTimeInstants(wall, timeZone).matches.length > 1;
+}
+
+export function formatCalendarRange(start, end, locale, options) {
+  const { timeZone } = options;
+  if (
+    !repeatedClock(start.getTime(), timeZone) &&
+    !repeatedClock(end.getTime(), timeZone)
+  ) {
+    return dateTimeFormat(locale, options).formatRange(start, end);
+  }
+  // Intl.formatRange can collapse two distinct instants into one wall time.
+  const formatter = dateTimeFormat(locale, {
+    ...options,
+    timeZoneName: 'shortOffset',
+  });
+  const first = formatter.format(start);
+  return start.getTime() === end.getTime()
+    ? first
+    : `${first} – ${formatter.format(end)}`;
 }
 
 // ---------------------------------------------------------------------------

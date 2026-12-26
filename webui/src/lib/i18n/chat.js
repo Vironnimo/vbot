@@ -206,6 +206,10 @@ export default Object.freeze({
   'chat.attachment.addFile': 'Add file',
   'chat.attachment.uploading': 'Uploading…',
   'chat.attachment.uploadFailed': 'Attachment upload failed.',
+  'chat.attachment.tooLarge':
+    'The file is too large. Try a smaller file or a shorter recording.',
+  'chat.attachment.unsupportedFormat':
+    'This file type is not supported. Try a different format.',
   'chat.attachment.retryUpload': 'Retry upload',
   'chat.attachment.remove': 'Remove attachment',
   'chat.attachment.removeNamed': 'Remove attachment {name}',
@@ -976,6 +980,10 @@ export default Object.freeze({
   'compaction.trigger.threshold': 'Context ratio',
   'compaction.trigger.tokens': 'Input tokens',
   'compaction.trigger.maxTokens': 'Maximum input tokens (optional)',
+  'compaction.invalidTokenCount':
+    'Enter a positive whole number up to 9007199254740991.',
+  'compaction.trigger.invalidThreshold':
+    'Enter a ratio greater than 0 and at most 1.',
   'compaction.trigger.invalidCap':
     'Enter a positive whole number up to 9007199254740991 or clear the limit.',
   'compaction.trigger.noTokenCap': 'No token cap',

@@ -245,11 +245,16 @@ async def test_task_services_record_consumption_before_artifacts_or_experiment_h
 
 @pytest.mark.asyncio
 @respx.mock
-@pytest.mark.parametrize("final_vector", [[0.1], [True]], ids=["valid", "non-numeric"])
+@pytest.mark.parametrize(
+    ("final_vector", "total_tokens"),
+    [([0.1], 6), ([True], 6), ([0.1], 0), ([True], 0)],
+    ids=["valid", "non-numeric", "inconsistent-usage", "non-numeric-and-inconsistent-usage"],
+)
 async def test_embedding_retry_and_rejected_vectors_keep_separate_usage_records(
     recorder: UsageRecorder,
     monkeypatch: pytest.MonkeyPatch,
     final_vector: list[float | bool],
+    total_tokens: int,
 ) -> None:
     decode = httpx.Response.json
     loop_thread = threading.get_ident()
@@ -268,7 +273,7 @@ async def test_embedding_retry_and_rejected_vectors_keep_separate_usage_records(
                 200,
                 json={
                     "data": [{"embedding": final_vector}],
-                    "usage": {"input_tokens": 6, "cost": "0.02"},
+                    "usage": {"input_tokens": 6, "total_tokens": total_tokens, "cost": "0.02"},
                     "metadata": "x" * (64 * 1024),
                 },
             ),
@@ -287,15 +292,22 @@ async def test_embedding_retry_and_rejected_vectors_keep_separate_usage_records(
     assert route.call_count == 3
     assert decodes == [(503, True), (200, True), (200, False)]
     _, records = read_ledger(recorder)
+    expected_input = 6 if total_tokens == 6 else None
     assert [
         (record.status, record.usage.get("input_tokens"), record.failure_class, record.http_status)
         for record in records
     ] == [
         ("failed", 2, "server", 503),
         ("failed", None, "provider", None),
-        ("failed", 6, "provider", None) if invalid else ("completed", 6, None, None),
+        ("failed", expected_input, "provider", None)
+        if invalid
+        else ("completed", expected_input, None, None),
     ]
-    assert all(record.usage["output_tokens"] == 0 for record in records)
+    assert [record.usage.get("output_tokens") for record in records] == [
+        0,
+        0,
+        0 if expected_input is not None else None,
+    ]
     assert records[0].usage["reported_cost_usd"] == 0.003
     assert records[-1].usage["reported_cost_usd"] == 0.02
     assert all(record.duration_ms is not None for record in records)

@@ -31,9 +31,15 @@ from core.providers._openai_constants import (
 )
 from core.providers._opencode_catalog import opencode_api_base
 from core.providers._opencode_usage import opencode_usage
-from core.providers._responses_output import _message_output_text_parts
+from core.providers._responses_output import (
+    _message_output_text_parts,
+    responses_incomplete_outcome,
+)
 from core.providers._responses_values import _non_empty_string_or_none, _response_output_items
-from core.providers.adapter import TERMINAL_OUTCOME_CONTENT_FILTERED
+from core.providers.adapter import (
+    TERMINAL_OUTCOME_CONTENT_FILTERED,
+    TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
+)
 from core.providers.errors import ProviderAuthError, ProviderContentRefusedError, ProviderError
 from core.providers.http import parse_sse_json_data, split_stream_lines
 from core.providers.openai_subscription_auth import extract_chatgpt_account_id
@@ -896,13 +902,12 @@ def _codex_terminal(
     error = response.get("error", event.get("error"))
     if refusal := content_refusal_in(error):
         return response, refusal
-    details = response.get("incomplete_details")
-    reason = details.get("reason") if isinstance(details, Mapping) else None
-    if reason == "content_filter":
+    outcome = responses_incomplete_outcome(response)
+    if outcome == TERMINAL_OUTCOME_CONTENT_FILTERED:
         return response, ProviderContentRefusedError()
     code = error.get("code") if isinstance(error, Mapping) else event.get("code")
     # Never echo free-form Provider values into an Agent's result or the log.
-    if reason == "max_output_tokens":
+    if outcome == TERMINAL_OUTCOME_OUTPUT_TRUNCATED:
         issue = "max_output_tokens"
     elif code == "server_error":
         issue = "server_error"
@@ -1012,7 +1017,7 @@ def _carrier_reply(texts: list[str]) -> str | None:
 
 def _iter_sse_data_from_text(body: str):
     data_parts: list[str] = []
-    for line in split_stream_lines(body):
+    for line in split_stream_lines(body.removeprefix("\ufeff")):
         if line == "":
             if data_parts:
                 yield "\n".join(data_parts)

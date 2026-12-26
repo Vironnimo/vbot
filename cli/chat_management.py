@@ -27,7 +27,7 @@ from cli._parser_agents import DEFAULT_CHAT_AGENT
 from cli._progress import Status, status_line
 from cli._recovery import format_command, target_options
 from cli.formatting import inline_text, output_mode
-from cli.rpc_client import RunEventStreamError, stream_run_events, upload_attachment
+from cli.rpc_client import RpcPayload, RunEventStreamError, stream_run_events, upload_attachment
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 from core.runs import (
@@ -263,6 +263,19 @@ def chat(instance: ServerInstance, request: ChatRequest) -> CommandResult:
     )
 
 
+def _read_run(instance: ServerInstance, agent: str, session_id: str, run_id: str) -> RpcPayload:
+    return _rpc_call(
+        instance,
+        "chat.run_result",
+        {
+            "agent_id": agent,
+            "session_id": session_id,
+            "run_id": run_id,
+            "include_live": True,
+        },
+    )
+
+
 def wait_for_run(
     instance: ServerInstance,
     agent: str,
@@ -276,16 +289,7 @@ def wait_for_run(
         agent, None, session_id=session_id, wait_seconds=seconds, json_output=json_output
     )
     report = _Report(agent, session_id, None)
-    payload = _rpc_call(
-        instance,
-        "chat.run_result",
-        {
-            "agent_id": agent,
-            "session_id": session_id,
-            "run_id": run_id,
-            "include_live": True,
-        },
-    )
+    payload = _read_run(instance, agent, session_id, run_id)
     data = payload.data
     next_command = None
     if (
@@ -344,6 +348,8 @@ def _saved_run_result(
     report: _Report,
     run_id: str,
     data: Mapping[str, Any],
+    *,
+    timeline: _RunTimeline | None = None,
 ) -> CommandResult:
     assert report.session_id is not None
     status = data["status"]
@@ -376,16 +382,27 @@ def _saved_run_result(
                 duration_ms=_duration_ms(dict(data)),
                 source="history",
                 tool_calls=None,
+                **({"events_truncated": True} if timeline else {}),
                 truncated=truncated,
                 **({"next_command": next_command} if next_command else {}),
                 error=error,
             )
         )
-    elif answer:
-        print(answer, flush=True)
+    else:
+        if timeline and timeline.stream_text:
+            timeline.apply_answer({"content": answer}, final=True)
+        elif answer:
+            print(answer, flush=True)
         if truncated and status == "completed" and output_mode.get() == "plain":
             print("\n".join(lines[-2:]), file=sys.stderr, flush=True)
     return CommandResult(ok=status == "completed", message="\n".join(lines), instance=instance)
+
+
+def _retained_answer(data: Mapping[str, Any]) -> JsonObject | None:
+    message = data.get("message")
+    if isinstance(message, dict) and isinstance(message.get("content"), (str, list)):
+        return message
+    return None
 
 
 def _wait_for_events(
@@ -401,10 +418,10 @@ def _wait_for_events(
     assert report.session_id is not None
     deadline = None if request.wait_seconds is None else monotonic() + request.wait_seconds
     mode = output_mode.get()
-    final_message = data.get("message")
+    final_message = _retained_answer(data)
     timeline = _RunTimeline(
         stream_text=not request.json_output
-        and not isinstance(final_message, dict)
+        and final_message is None
         and mode != "plain"
         and _is_terminal(sys.stdout),
         show_progress=mode == "human" or (mode == "auto" and _is_terminal(sys.stderr)),
@@ -413,9 +430,8 @@ def _wait_for_events(
         for event in data.get("events") or ():
             if isinstance(event, dict) and timeline.apply(event):
                 break
-        if timeline.finished and isinstance(final_message, dict):
-            timeline.message = ""
-            timeline.apply_answer(final_message)
+        if timeline.finished and final_message is not None:
+            timeline.apply_answer(final_message, final=True)
         lost = (
             None if timeline.finished else _follow(instance, run_id, sse_path, timeline, deadline)
         )
@@ -441,7 +457,68 @@ def _wait_for_events(
         else:
             timeline.finish_text()
         raise
+    if timeline.events_truncated and not request.json_output:
+        print(
+            "Note: Some Run events are missing. Tool details and Usage can be incomplete.",
+            file=sys.stderr,
+            flush=True,
+        )
+    if timeline.status == "completed" and timeline.answer_missing:
+        result = _recover_answer(instance, request, report, run_id, timeline)
+        if result is not None:
+            return result
     return _run_outcome(instance, request, report, report.session_id, run_id, timeline, lost)
+
+
+def _recover_answer(
+    instance: ServerInstance,
+    request: ChatRequest,
+    report: _Report,
+    run_id: str,
+    timeline: _RunTimeline,
+) -> CommandResult | None:
+    """Confirm the missing ending once, without following another stream or resubmitting."""
+    assert report.session_id is not None
+    payload = _read_run(instance, report.agent, report.session_id, run_id)
+    data = payload.data
+    if (
+        payload.ok
+        and data.get("run_id") == run_id
+        and data.get("session_id", report.session_id) == report.session_id
+        and data.get("status") == "completed"
+    ):
+        if message := _retained_answer(data):
+            timeline.apply_answer(message, final=True)
+            return None
+        if data.get("found") is True and isinstance(data.get("content"), str):
+            return _saved_run_result(instance, request, report, run_id, data, timeline=timeline)
+
+    error = f"Run {inline_text(run_id)} completed, but its final answer could not be verified."
+    if not payload.ok:
+        error += " " + payload.message.partition("\n")[0]
+    next_command = (
+        _transcript_command(instance, request, report.session_id, run_id)
+        if payload.failure and payload.failure.code == "invalid_request"
+        else _wait_command(instance, request, report.session_id, run_id)
+    )
+    if request.json_output:
+        _print_json(
+            report.json_object(
+                run_id=run_id,
+                status="unknown",
+                events_truncated=True,
+                tool_calls=list(timeline.tool_calls.values()),
+                usage=timeline.usage or None,
+                error=error,
+                next_command=next_command,
+            )
+        )
+    return CommandResult(
+        ok=False,
+        message=f"{error}\nNext: {next_command}",
+        instance=instance,
+        failure=payload.failure,
+    )
 
 
 def _upload_attachments(
@@ -797,12 +874,6 @@ def _run_outcome(
     elif not timeline.stream_text and timeline.message:
         print(timeline.message, flush=True)
 
-    if timeline.events_truncated and not request.json_output:
-        print(
-            "Note: Some Run events are missing. Tool details and Usage can be incomplete.",
-            file=sys.stderr,
-            flush=True,
-        )
     model = inline_text(timeline.model or "unknown")
     attribution = (
         f"request Model {inline_text(request_model)}, output Model {model}"
@@ -1016,6 +1087,7 @@ class _RunTimeline:
         self.show_progress = show_progress
         self.last_sequence = 0
         self.events_truncated = False
+        self.answer_missing = False
         self.terminal: JsonObject | None = None
         self.status: str | None = None
         self.message = ""
@@ -1046,6 +1118,7 @@ class _RunTimeline:
                 return self.finished
             if sequence > self.last_sequence + 1:
                 self.events_truncated = True
+                self.answer_missing = True
                 self._step_gap = True
             self.last_sequence = sequence
         kind = event.get("type")
@@ -1125,17 +1198,20 @@ class _RunTimeline:
         if self._line_open:
             self._write("\n")
 
-    def apply_answer(self, message: Any) -> None:
+    def apply_answer(self, message: Any, *, final: bool = False) -> None:
         if isinstance(message, dict):
             model = message.get("model")
             if isinstance(model, str) and model:
                 self._answer_model = model
             text = _message_text(message.get("content"))
-            if is_silent_answer(text):
+            if is_silent_answer(text) or (final and not text):
+                self.answer_missing = False
                 self.message = ""
             elif text:
+                self.answer_missing = False
+                repeated = final and text == self.message
                 self.message = text
-                if self.stream_text and not self._step_deltas:
+                if self.stream_text and not self._step_deltas and not repeated:
                     self._write(text)
                 elif self._step_gap and self._step_deltas and "".join(self._step_deltas) != text:
                     self.end_text_line()

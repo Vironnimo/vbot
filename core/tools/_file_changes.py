@@ -478,7 +478,15 @@ def _commit(
                     batch.last_text_write = (
                         (path, before[path], target, diff) if len(batch.before) == 1 else None
                     )
-                    ChangeTracker._record_write(tracker, run_key, path, old, new, line_diff=diff)
+                    ChangeTracker._record_write(
+                        tracker,
+                        run_key,
+                        path,
+                        old,
+                        new,
+                        line_diff=diff,
+                        new_entry=not before[path].exists,
+                    )
                     batch.counts_tracker = tracker
                 else:
                     batch.counts_tracker = None
@@ -574,7 +582,12 @@ def _rename(
             context.run_id,
         )
         tracker.record_write(run_key, source, before=text, after="")
-        tracker.record_write(run_key, destination, before="", after=text)
+        if source == destination and uses_builtin_record_write(tracker, tracker.record_write):
+            ChangeTracker._record_write(
+                tracker, run_key, destination, before="", after=text, new_entry=True
+            )
+        else:
+            tracker.record_write(run_key, destination, before="", after=text)
     try:
         actual = _observe_renamed(destination, snapshot)
     except (OSError, _PatchError) as error:

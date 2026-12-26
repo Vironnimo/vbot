@@ -244,3 +244,4 @@ async def test_payment_required_is_non_retryable_entitlement_error(adapter: Nous
 
     assert route.call_count == 1
     assert exc_info.value.retryable is False
+    assert exc_info.value.status_code == 402

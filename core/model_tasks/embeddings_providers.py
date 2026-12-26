@@ -559,8 +559,11 @@ def parse_embedding_usage(raw: Any) -> EmbeddingUsage:
     if input_tokens is None:
         input_tokens = request_token_count(raw.get("input_tokens"))
     total_tokens = request_token_count(raw.get("total_tokens"))
-    if total_tokens is None and input_tokens is not None:
+    if total_tokens is None:
         total_tokens = input_tokens
+    elif input_tokens is not None and input_tokens > total_tokens:
+        # Neither counter is trustworthy. A later batch cannot repair this pair.
+        input_tokens = total_tokens = None
     cost = _non_negative_number(raw.get("cost"))
     has_tokens = input_tokens is not None or total_tokens is not None
     return EmbeddingUsage(

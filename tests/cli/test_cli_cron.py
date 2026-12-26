@@ -444,6 +444,8 @@ def test_cron_show_prints_exactly_the_complete_saved_job(
             id="schedule",
         ),
         pytest.param(("--status", "paused"), {"status": "paused"}, id="status"),
+        pytest.param(("--repeat", "2"), {"repeat": 2}, id="limit-runs"),
+        pytest.param(("--clear-repeat",), {"repeat": None}, id="unlimited-runs"),
         pytest.param(
             ("--no-project", "--clear-model", "--clear-thinking-effort"),
             {"working_project_id": None, "run_overrides": {"model": None, "thinking_effort": None}},
@@ -643,6 +645,7 @@ def test_cron_update_without_changes_names_every_option(rpc: FakeRpc, run_cli: R
         "--email",
         "--event-time",
         "--repeat",
+        "--clear-repeat",
         "--session",
         "--status",
         "--deliver",

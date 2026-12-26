@@ -16,7 +16,7 @@ Read `providers.md` first. This reference owns vBot's Nous API-key and Portal-su
 - Nous reasoning uses `reasoning: {enabled: true, effort?: ...}` for an enabled/on effort. A disabled intent omits the field; it does not send `enabled: false`. Replay inherits the shared `full_history` default; a demonstrated incompatibility must use an explicit Provider/Model override rather than a hidden Adapter fallback.
 - OpenRouter routing preferences, `session_id`, and explicit `cache_control` are not part of the Portal contract and are never added. No explicit prompt-cache behavior is claimed.
 - The public Chat Completions schema documents string message content only. `wire_media_support()` therefore advertises no native media formats until a live/documented contract proves multipart media and size/count limits; Chat degrades attachments through its normal non-native path.
-- HTTP 402 is a non-retryable payment/subscription-entitlement error. HTTP 401/403, 429 with `Retry-After`, transient gateway statuses, malformed bodies, incomplete streams, Tool terminal outcomes, and content-filter/output-truncation outcomes retain the shared Provider policy.
+- HTTP 402 is a non-retryable payment/subscription-entitlement error. Preserve the status for Chat's Connection or Account fallback (`chat/run-execution.md`). Other statuses and stream outcomes retain the shared Provider policy.
 
 ## Catalog policy
 

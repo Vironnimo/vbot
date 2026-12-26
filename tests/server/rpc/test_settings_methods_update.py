@@ -700,6 +700,7 @@ _TTS_BINDING = {"target": "openai/gpt-4o-mini-tts::api-key", "options": {"voice"
     [
         # A section the parser rejects (the parser's rows: tests/core/settings).
         ("settings.update", {"skills": []}, "params.skills must be an object"),
+        ("settings.update", {"appearance": {"language": "unsupported"}}, None),
         (
             "settings.update",
             {"debug": {"enabled": True}, "base": {"recall": {"backend": "sqlite_fts"}}},

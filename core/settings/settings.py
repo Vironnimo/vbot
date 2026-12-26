@@ -52,6 +52,7 @@ from core.settings._rules import (
     SUBAGENT_SETTING_FIELDS,
     SUPPORTED_APPEARANCE_CHAT_WIDTHS,
     SUPPORTED_APPEARANCE_CHAT_WORKING_MODES,
+    SUPPORTED_APPEARANCE_LANGUAGES,
     WEB_SEARCH_FIELDS,
     WEB_SEARCH_SEARXNG_FIELDS,
     JsonObject,
@@ -447,6 +448,9 @@ def _parse_appearance_update(appearance: Any) -> JsonObject:
         language = appearance["language"]
         if not isinstance(language, str) or not language:
             raise SettingsValidationError("params.appearance.language must be a non-empty string")
+        if language not in SUPPORTED_APPEARANCE_LANGUAGES:
+            supported = ", ".join(sorted(SUPPORTED_APPEARANCE_LANGUAGES))
+            raise SettingsValidationError(f"params.appearance.language must be one of: {supported}")
         parsed["language"] = language
 
     if "ui_layout" in appearance:

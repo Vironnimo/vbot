@@ -8,7 +8,7 @@ Read when changing how `AgentStore` renames, archives or restores an Identity Ag
 
 Runtime gives Skill authoring the same guard to protect shared owners from concurrent rename and archive. Guarded work cannot call back into the Event Loop. Agent deletion offloads the roster read and the archive service offloads archiving (`tests/core/runtime/test_runtime_skill_lifecycle.py`).
 
-Creation stages the config before Workspace seeding. A failure in either step cleans up the new Agent directory. A later order write failure does not undo creation (`_mutations.py`).
+For `agent.create` with custom prompts enabled, the store runs the RPC's fragment and layout seeder under the creation guard before writing the config. The config precedes Workspace seeding. A failure in any of these steps cleans up the new Agent directory. A later order write failure does not undo creation (`_mutations.py`).
 
 - `rename`, `revert_rename`, `recover_rename`, `archive_files` and `restore_files` change `sessions.db` and the Agent directory as one unit (the archive service commits the Sessions inside the last two), and `create` writes the Agent directory with its `agent.json` (no Session), so each enters the injected snapshot barrier before its document change and the store lock (`database.md` -> Snapshot consistency).
 

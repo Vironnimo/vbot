@@ -75,6 +75,57 @@ async def test_agent_roster_hides_helpers_but_retains_explicit_conversation_targ
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("partial", "ssh", "picker"),
+    [
+        ("agent", False, True),
+        ("project", False, True),
+        ("team", False, True),
+        ("team", True, False),
+        ("agent", True, True),
+        (None, False, False),
+    ],
+)
+async def test_bootstrap_only_selects_a_single_agent_from_a_complete_roster(
+    partial: str | None,
+    ssh: bool,
+    picker: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agents: JsonObject = {"agents": [{"id": "main"}]}
+    projects: JsonObject = {
+        "projects": [{"project_id": "demo", "scan": None if partial == "team" else {"team": []}}]
+    }
+    if partial == "agent":
+        agents["complete"] = False
+    if partial == "project":
+        projects["incomplete"] = True
+    app = SimpleNamespace(
+        client=SimpleNamespace(rpc=AsyncMock(side_effect=[agents, projects])),
+        _header=lambda: None,
+        query_one=lambda *_: SimpleNamespace(focus=lambda: None),
+        push_screen_wait=AsyncMock(return_value=None),
+    )
+    controller = conversation_module.ConversationController(
+        cast(ConversationApp, app),
+        agent=None,
+        session=None,
+        project=None,
+        ssh_directory={"host": "example", "path": "/repo"} if ssh else None,
+    )
+    opened = AsyncMock()
+    monkeypatch.setattr(controller, "open", opened)
+    await controller.bootstrap()
+    if picker:
+        app.push_screen_wait.assert_awaited_once()
+        assert app.push_screen_wait.await_args.args[0].choices == [("main · main", "main")]
+        opened.assert_not_awaited()
+    else:
+        app.push_screen_wait.assert_not_awaited()
+        assert opened.await_args is not None and opened.await_args.args[0].agent == "main"
+
+
+@pytest.mark.asyncio
 async def test_agent_roster_reconnect_retires_an_in_flight_catalog_read() -> None:
     requested = asyncio.Event()
     release = asyncio.Event()
@@ -336,10 +387,13 @@ async def test_chat_remains_available_when_optional_reads_fail(
         assert app.conversation is None
         assert app.navigation.retry_bootstrap
         server.failed.remove("agent.list")
+        choose = AsyncMock(return_value="main")
+        monkeypatch.setattr(app, "push_screen_wait", choose)
         await server.bus.put({"type": "connection_ready"})
         await refresh_due.wait()
         resume_ui.set()
         await attempts.get()
+        choose.assert_awaited_once()
         view = app.conversation
         assert view is not None and view.session == "session-one"
         assert [item["id"] for item in view.items] == ["msg-test"]

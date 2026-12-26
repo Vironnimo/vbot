@@ -1,3 +1,5 @@
+import { t } from './i18n.js';
+
 export const DEFAULT_COMPACTION_POLICY = Object.freeze({
   enabled: true,
   trigger: Object.freeze({ type: 'context_ratio', threshold: 0.8 }),
@@ -35,7 +37,7 @@ export function normalizeCompactionPolicy(value) {
         ? { type: strategyType }
         : {
             type: strategyType,
-            tail_tokens: positiveInteger(strategy.tail_tokens, 15000),
+            tail_tokens: tokenCount(strategy.tail_tokens, 15000),
             summary_model: textOrNull(strategy.summary_model),
           },
   };
@@ -45,18 +47,16 @@ function normalizeTrigger(trigger, triggerType) {
   if (triggerType === 'input_tokens') {
     return {
       type: triggerType,
-      tokens: positiveInteger(trigger.tokens, 100000),
+      tokens: tokenCount(trigger.tokens, 100000),
     };
   }
   const normalized = {
     type: triggerType,
-    threshold: ratio(trigger.threshold, 0.8),
+    threshold: ratio(trigger.threshold),
   };
   // Invalid drafts must remain distinct from explicitly clearing the cap.
   if (trigger.tokens != null && trigger.tokens !== '') {
-    normalized.tokens = invalidCompactionCap({ trigger })
-      ? trigger.tokens
-      : Number(trigger.tokens);
+    normalized.tokens = tokenCount(trigger.tokens);
   }
   return normalized;
 }
@@ -72,9 +72,19 @@ export function buildCompactionPolicyPayload(value) {
   return normalizeCompactionPolicy(value);
 }
 
-function positiveInteger(value, fallback) {
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+// Only missing fields receive defaults. Keep invalid input in the draft
+// through comparisons, edits to other fields and autosave retries.
+function tokenCount(value, fallback) {
+  if (value === undefined) return fallback;
+  return validTokenCount(value) ? Number(value) : value;
+}
+
+function validTokenCount(value) {
+  return (
+    /^\d+$/.test(String(value)) &&
+    Number.isSafeInteger(Number(value)) &&
+    Number(value) > 0
+  );
 }
 
 export function invalidCompactionCap(policy) {
@@ -82,18 +92,38 @@ export function invalidCompactionCap(policy) {
   const value = trigger?.tokens;
   if (trigger?.type === 'input_tokens' || value == null || value === '')
     return false;
-  return (
-    !/^\d+$/.test(String(value)) ||
-    !Number.isSafeInteger(Number(value)) ||
-    Number(value) < 1
-  );
+  return !validTokenCount(value);
 }
 
-function ratio(value, fallback) {
-  const parsed = Number(String(value ?? '').replace(',', '.'));
-  return Number.isFinite(parsed) && parsed > 0 && parsed <= 1
-    ? parsed
-    : fallback;
+function ratio(value = 0.8) {
+  const parsed = Number(String(value).replace(',', '.'));
+  return validRatio(parsed) ? parsed : value;
+}
+
+function validRatio(value) {
+  return Number.isFinite(value) && value > 0 && value <= 1;
+}
+
+// Key errors by the editor's control id suffix for inline feedback and focus.
+export function compactionPolicyErrors(value) {
+  if (!value) return null;
+  const { trigger, strategy } = normalizeCompactionPolicy(value);
+  const errors = {};
+  if (
+    strategy.type === 'summary_tail' &&
+    !validTokenCount(strategy.tail_tokens)
+  )
+    errors['tail-tokens'] = t('compaction.invalidTokenCount');
+  if (trigger.type === 'input_tokens') {
+    if (!validTokenCount(trigger.tokens))
+      errors.tokens = t('compaction.invalidTokenCount');
+  } else {
+    if (!validRatio(trigger.threshold))
+      errors.threshold = t('compaction.trigger.invalidThreshold');
+    if (invalidCompactionCap({ trigger }))
+      errors['max-tokens'] = t('compaction.trigger.invalidCap');
+  }
+  return Object.keys(errors).length ? errors : null;
 }
 
 function textOrNull(value) {

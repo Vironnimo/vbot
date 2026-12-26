@@ -150,6 +150,27 @@ it('starts unseen Session speech, keeps it through navigation and shares control
   expect(play).not.toHaveBeenCalled();
 });
 
+it('ignores replay after eviction while keeping history playback available', () => {
+  const first = speechEvent('0', 'tool_call_result');
+  for (let i = 0; i <= 128; i++) {
+    owner.handleServerEvent(speechEvent(String(i), 'tool_call_result'));
+    owner.active.resource.audio.dispatchEvent(new Event('ended'));
+  }
+  const load = HTMLMediaElement.prototype.load;
+  load.mockClear();
+  owner.handleServerEvent(first);
+  owner.handleServerEvent(speechEvent('0'));
+  expect(owner.active).toBeNull();
+  expect(owner.pending).toBe(0);
+  expect(load).not.toHaveBeenCalled();
+  expect(streams).toHaveLength(0);
+
+  const resource = owner.acquire('run-0:call-0');
+  resource.update({ src: first.payload.output.result.data.artifact.url });
+  expect(load).toHaveBeenCalledOnce();
+  owner.release('run-0:call-0');
+});
+
 it('plays simultaneous Session outputs in order and uses durable audio after waiting', async () => {
   const fileOnly = speechEvent('manual', 'tool_call_result');
   fileOnly.payload.output.result.data.artifact.autoplay = false;

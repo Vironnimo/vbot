@@ -15,6 +15,10 @@ CHOICE_LABEL_LIMIT = 128
 CHOICE_OPTION_LIMIT = 255
 SCORE_LEVEL_LIMIT = 10
 
+# The inclusive 0.02 boundary needs room for floating-point subtraction
+# on the 0..9 level scale (for example, 1.02 - 1.0 is just over 0.02).
+_DISTRIBUTION_TOLERANCE = 0.02 + 1e-12
+
 
 class DecisionError(TaskError):
     """An expected decision operation failure with a stable public code."""
@@ -157,7 +161,9 @@ def validate_answers(payload: Any, questions: list[dict[str, Any]]) -> dict[str,
                     not isinstance(probabilities, dict)
                     or set(probabilities) != labels
                     or not all(finite_number(p, maximum=1) for p in probabilities.values())
-                    or not math.isclose(sum(probabilities.values()), 1, abs_tol=0.02)
+                    or not math.isclose(
+                        math.fsum(probabilities.values()), 1, abs_tol=_DISTRIBUTION_TOLERANCE
+                    )
                 ):
                     raise invalid()
                 if kind == "score":
@@ -166,7 +172,7 @@ def validate_answers(payload: Any, questions: list[dict[str, Any]]) -> dict[str,
                     mean = math.fsum(
                         int(level) * p for level, p in probabilities.items()
                     ) / math.fsum(probabilities.values())
-                    if not math.isclose(mean, answer["score"], abs_tol=0.02):
+                    if not math.isclose(mean, answer["score"], abs_tol=_DISTRIBUTION_TOLERANCE):
                         raise invalid()
                 normalized["probabilities"] = dict(probabilities)
         result[identifier] = normalized

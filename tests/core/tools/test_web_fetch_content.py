@@ -154,6 +154,10 @@ async def test_page_facts_survive_main_content_selection(
     echo `done`</code></pre>Then <b>start</b> it.<ul><li>Child A</li><li>Child B</li></ul></li></ol>
     <table><caption>Prices in EUR per month</caption><tr><th>Plan</th><th>Price</th></tr>
     <tr><td rowspan="2">Basic</td><td>12</td></tr><tr><td>15</td></tr></table>
+    <p><label for="north">North gate</label><label for="south">South gate</label>
+    <input id="south" type="checkbox"><input id="north" type="CHECKBOX" checked disabled></p>
+    <p><input id="east" type="checkbox" aria-label="East gate" checked></p>
+    <div hidden><input type="checkbox" checked aria-label="West gate"></div>
     <a href="install">Install guide</a> <a href="https://other.example/source">Source</a>
     <img data-src="chart.png" alt="Chart">
     <img src="gallery-1.jpg"><figure><img src="diagram.png"><figcaption>Flow</figcaption></figure>
@@ -169,7 +173,9 @@ async def test_page_facts_survive_main_content_selection(
     <td><a href="/he"><span style="color: transparent">Helium</span></a></td></tr></table>
     <p style="display: none !important">Stale price 99</p>
     <div class="ad-container">Advertisement</div>
-    </main><footer>License fact</footer></body>"""
+    </main><footer>License fact
+    <label for="north">North in footer</label><label for="east">East in footer</label>
+    </footer></body>"""
     _serve(monkeypatch, text=html)
     registry, context = web_fetch_registry(), make_context(tmp_path)
 
@@ -193,6 +199,9 @@ async def test_page_facts_survive_main_content_selection(
         "Child B",
         "Prices in EUR per month",
         "rowspan=2",
+        "[x] North gate",
+        "[ ] South gate",
+        "[x] East gate",
         # Links and images of the page's own site are root-relative paths; others
         # keep their site.
         "[Install guide](/docs/install)",
@@ -229,7 +238,7 @@ async def test_page_facts_survive_main_content_selection(
     assert main["note"] == _MAIN_CONTENT_NOTE
     for elsewhere in ("License fact", "Deutsch", "Edit page", "Related navbox"):
         assert elsewhere not in main["content"] and elsewhere in page["content"]
-    for hidden in ("data:image", "Advertisement", "Stale price"):
+    for hidden in ("data:image", "Advertisement", "Stale price", "West gate"):
         assert hidden not in page["content"]
 
 

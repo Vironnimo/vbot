@@ -443,8 +443,8 @@ class ChatSessionManager:
 
     def live_addresses_with_metadata_field(
         self, key: str, field: str, value: str
-    ) -> builtins.list[SessionAddress]:
-        """Return the live Sessions whose metadata object *key* holds *field* = *value*."""
+    ) -> dict[SessionAddress, str]:
+        """Map each live address matching the metadata field to its generation."""
         return self._store.live_addresses_with_metadata_field(key, field, value)
 
     def get(self, address: SessionAddress) -> ChatSession:
@@ -535,6 +535,18 @@ class ChatSessionManager:
     ) -> tuple[JsonObject, JsonObject]:
         """Atomically mutate metadata and return exact before/after snapshots."""
         return self._store.mutate_metadata(
+            address, mutation, expected_generation_id=expected_generation_id
+        )
+
+    def mutate_metadata_with_note(
+        self,
+        address: SessionAddress,
+        mutation: Callable[[JsonObject], ChatMessage | None],
+        *,
+        expected_generation_id: str,
+    ) -> bool:
+        """Commit metadata and its optional Note together. Return whether a Note was written."""
+        return self._store.mutate_metadata_with_note(
             address, mutation, expected_generation_id=expected_generation_id
         )
 

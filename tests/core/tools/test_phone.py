@@ -180,15 +180,60 @@ async def test_calendar_uses_the_local_day_but_preserves_android_all_day_dates(
     )
     text = page["data"]["content"]
     assert "2026-03-30" not in text and "2026-03-29T03:00:00+02:00" in text
-    rejected = await dispatch_as_executor(tools, ctx, {"when": "2026-03-01..2026-04-01"})
-    assert rejected["error"]["code"] == "invalid_arguments"
-    computers.call_phone.assert_awaited_once()
 
 
-@pytest.mark.parametrize("when", ["today", "this week", "this month"])
-async def test_calendar_continuation_keeps_interval_and_phone_across_midnight(
-    tools: ToolRegistry, computers: Mock, monkeypatch: pytest.MonkeyPatch, when: str
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"when": "2026-03-01..2026-04-01"},
+        {"when": "2026-03-01T12:00..2026-04-01T12:00"},  # 32 local dates in 743 hours
+        {"when": "2026-03-01T12:00..2026-03-01T12:00:00.0001"},
+        {"when": "2026-01-01T00:00Z..2026-01-02T00:00Z[Unknown/Zone]", "offset": 50},
+    ],
+)
+async def test_calendar_refuses_invalid_native_windows(
+    tools: ToolRegistry, computers: Mock, arguments: JsonObject
 ) -> None:
+    rejected = await dispatch_as_executor(tools, make_context("phone_calendar"), arguments)
+    assert rejected["error"]["code"] == "invalid_arguments"
+    computers.call_phone.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("zone", "month", "start", "end"),
+    [
+        ("Antarctica/Troll", "2026-10", 1790805600000, 1793491200000),
+        ("America/St_Johns", "1988-10", 591672600000, 594358200000),
+    ],
+)
+async def test_calendar_counts_local_dates_across_a_two_hour_fall_back(
+    computers: Mock, zone: str, month: str, start: int, end: int
+) -> None:
+    tools = ToolRegistry()
+    register_phone_tools(tools, computers, lambda: zone)
+    computers.call_phone.return_value = {"events": []}
+    ctx = make_context("phone_calendar")
+    page = await dispatch_as_executor(tools, ctx, {"when": month})
+    assert page["ok"]
+    computers.call_phone.assert_awaited_once_with(
+        ctx,
+        None,
+        "extension:android:calendar",
+        "list",
+        {"start": start, "end": end, "zone": zone, "offset": 0},
+    )
+
+
+@pytest.mark.parametrize(
+    ("when", "later_zone"),
+    [("today", "Europe/Berlin"), ("this week", "UTC"), ("this month", "America/New_York")],
+)
+async def test_calendar_continuation_keeps_interval_zone_and_phone_across_midnight(
+    computers: Mock, monkeypatch: pytest.MonkeyPatch, when: str, later_zone: str
+) -> None:
+    zone = "Europe/Berlin"
+    tools = ToolRegistry()
+    register_phone_tools(tools, computers, lambda: zone)
     # Sunday, end of month and a DST transition in Berlin.
     before = datetime.fromisoformat("2030-03-31T23:59:58+02:00")
     after = datetime.fromisoformat("2030-04-01T00:00:01+02:00")
@@ -205,15 +250,24 @@ async def test_calendar_continuation_keeps_interval_and_phone_across_midnight(
     )
     assert python["data"]["next_call"] == follow
     monkeypatch.setattr("core.tools.phone.datetime", clock_at(after))
+    zone = later_zone
+    computers.call_phone.return_value = {"events": [], "next_offset": 100}
+    second = await dispatch_as_executor(tools, ctx, follow)
+    computers.call_phone.assert_awaited_with(
+        ctx, "Pixel", "extension:android:calendar", "list", {**original, "offset": 50}
+    )
+    text = second["data"]["content"]
+    follow, _ = json.JSONDecoder().raw_decode(text, text.index("{"))
     computers.call_phone.return_value = {"events": [], "next_call": {"phone": "Other"}}
     ctx = make_context("phone_calendar", programmatic=True)
     final = await dispatch_as_executor(tools, ctx, follow)
     assert final["data"] == {"events": []}
     computers.call_phone.assert_awaited_with(
-        ctx, "Pixel", "extension:android:calendar", "list", {**original, "offset": 50}
+        ctx, "Pixel", "extension:android:calendar", "list", {**original, "offset": 100}
     )
     await dispatch_as_executor(tools, ctx, arguments)
     assert computers.call_phone.await_args.args[-1]["start"] != original["start"]
+    assert computers.call_phone.await_args.args[-1]["zone"] == later_zone
 
 
 async def test_contact_search_by_name_returns_numbers_and_emails(

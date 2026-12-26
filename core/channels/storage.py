@@ -38,30 +38,30 @@ class ChannelStorage:
         self._snapshot: tuple[dict[str, ChannelConfig], dict[str, _ConfigFailure]] = ({}, {})
 
     def platforms(self) -> dict[str, str | None]:
-        """Map every Channel directory holding a config, valid or not, to its platform.
+        """Refresh the startup snapshot and derive registry adoption from that same read.
 
-        The platform is None when the config cannot be loaded; the load failure
-        itself surfaces where the config is used.
+        Retry failed reads once before omitting a Channel from startup. An
+        unavailable config still registers its id without a known platform.
         """
-        platforms: dict[str, str | None] = {}
-        try:
-            for channel_dir in self._channels_dir.iterdir():
-                config_path = channel_dir / _CHANNEL_CONFIG_FILENAME
-                try:
-                    channel_id = _normalize_channel_id(channel_dir.name)
-                except ChannelConfigError:
-                    continue
-                try:
-                    if not is_dir_strict(channel_dir) or not is_file_strict(config_path):
-                        continue
-                    platforms[channel_id] = self._read_config(config_path).platform
-                except ChannelError, OSError:
-                    platforms[channel_id] = None
-        except FileNotFoundError:
-            return {}
-        except OSError as error:
-            _LOGGER.warning("Cannot scan Channel configs in %s: %s", self._channels_dir, error)
-        return dict(sorted(platforms.items()))
+        with self._config_lock:
+            errors: dict[str, _ConfigFailure] = {}
+            configs = self._load_all(errors, retry_once=True)
+            self._snapshot = {config.id: config for config in configs}, errors
+            platforms: dict[str, str | None] = dict.fromkeys(self.unavailable())
+            platforms.update({config.id: config.platform for config in configs})
+            return dict(sorted(platforms.items()))
+
+    def unavailable(self) -> dict[str, str]:
+        """Return failed config reads for valid Channel ids from the published snapshot."""
+        _, errors = self._snapshot
+        unavailable = {}
+        for name, (_, reason) in errors.items():
+            try:
+                if _normalize_channel_id(name) == name:
+                    unavailable[name] = reason
+            except ChannelConfigError:
+                continue
+        return unavailable
 
     def snapshot(self) -> list[ChannelConfig]:
         """Return the last successful read/write projection without filesystem work."""
@@ -100,7 +100,9 @@ class ChannelStorage:
             self._snapshot = {config.id: deepcopy(config) for config in configs}, errors
             return configs
 
-    def _load_all(self, errors: dict[str, _ConfigFailure]) -> list[ChannelConfig]:
+    def _load_all(
+        self, errors: dict[str, _ConfigFailure], *, retry_once: bool = False
+    ) -> list[ChannelConfig]:
         """Load all valid persisted channel configs in stable id-order.
 
         A config that fails to parse or validate is skipped with a logged warning rather
@@ -116,21 +118,26 @@ class ChannelStorage:
         except FileNotFoundError:
             return []
         except OSError as error:
+            if retry_once:
+                return self._load_all(errors)
             _LOGGER.warning("Cannot scan Channel configs in %s: %s", self._channels_dir, error)
             return []
 
         for channel_dir in channel_directories:
             config_path = channel_dir / _CHANNEL_CONFIG_FILENAME
-            try:
-                if not is_dir_strict(channel_dir) or not is_file_strict(config_path):
-                    continue
-                configs.append(self._read_config(config_path))
-            except (ChannelError, OSError) as error:
-                errors[channel_dir.name] = (
-                    type(error) if isinstance(error, ChannelError) else ChannelError,
-                    str(error),
-                )
-                _LOGGER.warning("Skipping invalid channel config %s: %s", config_path, error)
+            for attempt in range(2 if retry_once else 1):
+                try:
+                    if is_dir_strict(channel_dir) and is_file_strict(config_path):
+                        configs.append(self._read_config(config_path))
+                    break
+                except (ChannelError, OSError) as error:
+                    if retry_once and attempt == 0:
+                        continue
+                    errors[channel_dir.name] = (
+                        type(error) if isinstance(error, ChannelError) else ChannelError,
+                        str(error),
+                    )
+                    _LOGGER.warning("Skipping invalid channel config %s: %s", config_path, error)
 
         return sorted(configs, key=lambda config: config.id)
 

@@ -7,7 +7,7 @@
   import Toggle from '../ui/Toggle.svelte';
   import { t } from '$lib/i18n.js';
   import {
-    invalidCompactionCap,
+    compactionPolicyErrors,
     normalizeCompactionPolicy,
   } from '$lib/compactionPolicy.js';
 
@@ -28,11 +28,7 @@
   } = $props();
 
   let policy = $derived(normalizeCompactionPolicy(value));
-  let invalidCap = $derived(invalidCompactionCap(policy));
-  let capId = $derived(`${idPrefix}-max-tokens`);
-  let capError = $derived(
-    invalidCap && !disabled ? t('compaction.trigger.invalidCap') : '',
-  );
+  let errors = $derived(disabled ? null : compactionPolicyErrors(policy));
   const picker = $derived(
     summaryModelPicker ??
       (Array.isArray(summaryModelOptions)
@@ -138,25 +134,7 @@
     </fieldset>
   </div>
   {#if policy.strategy.type === 'summary_tail'}
-    <div class="s-row s-row--compact">
-      <div class="s-row-info">
-        <div class="s-row-label">
-          {t('compaction.strategy.tailTokens')}
-        </div>
-        <div class="s-row-desc">
-          {t('compaction.strategy.tailTokensDescription')}
-        </div>
-      </div>
-      <div class="s-row-control s-row-control--number">
-        <TextField
-          type="number"
-          value={policy.strategy.tail_tokens}
-          {disabled}
-          ariaLabel={t('compaction.strategy.tailTokens')}
-          onInput={(next) => changeStrategyField('tail_tokens', next)}
-        />
-      </div>
-    </div>
+    {@render tailTokens()}
     <div class="s-row">
       <div class="s-row-info">
         <div class="s-row-label">
@@ -207,65 +185,7 @@
       />
     </div>
   </div>
-  {#if policy.trigger.type === 'input_tokens'}
-    <div class="s-row s-row--compact">
-      <div class="s-row-info">
-        <div class="s-row-label">
-          {t('compaction.trigger.tokens')}
-        </div>
-        <div class="s-row-desc">
-          {t('compaction.trigger.tokensDescription')}
-        </div>
-      </div>
-      <div class="s-row-control s-row-control--number">
-        <TextField
-          type="number"
-          value={policy.trigger.tokens}
-          {disabled}
-          ariaLabel={t('compaction.trigger.tokens')}
-          onInput={(next) => changeTriggerField('tokens', next)}
-        />
-      </div>
-    </div>
-  {:else}
-    <div class="s-row s-row--compact">
-      <div class="s-row-info">
-        <div class="s-row-label">
-          {t('compaction.trigger.threshold')}
-        </div>
-        <div class="s-row-desc">
-          {t('compaction.trigger.thresholdDescription')}
-        </div>
-      </div>
-      <div class="s-row-control s-row-control--number">
-        <TextField
-          inputmode="decimal"
-          value={policy.trigger.threshold}
-          {disabled}
-          ariaLabel={t('compaction.trigger.threshold')}
-          onInput={(next) => changeTriggerField('threshold', next)}
-        />
-      </div>
-    </div>
-    <div class="s-row s-row--compact">
-      <div class="s-row-info">
-        <div class="s-row-label">
-          {t('compaction.trigger.maxTokens')}
-        </div>
-        <div class="s-row-desc">
-          {t('compaction.trigger.maxTokensDescription')}
-        </div>
-        {#if capError}
-          <p class="s-row-error" id={`${capId}-error`} role="alert">
-            {capError}
-          </p>
-        {/if}
-      </div>
-      <div class="s-row-control s-row-control--number">
-        {@render capControl()}
-      </div>
-    </div>
-  {/if}
+  {@render triggerFields()}
 {:else}
   <div class="compaction-policy-editor" data-testid={`${idPrefix}-editor`}>
     <fieldset class="compaction-policy-editor__mode" {disabled}>
@@ -299,15 +219,7 @@
       hidden={policy.strategy.type !== 'summary_tail'}
     >
       {#if policy.strategy.type === 'summary_tail'}
-        <FormField label={t('compaction.strategy.tailTokens')}>
-          <TextField
-            type="number"
-            value={policy.strategy.tail_tokens}
-            {disabled}
-            ariaLabel={t('compaction.strategy.tailTokens')}
-            onInput={(next) => changeStrategyField('tail_tokens', next)}
-          />
-        </FormField>
+        {@render tailTokens()}
         <FormField label={t('compaction.strategy.summaryModel')}>
           {@render summaryModelControl()}
         </FormField>
@@ -343,50 +255,87 @@
         />
       </FormField>
 
-      {#if policy.trigger.type === 'input_tokens'}
-        <FormField label={t('compaction.trigger.tokens')}>
-          <TextField
-            type="number"
-            value={policy.trigger.tokens}
-            {disabled}
-            ariaLabel={t('compaction.trigger.tokens')}
-            onInput={(next) => changeTriggerField('tokens', next)}
-          />
-        </FormField>
-      {:else}
-        <FormField label={t('compaction.trigger.threshold')}>
-          <TextField
-            inputmode="decimal"
-            value={policy.trigger.threshold}
-            {disabled}
-            ariaLabel={t('compaction.trigger.threshold')}
-            onInput={(next) => changeTriggerField('threshold', next)}
-          />
-        </FormField>
-        <FormField
-          controlId={capId}
-          error={capError}
-          label={t('compaction.trigger.maxTokens')}
-        >
-          {@render capControl()}
-        </FormField>
-      {/if}
+      {@render triggerFields()}
     </div>
   </div>
 {/if}
 
-{#snippet capControl()}
-  <TextField
-    id={capId}
-    inputmode="decimal"
-    value={value?.trigger?.tokens ?? ''}
-    {disabled}
-    invalid={Boolean(capError)}
-    aria-describedby={capError ? `${capId}-error` : undefined}
-    placeholder={t('compaction.trigger.noTokenCap')}
-    ariaLabel={t('compaction.trigger.maxTokens')}
-    onInput={(next) => changeTriggerField('tokens', next)}
-  />
+{#snippet tailTokens()}
+  {@render numberField(
+    'tail-tokens',
+    t('compaction.strategy.tailTokens'),
+    t('compaction.strategy.tailTokensDescription'),
+    value?.strategy?.tail_tokens ?? policy.strategy.tail_tokens,
+    (next) => changeStrategyField('tail_tokens', next),
+  )}
+{/snippet}
+
+{#snippet triggerFields()}
+  {#if policy.trigger.type === 'input_tokens'}
+    {@render numberField(
+      'tokens',
+      t('compaction.trigger.tokens'),
+      t('compaction.trigger.tokensDescription'),
+      value?.trigger?.tokens ?? policy.trigger.tokens,
+      (next) => changeTriggerField('tokens', next),
+    )}
+  {:else}
+    {@render numberField(
+      'threshold',
+      t('compaction.trigger.threshold'),
+      t('compaction.trigger.thresholdDescription'),
+      value?.trigger?.threshold ?? policy.trigger.threshold,
+      (next) => changeTriggerField('threshold', next),
+    )}
+    {@render numberField(
+      'max-tokens',
+      t('compaction.trigger.maxTokens'),
+      t('compaction.trigger.maxTokensDescription'),
+      value?.trigger?.tokens ?? '',
+      (next) => changeTriggerField('tokens', next),
+    )}
+  {/if}
+{/snippet}
+
+{#snippet numberField(field, label, description, draft, onInput)}
+  {@const id = `${idPrefix}-${field}`}
+  {@const error = errors?.[field] ?? ''}
+  {#snippet control()}
+    <TextField
+      {id}
+      type={field === 'tokens' || field === 'tail-tokens' ? 'number' : 'text'}
+      inputmode={field === 'threshold' || field === 'max-tokens'
+        ? 'decimal'
+        : undefined}
+      value={draft}
+      {disabled}
+      invalid={Boolean(error)}
+      aria-describedby={error ? `${id}-error` : undefined}
+      placeholder={field === 'max-tokens'
+        ? t('compaction.trigger.noTokenCap')
+        : ''}
+      ariaLabel={label}
+      {onInput}
+    />
+  {/snippet}
+  {#if layout === 'rows'}
+    <div class="s-row s-row--compact">
+      <div class="s-row-info">
+        <div class="s-row-label">{label}</div>
+        <div class="s-row-desc">{description}</div>
+        {#if error}
+          <p class="s-row-error" id={`${id}-error`} role="alert">{error}</p>
+        {/if}
+      </div>
+      <div class="s-row-control s-row-control--number">
+        {@render control()}
+      </div>
+    </div>
+  {:else}
+    <FormField controlId={id} {error} {label}>
+      {@render control()}
+    </FormField>
+  {/if}
 {/snippet}
 
 {#snippet summaryModelControl()}

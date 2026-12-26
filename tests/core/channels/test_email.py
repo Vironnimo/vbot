@@ -6,6 +6,7 @@ import asyncio
 import imaplib
 import logging
 import smtplib
+import sqlite3
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
@@ -14,9 +15,11 @@ from email.message import EmailMessage
 from email.parser import BytesParser
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from markdown_it import MarkdownIt
 
 import core.channels.email as email_module
 from core.attachments import AttachmentStore
@@ -29,7 +32,7 @@ from core.channels._email_transport import (
     MailSender,
     send_smtp,
 )
-from core.channels.adapter import ConversationFacts, FileData
+from core.channels.adapter import ConversationFacts, FileData, InboundClaim
 from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError, EmailSettings
 from core.channels.email import EmailChannelAdapter
 from core.channels.engine import ChannelConversationEngine
@@ -42,9 +45,18 @@ from core.channels.mail import (
 )
 from core.channels.state import ChannelStateStore
 from core.chat import CommandDispatcher
+from core.chat.commands import PreparedCommand
 from core.runs import ChatRunManager
 from tests.core.channels.channels_test_support import wait_until
-from tests.core.channels.engine_test_support import channel_state
+from tests.core.channels.engine_test_support import (
+    channel_state,
+    connect,
+    drain,
+    make_channel_engine,
+    make_completed_run,
+    make_sessions,
+    make_trigger_service,
+)
 
 _CHANNEL = "mail"
 _ME = "me@example.com"
@@ -151,19 +163,31 @@ class FakeEngine:
     def attach(self, transport: object) -> None:
         pass
 
-    def is_command(self, text: str) -> bool:
-        return CommandDispatcher(ChatRunManager()).prepare(text) is not None
+    def prepare_command(self, text: str) -> PreparedCommand | None:
+        return CommandDispatcher(ChatRunManager()).prepare(text)
 
-    async def handle_inbound_text(self, facts: ConversationFacts, text: str) -> bool:
+    async def handle_inbound_text(
+        self, facts: ConversationFacts, text: str, *, inbox_claim: InboundClaim
+    ) -> bool:
         self.inbound.append((facts, text, 0))
-        return self.admit.pop(0) if self.admit else True
+        return await self._take(inbox_claim)
 
     async def handle_inbound_media(
-        self, facts: ConversationFacts, raw_messages: tuple[Any, ...], *, companion_text: str
+        self,
+        facts: ConversationFacts,
+        raw_messages: tuple[Any, ...],
+        *,
+        companion_text: str,
+        inbox_claim: InboundClaim,
     ) -> bool:
         self.inbound.append((facts, companion_text, len(raw_messages)))
         self.media_payloads.append(raw_messages)
-        return self.admit.pop(0) if self.admit else True
+        return await self._take(inbox_claim)
+
+    async def _take(self, claim: InboundClaim) -> bool:
+        if self.admit and not self.admit.pop(0):
+            return False
+        return await claim.settle()
 
 
 class FakeSink:
@@ -470,6 +494,17 @@ def test_html_mail_preserves_checkboxes_and_marks_unrepresentable_tables() -> No
     assert text.count("Team") == text.count("Lead") == 1
 
 
+def test_html_mail_preserves_literal_markdown_in_a_code_block() -> None:
+    sample = "start\n```\n# Example\n````\nend"
+    html = f"<pre><code>{sample}</code></pre><p>After</p>"
+    text = parse_mail(make_mail(html=html), fallback_message_id="unused").text
+    tokens = MarkdownIt().parse(text)
+    assert [(t.type, t.content) for t in tokens if t.content] == [
+        ("fence", sample + "\n"),
+        ("inline", "After"),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
     harness: Harness,
@@ -487,12 +522,14 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
         filename=report[0],
         disposition="attachment",
     )
+    invite = b"BEGIN:VCALENDAR\r\nDTSTART:20261226T090000Z\r\nEND:VCALENDAR\r\n"
+    mixed.add_alternative(invite, maintype="text", subtype="calendar", params={"method": "REQUEST"})
     mixed.add_attachment(b"notes", maintype="text", subtype="plain", filename="notes.txt")
     await harness.deliver(mixed.as_bytes())
     await harness.deliver(
         make_mail(
             sender="Shop <News@Shop.example.org>",
-            message_id="<n1@shop.example.org>",
+            message_id="<n1@shop.example.org> (invoice)",
             subject="Your invoice",
             html="<style>" + ".item{color: red}" * 1200 + "</style>"
             "<script>hidden</script><h1>Invoice</h1><p>Total <b>12 EUR</b> "
@@ -508,11 +545,16 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
     )
 
     [(facts, text, media)] = harness.engine.inbound
-    assert (facts.chat_id, text, media) == (_ME, "Subject: Plan\n\nHello", 2)
+    assert (facts.chat_id, text, media) == (_ME, "Subject: Plan\n\nHello", 4)
     assert [
-        (item["attachment"].filename, item["attachment"].data)
+        (item["attachment"].filename, item["attachment"].media_type, item["attachment"].data)
         for item in harness.engine.media_payloads[0]
-    ] == [report, ("notes.txt", b"notes")]
+    ] == [
+        ("attachment", "image/png", b"logo"),
+        (report[0], "application/pdf", report[1]),
+        ("attachment", "text/calendar", invite),
+        ("notes.txt", "text/plain", b"notes"),
+    ]
     invoice, anonymous, duplicate = harness.sink.mails
     account_key = mailbox_account_key(_SETTINGS)
     assert invoice == InboundMail(
@@ -530,6 +572,9 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
         text_cut=False,
         attachments=(MailAttachment("report.pdf", "application/pdf", len(report[1])),),
         mailbox_reference=MailboxReference(account_key, 1, 3, "<n1@shop.example.org>"),
+        receipt_aliases=(
+            MailboxWatermark(_ACCOUNT, 1, 2).fallback_message_id(_CHANNEL, "INBOX", 3),
+        ),
     )
     assert anonymous.message_id.endswith(f"@{_CHANNEL}.vbot.invalid>")
     assert anonymous.sent_at == invoice.sent_at
@@ -726,10 +771,14 @@ async def test_old_inbox_cursors_replay_unreceipted_uids_only(harness: Harness) 
     )
     await harness.state.record_received(_CHANNEL, "<1.2.ff99d4d3027d@mail.vbot.invalid>")
     harness.inbox.add(make_mail().replace(b"Message-ID:", b"X-Id:"))
+    # Commented IDs previously received only the folder-specific UID receipt.
+    uid = harness.inbox.add(make_mail(message_id="<plan@example.com> (client)"))
+    old_id = MailboxWatermark(_ACCOUNT, 1, 1).fallback_message_id(_CHANNEL, "INBOX", uid)
+    await harness.state.record_received(_CHANNEL, old_id)
     await harness.deliver(make_mail())
     await harness.clock.tick()
     assert [facts.message_id for facts, _, _ in harness.engine.inbound] == ["<m1@example.com>"]
-    assert harness.state.email.watermark(_CHANNEL, "Inbox") == MailboxWatermark(_ACCOUNT, 1, 3)
+    assert harness.state.email.watermark(_CHANNEL, "Inbox") == MailboxWatermark(_ACCOUNT, 1, 4)
 
 
 @pytest.mark.asyncio
@@ -764,6 +813,47 @@ async def test_a_searched_uid_gap_is_consumed_only_through_the_status_boundary(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("attachment", [None, ("report.pdf", b"%PDF-1.7")])
+async def test_mail_receipt_and_queue_admission_succeed_together(
+    harness: Harness, channel_data_directory: Path, attachment: tuple[str, bytes] | None
+) -> None:
+    trigger = AsyncMock(return_value=make_completed_run(output_text="Done"))
+    adapter = harness.adapter
+    engine = make_channel_engine(
+        channel_data_directory,
+        adapter._config,
+        make_trigger_service(trigger),
+        make_sessions(channel_data_directory),
+    )
+    adapter._engine = engine
+    adapter._attachment_store = AttachmentStore(channel_data_directory)
+    connect(engine, adapter)
+    database = harness.state.database
+    try:
+        harness.inbox.add(make_mail(attachment=attachment))
+        database.write(
+            lambda db: db.execute(
+                "CREATE TRIGGER reject_receipt BEFORE INSERT ON channel_received "
+                "BEGIN SELECT RAISE(ABORT, 'receipt failed'); END"
+            )
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="receipt failed"):
+            await adapter._sync(harness.mailbox)
+        await drain(engine, _ME)
+        trigger.assert_not_awaited()
+        assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 1)
+        database.write(lambda db: db.execute("DROP TRIGGER reject_receipt"))
+        # Replay the same UID plus a copy with the same Message-ID.
+        await harness.deliver(make_mail(attachment=attachment))
+        await drain(engine, _ME)
+        trigger.assert_awaited_once()
+        assert len(harness.sent) == 1
+        assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 3)
+    finally:
+        await engine.stop()
+
+
+@pytest.mark.asyncio
 async def test_a_conversation_mail_the_queue_rejects_is_not_handed_over_again(
     harness: Harness,
 ) -> None:
@@ -783,6 +873,7 @@ async def test_a_conversation_mail_the_queue_rejects_is_not_handed_over_again(
     ("body", "attachment", "expected"),
     [
         ("/new", None, "/new"),
+        ("/new", ("report.pdf", b"%PDF-1.7"), "/new"),
         ("/new\n\n> quoted", None, "Subject: Re: Plan\n\n/new\n\n> quoted"),
         ("/report/current.csv", None, "Subject: Re: Plan\n\n/report/current.csv"),
         (
@@ -813,6 +904,21 @@ async def test_only_a_recognized_command_skips_the_mail_subject(
     [(_facts, text, media)] = harness.engine.inbound
     assert text == expected
     assert media == int(attachment is not None)
+
+
+@pytest.mark.asyncio
+async def test_mail_secret_command_ignores_inline_resources_and_calendar(harness: Harness) -> None:
+    command = "/secret TEST sample-value"
+    mail = BytesParser(policy=policy.default).parsebytes(
+        make_mail(html=f'{command}<img src="cid:logo" alt=" extra">')
+    )
+    assert isinstance(mail, EmailMessage)
+    mail.add_related(b"logo", maintype="image", subtype="png", cid="<logo>")
+    mail.add_alternative("BEGIN:VCALENDAR\nEND:VCALENDAR", subtype="calendar")
+    await harness.deliver(mail.as_bytes())
+    [(_facts, text, media)] = harness.engine.inbound
+    assert (text, media) == (command, 0)
+    assert not harness.engine.media_payloads
 
 
 @pytest.mark.asyncio
@@ -881,18 +987,37 @@ async def test_imap_generation_change_between_status_and_selection_cannot_admit_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("parent", [None, "<plan@example.com>"])
+@pytest.mark.parametrize(
+    ("header", "parent"),
+    [
+        (None, None),
+        ("<plan@example.com>", "<plan@example.com>"),
+        ("(a (<fake@example.com>)) <plan@example.com>\r\n (client)", "<plan@example.com>"),
+        ("<plan@example.com> <other@example.com>", None),
+    ],
+)
 @pytest.mark.parametrize("ancestors", [(), ("<a@example.com>", "<b@example.com>")])
 async def test_reply_headers_use_only_real_message_ids(
-    harness: Harness, parent: str | None, ancestors: tuple[str, ...]
+    harness: Harness, header: str | None, parent: str | None, ancestors: tuple[str, ...]
 ) -> None:
-    raw = make_mail(
-        message_id=parent or "<unused@example.com>",
-        headers={"References": " ".join(ancestors)} if ancestors else {},
-    )
-    await harness.deliver(raw if parent else raw.replace(b"Message-ID:", b"X-Id:"))
+    raw = make_mail(headers={"References": " ".join(ancestors)} if ancestors else {})
+    if header:
+        raw = raw.replace(b"<m1@example.com>", header.encode())
+    else:
+        raw = raw.replace(b"Message-ID:", b"X-Id:")
+    await harness.deliver(raw)
+    if parent:
+        # An IMAP copy in a different folder shares the same receipt.
+        copy = FakeFolder()
+        harness.mailbox.folders["Tasks"] = copy
+        harness.adapter._settings = replace(harness.adapter._settings, folders=("INBOX", "Tasks"))
+        await harness.clock.tick()
+        copy.add(raw)
+        await harness.clock.tick()
     [(facts, _, _)] = harness.engine.inbound
     assert facts.thread_id
+    if parent:
+        assert facts.message_id == facts.thread_id == parent
     await harness.adapter.send_text(_ME, "Done.", thread_id=facts.thread_id)
     reply = BytesParser(policy=policy.default).parsebytes(harness.sent[-1].as_bytes())
     assert reply["Subject"] == "Re: Plan"

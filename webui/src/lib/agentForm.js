@@ -1,7 +1,7 @@
 import { agentPlacement } from './agentPlacement.js';
 import { parseModelSelectionValue } from './modelSelection.js';
 import {
-  invalidCompactionCap,
+  compactionPolicyErrors,
   normalizeCompactionPolicy,
 } from './compactionPolicy.js';
 import {
@@ -182,7 +182,7 @@ export function normalizeAgentForm(values, options = {}) {
   if (normalized.description.length > AGENT_DESCRIPTION_MAX_LENGTH) {
     errors.description = 'too_long';
   }
-  if (invalidCompactionCap(normalized.compaction_policy)) {
+  if (compactionPolicyErrors(normalized.compaction_policy)) {
     errors.compaction_policy = 'invalid';
   }
   // A rule still being typed has no pattern; the server would refuse it.

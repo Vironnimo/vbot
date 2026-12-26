@@ -18,8 +18,10 @@ import shutil
 import tempfile
 from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from threading import RLock
+from typing import TYPE_CHECKING
 
 from core.skills._authoring_archive import SkillArchives
 from core.skills._authoring_documents import (
@@ -65,6 +67,7 @@ from core.skills._authoring_types import (
     SkillWriteResult,
 )
 from core.skills._history import (
+    HISTORY_FILE_NAME,
     PROVENANCE_AUTHOR_KEY,
     SkillActor,
     SkillArchiveReason,
@@ -94,6 +97,9 @@ from core.utils.logging import get_logger
 from core.utils.paths import model_path
 from core.utils.tree_move import copy_tree
 
+if TYPE_CHECKING:
+    from core.agents import AgentListResult, AgentStore
+
 _LOGGER = get_logger("skills.authoring")
 
 
@@ -103,6 +109,22 @@ def _package_errors() -> Iterator[None]:
         yield
     except PackageError as error:
         raise SkillAuthoringError(str(error)) from error
+
+
+def skill_owner_roster(agents: AgentStore, *, include_builtins: bool = True) -> AgentListResult:
+    """A skipped profile can hide Skill History even outside the saved Agent order."""
+    roster = agents.list_with_order(include_builtins=include_builtins)
+    for root in roster.unresolved:
+        try:
+            has_skills = any(
+                exists_strict(root / name, follow_symlinks=False)
+                for name in ("skills", HISTORY_FILE_NAME)
+            )
+        except OSError:
+            return replace(roster, complete=False)
+        if has_skills:
+            return replace(roster, complete=False)
+    return roster
 
 
 class SkillAuthoringService:

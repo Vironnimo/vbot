@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sqlite3
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import replace
@@ -34,10 +35,14 @@ from core.channels.adapter import (
 from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
 from core.channels.engine import ChannelConversationEngine
 from core.chat.content_blocks import ContentBlock, TextBlock
+from core.database import DatabaseUnavailableError
 from core.utils.http_status import parse_retry_after
+from core.utils.logging import get_logger
 from core.utils.retry import retry_async
 from core.utils.tls import shared_ssl_context
+from core.utils.workers import settle_before_cancelling
 
+_LOGGER = get_logger("channels")
 # Readable per-message size for Slack, Mattermost and WhatsApp (below each wire limit).
 _MESSAGE_CHUNK_LIMIT = 3500
 
@@ -195,7 +200,16 @@ class NetworkChannelAdapter(ChannelAdapter):
             else:
                 return
             if admitted:
-                await self._received.record_received(self._config.id, receipt)
+                await settle_before_cancelling(self._record_receipt(receipt))
+
+    async def _record_receipt(self, receipt: str) -> None:
+        # Socket events may never replay. Admission already succeeded, so only
+        # repeat the idempotent receipt write, even on an uncertain commit.
+        try:
+            await self._received.record_received(self._config.id, receipt)
+        except DatabaseUnavailableError, OSError, sqlite3.DatabaseError:
+            _LOGGER.debug("Retrying inbound receipt write (channel=%s)", self._config.id)
+            await self._received.record_received(self._config.id, receipt)
 
     def caption_text(self, raw_message: Any) -> str | None:
         return raw_message.get("text") or None

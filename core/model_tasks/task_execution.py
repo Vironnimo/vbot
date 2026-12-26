@@ -218,6 +218,11 @@ class TaskUsage:
             # Failed HTTP attempts and rejected vectors have no parsed result,
             # but the wire may still report the same counters and charge.
             result_usage = parse_embedding_usage(usage)
+        if isinstance(result_usage, EmbeddingUsage):
+            # Only the embedding parser checks counters against the reported
+            # total. Keep independent cost metadata from the raw report.
+            normalized.pop("input_tokens", None)
+            normalized.pop("output_tokens", None)
         # Subscription image results distinguish the image Model from the
         # Responses carrier. These are separate Models, never additive fields.
         if isinstance(result_usage, Mapping) and isinstance(result_usage.get("image_gen"), Mapping):

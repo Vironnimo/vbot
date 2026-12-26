@@ -505,7 +505,7 @@ class Run:
         self._completion_started = False
         self._cancel_callbacks: list[CancelCallback] = []
         self._completion_finalizers: list[Callable[[RunStatus], Awaitable[None]]] = []
-        self._completion_observers: list[Callable[[RunStatus], Awaitable[None]]] = []
+        self._completion_observers: list[Callable[[RunStatus], Awaitable[None]]] | None = []
         self._tool_cancel_callbacks: dict[
             str,
             CancelCallback | _ActiveToolCallSentinel | _CancelledToolCallSentinel,
@@ -716,11 +716,12 @@ class Run:
         """Attach the background execution task for cancellation."""
         self._task = task
 
-    def add_completion_observer(self, observer: Callable[[RunStatus], Awaitable[None]]) -> None:
-        """Observe the settled outcome after persistence, before terminal publication."""
-        if self.status != RunStatus.RUNNING:
-            return
+    def add_completion_observer(self, observer: Callable[[RunStatus], Awaitable[None]]) -> bool:
+        """Observe the post-commit outcome. Return False if notification has closed."""
+        if self.status != RunStatus.RUNNING or self._completion_observers is None:
+            return False
         self._completion_observers.append(observer)
+        return True
 
     def add_completion_finalizer(self, finalizer: Callable[[RunStatus], Awaitable[None]]) -> None:
         """Finalize execution after Stop closes, while Run history can still be written."""
@@ -741,13 +742,17 @@ class Run:
 
     async def notify_completion(self, status: RunStatus) -> list[str]:
         errors = []
-        for observer in self._completion_observers:
-            try:
-                await observer(status)
-            except (Exception, asyncio.CancelledError) as exc:
-                # A notification cannot undo a committed execution result.
-                errors.append(error_message(exc) or type(exc).__name__)
-                _LOGGER.exception("Run completion observer failed: %s", self.id)
+        try:
+            for observer in self._completion_observers or ():
+                try:
+                    await observer(status)
+                except (Exception, asyncio.CancelledError) as exc:
+                    # A notification cannot undo a committed execution result.
+                    errors.append(error_message(exc) or type(exc).__name__)
+                    _LOGGER.exception("Run completion observer failed: %s", self.id)
+        finally:
+            # Cancellation cleanup can still yield before terminal publication.
+            self._completion_observers = None
         return errors
 
     def add_cancel_callback(self, callback: CancelCallback) -> None:
@@ -1103,7 +1108,7 @@ class Run:
         self._approval_ids.clear()
         self._approvals_changed.set()
         self._completion_finalizers.clear()
-        self._completion_observers.clear()
+        self._completion_observers = None
         self._tool_background_callbacks.clear()
         self._steering_pending = None
         self._tool_cancel_callbacks = {

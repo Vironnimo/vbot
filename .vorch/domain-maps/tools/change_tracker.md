@@ -25,6 +25,11 @@ belong to `tools/scratch.md`.
   counts once, as the minimal line diff from the content before its first write
   to the content after its last (repeated edits of one line count once, a
   reverted edit counts zero, like `git diff --numstat` of a working tree).
+  Writes and reused counts share the mutation locks' file identity
+  (`file_state.md`). Ordinary Windows case aliases keep the first spelling
+  in the report. A new directory entry selects its own spelling, including
+  a case-only rename either directly or through a temporary name. An empty
+  existing file still keeps its original spelling.
 - **Attribution.** The file edit Tools report each committed write with the file's
   actual content right before and after it, captured inside its mutation lock
   before the atomic write (reading afterwards would record the new content as

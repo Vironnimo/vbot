@@ -159,6 +159,10 @@ def dispatch_channel_command(
         )
     if args.command == "list":
         return list_channels(instance)
+    if args.command == "settings":
+        from cli.channel_management import channel_settings
+
+        return channel_settings(instance, args.id, args.fields)
     if args.command == "remove":
         return remove_channel(instance, args.id)
     if args.command == "update":

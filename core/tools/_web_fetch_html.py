@@ -279,6 +279,35 @@ def site_path(target: str, page_url: str) -> str:
     return urlunsplit(("", "", link.path or "/", link.query, link.fragment))
 
 
+def _mark_checkboxes(soup: BeautifulSoup) -> None:
+    """Keep each visible checkbox's initial state with its label, even across a table."""
+    boxes = soup.select('input[type="checkbox" i]')
+    if not boxes:
+        return
+    # Never move a state into a different article or a section the main view
+    # can drop, even if several labels refer to the same checkbox.
+    sections = {
+        id(node)
+        for node in soup.select(f"main, [role=main], article, {_PAGE_FURNITURE}, ul, ol, menu")
+    }
+
+    def section(node: Tag) -> int | None:
+        return next((id(parent) for parent in node.parents if id(parent) in sections), None)
+
+    labels = {(section(label), _attr(label, "for")): label for label in soup.select("label[for]")}
+    for box in boxes:
+        mark = " [x] " if box.has_attr("checked") else " [ ] "
+        label = box.find_parent("label")
+        if label is None and (target := _attr(box, "id")):
+            label = labels.get((section(box), target))
+        if label is not None:
+            box.decompose()
+            label.insert(0, mark)
+        else:
+            name = _attr(box, "aria-label") or _attr(box, "title")
+            box.replace_with(mark + (name + " " if name else ""))
+
+
 def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
     # Token boundaries matter: thread/download containers and articles about
     # GDPR are content, not ad containers or consent dialogs.
@@ -341,6 +370,7 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
                 node.attrs.pop("href", None)
     for comment in list(soup.find_all(string=lambda value: isinstance(value, Comment))):
         comment.extract()
+    _mark_checkboxes(soup)
     # A table left without text is layout (a grid of colored swatches), not data.
     for table in reversed(soup.find_all("table")):
         if not table.get_text(strip=True) and table.find("img") is None:

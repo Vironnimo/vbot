@@ -274,6 +274,118 @@ def channel_list(instance: ServerInstance) -> CommandResult:
     )
 
 
+def channel_settings(
+    instance: ServerInstance, channel_id: str, fields: Sequence[str]
+) -> CommandResult:
+    """Read selected flat settings and their live declarations in one snapshot."""
+    payload = _rpc_call(instance, "channel.list", {})
+    if not payload.ok:
+        return payload.to_command_result()
+    channels = payload.data.get("channels")
+    platforms = payload.data.get("platforms")
+    if not isinstance(channels, list) or not isinstance(platforms, list):
+        return CommandResult(
+            ok=False, message="Missing Channel or platform catalog", instance=instance
+        )
+    channel = next(
+        (row for row in channels if isinstance(row, dict) and row.get("id") == channel_id), None
+    )
+    if channel is None:
+        return CommandResult(
+            ok=False, message=f"Channel not found: {inline_text(channel_id)}", instance=instance
+        )
+    saved = channel.get("settings", {})
+    if not isinstance(saved, dict):
+        return CommandResult(ok=False, message="Invalid Channel settings", instance=instance)
+    schema = next(
+        (
+            row.get("settings_schema")
+            for row in platforms
+            if isinstance(row, dict) and row.get("id") == channel.get("platform")
+        ),
+        None,
+    )
+    properties = _simple_properties(schema)
+    visible = {
+        name: saved[name]
+        for name in fields
+        if name in saved and _displayable_setting(name, properties.get(name), saved[name])
+    }
+    omitted = len(saved) - len(visible)
+    message = f"settings={json.dumps(visible)}"
+    if omitted:
+        message += (
+            f"\nOmitted {omitted} saved fields. "
+            "Do not use this partial result with --settings-file."
+        )
+    return CommandResult(
+        ok=True,
+        instance=instance,
+        data={"id": channel_id, "settings": visible, "omitted": omitted},
+        message=message,
+    )
+
+
+def _simple_properties(schema: object) -> dict[str, Any]:
+    # A second declaration in patternProperties, allOf, etc. can mark a
+    # seemingly readable field as writeOnly. Require a flat object schema.
+    if (
+        not isinstance(schema, dict)
+        or schema.get("type") != "object"
+        or schema.keys()
+        - {
+            "$schema",
+            "type",
+            "title",
+            "description",
+            "properties",
+            "required",
+            "additionalProperties",
+            "minProperties",
+            "maxProperties",
+        }
+        or not isinstance(schema.get("additionalProperties", True), bool)
+    ):
+        return {}
+    properties = schema.get("properties")
+    return properties if isinstance(properties, dict) else {}
+
+
+def _displayable_setting(name: str, declaration: object, value: object) -> bool:
+    # Credentials belong in the Secret Store. Stay conservative for custom
+    # platforms, schema changes and declarations we cannot interpret locally.
+    if not isinstance(declaration, dict):
+        return False
+    kind = declaration.get("type")
+    if not (
+        (kind == "string" and isinstance(value, str))
+        or (kind == "boolean" and isinstance(value, bool))
+        or (kind == "integer" and type(value) is int)
+        or (kind == "number" and type(value) in (int, float))
+    ):
+        return False
+    if declaration.keys() - {
+        "type",
+        "title",
+        "description",
+        "enum",
+        "const",
+        "default",
+        "examples",
+        "minLength",
+        "maxLength",
+        "minimum",
+        "maximum",
+        "pattern",
+        "readOnly",
+    }:
+        return False
+    return not any(
+        word in name.casefold()
+        for word in ("secret", "password", "passwd", "token", "key", "credential", "auth", "cookie")
+    )
+
+
 def _format_channels_and_platforms(channels: list[Any], platforms: object) -> str:
     message = _format_channel_rows(channels)
     if isinstance(platforms, list):

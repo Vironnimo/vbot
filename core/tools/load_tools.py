@@ -413,12 +413,12 @@ async def _refresh_catalogs(
             with extension_task_context(apps[name].extension):
                 await callback(context)
         except ValueError as error:
-            return str(error)
+            return str(error).strip() or "Catalog refresh failed. Continue without this app."
         return None
 
     names = sorted(scope)
     errors = await asyncio.gather(*(refresh(name) for name in names))
-    return {name: error for name, error in zip(names, errors, strict=True) if error}
+    return {name: error for name, error in zip(names, errors, strict=True) if error is not None}
 
 
 def _catalog_access(context: ToolContext) -> Sequence[str] | None:

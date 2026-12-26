@@ -139,6 +139,42 @@ describe('SystemPromptView blocks', () => {
     expect(layout.map((entry) => entry.id)).toEqual(blockIds());
   });
 
+  it('reconciles the accepted layout with live blocks and retains an unsaved draft', async () => {
+    await mountView();
+    const [intro, memory, , soul] = baseBlocks();
+    const custom = {
+      ...intro,
+      id: 'user:extra',
+      source: 'user',
+      text: 'Extra',
+    };
+    const blocks = [intro, { ...memory, enabled: false }, soul, custom];
+    const rpc = createRpcMock({ blocks });
+    rpcMock.mockImplementation(async (method, params) =>
+      method === 'prompt.set_layout'
+        ? {
+            catalog_changed: true,
+            layout: blocks.map(({ id, enabled, source }) => ({
+              id,
+              enabled,
+              source,
+            })),
+          }
+        : rpc(method, params),
+    );
+    editBlock(intro.id, 'Local draft');
+    blockToggle(memory.id).click();
+    await waitForCondition(() => blockIds().includes(custom.id));
+    expect(blockIds()).toEqual(blocks.map(({ id }) => id));
+    expect(blockToggle(memory.id).getAttribute('aria-checked')).toBe('false');
+    expect(blockElement(intro.id).querySelector('textarea').value).toBe(
+      'Local draft',
+    );
+    expect(blockElement(custom.id).querySelector('textarea').value).toBe(
+      custom.text,
+    );
+  });
+
   it('autosaves an edited block after the debounce and then refreshes the preview', async () => {
     await mountView();
 

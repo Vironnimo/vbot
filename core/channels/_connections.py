@@ -152,6 +152,8 @@ class ChannelConnections:
 
         self._started = True
         self._recover_observations()
+        for channel_id, reason in self._storage.unavailable().items():
+            self.mark_failed(channel_id, reason)
         for config in self._storage.snapshot():
             if config.enabled and not self._defer_start(config):
                 self._start_supervised_channel(config.id)

@@ -241,10 +241,23 @@ def test_free_time_dialects_find_free_time(tool: CalendarTool, action: str) -> N
             "timeMin": "2030-01-07T08:00",
             "timeMax": "2030-01-07T10:00",
             "duration": 30,
+            "attendees": "[]",
         }
     )
 
     assert text.splitlines()[0] == "free: 1"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"action": "find_free_time", "attendees": [{"email": "ann@example.com"}]},
+        {"action": "freebusy", "guests": [], "participants": '["Ann"]'},
+        {"duration": 30, "invitees": "Ann"},
+    ],
+)
+def test_free_time_never_answers_for_attendees(tool: CalendarTool, call: dict[str, Any]) -> None:
+    tool.refused(call)
 
 
 @pytest.mark.parametrize(

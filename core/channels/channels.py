@@ -130,9 +130,10 @@ class ChannelService:
         # not reach channels.db, or a hand-edited config) is reset here.
         self._state = ChannelStateStore.open(Path(data_root))
         try:
-            configs = self._storage.load_all()
+            platforms = self._storage.platforms()
+            configs = self._storage.snapshot()
             for reset_id in self._state.adopt(
-                self._storage.platforms(), agents={config.id: config.agent_id for config in configs}
+                platforms, agents={config.id: config.agent_id for config in configs}
             ):
                 _LOGGER.info("Channel state reset for a new platform (channel=%s)", reset_id)
             for config in configs:

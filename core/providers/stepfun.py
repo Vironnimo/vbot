@@ -12,7 +12,6 @@ from typing import Any, override
 
 import httpx
 
-from core.providers.errors import ProviderError
 from core.providers.openai_compatible import OpenAICompatibleAdapter
 
 
@@ -34,15 +33,9 @@ class StepFunAdapter(OpenAICompatibleAdapter):
         response_headers: httpx.Headers,
     ) -> None:
         if status_code == 402:
-            raise ProviderError(
-                f"StepFun balance or Step Plan entitlement is insufficient: {detail}",
-                retryable=False,
-            )
-        if status_code == 451:
-            raise ProviderError(
-                f"StepFun content safety review rejected the request or response: {detail}",
-                retryable=False,
-            )
+            detail = f"StepFun balance or Step Plan entitlement is insufficient: {detail}"
+        elif status_code == 451:
+            detail = f"StepFun content safety review rejected the request or response: {detail}"
         super()._classify_http_status(
             status_code,
             detail=detail,

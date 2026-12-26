@@ -377,7 +377,10 @@ class EmailChannelAdapter(ChannelAdapter):
         ):
             return True
         aliases: tuple[str, ...] = ()
-        if mail.header_message_id is None:
+        if mail.commented_message_id:
+            # A lagging cursor can replay a UID receipted before comments were accepted.
+            aliases = (fallback_id,)
+        elif mail.header_message_id is None:
             if mail.message_id != fallback_id:
                 # An invalid or ambiguous ID such as <unknown> can recur on
                 # unrelated mails. Honor old receipts but never write it again.
@@ -446,17 +449,24 @@ class EmailChannelAdapter(ChannelAdapter):
             message_id=mail.message_id,
             thread_id=mail.message_id,
         )
-        text = conversation_text(mail, is_command=self._engine.is_command(mail.command_text))
+        command = self._engine.prepare_command(mail.command_text)
+        if command is not None and command.secret_argument and mail.attachments:
+            # Even an inline logo must not turn a Secret argument into Run input.
+            mail = replace(mail, attachments=())
+        text = conversation_text(mail, is_command=command is not None)
+        claim = self._received.receipt_claim(self._config.id, mail.message_id)
         if mail.attachments:
-            admitted = await self._engine.handle_inbound_media(
+            admission = self._engine.handle_inbound_media(
                 facts,
                 tuple({"attachment": attachment} for attachment in mail.attachments),
                 companion_text=text,
+                inbox_claim=claim,
             )
         else:
-            admitted = await self._engine.handle_inbound_text(facts, text)
-        if admitted:
-            await self._received.record_received(self._config.id, mail.message_id)
+            admission = self._engine.handle_inbound_text(facts, text, inbox_claim=claim)
+        # The engine can finish admission despite cancellation. Stop this
+        # mailbox loop after the write settles, before reading another UID.
+        await settle_before_cancelling(admission)
         # A mail the conversation could not queue got the busy reply, like a
         # message on any other platform; handing it over again would mail that
         # reply once per retry.

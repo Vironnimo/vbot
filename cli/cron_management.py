@@ -36,6 +36,7 @@ CRON_UPDATE_FLAGS = (
     "--clear-email-subject",
     "--event-time",
     "--repeat",
+    "--clear-repeat",
     "--session",
     "--clear-session",
     "--working-project",

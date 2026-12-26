@@ -47,6 +47,7 @@ _MARKDOWN_MARKS = re.compile(
     r"(?<!\s)(?P=mark)(?!\w)"
 )
 _FILE_EXTENSION = re.compile(r"\.\w")
+_MESSAGE_ID = re.compile(r"<[^<>\s]+>")
 _TEXT_CUT_MARK = "\n\n[Cut: the mail is longer.]"
 
 
@@ -75,6 +76,7 @@ class ParsedMail:
     attachments: tuple[ParsedAttachment, ...]
     references: tuple[str, ...]
     header_message_id: str | None
+    commented_message_id: bool
     has_received_header: bool
     delivered_to: tuple[str, ...]
 
@@ -133,20 +135,16 @@ def parse_mail(
     )
     message_id_headers = message.get_all("Message-ID", [])
     first_message_id = message_id_headers[0] if message_id_headers else None
-    message_id = _message_id(first_message_id)
     header_message_id = (
-        message_id
-        if len(message_id_headers) == 1
-        and not getattr(first_message_id, "defects", ())
-        and message_id is not None
-        and message_id == str(first_message_id).strip()
-        and message_id.isascii()
-        and len(message_id) <= 998
-        else None
+        _header_message_id(first_message_id) if len(message_id_headers) == 1 else None
     )
+    # For ambiguous or malformed headers, retain the old token for receipt lookups only.
+    message_id = header_message_id or fallback_message_id
+    if not header_message_id and (legacy := _MESSAGE_ID.search(str(first_message_id or ""))):
+        message_id = legacy[0]
     text, cut, command_text = _body_text(message)
     return ParsedMail(
-        message_id=message_id or fallback_message_id,
+        message_id=message_id,
         sender=sender,
         sender_name=name,
         sender_authserv_id=(
@@ -168,6 +166,9 @@ def parse_mail(
         attachments=tuple(_attachments(message)),
         references=_references(message),
         header_message_id=header_message_id,
+        commented_message_id=(
+            header_message_id is not None and header_message_id != str(first_message_id).strip()
+        ),
         has_received_header="Received" in message,
         delivered_to=tuple(
             address
@@ -364,10 +365,25 @@ def _first_address(addresses: list[tuple[str, str]]) -> tuple[str, str]:
     return "", ""
 
 
-def _message_id(value: object) -> str | None:
-    text = str(value or "").strip()
-    match = re.search(r"<[^<>\s]+>", text)
-    return match.group(0) if match else None
+def _header_message_id(header: object) -> str | None:
+    if getattr(header, "defects", ()):
+        return None
+    # The email parser validates the whole field but leaves surrounding comments
+    # in the string. Skip nested comments, including ID-like text inside them.
+    text = str(header)
+    depth = 0
+    for token in re.finditer(r"\\.|[()<]", text):
+        if token[0] == "(":
+            depth += 1
+        elif token[0] == ")":
+            depth -= 1
+        elif depth == 0 and token[0] == "<":
+            match = _MESSAGE_ID.match(text, token.start())
+            if not match or not match[0].isascii() or len(match[0]) > 998:
+                return None
+            # '>' within a domain literal must not truncate the ID.
+            return match[0] if _header_clauses(text[match.end() :]) == [""] else None
+    return None
 
 
 def _references(message: Message) -> tuple[str, ...]:
@@ -572,9 +588,18 @@ def _html_text(html: str) -> tuple[str, str | None]:
                     cell.attrs.pop("rowspan", None)
             table.insert_before("\n[Table layout unavailable: merged cells could not be mapped.]\n")
 
+    class MailMarkdown(MarkdownConverter):
+        def convert_pre(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+            code = text.strip("\n")
+            if not code:
+                return ""
+            longest = max((len(m[0]) for m in re.finditer(r"`+", code)), default=0)
+            fence = "`" * max(3, longest + 1)
+            return f"\n\n{fence}\n{code}\n{fence}\n\n"
+
     def render() -> str:
         try:
-            return str(MarkdownConverter(strip=["img"], heading_style="ATX").convert_soup(soup))
+            return str(MailMarkdown(strip=["img"], heading_style="ATX").convert_soup(soup))
         except Exception:
             return soup.get_text("\n")
 
@@ -589,15 +614,15 @@ def _html_text(html: str) -> tuple[str, str | None]:
     return render(), visible
 
 
-def _attachment_parts(message: MIMEPart, *, explicit_only: bool = False) -> Iterable[MIMEPart]:
-    # iter_attachments skips entire alternative/related body branches. Look
-    # inside them for explicit files without collecting inline body resources.
-    selected = set() if explicit_only else set(message.iter_attachments())
+def _attachment_parts(message: MIMEPart) -> Iterable[MIMEPart]:
+    # Apply each container's own body rules. A skipped alternative can still
+    # carry a calendar invitation or a related bundle with inline resources.
+    selected = set(message.iter_attachments())
     for part in message.iter_parts():
-        if part in selected or part.is_attachment():
+        if part in selected or part.is_attachment() or part.get_content_type() == "text/calendar":
             yield part
         elif part.get_content_maintype() == "multipart":
-            yield from _attachment_parts(part, explicit_only=True)
+            yield from _attachment_parts(part)
 
 
 def _attachments(message: Message) -> list[ParsedAttachment]:

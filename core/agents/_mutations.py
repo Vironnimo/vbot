@@ -103,6 +103,7 @@ class AgentMutations:
         excluded_skills: list[str] | None = None,
         tools: Mapping[str, Any] | None = None,
         custom_system_prompt_enabled: bool = DEFAULT_CUSTOM_SYSTEM_PROMPT_ENABLED,
+        seed_custom_prompt: Callable[[str], None] | None = None,
         compaction_policy: dict[str, Any] | None = None,
         tool_loading: Mapping[str, Any] | None = None,
         permission_rules: PermissionRules | Mapping[str, Any] | None = None,
@@ -212,8 +213,9 @@ class AgentMutations:
             try:
                 _placement.reject_new_private_grants(self._owner, agent, None)
                 agent = _delegation.bind_changes(self._owner, agent, None)
-                # Stage the config under the store guard first. A rejected
-                # creation must not seed a user-owned external Workspace.
+                if agent.custom_system_prompt_enabled and seed_custom_prompt is not None:
+                    seed_custom_prompt(agent.id)
+                # Stage the complete config before touching an external Workspace.
                 self._owner._write_agent(agent)
                 self._owner._seed_workspace(Path(agent.workspace))
             except Exception:

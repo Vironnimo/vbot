@@ -312,16 +312,16 @@ def subagent_links_metadata(
 
 def live_addresses_with_metadata_field(
     connection: sqlite3.Connection, key: str, field: str, value: str
-) -> list[SessionAddress]:
-    """Return the live Sessions whose metadata object *key* holds *field* = *value*."""
+) -> dict[SessionAddress, str]:
+    """Return matching addresses and their generations in one snapshot."""
     if not key.isidentifier() or not field.isidentifier():
         raise ValueError(f"invalid Session metadata path: {key}.{field}")
     rows = connection.execute(
-        "SELECT project_id, agent_id, session_id FROM sessions WHERE state = 'live' "
+        "SELECT project_id, agent_id, session_id, generation_id FROM sessions WHERE state = 'live' "
         "AND json_extract(metadata_json, ?) = ? ORDER BY session_key",
         (f"$.{key}.{field}", value),
     ).fetchall()
-    return [_store_values._address(row) for row in rows]
+    return {_store_values._address(row): str(row["generation_id"]) for row in rows}
 
 
 def _by_scope(addresses: Sequence[SessionAddress]) -> dict[tuple[str, str], list[str]]:

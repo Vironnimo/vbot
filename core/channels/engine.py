@@ -282,7 +282,11 @@ class ChannelConversationEngine:
 
     def is_command(self, message_text: str) -> bool:
         """Return whether Chat recognizes text as a live Command without executing it."""
-        return self._command_dispatcher.prepare(message_text) is not None
+        return self.prepare_command(message_text) is not None
+
+    def prepare_command(self, message_text: str) -> PreparedCommand | None:
+        """Let a transport check Command eligibility before choosing text or media."""
+        return self._command_dispatcher.prepare(message_text)
 
     def is_sensitive_input_text(self, text: str) -> bool:
         """Whether an adapter must protect this text as a key or secret argument."""
@@ -300,7 +304,7 @@ class ChannelConversationEngine:
     ) -> bool:
         """Gate and admit text with optional bounded context; report admission."""
         conversation = await self._access._snapshot_group_sender(conversation)
-        prepared_command = self._command_dispatcher.prepare(message_text)
+        prepared_command = self.prepare_command(message_text)
         if await self._reject_group_keys(
             conversation,
             ((conversation, message_text), (conversation, rendered_text)),
@@ -331,6 +335,8 @@ class ChannelConversationEngine:
                 reply_plan, removal = await self._remove_secret_message(
                     prepared_command, conversation, reply_plan
                 )
+                if inbox_claim is not None and not await inbox_claim.settle():
+                    return True
                 await self._send_command_unavailability(reply_plan, unavailable, removal)
                 return True
             if prepared_command.execution_mode == "immediate":

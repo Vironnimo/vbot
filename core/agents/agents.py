@@ -270,6 +270,7 @@ class AgentStore:
         excluded_skills: list[str] | None = None,
         tools: Mapping[str, Any] | None = None,
         custom_system_prompt_enabled: bool = DEFAULT_CUSTOM_SYSTEM_PROMPT_ENABLED,
+        seed_custom_prompt: Callable[[str], None] | None = None,
         compaction_policy: dict[str, Any] | None = None,
         tool_loading: Mapping[str, Any] | None = None,
         permission_rules: PermissionRules | Mapping[str, Any] | None = None,
@@ -285,6 +286,8 @@ class AgentStore:
         The id must be free and may not be one vBot reserves (:class:`InvalidAgentIdError`);
         an id other owners still reference is refused with :class:`AgentReferencedError`
         (:meth:`id_references`).
+        When custom prompts are enabled, the supplied seeder prepares this
+        Agent's scope inside the creation guard before publishing its config.
         """
         _validate_new_agent_id(agent_id)
         references = self.id_references(agent_id)
@@ -307,6 +310,7 @@ class AgentStore:
             excluded_skills=excluded_skills,
             tools=tools,
             custom_system_prompt_enabled=custom_system_prompt_enabled,
+            seed_custom_prompt=seed_custom_prompt,
             compaction_policy=compaction_policy,
             tool_loading=tool_loading,
             permission_rules=permission_rules,
@@ -441,7 +445,7 @@ class AgentStore:
 
     def list_with_builtins(self) -> builtins.list[Agent]:
         """Return the roster followed by the built-in Agents that are available."""
-        return self._roster.list_with_builtins()
+        return list(self.list_with_order(include_builtins=True).agents)
 
     def workspace_paths(self) -> builtins.list[str]:
         """The configured roots, including built-ins, without seeding or Session repairs."""
@@ -593,16 +597,17 @@ class AgentStore:
         """
         return self._builtins.ensure_builtin_agents()
 
-    def list_with_order(self) -> AgentListResult:
+    def list_with_order(self, *, include_builtins: bool = False) -> AgentListResult:
         """Return the canonical roster plus its conflict-detection revision.
 
+        Built-ins can be included for cross-owner checks without joining the saved order.
         A missing order document preserves the historical id order and is
         materialized on the first non-empty read. Stale ids are discarded and
         newly discovered valid Agents append at the end. A malformed order file
         never hides Agents: the roster falls back to id order and the invalid
         file remains available for ``doctor config`` diagnostics.
         """
-        return self._roster.list_with_order()
+        return self._roster.list_with_order(include_builtins=include_builtins)
 
     def personal_roster(self) -> AgentListResult:
         """The user's identities in their chosen order, excluding identities owned by others."""

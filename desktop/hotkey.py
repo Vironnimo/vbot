@@ -181,6 +181,7 @@ def _write_hotkey_setting(
     destination: SpeechDestination | None = None,
     *,
     set_enabled: bool = False,
+    section_changes: Mapping[str, Any] | None = None,
 ) -> None:
     """Persist the hotkey, preserving the rest of its section and the file."""
 
@@ -196,6 +197,8 @@ def _write_hotkey_setting(
         )
         if destination is not None and set_enabled:
             destination.set_enabled(merged, setting["enabled"])
+        if section_changes:
+            section.update(section_changes)
         section[_SETTING_KEY] = merged
         return section
 
@@ -712,14 +715,19 @@ class HotkeyController:
             return self._status(self._read(), error)
 
     def update(
-        self, changes: Any, *, before_reregister: Callable[[bool], None] | None = None
+        self,
+        changes: Any,
+        *,
+        section_changes: Mapping[str, Any] | None = None,
+        before_reregister: Callable[[bool], None] | None = None,
     ) -> dict[str, Any]:
         """Merge a partial preference, persist it when valid, and re-register.
 
         ``changes`` may carry ``enabled``, ``ctrl``, ``alt``, ``shift``, ``win``
         and ``key``; other keys are ignored. An invalid combination is reported
         as ``hotkey_invalid`` and not persisted; turning the hotkey off always
-        succeeds. After a valid save and before replacing the registration,
+        succeeds. Validated sibling fields in ``section_changes`` are saved
+        in the same transaction. Before replacing the registration,
         ``before_reregister`` receives its new enabled state.
         """
 
@@ -737,6 +745,7 @@ class HotkeyController:
                 self._settings_path,
                 self._destination,
                 set_enabled="enabled" in changes,
+                section_changes=section_changes,
             )
             if self._destination is not None:
                 merged = self._read()

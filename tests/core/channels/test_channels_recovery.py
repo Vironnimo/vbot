@@ -646,6 +646,49 @@ async def test_construction_failure_does_not_end_automatic_recovery(
         service.close()
 
 
+async def test_startup_recovers_a_transient_config_read_without_skipping_siblings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = ChannelStorage(tmp_path)
+    for channel_id in ("first", "healthy", "last", "off", "unavailable"):
+        storage.save(make_config(channel_id, enabled=channel_id != "off"))
+    unreadable = {"first", "last", "off"}
+    read = ChannelStorage._read_config
+
+    def read_after_outage(store: ChannelStorage, path: Path) -> ChannelConfig:
+        if path.parent.name in unreadable or path.parent.name == "unavailable":
+            unreadable.discard(path.parent.name)
+            raise ChannelConfigError("configuration temporarily unreadable")
+        return read(store, path)
+
+    monkeypatch.setattr(ChannelStorage, "_read_config", read_after_outage)
+    service = make_service(tmp_path)
+    started: list[str] = []
+
+    def create_adapter(config: ChannelConfig) -> ChannelAdapter:
+        started.append(config.id)
+        return BlockingAdapter()
+
+    monkeypatch.setattr(service, "_create_adapter", create_adapter)
+    try:
+        service.start()
+        assert sorted(started) == ["first", "healthy", "last"]
+        assert service.is_failed("unavailable")
+        assert service.failure_reason("unavailable")
+        assert [config.id for config in service.list_channels()] == [
+            "first",
+            "healthy",
+            "last",
+            "off",
+        ]
+        for channel_id in started:
+            assert service.is_running(channel_id)
+            assert not service.is_failed(channel_id)
+            assert service._state.conversation_owner(channel_id) is not None
+    finally:
+        await service.aclose()
+
+
 async def test_automatic_recovery_refreshes_a_config_after_a_failed_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

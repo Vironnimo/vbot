@@ -23,7 +23,7 @@ from core.chat.messages import ChatMessage
 from core.database import DatabaseUnavailableError
 from core.projects import AgentResolutionError
 from core.runs import ChatRunManager, Run, RunAdmission, RunKind
-from core.sessions import SESSION_GOAL_META_KEY, SessionAddress
+from core.sessions import SESSION_GOAL_META_KEY, SessionAddress, _store_mutations
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("current_format_data_directory")]
 
@@ -698,7 +698,8 @@ async def test_a_goal_is_not_set_while_a_run_is_active(harness: _Harness) -> Non
 
 
 @pytest.mark.parametrize(
-    "pause", ["stop", "takeover", "restart", "restart-scan-busy", "restart-pause-busy"]
+    "pause",
+    ["stop", "takeover", "restart", "restart-scan-busy", "restart-pause-busy", "restart-note-busy"],
 )
 async def test_stop_takeover_and_restart_pause_an_open_goal(
     harness: _Harness, pause: str, monkeypatch: pytest.MonkeyPatch
@@ -716,27 +717,75 @@ async def test_stop_takeover_and_restart_pause_an_open_goal(
         assert await harness.goals.pause_for_takeover(_ADDRESS)
     elif pause.startswith("restart-"):
 
-        def unavailable(*_args: Any) -> Any:
+        def unavailable(*_args: Any, **_kwargs: Any) -> Any:
             raise DatabaseUnavailableError("Session database busy")
 
         with monkeypatch.context() as outage:
-            method = (
-                "live_addresses_with_metadata_field"
-                if pause == "restart-scan-busy"
-                else "mutate_metadata"
-            )
-            outage.setattr(harness.sessions, method, unavailable)
+            if pause == "restart-scan-busy":
+                outage.setattr(harness.sessions, "live_addresses_with_metadata_field", unavailable)
+            elif pause == "restart-pause-busy":
+                outage.setattr(harness.sessions, "mutate_metadata_with_note", unavailable)
+            else:
+                outage.setattr(_store_mutations, "append_messages", unavailable)
             assert harness.goals.pause_after_restart() == 0
-        await harness.user_run()
-        await harness.settle()
+            assert harness.goal()["status"] == "active"
+            assert not any(row["event"] == "paused" for row in harness.rows())
+        if pause == "restart-note-busy":
+            await harness.command(None)
+            await harness.command(None)
+            assert harness.goals.pause_after_restart() == 0
+        else:
+            await harness.user_run()
+            await harness.settle()
         pause = "restart"
     else:
         assert harness.goals.pause_after_restart() == 1
 
     assert harness.goal()["status"] == "paused"
     assert harness.goal()["pause_reason"] == pause
+    assert [row for row in harness.rows() if row["event"] == "paused"] == [
+        {"event": "paused", "reason": pause}
+    ]
     assert harness.notes()[-1].startswith("The goal was paused because ")
     assert await harness.goals.pause_for_stop(_ADDRESS) is False
+
+
+@pytest.mark.parametrize(
+    "failure", ["live_addresses_with_metadata_field", "mutate_metadata_with_note"]
+)
+async def test_deferred_restart_pause_follows_the_original_session_only(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    exempt = SessionAddress(None, "coder", "exempt")
+    moved = SessionAddress(None, "coder", "moved")
+    replacement = {"objective": "Stay active", "status": "active"}
+    harness.sessions.create(
+        exempt.agent_id, exempt.session_id, metadata={SESSION_GOAL_META_KEY: replacement}
+    )
+    harness.sessions.mutate_metadata(
+        _ADDRESS, lambda meta: meta.update(goal={"objective": "Pause me", "status": "active"})
+    )
+
+    def unavailable(*_args: Any, **_kwargs: Any) -> None:
+        raise DatabaseUnavailableError("Session database busy")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(harness.sessions, failure, unavailable)
+        assert harness.goals.pause_after_restart(skip_addresses=[exempt]) == 0
+    await harness.sessions.move(_ADDRESS, moved)
+    await harness.sessions.move(exempt, _ADDRESS)
+    await harness.command(None)
+    assert harness.goal() == replacement
+    assert harness.rows() == []
+
+    context = CommandExecutionContext(moved.agent_id, moved.session_id, None, ReplySurface.webui())
+    await asyncio.gather(*(harness.goals.execute_command(context, None) for _ in range(2)))
+    goal = await harness.goals.goal(moved)
+    assert goal is not None and goal["status"] == "paused"
+    assert [m.goal_event.to_dict() for m in harness.sessions.get(moved).load() if m.goal_event] == [
+        {"event": "paused", "reason": "restart"}
+    ]
+    assert harness.changes == [(moved, True)]
 
 
 @pytest.mark.parametrize("has_goal", [False, True])

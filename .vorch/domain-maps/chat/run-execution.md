@@ -149,7 +149,7 @@ Chat rechecks for selected input after hooks and media preparation, after Compac
 
 After a final Assistant response, a pending steer forces another iteration. If that input is removed before delivery, the persisted final answer remains the Run result and no further Model request is made. Input selected after the last pending-input check, or left undelivered by cancel/error, stays queued and starts the next Run. Tests: `test_chat_loop_steering.py`, `test_chat_loop_compaction.py`, `tests/core/runs/test_runs_queue.py`, and `tests/server/rpc/test_chat_methods_queue.py`.
 
-For structured input selected at admission, Chat starts media preparation while the message waits. Steering or a successor Run uses the same result. Withdrawal cancels unused preparation. Speech-to-text runs before the Session write lock. The prepared content passes directly into the protected append, including failed or empty transcription attempts; persistence never retries speech-to-text from a missing attachment cache entry.
+For structured input selected at admission, Chat starts media preparation while the message waits. Steering or a successor Run uses the same result. Withdrawal or the end of the Run that took the item cancels unused preparation, even when the Queue callback sees an already finished Run. Speech-to-text runs before the Session write lock. The prepared content passes directly into the protected append, including failed or empty transcription attempts. Persistence never retries speech-to-text from a missing attachment cache entry.
 
 ## Open plan steps
 

@@ -317,6 +317,8 @@ class AgentListResult:
     placements: Mapping[str, dict[str, Any]] = field(default_factory=dict)
     # A partial listing can be shown, but cannot establish absence for a mutation.
     complete: bool = True
+    # A missing or invalid profile can still have data outside the personal roster.
+    unresolved: tuple[Path, ...] = ()
 
     def require_complete(self) -> AgentListResult:
         if not self.complete:

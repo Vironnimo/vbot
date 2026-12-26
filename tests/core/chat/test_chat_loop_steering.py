@@ -17,11 +17,20 @@ from core.chat._plan_followup import STEERING_PLAN_SENTENCE
 from core.chat._queued_input import STEERING_SYSTEM_REMINDER
 from core.chat.block_resolver import ContentBlockResolver
 from core.chat.content_blocks import ContentBlock, MediaBlock
+from core.chat.errors import ChatError
 from core.chat.messages import ChatMessage, InputOrigin, ReplySurface
 from core.chat.wire_shaping import system_reminder_request_message
 from core.model_tasks.speech import SpeechError
 from core.providers.errors import NetworkError
-from core.runs import PROVIDER_REQUEST_STATUS_EVENT, RunCancelledError, RunKind, RunStatus
+from core.runs import (
+    PROVIDER_REQUEST_STATUS_EVENT,
+    ChatRunManager,
+    QueuedRunItem,
+    Run,
+    RunCancelledError,
+    RunKind,
+    RunStatus,
+)
 from core.tools import ToolContext, ToolRegistry, tool_success
 from core.tools.update_plan import SessionPlans, register_update_plan_tool
 from tests.core.chat.chat_loop_compaction_test_support import compaction_runtime
@@ -328,6 +337,46 @@ async def test_voice_input_persists_with_its_transcription(
     assert ("words of b.ogg" in str(adapter.requests[1]["messages"])) is (
         steering_transcription in {"success", "paused"}
     )
+
+
+@pytest.mark.asyncio
+async def test_failed_run_releases_unused_steering_transcription(tmp_path: Path) -> None:
+    entered = asyncio.Event()
+    transcription = asyncio.Future[list[ContentBlock]]()
+
+    async def transcribe(_content: list[ContentBlock]) -> list[ContentBlock]:
+        entered.set()
+        return await transcription
+
+    async def accept(_item: QueuedRunItem) -> bool:
+        return True
+
+    async def take_then_fail(run: Run) -> None:
+        await entered.wait()
+        assert await manager.deliver_steering(run, accept)
+        raise ChatError("failed before using prepared media")
+
+    runtime = StubRuntime(
+        data_dir=tmp_path,
+        agent=StubAgent(id="coder", model="openai/gpt-5.2"),
+        adapter=StubAdapter([]),
+    )
+    runtime.chat_sessions.create("coder", session_id="one")
+    # Without persistence the Run can finish before the Queue's done callback.
+    runtime.chat_run_manager = manager = ChatRunManager()
+    resolver = Mock(spec=ContentBlockResolver, transcribe_audio=transcribe, max_image_bytes=None)
+    loop = build_chat_loop(runtime, attachment_resolver=resolver)
+    run = await manager.start(session_address("coder", "one"), take_then_fail)
+    try:
+        voice = MediaBlock("media", "a", "voice.ogg", "audio/ogg")
+        item = await loop.queue_run("coder", [voice], session_id="one", steering=True)
+        with pytest.raises(ChatError):
+            await run.wait()
+        assert item.future.result() is run
+        assert transcription.cancelled()
+    finally:
+        transcription.cancel()
+        await manager.aclose()
 
 
 @pytest.mark.asyncio

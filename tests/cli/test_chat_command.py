@@ -982,6 +982,100 @@ def test_session_wait_reconciles_terminal_text_after_a_gap(
         assert len(out.splitlines()) == 4  # Previous step, partial, correction label, answer.
 
 
+@pytest.mark.parametrize(
+    ("mode", "earlier", "final"),
+    [
+        ("plain", "Monday", "Tuesday"),
+        ("json", "Monday", "[SILENT]"),
+        ("json", None, "Tuesday"),
+        ("terminal", "Tuesday", "Tuesday"),
+    ],
+)
+def test_wait_recovers_a_missing_final_message_once(
+    rpc: FakeRpc,
+    run_stream: FakeRunStream,
+    run_cli: RunCli,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    earlier: str | None,
+    final: str,
+) -> None:
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: mode == "terminal")
+    live = {"run_id": RUN_ID, "sse_url": SSE_URL, "session_id": "s-new"}
+    rpc.reply("chat.run_result", {**live, "events": STARTED})
+    rpc.reply(
+        "chat.run_result",
+        {
+            **live,
+            "events": [completed(6)],
+            "status": "completed",
+            "message": {"role": "assistant", "content": final, "model": MODEL},
+        },
+    )
+    run_stream.connection(answer(3, earlier) if earlier else event(3, "provider_heartbeat"))
+    run_stream.connection(completed(6))
+    flags = {"plain": ["--output", "plain"], "json": ["--json"], "terminal": []}
+    code, out, _err = run_cli(
+        "session", "wait", "s-new", "--agent", "coder@project", "--run", RUN_ID, *flags[mode]
+    )
+    assert code == 0
+    if mode == "json":
+        report = json.loads(out)
+        assert report["events_truncated"] and report["status"] == "completed"
+        assert report["message"] == ("" if final == "[SILENT]" else final)
+    else:
+        assert out == final + "\n"
+    assert rpc.methods == ["chat.run_result"] * 2
+    assert rpc.calls[0] == rpc.calls[1]
+    assert len(run_stream.queries) == 2
+
+
+@pytest.mark.parametrize("outcome", ["history", "mismatch", "read_error"])
+def test_chat_handles_eviction_or_unconfirmed_results_after_a_terminal_gap(
+    rpc: FakeRpc,
+    run_stream: FakeRunStream,
+    run_cli: RunCli,
+    outcome: str,
+) -> None:
+    reply_run(rpc, "s-new")
+    run_stream.connection(answer(3, "Provisional"), completed(7))
+    if outcome == "read_error":
+        rpc.fail("chat.run_result", "unavailable", "Offline")
+    else:
+        rpc.reply(
+            "chat.run_result",
+            {
+                "run_id": RUN_ID if outcome == "history" else "different",
+                "found": True,
+                "status": "completed",
+                "content": "tail",
+                "truncated": True,
+            },
+        )
+    code, out, _err = run_cli("chat", "--json", "Hello")
+    report = json.loads(out)
+    assert report["events_truncated"] and report["run_id"] == RUN_ID
+    assert rpc.methods == ["chat.stream", "chat.run_result"]
+    assert rpc.params("chat.run_result") == {
+        "agent_id": "main",
+        "session_id": "s-new",
+        "run_id": RUN_ID,
+        "include_live": True,
+    }
+    if outcome == "history":
+        assert code == 0 and report["message"] == "tail"
+        assert report["source"] == "history" and report["truncated"]
+        assert report["next_command"].startswith(
+            "vbot session show s-new --agent main --run run-1 "
+        )
+    else:
+        assert code == 1 and report["status"] == "unknown" and report["error"]
+        assert not report["message"]
+        assert report["next_command"].startswith(
+            "vbot session wait s-new --agent main --run run-1 "
+        )
+
+
 @pytest.mark.parametrize("gap", [False, True])
 def test_chat_reconnects_to_the_run_after_the_stream_closes_early(
     rpc: FakeRpc, run_stream: FakeRunStream, run_cli: RunCli, gap: bool

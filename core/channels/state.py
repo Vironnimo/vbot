@@ -3,8 +3,8 @@
 ``ChannelStateStore`` owns everything a Channel remembers besides its
 configuration: the registry of known Channels with their own platform
 identity, per-group admins and seen participants, the conversation routing
-pointers, Run-button origin bindings, the inbound receipt window of the
-socket platforms, the replies a Channel still owes its conversations, the
+pointers, Run-button origin bindings, the inbound receipt window of email
+and socket platforms, the replies a Channel still owes its conversations, the
 Telegram polling watermark and, through ``email``, the email mailbox
 watermarks and recent mails.
 
@@ -28,7 +28,7 @@ import json
 import sqlite3
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import EllipsisType
@@ -84,7 +84,7 @@ from core.utils.timestamps import (
 )
 from core.utils.workers import settle_before_cancelling
 
-# Socket platforms may redeliver recent events after a reconnect; remembering the
+# Email and socket platforms may redeliver recent events after a reconnect; remembering the
 # newest receipts per Channel bounds both the dedupe window and the table.
 RECEIVED_MESSAGE_WINDOW = 4096
 TELEGRAM_OUTBOUND_WINDOW = 4096
@@ -99,6 +99,46 @@ RETENTION_BATCH_SIZE = 256
 _LOGGER = get_logger("channels.state")
 
 _CONVERSATION_KINDS = frozenset({"direct", "group"})
+
+
+@dataclass(frozen=True)
+class _ReceiptClaim:
+    database: Database
+    channel_id: str
+    key: str
+
+    async def settle(self) -> bool:
+        return await settle_before_cancelling(self.database.write_async(self))
+
+    def __call__(self, connection: sqlite3.Connection, /) -> bool:
+        normalized_id, message_ref = self.channel_id, self.key
+        row = connection.execute(
+            "SELECT platform FROM channels WHERE channel_id = ?", (normalized_id,)
+        ).fetchone()
+        if row is None:
+            raise ChannelNotFoundError(f"Channel not found: {normalized_id}")
+        where = "channel_id = ?"
+        args: tuple[str, ...] = (normalized_id,)
+        if row[0] == "whatsapp":
+            # Receipts use '<route>:<message id>'. Bound the primary-key range to
+            # this exact prefix so traffic on a new account cannot evict the old one's.
+            route = message_ref.partition(":")[0]
+            where += " AND message_ref >= ? AND message_ref < ?"
+            args += (f"{route}:", f"{route};")
+        inserted = connection.execute(
+            "INSERT OR IGNORE INTO channel_received (channel_id, message_ref, received_at) "
+            "VALUES (?, ?, ?)",
+            (normalized_id, message_ref, utc_now_timestamp()),
+        ).rowcount
+        if not inserted:
+            return False
+        connection.execute(
+            "DELETE FROM channel_received WHERE channel_id = ? AND message_ref IN ("
+            f"SELECT message_ref FROM channel_received WHERE {where} "
+            "ORDER BY received_at DESC, message_ref DESC LIMIT -1 OFFSET ?)",
+            (normalized_id, *args, RECEIVED_MESSAGE_WINDOW),
+        )
+        return True
 
 
 class ChannelStateStore:
@@ -972,40 +1012,13 @@ class ChannelStateStore:
 
         return await self._database.read_async(read)
 
+    def receipt_claim(self, channel_id: str, message_ref: str) -> InboundClaim:
+        """Record this receipt inside the transaction admitting its work."""
+        return _ReceiptClaim(self._database, _normalize_channel_id(channel_id), message_ref)
+
     async def record_received(self, channel_id: str, message_ref: str) -> None:
-        """Remember one handled inbound message, keeping the newest receipts per Channel."""
-        normalized_id = _normalize_channel_id(channel_id)
-        received_at = utc_now_timestamp()
-
-        def record(connection: sqlite3.Connection) -> None:
-            row = connection.execute(
-                "SELECT platform FROM channels WHERE channel_id = ?", (normalized_id,)
-            ).fetchone()
-            if row is None:
-                raise ChannelNotFoundError(f"Channel not found: {normalized_id}")
-            where = "channel_id = ?"
-            args: tuple[str, ...] = (normalized_id,)
-            if row[0] == "whatsapp":
-                # Receipts use '<route>:<message id>'. Bound the primary-key range to
-                # this exact prefix so traffic on a new account cannot evict the old one's.
-                route = message_ref.partition(":")[0]
-                where += " AND message_ref >= ? AND message_ref < ?"
-                args += (f"{route}:", f"{route};")
-            connection.execute(
-                "INSERT OR IGNORE INTO channel_received (channel_id, message_ref, received_at) "
-                "VALUES (?, ?, ?)",
-                (normalized_id, message_ref, received_at),
-            )
-            connection.execute(
-                "DELETE FROM channel_received WHERE channel_id = ? AND message_ref IN ("
-                f"SELECT message_ref FROM channel_received WHERE {where} "
-                "ORDER BY received_at DESC, message_ref DESC LIMIT -1 OFFSET ?)",
-                (normalized_id, *args, RECEIVED_MESSAGE_WINDOW),
-            )
-
-        # The conversation already admitted the input. Keep the receipt even
-        # if the adapter stops before the database worker starts writing it.
-        await settle_before_cancelling(self._database.write_async(record))
+        """Remember an already admitted message even if the adapter stops meanwhile."""
+        await self.receipt_claim(channel_id, message_ref).settle()
 
     # -- Pending replies ---------------------------------------------------------------
 

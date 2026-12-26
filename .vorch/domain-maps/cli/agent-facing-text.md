@@ -153,6 +153,9 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | Text | Reason |
 |---|---|
 | Archive purge pending result: `deletion of N archive entries is pending; vBot retries them automatically, or run ... to continue them now` | The concrete retries name only IDs returned as pending, even after `--all`. A fresh bulk selection could permanently delete entries created after the initial operation. Each CLI command fits the server limit of 100 IDs. |
+| `channel settings` help and `references/channels.md` `Read named, non-secret fields ...` | The platform catalog describes fields but does not show saved values. |
+| `If omitted is nonzero ...` and `Do not use this partial result with --settings-file.` | A subset of settings would lose undisplayed values on replacement. |
+| `On update, --settings-file replaces all platform settings ...` | Explicit replacement requires even unchanged values, with an empty object clearing all fields. |
 | Email `--trusted-authserv-id` help, saved-state output and `references/channels.md` example | Makes the receiving trust boundary explicit instead of trusting an arbitrary Authentication-Results header; shows the saved trust list and how to clear it. |
 | `Channel access changed. Run the command again to request approval.` | An approved Channel write with a missing or stale binding must be reviewed again (F4). |
 | Email `--mailbox-access` and `--no-mailbox-access` help and `mailbox_access` output | Gives the exact grant and revoke flags, scopes them to the owning Agent and enabled Channel, and shows the saved setting in a single call. |
@@ -181,6 +184,7 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | Offline data refusal: `A vBot server still uses this data directory (port ...); stop it before changing the data` | The selected port can already be stopped while another server still uses the same files; the refusal identifies the remaining claim and prevents a destructive retry against live data. |
 | `Invalid server admission lock: ...` | The lock path must be a regular file so the server and the uninstall command can safely exclude each other during data removal. |
 | `vbot-docs` task row `Automations, schedules, events, program tasks, startup, Run results, unread alerts and delivery` | Makes the reference discoverable when the task is an external event rather than a timed schedule. |
+| `automation update --clear-repeat` help and `references/cron.md` `On update, ... removes the limit.` | Makes an unlimited schedule distinct from preserving the current count or requesting zero Runs. |
 | `references/cron.md`: `For new Sessions of an Identity Agent, --working-project ...` through `Project ids come from vbot project list.` | Distinguishes a fixed Working Project or explicit Workspace from the one-time capture of the Agent default, and prevents conflicting Project selection for pinned Sessions or Project Agents. |
 | `references/cron.md`: `--model ... and --thinking-effort ... override only this automation's Runs ...` through `changing one leaves the other unchanged.` | Teaches Run scope, supported effort values, inheritance and per-field clearing without making an Agent alter the user's Session settings or resend unrelated overrides. |
 | Agent `--project-memory`: `Use shared Memory from enabled Projects; independent of workspace Memory` | The Agent switch controls a separate scope, so selecting it with personal Memory off must remain understandable. |
@@ -672,6 +676,7 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | `Update the target server to enable session wait.` and the exact transcript command | A server without the live-read field can accept the original message but cannot resume its Run this way. The Agent can inspect that same transcript without another send. |
 | `The saved Run has no failure details. Inspect its transcript.` | A failed historical Run can lack a retained error. Naming the missing detail and the exact read avoids attributing a cause or resubmitting the message. |
 | `events_truncated: true` and the note about incomplete Tool details | The Run manager retains only its ending after completion. An incomplete list of Tool calls cannot establish which Tools ran during the entire Run. |
+| `Run ... completed, but its final answer could not be verified.` and the exact read-only continuation | When a gap covers the final answer and the result lookup fails, an earlier step can contradict the missing answer. Read that Run again without sending a duplicate input. |
 | `request Model ..., output Model ...` and `request_model` | A fallback can fail before answering. Its retries and the last request then belong to a different Model from the one that produced the visible text. |
 | `Note: the saved answer shows its last 6000 characters.` | A later wait can recover a persisted answer excerpt. Agents consuming it need to know when earlier text was omitted. |
 

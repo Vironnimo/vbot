@@ -437,6 +437,68 @@ def test_channel_update_rejects_the_legacy_owner_flag(rpc: FakeRpc, run_cli: Run
     assert rpc.calls == []
 
 
+@pytest.mark.parametrize(
+    ("saved", "extra_schema", "expected", "omitted"),
+    [
+        ({}, {}, {}, 0),
+        ({"theme": "amber", "label": "Morning"}, {}, {"theme": "amber", "label": "Morning"}, 0),
+        ({"label": "private"}, {"allOf": [{"properties": {"label": {"writeOnly": True}}}]}, {}, 1),
+        ({"label": "private"}, {"patternProperties": {"^label$": {"writeOnly": True}}}, {}, 1),
+        (
+            {
+                "theme": "violet",
+                "apiKey": "private",
+                "other": "private",
+                "inbox": "private",
+                "label": {"value": "private"},
+                "pass": "private",
+                "unrequested": "private",
+                "count": "private",
+            },
+            {},
+            {"theme": "violet"},
+            7,
+        ),
+    ],
+)
+def test_channel_settings_show_only_requested_public_fields(
+    rpc: FakeRpc, run_cli: RunCli, saved, extra_schema, expected, omitted
+):
+    channel: dict[str, Any] = {"id": "team", "platform": "palette"}
+    if saved:
+        channel["settings"] = saved
+    properties: dict[str, Any] = {
+        field: {"type": "string"} for field in ("theme", "label", "apiKey", "unrequested")
+    }
+    properties["inbox"] = {"type": "string", "writeOnly": True}
+    properties["pass"] = {"type": "string", "format": "password"}
+    properties["count"] = {"type": "integer"}
+    schema = {"type": "object", "properties": properties, **extra_schema}
+    rpc.reply(
+        "channel.list",
+        {
+            "channels": [channel],
+            "platforms": [{"id": "palette", "settings_schema": schema}],
+        },
+    )
+    args = (
+        "channel",
+        "settings",
+        "team",
+        "theme",
+        "label",
+        "apiKey",
+        "inbox",
+        "pass",
+        "other",
+        "count",
+    )
+    code, out, err = run_cli(*args, "--json")
+    assert code == 0 and "private" not in out + err
+    assert json.loads(out)["result"] == {"id": "team", "settings": expected, "omitted": omitted}
+    assert rpc.calls == [("channel.list", {})]
+
+
 def test_channel_list_prints_one_row_per_channel(rpc: FakeRpc, run_cli: RunCli) -> None:
     rpc.reply(
         "channel.list",
