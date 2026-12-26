@@ -21,12 +21,10 @@ different effects) fails before any side effect with the corrected call.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Iterator, Mapping
 from typing import Any, get_args
 
 from core.automation.cron import CronJobStatus
-from core.sessions import SESSION_ID_PATTERN
 from core.tools._argument_repair import coerce_boolean
 from core.tools._cron_call import (
     ENABLED_FIELD,
@@ -35,14 +33,24 @@ from core.tools._cron_call import (
     TIMEZONE_FIELD,
     CronCallRefusedError,
     _Problems,
-    _set_field,
     refusal,
     render_call,
 )
+from core.tools._cron_delivery_arguments import (
+    CURRENT_SESSION,
+    DEDICATED_SESSION,
+    DELIVER_PLATFORM_FIELD,
+    DELIVERY_CHOICES,
+    HERE,
+    NEW_SESSION,
+    _read_delivery,
+    _read_session,
+    pinned_session_choice,
+)
+from core.tools._cron_run_options import EXECUTION_FIELDS
 from core.tools._cron_schedule_arguments import (
     _AGENT_TURN_KINDS,
     CLOCK_SCHEDULE,
-    EMAIL_SCHEDULE,
     EVENT_REPEAT_REFUSAL,
     EVENT_TIME_STAND_IN,
     WEBHOOK_SCHEDULE,
@@ -53,12 +61,28 @@ from core.tools._cron_schedule_arguments import (
     event_time_readings,
     schedule_kind,
 )
+from core.tools._cron_trigger_arguments import (
+    EMAIL_FIELDS,
+    NO_WATCH,
+    WATCH_RUNS_FIELD,
+    WATCH_STAND_IN,
+    WEBHOOK_SECRET_FIELD,
+    _email_senders,
+    _read_email,
+    _read_watch,
+    _read_webhook,
+    _watch_runs_word,
+    take_empty_email_filters,
+)
+from core.tools._cron_trigger_arguments import WATCH_RUNS_ALWAYS as WATCH_RUNS_ALWAYS
+from core.tools._cron_trigger_arguments import WATCH_RUNS_ON_CHANGE as WATCH_RUNS_ON_CHANGE
 from core.tools._durations import (
     LATE_LIMITS_FIELD,
     LATE_LIMITS_PARAMETER,
     late_limit_refusal,
     take_late_limits,
 )
+from core.tools._scheduling_call import _TEMPLATE, _json_object
 from core.tools.call_syntax import (
     PLACEHOLDER_WORDS,
     SpellingAliases,
@@ -68,23 +92,6 @@ from core.tools.call_syntax import (
 )
 from core.tools.contracts import ToolContract, ToolContractError
 
-CURRENT_SESSION = "current"
-"""The ``session`` that names the calling Session; the handler resolves it."""
-DEDICATED_SESSION = "dedicated"
-"""The first run starts the job's own Session; later runs reuse it."""
-NEW_SESSION = "new"
-"""The ``session`` that starts each run in a new Session."""
-NO_WATCH = "none"
-"""The ``watch`` that stops watching on update; on create it is the default."""
-WATCH_RUNS_FIELD = "watch_runs"
-WATCH_RUNS_ON_CHANGE = "on_change"
-WATCH_RUNS_ALWAYS = "always"
-DELIVER_PLATFORM_FIELD = "deliver_platform"
-"""The platform a ``deliver`` value named; "here" holds only in a chat on it."""
-WEBHOOK_SECRET_FIELD = "webhook_secret_name"
-"""The field a webhook call sent its own secret in; vBot makes the secret, so it has no effect."""
-HERE = "here"
-DELIVERY_CHOICES = (HERE, "app", "none")
 JOB_STATUSES = get_args(CronJobStatus)
 
 # Accepted so a requested time zone, paused state or delivery platform reaches
@@ -97,6 +104,7 @@ UNADVERTISED_PARAMETERS: dict[str, Any] = {
     DELIVER_PLATFORM_FIELD: {"type": "string", "minLength": 1},
     WEBHOOK_SECRET_FIELD: {"type": "string", "minLength": 1},
 }
+
 _CHANGE_FIELDS = (
     "target",
     "name",
@@ -105,24 +113,21 @@ _CHANGE_FIELDS = (
     "event_id",
     "repeat",
     "session",
-    "working_project",
-    "model",
-    "thinking_effort",
+    *EXECUTION_FIELDS,
     "deliver",
     "notification_policy",
     "watch",
     WATCH_RUNS_FIELD,
-    "email_channel",
-    "email_from",
-    "email_subject",
+    *EMAIL_FIELDS,
     ENABLED_FIELD,
 )
+
 _LATE_START = (
     "A run that vBot missed, for example while the server was off, starts once, late, and "
     "its Run is told how late it is. To have a late Run skip the instruction, say so in "
     'prompt, for example "Skip this if it starts more than 30 minutes late."'
 )
-_TEMPLATE = re.compile(r"^\s*<[^<>]+>\s*$")
+
 
 _FIELD_ALIASES = SpellingAliases(
     {
@@ -233,93 +238,7 @@ _RECURRING_KEYS = frozenset({"recurring", "isrecurring", "repeating", "recurrent
 _ONE_SHOT_KEYS = frozenset(
     {"onetime", "oneshot", "once", "runonce", "deleteafterrun", "deleteafterfire"}
 )
-_SESSION_KEYS = frozenset({"sessionid", "session", "sessionkey", "sessiontarget"})
-_FRESH_SESSION_WORDS = frozenset(
-    {"new", "fresh", "isolated", "auto", "default", "newsession", "separate"}
-)
-# OpenClaw's "main" Session is the conversation the job was made in.
-_CURRENT_SESSION_WORDS = frozenset(
-    {
-        "current",
-        "this",
-        "here",
-        "main",
-        "self",
-        "currentsession",
-        "thissession",
-        "conversation",
-        "thisconversation",
-    }
-)
-_RESERVED_SESSION_WORDS = (
-    _CURRENT_SESSION_WORDS | _FRESH_SESSION_WORDS | {"same", DEDICATED_SESSION}
-)
-_DELIVERY_KEYS = frozenset(
-    {"deliver", "delivery", "deliverto", "notify", "notifyoncompletion", "notifyuser", "announce"}
-)
-_HERE_WORDS = frozenset(
-    {
-        "here",
-        "origin",
-        "chat",
-        "thischat",
-        "this",
-        "current",
-        "same",
-        "reply",
-        "conversation",
-        "source",
-        "last",
-        "announce",
-        "user",
-        "true",
-        "yes",
-        "on",
-    }
-)
-_APP_WORDS = frozenset({"app", "vbot", "desktop", "notification", "webui", "inbox"})
-_NO_DELIVERY_WORDS = frozenset({"none", "local", "off", "silent", "false", "no", "nowhere"})
-_PLATFORM_WORDS = frozenset({"telegram", "discord", "slack", "mattermost", "whatsapp"})
-_DELIVERY_FORMS = (
-    "A job delivers each run's answer to this conversation (here), to vBot (app) or nowhere (none):"
-)
-_WATCH_KEYS = frozenset({"watch", "monitor"})
-_WATCH_URL_KEYS = frozenset({"watchurl", "monitorurl", "checkurl"})
-_WATCH_COMMAND_KEYS = frozenset({"watchcommand", "monitorcommand", "checkcommand", "watchcmd"})
-_NO_WATCH_WORDS = frozenset({"none", "off", "nowatch", "false", "no"})
-# Hermes script gates and script-only jobs; an OpenClaw trigger object carries its script.
-_SCRIPT_KEYS = frozenset({"script", "monitorscript", "watchscript", "triggerscript", "noagent"})
-_SCRIPT_TRIGGER_KEYS = frozenset({"trigger"})
-WATCH_STAND_IN = "<command or URL to check>"
-_URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
-# Hermes webhook routes filter events and carry their own secret.
-_WEBHOOK_FILTER_KEYS = frozenset(
-    {"events", "eventtypes", "eventfilter", "eventfilters", "filter", "filters"}
-)
-_WEBHOOK_SECRET_KEYS = frozenset(
-    {
-        "secret",
-        "token",
-        "webhooksecret",
-        "hmacsecret",
-        "signingsecret",
-        "webhooktoken",
-        "hooktoken",
-    }
-)
-# Names of an email job's fields, read only next to schedule "email".
-_EMAIL_FIELD_KEYS = {
-    "email_channel": frozenset(
-        {"emailchannel", "emailchannelid", "channel", "channelid", "mailbox", "inbox", "account"}
-    ),
-    "email_from": frozenset(
-        {"emailfrom", "from", "sender", "senders", "fromaddress", "emailsenders", "fromfilter"}
-    ),
-    "email_subject": frozenset(
-        {"emailsubject", "subject", "subjectcontains", "subjectfilter", "emailsubjectcontains"}
-    ),
-}
-_EMAIL_SEPARATORS = re.compile(r"[\s,;]+")
+
 _DESCRIPTION_KEYS = frozenset({"description", "desc", "summary", "details"})
 _PERSISTENCE_KEYS = frozenset({"durable", "persist", "persistent"})
 _LIST_ONLY_KEYS = frozenset({"all", "showall"})
@@ -374,7 +293,7 @@ def _refused_call_fields(
 def _normalized_job_call(
     contract: ToolContract, value: dict[str, Any], actions: tuple[str, ...]
 ) -> dict[str, Any]:
-    problems = _Problems()
+    problems = _Problems(REFUSAL_PREFIX, render_call)
     value = _single_operation(contract, value, actions)
     value = _unwrap_job(value, problems)
     normalized = normalize_call_arguments(
@@ -564,18 +483,6 @@ def _merge(outer: dict[str, Any], inner: Mapping[str, Any]) -> None:
         outer[key] = item
 
 
-_WATCH_RUNS_SYNONYMS = {
-    **dict.fromkeys(("always", "every", "everytime", "everyrun", "each", "eachrun"), "always"),
-    **dict.fromkeys(("onchange", "change", "changed", "changes", "onlyonchange"), "on_change"),
-}
-
-
-def _watch_runs_word(value: Any) -> Any:
-    if not isinstance(value, str):
-        return value
-    return _WATCH_RUNS_SYNONYMS.get(spelling(value), value)
-
-
 def _action_word(value: Any) -> Any:
     if not isinstance(value, str):
         return value
@@ -660,304 +567,6 @@ def _read_recurrence(arguments: dict[str, Any], problems: _Problems) -> None:
             f'the schedule "{schedule}" runs once, but the call asks for a repeating job; '
             'use "every <duration>" or five cron fields.'
         )
-
-
-def pinned_session_choice(session_id: str) -> str:
-    """Make a literal Session id that also names a mode safe to send back."""
-    if spelling(session_id) in _RESERVED_SESSION_WORDS or is_placeholder(session_id):
-        return f"id:{session_id}"
-    return session_id
-
-
-def _read_session(arguments: dict[str, Any], problems: _Problems) -> None:
-    """Read Session choices as ``current``, ``dedicated``, ``new`` or a Session id."""
-    for key in list(arguments):
-        if spelling(key) not in _SESSION_KEYS:
-            continue
-        item = arguments.pop(key)
-        if isinstance(item, str) and spelling(item) == "same":
-            raise ToolContractError(
-                f'{REFUSAL_PREFIX}session "same" has two meanings. Use "current" for this '
-                'conversation or "dedicated" for a separate Session the job reuses.'
-            )
-        if isinstance(item, str) and item.strip().casefold().startswith("id:"):
-            session_id = item.strip()[3:].strip()
-            if not SESSION_ID_PATTERN.fullmatch(session_id):
-                raise ToolContractError(f"{REFUSAL_PREFIX}supply a valid Session id after id:.")
-            value = f"id:{session_id}"
-        elif isinstance(item, str) and spelling(item) in _CURRENT_SESSION_WORDS:
-            value = CURRENT_SESSION
-        elif isinstance(item, str) and spelling(item) == DEDICATED_SESSION:
-            value = DEDICATED_SESSION
-        elif is_placeholder(item):
-            continue
-        elif isinstance(item, str) and spelling(item) in _FRESH_SESSION_WORDS:
-            value = NEW_SESSION
-        elif isinstance(item, str) and not _TEMPLATE.match(item):
-            value = item.strip()
-        else:
-            raise ToolContractError(
-                f'{REFUSAL_PREFIX}"{key}" takes current, dedicated, new or a Session id. '
-                "Send the intended Session choice."
-            )
-        _set_field(arguments, "session", value, problems)
-
-
-def _read_delivery(arguments: dict[str, Any], problems: _Problems) -> None:
-    """Read delivery requests as ``here``, ``app`` or ``none``."""
-    for key in list(arguments):
-        if spelling(key) not in _DELIVERY_KEYS:
-            continue
-        choice = _delivery_choice(arguments.pop(key), problems)
-        if choice is None:
-            continue
-        word, platform = choice
-        _set_field(arguments, "deliver", word, problems)
-        if platform is not None:
-            _set_field(arguments, DELIVER_PLATFORM_FIELD, platform, problems)
-
-
-def _delivery_choice(item: Any, problems: _Problems) -> tuple[str, str | None] | None:
-    """The delivery a value asks for, with the platform it names; None asks for nothing."""
-    request = _json_object(item)
-    if request is not None:
-        # OpenClaw: {"mode": "announce" | "none", "channel": ..., "to": ...}.
-        fields = {spelling(name): value for name, value in request.items()}
-        if fields.keys() - {"mode", "to", "target", "chatid", "channel"}:
-            raise ToolContractError(
-                f"{REFUSAL_PREFIX}this delivery object contains unsupported fields. "
-                "Choose deliver here, app or none for the intended destination."
-            )
-        mode = fields.get("mode")
-        chosen = HERE
-        if mode is not None:
-            word = spelling(mode) if isinstance(mode, str) else ""
-            if word in _NO_DELIVERY_WORDS:
-                chosen = "none"
-            elif word in _APP_WORDS:
-                chosen = "app"
-            elif word not in _HERE_WORDS and not is_placeholder(mode):
-                _refuse_delivery(str(mode), problems)
-                return None
-        if chosen != HERE:
-            # The Channel and chat route are inactive when delivery is off or app-only.
-            return chosen, None
-        chat = next(
-            (
-                fields[name]
-                for name in ("to", "target", "chatid")
-                if not is_placeholder(fields.get(name))
-            ),
-            None,
-        )
-        if not is_placeholder(chat):
-            _refuse_other_chat(f"{fields.get('channel', '')}:{chat}".lstrip(":"), problems)
-            return None
-        channel = fields.get("channel")
-        item = HERE if is_placeholder(channel) else channel
-    if isinstance(item, bool):
-        return (HERE if item else "none"), None
-    if not isinstance(item, str):
-        if item is not None:
-            _refuse_delivery(str(item), problems)
-        return None
-    word = spelling(item)
-    for choice, words in ((HERE, _HERE_WORDS), ("app", _APP_WORDS), ("none", _NO_DELIVERY_WORDS)):
-        if word in words:
-            return choice, None
-    if word in _PLATFORM_WORDS:
-        return HERE, word
-    if is_placeholder(item):
-        return None
-    platform, separator, _chat = item.partition(":")
-    if separator and spelling(platform) in _PLATFORM_WORDS:
-        _refuse_other_chat(item, problems)
-    else:
-        _refuse_delivery(item, problems)
-    return None
-
-
-def _refuse_other_chat(chat: str, problems: _Problems) -> None:
-    problems.choose(
-        f'deliver "{chat}" names another chat. {_DELIVERY_FORMS}',
-        [{"deliver": HERE}, {"deliver": "app"}],
-    )
-
-
-def _refuse_delivery(item: str, problems: _Problems) -> None:
-    problems.choose(
-        f'deliver "{item}" is not a delivery target. {_DELIVERY_FORMS}',
-        [{"deliver": choice} for choice in DELIVERY_CHOICES],
-    )
-
-
-def _read_watch(arguments: dict[str, Any], problems: _Problems) -> None:
-    """Read what a job checks before each run as one ``watch`` string; refuse script gates."""
-    for key in list(arguments):
-        word = spelling(key)
-        if word in _WATCH_KEYS | _WATCH_URL_KEYS | _WATCH_COMMAND_KEYS:
-            value = _watch_value(
-                key, arguments.pop(key), arguments, problems, url=word in _WATCH_URL_KEYS
-            )
-            if value is not None:
-                _set_field(arguments, "watch", value, problems)
-        elif word in _SCRIPT_KEYS or (
-            word in _SCRIPT_TRIGGER_KEYS
-            and "script" in map(spelling, _json_object(arguments[key]) or {})
-        ):
-            item = arguments.pop(key)
-            if is_placeholder(item) or (word == "noagent" and coerce_boolean(item) is False):
-                continue
-            problems.add(
-                f'"{key}" is not available: a job runs no script of its own and always runs its '
-                "prompt. watch checks a command or URL before each run and gives the run its "
-                'output; with watch_runs "always" every run starts with it.',
-                watch=WATCH_STAND_IN,
-                watch_runs=WATCH_RUNS_ALWAYS,
-            )
-
-
-def _watch_value(
-    key: str, item: Any, arguments: dict[str, Any], problems: _Problems, *, url: bool
-) -> str | None:
-    """The ``watch`` string a value asks for; None asks for nothing."""
-    request = _json_object(item)
-    if request is not None:
-        # The RPC and stored shape: {"command": ...} or {"url": ...}.
-        fields = {spelling(name): value for name, value in request.items()}
-        if fields.keys() - {"command", "url", "always"}:
-            raise ToolContractError(
-                f"{REFUSAL_PREFIX}this watch contains unsupported fields. Pass watch as one "
-                "command or HTTP(S) URL and use watch_runs to choose when the job runs."
-            )
-        if "always" in fields and fields["always"] is not None:
-            always = coerce_boolean(fields["always"])
-            if not isinstance(always, bool):
-                raise ToolContractError(f"{REFUSAL_PREFIX}watch.always must be true or false.")
-            mode = WATCH_RUNS_ALWAYS if always else WATCH_RUNS_ON_CHANGE
-            if WATCH_RUNS_FIELD in arguments and arguments[WATCH_RUNS_FIELD] != mode:
-                raise ToolContractError(
-                    f"{REFUSAL_PREFIX}watch.always and watch_runs disagree. "
-                    "Choose one watch_runs mode."
-                )
-            arguments[WATCH_RUNS_FIELD] = mode
-        found = [(name, fields[name]) for name in ("command", "url") if name in fields]
-        if len(found) != 1 or not isinstance(found[0][1], str):
-            problems.add(
-                "watch takes one string: a command, or an http(s) URL.", watch=WATCH_STAND_IN
-            )
-            return None
-        kind, item = found[0]
-        if (url and kind != "url") or (spelling(key) in _WATCH_COMMAND_KEYS and kind != "command"):
-            raise ToolContractError(
-                f"{REFUSAL_PREFIX}{key} conflicts with its nested {kind} field. "
-                "Pass one watch target as a command or HTTP(S) URL."
-            )
-        url = kind == "url"
-    if item is False or (isinstance(item, str) and spelling(item) in _NO_WATCH_WORDS):
-        return NO_WATCH
-    if is_placeholder(item):
-        return None
-    if not isinstance(item, str):
-        problems.add("watch takes one string: a command, or an http(s) URL.", watch=WATCH_STAND_IN)
-        return None
-    if _TEMPLATE.match(item):
-        # Dropped, the watch the call was meant to set would be lost; run, it would fail.
-        raise ToolContractError(
-            f'{REFUSAL_PREFIX}{key} "{item.strip()}" is a stand-in. Send the command or '
-            "http(s) URL to check in its place, or leave watch out."
-        )
-    text = item.strip()
-    if url:
-        scheme = _URL_SCHEME.match(text)
-        if scheme is None or re.fullmatch(r"[0-9]+(?:[/#?].*)?", text[scheme.end() :]):
-            text = "https://" + text
-        if not re.fullmatch(r"https?://\S+", text, re.IGNORECASE):
-            raise ToolContractError(
-                f"{REFUSAL_PREFIX}{key} names a URL. Pass a single HTTP(S) address to watch."
-            )
-    elif (request is not None or spelling(key) in _WATCH_COMMAND_KEYS) and re.fullmatch(
-        r"https?://\S+", text, re.IGNORECASE
-    ):
-        raise ToolContractError(
-            f"{REFUSAL_PREFIX}watch names a command but contains only a URL. Pass the URL as "
-            "watch to fetch it, or supply the command to run."
-        )
-    return text
-
-
-def _read_webhook(arguments: dict[str, Any], problems: _Problems) -> None:
-    """Settle the event filter and secret a webhook route of another harness brings along."""
-    if arguments.get("schedule") != WEBHOOK_SCHEDULE:
-        return
-    for key in list(arguments):
-        word = spelling(key)
-        if word in _WEBHOOK_FILTER_KEYS:
-            item = arguments.pop(key)
-            if is_placeholder(item) or item in ([], {}):
-                continue
-            # Dropped, the job would run for every event the call meant to filter out.
-            problems.add(
-                f'"{key}" is not available: every request that proves the job\'s secret starts '
-                "a run, and the run sees the request's headers, such as X-GitHub-Event. To act "
-                "on some events only, name them in prompt."
-            )
-        elif word in _WEBHOOK_SECRET_KEYS:
-            item = arguments.pop(key)
-            if not is_placeholder(item):
-                arguments[WEBHOOK_SECRET_FIELD] = key
-
-
-def _email_senders(item: Any) -> Any:
-    if not isinstance(item, str):
-        return item
-    if not item.strip():
-        return None
-    if item.lstrip().startswith("["):
-        try:
-            return json.loads(item)
-        except ValueError:
-            return item
-    senders = [part for part in _EMAIL_SEPARATORS.split(item) if part]
-    return senders or item
-
-
-def _read_email(arguments: dict[str, Any]) -> None:
-    """Read an email job's fields under the names other harnesses and Models use.
-
-    Short names such as ``channel`` or ``from`` count only next to schedule
-    ``email``; senders sent as one text are split at commas and spaces.
-    """
-    email_job = arguments.get("schedule") == EMAIL_SCHEDULE
-    choices: dict[str, Any] = {}
-    for key in list(arguments):
-        word = spelling(key)
-        for name, words in _EMAIL_FIELD_KEYS.items():
-            if key == name or (word in words and (email_job or word == spelling(name))):
-                item = arguments.pop(key)
-                if name == "email_from":
-                    item = _email_senders(item)
-                if item is None or isinstance(item, str) and item and not item.strip():
-                    break
-                if name == "email_channel" and item == "":
-                    break
-                if name in choices and choices[name] != item:
-                    raise ToolContractError(
-                        f"{REFUSAL_PREFIX}it gives two different values for {name}. "
-                        f"Pass the intended value once as {name}."
-                    )
-                choices[name] = item
-                break
-    arguments.update(choices)
-
-
-def take_empty_email_filters(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Separate optional-field padding from an email update's two clearing values."""
-    return {
-        key: arguments.pop(key)
-        for key, clear in (("email_from", []), ("email_subject", ""))
-        if arguments.get(key) == clear
-    }
 
 
 def _read_extras(arguments: dict[str, Any]) -> bool | None:
@@ -1256,21 +865,6 @@ def _refuse_stop(job_id: Any, problems: _Problems) -> None:
             {"action": "delete", "id": identifier},
         ],
     )
-
-
-# -- helpers --------------------------------------------------------------------------------
-
-
-def _json_object(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, dict):
-        return dict(value)
-    if isinstance(value, str) and value.strip().startswith("{"):
-        try:
-            loaded = json.loads(value)
-        except ValueError:
-            return None
-        return loaded if isinstance(loaded, dict) else None
-    return None
 
 
 __all__ = [

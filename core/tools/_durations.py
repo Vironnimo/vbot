@@ -120,7 +120,12 @@ def duration_from_seconds(seconds: float) -> str | None:
     """Return ``30m``, ``2h`` or ``1d`` for a positive whole number of minutes in seconds."""
     if seconds <= 0 or seconds % 60:
         return None
-    minutes = int(seconds // 60)
+
+    return length_text(int(seconds // 60))
+
+
+def length_text(minutes: int) -> str:
+    """Render minutes in the largest exact unit: 90 -> 90m, 120 -> 2h, 1440 -> 1d."""
     for size, unit in ((1440, "d"), (60, "h")):
         if minutes % size == 0:
             return f"{minutes // size}{unit}"
@@ -177,6 +182,7 @@ __all__ = [
     "duration_from_seconds",
     "duration_minutes",
     "duration_text",
+    "length_text",
     "late_limit_refusal",
     "take_late_limits",
     "with_late_limits_note",

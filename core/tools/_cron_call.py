@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from core.tools.contracts import ToolContractError
+from core.tools._scheduling_call import _Problems
 
 TIMEZONE_FIELD = "timezone"
 ENABLED_FIELD = "enabled"
@@ -48,37 +48,6 @@ _CALL_ORDER = (
 
 _LONG_PROMPT = 120
 _LONG_PROMPT_STAND_IN = "<the prompt from this call>"
-
-
-class _Problems:
-    """Refusals collected while a call is read, reported together with one corrected call."""
-
-    def __init__(self) -> None:
-        self.texts: list[str] = []
-        self.choice: tuple[str, list[dict[str, Any]]] | None = None
-        self.overrides: dict[str, Any] = {}
-
-    def add(self, text: str, **overrides: Any) -> None:
-        """Refuse the call; ``overrides`` replace refused values in the corrected call."""
-        self.texts.append(text)
-        self.overrides.update(overrides)
-
-    def choose(self, text: str, alternatives: list[dict[str, Any]]) -> None:
-        """Refuse a call with several plausible readings; each alternative overrides fields."""
-        if self.choice is None:
-            self.choice = (text, alternatives)
-        else:
-            self.texts.append(text)
-
-    def raise_if_any(self, arguments: Mapping[str, Any]) -> None:
-        call = {**arguments, **self.overrides}
-        if self.choice is not None:
-            text, alternatives = self.choice
-            calls = " or ".join(render_call(call, **overrides) for overrides in alternatives)
-            raise ToolContractError(REFUSAL_PREFIX + " ".join([*self.texts, text, calls]))
-        if self.texts:
-            texts = " ".join(self.texts)
-            raise ToolContractError(f"{REFUSAL_PREFIX}{texts} Send: {render_call(call)}")
 
 
 def render_call(arguments: Mapping[str, Any], **overrides: Any) -> str:
