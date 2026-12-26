@@ -147,7 +147,9 @@ export function createSwarmPageModel(host) {
   // A profile route that arrived before the profiles waits for them.
   let routeWaits = false;
 
-  let profilesLoaded = false;
+  let lastProfilesRead = 0;
+
+  const currentProfile = (id) => profiles.find((item) => item.id === id);
 
   const start = createSwarmStartForm({
     modelCatalog,
@@ -388,33 +390,28 @@ export function createSwarmPageModel(host) {
       return true;
     }
     if (target?.profile) {
-      let profile =
-        target.profile === 'new'
-          ? 'new'
-          : profiles.find((item) => item.id === target.profile);
-      if (!profile) {
-        if (!profilesLoaded) return false;
+      const id = target.profile;
+      if (id === 'new' ? editor === 'new' : editor?.id === id) return true;
+      if (id !== 'new' && !currentProfile(id)) {
+        if (!lastProfilesRead) return false;
+        const read = lastProfilesRead;
+        let profile;
         try {
-          profile = (await call('profiles.get', { profile_id: target.profile }))
-            .profile;
+          profile = (await call('profiles.get', { profile_id: id })).profile;
         } catch (cause) {
           if (!disposed) error = failureText(cause);
           return true;
         }
-        if (disposed || routeTarget(route)?.profile !== target.profile)
+        if (disposed || routeTarget(route)?.profile !== id || !profile)
           return true;
-        if (!profile) return true;
+        // A direct route can reach beyond the loaded pages. A complete
+        // reload that finished during the read can also remove its target.
+        if (read !== lastProfilesRead && !profilesCursor && !currentProfile(id))
+          return true;
+        applyProfiles([profile]);
       }
-      // By id: the editor and the list hold separate state proxies of a
-      // saved profile.
-      if (
-        profile === 'new'
-          ? editor === 'new'
-          : Boolean(editor?.id) && editor.id === profile.id
-      )
-        return true;
       closeDialogs();
-      await showProfile(profile);
+      await showProfile(id);
       return true;
     }
     if (editor || selectedSwarm) {
@@ -621,7 +618,7 @@ export function createSwarmPageModel(host) {
     if (disposed || request !== profilesRequest) return;
     applyProfiles(loadedProfiles, { replacing: before });
     profilesCursor = result.cursor ?? null;
-    profilesLoaded = true;
+    lastProfilesRead = request;
     if (routeWaits) void applyRoute(route);
   }
 
@@ -633,7 +630,7 @@ export function createSwarmPageModel(host) {
     const selectedId = selectId ?? previousProfile?.id;
     // Only a reload can establish that a selection outside this page is gone.
     start.selectedProfile =
-      profiles.find((item) => item.id === selectedId) ??
+      currentProfile(selectedId) ??
       (replacing ? (profiles[0] ?? null) : previousProfile);
     // Another chosen Swarm, or on the start page a default directory that
     // changed or failed to load and that the user has not edited, loads the
@@ -759,6 +756,8 @@ export function createSwarmPageModel(host) {
       profile,
       expected_revision: profile.revision || null,
     });
+    // A reload may have removed this profile after our write committed.
+    if (profile.id && !currentProfile(profile.id)) return saved.profile;
     const created = !profile.id && editor === 'new' && key === editorKey;
     applyProfiles([saved.profile], {
       selectId: created ? saved.profile.id : null,
@@ -777,14 +776,16 @@ export function createSwarmPageModel(host) {
 
   // Opens the profile editor once the catalog it needs has loaded; only a
   // new Swarm marks the pane's New Swarm action as busy meanwhile.
-  async function showProfile(profile) {
+  async function showProfile(id) {
     const request = ++selectionRequest;
-    const opening = profile === 'new' ? 'new-profile' : 'profile';
+    const opening = id === 'new' ? 'new-profile' : 'profile';
     pending = opening;
     error = '';
     try {
       const nextCatalog = { ...(await call('catalog'))?.catalog };
       if (disposed || request !== selectionRequest) return;
+      const profile = id === 'new' ? 'new' : currentProfile(id);
+      if (!profile) return;
       // The management catalog includes Models for the CLI. The editor uses
       // the live Model service for both choices and thinking effort.
       delete nextCatalog.models;
@@ -802,8 +803,10 @@ export function createSwarmPageModel(host) {
   }
 
   // The start form with `profile` chosen and its goal focused.
-  function startRunWith(profile) {
+  function startRunWith({ id }) {
     return navigate(async () => {
+      const profile = currentProfile(id);
+      if (!profile) return;
       error = '';
       start.startErrors = {};
       void start.selectRunProfile(profile);
