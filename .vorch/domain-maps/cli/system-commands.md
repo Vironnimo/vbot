@@ -8,6 +8,8 @@ Supplementary to `cli.md`. Covers the command shapes and output of the `provider
 
 ## Provider area
 
+`provider_management.py` resolves Connections and runs credential and login commands. `_provider_custom.py` handles Custom Provider definitions and `_provider_usage.py` handles live and historical subscription Usage.
+
 With `--json`, Connection and credential commands publish the selected target and its state. `provider key set --refresh-models` keeps `result.saved` true when the key was written and the subsequent catalog refresh failed. `provider connect` returns the device-flow user code, verification URI and expiry to the caller; the operator authorizes the login separately. Access tokens and API keys are write-only.
 
 - `provider list/status` read `connection.list` and group readable Connection states under Provider headings, retaining exact ids and Account names in the overview; `list --details` and `status` include type, enabled/usable/reachable, enrollment when reported, and Account source sub-lines. Live and recorded usage show unlimited windows explicitly. Configured is enabled plus credentialed, not a live upstream access check. `provider usage` prints live subscription plans; `provider history list [--since] [--until]` and `provider history clear --yes` (aliases of `usage-history` / `usage-history-clear`) read or delete the Provider-owned durable observations - separate from Session statistics.

@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from difflib import get_close_matches
 from typing import Any
 
 from cli._pagination import list_result
 from cli._progress import Status, status_line
+from cli._provider_custom import provider_custom_delete as provider_custom_delete
+from cli._provider_custom import provider_custom_list as provider_custom_list
+from cli._provider_custom import provider_custom_save as provider_custom_save
+from cli._provider_custom import provider_custom_show as provider_custom_show
+from cli._provider_usage import provider_usage as provider_usage
+from cli._provider_usage import provider_usage_history as provider_usage_history
+from cli._provider_usage import provider_usage_history_clear as provider_usage_history_clear
 from cli.formatting import bool_text, inline_text
 from cli.formatting import string_or_default as _string_or_default
-from cli.formatting import value_text as _value_text
 from cli.model_management import model_refresh
 from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
@@ -54,66 +58,7 @@ def _public_connection(row: object) -> dict[str, Any]:
     return result
 
 
-def _public_custom_provider(row: object) -> dict[str, Any]:
-    if not isinstance(row, Mapping):
-        return {}
-    return public_fields(
-        row,
-        "id",
-        "name",
-        "auth",
-        "adapter",
-        "base_url",
-        "models_endpoint",
-        "models",
-        "defaults",
-        "wire",
-        "revision",
-        "connection_id",
-        "credentials_configured",
-        "usable",
-        "model_count",
-    )
-
-
-def _public_usage(row: object) -> dict[str, Any]:
-    if not isinstance(row, Mapping):
-        return {}
-    result = public_fields(row, "connection", "account", "display_name", "plan", "error")
-    if isinstance(windows := row.get("windows"), list):
-        result["windows"] = [
-            public_fields(
-                window,
-                "label",
-                "used_percent",
-                "reset_at",
-                "window_seconds",
-                "used_units",
-                "remaining_units",
-                "total_units",
-                "unit",
-                "unlimited",
-            )
-            for window in windows
-            if isinstance(window, Mapping)
-        ]
-    if isinstance(credits := row.get("credits"), Mapping):
-        result["credits"] = public_fields(credits, "enabled", "balance", "unit")
-    return result
-
-
-def _public_sample(row: object) -> dict[str, Any]:
-    if not isinstance(row, Mapping):
-        return {}
-    result = public_fields(row, "sampled_at")
-    if isinstance(providers := row.get("providers"), list):
-        result["providers"] = [_public_usage(provider) for provider in providers]
-    return result
-
-
-def provider_list(instance: ServerInstance, *, details: bool = False) -> CommandResult:
-    """Return formatted provider connection output from `connection.list` RPC."""
-
+def _connections(instance: ServerInstance) -> list[Any] | CommandResult:
     payload = _rpc_call(instance, "connection.list", {})
     if not payload.ok:
         return payload.to_command_result()
@@ -124,205 +69,20 @@ def provider_list(instance: ServerInstance, *, details: bool = False) -> Command
             message="RPC result missing connections list",
             instance=instance,
         )
+    return connections
+
+
+def provider_list(instance: ServerInstance, *, details: bool = False) -> CommandResult:
+    """Return formatted provider connection output from `connection.list` RPC."""
+
+    connections = _connections(instance)
+    if isinstance(connections, CommandResult):
+        return connections
     return list_result(
         instance,
         connections,
         lambda page: _format_connection_rows(page, details=details),
         project=lambda page: {"connections": [_public_connection(row) for row in page]},
-    )
-
-
-def provider_custom_list(instance: ServerInstance) -> CommandResult:
-    """List Settings-owned Custom Providers."""
-
-    payload = _rpc_call(instance, "provider.custom_list", {})
-    if not payload.ok:
-        return payload.to_command_result()
-    providers = payload.data.get("providers")
-    if not isinstance(providers, list):
-        return CommandResult(
-            ok=False,
-            message="RPC result missing providers list",
-            instance=instance,
-        )
-    return list_result(
-        instance,
-        providers,
-        _format_custom_providers,
-        project=lambda page: {"providers": [_public_custom_provider(row) for row in page]},
-    )
-
-
-def _format_custom_providers(providers: list[Any]) -> str:
-    if not providers:
-        return "no Custom Providers configured"
-    lines = ["Custom Providers:"]
-    for provider in providers:
-        if not isinstance(provider, Mapping):
-            continue
-        provider_id = _string_or_default(provider.get("id"), "?")
-        name = _string_or_default(provider.get("name"), provider_id)
-        auth = _string_or_default(provider.get("auth"), "?")
-        base_url = _string_or_default(provider.get("base_url"), "?")
-        model_count = provider.get("model_count")
-        count = model_count if isinstance(model_count, int) else "?"
-        configured = "yes" if provider.get("credentials_configured") else "no"
-        lines.append(
-            f"- id: {provider_id}  name: {name}  auth: {auth}  "
-            f"configured: {configured}  models: {count}  endpoint: {base_url}"
-        )
-    return "\n".join(lines)
-
-
-def _custom_definitions(instance: ServerInstance) -> dict[str, Mapping[str, Any]] | CommandResult:
-    listing = _rpc_call(instance, "provider.custom_list", {})
-    if not listing.ok:
-        return listing.to_command_result()
-    providers = listing.data.get("providers")
-    if not isinstance(providers, list) or any(
-        not isinstance(item, Mapping) or not isinstance(item.get("id"), str) for item in providers
-    ):
-        return CommandResult(
-            ok=False,
-            message="The Custom Provider definitions are unavailable. Nothing was changed.",
-            instance=instance,
-        )
-    return {item["id"]: item for item in providers}
-
-
-def provider_custom_show(instance: ServerInstance, provider_id: str) -> CommandResult:
-    definitions = _custom_definitions(instance)
-    if isinstance(definitions, CommandResult):
-        return definitions
-    if provider_id not in definitions:
-        available = ", ".join(inline_text(key) for key in definitions) or "none"
-        return CommandResult(
-            ok=False,
-            message=f"Unknown Custom Provider {inline_text(provider_id)}. Known ids: {available}",
-            instance=instance,
-        )
-    return CommandResult(
-        data={"provider": _public_custom_provider(definitions[provider_id])},
-        ok=True,
-        message=json.dumps(definitions[provider_id], sort_keys=True, indent=2),
-        instance=instance,
-    )
-
-
-def provider_custom_save(
-    instance: ServerInstance,
-    provider_id: str,
-    *,
-    name: str,
-    adapter: str,
-    base_url: str,
-    auth: str,
-    api_key: str | None = None,
-    models_endpoint: str | None = None,
-    model_ids: Sequence[str] = (),
-    models: Mapping[str, Any] | None = None,
-    defaults: Mapping[str, Any] | None = None,
-    revision: str | None = None,
-    wire: Mapping[str, Any] | None = None,
-    clear_wire: bool = False,
-) -> CommandResult:
-    """Create or replace one Custom Provider through RPC.
-
-    The command-line options replace the record's endpoint, authentication,
-    discovery path and Model list. Omitted defaults and wire settings survive
-    an edit, as do the saved facts of retained Models named with --model.
-    """
-
-    definitions = _custom_definitions(instance)
-    if isinstance(definitions, CommandResult):
-        return definitions
-    stored = definitions.get(provider_id, {})
-    stored_models = stored.get("models")
-    if not isinstance(stored_models, Mapping):
-        stored_models = {}
-
-    provider: dict[str, Any] = {
-        "id": provider_id,
-        "name": name,
-        "adapter": adapter,
-        "base_url": base_url,
-        "auth": auth,
-        "models": dict(models)
-        if models is not None
-        else {
-            model_id: dict(stored_models[model_id])
-            if isinstance(stored_models.get(model_id), Mapping)
-            else {"name": model_id, "capabilities": {}}
-            for model_id in model_ids
-        },
-    }
-    if models_endpoint is not None:
-        provider["models_endpoint"] = models_endpoint
-    if defaults is not None:
-        provider["defaults"] = dict(defaults)
-    elif isinstance(stored.get("defaults"), Mapping) and stored["defaults"]:
-        provider["defaults"] = dict(stored["defaults"])
-    if wire is not None:
-        provider["wire"] = dict(wire)
-    elif not clear_wire and isinstance(stored.get("wire"), Mapping):
-        provider["wire"] = dict(stored["wire"])
-    params: dict[str, Any] = {"provider": provider}
-    if revision is not None:
-        params["expected_revision"] = revision
-    elif provider_id not in definitions:
-        params["expected_revision"] = "absent"
-    elif isinstance(stored.get("revision"), str):
-        # Refuse the save if another writer changed the record after the listing.
-        params["expected_revision"] = stored["revision"]
-    else:
-        return CommandResult(
-            ok=False,
-            message="Missing saved Custom Provider revision. Nothing was changed.",
-            instance=instance,
-        )
-    if api_key is not None:
-        params["api_key"] = api_key
-
-    payload = _rpc_call(instance, "provider.custom_save", params)
-    if not payload.ok:
-        return payload.to_command_result()
-    result = payload.data.get("provider")
-    if not isinstance(result, Mapping):
-        return CommandResult(
-            ok=False,
-            message="RPC result missing provider",
-            instance=instance,
-        )
-    saved_id = _string_or_default(result.get("id"), provider_id)
-    count = result.get("model_count")
-    model_count = count if isinstance(count, int) else len(provider["models"])
-    usable = "usable" if result.get("usable") else "not usable"
-    return CommandResult(
-        data={"provider": _public_custom_provider(result)},
-        ok=True,
-        message=f"saved Custom Provider {saved_id} ({model_count} models, {usable})",
-        instance=instance,
-    )
-
-
-def provider_custom_delete(
-    instance: ServerInstance,
-    provider_id: str,
-) -> CommandResult:
-    """Delete one Custom Provider through RPC."""
-
-    payload = _rpc_call(
-        instance,
-        "provider.custom_delete",
-        {"provider_id": provider_id},
-    )
-    if not payload.ok:
-        return payload.to_command_result()
-    return CommandResult(
-        data={"provider_id": provider_id, "deleted": True},
-        ok=True,
-        message=f"deleted Custom Provider {provider_id}",
-        instance=instance,
     )
 
 
@@ -333,16 +93,9 @@ def provider_status(
 ) -> CommandResult:
     """Return filtered provider connection status from `connection.list` RPC."""
 
-    payload = _rpc_call(instance, "connection.list", {})
-    if not payload.ok:
-        return payload.to_command_result()
-    connections = payload.data.get("connections")
-    if not isinstance(connections, list):
-        return CommandResult(
-            ok=False,
-            message="RPC result missing connections list",
-            instance=instance,
-        )
+    connections = _connections(instance)
+    if isinstance(connections, CommandResult):
+        return connections
 
     filtered_connections = _filter_connections(connections, provider_id, connection_id)
     if not filtered_connections:
@@ -390,68 +143,6 @@ def _format_routes(scope: str, options: list[Any]) -> str:
         if isinstance(option, Mapping):
             lines.append(f"- {inline_text(option.get('slug'))}  {inline_text(option.get('name'))}")
     return "\n".join(lines)
-
-
-def provider_usage(
-    instance: ServerInstance,
-    connections: Sequence[str] | None = None,
-) -> CommandResult:
-    """Return live Provider subscription usage from `provider.usage` RPC."""
-
-    params: dict[str, Any] = {}
-    if connections is not None:
-        params["connections"] = list(connections)
-    payload = _rpc_call(instance, "provider.usage", params)
-    if not payload.ok:
-        return payload.to_command_result()
-
-    providers = payload.data.get("providers")
-    if not isinstance(providers, list):
-        return CommandResult(
-            ok=False,
-            message="RPC result missing providers list",
-            instance=instance,
-        )
-    failed = sum(1 for item in providers if isinstance(item, Mapping) and item.get("error"))
-    missing_ids = set(connections or ())
-    for item in providers:
-        if isinstance(item, Mapping) and isinstance(item.get("connection"), str):
-            connection = item["connection"]
-            missing_ids.discard(connection)
-            missing_ids.discard(f"{connection}:{item.get('account', 'default')}")
-    missing = sorted(missing_ids)
-    generated_at = payload.data.get("generated_at")
-
-    def render(page: list[Any]) -> str:
-        message = _format_usage_report(generated_at, page)
-        if missing:
-            message += "\nNo usage report for: " + ", ".join(
-                inline_text(connection) for connection in missing
-            )
-        return message
-
-    result = list_result(
-        instance,
-        providers,
-        render,
-        project=lambda page: {
-            "generated_at": generated_at,
-            "providers": [_public_usage(row) for row in page],
-            "missing": missing,
-        },
-    )
-    if not result.ok:
-        return result
-    return replace(
-        result,
-        ok=failed < len(providers) or (not providers and not connections),
-        attention=(
-            f"Usage unavailable for {failed + len(missing)} "
-            f"of {len(providers) + len(missing)} Connections",
-        )
-        if failed or missing
-        else (),
-    )
 
 
 def provider_set_key(
@@ -615,16 +306,9 @@ def _resolve_single_connection_id(
 ) -> tuple[str | None, CommandResult | None]:
     """Resolve a provider's single connection id, or explain which to pass."""
 
-    payload = _rpc_call(instance, "connection.list", {})
-    if not payload.ok:
-        return None, payload.to_command_result()
-    connections = payload.data.get("connections")
-    if not isinstance(connections, list):
-        return None, CommandResult(
-            ok=False,
-            message="RPC result missing connections list",
-            instance=instance,
-        )
+    connections = _connections(instance)
+    if isinstance(connections, CommandResult):
+        return None, connections
     provider_connections = _filter_connections(connections, provider_id, None)
     if not provider_connections:
         return None, CommandResult(
@@ -673,14 +357,10 @@ def _resolve_single_connection_id(
     return connection_id, None
 
 
-def provider_connect(
-    instance: ServerInstance,
-    provider_id: str,
-    connection_id: str | None = None,
-    account: str | None = None,
-) -> CommandResult:
-    """Connect a login through `provider.connect` RPC."""
-
+def _login_params(
+    instance: ServerInstance, provider_id: str, connection_id: str | None, account: str | None
+) -> dict[str, Any] | CommandResult:
+    """Resolve a login Connection once and send only explicitly selected Accounts."""
     if connection_id is None:
         connection_id, error = _resolve_single_connection_id(instance, provider_id, login_only=True)
         if error is not None:
@@ -689,6 +369,21 @@ def provider_connect(
     params: dict[str, Any] = {"provider_id": provider_id, "connection_id": connection_id}
     if account is not None:
         params["account"] = account
+    return params
+
+
+def provider_connect(
+    instance: ServerInstance,
+    provider_id: str,
+    connection_id: str | None = None,
+    account: str | None = None,
+) -> CommandResult:
+    """Connect a login through `provider.connect` RPC."""
+
+    params = _login_params(instance, provider_id, connection_id, account)
+    if isinstance(params, CommandResult):
+        return params
+    connection_id = params["connection_id"]
     payload = _rpc_call(instance, "provider.connect", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -743,14 +438,10 @@ def provider_disconnect(
 ) -> CommandResult:
     """Disconnect vBot-managed or external login enrollment through RPC."""
 
-    if connection_id is None:
-        connection_id, error = _resolve_single_connection_id(instance, provider_id, login_only=True)
-        if error is not None:
-            return error
-
-    params: dict[str, Any] = {"provider_id": provider_id, "connection_id": connection_id}
-    if account is not None:
-        params["account"] = account
+    params = _login_params(instance, provider_id, connection_id, account)
+    if isinstance(params, CommandResult):
+        return params
+    connection_id = params["connection_id"]
     payload = _rpc_call(instance, "provider.disconnect", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -778,14 +469,10 @@ def provider_connect_status(
 ) -> CommandResult:
     """Check login state through `provider.connection_status` RPC."""
 
-    if connection_id is None:
-        connection_id, error = _resolve_single_connection_id(instance, provider_id, login_only=True)
-        if error is not None:
-            return error
-
-    params: dict[str, Any] = {"provider_id": provider_id, "connection_id": connection_id}
-    if account is not None:
-        params["account"] = account
+    params = _login_params(instance, provider_id, connection_id, account)
+    if isinstance(params, CommandResult):
+        return params
+    connection_id = params["connection_id"]
     payload = _rpc_call(instance, "provider.connection_status", params)
     if payload.ok and payload.data.get("status") == "auth_rejected":
         # Older servers support only the ordinary check. A rejection from a
@@ -852,104 +539,6 @@ def external_login_lines(data: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def provider_usage_history(
-    instance: ServerInstance,
-    since: str | None = None,
-    until: str | None = None,
-) -> CommandResult:
-    """Return recorded usage-limit observations from `provider.usage_history`."""
-
-    params: dict[str, Any] = {}
-    if since is not None:
-        params["since"] = since
-    if until is not None:
-        params["until"] = until
-    payload = _rpc_call(instance, "provider.usage_history", params)
-    if not payload.ok:
-        return payload.to_command_result()
-    samples = payload.data.get("samples")
-    if not isinstance(samples, list):
-        return CommandResult(False, "RPC result missing usage samples list", instance)
-    generated_at = payload.data.get("generated_at")
-    return list_result(
-        instance,
-        samples,
-        lambda page: _format_usage_history({"generated_at": generated_at, "samples": page}),
-        project=lambda page: {
-            "generated_at": generated_at,
-            "samples": [_public_sample(row) for row in page],
-        },
-    )
-
-
-def provider_usage_history_clear(instance: ServerInstance, confirm: bool) -> CommandResult:
-    """Delete all recorded usage observations after explicit confirmation."""
-
-    if not confirm:
-        return CommandResult(
-            ok=False,
-            message=(
-                "refusing to delete the provider usage history without confirmation; "
-                "re-run with --yes"
-            ),
-            instance=instance,
-            refused=True,
-        )
-    payload = _rpc_call(instance, "provider.usage_history.clear", {})
-    if not payload.ok:
-        return payload.to_command_result()
-    deleted_samples = _value_text(payload.data.get("deleted_samples"))
-    return CommandResult(
-        data=public_fields(payload.data, "deleted_samples"),
-        ok=True,
-        message=f"deleted provider usage history: {deleted_samples} samples",
-        instance=instance,
-    )
-
-
-def _format_usage_history(data: Mapping[str, Any]) -> str:
-    samples = data.get("samples")
-    if not isinstance(samples, list):
-        samples = []
-    lines = [
-        "provider usage history:",
-        f"generated_at: {_string_or_default(data.get('generated_at'), '?')}",
-    ]
-    if not samples:
-        lines.append("no recorded usage samples in the selected window")
-        return "\n".join(lines)
-    for sample in samples:
-        if not isinstance(sample, dict):
-            lines.append("- invalid sample entry")
-            continue
-        sampled_at = _string_or_default(sample.get("sampled_at"), "?")
-        providers = sample.get("providers")
-        if not isinstance(providers, list) or not providers:
-            lines.append(f"- {sampled_at}  (no usable connections)")
-            continue
-        lines.append(f"- {sampled_at}")
-        for provider in providers:
-            if not isinstance(provider, dict):
-                lines.append("  - invalid provider entry")
-                continue
-            connection = _usage_target(provider)
-            credits = _format_usage_credits(provider.get("credits"))
-            if credits is not None:
-                lines.append(f"  {connection}: {credits.strip()}")
-            error = provider.get("error")
-            if isinstance(error, str) and error:
-                lines.append(f"  {connection}: error: {error}")
-                continue
-            windows = provider.get("windows")
-            if not isinstance(windows, list) or not windows:
-                if credits is None:
-                    lines.append(f"  - {connection}: windows: none")
-                continue
-            for window in windows:
-                lines.append(f"  {connection}: {_format_usage_window(window).strip()}")
-    return "\n".join(lines)
-
-
 def _format_connection_rows(connections: Sequence[object], *, details: bool = True) -> str:
     if not connections:
         return "no connections configured"
@@ -981,85 +570,6 @@ def _format_connection_rows(connections: Sequence[object], *, details: bool = Tr
         ]
     )
     return "\n".join(lines)
-
-
-def _usage_target(provider: Mapping[str, Any]) -> str:
-    connection = _string_or_default(provider.get("connection"), "?")
-    account = _string_or_default(provider.get("account"), "default")
-    return inline_text(connection if account == "default" else f"{connection}:{account}")
-
-
-def _format_usage_report(generated_at: object, providers: Sequence[object]) -> str:
-    lines = [
-        "provider usage:",
-        f"generated_at: {_string_or_default(generated_at, '?')}",
-    ]
-    if not providers:
-        lines.append("no supported usable connections")
-        return "\n".join(lines)
-
-    for provider in providers:
-        if not isinstance(provider, dict):
-            lines.append("- invalid provider usage entry")
-            continue
-        connection = _usage_target(provider)
-        display_name = _string_or_default(provider.get("display_name"), connection)
-        plan = _string_or_default(provider.get("plan"), "-")
-        lines.append(f"- {display_name} ({connection})  plan: {plan}")
-        credits_line = _format_usage_credits(provider.get("credits"))
-        if credits_line is not None:
-            lines.append(credits_line)
-        error = provider.get("error")
-        if isinstance(error, str) and error:
-            lines.append(f"  error: {error}")
-        windows = provider.get("windows")
-        if not isinstance(windows, list) or not windows:
-            if not error:
-                lines.append("  windows: none")
-            continue
-        for window in windows:
-            lines.append(_format_usage_window(window))
-    return "\n".join(lines)
-
-
-def _format_usage_window(window: object) -> str:
-    if not isinstance(window, dict):
-        return "  - invalid usage window"
-    label = _string_or_default(window.get("label"), "?")
-    reset_at = _string_or_default(window.get("reset_at"), "-")
-    if window.get("unlimited") is True:
-        return f"  - {label}: unlimited reset_at={reset_at}"
-    used = _usage_number(window.get("used_percent"))
-    if used is not None:
-        usage = f"used={used:g}% remaining={max(0.0, 100.0 - used):g}%"
-    else:
-        usage = "used=? remaining=?"
-    line = f"  - {label}: {usage} reset_at={reset_at}"
-    unit = _string_or_default(window.get("unit"), "units")
-    used_units = _usage_number(window.get("used_units"))
-    total_units = _usage_number(window.get("total_units"))
-    if used_units is not None and total_units is not None:
-        line += f" units={used_units:g}/{total_units:g} {unit}"
-    elif used_units is not None:
-        line += f" units={used_units:g} {unit}"
-    return line
-
-
-def _format_usage_credits(credits: object) -> str | None:
-    if not isinstance(credits, dict) or credits.get("enabled") is not True:
-        return None
-    balance = _usage_number(credits.get("balance"))
-    if balance is None:
-        return "  credits: available"
-    unit = _string_or_default(credits.get("unit"), "credits")
-    amount = f"{balance:.2f}" if unit == "USD" else f"{balance:g}"
-    return f"  credits: {amount} {unit}"
-
-
-def _usage_number(value: object) -> float | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    return None
 
 
 def _filter_connections(
