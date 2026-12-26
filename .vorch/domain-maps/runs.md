@@ -56,7 +56,7 @@ Each `RunEvent` has a never-reused Run-local sequence, including transient delta
 
 ## Internal source routing
 
-Public imports go through `core.runs`. `runs.py` owns the manager, guards and Queue. `run.py` owns one Run and the shared records, errors and event constants. `_approvals.py` owns operator requests and Run-local rejections (`permissions/approvals.md`), `_errors.py` retained exception snapshots and `_timeline*.py` the live fold (`chat/timeline.md`).
+Public imports go through `core.runs`. `runs.py` installs Runs and drains the Queue. The manager uses `_admission_guards.py` for reservations and guard scopes, `_queue.py` for waiting capacity, Queue edits and Steer, and `_settlement.py` for execution through terminal publication. `run.py` owns one Run, with admission records and errors in `_admission.py`, callback cleanup in `_cancellation.py` and replay in `_events.py`. `_approvals.py` owns operator requests and Run-local rejections (`permissions/approvals.md`), `_errors.py` retained exception snapshots and `_timeline*.py` the live fold (`chat/timeline.md`).
 
 ## References
 

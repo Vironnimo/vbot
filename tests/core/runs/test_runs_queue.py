@@ -888,7 +888,7 @@ async def test_cancel_during_a_steering_append_starts_a_successor_only_for_kept_
     try:
         await asyncio.wait_for(appending.wait(), timeout=1)
         if cleared:
-            assert manager.clear_queued("coder", "one", project_id=None) == 1
+            assert await manager.clear_queued_async("coder", "one", project_id=None) == 1
         await manager.cancel(run.id)
         for _ in range(5):
             await asyncio.sleep(0)

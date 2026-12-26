@@ -11,34 +11,14 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from datetime import datetime
 from typing import Any
 
-from core.runs._timeline_tools import (
-    HistoryToolRows,
-    LiveToolRows,
-    bounded_preview,
-    merged_secrets_used,
-    presented_display,
-    tool_result_status,
-)
-
-_PROXY_TOOL = "call_tool"
+from core.runs._timeline_calls import ToolRows
+from core.runs._timeline_rows import TimelineRows
+from core.runs._timeline_text import TextRows
 
 JsonObject = dict[str, Any]
 _TERMINAL = {"completed", "cancelled", "failed", "interrupted"}
-# An answer row's metadata leaves out text and fields with their own rows.
-_MESSAGE_KEYS_SHOWN_ELSEWHERE = frozenset(
-    {
-        "content",
-        "tool_calls",
-        "reasoning",
-        "reasoning_summary",
-        "reasoning_meta",
-        "reasoning_timing",
-    }
-)
-_TEXT_KINDS = ("reasoning", "assistant_output")
 SILENT_ANSWER = "[SILENT]"
 
 
@@ -90,39 +70,19 @@ class RunTimeline:
             "iterationCount": None if history else 0,
             "items": [],
         }
-        self._counts: dict[str, int] = {}
+        self._rows = TimelineRows(self.run)
+        self._text = TextRows(self._rows)
+        self._calls = ToolRows(self._rows, history=history)
         self._has_input = False
         self._snapshot: list[JsonObject] | None = None
-        self._dirty_children: set[str] = set()
         self._child_snapshots: dict[str, JsonObject] = {}
         self._before_snapshot: list[JsonObject] | None = None
         self._after_snapshot: list[JsonObject] | None = None
-        self._text_parts: dict[str, list[str]] = {}
-        self._argument_parts: dict[str, list[str]] = {}
-        # The complete arguments and result of each Tool row, which the row
-        # itself only previews; read through `raw_tool_call`.
-        self._raw_calls: dict[str, JsonObject] = {}
-        # A script's calls stay ordinary Tool rows, grouped under the call
-        # that dispatched them. History can supply them before their parent
-        # Assistant declaration; unfinished parents disambiguate reused ids.
-        self._programmatic_parents: dict[str, str] = {}
-        self._pending_programmatic: dict[str, list[str]] = {}
-        self._parent_tools: dict[str, JsonObject] = {}
-        self._history_tools = HistoryToolRows() if history else None
-        self._live_tools = None if history else LiveToolRows()
-        # These sets skip live row lookups for values no row has ever held.
-        self._streaming_text = False
-        self._active_text: dict[str, JsonObject] = {}
         self._append_child: JsonObject | None = None
         self._append_start = 0
         self._tool_stream: tuple[JsonObject, str, int] | None = None
         self._message_deliveries: set[tuple[str, int | str | bytes]] = set()
         self._note_row_ids: set[str] = set()
-
-    def _new_id(self, kind: str) -> str:
-        count = self._counts.get(kind, 0)
-        self._counts[kind] = count + 1
-        return f"{self.run['id']}-{kind}-{count}"
 
     def snapshot(self, *, isolated: bool = True) -> list[JsonObject]:
         """Return an isolated snapshot; subsequent events cannot mutate it.
@@ -133,9 +93,9 @@ class RunTimeline:
         """
         if not isolated:
             for child in self.run["items"]:
-                self._join_parts(child)
+                self._rows.join_parts(child)
             row = {key: value for key, value in self.run.items() if key != "items"}
-            row["items"] = self._ordered_children(
+            row["items"] = self._calls.ordered_children(
                 [child for child in self.run["items"] if not _hidden(child)]
             )
             return [*self.before, row, *self.after]
@@ -143,14 +103,14 @@ class RunTimeline:
             children = []
             for child in self.run["items"]:
                 child_id = child["id"]
-                self._join_parts(child)
-                if child_id in self._dirty_children or child_id not in self._child_snapshots:
+                self._rows.join_parts(child)
+                if child_id in self._rows.dirty or child_id not in self._child_snapshots:
                     self._child_snapshots[child_id] = copy.deepcopy(child)
                 children.append(self._child_snapshots[child_id])
             self._child_snapshots = {child["id"]: child for child in children}
-            self._dirty_children.clear()
+            self._rows.dirty.clear()
             row = copy.deepcopy({key: value for key, value in self.run.items() if key != "items"})
-            row["items"] = self._ordered_children(
+            row["items"] = self._calls.ordered_children(
                 [child for child in children if not _hidden(child)]
             )
             if self._before_snapshot is None:
@@ -160,50 +120,13 @@ class RunTimeline:
             self._snapshot = [*self._before_snapshot, row, *self._after_snapshot]
         return self._snapshot
 
-    def _ordered_children(self, children: list[JsonObject]) -> list[JsonObject]:
-        """Keep linked calls together without changing event lookup order."""
-        if not self._programmatic_parents:
-            return list(children)
-        by_parent: dict[str, list[JsonObject]] = {}
-        present = {child["id"] for child in children}
-        pending: list[JsonObject] = []
-        for child in children:
-            parent = self._programmatic_parents.get(child["id"])
-            if parent is not None and parent in present:
-                by_parent.setdefault(parent, []).append(child)
-            else:
-                pending.append(child)
-
-        # Visit each call's children before its next sibling. Only the direct
-        # target replaces a proxy, even when that target makes calls of its own.
-        pending.reverse()
-        ordered: list[JsonObject] = []
-        while pending:
-            child = pending.pop()
-            calls = by_parent.get(child["id"], ())
-            if calls and child.get("name") == _PROXY_TOOL:
-                pending.extend({**call, "proxied": True} for call in reversed(calls))
-            else:
-                ordered.append(child)
-                pending.extend(reversed(calls))
-        return ordered
-
-    def _join_parts(self, child: JsonObject) -> None:
-        """Move a row's pending streamed text into it."""
-        if parts := self._text_parts.pop(child["id"], None):
-            child["content"] += "".join(parts)
-        if parts := self._argument_parts.pop(child["id"], None):
-            child["partialArgumentsText"] = (child.get("partialArgumentsText") or "") + "".join(
-                parts
-            )
-
     def raw_tool_call(self, child_id: str) -> JsonObject | None:
         """Return the Tool name, complete arguments and result of one row, or None.
 
         The result is None while the call runs; the arguments are None before
         its start supplied them.
         """
-        raw = self._raw_calls.get(child_id)
+        raw = self._calls.raw_calls.get(child_id)
         if raw is None:
             return None
         return {
@@ -214,17 +137,17 @@ class RunTimeline:
 
     def tool_first_seen_at(self, call_id: str) -> str | None:
         """When the current Tool row first appeared, including streamed arguments."""
-        if self._live_tools is None:
+        if self._calls.live_tools is None:
             return None
         key = f"id-{call_id}"
-        row = self._live_tools.find(key, key, None, unfinished=True)
+        row = self._calls.live_tools.find(key, key, None, unfinished=True)
         return row.get("timestamp") if row else None
 
     def append_text_delta(
         self, kind: str, payload: JsonObject, sequence: int, timestamp: str
     ) -> bool:
         """Fold a known append to an established text row without rebuilding an event."""
-        child = self._active_text.get(kind)
+        child = self._text.active.get(kind)
         assistant_output = kind == "assistant_output_delta"
         if child is None:
             return False
@@ -250,12 +173,12 @@ class RunTimeline:
             self._append_start = self.sequence
             self._append_child = child
         if not assistant_output:
-            self._update_reasoning_delta(child, payload, timestamp)
+            self._text.update_reasoning_delta(child, payload, timestamp)
         self.sequence = sequence
         self._snapshot = None
         self._tool_stream = None
-        self._dirty_children.add(child_id)
-        self._text_parts.setdefault(child_id, []).append(text)
+        self._rows.dirty.add(child_id)
+        self._rows.text_parts.setdefault(child_id, []).append(text)
         return True
 
     def appended_text_since(self, sequence: int) -> tuple[str, str, str, int | None] | None:
@@ -264,7 +187,7 @@ class RunTimeline:
         count = self.sequence - sequence
         if child is None or sequence < self._append_start or count <= 0:
             return None
-        parts = self._text_parts.get(child["id"])
+        parts = self._rows.text_parts.get(child["id"])
         if parts is None or len(parts) < count:
             return None
         return child["id"], child["type"], "".join(parts[-count:]), child["durationEstimateMs"]
@@ -277,7 +200,7 @@ class RunTimeline:
         child, field, _start = interval
         if field == "output":
             return child["id"], field, child[field], None
-        parts = self._argument_parts.get(child["id"])
+        parts = self._rows.argument_parts.get(child["id"])
         count = self.sequence - sequence
         if parts is None or len(parts) < count:
             return None
@@ -292,7 +215,7 @@ class RunTimeline:
         kind = event.get("type", "")
         self._append_child = None
         if kind not in {"assistant_output_delta", "reasoning_delta"}:
-            self._active_text.clear()
+            self._text.active.clear()
         payload = event.get("payload") or {}
         timestamp = event.get("timestamp")
         message = payload.get("message") or {}
@@ -351,27 +274,27 @@ class RunTimeline:
         elif kind == "run_started":
             self.run["startTimestamp"] = timestamp
         elif kind in {"reasoning_delta", "assistant_output_delta"}:
-            self._streaming_text = True
+            self._text.streaming = True
             child_type = "reasoning" if kind == "reasoning_delta" else "assistant_output"
             text = payload.get(
                 "reasoning_delta" if child_type == "reasoning" else "content_delta", ""
             )
-            self._text(child_type, text, event, streaming=True)
+            self._text.add(child_type, text, event, streaming=True)
         elif kind in {"reasoning", "assistant_output"}:
             if (
                 message
                 and not message.get("programmatic")
                 and self._new_delivery("assistant", payload)
             ):
-                self._finalize_text(message, event)
+                self._text.finalize(message, event)
             if kind == "assistant_output":
                 if message.get("interrupted"):
-                    self._drop_tool_drafts()
+                    self._calls.drop_drafts()
                 if not message:
-                    self._text(
+                    self._text.add(
                         "assistant_output", payload.get("content", ""), event, streaming=False
                     )
-                self._declare_tools(message, event, preview=True)
+                self._calls.declare(message, event, preview=True)
         elif kind in {
             "tool_call_delta",
             "tool_call_started",
@@ -380,7 +303,7 @@ class RunTimeline:
             "subagent_session_started",
             "speech_playback",
         }:
-            tool_stream = self._tool(event, track_stream=can_stream_tool)
+            tool_stream = self._calls.apply(event, track_stream=can_stream_tool)
             if tool_stream is not None:
                 child, field = tool_stream
                 start = previous_sequence
@@ -395,8 +318,9 @@ class RunTimeline:
             # An abandoned attempt has no durable output. Executed Tool rows
             # survive; the next attempt gets the same vacated text slots.
             self.run["items"] = [item for item in self.run["items"] if not item.get("streaming")]
-            self._reset_attempt_slots()
-            self._streaming_text = False
+            self._rows.reset_attempt_slots()
+            self._calls.forget_dropped_calls()
+            self._text.streaming = False
         elif kind == "model_fallback_activated":
             self._fallback(event)
         elif kind == "provider_usage_limit_warning":
@@ -451,7 +375,7 @@ class RunTimeline:
             self._after_snapshot = None
         target.append(
             {
-                "id": self._new_id("message"),
+                "id": self._rows.new_id("message"),
                 "type": "message",
                 "runId": self.run_id,
                 "run_id": self.run_id,
@@ -472,7 +396,7 @@ class RunTimeline:
             return
         self.run["items"].append(
             {
-                "id": self._new_id("steer"),
+                "id": self._rows.new_id("steer"),
                 "type": "user_message",
                 "content": message.get("content"),
                 "message": copy.deepcopy(message),
@@ -480,391 +404,12 @@ class RunTimeline:
             }
         )
 
-    def _finalize_text(self, message: JsonObject, event: JsonObject) -> None:
-        """Replace this Model step's transient sections with its canonical text.
-
-        Providers may interleave answer and Reasoning, or normalize streamed
-        answer text into Reasoning only. Earlier, settled Model steps belong to
-        different messages and must survive either kind of finalization.
-        """
-        items = self.run["items"]
-        if not self._streaming_text:
-            for kind, content in zip(
-                _TEXT_KINDS, (message.get("reasoning"), message.get("content")), strict=True
-            ):
-                self._text(kind, content, event, streaming=False)
-            return
-        phase = [item for item in items if item["type"] in _TEXT_KINDS and item.get("streaming")]
-        position = items.index(phase[0]) if phase else len(items)
-        phase_ids = {item["id"] for item in phase}
-        self.run["items"] = [item for item in items if item["id"] not in phase_ids]
-        canonical = []
-        for kind, content in (
-            ("reasoning", message.get("reasoning")),
-            ("assistant_output", message.get("content")),
-        ):
-            if not isinstance(content, str) or not content:
-                continue
-            child = next((item for item in phase if item["type"] == kind), None)
-            if child is not None:
-                self.run["items"].append(child)
-            self._text(kind, content, event, streaming=False)
-            canonical.append(self.run["items"].pop())
-        self.run["items"][position:position] = canonical
-        self._streaming_text = False
-        retained_ids = {item["id"] for item in canonical}
-        dropped = phase_ids - retained_ids
-        if dropped:
-            # A normalized-away draft has no History row. Its slot must be free
-            # before the next step so a live paging cursor still works after settlement.
-            self._recount_slots(_TEXT_KINDS)
-        for child_id in dropped:
-            self._text_parts.pop(child_id, None)
-            self._dirty_children.discard(child_id)
-
-    def _text(self, kind: str, content: Any, event: JsonObject, *, streaming: bool) -> None:
-        if not isinstance(content, str) or not content:
-            return
-        message = (event.get("payload") or {}).get("message") or {}
-        message_id = message.get("id")
-        items = self.run["items"]
-        child = self._active_text.get(event["type"]) if streaming else None
-        if child is None and self._streaming_text:
-            for item in reversed(items):
-                if item["type"] == kind:
-                    if item.get("streaming"):
-                        child = item
-                    break
-                if item["type"] != "tool_call" and not (
-                    item["type"] in _TEXT_KINDS and item.get("streaming")
-                ):
-                    break
-        if child is None:
-            child = {
-                "id": self._new_id(kind),
-                "type": kind,
-                "content": "",
-                "durationMs": None,
-                "durationEstimateMs": None,
-                "timestamp": event.get("timestamp"),
-                "streaming": streaming,
-                "interrupted": False,
-            }
-            position = len(items)
-            if streaming and kind == "reasoning":
-                # A late Reasoning delta belongs before this step's answer,
-                # just as in canonical History. Keep one row per text kind
-                # even when the Provider alternates their deltas.
-                for row_index in range(len(items) - 1, -1, -1):
-                    item = items[row_index]
-                    if item["type"] == "tool_call":
-                        continue
-                    if item["type"] != "assistant_output" or not item.get("streaming"):
-                        break
-                    position = row_index
-            items.insert(position, child)
-        self._dirty_children.add(child["id"])
-        if streaming:
-            if message:
-                self._active_text.pop(event["type"], None)
-            else:
-                self._active_text[event["type"]] = child
-            self._text_parts.setdefault(child["id"], []).append(content)
-        else:
-            self._text_parts.pop(child["id"], None)
-            child["content"] = content
-        child["streaming"] = streaming
-        child["interrupted"] = bool(message.get("interrupted"))
-        if message:
-            child["messageId"] = message_id
-            if kind == "assistant_output":
-                # A streamed prefix can still be followed by Tool calls. The
-                # settled message is the first shared live/History boundary
-                # which can identify a finished answer to the user.
-                child["finalAnswer"] = (
-                    not message.get("tool_calls")
-                    and not child["interrupted"]
-                    and message.get("phase") != "commentary"
-                )
-                metadata = {
-                    key: copy.deepcopy(value)
-                    for key, value in message.items()
-                    if key not in _MESSAGE_KEYS_SHOWN_ELSEWHERE
-                }
-                # The public projector needs the original line offsets only
-                # when this Message holds live or deferred file references.
-                if message.get("output_files") or message.get("widget_reference"):
-                    metadata["content"] = content
-                child["messages"] = [metadata]
-        if kind == "reasoning":
-            if not streaming:
-                child["reasoningSummary"] = copy.deepcopy(message.get("reasoning_summary"))
-                child["timing"] = copy.deepcopy(message.get("reasoning_timing"))
-                child["durationMs"] = (child["timing"] or {}).get("duration_ms")
-                child["durationEstimateMs"] = None
-            else:
-                self._update_reasoning_delta(
-                    child, event.get("payload") or {}, event.get("timestamp")
-                )
-
-    @staticmethod
-    def _update_reasoning_delta(
-        child: JsonObject, payload: JsonObject, timestamp: str | None
-    ) -> None:
-        # Match the canonical first-to-last-delta measurement. A Tool preview
-        # or answer can arrive seconds later, and its wait is not Reasoning.
-        if type(payload.get("duration_ms")) is int:
-            child["durationEstimateMs"] = payload["duration_ms"]
-        elif timestamp and child.get("timestamp"):
-            try:
-                elapsed = datetime.fromisoformat(timestamp) - datetime.fromisoformat(
-                    child["timestamp"]
-                )
-            except ValueError, TypeError:
-                child["durationEstimateMs"] = None
-            else:
-                child["durationEstimateMs"] = max(0, round(elapsed.total_seconds() * 1000))
-        index, text = payload.get("summary_index"), payload.get("summary_text")
-        sections = child.setdefault("reasoningSummary", [])
-        if isinstance(index, int) and isinstance(text, str) and 0 <= index <= len(sections):
-            if index == len(sections):
-                sections.append("")
-            sections[index] += text
-
     def apply_history_tools(self, event: JsonObject) -> None:
         """Track durable Tool occurrences for raw lookup without building previews."""
         if event["type"] == "assistant_output":
-            self._declare_tools(event["payload"]["message"], event, preview=False)
+            self._calls.declare(event["payload"]["message"], event, preview=False)
         else:
-            self._tool(event, preview=False)
-
-    def _declare_tools(self, message: JsonObject, event: JsonObject, *, preview: bool) -> None:
-        for index, call in enumerate(message.get("tool_calls") or []):
-            self._tool(
-                {
-                    **event,
-                    "type": "tool_call_started",
-                    "payload": {
-                        "assistant_message_id": message.get("id"),
-                        "tool_call": {"index": index, **call},
-                        **{
-                            key: message[key]
-                            for key in ("programmatic", "parent_tool_call_id")
-                            if key in message
-                        },
-                    },
-                },
-                preview=preview,
-            )
-
-    def _tool(
-        self, event: JsonObject, *, preview: bool = True, track_stream: bool = False
-    ) -> tuple[JsonObject, str] | None:
-        kind = event["type"]
-        payload = event.get("payload") or {}
-        call = payload.get("tool_call") or {}
-        message = payload.get("message") or {}
-        programmatic = payload.get("programmatic", message.get("programmatic", False))
-        parent_call_id = payload.get("parent_tool_call_id", message.get("parent_tool_call_id"))
-        call_id = call.get("id") or payload.get("tool_call_id") or payload.get("id")
-        assistant_id = payload.get("assistant_message_id")
-        key = f"id-{call_id}" if call_id else f"index-{call.get('index', 0)}"
-        occurrence = None
-        if self._history_tools is not None:
-            occurrence = self._history_tools.find(key, assistant_id)
-            child = occurrence.row if occurrence is not None else None
-        else:
-            assert self._live_tools is not None
-            child = self._live_tools.find(
-                key,
-                f"id-{payload.get('previous_tool_call_id')}",
-                assistant_id,
-                unfinished=kind == "tool_call_delta",
-            )
-        if (
-            kind == "tool_call_delta"
-            and "display" in payload
-            and (child is None or child["started"] or child["finished"])
-        ):
-            # A preview display only restyles a row still being written. One
-            # that arrives after the call started, or after its stream attempt
-            # was dropped, must not bring back a row.
-            return None
-        streamed_field = (
-            self._streamed_tool_field(child, kind, key, call_id, payload) if track_stream else None
-        )
-        if child is None:
-            child = {
-                # Programmatic ids are generated per call, unlike Provider
-                # ids. They must not consume the normal Tool ordinal: their
-                # durable declaration can precede the parent's declaration.
-                "id": (
-                    f"{self.run['id']}-programmatic-tool-{call_id}"
-                    if programmatic and call_id
-                    else self._new_id("tool_call")
-                ),
-                "identityKey": key,
-                "type": "tool_call",
-                "key": key,
-                "timestamp": event.get("timestamp"),
-                "status": "running",
-                "name": "",
-                "display": None,
-                "partialArgumentsText": None,
-                "previewArguments": None,
-                "arguments": None,
-                "result": None,
-                "rawTruncated": False,
-                "started": False,
-                "startedAt": None,
-                "finished": False,
-                "finishedAt": None,
-                "timing": None,
-                "durationMs": None,
-                "output": "",
-            }
-            self.run["items"].append(child)
-        if self._history_tools is not None:
-            self._history_tools.record(child, occurrence, key, assistant_id)
-        else:
-            assert self._live_tools is not None
-            self._live_tools.record(child, key)
-        child["toolCallId"] = call_id or child.get("toolCallId")
-        self._dirty_children.add(child["id"])
-        child["key"] = key
-        child["identityKey"] = key
-        if assistant_id:
-            child["assistantMessageId"] = assistant_id
-        if programmatic:
-            child["programmatic"] = True
-            if parent_call_id:
-                child["parentToolCallId"] = parent_call_id
-                self._link_programmatic(child, str(parent_call_id))
-        # A programmatic call (e.g. code_mode through call_tool) can itself be a parent.
-        if call_id:
-            self._parent_tools[str(call_id)] = child
-            for child_id in self._pending_programmatic.pop(str(call_id), ()):
-                self._programmatic_parents[child_id] = child["id"]
-        if kind == "tool_call_delta":
-            self._argument_parts.setdefault(child["id"], []).append(
-                payload.get("arguments_delta", "")
-            )
-            child.update(
-                streaming=True,
-                status="preparing",
-                name=child["name"] + payload.get("name_delta", ""),
-            )
-            # Chat sends the completed top-level fields, and the Tool's display
-            # of them, each time a field completes (`chat/timeline.md`).
-            if isinstance(payload.get("preview_arguments"), dict):
-                child["previewArguments"] = copy.deepcopy(payload["preview_arguments"])
-            if isinstance(payload.get("display"), dict):
-                child["display"] = presented_display(payload["display"], None, None)
-            return (child, streamed_field) if streamed_field is not None else None
-        raw = self._raw_calls.setdefault(child["id"], {"arguments": None, "result": None})
-        if call:
-            child["name"] = call.get("name") or child["name"]
-            raw["name"] = child["name"]
-            child["index"] = call.get("index", child.get("index"))
-            if "arguments" in call:
-                raw["arguments"] = copy.deepcopy(call["arguments"])
-        if kind == "tool_call_started":
-            self._argument_parts.pop(child["id"], None)
-            child.update(streaming=False, partialArgumentsText=None, previewArguments=None)
-            # A final Assistant boundary may arrive after a Tool completed.
-            # Never overwrite its richer dispatch/result presentation.
-            if not child["started"] or "display" in payload:
-                child.update(started=True, startedAt=event.get("timestamp"))
-            if "display" in payload:
-                raw["display"] = merged_secrets_used(raw.get("display"), payload["display"])
-            if not child["finished"]:
-                child["status"] = "running"
-        elif kind == "tool_call_result":
-            message = payload.get("message") or {}
-            raw["result"] = copy.deepcopy(payload.get("result", message.get("content")))
-            child.update(
-                streaming=False, finished=True, finishedAt=event.get("timestamp"), output=""
-            )
-            if preview:
-                raw["display"] = merged_secrets_used(
-                    raw.get("display"),
-                    payload.get("display", message.get("tool_display", raw.get("display"))),
-                )
-                child["timing"] = copy.deepcopy(payload.get("timing") or message.get("timing"))
-                child["durationMs"] = (child["timing"] or {}).get("duration_ms")
-                child["status"] = tool_result_status(
-                    raw["result"], child["name"], raw["display"], payload.get("error")
-                )
-        elif kind == "tool_call_output" and not child["finished"]:
-            child["output"] = payload.get("output", "")
-        elif kind == "subagent_session_started":
-            child["subAgentSession"] = copy.deepcopy(payload.get("data") or {})
-        elif kind == "speech_playback":
-            child["speechPlayback"] = payload.get("url")
-        if preview and (kind in {"tool_call_started", "tool_call_result"} or call):
-            self._present_tool(child, raw)
-        return (child, streamed_field) if streamed_field is not None else None
-
-    def _streamed_tool_field(
-        self, child: JsonObject | None, kind: str, key: str, call_id: Any, payload: JsonObject
-    ) -> str | None:
-        """A narrow update is safe only while every other row fact stays the same."""
-        if (
-            child is None
-            or not isinstance(call_id, str)
-            or not call_id
-            or child.get("toolCallId") != call_id
-            or child["key"] != key
-            or child["finished"]
-            or child.get("programmatic")
-            or call_id in self._pending_programmatic
-        ):
-            return None
-        if (
-            kind == "tool_call_delta"
-            and payload.keys() - {"preview_arguments"} == {"tool_call_id", "arguments_delta"}
-            and isinstance(payload["arguments_delta"], str)
-            and child.get("streaming")
-            and child["status"] == "preparing"
-        ):
-            return "partialArgumentsText"
-        if (
-            kind == "tool_call_output"
-            and payload.keys() == {"tool_call_id", "command_id", "output"}
-            and isinstance(payload["output"], str)
-        ):
-            return "output"
-        return None
-
-    def _link_programmatic(self, child: JsonObject, parent_call_id: str) -> None:
-        if child["id"] in self._programmatic_parents:
-            return
-        parent = self._parent_tools.get(parent_call_id)
-        if parent is not None and not parent.get("finished"):
-            self._programmatic_parents[child["id"]] = parent["id"]
-        else:
-            pending = self._pending_programmatic.setdefault(parent_call_id, [])
-            if child["id"] not in pending:
-                pending.append(child["id"])
-
-    def _present_tool(self, child: JsonObject, raw: JsonObject) -> None:
-        """Rebuild what the row shows of its call from the complete values."""
-        display = raw.get("display")
-        has_summary = isinstance(display, dict) and bool(
-            display.get("summary") or display.get("primary")
-        )
-        arguments, arguments_cut = bounded_preview(raw["arguments"])
-        result, result_cut = bounded_preview(
-            raw["result"],
-            tool_result=True,
-            compact_plain_text=has_summary and child["status"] == "success",
-        )
-        child.update(
-            arguments=arguments,
-            result=result,
-            rawTruncated=arguments_cut or result_cut,
-            display=presented_display(display, raw["arguments"], raw["result"]),
-        )
+            self._calls.apply(event, preview=False)
 
     def _fallback(self, event: JsonObject) -> None:
         payload = event.get("payload") or {}
@@ -877,7 +422,7 @@ class RunTimeline:
             return
         self.run["items"].append(
             {
-                "id": self._new_id("model_fallback"),
+                "id": self._rows.new_id("model_fallback"),
                 "type": "model_fallback",
                 "content": payload.get("to_model", ""),
                 "from_model": payload.get("from_model", ""),
@@ -903,11 +448,11 @@ class RunTimeline:
             # A later observation may identify a window or reset omitted earlier.
             if (not previous_window and window) or (not previous_reset and resets_at):
                 item.update(window=window or previous_window, resets_at=resets_at or previous_reset)
-                self._dirty_children.add(item["id"])
+                self._rows.dirty.add(item["id"])
             return
         self.run["items"].append(
             {
-                "id": self._new_id("usage_limit_warning"),
+                "id": self._rows.new_id("usage_limit_warning"),
                 "type": "usage_limit_warning",
                 "provider": provider,
                 "window": window,
@@ -920,7 +465,7 @@ class RunTimeline:
     def _goal_event(self, event: JsonObject) -> None:
         payload = event.get("payload") or {}
         note_id = payload.get("id")
-        child_id = f"goal-{note_id}" if note_id else self._new_id("goal_event")
+        child_id = f"goal-{note_id}" if note_id else self._rows.new_id("goal_event")
         if self._has_note_row(child_id):
             return
         self.run["items"].append(
@@ -940,7 +485,9 @@ class RunTimeline:
     def _subagent_message(self, event: JsonObject) -> None:
         payload = event.get("payload") or {}
         note_id = payload.get("id")
-        child_id = f"subagent-message-{note_id}" if note_id else self._new_id("subagent_message")
+        child_id = (
+            f"subagent-message-{note_id}" if note_id else self._rows.new_id("subagent_message")
+        )
         if self._has_note_row(child_id):
             return
         self.run["items"].append(
@@ -956,7 +503,7 @@ class RunTimeline:
     def _widget_state(self, event: JsonObject) -> None:
         payload = event.get("payload") or {}
         note_id = payload.get("id")
-        child_id = f"widget-state-{note_id}" if note_id else self._new_id("widget_state")
+        child_id = f"widget-state-{note_id}" if note_id else self._rows.new_id("widget_state")
         if self._has_note_row(child_id):
             return
         self.run["items"].append(
@@ -998,7 +545,7 @@ class RunTimeline:
         )
         if kind == "compaction_aborted":
             if child is not None:
-                self._dirty_children.add(child["id"])
+                self._rows.dirty.add(child["id"])
                 if payload.get("reason") == "failed":
                     child.update(status="failed", events=[copy.deepcopy(event)])
                     # A failed attempt has no canonical checkpoint. Keep its
@@ -1007,14 +554,14 @@ class RunTimeline:
                     child["id"] = f"{child['id']}-failed-{event.get('sequence', 0)}"
                 else:
                     self.run["items"].remove(child)
-                self._counts["compaction_separator"] = sum(
+                self._rows.counts["compaction_separator"] = sum(
                     item["type"] == "compaction_separator" and item.get("status") != "failed"
                     for item in self.run["items"]
                 )
             return
         if child is None:
             child = {
-                "id": self._new_id("compaction_separator"),
+                "id": self._rows.new_id("compaction_separator"),
                 "type": "compaction_separator",
                 "timestamp": event.get("timestamp"),
                 "message": None,
@@ -1023,7 +570,7 @@ class RunTimeline:
             }
             self.run["items"].append(child)
         usage = message.get("usage") or {}
-        self._dirty_children.add(child["id"])
+        self._rows.dirty.add(child["id"])
         child.update(
             status="completed" if kind == "compaction_completed" else "running",
             events=[copy.deepcopy(event)],
@@ -1075,9 +622,9 @@ class RunTimeline:
             if not (item["type"] == "compaction_separator" and item.get("status") == "running")
         ]
         if status == "interrupted":
-            self._drop_tool_drafts()
+            self._calls.drop_drafts()
         for child in self.run["items"]:
-            self._dirty_children.add(child["id"])
+            self._rows.dirty.add(child["id"])
             child["streaming"] = False
             if child["type"] == "tool_call" and not child.get("finished"):
                 child["status"] = "cancelled" if status == "cancelled" else "interrupted"
@@ -1092,47 +639,3 @@ class RunTimeline:
                     "timestamp": event.get("timestamp"),
                 },
             )
-
-    def _drop_tool_drafts(self) -> None:
-        self.run["items"] = [
-            item
-            for item in self.run["items"]
-            if item["type"] != "tool_call" or not item.get("streaming")
-        ]
-        self._forget_dropped_calls()
-
-    def _forget_dropped_calls(self) -> None:
-        if self._live_tools is not None:
-            self._live_tools = LiveToolRows()
-            for child in self.run["items"]:
-                if child["type"] == "tool_call":
-                    self._live_tools.record(child, child["key"])
-        retained = {item["id"] for item in self.run["items"]}
-        self._raw_calls = {key: value for key, value in self._raw_calls.items() if key in retained}
-        self._parent_tools = {
-            key: value for key, value in self._parent_tools.items() if value["id"] in retained
-        }
-
-    def _recount_slots(self, kinds: tuple[str, ...]) -> None:
-        for kind in kinds:
-            # A dropped interleaved draft can leave gaps. Counting rows would
-            # reuse an id still held by a later settled step.
-            self._counts[kind] = 1 + max(
-                (
-                    int(item["id"].rsplit("-", 1)[1])
-                    for item in self.run["items"]
-                    if item["type"] == kind and not item.get("programmatic")
-                ),
-                default=-1,
-            )
-
-    def _reset_attempt_slots(self) -> None:
-        self._recount_slots((*_TEXT_KINDS, "tool_call"))
-        retained = {item["id"] for item in self.run["items"]}
-        self._text_parts = {
-            key: value for key, value in self._text_parts.items() if key in retained
-        }
-        self._argument_parts = {
-            key: value for key, value in self._argument_parts.items() if key in retained
-        }
-        self._forget_dropped_calls()
