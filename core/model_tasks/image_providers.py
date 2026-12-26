@@ -567,6 +567,8 @@ def _parse_google_image_response(payload: Any, *, model: str) -> ImageGeneration
         elif isinstance(part.get("text"), str):
             texts.append(part["text"])
     finish = candidate.get("finishReason")
+    if not isinstance(finish, str):
+        finish = None
     usage = _image_usage(payload)
     raw: JsonObject = {
         key: payload[key]
@@ -588,13 +590,13 @@ def _parse_google_image_response(payload: Any, *, model: str) -> ImageGeneration
 
     feedback = payload.get("promptFeedback")
     block_reason = feedback.get("blockReason") if isinstance(feedback, Mapping) else None
-    if block_reason:
+    if isinstance(block_reason, str) and block_reason.strip():
         raise ProviderContentRefusedError(f"Google blocked the prompt ({block_reason})")
     filtered = (
         _gemini_finish_reason(finish, has_tool_calls=False) == TERMINAL_OUTCOME_CONTENT_FILTERED
     )
-    if filtered or finish in _GOOGLE_DECLINED_FINISH_REASONS or (finish == "STOP" and texts):
-        reply = _carrier_reply(texts)
+    reply = _carrier_reply(texts)
+    if filtered or finish in _GOOGLE_DECLINED_FINISH_REASONS or (finish == "STOP" and reply):
         message = candidate.get("finishMessage")
         if reply is None and isinstance(message, str) and message.strip():
             reply = _carrier_reply([message])

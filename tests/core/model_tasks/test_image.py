@@ -33,7 +33,12 @@ from core.model_tasks.artifacts import OutputDirectoryError, OutputWriteError
 from core.model_tasks.image_profile import ImageWire, build_image_profile
 from core.model_tasks.image_types import GeneratedImage, ImageGenerationResult
 from core.model_tasks.model_tasks import TaskModelBinding
-from core.providers.errors import ProviderError, ProviderOutcomeUnknownError, ProviderRateLimitError
+from core.providers.errors import (
+    ProviderContentRefusedError,
+    ProviderError,
+    ProviderOutcomeUnknownError,
+    ProviderRateLimitError,
+)
 from core.utils import ids
 from core.utils.errors import ConfigError
 from core.utils.workers import BoundedWorkerPool
@@ -391,15 +396,17 @@ async def test_generate_logs_provider_error_at_warning_without_traceback(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, True])
 async def test_generate_redacts_pinned_account_from_error_and_log(
-    tmp_path: Path,
+    refused: bool,
     caplog: Any,
 ) -> None:
     account_id = "private_account"
     target = f"openrouter/openai/gpt-image-1::api-key:{account_id}"
     service = ImageService(_ProviderModelTasks(target=target), cast(Any, object()))
+    detail = f"request for {target} via {account_id} failed"
     failing_client = _FailingProviderImageClient(
-        ProviderError(f"request for {target} via {account_id} failed")
+        ProviderContentRefusedError(detail) if refused else ProviderError(detail)
     )
 
     with (
@@ -412,6 +419,9 @@ async def test_generate_redacts_pinned_account_from_error_and_log(
     ):
         await service.generate("a cat")
 
+    if refused:
+        assert isinstance(error.value, image_module.ImageRefusedError)
+        assert error.value.reason is not None and account_id not in error.value.reason
     assert "openrouter/openai/gpt-image-1" in str(error.value)
     assert "[REDACTED]" in str(error.value)
     assert account_id not in str(error.value)
