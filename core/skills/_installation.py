@@ -25,7 +25,7 @@ from core.skills._packages import (
     read_directory,
     unwrap_archive,
 )
-from core.skills._sources import SkillSource, load_source
+from core.skills._sources import SkillSource
 from core.skills.requirements import RequirementParseError, parse_vbot_requirements
 from core.skills.skill_validator import (
     metadata_field_text,
@@ -119,7 +119,7 @@ def install_package(
     if isinstance(source, SkillSource):
         bundle = source
     elif archive is None:
-        bundle = load_source(source, ref=ref)
+        bundle = authoring.acquire_source(source, ref=ref)
     else:
         if ref is not None:
             raise PackageError("A Git revision cannot be used with an uploaded archive.")

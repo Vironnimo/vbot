@@ -78,7 +78,7 @@ from core.skills._packages import PackageError, excluded
 from core.skills._restore_journal import require_idle
 from core.skills._revert import _is_entry_name, is_revertible_name
 from core.skills._revert_journal import require_revert_idle
-from core.skills._sources import SkillSource
+from core.skills._sources import SkillSource, load_reviewed_source, load_source
 from core.skills.requirements import RequirementParseError, parse_vbot_requirements
 from core.skills.skill_validator import (
     ValidationResult,
@@ -95,6 +95,14 @@ from core.utils.paths import model_path
 from core.utils.tree_move import copy_tree
 
 _LOGGER = get_logger("skills.authoring")
+
+
+@contextmanager
+def _package_errors() -> Iterator[None]:
+    try:
+        yield
+    except PackageError as error:
+        raise SkillAuthoringError(str(error)) from error
 
 
 class SkillAuthoringService:
@@ -173,6 +181,21 @@ class SkillAuthoringService:
                 revision=revision,
             )
 
+    @staticmethod
+    def acquire_source(
+        source: str, *, ref: str | None = None, review_url: Callable[[str], None] | None = None
+    ) -> SkillSource:
+        """Acquire an installable source without locking or writing a destination.
+
+        With a URL reviewer, accept remote sources only and check the supplied
+        link and each outbound request. Pass the result to install after the
+        caller has rechecked its authority to publish.
+        """
+        with _package_errors():
+            if review_url is not None:
+                return load_reviewed_source(source, ref=ref, review_url=review_url)
+            return load_source(source, ref=ref)
+
     def install(
         self,
         target_root: Path,
@@ -190,7 +213,7 @@ class SkillAuthoringService:
         """Install a source or uploaded archive (source is its filename), never executing it."""
         _check_writer(writer)
         self._reject_protected(self._resolve(target_root))
-        try:
+        with _package_errors():
             return install_package(
                 self,
                 target_root,
@@ -204,8 +227,6 @@ class SkillAuthoringService:
                 archive=archive,
                 expected_sha256=expected_sha256,
             )
-        except PackageError as error:
-            raise SkillAuthoringError(str(error)) from error
 
     def edit(
         self,
@@ -896,6 +917,7 @@ __all__ = [
     "SkillRevertConflictError",
     "SkillRevertIncompleteError",
     "SkillRevision",
+    "SkillSource",
     "SkillWriteResult",
     "SkillWriter",
     "normalize_skill_file_path",
