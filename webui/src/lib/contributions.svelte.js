@@ -94,6 +94,7 @@ export function createContributions(source) {
     layouts === null &&
     Object.keys(legacy).length > 0;
 
+  const readSettings = source.readSettings ?? (() => getSettings());
   const draft = createSettingsDraft({
     settings: null,
     fromSettings,
@@ -103,14 +104,12 @@ export function createContributions(source) {
     },
     toPayload,
     submit: source.writeSettings ?? updateSettings,
-    reload: source.readSettings ?? getSettings,
+    // App may still be loading a snapshot from before the write.
+    reload: () => readSettings({ fresh: true }),
     recoverOnReconnect: true,
   });
 
   function commit(settings) {
-    // A recovery read can settle the draft without a follow-up write.
-    // A refresh that began before that read cannot replace its result.
-    ++readRevision;
     baseline = copy(fromSettings(settings));
     unconfirmed = false;
     // A conflict also publishes Settings. Retire the backup only when
@@ -150,7 +149,7 @@ export function createContributions(source) {
         refreshQueued = false;
         const revision = ++readRevision;
         try {
-          const settings = await (source.readSettings ?? getSettings)();
+          const settings = await readSettings();
           if (revision !== readRevision) continue;
           if (!unconfirmed) error = '';
           acceptSettings(settings);
@@ -166,6 +165,19 @@ export function createContributions(source) {
       return await refreshPromise;
     } finally {
       refreshPromise = null;
+    }
+  }
+
+  // Recovery runs outside draft.save(). Its read supersedes earlier reads,
+  // but an invalidation arriving during reconciliation still needs a refresh.
+  async function reconcile(interruption) {
+    ++readRevision;
+    saving = true;
+    try {
+      return await interruption.reconcile();
+    } finally {
+      saving = false;
+      if (refreshQueued) void refresh();
     }
   }
 
@@ -188,8 +200,11 @@ export function createContributions(source) {
       } catch (failure) {
         // An undo can equal the old baseline while its first write is
         // still unconfirmed. Keep Save available for that case too.
-        if (failure instanceof InterruptedSettingsSave) unconfirmed = true;
-        throw failure;
+        if (!(failure instanceof InterruptedSettingsSave)) throw failure;
+        unconfirmed = true;
+        throw new InterruptedSettingsSave(failure.cause, () =>
+          reconcile(failure),
+        );
       } finally {
         if (refreshQueued) void refresh();
       }

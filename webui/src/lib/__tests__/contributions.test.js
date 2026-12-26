@@ -14,6 +14,7 @@ import {
   RPC_ERROR_RESPONSE,
 } from '../apiErrors.js';
 import { createContributions } from '../contributions.svelte.js';
+import { createLayoutSetup } from './contributions.support.svelte.js';
 
 const settingsApi = vi.hoisted(() => ({
   getSettings: vi.fn(),
@@ -329,6 +330,73 @@ describe('public UI contribution composition', () => {
         ).toEqual(['core:send']);
     },
   );
+
+  it('reads after the interrupted write even while App still loads the previous layout', async () => {
+    const { setup, dispose } = createLayoutSetup();
+    const initial = {
+      appearance: { ui_layout: { [surface]: { hidden: [] } } },
+    };
+    const oldRead = Promise.withResolvers();
+    let saved = initial;
+    settingsApi.getSettings
+      .mockReturnValueOnce(oldRead.promise)
+      .mockImplementation(async () => saved);
+    const writeSettings = vi.fn(async ({ appearance }) => {
+      saved = { appearance };
+      if (writeSettings.mock.calls.length === 1)
+        throw new ApiClientError(RPC_ERROR_RESPONSE, 'lost reply');
+      return saved;
+    });
+    try {
+      const registry = createContributions({
+        settings: initial,
+        writeSettings,
+        readSettings: setup.readSettings,
+        onSettingsCommit: setup.acceptEditorSettings,
+      });
+      const startup = setup.readSettings();
+      const refreshing = registry.refresh();
+      const hide = registry.save(surface, { hidden: ['core:send'] });
+      const undo = registry.save(surface, { hidden: [] });
+      await expect(hide).resolves.toBe(false);
+      oldRead.resolve(initial);
+      await Promise.all([startup, refreshing, undo]);
+      expect(writeSettings).toHaveBeenCalledTimes(2);
+      expect(registry.pending).toBe(false);
+      expect(registry.layout(surface).hidden).toEqual([]);
+      expect(saved).toEqual(initial);
+    } finally {
+      dispose();
+    }
+  });
+
+  it('adopts a newer layout invalidation during recovery without another write', async () => {
+    const recovery = Promise.withResolvers();
+    const confirmed = { hidden: ['core:send'] };
+    const newer = { ...confirmed, order: ['core:stop'] };
+    const readSettings = vi
+      .fn()
+      .mockReturnValueOnce(recovery.promise)
+      .mockResolvedValue({
+        appearance: { ui_layout: { [surface]: newer } },
+      });
+    const writeSettings = vi
+      .fn()
+      .mockRejectedValue(new ApiClientError(RPC_ERROR_NETWORK, 'lost'));
+    const registry = createContributions({
+      settings: { appearance: { ui_layout: { [surface]: { hidden: [] } } } },
+      readSettings,
+      writeSettings,
+    });
+    await registry.save(surface, confirmed);
+    const recovering = registry.participant.recover(() => true);
+    const refreshing = registry.refresh();
+    recovery.resolve({ appearance: { ui_layout: { [surface]: confirmed } } });
+    await Promise.all([recovering, refreshing]);
+    expect(writeSettings).toHaveBeenCalledOnce();
+    expect(registry.layout(surface)).toEqual(newer);
+    expect(registry.pending).toBe(false);
+  });
 
   it.each([true, false])(
     'retires the local layout only for a confirmed migration (matched: %s)',

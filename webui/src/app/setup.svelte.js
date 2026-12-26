@@ -34,9 +34,9 @@ export function createAppSetup(context) {
     }
   }
 
-  function readSettings() {
+  function readSettings({ fresh = false } = {}) {
     const token = context.modelsRefreshToken;
-    if (pendingSettings && pendingSettings.token === token)
+    if (!fresh && pendingSettings && pendingSettings.token === token)
       return pendingSettings.read;
     const request = ++settingsRequest;
     const read = fetchSettings(request).finally(() => {
@@ -115,8 +115,7 @@ export function createAppSetup(context) {
       settings = value;
     },
     refreshSettings() {
-      pendingSettings = null;
-      return readSettings().catch(() => {});
+      return readSettings({ fresh: true }).catch(() => {});
     },
     readSettings,
     get state() {
