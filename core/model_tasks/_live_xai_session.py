@@ -196,7 +196,7 @@ class XaiSession:
         self._spoken = 0
         self._awaiting: dict[str, str] = {}
         self._last_completed_calls: frozenset[str] = frozenset()
-        self._handled_calls = _Recent()
+        self._handled_calls: set[str] = set()
         self._fenced = _Recent()
         # Only the accessor knows what its AudioWorklet actually rendered.
         self._playback_generation = 1
@@ -636,7 +636,7 @@ class XaiSession:
             return
         for call in record.calls.values():
             # The call was cut off with its response; it never runs.
-            self._handled_calls.put(call.call_id)
+            self._handled_calls.add(call.call_id)
             step.commands.append(
                 _call_output(
                     call.call_id,
@@ -653,7 +653,7 @@ class XaiSession:
     def _dispatch(self, step: _Step, call: _Call) -> None:
         if call.call_id in self._handled_calls:
             return
-        self._handled_calls.put(call.call_id)
+        self._handled_calls.add(call.call_id)
         # The call prepares every name and argument spelling itself.
         self._awaiting[call.call_id] = call.name
         step.events.append(

@@ -257,6 +257,14 @@ def test_function_calls_run_once_and_results_return_as_tool_responses():
     session.receive(_call("c2"))
     session.receive({"toolCallCancellation": {"ids": ["c2"]}})
     assert session.deliver("c2", "Too late.") == []
+    # A delayed replay after resuming still belongs to the same call.
+    for index in range(300):
+        session.receive(_call(f"other-{index}"))
+        session.deliver(f"other-{index}", "Done.")
+    session.detach()
+    session.attach()
+    assert session.receive(_call("c1")).events == []
+    assert session.receive(_call("c2")).events == []
 
 
 @pytest.mark.parametrize(
@@ -603,6 +611,51 @@ async def test_socket_messages_are_normalized_and_the_wire_answers_on_the_socket
         WireClosed(reason=None, usage=None, confirmed=False),
     ]
     assert [next(iter(command)) for command in socket.sent[1:]] == ["realtimeInput", "toolResponse"]
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_caption_finishes_before_the_next_turn():
+    clock, socket = Clock(), FakeSocket(_said("First."))
+    wire = await _open(FakeConnect(socket), clock=clock)
+    events = wire.events()
+    assert await anext(events) == WireStarted(None)
+    assert await anext(events) == WireCaption("assistant", "First.", final=False)
+
+    clock.now += 60
+    await wire.announce("Next")
+    await _until(socket.sent, dict, 2)
+    socket.push(_said("Second."))
+    socket.push(None)
+    assert [event async for event in events] == [
+        WireCaption("assistant", "First.", final=True),
+        WireCaption("assistant", "Second.", final=False),
+        WireCaption("assistant", "Second.", final=True),
+        WireClosed(None, None, confirmed=False),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_planned_resume_before_the_swap_closes_the_new_socket():
+    first, second = FakeSocket(), FakeSocket(setup_complete=False)
+    wire = await _open(FakeConnect(first, second))
+    events = wire.events()
+    assert await anext(events) == WireStarted(None)
+    first.push(_handle())
+    first.push({"goAway": {"timeLeft": "3s"}})
+    reader = asyncio.ensure_future(anext(events))
+    await _until(second.sent, dict)
+
+    # Hold the swap while the second connection completes setup.
+    async with wire._lock:
+        second.push({"setupComplete": {}})
+        while not second.frames.empty():
+            await asyncio.sleep(0)
+        assert wire._session.next_deadline() is None
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+    await wire.aclose()
+    assert first.closed and second.closed
 
 
 @pytest.mark.asyncio

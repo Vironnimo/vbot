@@ -356,6 +356,16 @@ def test_completed_calls_run_once_and_results_return_as_tool_output():
     assert _outputs(commands) == {"c1": "The terminals view is open."}
     assert _types(commands) == ["conversation.item.create", "response.create"]
     assert session.deliver("c1", "again") == []
+    # A replay of an old response must not repeat an action in a long call.
+    for index in range(300):
+        response, call = f"later-{index}", f"call-{index}"
+        session.receive(_created(response))
+        session.receive(_call(response, call))
+        session.receive(_done(response))
+        session.deliver(call, "Done.")
+    session.receive(_created("r1"))
+    session.receive(_call("r1", "c1"))
+    assert session.receive(_done("r1")).events == []
 
 
 @pytest.mark.parametrize(
