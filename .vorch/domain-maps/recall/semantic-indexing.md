@@ -30,7 +30,7 @@ A pass whose binding names another space than the pinned header drops every vect
 
 Failure to assemble a status notification skips that publication. Scheduled passes and later status notifications continue.
 
-- `semantic_indexer.py::IndexStatus.to_dict` defines the public status.
+- `_index_status.py::IndexStatus.to_dict` defines the public status.
   Counts cover distinct stored Passages. Passages sharing text use one
   embedding, so `rate` counts texts embedded or skipped per second and
   `eta_seconds` estimates time for the waiting texts. Both are null outside
@@ -45,5 +45,5 @@ Failure to assemble a status notification skips that publication. Scheduled pass
 
 ## Source and tests
 
-- `core/recall/semantic_indexer.py`; Runtime wiring `core/runtime/_recall.py` (`RecallIntegration`)
+- `core/recall/semantic_indexer.py` schedules passes. `_embedding_batches.py` stores and bisects batches under the active generation. `_index_failures.py` classifies failures and bounds retry delays. Runtime wiring `core/runtime/_recall.py` (`RecallIntegration`)
 - `tests/core/recall/test_semantic_indexer.py` covers the indexer (order, status, visibility, rereading only changed Sessions, bisection, backoff, configuration errors, space thrash, scheduling with injected clocks and zero delays); Runtime wiring (stale files, deletion under any backend, Run nudge) is in `tests/core/runtime/test_runtime_recall.py`.
