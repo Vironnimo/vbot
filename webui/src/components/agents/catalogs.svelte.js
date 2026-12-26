@@ -9,7 +9,7 @@ import {
 import { createAgentTargetCatalogLoader } from '$lib/agentTargetOptions.js';
 import { createModelCatalogLoader } from '$lib/modelSelection.js';
 import { t } from '$lib/i18n.js';
-import { bindSkillOwners } from '../skills/skillsView.js';
+import { skillCatalogFromInventory } from '../skills/skillsView.js';
 
 export function createAgentCatalogs(remembered, readTokens, onError) {
   let destroyed = false;
@@ -134,15 +134,7 @@ export function createAgentCatalogs(remembered, readTokens, onError) {
     const requestId = ++skillCatalogRequestId;
     const result = await skillInventory();
     if (destroyed || requestId !== skillCatalogRequestId) return;
-    const agents = Array.isArray(result?.agents) ? result.agents : [];
-    skillCatalog = {
-      skills: bindSkillOwners(
-        Array.isArray(result?.skills) ? result.skills : [],
-        agents,
-      ),
-      agents,
-      projects: Array.isArray(result?.projects) ? result.projects : [],
-    };
+    skillCatalog = skillCatalogFromInventory(result);
   }
 
   return {

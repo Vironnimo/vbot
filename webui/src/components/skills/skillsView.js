@@ -19,6 +19,19 @@ export function bindSkillOwners(entries, agents) {
   });
 }
 
+// Agents and Skills must bind each package to the same roster snapshot.
+export function skillCatalogFromInventory(result) {
+  const agents = Array.isArray(result?.agents) ? result.agents : [];
+  return {
+    skills: bindSkillOwners(
+      Array.isArray(result?.skills) ? result.skills : [],
+      agents,
+    ),
+    agents,
+    projects: Array.isArray(result?.projects) ? result.projects : [],
+  };
+}
+
 // Keep the original destination through multi-step installs and retries.
 // A replacement Agent requires a new choice, even with the same scope id.
 export function skillDestination(scope, options) {
