@@ -40,4 +40,4 @@ Local pytest runs across checkouts share a machine-wide pool in `tests/cpu_pool.
 - Writing or changing tests, fixtures, isolation, timing, worker counts or core scheduling -> `development/testing.md`
 - Setting up SQLite, changing Python versions or pins, or using newer syntax or standard-library names in the speech worker or a bundled Skill script -> `development/python-version.md`
 - Changing the push check, logs, WSL, provisioning of native programs, CI setup, shards, release gates or Pages -> `development/push-and-ci.md`
-- Changing Worktree tooling, the load suite, the Tool lab replay or the reasoning replay probe -> `development/harness-scripts.md`
+- Changing Worktree tooling, the load suite, the Tool lab replay, Provider probe case selection or the reasoning replay probe -> `development/harness-scripts.md`

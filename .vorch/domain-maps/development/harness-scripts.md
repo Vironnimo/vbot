@@ -1,6 +1,6 @@
 # Development: harness scripts
 
-Ownership inside the developer scripts: Worktree tooling, the load suite, the Tool lab replay and the reasoning replay probe. Read before changing one of them; using them: `.vorch/PROJECT.md` -> Development, `scripts/README-worktree.md`, `scripts/README-perf.md`.
+For usage see `.vorch/PROJECT.md` -> Development, `scripts/README-worktree.md` and `scripts/README-perf.md`.
 
 ## Ownership
 
@@ -11,6 +11,8 @@ Worktree creation and listing stay in `scripts/worktree.py`; merge landing, roll
 Load-scenario defaults, validation and result serialization belong to `scripts/perf_load_suite/config.py`; `runner.py` owns orchestration. Tool lab replay keeps recorded-history decoding in `_replay_evidence.py`, Session path identity and rewriting in `_replay_paths.py`, and forward simulation in `_replay_history.py`.
 
 Tool lab reads a Session database copy in read-only mode. `sessions.py` uses the declaring entry's sequence from the fork point onward for both call counts and replay candidates. Replay simulates the visible inherited prefix, including materialized Side Chat entries, only to reconstruct file state (`sessions/lineage.md`).
+
+`scripts/probe_provider_tool_call.py` rejects empty or unknown case selections for `tool_tolerance` and `recall_workflow` before any Model call. Under `scripts/provider_probe/`, `workflow_tolerance.py` selects one case or `all` from the chosen Tool's catalog, including Cron, whose summary retains the full rows. `workflow_recall.py` accepts `all` (workflow tasks), `matrix` (invocation checks) or comma-separated ids across both catalogs. One unknown id invalidates the entire list.
 
 The exact reasoning replay probe binds Adapter, Model, effort and sampling in `_reasoning_probe_wire.ReplayTarget`, which owns payload rendering and sending with common request settings. Scenario histories and replay-policy experiments stay in `probe_reasoning_replay_exact.py`; the Responses roundtrip keeps its fixed high effort and omitted temperature.
 
