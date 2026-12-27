@@ -75,17 +75,17 @@
 
 {#if registry}
   <div class="contribution-preferences">
-    {#if registry.error || !registry.ready || registry.migrationPending}
+    {#if registry.error || registry.loadError || !registry.ready || registry.migrationPending}
       <div class="contribution-preferences__notice">
         {#if registry.error}<Banner variant="error">{registry.error}</Banner
           >{/if}
-        {#if !registry.ready}
+        {#if registry.loadError}
+          <Banner variant="error" role="alert">{registry.loadError}</Banner>
+          <Button variant="tertiary" onClick={() => registry.refresh()}
+            >{t('contributions.loadRetry')}</Button
+          >
+        {:else if !registry.ready}
           <p class="s-row-desc" role="status">{t('contributions.loading')}</p>
-          {#if registry.error}<Button
-              variant="tertiary"
-              onClick={() => registry.refresh()}
-              >{t('contributions.loadRetry')}</Button
-            >{/if}
         {/if}
         {#if registry.migrationPending}
           <Banner>{t('contributions.migration')}</Banner>
@@ -165,7 +165,7 @@
       <SaveStatus
         saving={registry.saving}
         pending={registry.pending}
-        onClick={() => registry.retry()}
+        onClick={() => registry.participant.runSave('manual')}
       />
       <Button
         variant="tertiary"

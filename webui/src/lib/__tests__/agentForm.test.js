@@ -205,10 +205,19 @@ describe('normalizeAgentForm', () => {
     expect(result.payload).not.toHaveProperty('description');
   });
 
-  it('refuses a description beyond the server limit', () => {
+  it('counts Unicode code points at the server description limit', () => {
+    const description = 'x'.repeat(AGENT_DESCRIPTION_MAX_LENGTH - 1) + '𠮷';
+    expect(normalizeAgentForm({ id: 'coder', description }).isValid).toBe(true);
+    const initialValues = createAgentFormValues({ id: 'coder', description });
+    const rename = normalizeAgentForm(
+      { ...initialValues, name: 'Renamed' },
+      { mode: AGENT_FORM_MODE_EDIT, initialValues },
+    );
+    expect(rename.isValid).toBe(true);
+    expect(rename.payload).toEqual({ id: 'coder', name: 'Renamed' });
     const result = normalizeAgentForm({
       id: 'coder',
-      description: 'x'.repeat(AGENT_DESCRIPTION_MAX_LENGTH + 1),
+      description: description + 'x',
     });
     expect(result.errors).toEqual({ description: 'too_long' });
     expect(result.isValid).toBe(false);

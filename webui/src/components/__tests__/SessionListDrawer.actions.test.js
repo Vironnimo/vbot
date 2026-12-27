@@ -191,7 +191,12 @@ describe('SessionListDrawer row actions', () => {
     expect(document.querySelector('.session-row__edit-input')).toBeNull();
 
     chooseRowAction(t('sessions.rename'));
-    const input = typeRename('Release planning');
+    const title = '甲'.repeat(199) + '𠮷';
+    keydown(typeRename(title + 'x'), 'Enter');
+    flushSync();
+    expect(document.querySelector('.session-row__edit-error')).not.toBeNull();
+    const input = typeRename(title);
+    expect(input.hasAttribute('maxlength')).toBe(false);
     // An Enter or Escape that confirms or cancels an IME candidate stays with
     // the composition instead of committing or abandoning the rename.
     for (const key of ['Enter', 'Escape']) {
@@ -205,11 +210,7 @@ describe('SessionListDrawer row actions', () => {
     keydown(input, 'Enter');
     flushSync();
     await waitForCondition(() => api.renameSession.mock.calls.length === 1);
-    expect(api.renameSession).toHaveBeenCalledWith(
-      'alpha',
-      'session-1',
-      'Release planning',
-    );
+    expect(api.renameSession).toHaveBeenCalledWith('alpha', 'session-1', title);
     // A successful rename re-fetches so the row shows the server-stored title.
     await waitForCondition(
       () => api.listSessions.mock.calls.length === loadsBefore + 1,

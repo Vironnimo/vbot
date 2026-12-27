@@ -62,7 +62,7 @@
         class="session-row__edit-input"
         type="text"
         value={actions.editValue}
-        maxlength={actions.SESSION_TITLE_MAX_LENGTH}
+        aria-invalid={Boolean(actions.renameError)}
         placeholder={t('sessions.rename_placeholder')}
         aria-label={t('sessions.rename_label')}
         disabled={actions.renameSaving}

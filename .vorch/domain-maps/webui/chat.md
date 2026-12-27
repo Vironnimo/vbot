@@ -44,6 +44,8 @@ Draft and send-history browser storage excludes text containing potential API-ke
 
 ## Selection and Sessions
 
+Session rename in the list and Advanced uses one validation rule in `sessions/actions.svelte.js`. Count Unicode code points after whitespace normalization, not UTF-16 units via HTML `maxlength`. Keep an oversized draft visible for correction without sending it for silent truncation.
+
 - An explicit Session link starts its first Timeline page while the shell resolves the roster and Project Team. Only a still-current navigation can present that page, attach its Run stream, or surface errors. A changed History snapshot supersedes the prepared page.
 - The shell owns the Chat roster read on mount and after Agent invalidation. Its Chat areas adopt the published roster and preserve their local selected Sessions. A failed first roster keeps linked History pending and exposes Retry. A connection hello also retries a failed first read, including a read still in flight at hello that subsequently fails.
 - `app/selection.svelte.js` and Chat's `sessionState.js::setAgents` preserve an existing hidden Agent selection. Without a valid selection they choose the first Chat Agent, else the first roster Agent. Partial lists (`app-shell.md` -> Startup and availability) retain each area's Session pointers, including drafts, without showing stale Agent rows. When a complete roster confirms removal, Chat drops that Agent's own past Session selection and loads the replacement's current History. A Project Agent or a Session shown under a separate owner stays in view. Choosing the remembered Identity Agent from a Project Agent also loads its History, even when the Identity Agent selection itself did not change.

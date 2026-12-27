@@ -108,7 +108,7 @@
           </label>
           <InfoHint text={t('skills.panel.autoAddHelp')} />
         {/if}
-        {#if showFilter && total > 1}
+        {#if showFilter && (total > 1 || query)}
           <TextField
             type="search"
             class="s-check-panel__filter"

@@ -11,7 +11,7 @@ import { createModelCatalogLoader } from '$lib/modelSelection.js';
 import { t } from '$lib/i18n.js';
 import { skillCatalogFromInventory } from '../skills/skillsView.js';
 
-export function createAgentCatalogs(remembered, readTokens, onError) {
+export function createAgentCatalogs(remembered, readTokens) {
   let destroyed = false;
   const initialCatalog = remembered && {
     models: remembered.availableModels,
@@ -40,7 +40,8 @@ export function createAgentCatalogs(remembered, readTokens, onError) {
   let skillCatalog = $state(
     remembered?.skillCatalog ?? { skills: [], agents: [], projects: [] },
   );
-  let skillCatalogRequestId = 0;
+  const requests = { skills: 0, tools: 0, models: 0 };
+  const errors = $state({});
   let lastSkillTokens = null;
   let availableProjects = $state(remembered?.availableProjects ?? []);
   let projectTargetProjects = $state(remembered?.projectTargetProjects ?? []);
@@ -56,7 +57,9 @@ export function createAgentCatalogs(remembered, readTokens, onError) {
   });
 
   onMount(() => {
-    void loadCatalogs();
+    void loadCatalog('models');
+    void loadCatalog('tools');
+    void loadCatalog('skills');
     void loadProjectCatalog();
   });
 
@@ -78,7 +81,7 @@ export function createAgentCatalogs(remembered, readTokens, onError) {
       tokens.some((token, index) => token !== lastSkillTokens[index]);
     lastSkillTokens = tokens;
     untrack(() => {
-      if (changed) loadSkillCatalog().catch(onError);
+      if (changed) void loadCatalog('skills');
       if (
         lastProjectsRefreshToken !== null &&
         projects !== lastProjectsRefreshToken
@@ -89,7 +92,7 @@ export function createAgentCatalogs(remembered, readTokens, onError) {
         models !== lastModelsRefreshToken
       ) {
         modelCatalogLoader.invalidate();
-        modelCatalogLoader.load().catch(onError);
+        void loadCatalog('models');
       }
     });
     lastProjectsRefreshToken = projects;
@@ -114,27 +117,25 @@ export function createAgentCatalogs(remembered, readTokens, onError) {
         : '');
   }
 
-  async function loadCatalogs() {
+  async function loadCatalog(name) {
+    const request = ++requests[name];
+    const current = () => !destroyed && request === requests[name];
     try {
-      const [, toolsResult] = await Promise.all([
-        modelCatalogLoader.load(),
-        listTools(),
-        loadSkillCatalog(),
-      ]);
-
-      availableTools = Array.isArray(toolsResult?.tools)
-        ? toolsResult.tools
-        : [];
+      if (name === 'models') {
+        await modelCatalogLoader.load();
+      } else if (name === 'tools') {
+        const result = await listTools();
+        if (!current()) return;
+        availableTools = Array.isArray(result?.tools) ? result.tools : [];
+      } else {
+        const result = await skillInventory();
+        if (!current()) return;
+        skillCatalog = skillCatalogFromInventory(result);
+      }
+      if (current()) delete errors[name];
     } catch (error) {
-      onError(error);
+      if (current()) errors[name] = error?.message || t('errors.generic');
     }
-  }
-
-  async function loadSkillCatalog() {
-    const requestId = ++skillCatalogRequestId;
-    const result = await skillInventory();
-    if (destroyed || requestId !== skillCatalogRequestId) return;
-    skillCatalog = skillCatalogFromInventory(result);
   }
 
   return {
@@ -173,6 +174,8 @@ export function createAgentCatalogs(remembered, readTokens, onError) {
       };
     },
     trackPickerOpen: modelCatalogLoader.trackPickerOpen,
-    loadSkills: loadSkillCatalog,
+    errors,
+    loadCatalog,
+    loadSkills: () => loadCatalog('skills'),
   };
 }

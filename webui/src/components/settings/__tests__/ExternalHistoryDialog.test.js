@@ -114,10 +114,10 @@ it.each(['coder', 'dev@repo'])(
   },
 );
 
-async function openDialog(mode = 'sessions') {
+async function openDialog(mode = 'sessions', projects = []) {
   component = mount(Dialog, {
     target: document.body,
-    props: { agents: [{ id: 'coder' }], projects: [], onClose, onImported },
+    props: { agents: [{ id: 'coder' }], projects, onClose, onImported },
   });
   await settle();
   if (mode === 'memories') {
@@ -228,15 +228,26 @@ it('binds reviewed Unicode Memory facts to the selected preview and requires a r
         characters: 15,
         digest: 'a'.repeat(64),
       },
+      {
+        path: '/other.md',
+        name: 'other.md',
+        content: 'Review 🧪 notes.',
+        char_offset: 0,
+        characters: 15,
+        digest: 'a'.repeat(64),
+      },
     ],
-    total: 1,
+    total: 2,
   });
   api.importExternalMemory.mockRejectedValueOnce(
     Object.assign(new Error('The source changed'), {
       code: 'external_memory_changed',
     }),
   );
-  await openDialog('memories');
+  await openDialog('memories', [
+    { project_id: 'repo' },
+    { project_id: 'second' },
+  ]);
   await click('source.md');
   expect(document.querySelector('textarea').value).toBe('Review 🧪 notes.');
   editFacts('Review 🧪');
@@ -256,6 +267,12 @@ it('binds reviewed Unicode Memory facts to the selected preview and requires a r
   );
   expect(importButton.disabled).toBe(true);
   expect(document.querySelector('textarea').value).toBe('Review 🧪');
+  await click('other.md');
+  expect(importButton.disabled).toBe(false);
+  expect(document.body.textContent).not.toContain('The source changed');
+  await click('source.md');
+  expect(importButton.disabled).toBe(true);
+  expect(document.body.textContent).toContain('The source changed');
   api.readExternalMemories.mockResolvedValue({
     items: [
       {
@@ -279,6 +296,34 @@ it('binds reviewed Unicode Memory facts to the selected preview and requires a r
       entries: ['New facts.'],
     }),
   );
+  for (const [picker, option, scope, project] of [
+    ['scope', t('external.scope.user'), 'user'],
+    ['scope', t('external.scope.agent'), 'agent'],
+    ['scope', t('external.scope.project'), 'project', 'repo'],
+    ['project', 'second', 'project', 'second'],
+  ]) {
+    expect(importButton.disabled).toBe(true);
+    const calls = api.importExternalMemory.mock.calls.length;
+    await click(
+      picker === 'scope' ? t('external.scope') : t('external.project'),
+    );
+    await click(option);
+    if (option === t('external.scope.project')) {
+      expect(importButton.disabled).toBe(true);
+      await click(t('external.project'));
+      await click('repo');
+    }
+    expect(api.importExternalMemory).toHaveBeenCalledTimes(calls);
+    expect(importButton.disabled).toBe(false);
+    await click(t('external.importMemory'));
+    expect(api.importExternalMemory).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        scope,
+        ...(project ? { project_id: project } : { agent_id: 'coder' }),
+        entries: ['New facts.'],
+      }),
+    );
+  }
 });
 
 it('renders imported text with a source marker and inert historical tool details', async () => {

@@ -101,6 +101,8 @@ The System page's Computers section (`settings/SettingsComputersPanel.svelte`) o
 
 ## External history import
 
+A changed Memory source blocks only its rejected preview until the next successful browse. Import success applies to the chosen destination; changing scope or Project retains the facts but requires a separate explicit import.
+
 `ExternalHistoryDialog.svelte` serializes reads and imports. Choosing a Session clears the previous preview before reading; only a successful preview of the selection enables import. A failed first page offers Retry. The Memory facts draft belongs to one source application, path and digest, not a preview fragment. Reselecting that version after paging keeps the edits. For digest checks see `external-history/imports.md` -> Memory previews.
 
 ## Conversation search settings
@@ -141,6 +143,10 @@ Task Model catalog loads ignore replies after the editor unmounts, including err
 - Favorite Models: `webui/shared-controls.md`. Model selection stays in `modelSelection.js`. Connection-aware choices retain a selected named Account even when it is the only one available. Without Model-specific Account lists, a usable default Account keeps the bare Connection value. A saved explicit default Account stays unavailable when only a named Account remains. Callers whose contract stores only a Model use the explicit model-only mode with the same suitability filtering. Chat-model selectors and the local context-window editor exclude catalog Models whose explicit `task_types` omit `chat`. Show all lifts suitability filters only, and a saved non-chat selection remains unavailable.
 
 ## Extensions, Skills, Agents, and channels
+
+Agents loads and retries Tools, Skills and the combined Model/Connection catalog independently. A failed read labels the corresponding choices as possibly stale and keeps any remembered catalog until a successful read. Shared defaults uses the same Tools read and retry as the Agent editor.
+
+`lib/agentForm.js` checks the normalized Agent description in Unicode code points. The edit and creation fields must not impose a shorter UTF-16 limit through `maxlength`.
 
 - `resources/extensions/mcp/ui/mcp.css` scopes paragraph and heading typography to the MCP panel and its portaled dialogs. Bare element selectors would override Chat prose globally; `SettingsMcpPanel.test.js` covers this boundary.
 

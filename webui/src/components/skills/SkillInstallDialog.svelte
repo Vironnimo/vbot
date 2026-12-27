@@ -77,7 +77,10 @@
         job.error = '';
         const params = { ...destination, return_choices: true };
         if (job.path) params.path = job.path;
-        if (job.digest) params.expected_sha256 = job.digest;
+        // A refused replacement can mean the source changed. A direct
+        // retry without a digest could install a different package.
+        if (job.previewRequired) params.dry_run = true;
+        else if (job.digest) params.expected_sha256 = job.digest;
         if (replaceExisting) params.replace = true;
         try {
           const options = { signal: request.signal };
@@ -93,8 +96,16 @@
                   options,
                 );
           if (disposed) return;
+          job.previewRequired = false;
           job.status = result.operation;
-          if (
+          if (result.operation === 'preview') {
+            const candidate = result.candidates[0];
+            job.status =
+              candidate.exists && !candidate.unchanged
+                ? 'confirm_replace'
+                : 'confirm_install';
+            job.decision = result;
+          } else if (
             result.operation === 'confirm_replace' ||
             result.operation === 'candidates'
           ) {
@@ -106,6 +117,8 @@
         } catch (error) {
           if (disposed) return;
           job.status = 'failed';
+          if (replaceExisting || job.decision?.operation === 'preview')
+            job.previewRequired = true;
           job.decision = null;
           job.error = error.message;
         }
@@ -127,6 +140,7 @@
       result: null,
       error: '',
       digest: '',
+      previewRequired: false,
     }));
     void runJobs(jobs);
   }
@@ -141,10 +155,10 @@
     void runJobs([job]);
   }
 
-  function replace(job) {
+  function confirmPackage(job) {
     job.path = job.decision.package_path;
     job.digest = job.decision.sha256;
-    void runJobs([job], true);
+    void runJobs([job], job.status === 'confirm_replace');
   }
 
   function finish() {
@@ -157,7 +171,7 @@
   title={t('skills.install.title')}
   size="lg"
   closeDisabled={Boolean(busy)}
-  {onClose}
+  onClose={finish}
 >
   {#snippet body()}
     <div class="modal-body">
@@ -336,8 +350,15 @@
                 <Button
                   variant="secondary"
                   disabled={busy}
-                  onClick={() => replace(job)}
+                  onClick={() => confirmPackage(job)}
                   >{t('skills.install.replaceAction')}</Button
+                >
+              {:else if job.status === 'confirm_install'}
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => confirmPackage(job)}
+                  >{t('skills.install.action')}</Button
                 >
               {:else if job.status === 'candidates'}
                 <FormField

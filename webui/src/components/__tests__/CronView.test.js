@@ -403,6 +403,8 @@ describe('CronView', () => {
   it('opens five recent Runs, pages more, and reads only on an explicit action', async () => {
     const job = cronJob({ id: 'job-history', name: 'Daily review' });
     listCronJobsMock.mockResolvedValue({ jobs: [job] });
+    const activity = { unread_count: 7, read_through: 7 };
+    let failMark = true;
     const runs = Array.from({ length: 7 }, (_, i) => ({
       // Run ids are unique per Session. History can span many Sessions.
       run_key: 7 - i,
@@ -423,6 +425,10 @@ describe('CronView', () => {
           next_before: params.limit < runs.length ? 3 : null,
         });
       if (method === 'automation.mark_read') {
+        if (failMark) {
+          failMark = false;
+          return Promise.reject(new Error('mark failed'));
+        }
         runs.forEach((run) => {
           run.unread = false;
         });
@@ -435,7 +441,7 @@ describe('CronView', () => {
     mountView({
       onOpenSession,
       onRefreshActivity,
-      scheduleActivity: { 'job-history': { unread_count: 7, read_through: 7 } },
+      scheduleActivity: { 'job-history': activity },
     });
     await waitForCondition(() =>
       document.querySelector('[data-testid="cron-item-job-history"]'),
@@ -464,11 +470,23 @@ describe('CronView', () => {
       (button) => button.textContent.includes(t('cron.runs.read')),
     );
     read.click();
+    await waitForCondition(() =>
+      document.body.textContent.includes('mark failed'),
+    );
+    activity.read_through = 9;
+    const retry = [...document.querySelectorAll('.cron-runs button')].find(
+      (button) => button.textContent.includes(t('common.retry')),
+    );
+    retry.click();
     await waitForCondition(() => onRefreshActivity.mock.calls.length === 1);
-    expect(rpcMock).toHaveBeenCalledWith('automation.mark_read', {
-      id: 'job-history',
-      through: 7,
-    });
+    expect(
+      rpcMock.mock.calls.filter(
+        ([method]) => method === 'automation.mark_read',
+      ),
+    ).toEqual([
+      ['automation.mark_read', { id: 'job-history', through: 7 }],
+      ['automation.mark_read', { id: 'job-history', through: 7 }],
+    ]);
     expect(document.querySelectorAll('.cron-runs .unread-dot')).toHaveLength(0);
   });
 

@@ -302,7 +302,6 @@
               aria-describedby={field.describedBy}
               value={formValues.description}
               placeholder={t('agents.form.descriptionPlaceholder')}
-              maxlength={AGENT_DESCRIPTION_MAX_LENGTH}
               disabled={isSaving}
               onInput={(next) => {
                 formValues.description = next;

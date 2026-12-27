@@ -179,7 +179,7 @@ export function normalizeAgentForm(values, options = {}) {
   if (mode === AGENT_FORM_MODE_CREATE) {
     validateAgentId(normalized.id, errors);
   }
-  if (normalized.description.length > AGENT_DESCRIPTION_MAX_LENGTH) {
+  if ([...normalized.description].length > AGENT_DESCRIPTION_MAX_LENGTH) {
     errors.description = 'too_long';
   }
   if (compactionPolicyErrors(normalized.compaction_policy)) {

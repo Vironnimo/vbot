@@ -121,7 +121,7 @@
           <TextField
             type="text"
             value={actions.editValue}
-            maxlength={actions.SESSION_TITLE_MAX_LENGTH}
+            invalid={Boolean(actions.renameError)}
             placeholder={t('sessions.rename_placeholder')}
             ariaLabel={t('sessions.rename_label')}
             disabled={actions.renameSaving}

@@ -106,7 +106,7 @@ describe('Skill installation dialog', () => {
     expect(onInstalled).toHaveBeenCalledExactlyOnceWith([result()]);
   });
 
-  it('installs the picked folders together, confirming only a replacement and retrying only a failed source', async () => {
+  async function pickBatch() {
     const source = 'C:/skills';
     const dirs = ['a', 'b', 'c', 'd'].map((name) => ({
       name,
@@ -117,16 +117,6 @@ describe('Skill installation dialog', () => {
       separator: '/',
       entries: path === null ? [{ name: source, kind: 'directory' }] : dirs,
     }));
-    installSkill.mockImplementation(async ({ source: path, replace }) => {
-      if (path.endsWith('/d') && !replace)
-        return result({ operation: 'confirm_replace', name: 'd' });
-      if (path.endsWith('/a') && installSkill.mock.calls.length === 1)
-        throw new Error('failed-a');
-      return result({
-        name: path.at(-1),
-        operation: replace ? 'replaced' : 'installed',
-      });
-    });
     click(button(t('pathPicker.browse')));
     await settle();
     click(document.querySelector('.path-browser__row'));
@@ -157,6 +147,110 @@ describe('Skill installation dialog', () => {
       'C:/skills/c',
       'C:/skills/d',
     ]);
+  }
+
+  it.each(['close', 'escape'])(
+    'delivers completed packages and warnings on %s without acting on pending decisions',
+    async (action) => {
+      const success = result({ name: 'a', warnings: ['cleanup pending'] });
+      installSkill
+        .mockResolvedValueOnce(success)
+        .mockRejectedValueOnce(new Error('failed-c'))
+        .mockResolvedValueOnce(
+          result({ name: 'd', operation: 'confirm_replace' }),
+        );
+      await pickBatch();
+      if (action === 'close')
+        click(
+          document.querySelector(`button[aria-label="${t('common.close')}"]`),
+        );
+      else
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      await settle();
+      expect(onInstalled).toHaveBeenCalledExactlyOnceWith([success]);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(installSkill).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it.each([true, false])(
+    'previews again before retrying a refused replacement (destination exists: %s)',
+    async (exists) => {
+      const sha256 = 'b'.repeat(64);
+      installSkill
+        .mockResolvedValueOnce(result({ name: 'a' }))
+        .mockResolvedValueOnce(result({ name: 'c' }))
+        .mockResolvedValueOnce(
+          result({ operation: 'confirm_replace', name: 'd' }),
+        )
+        .mockRejectedValueOnce(new Error('changed'))
+        .mockResolvedValueOnce(
+          result({
+            operation: 'preview',
+            name: 'fresh',
+            sha256,
+            candidates: [{ exists, unchanged: false }],
+          }),
+        )
+        .mockResolvedValueOnce(result({ name: 'fresh', sha256 }));
+      await pickBatch();
+      click(button(t('skills.install.replaceAction')));
+      await settle();
+      click(button(t('common.retry')));
+      await settle();
+      const preview = installSkill.mock.calls.at(-1)[0];
+      expect(preview).toMatchObject({
+        source: 'C:/skills/d',
+        path: '.',
+        dry_run: true,
+      });
+      expect(preview).not.toHaveProperty('replace');
+      expect(preview).not.toHaveProperty('expected_sha256');
+      expect(onInstalled).not.toHaveBeenCalled();
+      click(
+        button(
+          exists
+            ? t('skills.install.replaceAction')
+            : t('skills.install.action'),
+        ),
+      );
+      await settle();
+      const approved = installSkill.mock.calls.at(-1)[0];
+      expect(approved).toMatchObject({
+        source: 'C:/skills/d',
+        path: '.',
+        expected_sha256: sha256,
+        expected_incarnation: 'main-stamp',
+      });
+      expect(approved.replace).toBe(exists || undefined);
+      expect(approved.dry_run).toBeUndefined();
+      expect(installSkill).toHaveBeenCalledTimes(6);
+      expect(onInstalled.mock.calls[0][0].map((item) => item.name)).toEqual([
+        'a',
+        'c',
+        'fresh',
+      ]);
+    },
+  );
+
+  it('installs the picked folders together, confirming only a replacement and retrying only a failed source', async () => {
+    installSkill.mockImplementation(async ({ source: path, replace }) => {
+      if (path.endsWith('/d') && !replace)
+        return result({ operation: 'confirm_replace', name: 'd' });
+      if (path.endsWith('/a') && installSkill.mock.calls.length === 1)
+        throw new Error('failed-a');
+      return result({
+        name: path.at(-1),
+        operation: replace ? 'replaced' : 'installed',
+      });
+    });
+    await pickBatch();
     expect(document.querySelector('[role="alert"]').textContent).toBe(
       'failed-a',
     );
