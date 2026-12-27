@@ -176,17 +176,18 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
         self.remember(await retry_send_part(self.target_facts, platform_target))
         file_ids: list[str] = []
         for file in files or []:
-            upload = await retry_send_part(
-                self.api,
-                "POST",
-                "/files",
-                data={"channel_id": platform_target},
-                files={"files": (file.filename, file.data, file.media_type)},
-            )
-            infos = upload.get("file_infos") if isinstance(upload, dict) else None
-            if not isinstance(infos, list) or len(infos) != 1:
-                raise self.invalid_response(write=True)
-            file_ids.append(self._receipt_id(infos[0]))
+            with DeliveryProgress.staging():
+                upload = await retry_send_part(
+                    self.api,
+                    "POST",
+                    "/files",
+                    data={"channel_id": platform_target},
+                    files={"files": (file.filename, file.data, file.media_type)},
+                )
+                infos = upload.get("file_infos") if isinstance(upload, dict) else None
+                if not isinstance(infos, list) or len(infos) != 1:
+                    raise self.invalid_response(write=True)
+                file_ids.append(self._receipt_id(infos[0]))
         chunks = self.message_chunks(message) or [""]
         with DeliveryProgress() as progress:
             for index, chunk in enumerate(chunks):
@@ -197,4 +198,12 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
                     payload["file_ids"] = file_ids
                 post = await retry_send_part(self.api, "POST", "/posts", json=payload)
                 self._receipt_id(post)
+                if index == 0 and file_ids and "file_ids" in post:
+                    confirmed = post["file_ids"]
+                    if not isinstance(confirmed, list) or not all(
+                        file_id in confirmed for file_id in file_ids
+                    ):
+                        raise ChannelError(
+                            "Mattermost did not confirm all attachments", possibly_delivered=True
+                        )
                 progress.delivered()

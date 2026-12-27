@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import threading
 from pathlib import Path
 from typing import Any
@@ -191,6 +192,25 @@ async def test_inbound_uses_real_engine_and_persists_dedup(
         if media:
             h.adapter.build_media_blocks.assert_not_awaited()
         h.reserve_waiting_work.side_effect = None
+        database = channel_state(tmp_path, f"test-{platform}").database
+        database.write(
+            lambda db: db.execute(
+                "CREATE TRIGGER reject_receipt BEFORE INSERT ON channel_received "
+                "BEGIN SELECT RAISE(ABORT, 'receipt failed'); END"
+            )
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="receipt failed"):
+            await h.adapter.handle_event(incoming)
+        await h.drain()
+        h.trigger.assert_not_awaited()
+        with database.read() as connection:
+            for table in (
+                "channel_received",
+                "channel_pending_replies",
+                "channel_observation_inbox",
+            ):
+                assert not connection.execute(f"SELECT 1 FROM {table}").fetchone()
+        database.write(lambda db: db.execute("DROP TRIGGER reject_receipt"))
         await h.adapter.handle_event(incoming)
         await h.drain()
         if observe:
@@ -303,18 +323,51 @@ async def test_slack_download_cannot_leak_token_and_is_bounded(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["slack", "mattermost"])
+async def test_lost_admission_commit_acknowledgement_still_releases_one_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    h = make_adapter(tmp_path, platform)
+    database = channel_state(tmp_path, f"test-{platform}").database
+    original = database.write
+    lost = False
+
+    def lose_confirmation(*args: Any, **kwargs: Any) -> Any:
+        nonlocal lost
+        result = original(*args, **kwargs)
+        if not lost:
+            with database.read() as db:
+                if db.execute("SELECT 1 FROM channel_received").fetchone():
+                    lost = True
+                    raise OSError("lost commit acknowledgement")
+        return result
+
+    monkeypatch.setattr(database, "write", lose_confirmation)
+    try:
+        await h.adapter.handle_event(event(platform))
+        await h.adapter.handle_event(event(platform))
+        await h.drain()
+        assert lost
+        h.trigger.assert_awaited_once()
+        assert h.posted_texts() == ["reply"]
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("write_started", [False, True], ids=["queued", "running"])
 async def test_cancelled_ingress_drains_receipt_write_before_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_started: bool
 ) -> None:
     h = make_adapter(tmp_path, "slack")
-    database = channel_state(tmp_path, "test-slack").database
+    state = channel_state(tmp_path, "test-slack")
+    database = state.database
     entered = asyncio.Event()
     release = threading.Event()
     worker_slot = asyncio.Event()
     loop = asyncio.get_running_loop()
     original_write = database.write
-    write_async = database.write_async
+    run_async = state.run_async
 
     def blocked_write(*args: Any, **kwargs: Any) -> Any:
         loop.call_soon_threadsafe(entered.set)
@@ -322,17 +375,19 @@ async def test_cancelled_ingress_drains_receipt_write_before_restart(
         return original_write(*args, **kwargs)
 
     async def queue_write(*args: Any, **kwargs: Any) -> Any:
+        if args[0] != state.owe_reply:
+            return await run_async(*args, **kwargs)
         entered.set()
         await worker_slot.wait()
         # The first write fails while the adapter is stopping. Its retry
         # must still persist the receipt before a replacement can start.
-        monkeypatch.setattr(database, "write_async", write_async)
+        monkeypatch.setattr(state, "run_async", run_async)
         raise DatabaseUnavailableError("receipt write unavailable")
 
     if write_started:
         monkeypatch.setattr(database, "write", blocked_write)
     else:
-        monkeypatch.setattr(database, "write_async", queue_write)
+        monkeypatch.setattr(state, "run_async", queue_write)
     receiving = asyncio.create_task(h.adapter.handle_event(event("slack")))
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)

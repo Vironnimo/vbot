@@ -173,43 +173,50 @@ class NetworkChannelAdapter(ChannelAdapter):
             )
             return
         async with self._ingress_lock:
-            # Platforms redeliver recent events after a reconnect; a receipt is
-            # recorded only after the conversation accepted the message.
+            # A fast replay check; the transaction admitting the work decides.
             receipt = f"{facts.chat_id}:{facts.message_id}"
             if facts.message_id is None or await self._received.has_received(
                 self._config.id, receipt
             ):
                 return
             self.remember(facts)
-            if raw.get("files"):
-                # One failing file must not discard the other attachments or caption.
-                messages = tuple(
-                    {**raw, "files": [file], "text": "", "group": facts.kind == "group"}
-                    for file in raw["files"]
-                )
-                admitted = await self._engine.handle_inbound_media(
-                    facts,
-                    messages,
-                    companion_text=raw.get("text") or None,
-                    rendered_companion=rendered_text,
-                )
-            elif raw.get("text"):
-                admitted = await self._engine.handle_inbound_text(
-                    facts, raw["text"], raw_message=raw, rendered_text=rendered_text
-                )
-            else:
-                return
-            if admitted:
-                await settle_before_cancelling(self._record_receipt(receipt))
+            claim = self._received.receipt_claim(self._config.id, receipt)
 
-    async def _record_receipt(self, receipt: str) -> None:
-        # Socket events may never replay. Admission already succeeded, so only
-        # repeat the idempotent receipt write, even on an uncertain commit.
-        try:
-            await self._received.record_received(self._config.id, receipt)
-        except DatabaseUnavailableError, OSError, sqlite3.DatabaseError:
-            _LOGGER.debug("Retrying inbound receipt write (channel=%s)", self._config.id)
-            await self._received.record_received(self._config.id, receipt)
+            async def admit() -> None:
+                if raw.get("files"):
+                    # One failing file must not discard the other attachments or caption.
+                    messages = tuple(
+                        {**raw, "files": [file], "text": "", "group": facts.kind == "group"}
+                        for file in raw["files"]
+                    )
+                    await self._engine.handle_inbound_media(
+                        facts,
+                        messages,
+                        companion_text=raw.get("text") or None,
+                        rendered_companion=rendered_text,
+                        inbox_claim=claim,
+                    )
+                elif raw.get("text"):
+                    await self._engine.handle_inbound_text(
+                        facts,
+                        raw["text"],
+                        raw_message=raw,
+                        rendered_text=rendered_text,
+                        inbox_claim=claim,
+                    )
+
+            async def receive_once() -> None:
+                try:
+                    await admit()
+                except DatabaseUnavailableError, OSError, sqlite3.DatabaseError:
+                    # Socket events may never replay. Only retry before admission,
+                    # never after a command or queued work could have taken effect.
+                    if await self._received.has_received(self._config.id, receipt):
+                        raise
+                    _LOGGER.debug("Retrying inbound admission (channel=%s)", self._config.id)
+                    await admit()
+
+            await settle_before_cancelling(receive_once())
 
     def caption_text(self, raw_message: Any) -> str | None:
         return raw_message.get("text") or None
@@ -345,4 +352,5 @@ class NetworkChannelAdapter(ChannelAdapter):
             _MESSAGE_CHUNK_LIMIT,
             ordered_lists=mattermost,
             reference_links=mattermost,
+            block_quotes=mattermost,
         )

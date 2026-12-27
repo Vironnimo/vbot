@@ -77,6 +77,27 @@ def test_ordered_lists_restart_after_paragraphs_and_do_not_renumber_code() -> No
     assert "<pre><code>" in rendered and "[a]" in rendered
 
 
+@pytest.mark.parametrize(("marker", "limit"), [("> ", 31), ("> > ", 27)])
+def test_quotes_continue_across_posts_but_end_at_the_original_boundary(
+    marker: str, limit: int
+) -> None:
+    body = marker + "quote " * 10 + "\nlazy continuation\n\noutside"
+    chunks = split_message(body, limit, block_quotes=True)
+    assert all(len(chunk) <= limit for chunk in chunks)
+    parser = MarkdownIt("commonmark")
+    depth = 0
+    for chunk in chunks:
+        for token in parser.parse(chunk):
+            if token.type == "blockquote_open":
+                depth += 1
+            elif token.type == "blockquote_close":
+                depth -= 1
+            elif token.type == "inline":
+                assert depth == (0 if token.content == "outside" else marker.count(">"))
+    assert sum(chunk.count("quote") for chunk in chunks) == 10
+    assert chunks[-1].endswith("outside")
+
+
 def test_tilde_fences_keep_their_marker_length() -> None:
     message = "~~~~ js\n" + "\n".join(f"let v{index} = {index};" for index in range(8)) + "\n~~~~"
 

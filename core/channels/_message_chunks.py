@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 _BREAK_SPACE = re.compile(r"[^\S\u00a0\u2007\u202f]")
 _ORDERED_ITEM = re.compile(r"^( {0,3})([0-9]{1,9})([.)])(?=[ \t]|$)")
+_QUOTE_MARKER = re.compile(r" {0,3}>[ \t]?")
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,37 @@ def _list_lines(message: str, tokens: list[Token]) -> dict[int, _ListItem]:
     return lines
 
 
+def _quote_lines(message: str, tokens: list[Token]) -> list[tuple[int, int]]:
+    """Index quote depth at each source line, including lazy continuation lines."""
+    starts = [0, *(m.end() for m in re.finditer(r"\r\n?|\n", message))]
+    changes = [0] * (len(starts) + 1)
+    for token in tokens:
+        if token.type == "blockquote_open" and token.map:
+            start, end = token.map
+            changes[start] += 1
+            changes[end] -= 1
+    depth = 0
+    lines = []
+    for i, start in enumerate(starts):
+        depth += changes[i]
+        lines.append((start - len(message), depth))
+    return lines
+
+
+def _quote_prefix(lines: list[tuple[int, int]], rest: str) -> str:
+    position = -len(rest)
+    index = bisect_right(lines, position, key=lambda line: line[0]) - 1
+    if index < 0:
+        return ""
+    start, depth = lines[index]
+    if position == start:
+        offset = 0
+        while depth and (match := _QUOTE_MARKER.match(rest, offset)):
+            offset = match.end()
+            depth -= 1
+    return "> " * depth
+
+
 def utf16_length(text: str) -> int:
     """Count code units, including one for each unpaired surrogate."""
     if text.isascii():
@@ -105,6 +138,7 @@ def split_message(
     code_fences: bool = True,
     ordered_lists: bool = False,
     reference_links: bool = False,
+    block_quotes: bool = False,
 ) -> list[str]:
     """Split ``message`` into chunks whose ``measure`` never exceeds ``limit``.
 
@@ -120,17 +154,30 @@ def split_message(
     chunks: list[str] = []
     refs: list[InlineSpan] = []
     lines: dict[int, _ListItem] = {}
+    quotes: list[tuple[int, int]] = []
     references = reference_links and "]:" in message
-    if (ordered_lists or references) and measure(message) > limit:
+    if (ordered_lists or references or block_quotes) and measure(message) > limit:
         tokens = parse_markdown(message, references=references)
         if references:
             message, refs = resolve_references(message, tokens)
         if ordered_lists:
             lines = _list_lines(message, tokens)
+        if block_quotes and ">" in message:
+            quotes = _quote_lines(message, tokens)
     rest = message
     fence: _Fence | None = None
     while rest:
         prefix = f"{fence.opener}\n" if fence is not None else ""
+        if quotes and fence is None:
+            quote = _quote_prefix(quotes, rest)
+            # A cut at trailing whitespace can leave just the line ending.
+            # An empty quote marker there would end the quoted paragraph
+            # before its unmarked continuation on the next line.
+            if quote and (newline := re.match(r"[ \t]*(?:\r\n?|\n)", rest)):
+                rest = rest[newline.end() :]
+                continue
+            if measure(quote) + measure(rest[0]) <= limit:
+                prefix = quote
         budget = limit - measure(prefix)
         selected: list[InlineSpan] = []
         if refs:

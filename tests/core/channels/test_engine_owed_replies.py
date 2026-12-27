@@ -145,9 +145,27 @@ async def test_pending_approval_notifies_the_channel_once_without_consuming_the_
 
 async def test_an_answer_finished_while_the_adapter_restarts_reaches_the_next_connection(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runs = _Runs()
     engine, _sessions, _trigger, first = make_engine(tmp_path, trigger_run=runs.trigger)
+    first_ready, second_ready = asyncio.Event(), asyncio.Event()
+    claiming, release = asyncio.Event(), asyncio.Event()
+    replies = engine._replies
+    deliver, claim = replies._deliver, replies._claim
+
+    async def ready(ids: Any, plan: Any, text: Any, **kwargs: Any) -> None:
+        (first_ready if text == "first answer" else second_ready).set()
+        await deliver(ids, plan, text, **kwargs)
+
+    async def delay_first_claim(ids: Any) -> Any:
+        if not claiming.is_set():
+            claiming.set()
+            await release.wait()
+        return await claim(ids)
+
+    monkeypatch.setattr(replies, "_deliver", ready)
+    monkeypatch.setattr(replies, "_claim", delay_first_claim)
     await engine.handle_inbound_text(make_conversation(), "first")
     await engine.handle_inbound_text(make_conversation(), "second")
     await asyncio.wait_for(runs.started.wait(), timeout=5)
@@ -155,14 +173,16 @@ async def test_an_answer_finished_while_the_adapter_restarts_reaches_the_next_co
     # The adapter stops; its Run answers while no adapter is connected.
     engine.set_connected(False)
     _answer(runs.runs[0], "first answer")
-    for _ in range(50):  # the relay reaches its send and waits there
-        await asyncio.sleep(0)
+    await first_ready.wait()
     assert first.sent == []
     second = FakeTransport()
     connect(engine, second)
+    await claiming.wait()
     while len(runs.runs) < 2:
         await asyncio.sleep(0)
     _answer(runs.runs[1], "second answer")
+    await second_ready.wait()
+    release.set()
     await drain(engine, 12345)
     await engine.stop()
 

@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
+from weakref import WeakValueDictionary
 
 from core.channels._choices import ALLOWED_CHANNEL_PLATFORMS
 from core.channels.adapter import (
@@ -62,6 +63,9 @@ class _ReplyDelivery:
         self._stopped = False
         self._tasks: set[asyncio.Task[Any]] = set()
         self._turns: dict[str, set[asyncio.Task[Any]]] = {}
+        self._answer_locks: WeakValueDictionary[tuple[str, str | None], asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self._waiting: dict[asyncio.Task[Any], QueuedRunItem] = {}
 
     def attach(self, transport: ConversationTransport) -> None:
@@ -195,6 +199,36 @@ class _ReplyDelivery:
                 if reply_id is not None:
                     await self._update_pending(self._pending_replies.settle_reply, reply_id)
             return
+        # Order ready Run answers before waiting for a connection or claiming
+        # a send. Unrelated threads and immediate control replies stay independent.
+        key = (reply_plan.platform_target, reply_plan.thread_id)
+        async with (
+            self._answer_locks.setdefault(key, asyncio.Lock())
+            if run_answer
+            else contextlib.nullcontext()
+        ):
+            await self._send_due(
+                reply_ids,
+                reply_plan,
+                text,
+                buttons,
+                run_answer,
+                attempt,
+                recovery_bot_id,
+                reply_origin,
+            )
+
+    async def _send_due(
+        self,
+        reply_ids: tuple[str | None, ...],
+        reply_plan: ReplyPlanFacts,
+        text: str,
+        buttons: list[list[InteractionButton]] | None,
+        run_answer: bool,
+        attempt: int,
+        recovery_bot_id: int | None,
+        reply_origin: RouteFacts | None,
+    ) -> None:
         while True:
             await self.ready_transport(reply_plan.platform_target)
             try:
