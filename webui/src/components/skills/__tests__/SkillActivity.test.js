@@ -185,6 +185,30 @@ it('restores a deletion by archive id even when the name has been reused', async
   ]);
 });
 
+it('distinguishes partial history from empty history and retries without hiding readable changes', async () => {
+  rpc
+    .mockResolvedValueOnce({ groups: [], history_incomplete: true })
+    .mockResolvedValueOnce({
+      groups: [{ ...review, can_undo: false }],
+      history_incomplete: true,
+    })
+    .mockResolvedValueOnce({ groups: [], history_incomplete: false });
+  await render();
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  expect(document.body.textContent).not.toContain(t('skills.activity.empty'));
+  click(button(t('common.retry')));
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain(change.skill),
+  );
+  expect(document.querySelector('[role="alert"]')).not.toBeNull();
+  expect(reviewUndo()).toBeUndefined();
+  click(button(t('common.retry')));
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain(t('skills.activity.empty')),
+  );
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+});
+
 it('rejects a stale read and refreshes only until an active group finishes', async () => {
   vi.useFakeTimers();
   const stale = Promise.withResolvers();

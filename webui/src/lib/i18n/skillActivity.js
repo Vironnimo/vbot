@@ -2,6 +2,7 @@ export const skillActivity = Object.freeze({
   'skills.activity.title': 'Recent activity',
   'skills.activity.empty': 'No Skill changes recorded yet.',
   'skills.activity.error': 'Recent Skill changes could not be loaded.',
+  'skills.activity.incomplete': 'Part of the Skill history could not be read.',
   'skills.activity.more': 'Show {count} recent entries',
   'skills.activity.reflection': 'Reflection',
   'skills.activity.running': 'In progress',
