@@ -73,6 +73,8 @@ The response's first candidate carries the images as `inlineData` parts with an 
 
 Both Codex image decoding and Usage collection use the shared Responses SSE framing and type selection in `core/providers/_responses_stream.py`: a nonempty JSON `type` wins, otherwise use the frame's `event` name.
 
+For Google and OpenCode Zen image replies, normalized Gemini `usageMetadata` takes precedence over parallel `usage` fields. These are measurements of one request, not additive. Keep independent gateway charges, with top-level OpenCode billing taking precedence. The observer applies the same rules before result validation, including on refusals.
+
 ## Generated Files
 
 Image, video and music use `artifacts.py` for preflight and publication. The `task-artifacts` workers serialize writes by destination. Once admitted, publication settles even if the caller cancels (`test_image.py::test_artifact_batch_settles_on_cancel_and_waiting_preflight_is_not_billed`).
