@@ -179,35 +179,61 @@ describe('Skill installation dialog', () => {
     },
   );
 
-  it.each([true, false])(
-    'previews again before retrying a refused replacement (destination exists: %s)',
-    async (exists) => {
+  it.each([
+    ['confirm_replace', true],
+    ['confirm_replace', false],
+    ['candidates', false],
+  ])(
+    'previews again after a refused %s decision (destination exists: %s)',
+    async (operation, exists) => {
       const sha256 = 'b'.repeat(64);
+      const path = operation === 'candidates' ? 'skills/d' : '.';
+      const changed = Object.assign(new Error('changed'), {
+        details: { data: { reason: 'skill_source_changed' } },
+      });
       installSkill
         .mockResolvedValueOnce(result({ name: 'a' }))
         .mockResolvedValueOnce(result({ name: 'c' }))
         .mockResolvedValueOnce(
-          result({ operation: 'confirm_replace', name: 'd' }),
+          result({
+            operation,
+            name: 'd',
+            candidates: [
+              { name: 'other', path: 'skills/other', sha256: 'c'.repeat(64) },
+              { name: 'd', path, sha256: result().sha256 },
+            ],
+          }),
         )
-        .mockRejectedValueOnce(new Error('changed'))
+        .mockRejectedValueOnce(
+          operation === 'candidates' ? changed : new Error('offline'),
+        )
         .mockResolvedValueOnce(
           result({
             operation: 'preview',
             name: 'fresh',
+            package_path: path,
             sha256,
             candidates: [{ exists, unchanged: false }],
           }),
         )
         .mockResolvedValueOnce(result({ name: 'fresh', sha256 }));
       await pickBatch();
-      click(button(t('skills.install.replaceAction')));
+      if (operation === 'candidates') {
+        click(button(t('skills.install.choose')));
+        await settle();
+        click([...document.querySelectorAll('[role="option"]')][1]);
+      } else click(button(t('skills.install.replaceAction')));
       await settle();
+      expect(installSkill.mock.calls.at(-1)[0]).toMatchObject({
+        path,
+        expected_sha256: result().sha256,
+      });
       click(button(t('common.retry')));
       await settle();
       const preview = installSkill.mock.calls.at(-1)[0];
       expect(preview).toMatchObject({
         source: 'C:/skills/d',
-        path: '.',
+        path,
         dry_run: true,
       });
       expect(preview).not.toHaveProperty('replace');
@@ -224,7 +250,7 @@ describe('Skill installation dialog', () => {
       const approved = installSkill.mock.calls.at(-1)[0];
       expect(approved).toMatchObject({
         source: 'C:/skills/d',
-        path: '.',
+        path,
         expected_sha256: sha256,
         expected_incarnation: 'main-stamp',
       });

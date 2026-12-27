@@ -609,6 +609,18 @@ async def test_install_preview_writes_and_refreshes_nothing(tmp_path: Path) -> N
     )
 
     assert result["operation"] == "preview"
+    (source / "extra.txt").write_bytes(b"new content")
+    stale = await rpc_error(
+        state,
+        "skill.install",
+        scope="agent:builder",
+        source=str(source),
+        path=result["package_path"],
+        expected_sha256=result["sha256"],
+        return_choices=True,
+    )
+    assert stale["code"] == "invalid_request"
+    assert stale["data"] == {"reason": "skill_source_changed"}
     assert not state.runtime.agent_skills_dir("builder").exists()
     assert (state.runtime.reload_calls, state.runtime.invalidated) == (0, [])
     assert resource_changes(state) == []

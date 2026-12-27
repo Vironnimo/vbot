@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from core.skills._authoring_types import SkillSourceChangedError
 from core.skills._history import SkillHistory
 from core.skills._packages import (
     INSTALL_RECEIPT,
@@ -166,7 +167,7 @@ def install_package(
     files = packages["" if selected_path == "." else selected_path]
     sha256 = _digest(files)
     if expected_sha256 is not None and sha256 != expected_sha256:
-        raise PackageError(
+        raise SkillSourceChangedError(
             "The source changed since the preview. Check the source again before installing."
         )
     with authoring._write_lock:

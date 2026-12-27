@@ -35,6 +35,10 @@ class SkillAuthoringError(VBotError):
         self.diagnostics: list[str] = list(diagnostics) if diagnostics else [message]
 
 
+class SkillSourceChangedError(SkillAuthoringError):
+    """The incoming package no longer matches its confirmed preview."""
+
+
 class SkillFileExistsError(SkillAuthoringError):
     """A create-only support-file write found an existing target."""
 

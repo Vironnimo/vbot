@@ -63,6 +63,7 @@ from core.skills._authoring_types import (
     SkillProtection,
     SkillRevertConflictError,
     SkillRevertIncompleteError,
+    SkillSourceChangedError,
     SkillWriter,
     SkillWriteResult,
 )
@@ -940,6 +941,7 @@ __all__ = [
     "SkillRevertIncompleteError",
     "SkillRevision",
     "SkillSource",
+    "SkillSourceChangedError",
     "SkillWriteResult",
     "SkillWriter",
     "normalize_skill_file_path",
