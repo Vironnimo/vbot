@@ -171,10 +171,15 @@ def covered_until(job: CronJob) -> datetime:
 
     A watching job's check covers its due time even when it starts no Run.
     """
+    created = _parse_utc_timestamp(job.created_at, field_name="created_at")
+    return max(created, _progress_until(job) or created)
+
+
+def _progress_until(job: CronJob) -> datetime | None:
+    """Coverage recorded after creation, including checks that started no Run."""
     instants = [
         _parse_utc_timestamp(value, field_name=field_name)
         for field_name, value in (
-            ("created_at", job.created_at),
             ("covered_until", job.covered_until),
             ("last_attempt_at", job.last_attempt_at),
             ("last_completed_at", job.last_completed_at),
@@ -182,7 +187,7 @@ def covered_until(job: CronJob) -> datetime:
         )
         if value is not None
     ]
-    return max(instants)
+    return max(instants, default=None)
 
 
 def _owed_interval_fire(job: CronJob, after: datetime, now_utc: datetime) -> OwedFire | None:
@@ -452,6 +457,13 @@ def _project_job_occurrences(
         # A single check covers all skipped ticks including one exactly at retry.
         now_utc = check + timedelta(microseconds=1)
         window_start = max(window_start, now_utc)
+    if future_budget is not None and job.schedule_type in ("interval", "cron"):
+        # A preview may capture the very instant of a completed fire, or a
+        # clock that moved back. Show covered ticks as history without spending
+        # a remaining Run, even when counting ticks before the visible window.
+        progress = _progress_until(job)
+        if progress is not None and progress >= now_utc:
+            now_utc = min(progress, window_end - timedelta.resolution) + timedelta.resolution
     if job.schedule_type == "interval":
         if future_budget is not None and window_start > now_utc:
             assert job.interval_anchor_at is not None and job.interval_seconds is not None
