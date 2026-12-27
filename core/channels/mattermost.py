@@ -187,7 +187,10 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
                 infos = upload.get("file_infos") if isinstance(upload, dict) else None
                 if not isinstance(infos, list) or len(infos) != 1:
                     raise self.invalid_response(write=True)
-                file_ids.append(self._receipt_id(infos[0]))
+                file_id = self._receipt_id(infos[0])
+                if file_id in file_ids:
+                    raise self.invalid_response(write=True)
+                file_ids.append(file_id)
         chunks = self.message_chunks(message) or [""]
         with DeliveryProgress() as progress:
             for index, chunk in enumerate(chunks):
