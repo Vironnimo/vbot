@@ -1002,6 +1002,19 @@ def test_claude_parallel_results_belong_to_their_own_tool_calls(tmp_path: Path) 
     ]
     path.write_text("\n".join(map(json.dumps, calls + results)), encoding="utf-8")
     assert ExternalHistory().show("claude-code", "s", path=str(path))["total"] == 4
+    combined = {
+        **calls[0],
+        "message": {"content": [call["message"]["content"][0] for call in calls]},
+    }
+    second = {**results[1], "parentUuid": "a", "sourceToolAssistantUUID": "a"}
+    transcript = [combined, results[0], second]
+    path.write_text("\n".join(map(json.dumps, transcript)), encoding="utf-8")
+    assert ExternalHistory().show("claude-code", "s", path=str(path))["total"] == 3
+    transcript.append({**results[0], "uuid": "duplicate-result"})
+    path.write_text("\n".join(map(json.dumps, transcript)), encoding="utf-8")
+    with pytest.raises(ExternalHistoryError):
+        ExternalHistory().show("claude-code", "s", path=str(path))
+
     results[0]["message"] = {"content": [{"type": "tool_result", "tool_use_id": "b"}]}
     path.write_text("\n".join(map(json.dumps, calls + results)), encoding="utf-8")
     with pytest.raises(ExternalHistoryError):
