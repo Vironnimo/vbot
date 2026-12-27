@@ -458,10 +458,11 @@ def test_pattern_text_holds_the_logical_lines_printed_after_the_last_input() -> 
     wide = TerminalEmulator(4, 4, scrollback_lines=10)
     wide.feed("abc\x1b[7m界\x1b[m\r\nabc 界")
     assert wide.pattern_text(start_line=None)["text"] == "abc界\nabc 界"
+    assert wide.page(start_line=0, limit=1, ansi=True)["text"] == "abc\x1b[7m \x1b[m"
     wide.resize(8, 4)
     wide.feed("\r\nend")
     assert wide.pattern_text(start_line=None)["text"] == "abc界\nabc 界\nend"
-    assert wide.page(start_line=0, limit=1, ansi=True)["text"] == "abc\x1b[7m \x1b[m"
+    assert wide.page(start_line=0, limit=1, ansi=True)["text"] == "abc\x1b[7m界\x1b[m"
 
 
 def test_only_scrolling_from_the_top_row_of_the_primary_screen_keeps_history() -> None:
@@ -637,6 +638,39 @@ def test_scroll_up_and_down_move_the_region_and_keep_the_cursor() -> None:
 
     emulator.feed("!")
     assert emulator.screen_text() == "\n\nb!"
+
+
+@pytest.mark.parametrize("columns", [40, 47, 48, 49])
+def test_completed_paragraphs_reflow_in_the_main_screen_and_late_viewer(columns: int) -> None:
+    source = TerminalEmulator(80, 10, scrollback_lines=20)
+    text = "Lieferauftrag 0155, Zustellung heute an Tor Nord"
+    source.feed(text + "\r\nFertig\x1b7")
+    source.mark_input()
+    source.resize(columns, 10)
+    wrapped = "\n".join([text[:columns].rstrip(), text[columns:]]) if columns < len(text) else text
+    assert source.observe().screen == wrapped + "\nFertig"
+    assert source.observe().cursor == (3 if columns < len(text) else 2, 7)
+    assert source.pattern_text(start_line=None)["text"] == ""
+    viewer = TerminalEmulator(columns, 10, scrollback_lines=20)
+    viewer.feed(source.ansi_snapshot())
+    assert viewer.observe() == source.observe()
+    for terminal in (source, viewer):
+        terminal.resize(80, 10)
+        assert terminal.observe().screen == text + "\nFertig"
+        terminal.feed("\x1b[H\x1b8!")
+        assert terminal.screen_text() == text + "\nFertig!"
+
+
+def test_width_reflow_at_the_scrollback_boundary_keeps_older_addresses() -> None:
+    source = TerminalEmulator(8, 3, scrollback_lines=10)
+    source.feed("older\r\nabc\x1b[7m界\x1b[mxyz\r\nB\r\nend")
+    original = source.observe()
+    source.resize(4, 3)
+    assert source.page(start_line=0, limit=1)["text"] == "older"
+    assert source.pattern_text(start_line=None)["text"] == "older\nabc界xyz\nB\nend"
+    source.resize(8, 3)
+    assert source.observe() == original
+    assert history(source) == "older"
 
 
 def test_resizing_keeps_tabs_inside_the_viewport_and_extends_the_grid() -> None:

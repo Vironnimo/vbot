@@ -98,6 +98,7 @@ class TerminalEmulator:
             rows,
             self._remember_line,
             self._restore_history,
+            self._remap_input,
             self._cleared,
             self._clear_history,
         )
@@ -482,9 +483,15 @@ class TerminalEmulator:
         for code, color in ((10, colors.foreground), (11, colors.background), (12, colors.cursor)):
             if color is not None:
                 parts.append(f"\x1b]{code};{color}\x1b\\")
-        if self._history:
-            parts.append("\r\n".join(line.content for line in self._history))
-            parts.append("\r\n")
+        for saved in self._history:
+            content = saved.content
+            if saved.wrap_padding:
+                # The following wide glyph supplies its own padding on replay.
+                reset = "\x1b[m" if content.endswith("\x1b[m") else ""
+                content = content.removesuffix(reset).removesuffix(" ") + reset
+            parts.append(content)
+            if not saved.wrapped or (screen.alternate_active and saved is self._history[-1]):
+                parts.append("\r\n")
         if screen.alternate_active:
             if self._history:
                 # Scroll history off the primary viewport before switching buffers.
@@ -496,21 +503,31 @@ class TerminalEmulator:
             parts.append(f"\x1b[?{mode}h")
         if screen.bracketed_paste_enabled and _BRACKETED_PASTE_MODE not in screen.private_modes:
             parts.append(f"\x1b[?{_BRACKETED_PASTE_MODE}h")
+        continues = False
         for row_index in range(self.rows):
-            if row_index:
+            if row_index and not continues:
                 parts.append("\r\n")
             # Padding a row to the old width makes xterm wrap even blank
             # rows when the viewer narrows. Keep only the painted cells.
-            cells = _visible_cells(
-                screen.buffer[row_index], self.columns, conceal=False, strip=True
+            line = screen.buffer[row_index]
+            # Let the viewer wrap a full row itself. An explicit CRLF would
+            # turn a soft break into a permanent paragraph boundary.
+            continues = (
+                not screen.alternate_active
+                and getattr(line, "wrapped", False)
+                and self.columns - 1 in line
+                and row_index + 1 < self.rows
+                and bool(screen.buffer[row_index + 1])
             )
+            cells = _visible_cells(line, self.columns, conceal=False, strip=not continues)
             active_style: tuple[Any, ...] | None = None
             for _column, cell, text in cells:
                 style = _cell_style(cell)
                 if style != active_style:
                     parts.append(_style_sequence(cell))
                     active_style = style
-                parts.append(text)
+                if not (continues and cell.wrap_padding):
+                    parts.append(text)
             if cells and cells[-1][1].bg != "default":
                 # With history, each CRLF can scroll a fresh line into view.
                 # Its unwritten cells must start with the default background.
@@ -615,8 +632,14 @@ class TerminalEmulator:
         self._history_cells.append(copy.copy(line))
         self._next_line += 1
 
-    def _restore_history(self, count: int) -> list[Any]:
-        """Move the newest saved rows back to the screen without renumbering them."""
+    def _restore_history(self, count: int | None) -> list[Any]:
+        """Restore rows, or just the wrapped prefix above the viewport for reflow."""
+        if count is None:
+            count = 0
+            for row in reversed(self._history_cells):
+                if not getattr(row, "wrapped", False):
+                    break
+                count += 1
         restored = [self._history.pop() for _ in range(min(count, len(self._history_cells)))]
         if not restored:
             return []
@@ -625,6 +648,14 @@ class TerminalEmulator:
         cells = [self._history_cells.pop() for _ in restored]
         cells.reverse()
         return cells
+
+    def _remap_input(self, positions: list[int]) -> None:
+        """Keep a wait anchored to its input paragraph when earlier text wraps."""
+        if self._match_start is not None:
+            row, skip = self._match_start
+            index = row - self._next_line
+            if 0 <= index < len(positions):
+                self._match_start = (self._next_line + positions[index], skip)
 
     def _clear_history(self) -> None:
         self._history.clear()

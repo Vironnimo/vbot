@@ -92,6 +92,30 @@ def _render_buffer_line(line: Any, columns: int, *, strip: bool = True) -> str:
     return text.rstrip() if strip else text
 
 
+def _rewrap_line(rows: list[Any], columns: int) -> list[Any]:
+    """Lay one completed logical line out again, retaining cell attributes."""
+    if len(rows) == 1 and max(rows[0], default=-1) < columns:
+        return rows
+    line = type(rows[0])(rows[0].default)
+    result = [line]
+    for row in rows:
+        extent = max(row, default=-1) + 1
+        for _x, cell, text in _visible_cells(row, extent, conceal=False):
+            if cell.wrap_padding:
+                continue
+            wide = _is_wide(text)
+            if len(line) == columns or (wide and len(line) == columns - 1):
+                if len(line) < columns:
+                    line[len(line)] = cell._replace(data=" ", wrap_padding=True)
+                line.wrapped = True
+                line = type(row)(row.default)
+                result.append(line)
+            line[len(line)] = cell if cell.data == text else cell._replace(data=text)
+            if wide:
+                line[len(line)] = cell._replace(data="")
+    return result
+
+
 def _ansi_row(line: Any, columns: int, palette: dict[int, str], *, strip: bool = True) -> str:
     """Render visible glyphs and styled spaces. Every row starts and ends in default SGR."""
     cells = _visible_cells(line, columns, conceal=True, strip=strip)

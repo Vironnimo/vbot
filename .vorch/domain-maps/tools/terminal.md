@@ -107,6 +107,8 @@ Generic terminal bytes cannot reliably distinguish a question, approval request,
 
 ## Transport, rendering, and local operator surface
 
+Width changes reflow completed primary-screen paragraphs above the cursor, not the active input paragraph or the alternate screen. Cells retain styles and wide glyphs; the input marker and cursor follow their paragraphs. Reflow scrolls overflow into bounded history, restoring a wrapped prefix when the paragraph crosses the viewport boundary. Older retained history keeps its line addresses. Snapshots replay soft wraps without inserting hard line breaks, so a reconnected xterm can widen those lines again.
+
 The POSIX read selector is registered on first use and released with the PTY master after in-flight operations end. Terminal activity reads fresh Windows Job PIDs and CPU accounting directly; the full process facts used for command and Desktop status still include process names.
 
 The WebUI sends a connected paste in Unicode-safe chunks. With `input_ack` it waits for each chunk before sending the next, pipelines up to four ordinary input messages, and orders resizes with input. An insertion exceeding the disconnected backlog is refused whole with feedback. Pending xterm imports belong to the tile host that started them, so remounting cannot create an orphan renderer. While xterm loads, each tile buffers contiguous output after its latest snapshot. Exceeding 1,048,576 UTF-16 code units triggers the same snapshot recovery as a stream gap (`terminalsView.test.js`, `TerminalsView.test.js`).
