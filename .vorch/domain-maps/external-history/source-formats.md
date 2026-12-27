@@ -24,7 +24,7 @@ Readers convert numeric epoch values and offset-aware ISO timestamps to UTC. Mis
 
 In JSON transcript headers, a missing, null or empty working directory means unknown. Preserve literal directory strings (including `None`); do not reinterpret the provenance of earlier imports. A Claude Code row with no directory information leaves the last known directory intact.
 
-An invalid Codex response item or damaged Claude Code or OpenClaw message envelope invalidates the transcript even when other turns are readable. JSON and JSONL exports require a consistent Session id across the header, messages and OpenCode parts. A file without a declared Session id uses its stem. OpenClaw's public `session_id` takes precedence over an internal row id.
+An invalid Codex response item or damaged Claude Code or OpenClaw message envelope invalidates the transcript even when other turns are readable. JSON and JSONL exports require a consistent Session id across the header, messages and OpenCode parts. A file without a declared Session id uses its stem. OpenClaw's public `session_id` takes precedence over an internal row id. OpenClaw JSON arrays and objects with `messages` require the same linear path as JSONL, including the Session header's inheritance marker.
 
 Both OpenCode database layouts require their corresponding message and part tables. Parts match the exact Message and Session ids. When a part has no Session key, its Message id must be unique across the database. Conflicting part references require a complete export of the selected conversation.
 

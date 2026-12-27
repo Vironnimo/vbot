@@ -6,6 +6,8 @@ import hashlib
 import io
 import json
 import os
+from collections.abc import Iterable
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +94,8 @@ def read_session(source: str, path: Path) -> ExternalSession:
         _lines(result, data)
     elif isinstance(data, dict) and isinstance(data.get("messages"), list):
         info = data.get("session", data)
+        if source == "openclaw":
+            _require_linear_openclaw(chain(({**info, "type": "session"},), data["messages"]))
         declared_id = _session_id(None, data.get("session_id"), info.get("session_id"))
         # OpenClaw can also carry an internal row id alongside the public id.
         if source != "openclaw" or declared_id is None:
@@ -127,11 +131,13 @@ def read_session(source: str, path: Path) -> ExternalSession:
     return result
 
 
-def _require_linear_openclaw(records: list[dict[str, Any]]) -> None:
+def _require_linear_openclaw(records: Iterable[dict[str, Any]]) -> None:
     """A branched append-only log is not itself the selected conversation."""
     previous: str | None = None
     seen: set[str] = set()
     for row in records:
+        if not isinstance(row, dict):
+            raise ExternalHistoryError("The transcript contains a non-object message.")
         kind = row.get("type")
         if kind == "session":
             ambiguous = bool(row.get("inheritedThrough"))

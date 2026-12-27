@@ -907,6 +907,19 @@ def test_hermes_respects_session_boundaries_and_display_history(
             "message": {"role": "assistant", "content": "alternate"},
         },
         {"type": "leaf", "id": "control", "parentId": "a", "targetId": "u"},
+        {
+            "type": "message",
+            "id": "side",
+            "parentId": "a",
+            "appendMode": "side",
+            "message": {"role": "assistant", "content": "other"},
+        },
+        {
+            "type": "message",
+            "id": "u",
+            "parentId": "a",
+            "message": {"role": "assistant", "content": "duplicate"},
+        },
     ],
 )
 def test_openclaw_branch_logs_require_an_active_path(tmp_path: Path, tail: dict[str, Any]) -> None:
@@ -934,6 +947,13 @@ def test_openclaw_branch_logs_require_an_active_path(tmp_path: Path, tail: dict[
     path.write_text("\n".join(json.dumps(row) for row in [*rows, tail]), encoding="utf-8")
     with pytest.raises(ExternalHistoryError, match="branch navigation"):
         ExternalHistory().read("openclaw", "s", path=str(path))
+    wrapped = tmp_path / "wrapped.json"
+    export = {"session": rows[0], "messages": rows[1:]}
+    wrapped.write_text(json.dumps(export), encoding="utf-8")
+    assert ExternalHistory().show("openclaw", "s", path=str(wrapped))["total"] == 2
+    wrapped.write_text(json.dumps({**export, "messages": [*rows[1:], tail]}), encoding="utf-8")
+    with pytest.raises(ExternalHistoryError, match="branch navigation"):
+        ExternalHistory().read("openclaw", "s", path=str(wrapped), for_import=True)
     database = tmp_path / "source.db"
     with sqlite3.connect(database) as db:
         db.executescript(
