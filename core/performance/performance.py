@@ -150,14 +150,18 @@ class _Sink:
             recording.merge(metric, data)
 
     def set_gauge(self, name: str, value: float, track: str | None) -> None:
-        if not self.metrics.set_gauge(name, value):
-            self.drop()
-            return
-        if track is not None and self.gauge_tracks.get(name) != track:
-            self.gauge_tracks[name] = track
-        recording = self.recording
-        if recording is not None:
-            recording.gauge(name, value, self.gauge_tracks.get(name, RUNTIME_TRACK), perf_counter())
+        # The value and track either seed the next Recording or enter it as a
+        # sample, never both. Serialize both writes with start and detach.
+        with self.lock:
+            if self.metrics.set_gauge(name, value):
+                if track is not None:
+                    self.gauge_tracks[name] = track
+                if self.recording is not None:
+                    self.recording.gauge(
+                        name, value, self.gauge_tracks.get(name, RUNTIME_TRACK), perf_counter()
+                    )
+                return
+        self.drop()
 
     def drop(self) -> None:
         with self.lock:
@@ -165,7 +169,7 @@ class _Sink:
             dropped = self.dropped
             warn = not self.drop_warned
             self.drop_warned = True
-        self.metrics.set_gauge(DROPPED_METRICS_GAUGE, dropped, capped=False)
+            self.metrics.set_gauge(DROPPED_METRICS_GAUGE, dropped, capped=False)
         if warn:
             _LOGGER.warning(
                 "Performance metric name limit reached (limit=%d); new names are dropped",
@@ -577,13 +581,16 @@ class PerformanceService:
         """Start the single active recording on the running Event Loop."""
         _validate_recording_request(label, max_seconds)
         loop = asyncio.get_running_loop()
+        if _SINK.recording is not None:
+            raise RecordingActiveError("A performance recording is already active")
+        reserved = set(self._finishing.values())
+        if self._failed_recording is not None:
+            reserved.add(self._failed_recording.recording_id)
+        # Keep file checks outside the lock shared by all gauge writers.
+        recording_id = new_recording_id(self._recordings_dir, reserved=reserved)
         with _SINK.lock:
             if _SINK.recording is not None:
                 raise RecordingActiveError("A performance recording is already active")
-            reserved = set(self._finishing.values())
-            if self._failed_recording is not None:
-                reserved.add(self._failed_recording.recording_id)
-            recording_id = new_recording_id(self._recordings_dir, reserved=reserved)
             # File checks can take time. Start both clocks only once the id is available.
             started_perf = perf_counter()
             recording = Recording(
@@ -596,10 +603,11 @@ class PerformanceService:
                 started_perf=started_perf,
             )
             _SINK.recording = recording
-            gauge_tracks = dict(_SINK.gauge_tracks)
+            for gauge, value in _SINK.metrics.gauges().items():
+                recording.gauge(
+                    gauge, value, _SINK.gauge_tracks.get(gauge, RUNTIME_TRACK), started_perf
+                )
         self._recording = recording
-        for gauge, value in _SINK.metrics.gauges().items():
-            recording.gauge(gauge, value, gauge_tracks.get(gauge, RUNTIME_TRACK), started_perf)
         self._auto_stop = loop.call_later(max_seconds, self._stop_at_limit, recording)
         _LOGGER.info(
             "Performance recording started (recording=%s max_seconds=%d)",
@@ -725,13 +733,12 @@ class PerformanceService:
         }
 
     def _detach(self, reason: str, expected: Recording | None = None) -> Recording:
-        ended = perf_counter()
         with _SINK.lock:
             recording = _SINK.recording
             if recording is None or (expected is not None and recording is not expected):
                 raise RecordingInactiveError("No performance recording is active")
             _SINK.recording = None
-            recording.close(ended, reason)
+            recording.close(perf_counter(), reason)
         if self._recording is recording:
             self._recording = None
             if self._auto_stop is not None:
