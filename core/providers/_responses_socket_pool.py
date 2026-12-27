@@ -25,11 +25,6 @@ RESPONSES_SOCKET_IDLE_SECONDS = 15 * 60
 calls within seconds to minutes and a user's next turn usually within minutes;
 an hour-old continuation would expire anyway (``RESPONSES_SOCKET_MAX_AGE_SECONDS``)."""
 
-RESPONSES_MAX_OPEN_SOCKETS = 16
-"""Sockets kept open across all Connections. Idle sockets beyond it close, least
-recently used first; a request is never refused, so in-use sockets of
-concurrent Runs may briefly exceed it."""
-
 RESPONSES_MAX_IDLE_SOCKETS_PER_CONVERSATION = 2
 """Idle sockets kept per Session: its Run's and one for a side request (Session
 title, Extension sampling) with other instructions or Tools. Keep the latest
@@ -74,6 +69,7 @@ class _ResponsesWebSocketTransportError(NetworkError):
         events_received: bool,
         handshake_status: int | None = None,
         message_too_big: bool = False,
+        keepalive_timeout: bool = False,
         delivery_uncertain: bool = False,
     ) -> None:
         super().__init__(message)
@@ -81,6 +77,7 @@ class _ResponsesWebSocketTransportError(NetworkError):
         self.delivery_uncertain = delivery_uncertain
         self.handshake_status = handshake_status
         self.message_too_big = message_too_big
+        self.keepalive_timeout = keepalive_timeout
 
 
 @dataclass(eq=False)
@@ -137,8 +134,8 @@ class ResponsesTransports:
 
     Sockets are checked out per request, so two concurrent requests never
     share one; a completed exchange returns its socket with the continuation
-    it established. An idle socket closes after ``idle_seconds``; at most
-    ``max_sockets`` stay open (``RESPONSES_MAX_OPEN_SOCKETS``). Per Connection it
+    it established. Only sockets of the same Session and Connection compete
+    for idle slots. Each expires after ``idle_seconds``. Per Connection it
     remembers WebSocket reconnects and SSE fallback, the smallest message the
     backend closed a socket on as too big, and whether it rejected a
     compressed request body. Correctness never depends on the explicit
@@ -149,12 +146,10 @@ class ResponsesTransports:
         self,
         *,
         idle_seconds: float = RESPONSES_SOCKET_IDLE_SECONDS,
-        max_sockets: int = RESPONSES_MAX_OPEN_SOCKETS,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._idle_seconds = idle_seconds
-        self._max_sockets = max_sockets
         self._clock = clock
         self._sleep = sleep
         self._idle: dict[_SocketKey, list[_PooledSocket]] = {}
@@ -272,21 +267,17 @@ class ResponsesTransports:
     # -- Sockets ----------------------------------------------------------------
 
     def can_preconnect(self, key: _SocketKey) -> bool:
-        """Only speculate for a cold Session with space in the pool."""
+        """Only speculate for a cold Session on a healthy Connection."""
         if key[0] in self._reconnects or not self.websocket_available(key[0]):
             return False
-        self._prune_stale()
-        busy = len(self._opening) + len(self._in_use)
-        return (
-            key not in self._idle and busy + sum(map(len, self._idle.values())) < self._max_sockets
-        )
+        self._prune_stale(key)
+        return key not in self._idle
 
-    def _prune_stale(self) -> None:
+    def _prune_stale(self, key: _SocketKey) -> None:
         now = self._clock()
-        for sockets in list(self._idle.values()):
-            for pooled in list(sockets):
-                if not self._usable(pooled, now):
-                    self._retire(pooled)
+        for pooled in list(self._idle.get(key, ())):
+            if not self._usable(pooled, now):
+                self._retire(pooled)
 
     def _usable(self, pooled: _PooledSocket, now: float) -> bool:
         return (
@@ -396,9 +387,7 @@ class ResponsesTransports:
         handshake: str,
         connect: Callable[[], Awaitable[Any]],
     ) -> _PooledSocket:
-        """Open and check out a new socket, closing idle ones over the limit first."""
-        self._prune_stale()
-        self._evict_idle(self._max_sockets - 1)
+        """Open and check out a new socket for this Session."""
         opening = _OpeningSocket(key)
         self._opening.add(opening)
         try:
@@ -425,7 +414,7 @@ class ResponsesTransports:
             pooled.continuation = None
             await _close_websocket(pooled.websocket)
             return
-        self._prune_stale()
+        self._prune_stale(pooled.key)
         sockets = self._idle.setdefault(pooled.key, [])
         sockets.append(pooled)
         pooled.idle_timer = asyncio.get_running_loop().call_later(
@@ -449,7 +438,6 @@ class ResponsesTransports:
                     ),
                 )
             )
-        self._evict_idle(self._max_sockets)
 
     # -- Closing ----------------------------------------------------------------
 
@@ -515,20 +503,6 @@ class ResponsesTransports:
         pending = {task for task, key in self._closing.items() if matches(key) and not task.done()}
         if pending:
             await asyncio.wait(pending)
-
-    def _evict_idle(self, limit: int) -> None:
-        idle = sorted(
-            (pooled for sockets in self._idle.values() for pooled in sockets),
-            # A preconnect can finish after a real request took the last slot.
-            key=lambda pooled: (
-                pooled.has_chat_continuation(),
-                pooled.continuation is not None,
-                pooled.idle_since,
-            ),
-        )
-        excess = len(self._in_use) + len(idle) - limit
-        for pooled in idle[: max(excess, 0)]:
-            self._retire(pooled)
 
     def _expire(self, pooled: _PooledSocket) -> None:
         pooled.idle_timer = None

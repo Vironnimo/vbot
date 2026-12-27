@@ -18,8 +18,9 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from websockets.exceptions import ConnectionClosedError
 from websockets.extensions.permessage_deflate import PerMessageDeflate
-from websockets.frames import Frame, Opcode
+from websockets.frames import Close, CloseCode, Frame, Opcode
 from websockets.protocol import State
 
 from core.models.models import Capabilities, Model, ModelRegistry, ReasoningCapabilities
@@ -308,6 +309,11 @@ class WebSocketClock:
     async def sleep(self, seconds: float) -> None:
         self.waits.append(seconds)
         self.now += seconds
+
+
+def websocket_ping_timeout() -> ConnectionClosedError:
+    """Local keepalive expired before the peer sent a close frame."""
+    return ConnectionClosedError(None, Close(CloseCode.INTERNAL_ERROR, "keepalive ping timeout"))
 
 
 class FakeCodexWebSocket:

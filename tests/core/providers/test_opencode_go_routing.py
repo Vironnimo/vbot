@@ -29,7 +29,12 @@ from core.providers.wire_observations import WireObservations
 from core.providers.wire_profiles import WireProfiles, bundled_wire_profile_files
 
 from .adapter_test_support import request_json
-from .openai_test_support import FakeCodexWebSocket, FakeCodexWebSocketConnector, WebSocketClock
+from .openai_test_support import (
+    FakeCodexWebSocket,
+    FakeCodexWebSocketConnector,
+    WebSocketClock,
+    websocket_ping_timeout,
+)
 from .opencode_go_test_support import (
     API_KEY,
     CHAT_MODEL,
@@ -868,7 +873,7 @@ async def test_go_responses_http_fallback_only_for_known_non_delivery(
     failure: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     event = {"type": "error", "status": 429, "error": {"code": "GoUsageLimitError"}}
-    socket = FakeCodexWebSocket([[event if failure == "exhausted" else OSError("closed")]])
+    socket = FakeCodexWebSocket([[event if failure == "exhausted" else websocket_ping_timeout()]])
     if failure == "started":
         socket = FakeCodexWebSocket(
             [
