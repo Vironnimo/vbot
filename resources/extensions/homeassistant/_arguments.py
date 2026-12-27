@@ -26,7 +26,7 @@ ENTITY_ID_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z0-9_]+$")
 # Service targets other than entities travel as service data.
 TARGET_FIELDS = ("area_id", "device_id", "floor_id", "label_id")
 _MISPLACED_TARGETS = frozenset(
-    {"area", "room", "floor", "device", "roomid", *map(spelling, TARGET_FIELDS)}
+    {"area", "room", "floor", "device", "label", "roomid", *map(spelling, TARGET_FIELDS)}
 )
 
 _LIST_ENTITIES_ALIASES = {
