@@ -55,6 +55,9 @@ class MailboxConnection(Protocol):
     def fetch(self, uid: int) -> tuple[bytes, bool]:
         """Return one mail of the selected folder and whether only its header was read."""
 
+    def fetch_headers(self, uid: int) -> bytes:
+        """Fetch the headers independently of an inconsistent full message."""
+
     def idle(self, seconds: float) -> None:
         """Wait in IDLE until the selected folder changes or ``seconds`` pass."""
 
@@ -93,6 +96,10 @@ def quote_folder(folder: str) -> str:
 
 class IdleRejectedError(Exception):
     """The server explicitly refused the IDLE command on this connection."""
+
+
+class IncompleteFetchError(Exception):
+    """The full message was shorter than the size reported for this UID."""
 
 
 class ImapMailbox:
@@ -182,16 +189,34 @@ class ImapMailbox:
                 and int(match[1]) == uid
                 and (size_match := _SIZE_VALUE.search(item))
             ):
-                header_only = int(size_match[1]) > MAIL_FETCH_MAX_BYTES
+                size = int(size_match[1])
                 break
         else:
             raise ChannelError("IMAP fetch returned no message size", retryable=True)
+        if size > MAIL_FETCH_MAX_BYTES:
+            return self.fetch_headers(uid), True
+        body = self._fetch_section(uid, header_only=False)
+        if body is None:
+            return b"", False
+        if len(body) < size:
+            raise IncompleteFetchError
+        if len(body) > MAIL_FETCH_MAX_BYTES:
+            return self.fetch_headers(uid), True
+        return body, False
+
+    def fetch_headers(self, uid: int) -> bytes:
+        header = self._fetch_section(uid, header_only=True)
+        if header == b"" or (header is not None and len(header) > MAIL_FETCH_MAX_BYTES):
+            raise ChannelError("IMAP fetch returned invalid headers", retryable=True)
+        return header or b""
+
+    def _fetch_section(self, uid: int, *, header_only: bool) -> bytes | None:
         section = "(BODY.PEEK[HEADER])" if header_only else "(BODY.PEEK[])"
         typ, data = self._client.uid("FETCH", str(uid), section)
         if typ != "OK":
             raise ChannelError("IMAP fetch failed", retryable=True)
         if data == [None]:
-            return b"", False
+            return None
         for index, item in enumerate(data):
             if isinstance(item, tuple) and len(item) == 2:
                 metadata, body = item
@@ -214,7 +239,7 @@ class ImapMailbox:
                 continue
             match = _FETCH_UID.search(metadata)
             if match and int(match[1]) == uid and bool(section_match[1]) == header_only:
-                return body, header_only
+                return body
         raise ChannelError("IMAP fetch failed", retryable=True)
 
     def idle(self, seconds: float) -> None:

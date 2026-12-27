@@ -37,6 +37,7 @@ from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
 from core.channels.email import EmailChannelAdapter
 from core.channels.engine import ChannelConversationEngine
 from core.channels.mail import (
+    INCOMPLETE_MAIL_TEXT,
     InboundMail,
     MailAttachment,
     MailboxAccount,
@@ -141,6 +142,9 @@ class FakeMailbox:
 
     def fetch(self, uid: int) -> tuple[bytes, bool]:
         return self.folders[self.selected].mails.get(uid, b""), False
+
+    def fetch_headers(self, uid: int) -> bytes:
+        return self.folders[self.selected].mails[uid].partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
 
     def idle(self, seconds: float) -> None:
         self.idling.set()
@@ -1428,6 +1432,60 @@ def test_imap_mailbox_reads_without_changing_the_mailbox(monkeypatch: pytest.Mon
     FakeImapClient.last.size = 11
     FakeImapClient.last.body = [rb'7 (BODY[] "UID 9 \"yes\"" UID 7)']
     assert mailbox.fetch(7) == (b'UID 9 "yes"', False)
+    FakeImapClient.last.size = 0
+    FakeImapClient.last.body = [b'7 (UID 7 BODY[] "")']
+    assert mailbox.fetch(7) == (b"", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("imap_client")
+@pytest.mark.parametrize("failure", ["quoted-empty", "literal-empty", "prefix", "persistent"])
+async def test_inconsistent_imap_fetch_retries_before_admitting_mail(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    transport = ImapMailbox(_SETTINGS, "secret")
+    mail = make_mail(text="Monday noon.\nMeeting point: North.")
+    uid = harness.inbox.add(mail)
+    harness.inbox.add(make_mail(message_id="<next@example.com>"))
+    attempts = 0
+
+    def fetch(command: str, target: str, section: str) -> tuple[str, list[Any]]:
+        nonlocal attempts
+        raw = harness.inbox.mails[int(target)]
+        prefix = f"1 (UID {target} ".encode()
+        if section == "(RFC822.SIZE)":
+            return "OK", [prefix + b"RFC822.SIZE %d)" % len(raw)]
+        if section == "(BODY.PEEK[HEADER])":
+            assert failure == "persistent" and attempts == 3
+            header = raw.partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
+            return "OK", [(prefix + b"BODY[HEADER] {%d}" % len(header), header), b")"]
+        assert section == "(BODY.PEEK[])"
+        if int(target) == uid:
+            attempts += 1
+            if attempts < 3 or failure == "persistent":
+                if failure == "quoted-empty":
+                    return "OK", [prefix + b'BODY[] "")']
+                raw = b"" if failure == "literal-empty" else raw.split(b"Meeting point")[0]
+        return "OK", [(prefix + b"BODY[] {%d}" % len(raw), raw), b")"]
+
+    monkeypatch.setattr(FakeImapClient.last, "uid", fetch)
+    monkeypatch.setattr(harness.mailbox, "fetch", transport.fetch)
+    monkeypatch.setattr(harness.mailbox, "fetch_headers", transport.fetch_headers)
+    for delay in email_module.RETRY_SECONDS[:2]:
+        await harness.clock.tick()
+        assert harness.clock.delays[-1] == delay
+        assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, uid - 1)
+        assert not harness.engine.inbound
+    await harness.clock.tick()
+    await harness.clock.tick()
+    assert attempts == 3
+    first, second = harness.engine.inbound
+    expected = (
+        INCOMPLETE_MAIL_TEXT if failure == "persistent" else "Monday noon.\nMeeting point: North."
+    )
+    assert first[1] == f"Subject: Plan\n\n{expected}"
+    assert second[0].message_id == "<next@example.com>"
+    assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, uid + 1)
 
 
 @pytest.mark.usefixtures("imap_client")

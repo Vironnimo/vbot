@@ -23,3 +23,10 @@ The Run note of a reserved Run-button tap (`_format_interaction_note` in `_conve
 | `Tool access denied for this group request.` | Identifies the request's group authority as the refusal, including a revoked admin and a policy changed after ingress; calling every refusal a current member role was inaccurate after a role grant. |
 | `Allowed by group access: <Tool names>.` | Names the visible registered Tools within both the admitted and live group ceilings so the Agent can choose permitted work. The app name covers its deferred actions without listing hidden registry names. Agent permissions still apply. |
 | `No Tools are allowed by group access.` | Makes an empty intersection explicit instead of suggesting a different Tool call when the request has no permitted task Tools. |
+
+## Header-only mail
+
+| Text | Reason |
+|---|---|
+| `(This mail is larger than 50 MB; vBot read only its headers.)` | Both conversation and Automation receive a header-only notice rather than an apparently empty mail when the fetch limit applies. |
+| `(The mail server repeatedly returned less data than announced. Only the headers are available.)` | Distinguishes inconsistent IMAP sizes from the size limit. The Agent cannot rely on partial text or attachments, and the server's size can be an estimate. |
