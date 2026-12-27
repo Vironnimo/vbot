@@ -686,15 +686,20 @@ async def test_google_request_carries_prompt_sources_and_image_config(
     assert request.headers["x-goog-api-key"] == "google-test-key"
 
 
+@pytest.mark.parametrize("native_cache", [None, 0])
 @respx.mock
 @pytest.mark.asyncio
-async def test_google_returns_the_final_images_and_records_token_usage() -> None:
+async def test_google_returns_the_final_images_and_records_token_usage(
+    native_cache: int | None,
+) -> None:
     usage_metadata = {
         "promptTokenCount": 12,
         "candidatesTokenCount": 1290,
         "thoughtsTokenCount": 300,
         "totalTokenCount": 1602,
     }
+    if native_cache is not None:
+        usage_metadata["cachedContentTokenCount"] = native_cache
     respx.post(GOOGLE_GENERATE_URL).mock(
         return_value=httpx.Response(
             200,
@@ -705,7 +710,12 @@ async def test_google_returns_the_final_images_and_records_token_usage() -> None
                 _inline_image(b"final-png", "IMAGE/PNG", thoughtSignature="c2ln"),
                 _inline_image(b"final-jpeg", "Image/Jpeg"),
                 usageMetadata=usage_metadata,
-                usage={"cost": 0.008, "opencode": {"list_cost": 0.01}, "input_tokens": 99},
+                usage={
+                    "cost": 0.008,
+                    "opencode": {"list_cost": 0.01},
+                    "input_tokens": 99,
+                    "cache_read_tokens": 11,
+                },
                 modelVersion=_GOOGLE_MODEL,
             ),
         )
@@ -725,6 +735,7 @@ async def test_google_returns_the_final_images_and_records_token_usage() -> None
     assert result.usage is not None
     assert (result.usage["input_tokens"], result.usage["reasoning_tokens"]) == (12, 300)
     assert result.usage["output_tokens"] == 1590
+    assert result.usage["cache_read_tokens"] == (11 if native_cache is None else native_cache)
     assert result.usage["reported_cost_usd"] == 0.008
     assert result.usage["cost"]["list_cost_usd"] == 0.01
     assert "inlineData" not in json.dumps(result.raw)
