@@ -275,11 +275,28 @@ class SubAgentActivity:
         self._open = True
         _WRITER.hand_off(partial(self._hold_lease, run.id), limit=_NO_LIMIT)
         assistant_open = False
-        assistant_streamed = False
+        first_event = True
+        replay_tail: list[str] | None = None
         outcome: tuple[str, str] | None = None
+
+        def close_assistant(final: str | None = None) -> None:
+            nonlocal assistant_open, replay_tail
+            if assistant_open:
+                if replay_tail is not None:
+                    self._write(final or "".join(replay_tail), kept=True)
+                self._write(_SECTION_END, kept=True)
+            assistant_open = False
+            replay_tail = None
+
         try:
             self._write(_status_text(_utc_timestamp(), "running", run_id=run.id), kept=True)
             async for event in run.subscribe():
+                if first_event:
+                    first_event = False
+                    if event.sequence > 1:
+                        # The replay window may start inside an Assistant message.
+                        # Keep its suffix only as a fallback until finalization.
+                        replay_tail = []
                 if event.type == ASSISTANT_OUTPUT_DELTA_EVENT:
                     delta = event.payload.get("content_delta")
                     if not isinstance(delta, str) or not delta:
@@ -287,37 +304,31 @@ class SubAgentActivity:
                     if not assistant_open:
                         self._write(_heading(event.timestamp, "Assistant"), kept=True)
                         assistant_open = True
-                    self._write(delta, kept=False)
-                    assistant_streamed = True
+                    if replay_tail is not None:
+                        replay_tail.append(delta)
+                    else:
+                        self._write(delta, kept=False)
                     continue
 
                 if event.type == ASSISTANT_OUTPUT_EVENT:
                     message = event.payload.get("message")
                     content = message.get("content") if isinstance(message, dict) else None
-                    if assistant_open and assistant_streamed:
-                        self._write(_SECTION_END, kept=True)
-                    elif isinstance(content, str) and content:
+                    if not assistant_open and isinstance(content, str) and content:
                         self._write(
                             _heading(event.timestamp, "Assistant") + content + _SECTION_END,
                             kept=True,
                         )
-                    assistant_open = False
-                    assistant_streamed = False
+                    close_assistant(content if isinstance(content, str) else None)
                     continue
 
                 if event.type in (TOOL_CALL_STARTED_EVENT, TOOL_CALL_RESULT_EVENT):
-                    if assistant_open:
-                        self._write(_SECTION_END, kept=True)
-                        assistant_open = False
-                        assistant_streamed = False
+                    close_assistant()
                     self._write(_tool_text(event), kept=True)
                     continue
 
                 terminal_status = _terminal_status(event)
                 if terminal_status is not None:
-                    if assistant_open:
-                        self._write(_SECTION_END, kept=True)
-                        assistant_open = False
+                    close_assistant()
                     outcome = (event.timestamp, terminal_status)
 
             if outcome is None:
@@ -327,8 +338,7 @@ class SubAgentActivity:
                 _LOGGER.warning(
                     "Sub-agent activity missed Run events (run=%s path=%s)", run.id, self.path
                 )
-                if assistant_open:
-                    self._write(_SECTION_END, kept=True)
+                close_assistant()
                 self._write(_MISSING_ACTIVITY_NOTE, kept=True)
                 await _run_ended(run)
                 outcome = (run.updated_at, run.status.value)

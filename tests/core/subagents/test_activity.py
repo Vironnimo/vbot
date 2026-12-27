@@ -145,6 +145,29 @@ async def test_activity_streams_assistant_and_safe_tool_summary_without_duplicat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("finalized", [True, False])
+async def test_late_watcher_uses_the_complete_message_instead_of_a_replayed_suffix(
+    tmp_path: Path, finalized: bool
+) -> None:
+    activity = await _create(tmp_path)
+    run = _child_run(event_retention_limit=3)
+    for part in ("First ", "then ", "the ", "rest"):
+        run.emit(ASSISTANT_OUTPUT_DELTA_EVENT, {"content_delta": part})
+    activity.follow(run)
+    await _turns()
+    if finalized:
+        message = ChatMessage.assistant(model="test", content="First then the rest")
+        run.emit(ASSISTANT_OUTPUT_EVENT, {"message": message.to_dict()})
+        run.mark_completed(message)
+    else:
+        run.mark_cancelled()
+
+    text = await _written(activity)
+    assert text.count("then the rest") == 1
+    assert ("First then the rest" in text) is finalized
+
+
+@pytest.mark.asyncio
 async def test_activity_copies_non_streaming_assistant_output_and_failed_tool_state(
     tmp_path: Path,
 ) -> None:
