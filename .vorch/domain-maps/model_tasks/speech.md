@@ -495,7 +495,11 @@ kept; others convert) with no prompt. Options map to
 and vocabulary together with word timestamps or speaker labels, so those two win and the
 others are dropped (Google answers HTTP 400 otherwise, live 2026-11-17). The answer's parts each hold an `audioTranscription.text` utterance
 (joined by newlines); with word times or speaker labels each becomes a segment
-`{text, start, end, speaker, words}` with offsets in seconds. A part's own text can supply
+`{text, start, end, speaker, words}` with offsets in seconds. Keep words in reported
+order and span the earliest valid start through the latest valid end, even for
+overlapping or out-of-order timings. A completed candidate requires `content.parts`
+to be a list of objects. A missing or malformed list or a non-object entry leaves
+the outcome unknown without replay, not successful silence. A part's own text can supply
 a missing or unusable utterance. Recognized words without either text make the transcript
 incomplete, even after valid utterances. Report an unknown outcome without replay. An
 empty part without recognized words is valid silence. Malformed optional word timings

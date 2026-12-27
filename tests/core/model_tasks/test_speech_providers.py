@@ -735,7 +735,7 @@ async def test_streamed_tts_plays_before_provider_completion_and_closes_without_
                 "diarize": False,
             },
             {"languageCodes": ["de-DE"], "mode": "SMART", "customVocabulary": ["vBot", "Gemini"]},
-            [{"audioTranscription": {"text": "Hallo vBot."}}],
+            [{"thoughtSignature": "abc"}, {"audioTranscription": {"text": "Hallo vBot."}}],
             "Hallo vBot.",
             [],
             id="smart-vocabulary",
@@ -757,9 +757,9 @@ async def test_streamed_tts_plays_before_provider_completion_and_closes_without_
                         "text": "Hello, vBot.",
                         "speakerLabel": "spk:0",
                         "words": [
-                            {"word": "Hello,", "startOffset": "0.300s", "endOffset": "0.800s"},
+                            {"word": "Hello,", "startOffset": "1s", "endOffset": "1.800s"},
                             {"word": "invalid", "startOffset": "NaNs", "endOffset": "1s"},
-                            {"word": "vBot.", "startOffset": "1s", "endOffset": "2.300s"},
+                            {"word": "vBot.", "startOffset": "0.300s", "endOffset": "1.500s"},
                         ],
                     },
                 },
@@ -770,11 +770,11 @@ async def test_streamed_tts_plays_before_provider_completion_and_closes_without_
                 {
                     "text": "Hello, vBot.",
                     "start": 0.3,
-                    "end": 2.3,
+                    "end": 1.8,
                     "speaker": "spk:0",
                     "words": [
-                        {"word": "Hello,", "start": 0.3, "end": 0.8},
-                        {"word": "vBot.", "start": 1.0, "end": 2.3},
+                        {"word": "Hello,", "start": 1.0, "end": 1.8},
+                        {"word": "vBot.", "start": 0.3, "end": 1.5},
                     ],
                 },
                 {"text": "Hi.", "speaker": "spk:1"},
@@ -853,25 +853,40 @@ async def test_google_transcription_sends_inline_audio_and_reads_transcription_p
     assert observer.finish.await_args.kwargs["usage"] == usage
 
 
+_PRIVATE_WORDS = [{"word": "private", "startOffset": "0s", "endOffset": "1s"}]
+
+
 @pytest.mark.parametrize(
-    "prefix,fields",
+    "candidate",
     [
-        ([], {}),
-        ([{"audioTranscription": {"text": "First."}}], {"text": None}),
-        ([], {"text": 1}),
+        {},
+        {"content": None},
+        {"content": "private"},
+        {"content": {}},
+        {"content": {"parts": "private"}},
+        {"content": {"parts": {"audioTranscription": {"text": "private"}}}},
+        {"content": {"parts": [{"audioTranscription": {"text": "First."}}, "private"]}},
+        {"content": {"parts": [{"audioTranscription": {"words": _PRIVATE_WORDS}}]}},
+        {
+            "content": {
+                "parts": [
+                    {"audioTranscription": {"text": "First."}},
+                    {"audioTranscription": {"text": None, "words": _PRIVATE_WORDS}},
+                ]
+            }
+        },
+        {"content": {"parts": [{"audioTranscription": {"text": 1, "words": _PRIVATE_WORDS}}]}},
     ],
 )
 @pytest.mark.asyncio
 @respx.mock
-async def test_google_transcription_rejects_words_without_utterance_text(
-    prefix: list[dict[str, Any]], fields: dict[str, Any]
+async def test_google_transcription_rejects_unreadable_or_incomplete_results(
+    candidate: dict[str, Any],
 ) -> None:
-    words = [{"word": "private", "startOffset": "0s", "endOffset": "1s"}]
-    parts = [*prefix, {"audioTranscription": {**fields, "words": words}}]
     route = respx.post(f"{GOOGLE_BASE}/models/gemini-3.5-transcribe:generateContent").respond(
         200,
         json={
-            "candidates": [{"content": {"parts": parts}, "finishReason": "STOP"}],
+            "candidates": [{**candidate, "finishReason": "STOP"}],
             "usageMetadata": {"promptTokenCount": 130, "candidatesTokenCount": 12},
         },
     )
