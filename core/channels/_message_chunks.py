@@ -23,7 +23,8 @@ if TYPE_CHECKING:
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 _BREAK_SPACE = re.compile(r"[^\S\u00a0\u2007\u202f]")
 _ORDERED_ITEM = re.compile(r"^( {0,3})([0-9]{1,9})([.)])(?=[ \t]|$)")
-_QUOTE_MARKER = re.compile(r" {0,3}>[ \t]?")
+# A quote can start inside a list item, including nested bullet/number pairs.
+_QUOTE_MARKER = re.compile(r" {0,3}(?:(?:[0-9]{1,9}[.)]|[-+*])[ \t]{1,4}+)*>[ \t]?")
 
 
 @dataclass(frozen=True)
@@ -109,8 +110,7 @@ def _quote_lines(message: str, tokens: list[Token]) -> list[tuple[int, int]]:
     return lines
 
 
-def _quote_prefix(lines: list[tuple[int, int]], rest: str) -> tuple[str, int]:
-    position = -len(rest)
+def _quote_prefix(lines: list[tuple[int, int]], rest: str, position: int) -> tuple[str, int]:
     index = bisect_right(lines, position, key=lambda line: line[0]) - 1
     if index < 0:
         return "", 0
@@ -168,17 +168,19 @@ def split_message(
         if block_quotes and ">" in message:
             quotes = _quote_lines(message, tokens)
     rest = message
+    source_position = -len(message)
     fence: _Fence | None = None
     while rest:
         prefix = f"{fence.opener}\n" if fence is not None else ""
         quote_end = 0
         if quotes and fence is None:
-            quote, quote_end = _quote_prefix(quotes, rest)
+            quote, quote_end = _quote_prefix(quotes, rest, source_position)
             # A cut at trailing whitespace can leave just the line ending.
             # An empty quote marker there would end the quoted paragraph
             # before its unmarked continuation on the next line.
             if quote and (newline := re.match(r"[ \t]*(?:\r\n?|\n)", rest)):
                 rest = rest[newline.end() :]
+                source_position = -len(rest)
                 continue
             if measure(quote) + measure(rest[0]) <= limit:
                 prefix = quote
@@ -188,6 +190,7 @@ def split_message(
             budget, selected, skip = fit_references(refs, rest, budget, measure)
             if skip:
                 rest = rest[skip:].lstrip("\r\n")
+                source_position = -len(rest)
                 continue
         # A longer suffix cannot fit in UTF-16. Avoid encoding it on every cut.
         if (measure is not utf16_length or len(rest) <= budget) and measure(rest) <= budget:
@@ -228,6 +231,9 @@ def split_message(
                     chunk = ""
         if definitions:
             chunk = "".join(definitions) + "\n" + chunk
+        # The regenerated ordinal may be wider than the source (9 -> 10).
+        # Locate the new line in the original quote map before replacing it.
+        source_position = -len(tail)
         rest = _ORDERED_ITEM.sub(marker, tail, count=1) if marker else tail
         _append(chunks, chunk)
     return chunks
