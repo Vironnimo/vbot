@@ -408,9 +408,7 @@ class EmailSettings:
             smtp_security=str(
                 payload.get("smtp_security") or ("ssl" if smtp_port == 465 else "starttls")
             ),
-            folders=tuple(
-                folder.strip() for folder in payload.get("folders") or _DEFAULT_EMAIL_FOLDERS
-            ),
+            folders=tuple(payload.get("folders") or _DEFAULT_EMAIL_FOLDERS),
             require_sender_authentication=bool(payload.get("require_sender_authentication", True)),
             trusted_authserv_ids=tuple(
                 dict.fromkeys(

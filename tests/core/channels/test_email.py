@@ -719,6 +719,26 @@ async def test_watermark_holds_a_mail_until_its_triggers_take_it(harness: Harnes
 
 
 @pytest.mark.asyncio
+async def test_imap_folders_with_edge_spaces_have_independent_cursors(harness: Harness) -> None:
+    for name in ("Team", "Team ", " Team"):
+        harness.mailbox.folders[name] = FakeFolder()
+    harness.adapter._settings = EmailSettings.from_dict(
+        _SETTINGS.updated({"folders": ["Team ", " Team"]})
+    )
+    await harness.clock.tick()
+    for index, name in enumerate(("Team", "Team ", " Team")):
+        harness.mailbox.folders[name].add(make_mail(message_id=f"<{index}@example.com>"))
+    await harness.clock.tick()
+    assert [facts.message_id for facts, _, _ in harness.engine.inbound] == [
+        "<1@example.com>",
+        "<2@example.com>",
+    ]
+    assert harness.state.email.watermark(_CHANNEL, "Team") is None
+    for name in ("Team ", " Team"):
+        assert harness.state.email.watermark(_CHANNEL, name) == MailboxWatermark(_ACCOUNT, 1, 1)
+
+
+@pytest.mark.asyncio
 async def test_inbox_aliases_share_a_cursor_and_receipts_on_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
