@@ -785,11 +785,11 @@ class StorageManager:
     def seed_agent_block_layout(
         self,
         agent_id: str,
-        default_layout: Sequence[LayoutEntry],
+        default_layout: Sequence[LayoutEntry] | None = None,
         *,
         overwrite: bool = False,
     ) -> Path | None:
-        """Seed an agent scope's block layout from the current default layout."""
+        """Seed from explicit entries or strictly read the effective default if needed."""
 
         return self._prompt_blocks.seed_agent_layout(agent_id, default_layout, overwrite=overwrite)
 

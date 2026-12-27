@@ -178,6 +178,9 @@ def test_unreadable_layout_falls_back(
     monkeypatch.setattr(Path, "read_text", fail_read)
     assert store.read_layout(None) == []
     assert any(record.levelname == "WARNING" for record in caplog.records)
+    with pytest.raises(StorageError):
+        store.seed_agent_layout("assistant")
+    assert not store.layout_path("assistant").exists()
 
 
 def test_prune_layout_drops_inert_entries_and_keeps_live_order_and_flags(tmp_path: Path) -> None:
