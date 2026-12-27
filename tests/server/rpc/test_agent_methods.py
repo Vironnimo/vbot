@@ -26,7 +26,7 @@ from core.runtime._new_tools import attach_known_tools
 from core.secrets.agent_secrets import SecretMasker
 from core.sessions import ChatSessionManager
 from core.settings.agent_defaults import SHIPPED_AGENT_TOOLS
-from core.storage import StorageError, StorageManager
+from core.storage import StorageManager
 from core.tools import ToolRegistry
 from core.tools.known_tools import KnownTools
 from core.tools.tool_loading import DEFAULT_ALWAYS_LOADED_TOOLS
@@ -896,13 +896,13 @@ async def test_agent_creation_can_retry_after_prompt_seeding_fails(
     storage = state.runtime.storage
     scope = storage.agent_prompts_dir("writer")
 
-    def fail_layout(*_args: Any) -> None:
-        assert (scope / "runtime.md").is_file()
+    def fail_fragment(*_args: Any, **_kwargs: Any) -> None:
+        assert (scope / "layout.json").is_file()
         assert not (scope.parent / "agent.json").exists()
-        raise StorageError("disk full")
+        raise OSError("disk full")
 
     with monkeypatch.context() as patch:
-        patch.setattr(storage, "seed_agent_block_layout", fail_layout)
+        patch.setattr("core.storage.prompt_fragments.atomic_write_bytes", fail_fragment)
         error = await rpc_error(
             state, "agent.create", id="writer", custom_system_prompt_enabled=True
         )
@@ -943,6 +943,16 @@ async def test_enabling_a_custom_prompt_seeds_the_agent_from_the_effective_defau
 ) -> None:
     state = make_state(tmp_path, StubAdapter())
     storage = state.runtime.storage
+    _write_prompt_copy(storage.prompts_dir, "stale default")
+    # Both a late fragment read and a layout read can fail after reading runtime.md.
+    broken = storage.prompts_dir / ("layout.json" if default_layout_saved else "skills.md")
+    broken.write_bytes(b"\xff")
+    error = await rpc_error(state, "agent.update", id="coder", custom_system_prompt_enabled=True)
+    assert error["code"] == "domain_error"
+    assert not state.runtime.agents.get("coder").custom_system_prompt_enabled
+    assert not list(storage.agent_prompts_dir("coder").glob("*"))
+    broken.unlink()
+
     _write_prompt_copy(storage.prompts_dir, "custom default runtime")
     default_layout = [
         LayoutEntry(id="core:intro", enabled=True, source="core"),
@@ -972,7 +982,9 @@ async def test_reenabling_a_custom_prompt_preserves_the_agent_customizations(
     _write_prompt_copy(storage.agent_prompts_dir("coder"), "agent custom")
     storage.write_block_layout("coder", customized)
     state.runtime.agents.update("coder", custom_system_prompt_enabled=False)
-    _write_prompt_copy(storage.prompts_dir, "custom default runtime")
+    # Sources for already customized files need not be readable.
+    (storage.prompts_dir / "runtime.md").write_bytes(b"\xff")
+    (storage.prompts_dir / "layout.json").write_bytes(b"invalid layout")
 
     await rpc_result(state, "agent.update", id="coder", custom_system_prompt_enabled=True)
 

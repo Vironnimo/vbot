@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import replace
-from functools import partial
 from typing import Any
 
 from core.agents import AgentPlacement, AgentStore, SoulFile
@@ -260,7 +259,7 @@ def _create_agent_record(state: Any, params: JsonObject) -> JsonObject:
         name = changes.pop("name", None)
         _ensure_agent_model_connections(state, changes)
         state.runtime.agents.create(
-            agent_id, name, seed_custom_prompt=partial(_seed_agent_custom_prompt, state), **changes
+            agent_id, name, seed_custom_prompt=state.runtime.storage.seed_agent_prompt, **changes
         )
         agent = state.runtime.agents.get(agent_id)
         observe_configuration(state)
@@ -324,7 +323,7 @@ def _update_agent_record(state: Any, params: JsonObject) -> tuple[JsonObject, li
             changes.get("custom_system_prompt_enabled") is True
             and not previous_agent.custom_system_prompt_enabled
         ):
-            _seed_agent_custom_prompt(state, agent_id)
+            state.runtime.storage.seed_agent_prompt(agent_id)
         update_result = state.runtime.agents.update_with_metadata(
             agent_id,
             copy_workspace_identity_files=copy_workspace_identity_files,
@@ -578,23 +577,6 @@ async def _rename_agent(state: Any, params: JsonObject) -> JsonObject:
     if result.automation_ids:
         publish_resource_changed(state, RESOURCE_KIND_CRON)
     return response
-
-
-def _seed_agent_custom_prompt(state: Any, agent_id: str) -> None:
-    """Seed an agent's prompt scope when its custom System Prompt is just enabled.
-
-    Both halves of the System Prompt move into the agent's scope together (D4):
-    the editable text fragments and the block layout, each seeded from the current
-    effective default scope and independent afterwards. The effective default
-    layout is the saved default-scope layout, falling back to the bundled default
-    when the default scope owns none. Both seeds preserve an existing agent file,
-    so re-enabling never clobbers an already-customized agent scope; text overrides
-    are intentionally not copied — the agent inherits block text until it overrides.
-    """
-
-    storage = state.runtime.storage
-    storage.copy_agent_prompt_fragments(agent_id)
-    storage.seed_agent_block_layout(agent_id)
 
 
 async def _delete_agent(state: Any, params: JsonObject) -> JsonObject:
