@@ -1324,7 +1324,7 @@ export default Object.freeze({
   'settings.channels.email.smtp_security.starttls': 'STARTTLS',
   'settings.channels.email.folders': 'Folders',
   'settings.channels.email.folders.description':
-    'Folders to watch, separated by commas. Watching leaves messages unchanged.',
+    'Enter one folder per line. Spaces and commas are part of the name. Leave empty to watch INBOX. Watching leaves messages unchanged.',
   'settings.channels.email.mailbox_access': 'Full mailbox access',
   'settings.channels.email.mailbox_access.description':
     'Lets the assigned Agent read, send and delete mail in all folders with Himalaya. Local shell commands requesting access receive the passwords for all mailboxes granted to this Agent. Enable only for a trusted Agent.',

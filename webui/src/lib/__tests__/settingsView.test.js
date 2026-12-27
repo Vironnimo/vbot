@@ -855,7 +855,14 @@ describe('channels', () => {
       smtp_host: 'smtp.example.com',
       smtp_port: 465,
       smtp_security: 'ssl',
-      folders: ['INBOX', 'Invoices'],
+      folders: [
+        'INBOX',
+        'Team ',
+        'Team',
+        ' Team',
+        'Team\u00a0',
+        'Invoices, paid',
+      ],
       require_sender_authentication: true,
       trusted_authserv_ids: ['mx.example.com'],
     };
@@ -878,7 +885,7 @@ describe('channels', () => {
       email_username: '',
       smtp_port: '465',
       smtp_security: '',
-      email_folders: 'INBOX, Invoices',
+      email_folders: 'INBOX\nTeam \nTeam\n Team\nTeam\u00a0\nInvoices, paid',
       email_trusted_authserv_ids: 'mx.example.com',
       mailbox_access: false,
     });
@@ -886,6 +893,15 @@ describe('channels', () => {
       ...account,
       mailbox_access: false,
     });
+    const changeFolders = (email_folders) =>
+      buildChannelUpdatePayload({ ...form, email_folders }, form).email.folders;
+    expect(changeFolders('Team \r\n\r\nArchive\r\n')).toEqual([
+      'Team ',
+      'Archive',
+    ]);
+    expect(changeFolders('\n')).toEqual(['INBOX']);
+    // Invalid whitespace-only names go to the server for validation, not INBOX.
+    expect(changeFolders(' ')).toEqual([' ']);
     expect(
       buildChannelUpdatePayload({ ...form, mailbox_access: true }, form),
     ).toEqual({ id: 'mail', email: { mailbox_access: true } });

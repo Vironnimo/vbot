@@ -4,6 +4,7 @@
   import DisclosureRow from '../ui/DisclosureRow.svelte';
   import Banner from '../ui/Banner.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
+  import TextArea from '../ui/TextArea.svelte';
   import TextField from '../ui/TextField.svelte';
   import Toggle from '../ui/Toggle.svelte';
   import Dropdown from '../Dropdown.svelte';
@@ -274,16 +275,29 @@
           {/if}
         </div>
         <div class="s-row-control">
-          <TextField
-            id={`channel-${field}-input`}
-            code
-            required={field === 'email_address' || field.endsWith('_host')}
-            inputmode={field.endsWith('_port') ? 'numeric' : undefined}
-            {placeholder}
-            value={channelFormValues[field]}
-            ariaLabel={t(`settings.channels.email.${label}`)}
-            onInput={(next) => setChannelFormField(field, next)}
-          />
+          {#if field === 'email_folders'}
+            <TextArea
+              id={`channel-${field}-input`}
+              code
+              rows={3}
+              spellcheck={false}
+              {placeholder}
+              value={channelFormValues[field]}
+              ariaLabel={t(`settings.channels.email.${label}`)}
+              onInput={(next) => setChannelFormField(field, next)}
+            />
+          {:else}
+            <TextField
+              id={`channel-${field}-input`}
+              code
+              required={field === 'email_address' || field.endsWith('_host')}
+              inputmode={field.endsWith('_port') ? 'numeric' : undefined}
+              {placeholder}
+              value={channelFormValues[field]}
+              ariaLabel={t(`settings.channels.email.${label}`)}
+              onInput={(next) => setChannelFormField(field, next)}
+            />
+          {/if}
         </div>
       </div>
     {/each}
