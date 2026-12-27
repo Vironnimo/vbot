@@ -49,6 +49,10 @@ class RunActivityReport:
     total_runs: int
     truncated: bool
     runs: list[RunActivity]
+    revision: str | None = None
 
     def to_dict(self) -> JsonObject:
-        return asdict(self)
+        data = asdict(self)
+        if self.revision is None:
+            del data["revision"]
+        return data

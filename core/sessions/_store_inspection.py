@@ -21,6 +21,7 @@ _TEXT = (
 )
 _RUN = "(SELECT r.run_id FROM runs r WHERE r.run_key=e.run_key)"
 _ROLES = "e.role IN ('user', 'assistant', 'tool', 'error', 'run_summary')"
+_DECLARATION_WIDTH = 200
 
 
 def read(
@@ -134,10 +135,16 @@ def read(
             "before": int(rows[0]["seq"]),
             "floor_sequence": int(state["cursor_floor_seq"]),
         }
-    if entry is not None and any(
-        item["truncated"] or item.get("arguments_truncated") for item in entries
-    ):
-        result["next_offset"] = offset + width
+    if entry is not None:
+        item = entries[0]
+        if any(call["arguments_truncated"] for call in item.get("pending_calls", [])):
+            # The text and up to 20 declarations share a character offset. Do not
+            # repeat text on the next, narrower page of declaration arguments.
+            if len(item["text"]) > _DECLARATION_WIDTH:
+                item.update(text=item["text"][:_DECLARATION_WIDTH], truncated=True)
+            result["next_offset"] = offset + _DECLARATION_WIDTH
+        elif item["truncated"] or item.get("arguments_truncated"):
+            result["next_offset"] = offset + width
     if summary:
         for name, role, descending in (
             ("task", "user", False),
@@ -255,18 +262,18 @@ def _entry(
         calls = connection.execute(
             "SELECT c.name, CASE WHEN NOT ? AND c.result_entry_key IS NULL THEN c.status "
             "ELSE 'unresolved' END AS status, "
-            "substr(session_text(p.arguments_json, p.arguments_json_zstd, '{}'), 1, 201) "
+            "substr(session_text(p.arguments_json, p.arguments_json_zstd, '{}'), ?, ?) "
             "AS arguments "
             "FROM tool_calls c LEFT JOIN tool_call_payloads p ON p.call_key=c.call_key "
             f"WHERE c.entry_key=? AND NOT EXISTS ({visible_result[0]}) "
             "ORDER BY c.ordinal LIMIT 21",
-            (inherited, key, *visible_result[1]),
+            (inherited, offset + 1, _DECLARATION_WIDTH + 1, key, *visible_result[1]),
         ).fetchall()
         item["pending_calls"] = [
             {
                 **dict(call),
-                "arguments": str(call["arguments"] or "")[:200],
-                "arguments_truncated": len(str(call["arguments"] or "")) > 200,
+                "arguments": str(call["arguments"] or "")[:_DECLARATION_WIDTH],
+                "arguments_truncated": len(str(call["arguments"] or "")) > _DECLARATION_WIDTH,
             }
             for call in calls[:20]
         ]

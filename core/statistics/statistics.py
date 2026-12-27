@@ -183,11 +183,22 @@ class StatisticsService:
         )
 
     async def run_activity_async(
-        self, *, since: datetime, until: datetime, limit: int | None = None, offset: int = 0
+        self,
+        *,
+        since: datetime,
+        until: datetime,
+        limit: int | None = None,
+        offset: int = 0,
+        include_revision: bool = False,
     ) -> RunActivityReport:
         """``run_activity`` on the index database's worker pool."""
         return await self._index.run_async(
-            self.run_activity, since=since, until=until, limit=limit, offset=offset
+            self.run_activity,
+            since=since,
+            until=until,
+            limit=limit,
+            offset=offset,
+            include_revision=include_revision,
         )
 
     def report(
@@ -279,6 +290,7 @@ class StatisticsService:
         until: datetime,
         limit: int | None = None,
         offset: int = 0,
+        include_revision: bool = False,
     ) -> RunActivityReport:
         """Return persisted Runs whose execution overlaps the selected interval."""
         if limit is None:
@@ -288,19 +300,26 @@ class StatisticsService:
         if type(offset) is not int or not 0 <= offset < 2**63:
             raise ValueError("offset must be a non-negative 64-bit integer")
 
-        def consume(view: IndexView) -> tuple[int, list[RunActivity]]:
+        def consume(view: IndexView) -> tuple[int, list[RunActivity], str | None]:
             sessions = {session.session_key: session for session in _live_sessions(view)}
             return load_run_activity(
-                view.connection, sessions, since=since, until=until, limit=limit, offset=offset
+                view.connection,
+                sessions,
+                since=since,
+                until=until,
+                limit=limit,
+                offset=offset,
+                include_revision=include_revision,
             )
 
-        total_runs, runs = self._read_all(consume)
+        total_runs, runs, revision = self._read_all(consume)
         return RunActivityReport(
             generated_at=datetime.now(UTC).isoformat(),
             window=WindowInfo(since=since.isoformat(), until=until.isoformat()),
             total_runs=total_runs,
             truncated=offset + len(runs) < total_runs,
             runs=runs,
+            revision=revision,
         )
 
     def skill_package_usage(

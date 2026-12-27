@@ -18,13 +18,15 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
     session = manager.create("coder", session_id="inspect")
     task = "\x00" + "\U0001f4bb" * 3199 + "\x00last"
     session.append(ChatMessage.user(task))
+    command = "check" * 130
+    description = "Changing files" * 40
     assistant = ChatMessage.assistant(
         model="test",
-        content="Changing files",
+        content=description,
         reasoning="PRIVATE REASONING",
         tool_calls=[
             ToolCall(id="patch", name="apply_patch", arguments={"patch": "diff" * 8000}),
-            ToolCall(id="pending", name="bash", arguments={"command": "check"}),
+            ToolCall(id="pending", name="bash", arguments={"command": command}),
             ToolCall(id="background", name="shell", arguments={"command": "validate"}),
         ],
     )
@@ -101,6 +103,19 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
     pending = next(entry for entry in page["entries"] if entry.get("pending_calls"))
     assert pending["pending_calls"][0]["name"] == "bash"
     assert pending["pending_calls"][0]["status"] == "pending"
+    assert pending["pending_calls"][0]["arguments_truncated"]
+    text = arguments = ""
+    offset = 0
+    while True:
+        detail = manager.inspection_page(session.address, entry=pending["seq"], offset=offset)
+        (part,) = detail["entries"]
+        text += part["text"]
+        arguments += part["pending_calls"][0]["arguments"]
+        if "next_offset" not in detail:
+            break
+        assert detail["next_offset"] == offset + 200
+        offset = detail["next_offset"]
+    assert text == description and json.loads(arguments) == {"command": command}
     pieces = []
     offset = 0
     while True:

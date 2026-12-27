@@ -246,12 +246,26 @@ def test_provider_status_shows_the_provider_connections(
                         "unit": "interactions",
                     },
                     {"label": "Premium", "used_percent": 0, "unlimited": False},
+                    {
+                        "label": "Chat",
+                        "used_percent": 50,
+                        "remaining_units": 5,
+                        "unit": "interactions",
+                    },
+                    {
+                        "label": "Chat",
+                        "used_percent": 50,
+                        "total_units": 60,
+                        "unit": "interactions",
+                    },
                 ],
             },
             [
                 "- GitHub Copilot (github-copilot:oauth)  plan: -",
                 "  - Chat: unlimited reset_at=-",
                 "  - Premium: used=0% remaining=100% reset_at=-",
+                "  - Chat: used=50% remaining=50% reset_at=- remaining_units=5 interactions",
+                "  - Chat: used=50% remaining=50% reset_at=- total_units=60 interactions",
             ],
             id="unlimited-chat",
         ),
@@ -421,7 +435,15 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                         {"connection": "broken:api-key", "error": "timeout"},
                         {
                             "connection": "github-copilot:oauth",
-                            "windows": [{"label": "Chat", "used_percent": 0, "unlimited": True}],
+                            "windows": [
+                                {"label": "Chat", "used_percent": 0, "unlimited": True},
+                                {
+                                    "label": "Chat",
+                                    "used_percent": 50,
+                                    "remaining_units": 50,
+                                    "unit": "interactions",
+                                },
+                            ],
                         },
                     ],
                 },
@@ -443,6 +465,8 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                 "  openrouter:api-key: credits: 14.25 USD",
                 "  broken:api-key: error: timeout",
                 "  github-copilot:oauth: - Chat: unlimited reset_at=-",
+                "  github-copilot:oauth: - Chat: used=50% remaining=50% reset_at=- "
+                "remaining_units=50 interactions",
                 "- 2026-08-01T11:00:00+00:00",
                 "  openrouter:api-key: credits: 11.50 USD",
             ],

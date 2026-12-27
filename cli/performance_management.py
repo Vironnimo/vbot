@@ -214,7 +214,9 @@ def performance_history(
                 instance=instance,
                 refused=True,
             )
-        params["since"] = (datetime.now(UTC) - timedelta(hours=hours)).isoformat()
+        now = datetime.now(UTC)
+        params["since"] = (now - timedelta(hours=hours)).isoformat()
+        params["until"] = now.isoformat()
     if metrics or at is None:
         params["names"] = list(metrics or _HISTORY_NAMES)
     windows: list[dict[str, Any]] = []
@@ -384,15 +386,20 @@ def _window_span(window: Mapping[str, Any]) -> str:
     if "clock_reversed_from" in window:
         original = _local_time(window["clock_reversed_from"])
         return f"{_local_time(window.get('ended_at'))} (clock moved back from {original})"
-    end_text = ended.isoformat(sep=" ", timespec="minutes")
+    end_text = _window_time(ended)
     if started.date() == ended.date():
         end_text = end_text.split(" ", 1)[1]
-    return f"{started.isoformat(sep=' ', timespec='minutes')} to {end_text}"
+    return f"{_window_time(started)} to {end_text}"
+
+
+def _window_time(moment: datetime) -> str:
+    precision = "auto" if moment.second or moment.microsecond else "minutes"
+    return moment.isoformat(sep=" ", timespec=precision)
 
 
 def _local_time(value: object) -> str:
     moment = _local_datetime(value)
-    return "?" if moment is None else moment.isoformat(sep=" ", timespec="seconds")
+    return "?" if moment is None else moment.isoformat(sep=" ")
 
 
 def _local_datetime(value: object) -> datetime | None:

@@ -165,6 +165,8 @@ def statistics_run_activity(
             False, _report_error(problem, json_output, "invalid_arguments"), instance, refused=True
         )
     params: dict[str, Any] = {"since": since, "until": until}
+    if all_rows:
+        params["include_revision"] = True
     if limit is not None:
         params["limit"] = limit
     if offset:
@@ -198,6 +200,7 @@ def statistics_run_activity(
     runs: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     expected_total: int | None = None
+    expected_revision: str | None = None
     while True:
         payload = _rpc_call(instance, "statistics.run_activity", params)
         if not payload.ok:
@@ -233,6 +236,15 @@ def statistics_run_activity(
             or ("truncated" in payload.data and payload.data["truncated"] is not more)
         ):
             return invalid("The server returned a Run activity page that disagrees with its total.")
+        if all_rows and (runs or more):
+            revision = payload.data.get("revision")
+            if not isinstance(revision, str) or not revision:
+                return invalid("The server returned an invalid Run activity page.")
+            if expected_revision is not None and revision != expected_revision:
+                return invalid(
+                    "The overlapping Runs changed while reading pages. Repeat the query."
+                )
+            expected_revision = revision
         for row in batch:
             identity = (str(row.get("agent_id", "")), str(row.get("session_id", "")), row["run_id"])
             if identity in seen:
@@ -248,6 +260,7 @@ def statistics_run_activity(
     def present(rows: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
         following = offset + len(rows) if offset + len(rows) < total else None
         result = {**payload.data, "runs": rows}
+        result.pop("revision", None)
         if not json_output or limit is not None or offset or all_rows:
             result.update(offset=offset, next_offset=following, truncated=following is not None)
         if json_output:

@@ -262,19 +262,26 @@ def test_session_show_exact_entry_continues_within_the_same_entry(
     run_cli: RunCli,
     entry: int,
 ) -> None:
-    rpc.reply(
-        "session.show",
-        {
-            "session": {"id": "one", "agent_address": "coder"},
-            "entries": [{"seq": entry, "role": "user", "text": "prefix"}],
-            "next_offset": 6,
-        },
-    )
+    page = {
+        "session": {"id": "one", "agent_address": "coder"},
+        "entries": [
+            {
+                "seq": entry,
+                "role": "assistant",
+                "pending_calls": [
+                    {"name": "bash", "arguments": "prefix", "arguments_truncated": True}
+                ],
+            }
+        ],
+    }
+    rpc.reply("session.show", {**page, "next_offset": 6}).reply("session.show", page)
     code, out, _ = run_cli("session", "show", "one", "--entry", str(entry))
     assert code == 0 and out.splitlines()[2].endswith(str(entry))
     next_line = next(line[6:] for line in out.splitlines() if line.startswith("Next: "))
     args = parse_args(shlex.split(next_line)[1:])
     assert (args.session, args.entry, args.offset) == ("one", entry, 6)
+    code, out, _ = run_cli("session", "show", "one")
+    assert code == 0 and f"--entry {entry}" in out
 
 
 def test_session_show_reduces_page_without_skipping_unseen_entries(

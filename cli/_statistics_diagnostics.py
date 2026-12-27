@@ -59,16 +59,25 @@ def _format_compactions(section: Section, window: object) -> str:
     lines.extend(
         _rows(
             section.get("top_sessions"),
-            lambda row: (
-                f"  {_text(row.get('agent_id'))} {_text(row.get('session_id'))}: "
-                f"compactions={_int(row.get('compactions'))} "
-                f"estimated_reclaimed_tokens={_int(row.get('estimated_reclaimed_tokens'))} "
-                f"last_compaction={_text(row.get('last_compaction'), missing=_MISSING)}"
-            ),
+            _compaction_session,
             "  no compacted sessions",
         )
     )
     return "\n".join(lines)
+
+
+def _compaction_session(row: Section) -> str:
+    count = _int(row.get("compactions"))
+    observations = row.get("reclaim_observations")
+    coverage = _int(observations) if observations is not None else _MISSING
+    reclaimed = _int(row.get("estimated_reclaimed_tokens"))
+    return (
+        f"  {_text(row.get('agent_id'))} {_text(row.get('session_id'))}: "
+        f"compactions={count} "
+        f"estimated_reclaimed_tokens={_MISSING if coverage == 0 else reclaimed} "
+        f"reclaim_observations={coverage}/{count} "
+        f"last_compaction={_text(row.get('last_compaction'), missing=_MISSING)}"
+    )
 
 
 def _format_errors(section: Section, window: object) -> str:

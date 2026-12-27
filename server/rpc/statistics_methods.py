@@ -34,6 +34,7 @@ from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.event_bridge import publish_resource_changed
 from server.rpc.settings_methods import SETTINGS_RPC_WORKERS
 from server.rpc.validation import (
+    _optional_bool,
     _optional_positive_integer,
     _optional_string,
     _reject_unsupported,
@@ -157,6 +158,7 @@ async def _statistics_run_activity(state: Any, params: JsonObject) -> JsonObject
     if since > until:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.since must not be after params.until")
     limit = _optional_positive_integer(params, "limit", max_value=MAX_RUN_ACTIVITY)
+    include_revision = _optional_bool(params, "include_revision", default=False)
     offset = params.get("offset", 0)
     if type(offset) is not int or not 0 <= offset < 2**63:
         raise RpcError(
@@ -164,7 +166,7 @@ async def _statistics_run_activity(state: Any, params: JsonObject) -> JsonObject
         )
     try:
         report = await statistics_service(state).run_activity_async(
-            since=since, until=until, limit=limit, offset=offset
+            since=since, until=until, limit=limit, offset=offset, include_revision=include_revision
         )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
