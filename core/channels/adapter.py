@@ -536,6 +536,18 @@ class DeliveryProgress:
     def __init__(self) -> None:
         self._delivered = False
 
+    @staticmethod
+    @contextmanager
+    def staging() -> Iterator[None]:
+        """An upload can have taken effect without making a file visible in chat."""
+        try:
+            yield
+        except ChannelError as error:
+            # Keep the write's retry policy. The surrounding progress scope
+            # still accounts for earlier posts that *were* acknowledged.
+            error.possibly_delivered = False
+            raise
+
     def delivered(self) -> None:
         self._delivered = True
         if _owed_before_first_part.get():

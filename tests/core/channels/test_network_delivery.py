@@ -104,8 +104,9 @@ async def test_slack_upload_flow_threads_and_auth(tmp_path: Path) -> None:
         ("/files", {"file_infos": []}),
         ("/files", {"file_infos": [{"id": ""}]}),
         ("/posts", {}),
+        ("/posts", {"id": "P1", "file_ids": ["other"]}),
     ],
-    ids=["confirmed", "missing-upload", "blank-file-id", "unconfirmed-post"],
+    ids=["confirmed", "missing-upload", "blank-file-id", "unconfirmed-post", "wrong-file"],
 )
 async def test_mattermost_upload_and_thread(
     tmp_path: Path, endpoint: str | None, receipt: object
@@ -124,7 +125,8 @@ async def test_mattermost_upload_and_thread(
         if endpoint:
             with pytest.raises(ChannelError) as error:
                 await delivery
-            assert error.value.possibly_delivered and not error.value.retryable
+            assert error.value.possibly_delivered is (endpoint == "/posts")
+            assert not error.value.retryable
         else:
             await delivery
         assert b"payload" in h.requests[1].content
@@ -400,6 +402,52 @@ async def test_long_markdown_is_split_without_breaking_code_fences(tmp_path: Pat
     assert all(len(chunk) <= 3500 for chunk in delivered)
     assert all(chunk.startswith("```python\n") for chunk in delivered[1:])
     assert all(chunk.endswith("\n```") for chunk in delivered[:-1])
+
+
+@pytest.mark.parametrize(
+    "files", [[], [{"id": "other"}], [{"title": "a.txt"}], [{"id": "F1", "title": "renamed"}]]
+)
+async def test_slack_completion_matches_reserved_file(
+    tmp_path: Path, files: list[dict[str, str]]
+) -> None:
+    def complete(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path.endswith("files.completeUploadExternal"):
+            return httpx.Response(200, json={"ok": True, "files": files})
+        return None
+
+    h = make_adapter(tmp_path, "slack", http=complete)
+    try:
+        send = h.adapter.send(None, "C1", files=[FileData("a.txt", "text/plain", b"a")])
+        if files and files[0].get("id") == "F1":
+            await send
+        else:
+            with pytest.raises(ChannelError) as error:
+                await send
+            assert error.value.possibly_delivered and not error.value.retryable
+        assert len(h.requests) == 4
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.parametrize(
+    ("platform", "endpoint"),
+    [("slack", "/files.getUploadURLExternal"), ("slack", "/upload/test"), ("mattermost", "/files")],
+)
+async def test_staging_failure_cannot_publish_a_file(
+    tmp_path: Path, platform: str, endpoint: str
+) -> None:
+    def fail(request: httpx.Request) -> httpx.Response | None:
+        return httpx.Response(500) if request.url.path.endswith(endpoint) else None
+
+    h = make_adapter(tmp_path, platform, http=fail)
+    try:
+        with pytest.raises(ChannelError) as error:
+            await h.adapter.send(None, "C1", files=[FileData("a.txt", "text/plain", b"a")])
+        assert not error.value.possibly_delivered and not error.value.retryable
+        assert sum(r.url.path.endswith(endpoint) for r in h.requests) == 1
+        assert not h.posted_texts()
+    finally:
+        await h.adapter.stop()
 
 
 @pytest.mark.parametrize(

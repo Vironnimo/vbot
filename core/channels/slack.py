@@ -212,7 +212,8 @@ class SlackChannelAdapter(NetworkChannelAdapter):
             known = await retry_send_part(self.target_facts, platform_target)
         self.remember(known)
         with DeliveryProgress() as progress:
-            for chunk in self.message_chunks(message):
+            chunks = self.message_chunks(message)
+            for chunk in chunks:
                 payload: dict[str, Any] = {
                     "channel": platform_target,
                     "text": chunk,
@@ -223,13 +224,14 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                     payload["thread_ts"] = thread_id
                 await retry_send_part(self.api, "chat.postMessage", payload)
                 progress.delivered()
-            for file in files or []:
+            for index, file in enumerate(files or []):
                 # Slack retired files.upload; use the external upload flow.
-                upload = await retry_send_part(
-                    self.api,
-                    "files.getUploadURLExternal",
-                    {"filename": file.filename, "length": len(file.data)},
-                )
+                with progress.staging():
+                    upload = await retry_send_part(
+                        self.api,
+                        "files.getUploadURLExternal",
+                        {"filename": file.filename, "length": len(file.data)},
+                    )
                 # Until we have both fields, no file can have reached the chat.
                 file_id = upload.get("file_id")
                 upload_url = upload.get("upload_url")
@@ -245,14 +247,28 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                     raise ChannelError("Slack returned an invalid upload address") from None
                 if url.scheme != "https" or url.host != "files.slack.com":
                     raise ChannelError("Slack returned an invalid upload address")
-                await retry_send_part(self._upload_bytes, upload_url, file.data)
+                with progress.staging():
+                    await retry_send_part(self._upload_bytes, upload_url, file.data)
                 complete: dict[str, Any] = {
                     "files": [{"id": file_id, "title": file.filename}],
                     "channel_id": platform_target,
                 }
                 if thread_id:
                     complete["thread_ts"] = thread_id
-                await retry_send_part(self.api, "files.completeUploadExternal", complete)
+                result = await retry_send_part(self.api, "files.completeUploadExternal", complete)
+                confirmed = result.get("files")
+                if "files" in result and not (
+                    isinstance(confirmed, list)
+                    and any(
+                        isinstance(item, dict) and item.get("id") == file_id for item in confirmed
+                    )
+                ):
+                    cause = f"Slack did not confirm attachment {index + 1}."
+                    if index:
+                        cause += f" Confirmed earlier attachments: {index}."
+                    if chunks:
+                        cause += " The message text was sent."
+                    raise ChannelError(cause, possibly_delivered=True)
                 progress.delivered()
 
     async def _upload_bytes(self, url: str, data: bytes) -> None:
