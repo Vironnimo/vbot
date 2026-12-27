@@ -364,8 +364,13 @@ def _replay(log: _Log, through: int | None = None) -> None:
             if numbers is None:
                 numbers = sorted({row.id for row in log.revisions})
             present = bisect_right(numbers, revision.id) - bisect_right(numbers, log.highest_id)
-            if present == 1 or (log.highest_id and present < revision.id - log.highest_id):
+            if present == 1:
                 log.unverified.update(_SCOPES)
+            elif present < revision.id - log.highest_id:
+                # Mixed numbering is not evidence that a never-recorded
+                # scope existed. Do not invent empty baselines for it, but
+                # do not carry a previously recorded state across the hole.
+                log.unverified.update(log.states)
         log.highest_id = max(log.highest_id, revision.id)
         _advance(log, revision)
         if revision.id == through:

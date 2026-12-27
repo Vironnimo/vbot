@@ -848,8 +848,7 @@ def test_later_numbers_do_not_mask_a_missing_revision_in_an_irregular_history(
     path.write_bytes(intact)
     expected = {"agent": ["North", "South"], "user": ["A"]}
     assert service.entries_at(workspace, "coder", target) == expected
-    if second == 4:
-        assert service.entries_at(workspace, "coder", second)["user"] == []
+    assert service.entries_at(workspace, "coder", second)["user"] == []
     path.write_bytes(b"".join(lines[:1] + lines[2:]))
     with pytest.raises(MemoryError, match=rf"revision {target}.*agent"):
         service.entries_at(workspace, "coder", target)
