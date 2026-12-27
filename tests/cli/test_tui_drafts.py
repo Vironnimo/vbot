@@ -605,6 +605,46 @@ async def test_detach_restores_drafts_and_edit_recovery_without_sending(
 
 
 @pytest.mark.asyncio
+async def test_restore_picker_distinguishes_targets_and_attachment_only_drafts() -> None:
+    server = Server()
+    choices = {
+        "blue": Conversation("main", project="blue", project_selected=True, draft="Same"),
+        "green": Conversation("main", project="green", project_selected=True, draft="Same"),
+        "Workspace": Conversation("main", project_selected=True, draft="Same"),
+        "Agent default": Conversation("main", draft="Same"),
+    }
+    for name in ("one.txt", "two.txt"):
+        choices[name] = Conversation(
+            "main",
+            project="blue",
+            project_selected=True,
+            attachments=[{"attachment_id": name, "filename": name}],
+        )
+    records = {}
+    for view in choices.values():
+        record = draft_record(view)
+        assert record
+        records[view.draft_id] = record
+    app = ConversationApp(server, agent_id="main", restored_drafts=records)
+    async with app.run_test(size=(80, 30)) as pilot:
+        await pilot.pause()
+        worker = app._start(app.submissions.restore)
+        await pilot.pause()
+        picker = app.screen
+        assert isinstance(picker, Picker)
+        for query, view in choices.items():
+            picker.filter(query + (" Same" if view.draft else ""))
+            assert [key for _, key in picker.filtered] == [("view", view.draft_id)]
+            assert query in picker.filtered[0][0]
+        await pilot.press("enter")
+        await worker.wait()
+        restored = app.conversation
+        assert restored and restored.draft_id == choices["two.txt"].draft_id
+        assert restored.submission("") == choices["two.txt"].submission("")
+        assert not any(method == "chat.stream" for method, _ in server.calls)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["conflict", "displaced"])
 async def test_restore_draft_keeps_input_and_follows_rename_during_picker(
     tmp_path: Path, source: str
