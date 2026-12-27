@@ -46,6 +46,8 @@ describe('extractMentionTokens', () => {
     ['```js\n@not-a-path\n', []],
     ['   ~~~\n@not-a-path', []],
     ['a lone " or apostrophe in it\'s @readme', ['readme']],
+    ["𠮷's @first 'quoted @hidden' @second", ['first', 'second']],
+    ["'@hidden a'𐐀 @still-hidden' @shown", ['shown']],
     ['no mentions here', []],
     [null, []],
   ])('extracts from %j', (text, tokens) => {
@@ -343,6 +345,11 @@ describe('createMentionIndex', () => {
       'file-4.txt',
     ]);
     expect(paths(index.search('file', 50))).toHaveLength(21);
+
+    const mixed = createMentionIndex({
+      files: ['abc.txt', 'axxxxxbxxxxxc.md', 'z/a-b-c.md', 'a/a-b-c.md'],
+    });
+    expect(paths(mixed.search('abc', 2))).toEqual(['abc.txt', 'a/a-b-c.md']);
   });
 
   it('answers a growing or changed query as a fresh index would', () => {
