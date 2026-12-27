@@ -22,6 +22,7 @@ from core.channels.config import ChannelError
 from core.chat.content_blocks import TextBlock
 from core.database import DatabaseUnavailableError
 from core.runs import WaitingWorkLimitError
+from core.sessions import SessionAddress
 
 from .engine_test_support import channel_state
 from .network_test_support import event, make_adapter
@@ -324,10 +325,13 @@ async def test_slack_download_cannot_leak_token_and_is_bounded(tmp_path: Path) -
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform", ["slack", "mattermost"])
+@pytest.mark.parametrize("observe", [False, True], ids=["reply", "observe"])
 async def test_lost_admission_commit_acknowledgement_still_releases_one_turn(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, observe: bool
 ) -> None:
     h = make_adapter(tmp_path, platform)
+    h.adapter._config.observe_unaddressed = observe
+    incoming = event(platform, direct=not observe, text="arrival sentinel")
     database = channel_state(tmp_path, f"test-{platform}").database
     original = database.write
     lost = False
@@ -344,12 +348,24 @@ async def test_lost_admission_commit_acknowledgement_still_releases_one_turn(
 
     monkeypatch.setattr(database, "write", lose_confirmation)
     try:
-        await h.adapter.handle_event(event(platform))
-        await h.adapter.handle_event(event(platform))
+        await h.adapter.handle_event(incoming)
+        await h.adapter.handle_event(incoming)
         await h.drain()
         assert lost
-        h.trigger.assert_awaited_once()
-        assert h.posted_texts() == ["reply"]
+        if observe:
+            h.trigger.assert_not_awaited()
+            address = SessionAddress(
+                project_id=None, agent_id="assistant", session_id=f"ch-test-{platform}-C1"
+            )
+            history = h.adapter._engine._replies._chat_sessions.get(address).load()
+            assert (
+                sum(m.role == "note" and "arrival sentinel" in str(m.content) for m in history) == 1
+            )
+            with database.read() as db:
+                assert not db.execute("SELECT 1 FROM channel_observation_inbox").fetchone()
+        else:
+            h.trigger.assert_awaited_once()
+            assert h.posted_texts() == ["reply"]
     finally:
         await h.adapter.stop()
 

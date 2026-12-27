@@ -63,6 +63,7 @@ class TelegramInboundBuffer:
         self._pending_forward_comments: dict[str, _PendingForwardComment] = {}
         self._forward_comment_tasks: dict[str, asyncio.Task[None]] = {}
         self._dispatch_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._failed_chats: set[str] = set()
         # Timer slots may be reused once dispatch begins; retain ownership until
         # dispatch completes so shutdown also drains work beyond the settle window.
         self._tasks: set[asyncio.Task[None]] = set()
@@ -130,20 +131,33 @@ class TelegramInboundBuffer:
         Timers stop at a pending window. Direct dispatch ends those windows.
         """
         async with self._dispatch_locks.setdefault(chat_id, asyncio.Lock()):
-            # New album items can arrive while a timer awaits admission.
-            while key := next((k for k in self._turns if k[0] == chat_id), None):
-                if ready_only and key in self._album_tasks:
+            if chat_id in self._failed_chats:
+                if ready_only:
                     return
-                timer = self._album_tasks.pop(key, None)
-                if timer is not None:
-                    timer.cancel()
-                await self._dispatch_turn(self._turns.pop(key))
-            if ready_only and chat_id in self._forward_comment_tasks:
+                raise RuntimeError("Telegram chat awaits inbox replay")
+            try:
+                await self._flush_locked(chat_id, ready_only)
+            except Exception, asyncio.CancelledError:
+                # A popped turn may still be unclaimed in the durable inbox.
+                # Neither another timer nor shutdown may overtake it.
+                self._failed_chats.add(chat_id)
+                raise
+
+    async def _flush_locked(self, chat_id: str, ready_only: bool) -> None:
+        # New album items can arrive while a timer awaits admission.
+        while key := next((k for k in self._turns if k[0] == chat_id), None):
+            if ready_only and key in self._album_tasks:
                 return
-            pending = self._pending_forward_comments.pop(chat_id, None)
-            self._cancel_forward_comment_task(chat_id)
-            if pending is not None:
-                await self._dispatch_text(pending)
+            timer = self._album_tasks.pop(key, None)
+            if timer is not None:
+                timer.cancel()
+            await self._dispatch_turn(self._turns.pop(key))
+        if ready_only and chat_id in self._forward_comment_tasks:
+            return
+        pending = self._pending_forward_comments.pop(chat_id, None)
+        self._cancel_forward_comment_task(chat_id)
+        if pending is not None:
+            await self._dispatch_text(pending)
 
     async def _dispatch_turn(self, turn: _PendingMedia | _PendingForwardComment) -> None:
         if isinstance(turn, _PendingForwardComment):
@@ -335,12 +349,12 @@ class TelegramInboundBuffer:
         )
 
     async def stop(self) -> None:
-        """End the delays and hand every still buffered album and comment to the conversation.
+        """End the delays and drain each chat up to its first dispatch failure.
 
         The conversation outlives this adapter, so buffered turns are dispatched
         now instead of dropped. Only the timers still waiting are cancelled: a flush
-        that already took its turn out of the buffer completes its hand-off, since
-        Telegram confirmed that update and would never deliver it again.
+        that already took its turn out of the buffer completes its hand-off.
+        The durable inbox retains interrupted turns and their followers for replay.
         """
         waiting_timers = [*self._album_tasks.values(), *self._forward_comment_tasks.values()]
         self._album_tasks.clear()
@@ -351,14 +365,13 @@ class TelegramInboundBuffer:
         if background_tasks:
             await asyncio.gather(*background_tasks, return_exceptions=True)
 
-        comments = list(self._pending_forward_comments.values())
-        self._pending_forward_comments.clear()
-        turns = list(self._turns.values())
+        chats = dict.fromkeys(key[0] for key in self._turns)
+        chats.update(dict.fromkeys(self._pending_forward_comments))
+        for chat_id in chats:
+            if chat_id not in self._failed_chats:
+                await self._dispatch(self.flush_chat(chat_id))
         self._turns.clear()
-        for turn in turns:
-            await self._dispatch(self._dispatch_turn(turn))
-        for pending in comments:
-            await self._dispatch(self._dispatch_text(pending))
+        self._pending_forward_comments.clear()
 
     async def _dispatch(self, handling: Awaitable[object]) -> None:
         try:

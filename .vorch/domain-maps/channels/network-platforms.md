@@ -18,7 +18,7 @@ Slack and Mattermost WebSocket connections accept redirects only within the orig
 
 ## Slack
 
-Only a boolean `ok` confirms acceptance or refusal. A malformed receipt after a write leaves delivery uncertain. Slack file bytes wait for both a usable upload address and a file id. If completion returns `files`, it must include the reserved id; a missing match leaves that attachment unconfirmed.
+Only a boolean `ok` confirms acceptance or refusal. A malformed receipt after a write leaves delivery uncertain. Slack file bytes wait for both a usable upload address and a file id not already used in that send. If completion returns `files`, it must include the reserved id; a missing match leaves that attachment unconfirmed.
 
 Repeated sends to a Slack destination reuse its last outbound lookup while the adapter retains it. An inbound message carries different sender and thread facts and triggers a fresh destination lookup.
 
@@ -32,7 +32,7 @@ For overlong Mattermost messages, the shared splitter uses the original CommonMa
 
 `_message_references.py` indexes links, images and list boundaries in one parse of the original Markdown. Moving a definition preserves line numbers so the original list items still map to the shortened text. A definition that keeps adjacent ordered lists separate stays in place: blank lines alone would merge them in a single post. It counts toward the post limit only once for later uses and is never sent as a post of its own. Each post carries the first definition of each reference it uses. A link and its nested images reserve space together with all distinct definitions before the cut. Undefined references and code samples supply no links. A single reference plus its definitions larger than the post limit cannot be kept intact; it does not reserve space or prevent later links from resolving.
 
-Each multipart request carries one file and must return one file ID before the adapter posts the message. Each post requires a post ID and, if `file_ids` is returned, confirmation of every requested attachment id. A missing or invalid receipt stops the send without retrying the uncertain write.
+Each multipart request carries one file and must return one file ID distinct from the other uploads in that send before the adapter posts the message. Each post requires a post ID and, if `file_ids` is returned, confirmation of every requested attachment id. A missing or invalid receipt stops the send without retrying the uncertain write.
 
 `server_url` is the operator-selected HTTP(S) server root, including any deployment subpath, without embedded credentials/query/fragment. The bot token comes from `token_env_var`. `/api/v4/users/me` establishes identity; the WebSocket authentication challenge must succeed within 15 seconds before `connected` becomes true. Posted events supply sender, channel type, mention IDs, root and file IDs. Bot/self/system posts are ignored. REST handles Channel metadata, bounded authenticated file download, multipart file upload and posts.
 

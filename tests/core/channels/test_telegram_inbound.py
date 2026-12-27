@@ -15,6 +15,7 @@ import telegram
 import core.channels._telegram_inbound as telegram_inbound
 from core.attachments import AttachmentStore
 from core.channels import ChannelConfigError
+from core.channels._telegram_inbox import TelegramInboxClaim, TelegramInput
 from core.chat import MessageSender
 from core.chat.content_blocks import MediaBlock
 from core.runs import Run
@@ -29,6 +30,7 @@ from .engine_test_support import (
     assert_member_trigger,
     channel_state,
     make_completed_run,
+    make_conversation,
 )
 from .telegram_test_support import (
     PNG_BYTES,
@@ -352,6 +354,48 @@ async def test_held_text_runs_on_its_own_once_the_settle_window_passes(
         "\U0001f4d8 [Plan](https://east.test) / [Plan](https://west.test)"
     ]
     await adapter.stop()
+
+
+@pytest.mark.parametrize("failure_at", ["timer", "stop"])
+async def test_failed_album_leaves_later_turns_in_the_same_chat_for_inbox_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_at: str
+) -> None:
+    clock = ManualClock()
+    clock.install(monkeypatch)
+    inbox = channel_state(tmp_path).telegram_inbox("tg-assistant", 17, "owner")
+    inbox.receive([TelegramInput(i, str(i)) for i in (1, 2, 3, 4)])
+    inbox.checkpoint((1, 2, 3, 4))
+    accepted: list[tuple[int, ...]] = []
+    failed = False
+
+    async def admit(*args: Any, inbox_claim: TelegramInboxClaim, **kwargs: Any) -> None:
+        nonlocal failed
+        if inbox_claim.ids == (1, 3) and not failed:
+            failed = True
+            raise OSError("admission unavailable")
+        assert await inbox_claim.settle()
+        accepted.append(inbox_claim.ids)
+
+    async def replay() -> telegram_inbound.TelegramInboundBuffer:
+        buffer = telegram_inbound.TelegramInboundBuffer("tg-assistant", admit, admit, Mock())
+        for i, _, _ in inbox.pending():
+            conversation = make_conversation(chat_id=67890 if i == 4 else 12345)
+            message = make_media_update(
+                message_id=i, media_group_id="album" if i in (1, 3, 4) else None
+            ).effective_message
+            await buffer.add_media(conversation, message, TelegramInboxClaim(inbox, (i,)))
+        return buffer
+
+    first = await replay()
+    if failure_at == "timer":
+        await clock.advance(telegram_inbound._ALBUM_FLUSH_SECONDS)
+    await first.stop()
+    assert failed and accepted == [(4,)]
+    assert [i for i, _, _ in inbox.pending()] == [1, 2, 3]
+    replacement = await replay()
+    await replacement.stop()
+    assert accepted == [(4,), (1, 3), (2,)]
+    assert inbox.pending() == []
 
 
 async def test_a_command_skips_the_settle_window_after_releasing_held_text(

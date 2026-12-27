@@ -40,7 +40,7 @@ The Channel send Tool passes both the Agent and platform it selected to the outb
 
 Ready Run answers for the same platform target and thread enter delivery in order, before waiting for a connection or claiming their send. Other conversations and immediate controls remain independent. A deferred background retry rejoins delivery when due.
 
-If the admission was recorded but saving its Run fails, the live relay still claims and settles the admission row. This prevents a second request to repeat an answered message after a restart. Only a recorded Run supplies a durable route for retry and history recovery.
+If the admission was recorded but saving its Run fails, the live relay still claims and settles the admission row in the same delivery order as recorded Run answers. This prevents a second request to repeat an answered message after a restart. Only a recorded Run supplies a durable route for retry and history recovery.
 
 A Run-backed reply follows its Session through an Identity Agent rename while keeping the recorded Channel and platform destination. Recovery rereads that reply's history address by its durable key after waiting for any retry deadline. The address and history are read under the Channel route lock through the Session's move (`runtime/agent-rename.md`).
 

@@ -429,6 +429,59 @@ async def test_slack_completion_matches_reserved_file(
         await h.adapter.stop()
 
 
+@pytest.mark.parametrize("platform", ["slack", "mattermost"])
+@pytest.mark.parametrize("duplicate", [True, False], ids=["reused-id", "distinct-ids"])
+async def test_each_attachment_needs_its_own_upload_id(
+    tmp_path: Path, platform: str, duplicate: bool
+) -> None:
+    ids = iter(["F1", "F1" if duplicate else "F2"])
+    published: list[str] = []
+
+    def upload(request: httpx.Request) -> httpx.Response | None:
+        path = request.url.path
+        if path.endswith("/files"):
+            return httpx.Response(201, json={"file_infos": [{"id": next(ids)}]})
+        if path.endswith("/posts"):
+            published.extend(json.loads(request.content)["file_ids"])
+            return httpx.Response(
+                201, json={"id": "P1", "file_ids": list(dict.fromkeys(published))}
+            )
+        if path.endswith("/files.getUploadURLExternal"):
+            file_id = next(ids)
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "file_id": file_id,
+                    "upload_url": f"https://files.slack.com/{file_id}",
+                },
+            )
+        if path.endswith("/files.completeUploadExternal"):
+            files = json.loads(request.content)["files"]
+            published.append(files[0]["id"])
+            return httpx.Response(200, json={"ok": True, "files": files})
+        return None
+
+    h = make_adapter(tmp_path, platform, http=upload)
+    try:
+        files = [FileData("a.txt", "text/plain", b"a"), FileData("b.txt", "text/plain", b"b")]
+        delivery = h.adapter.send(None, "C1", files=files)
+        if duplicate:
+            with pytest.raises(ChannelError) as error:
+                await delivery
+            assert error.value.possibly_delivered is (platform == "slack")
+            assert not error.value.retryable
+            assert published == (["F1"] if platform == "slack" else [])
+        else:
+            await delivery
+            assert published == ["F1", "F2"]
+        if platform == "slack":
+            sent = [r.content for r in h.requests if r.url.host == "files.slack.com"]
+            assert sent == ([b"a"] if duplicate else [b"a", b"b"])
+    finally:
+        await h.adapter.stop()
+
+
 @pytest.mark.parametrize(
     ("platform", "endpoint"),
     [("slack", "/files.getUploadURLExternal"), ("slack", "/upload/test"), ("mattermost", "/files")],

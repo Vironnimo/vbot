@@ -18,6 +18,15 @@ _GET_METHODS = frozenset({"conversations.info", "files.info"})
 _READ_METHODS = _GET_METHODS | {"auth.test", "apps.connections.open"}
 
 
+def _unconfirmed_attachment(index: int, *, text_sent: bool) -> ChannelError:
+    cause = f"Slack did not confirm attachment {index + 1}."
+    if index:
+        cause += f" Confirmed earlier attachments: {index}."
+    if text_sent:
+        cause += " The message text was sent."
+    return ChannelError(cause, possibly_delivered=True)
+
+
 class SlackChannelAdapter(NetworkChannelAdapter):
     platform = "slack"
     platform_display_name = "Slack"
@@ -224,6 +233,7 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                     payload["thread_ts"] = thread_id
                 await retry_send_part(self.api, "chat.postMessage", payload)
                 progress.delivered()
+            completed: set[str] = set()
             for index, file in enumerate(files or []):
                 # Slack retired files.upload; use the external upload flow.
                 with progress.staging():
@@ -241,6 +251,9 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                     or not isinstance(upload_url, str)
                 ):
                     raise self.invalid_response(write=False)
+                if file_id in completed:
+                    # Never write new bytes to an already published attachment.
+                    raise _unconfirmed_attachment(index, text_sent=bool(chunks))
                 try:
                     url = httpx.URL(upload_url)
                 except httpx.InvalidURL:
@@ -263,12 +276,8 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                         isinstance(item, dict) and item.get("id") == file_id for item in confirmed
                     )
                 ):
-                    cause = f"Slack did not confirm attachment {index + 1}."
-                    if index:
-                        cause += f" Confirmed earlier attachments: {index}."
-                    if chunks:
-                        cause += " The message text was sent."
-                    raise ChannelError(cause, possibly_delivered=True)
+                    raise _unconfirmed_attachment(index, text_sent=bool(chunks))
+                completed.add(file_id)
                 progress.delivered()
 
     async def _upload_bytes(self, url: str, data: bytes) -> None:

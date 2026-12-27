@@ -143,9 +143,11 @@ async def test_pending_approval_notifies_the_channel_once_without_consuming_the_
     )
 
 
+@pytest.mark.parametrize("first_recorded", [True, False], ids=["recorded", "live-only"])
 async def test_an_answer_finished_while_the_adapter_restarts_reaches_the_next_connection(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    first_recorded: bool,
 ) -> None:
     runs = _Runs()
     engine, _sessions, _trigger, first = make_engine(tmp_path, trigger_run=runs.trigger)
@@ -153,6 +155,16 @@ async def test_an_answer_finished_while_the_adapter_restarts_reaches_the_next_co
     claiming, release = asyncio.Event(), asyncio.Event()
     replies = engine._replies
     deliver, claim = replies._deliver, replies._claim
+    if not first_recorded:
+        state = channel_state(tmp_path)
+        owe = state.owe_reply
+
+        def fail_first_promotion(channel_id: str, reply: PendingReply, **kwargs: Any) -> bool:
+            if reply.run_id == "run-0":
+                raise OSError("Run write failed")
+            return owe(channel_id, reply, **kwargs)
+
+        monkeypatch.setattr(state, "owe_reply", fail_first_promotion)
 
     async def ready(ids: Any, plan: Any, text: Any, **kwargs: Any) -> None:
         (first_ready if text == "first answer" else second_ready).set()

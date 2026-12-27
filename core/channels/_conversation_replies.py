@@ -493,7 +493,7 @@ class ChannelReplies(_ReplyDelivery):
             (reply_id or admission_id,),
             reply_plan,
             reply,
-            run_answer=reply_id is not None,
+            run_answer="recorded" if reply_id is not None else "live",
             recovery_bot_id=origin_bot_id,
             reply_origin=reply_origin,
         )
@@ -784,7 +784,7 @@ class ChannelReplies(_ReplyDelivery):
             (reply.id,),
             reply.reply_plan,
             text,
-            run_answer=True,
+            run_answer="recorded",
             attempt=MAX_RETRIES if reply.retry_at else 0,
             recovery_bot_id=reply.recovery_bot_id,
             reply_origin=origin,
