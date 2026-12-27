@@ -25,7 +25,7 @@ from websockets.protocol import State
 import core.providers._responses_websocket as websocket_module
 import core.providers.http as http_module
 import core.providers.openai as openai_module
-from core.chat.streaming import stream_model_response
+from core.chat.streaming import STREAM_CHUNK_TIMEOUT_SECONDS, stream_model_response
 from core.debug.recorder import DebugContext, ProviderDebugRecorder
 from core.debug.store import DebugTraceStore
 from core.providers._responses_websocket import (
@@ -1456,6 +1456,7 @@ async def test_a_later_run_continues_the_session_socket_with_only_new_input(
     assert websocket.sent_payloads[1]["previous_response_id"] == "resp_1"
     assert websocket.sent_payloads[1]["input"] == [_TOOL_OUTPUT]
     url, connect_kwargs = connector.calls[0]
+    assert connect_kwargs["ping_timeout"] == STREAM_CHUNK_TIMEOUT_SECONDS
     headers = connect_kwargs["additional_headers"]
     assert header not in headers
     assert "client_metadata" not in websocket.sent_payloads[1]
