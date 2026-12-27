@@ -373,7 +373,10 @@ async def test_find_respects_link_target_case_regardless_of_label_formatting(
     tmp_path, monkeypatch, programmatic
 ):
     target = "https://docs.example/Mai?sku=Ab#Pos_A"
-    body = f"[Plan]({target}) and [**Map**]({target}) and <{target}> for **details**"
+    body = (
+        f"[Plan]({target}) and [**Map**]({target}) and <{target}> for **details**\n\n"
+        "[North](/A) and [West](/a)\n\n[**East**](/e) and [South](/s)"
+    )
     install_http_get(
         monkeypatch,
         lambda url: make_result(text=body, headers={"content-type": "text/markdown"}, url=url),
@@ -387,6 +390,18 @@ async def test_find_respects_link_target_case_regardless_of_label_formatting(
             result = await tool.dispatch(context, {"ref": ref, "find": query.format(address)})
             assert result["ok"]
             assert ("shown" in result["data"]) == (part == "https://docs.example")
+    for term, expected in (
+        ("[North](/A) and [West](/a)", True),
+        ("[North](/a) and [West](/A)", False),
+        ("[North](/A) and [West](/A)", False),
+        ("[East](/e) and [South](/s)", True),
+        ("[East](/s) and [South](/e)", False),
+        ("East and [South](/s)", True),
+        ("East and [South](/e)", False),
+    ):
+        result = await tool.dispatch(context, {"ref": ref, "find": [term]})
+        assert result["ok"]
+        assert ("shown" in result["data"]) == expected, term
 
 
 @pytest.mark.asyncio
