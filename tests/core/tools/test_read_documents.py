@@ -9,9 +9,61 @@ from zipfile import ZipFile
 
 import pytest
 
-from tests.core.tools.read_test_support import content, docx_bytes, make_context, read
+from tests.core.tools.read_test_support import content, docx_bytes, make_context, pdf_bytes, read
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_pdf_page_crops_qualify_hits_and_preserve_annotations(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    from pypdf import PdfWriter
+    from pypdf.annotations import FreeText
+    from pypdf.generic import NameObject, NumberObject, RectangleObject
+
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    path = tmp_path / "labels.pdf"
+    writer = PdfWriter(clone_from=BytesIO(pdf_bytes(["North", "West"])))
+    page = writer.pages[0]
+    rect = (80, 750, 230, 780)
+    note = writer.add_annotation(0, FreeText(text="Arrival\rTicket", rect=rect))
+    for flag in (1, 2, 32):
+        hidden = FreeText(text="Hidden", rect=rect)
+        hidden[NameObject("/F")] = NumberObject(flag)
+        writer.add_annotation(0, hidden)
+
+    for cropped in (False, True):
+        if cropped:
+            page.cropbox = RectangleObject((20, 715, 590, 790))
+            page.rotate(90)
+        with path.open("wb") as stream:
+            writer.write(stream)
+        full = (await read(tmp_path, {"path": path.name}, context=ctx))["data"]
+        assert "North" in full["content"] and "West" in full["content"]
+        assert "Hidden" not in full["content"] and "Arrival" in full["content"]
+        assert ("note" in full) == cropped
+        for pattern in ("Ticket", "West", "Absent"):
+            hits = (await read(tmp_path, {"path": path.name, "pattern": pattern}, context=ctx))[
+                "data"
+            ]
+            assert ("note" in hits) == cropped
+            assert hits.get("search_complete", True) is not cropped
+            if cropped:
+                assert "page 1" in hits["note"]
+            if pattern == "Ticket":
+                assert "[PDF annotation] Ticket" in hits["content"]
+            else:
+                assert any(line.endswith(pattern) for line in hits["content"].splitlines()) == (
+                    pattern == "West"
+                )
+
+    page.cropbox = page.mediabox
+    del note[NameObject("/Contents")]
+    with path.open("wb") as stream:
+        writer.write(stream)
+    missing = (await read(tmp_path, {"path": path.name, "pattern": "Ticket"}, context=ctx))["data"]
+    assert missing["search_complete"] is False and "page 1" in missing["note"]
 
 
 def _section_docx(*, first: bool, even: bool, broken: bool = False) -> bytes:

@@ -209,7 +209,7 @@ def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
     budget = _ExtractionBudget()
     if kind == "pdf":
         budget.consume(len(data))
-        return ExtractedDocument(_extract_pdf(data, budget))
+        return _extract_pdf(data, budget)
     if kind == "ipynb":
         budget.consume(len(data))
         return _extract_ipynb(data)
@@ -218,7 +218,17 @@ def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
     return _extract_xlsx(data, budget)
 
 
-def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
+def _labeled_text(text: str, prefix: str, output: _ExtractionBudget) -> str:
+    """Keep a source label on isolated hits, charging it before expanding breaks."""
+    if not prefix:
+        output.consume(len(text.encode("utf-8")))
+        return text
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    output.consume(len(text.encode("utf-8")) + len(prefix.encode("utf-8")) * (1 + text.count("\n")))
+    return prefix + text.replace("\n", "\n" + prefix)
+
+
+def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     """Render a PDF's text layer, page-delimited by ``# Page N`` headers.
 
     A scanned (image-only) PDF has no text layer, so every page extracts empty;
@@ -247,7 +257,18 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
                 raise DocumentPasswordError("the PDF requires a password")
             # Many widgets can reference the same inherited field value.
             output = _ExtractionBudget()
-            page_texts = [_pdf_page_text(page, output) for page in reader.pages]
+            page_texts = []
+            cropped = _Unreadable()
+            uncertain_annotations = _Unreadable()
+            for index, page in enumerate(reader.pages, 1):
+                text, uncertain = _pdf_page_text(page, output)
+                # pypdf reports text runs, not reliable glyph bounds. Filtering by
+                # the run origin would drop text crossing the edge of a crop.
+                if text and "/CropBox" in page and page.cropbox != page.mediabox:
+                    cropped.add(f"page {index}")
+                if uncertain:
+                    uncertain_annotations.add(f"page {index}")
+                page_texts.append(text)
         except ExtractionError:
             raise
         except Exception as error:
@@ -255,45 +276,75 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
         finally:
             pypdf_filters.decompress = original_decompress
 
-    if not any(page_texts):
-        return ""
-    return "\n\n".join(f"# Page {index}\n{text}" for index, text in enumerate(page_texts, start=1))
+    warning = []
+    if cropped.count:
+        warning.append(
+            f"PDF page crops were not applied ({cropped.summary()}). "
+            "A match can be outside the visible page. Check the displayed page."
+        )
+    if uncertain_annotations.count:
+        warning.append(
+            f"Check free-text annotations in the PDF ({uncertain_annotations.summary()}). "
+            "Their displayed text can differ from or be missing in this extraction."
+        )
+    body = ""
+    if any(page_texts):
+        body = "\n\n".join(f"# Page {i}\n{text}" for i, text in enumerate(page_texts, 1))
+    return ExtractedDocument(body, " ".join(warning))
 
 
-def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> str:
-    """Visible AcroForm text widgets live outside the page's content stream."""
+def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> tuple[str, bool]:
+    """Read page text and annotations, flagging unverified free-text appearances."""
     from pypdf.constants import AnnotationFlag, FieldDictionaryAttributes
     from pypdf.generic import DictionaryObject
 
     hidden = AnnotationFlag.INVISIBLE | AnnotationFlag.HIDDEN | AnnotationFlag.NO_VIEW
+    uncertain = False
     parts = []
     text = (page.extract_text() or "").strip()
     if text:
         output.consume(len(text.encode("utf-8")))
         parts.append(text)
     for reference in page.annotations or ():
-        widget = reference.get_object()
-        if not isinstance(widget, DictionaryObject) or widget.get("/Subtype") != "/Widget":
+        annotation = reference.get_object()
+        if not isinstance(annotation, DictionaryObject) or "/Subtype" not in annotation:
             continue
-        if "/F" in widget:
-            flags = widget["/F"]  # __getitem__ resolves indirect values.
-            if not isinstance(flags, int) or flags & hidden:
+        subtype = annotation["/Subtype"]
+        if "/F" in annotation:
+            flags = annotation["/F"]  # __getitem__ resolves indirect values.
+            if not isinstance(flags, int):
+                uncertain |= subtype == "/FreeText"
                 continue
-        if widget.get_inherited("/FT") != "/Tx":
+            if flags & hidden:
+                continue
+        if subtype == "/FreeText":
+            if "/Contents" not in annotation:
+                uncertain = True
+                continue
+            contents = annotation["/Contents"]
+            if not isinstance(contents, str) or not contents.strip():
+                uncertain = True
+                continue
+            # Rich content or a separate appearance can supersede the plain text.
+            uncertain |= "/RC" in annotation or "/AP" in annotation or "/Rect" not in annotation
+            output.consume(1)
+            parts.append(_labeled_text(contents, "[PDF annotation] ", output))
             continue
-        field_flags = widget.get_inherited("/Ff", 0)
+        if subtype != "/Widget" or annotation.get_inherited("/FT") != "/Tx":
+            continue
+        field_flags = annotation.get_inherited("/Ff", 0)
         if (
             not isinstance(field_flags, int)
             or field_flags & FieldDictionaryAttributes.FfBits.Password
         ):
             continue
-        value = widget.get_inherited("/V")
+        value = annotation.get_inherited("/V")
         if not isinstance(value, str) or not value.strip():
             continue
-        name = _pdf_field_name(widget, output)
+        name = _pdf_field_name(annotation, output)
         output.consume(len(value.encode("utf-8")) + (3 if name else 1))
         parts.append(f"{name}: {value}" if name else value)
-    return "\n".join(parts)
+    return "\n".join(parts), uncertain
 
 
 def _pdf_field_name(widget: DictionaryObject, output: _ExtractionBudget) -> str:
@@ -576,13 +627,11 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
             warnings.add(
                 "Check omitted list markers, formulas or symbols in the original Word document."
             )
-        if prefix:
-            if not line.strip():
-                continue
-            line = line.replace("\r\n", "\n").replace("\r", "\n")
-            output.consume(len(prefix) * (1 + line.count("\n")))
-        output.consume(len(line.encode("utf-8")) + bool(lines))
-        lines.append(prefix + line.replace("\n", "\n" + prefix) if prefix else line)
+        if prefix and not line.strip():
+            continue
+        if lines:
+            output.consume(1)
+        lines.append(_labeled_text(line, prefix, output))
     return ExtractedDocument("\n".join(lines), " ".join(sorted(warnings)))
 
 
