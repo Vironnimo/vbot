@@ -17,6 +17,7 @@
   let loading = $state(true);
   let reading = $state(false);
   let error = $state('');
+  let failedRead = $state.raw(null);
   let disposed = false;
   let initialized = false;
   const refresh = createCoalescedRefresh(async () => {
@@ -62,13 +63,18 @@
     wanted += 5;
     void refresh.run();
   }
-  async function markRead() {
+  async function markRead(boundary) {
     reading = true;
     try {
-      await markCronRead(jobId, activity);
-      await Promise.all([refresh.run(), onRead()]);
+      await markCronRead(jobId, boundary);
+      failedRead = null;
     } catch (failure) {
-      error = failure.message;
+      failedRead = { boundary, message: failure.message };
+      reading = false;
+      return;
+    }
+    try {
+      await Promise.all([refresh.run(), onRead()]);
     } finally {
       reading = false;
     }
@@ -76,6 +82,14 @@
 </script>
 
 <div class="cron-runs">
+  {#if failedRead}
+    <Banner variant="error">{failedRead.message}</Banner>
+    <Button
+      variant="tertiary"
+      disabled={reading}
+      onClick={() => markRead(failedRead.boundary)}>{t('common.retry')}</Button
+    >
+  {/if}
   {#if error}
     <Banner variant="error">{error}</Banner>
     <Button variant="tertiary" onClick={() => refresh.run()}
@@ -144,7 +158,10 @@
         >
       {/if}
       {#if activity.unread_count > 0 || activity.alert_at}
-        <button type="button" disabled={reading} onclick={markRead}
+        <button
+          type="button"
+          disabled={reading}
+          onclick={() => markRead({ ...activity })}
           >{t('cron.runs.read')}</button
         >
       {/if}
