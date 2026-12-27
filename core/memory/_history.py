@@ -273,14 +273,17 @@ class MemoryHistory:
 
                 raise MemoryError(f"failed to read Memory history {path}: {exc}") from exc
             skipped = 0
+            skipped_before = False
             for line in content.split(b"\n"):
                 if not line.strip():
                     continue
-                revision = _parse_revision(line, len(log.revisions))
+                revision = _parse_revision(line, len(log.revisions), skipped_before=skipped_before)
                 if revision is None:
                     skipped += 1
+                    skipped_before = True
                     continue
                 log.revisions.append(revision)
+                skipped_before = False
             _replay(log)
             if skipped:
                 _LOGGER.warning("Skipped %d unreadable Memory history lines in %s", skipped, path)
@@ -355,22 +358,27 @@ def state_at(
 def _replay(log: _Log, through: int | None = None) -> None:
     """Reconstruct in file order, requiring fresh evidence after a missing revision."""
     numbers = None
+    previous = 0
     for revision in log.revisions:
-        if revision.id > log.highest_id + 1:
+        # A damaged line locates the gap in append order even if numbering
+        # restarted below a previous high-water mark.
+        lower = previous if revision.skipped_before else log.highest_id
+        if revision.id > lower + 1:
             # Older histories can start high and count backwards. Between
             # recorded high-water marks, a later row accounts only for its
             # own number, not every number in the jump. Count distinct ids
             # without enumerating a possibly huge missing range.
             if numbers is None:
                 numbers = sorted({row.id for row in log.revisions})
-            present = bisect_right(numbers, revision.id) - bisect_right(numbers, log.highest_id)
-            if present == 1:
+            present = bisect_right(numbers, revision.id) - bisect_right(numbers, lower)
+            if present == 1 or (revision.skipped_before and present < revision.id - lower):
                 log.unverified.update(_SCOPES)
-            elif present < revision.id - log.highest_id:
+            elif present < revision.id - lower:
                 # Mixed numbering is not evidence that a never-recorded
                 # scope existed. Do not invent empty baselines for it, but
                 # do not carry a previously recorded state across the hole.
                 log.unverified.update(log.states)
+        previous = revision.id
         log.highest_id = max(log.highest_id, revision.id)
         _advance(log, revision)
         if revision.id == through:
