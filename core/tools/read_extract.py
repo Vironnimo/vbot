@@ -522,7 +522,9 @@ def _extract_docx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
         output.consume(len(line.encode("utf-8")) + (1 if lines else 0))
         lines.append(line)
         if partial:
-            warning = "Check omitted list markers or formulas in the original Word document."
+            warning = (
+                "Check omitted list markers, formulas or symbols in the original Word document."
+            )
     return ExtractedDocument("\n".join(lines), warning)
 
 

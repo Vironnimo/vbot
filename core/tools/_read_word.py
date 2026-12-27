@@ -14,6 +14,38 @@ _MATH = (
     "{http://purl.oclc.org/ooxml/officeDocument/math}",
 )
 
+# Adobe Symbol encoding. Word stores the byte in the F000 private-use range.
+# Leave font-specific pieces of large delimiters and unknown slots unmapped.
+_SYMBOL = {
+    start + index: char
+    for start, chars in (
+        (0x20, " !∀#∃%&∋()∗+,−./"),
+        (0x30, "0123456789:;<=>?"),
+        (0x40, "≅ΑΒΧ∆ΕΦΓΗΙϑΚΛΜΝΟ"),
+        (0x50, "ΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_"),
+        (0x61, "αβχδεφγηιϕκλµνο"),
+        (0x70, "πθρστυϖωξψζ{|}∼"),
+        (0xA0, "€ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓"),
+        (0xB0, "°±″≥×∝∂•÷≠≡≈…"),
+        (0xBF, "↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉"),
+        (0xD0, "∠∇"),
+        (0xD5, "∏√⋅¬∧∨⇔⇐⇑⇒⇓◊〈"),
+        (0xE5, "∑"),
+        (0xF1, "〉∫⌠"),
+        (0xF5, "⌡"),
+    )
+    for index, char in enumerate(chars)
+}
+
+
+def _symbol(node: Element, w: str) -> str | None:
+    code = node.get(w + "char", "")
+    if node.get(w + "font", "").casefold() != "symbol" or not re.fullmatch(
+        r"(?:[fF]0|00)?[0-9a-fA-F]{2}", code
+    ):
+        return None
+    return _SYMBOL.get(int(code[-2:], 16))
+
 
 def _operand(text: str) -> str:
     """Make grouping explicit when a fraction loses its two-dimensional layout."""
@@ -157,6 +189,18 @@ def _style_numbers(styles: Element, w: str) -> dict[str, Element]:
     return numbers
 
 
+def _current_paragraphs(root: Element, w: str) -> Iterator[Element]:
+    """Skip whole deleted rows, including paragraphs in nested tables."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.tag == w + "tr" and node.find(f"{w}trPr/{w}del") is not None:
+            continue
+        if node.tag == w + "p":
+            yield node
+        pending.extend(reversed(node))
+
+
 def paragraphs(
     root: Element, numbering: Element | None, styles: Element | None
 ) -> Iterator[tuple[str, bool]]:
@@ -172,7 +216,7 @@ def paragraphs(
         w + "br": "\n",
         w + "cr": "\n",
     }
-    for paragraph in root.iter(w + "p"):
+    for paragraph in _current_paragraphs(root, w):
         pieces: list[str | _Fraction] = []
         partial = False
         props = paragraph.find(w + "pPr")
@@ -201,6 +245,12 @@ def paragraphs(
             elif node.tag.rsplit("}", 1)[-1] == "t":
                 if node.text:
                     pieces.append(node.text)
+            elif node.tag == w + "sym":
+                symbol = _symbol(node, w)
+                if symbol is None:
+                    partial = True
+                    symbol = "[symbol omitted]"
+                pieces.append(symbol)
             elif node.tag in controls:
                 pieces.append(controls[node.tag])
             elif node.tag not in skip:
