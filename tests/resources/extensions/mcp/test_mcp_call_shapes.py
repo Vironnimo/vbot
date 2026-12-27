@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
+from core.tools.background_tasks import register_background_tasks_tool
+from core.tools.command_manager import CommandManager
 from core.tools.contracts import ToolContractError
 from resources.extensions.mcp._calls import SubscriptionEndedError
 from resources.extensions.mcp._tasks import TaskEndedError
 from resources.extensions.mcp.client import InvocationNotSentError
+from resources.extensions.mcp.extension import remote_tool_name
 from tests.resources.extensions.mcp.mcp_test_support import (
     CONNECTION_TOOL,
     context,
@@ -143,26 +147,40 @@ async def test_read_dialects_select_the_saved_text(context_service, host, extra,
 
 
 @pytest.mark.asyncio
-async def test_read_field_list_may_be_comma_separated(context_service, host):
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_saved_readers_agree_on_field_lists_and_fragment_pointers(
+    context_service, host, programmatic
+):
     service, registry, runner, calls = context_service
+    register_background_tasks_tool(registry, CommandManager())
+    row = {"id": 0, "name": "x", "door,width": 3}
+    source = remote_tool_name("example", "inspect")
+    encoded = "/r%C3%B6om%20%2B%7E1"
     receipt, _ = await service.content.present(
-        {"rows": [{"id": index, "name": "x", "private": "y" * 400} for index in range(20)]},
-        context(host),
+        {"röom +/": [row], encoded[1:]: ["literal"], "padding": "y" * 7000},
+        replace(context(host), tool_name=source),
         "example",
+        source="inspect",
     )
-
-    result = await dispatch(
-        registry,
-        host,
-        {
-            "action": "read",
-            "result_id": receipt["result_id"],
-            "pointer": "/rows",
-            "fields": "id, name",
-        },
-    )
-
-    assert result["data"]["entries"][0]["value"] == {"id": 0, "name": "x"}
+    allowed = [CONNECTION_TOOL, "background_tasks", source]
+    for tool, key in [(CONNECTION_TOOL, "result_id"), ("background_tasks", "id")]:
+        ctx = replace(context(host, programmatic=programmatic), tool_name=tool)
+        read = {"action": "read", key: receipt["result_id"], "pointer": "#" + encoded}
+        for fields, expected in (
+            ("id, name", {"id": 0, "name": "x"}),
+            ('["id","name"]', {"id": 0, "name": "x"}),
+            ('["door,width"]', {"door,width": 3}),
+            (["door,width"], {"door,width": 3}),
+        ):
+            result = await registry.dispatch(ctx, {**read, "fields": fields}, allowed)
+            assert result["ok"], (tool, result)
+            assert result["data"]["entries"][0]["value"] == expected
+        literal = await registry.dispatch(ctx, {**read, "pointer": encoded}, allowed)
+        assert literal["data"]["entries"][0]["value"] == "literal"
+        for bad in ({"fields": '["id",'}, {"pointer": "#/%FF"}, {"pointer": "#/%zz"}):
+            with pytest.raises(ToolContractError):
+                await registry.dispatch(ctx, {**read, **bad}, allowed)
+    assert not calls
 
 
 @pytest.mark.asyncio

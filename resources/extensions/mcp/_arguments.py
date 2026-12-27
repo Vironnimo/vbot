@@ -15,7 +15,7 @@ import re
 from collections.abc import Callable, Collection
 from typing import Any
 
-from core.tools.call_syntax import normalize_call_arguments
+from core.tools.call_syntax import normalize_call_arguments, result_fields, result_pointer
 from core.tools.contracts import ToolContractError, compile_tool_contract, load_json_value
 from core.tools.tools import ToolDisplay
 
@@ -148,20 +148,6 @@ def _kind(value: Any) -> Any:
     return _KINDS.get(_spelling(value), value) if isinstance(value, str) else value
 
 
-def _pointer(value: Any) -> Any:
-    if not isinstance(value, str):
-        return value
-    # The empty key is addressed by "/", and keys may end in whitespace.
-    text = value.lstrip().removeprefix("#")
-    return text if not text or text.startswith("/") else "/" + text
-
-
-def _fields(value: Any) -> Any:
-    if isinstance(value, str) and "," in value:
-        return [item.strip() for item in value.split(",") if item.strip()]
-    return value
-
-
 def _targets(value: Any) -> Any:
     """Read a list of targets: also one target, or several in text, each once."""
     if isinstance(value, str):
@@ -218,8 +204,8 @@ class _Browse:
             field_normalizers={
                 "action": _action,
                 "kind": _kind,
-                "pointer": _pointer,
-                "fields": _fields,
+                "pointer": result_pointer,
+                "fields": result_fields,
                 "target": lambda value: value.strip() if isinstance(value, str) else value,
                 "targets": _targets,
                 "arguments": self._arguments,

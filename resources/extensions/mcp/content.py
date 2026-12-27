@@ -457,17 +457,21 @@ class ContentStore:
                     entry["read"]["fields"] = fields
             else:
                 entry.update(complete=True, value=item)
-            if (
-                entries
-                and len(json.dumps(entries + [entry], ensure_ascii=False)) > RESULT_VIEW_CHARACTERS
-            ):
-                break
             entries.append(entry)
+            if len(json.dumps(entries, ensure_ascii=False)) > RESULT_VIEW_CHARACTERS:
+                break
         response.update(entries=entries, offset=offset, total=len(keys))
-        end = min(offset + len(entries), len(keys))
-        if end < len(keys):
-            response["next"] = {**arguments, "offset": end}
-        return response if programmatic else self._bounded_read(response)
+        # Budget the complete page, including its continuation. Never issue a
+        # continuation at the same offset when even one entry cannot fit.
+        while True:
+            end = offset + len(entries)
+            if end < len(keys):
+                response["next"] = {**arguments, "offset": end}
+            if programmatic or _fits(response):
+                return response
+            if len(entries) <= 1:
+                return self._bounded_read(response)
+            entries.pop()
 
     @staticmethod
     def _bounded_read(response: dict[str, Any]) -> dict[str, Any]:
