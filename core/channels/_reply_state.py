@@ -16,7 +16,7 @@ from core.channels.adapter import (
     RouteFacts,
 )
 from core.channels.config import _normalize_channel_id
-from core.database import Database
+from core.database import Database, DatabaseUnavailableError
 from core.utils.logging import get_logger
 from core.utils.timestamps import (
     format_canonical_timestamp,
@@ -153,7 +153,21 @@ class _ReplyState:
 
             return True
 
-        return self._database.write(owe)
+        try:
+            return self._database.write(owe)
+        except DatabaseUnavailableError, OSError, sqlite3.DatabaseError:
+            if inbox_claim is None:
+                raise
+            # A lost commit acknowledgement must not strand the admitted turn.
+            # A prior delivery of the same message has a different reply id.
+            with self._database.read() as connection:
+                if connection.execute(
+                    "SELECT 1 FROM channel_pending_replies WHERE channel_id = ? AND reply_id = ? "
+                    "AND owner = ? AND sending_at IS NULL",
+                    (normalized_id, reply.id, reply.owner),
+                ).fetchone():
+                    return True
+            raise
 
     def claim_reply(self, channel_id: str, reply_id: str) -> bool:
         """Mark a recorded reply as being sent; False when it is gone or already claimed."""
