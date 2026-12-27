@@ -24,6 +24,7 @@ from core.sessions._store_compression import decode_payload
 from core.sessions._types import SessionSearchHit, SessionSearchOrder, SessionSearchResult
 from core.sessions.schema import FTS_TABLE, FTS_TRIGRAM_ROLES, FTS_TRIGRAM_TABLE
 from core.sessions.search_content import RECALL_SOURCE_SQL
+from core.utils.timestamps import canonical_timestamp
 
 # ruff: noqa: E501
 
@@ -246,6 +247,9 @@ def _search_filter(request: SessionSearchRequest) -> _Filter:
     if request.until is not None:
         clauses.append("e.created_at <= ?")
         entry_params.append(request.until_timestamp())
+    for start, stop in request.excluded_times:
+        clauses.append("(e.created_at < ? OR e.created_at >= ?)")
+        entry_params.extend((canonical_timestamp(start), canonical_timestamp(stop)))
     if request.before_candidate is not None:
         clauses.append("(e.created_at, e.entry_key) < (?, ?)")
         entry_params.extend(request.before_candidate)

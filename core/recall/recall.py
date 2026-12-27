@@ -80,6 +80,8 @@ class RecallSearchRequest:
     snapshot_id: str | None = None
     excluded_session_ids: tuple[str, ...] = ()
     include_subagents: bool = False
+    # Half-open UTC holes in the inclusive period, e.g. a rollback across midnight.
+    excluded_times: tuple[tuple[datetime, datetime], ...] = ()
 
 
 @dataclass(frozen=True)

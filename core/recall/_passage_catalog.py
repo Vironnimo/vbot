@@ -772,7 +772,10 @@ def reported_sessions(
 
 
 def time_bounds(
-    alias: str, since: datetime | None, until: datetime | None
+    alias: str,
+    since: datetime | None,
+    until: datetime | None,
+    excluded_times: tuple[tuple[datetime, datetime], ...] = (),
 ) -> tuple[list[str], list[str]]:
     """Conditions keeping Passages that overlap the requested period.
 
@@ -789,6 +792,9 @@ def time_bounds(
             continue
         conditions.append(f"{alias}.{column} {operator} ?")
         parameters.append(format_canonical_timestamp(bound))
+    for start, stop in excluded_times:
+        conditions.append(f"({alias}.start_timestamp < ? OR {alias}.end_timestamp >= ?)")
+        parameters.extend((format_canonical_timestamp(start), format_canonical_timestamp(stop)))
     return conditions, parameters
 
 

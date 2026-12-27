@@ -117,6 +117,11 @@ async def test_search_prefilters_time_inside_knn(
 
     assert [hit.session_id for hit in page.hits] == ["new"]
 
+    split = await recall.search_page(
+        request("fruit", excluded_times=((timestamp(1), timestamp(3)),))
+    )
+    assert [hit.session_id for hit in split.hits] == ["new"]
+
 
 async def test_search_beyond_the_knn_limit_pages_without_failing(
     sessions: ChatSessionManager,

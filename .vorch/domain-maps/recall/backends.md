@@ -3,6 +3,12 @@
 The shared search contract is in `recall.md`. See `recall/passage-index.md`
 for the index behind semantic and Hybrid retrieval.
 
+An inclusive `since`/`until` selection can contain half-open UTC exclusions
+when dates interleave across midnight. Include these exclusions in the source
+snapshot. Filter Messages and literal Passages before ranking and paging;
+for KNN, exclude ineligible row ids inside the query and use the same time
+selection when counting pending Passages.
+
 ## Message search
 
 `CanonicalSessionRecallBackend` (`canonical.py`) implements the internal

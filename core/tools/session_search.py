@@ -431,6 +431,7 @@ async def _search_sessions(
         query=query,
         since=since,
         until=until,
+        excluded_times=period.excluded_times if period else (),
         roles=roles,
         match_mode=match_mode,
         order=str(raw_order),  # type: ignore[arg-type]
