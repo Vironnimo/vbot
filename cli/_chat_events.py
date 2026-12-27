@@ -127,6 +127,14 @@ class _RunTimeline:
     def model(self) -> str | None:
         return self._answer_model or self.request_model
 
+    def observed(self) -> JsonObject:
+        """Run facts observed so far, even if waiting ends before a terminal event."""
+        return {
+            "tool_calls": list(self.tool_calls.values()),
+            "usage": self.usage or None,
+            **({"events_truncated": True} if self.events_truncated else {}),
+        }
+
     def apply(self, event: JsonObject) -> bool:
         """Apply one event once; return whether the Run has ended."""
         sequence = event.get("sequence")
@@ -351,11 +359,14 @@ def _preview(value: Any) -> str | None:
     if value is None:
         return None
     text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
-    return _one_line(text, _PREVIEW_CHARACTERS)
+    return _shorten(text, _PREVIEW_CHARACTERS)
 
 
 def _one_line(text: str, limit: int) -> str:
-    text = " ".join(text.split())
+    return _shorten(" ".join(text.split()), limit)
+
+
+def _shorten(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 

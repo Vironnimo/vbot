@@ -657,6 +657,7 @@ def test_chat_json_reports_the_run_as_one_object(
     rpc: FakeRpc, run_stream: FakeRunStream, run_cli: RunCli, silent: bool
 ) -> None:
     reply_run(rpc, "s-new")
+    data = {"Zone A": 4, "Zone  A": [{"part": "Part\u00a0 47"}]}
     run_stream.connection(
         *TOOL_RUN[:4],
         # Another Model step can reuse the call id for a different Tool.
@@ -674,7 +675,7 @@ def test_chat_json_reports_the_run_as_one_object(
             {
                 "assistant_message_id": "second",
                 "tool_call": {"id": "call-1", "name": "search"},
-                "result": {"ok": True, "data": {"matches": 2}},
+                "result": {"ok": True, "data": data},
             },
         ),
         text_delta(9, "The answer."),
@@ -711,7 +712,7 @@ def test_chat_json_reports_the_run_as_one_object(
                 "arguments": {"query": "vBot"},
                 "is_error": False,
                 "error": None,
-                "result_preview": '{"matches":2}',
+                "result_preview": json.dumps(data, ensure_ascii=False, separators=(",", ":")),
             },
         ],
         "usage": {"input_tokens": 150, "output_tokens": 30},
@@ -1137,6 +1138,37 @@ def test_chat_reports_a_lost_run_stream_without_resending(
     assert "Next: vbot session wait s-new --agent main --run run-1" in err
 
 
+@pytest.mark.parametrize("failed", [False, True])
+def test_pending_json_reports_only_observed_run_events(
+    rpc: FakeRpc, run_cli: RunCli, run_stream: FakeRunStream, failed: bool
+) -> None:
+    tool = TOOL_RUN[2]["payload"]
+    result = (
+        {"ok": False, "error": {"code": "refused"}} if failed else {"ok": True, "data": "x" * 600}
+    )
+    events = [TOOL_RUN[1], event(5, "tool_call_result", {**tool, "result": result}), TOOL_RUN[3]]
+    live = {"run_id": RUN_ID, "session_id": "s-new", "sse_url": SSE_URL, "status": "running"}
+    rpc.reply("chat.stream", {**live, "events": STARTED + events})
+    rpc.reply("chat.run_result", {**live, "events": STARTED + events * 2})
+    rpc.reply("chat.run_result", {**live, "events": STARTED + TOOL_RUN})
+    wait = ("session", "wait", "s-new", "--run", RUN_ID)
+    for args in (("chat", "Hello"), wait):
+        code, out, _ = run_cli(*args, "--wait", "0", "--json")
+        pending = json.loads(out)
+        assert code == 0 and pending["status"] == "pending" and not pending["message"]
+        assert pending["events_truncated"] and pending["usage"] == TOOL_RUN[3]["payload"]["usage"]
+        (call,) = pending["tool_calls"]
+        assert call["is_error"] is failed and call["error"] == result.get("error")
+        if not failed:
+            assert len(call["result_preview"]) == 500 and call["result_preview"].endswith("...")
+    code, out, _ = run_cli(*wait, "--wait", "0", "--json")
+    final = json.loads(out)
+    assert code == 0 and final["status"] == "completed" and not final.get("events_truncated")
+    assert final["usage"] == {"input_tokens": 150, "output_tokens": 30}
+    assert rpc.methods == ["chat.stream", "chat.run_result", "chat.run_result"]
+    assert not run_stream.queries
+
+
 def test_chat_wait_deadline_detaches_and_continuation_reads_the_exact_run(
     rpc: FakeRpc,
     run_cli: RunCli,
@@ -1158,6 +1190,7 @@ def test_chat_wait_deadline_detaches_and_continuation_reads_the_exact_run(
         )
         pending = json.loads(out)
         assert code == 0 and pending["status"] == "pending"
+        assert pending["tool_calls"] == [] and pending["usage"] is None
         assert (pending["session_id"], pending["run_id"]) == ("s-new", RUN_ID)
         assert reads == [RUN_ID] and rpc.methods == ["chat.stream"]
     finally:

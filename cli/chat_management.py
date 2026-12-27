@@ -259,7 +259,12 @@ def _wait_for_events(
         )
         if request.json_output:
             _print_json(
-                report.json_object(status="pending", run_id=run_id, next_command=next_command)
+                report.json_object(
+                    status="pending",
+                    run_id=run_id,
+                    next_command=next_command,
+                    **timeline.observed(),
+                )
             )
         elif mode == "plain":
             print(message, flush=True)
@@ -319,9 +324,7 @@ def _recover_answer(
             report.json_object(
                 run_id=run_id,
                 status="unknown",
-                events_truncated=True,
-                tool_calls=list(timeline.tool_calls.values()),
-                usage=timeline.usage or None,
+                **timeline.observed(),
                 error=error,
                 next_command=next_command,
             )
@@ -501,9 +504,7 @@ def _run_outcome(
                 model=timeline.model,
                 **({"request_model": request_model} if distinct_request else {}),
                 message=timeline.message,
-                tool_calls=list(timeline.tool_calls.values()),
-                **({"events_truncated": True} if timeline.events_truncated else {}),
-                usage=timeline.usage or None,
+                **timeline.observed(),
                 duration_ms=_duration_ms(terminal),
                 error=error,
             )
