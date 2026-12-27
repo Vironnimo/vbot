@@ -171,10 +171,15 @@ def covered_until(job: CronJob) -> datetime:
 
     A watching job's check covers its due time even when it starts no Run.
     """
+    created = _parse_utc_timestamp(job.created_at, field_name="created_at")
+    return max(created, _progress_until(job) or created)
+
+
+def _progress_until(job: CronJob) -> datetime | None:
+    """Coverage recorded after creation, including checks that started no Run."""
     instants = [
         _parse_utc_timestamp(value, field_name=field_name)
         for field_name, value in (
-            ("created_at", job.created_at),
             ("covered_until", job.covered_until),
             ("last_attempt_at", job.last_attempt_at),
             ("last_completed_at", job.last_completed_at),
@@ -182,7 +187,7 @@ def covered_until(job: CronJob) -> datetime:
         )
         if value is not None
     ]
-    return max(instants)
+    return max(instants, default=None)
 
 
 def _owed_interval_fire(job: CronJob, after: datetime, now_utc: datetime) -> OwedFire | None:
@@ -452,6 +457,13 @@ def _project_job_occurrences(
         # A single check covers all skipped ticks including one exactly at retry.
         now_utc = check + timedelta(microseconds=1)
         window_start = max(window_start, now_utc)
+    if future_budget is not None and job.schedule_type in ("interval", "cron"):
+        # A preview may capture the very instant of a completed fire, or a
+        # clock that moved back. Show covered ticks as history without spending
+        # a remaining Run, even when counting ticks before the visible window.
+        progress = _progress_until(job)
+        if progress is not None and progress >= now_utc:
+            now_utc = min(progress, window_end - timedelta.resolution) + timedelta.resolution
     if job.schedule_type == "interval":
         if future_budget is not None and window_start > now_utc:
             assert job.interval_anchor_at is not None and job.interval_seconds is not None
@@ -576,11 +588,21 @@ def _next_interval_fire_at(
     return anchor_utc + offset
 
 
+class ScheduleFieldError(CronJobValidationError):
+    """Name the stored field for catalog diagnostics, independent of the error text."""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
 def normalize_job_schedule(timezone: tzinfo, now: datetime, job: CronJob) -> None:
     if job.schedule_type != "email":
         job.email = None
     elif job.email is None:
-        raise CronJobValidationError("an email schedule needs email.channel_id: the email Channel")
+        raise ScheduleFieldError(
+            "email", "an email schedule needs email.channel_id: the email Channel"
+        )
     if job.schedule_type == "event":
         _normalize_event_schedule(job)
         return
@@ -595,15 +617,16 @@ def normalize_job_schedule(timezone: tzinfo, now: datetime, job: CronJob) -> Non
         return
     if job.schedule_type == "cron":
         if not isinstance(job.cron_expression, str) or not job.cron_expression.strip():
-            raise CronJobValidationError("cron_expression is required for cron jobs")
+            raise ScheduleFieldError("cron_expression", "cron_expression is required for cron jobs")
         normalized_expression = job.cron_expression.strip()
         if len(normalized_expression.split()) != CRON_EXPRESSION_FIELD_COUNT:
-            raise CronJobValidationError(
+            raise ScheduleFieldError(
+                "cron_expression",
                 f"cron_expression must contain exactly {CRON_EXPRESSION_FIELD_COUNT} fields "
-                "(minute hour day-of-month month day-of-week)"
+                "(minute hour day-of-month month day-of-week)",
             )
         if not _cron_is_schedulable(normalized_expression, now.astimezone(timezone)):
-            raise CronJobValidationError("cron_expression is invalid")
+            raise ScheduleFieldError("cron_expression", "cron_expression is invalid")
         job.cron_expression = normalized_expression
         job.interval_seconds = None
         job.interval_anchor_at = None
@@ -617,33 +640,41 @@ def normalize_job_schedule(timezone: tzinfo, now: datetime, job: CronJob) -> Non
             or job.interval_seconds < MIN_INTERVAL_SECONDS
             or job.interval_seconds % MIN_INTERVAL_SECONDS != 0
         ):
-            raise CronJobValidationError(
+            raise ScheduleFieldError(
+                "interval_seconds",
                 "interval_seconds must be a whole number of minutes "
-                f"({MIN_INTERVAL_SECONDS} seconds or more)"
+                f"({MIN_INTERVAL_SECONDS} seconds or more)",
             )
         if not isinstance(job.interval_anchor_at, str) or not job.interval_anchor_at.strip():
-            raise CronJobValidationError("interval_anchor_at is required for interval jobs")
-        anchor_utc = _parse_utc_timestamp(
-            job.interval_anchor_at.strip(),
-            field_name="interval_anchor_at",
-        )
+            raise ScheduleFieldError(
+                "interval_anchor_at", "interval_anchor_at is required for interval jobs"
+            )
+        try:
+            anchor_utc = _parse_utc_timestamp(
+                job.interval_anchor_at.strip(), field_name="interval_anchor_at"
+            )
+        except CronJobValidationError as error:
+            raise ScheduleFieldError("interval_anchor_at", str(error)) from error
         job.interval_anchor_at = anchor_utc.isoformat()
         try:
             _first_fire_at = anchor_utc + timedelta(seconds=job.interval_seconds)
         except OverflowError as error:
-            raise CronJobValidationError("interval_seconds is too large") from error
+            raise ScheduleFieldError("interval_seconds", "interval_seconds is too large") from error
         job.cron_expression = None
         job.run_at = None
         return
 
     if not isinstance(job.run_at, str) or not job.run_at.strip():
-        raise CronJobValidationError("run_at is required for once jobs")
+        raise ScheduleFieldError("run_at", "run_at is required for once jobs")
     if job.remaining_runs is None:
         job.remaining_runs = 1
     if job.remaining_runs not in {0, 1}:
-        raise CronJobValidationError("once jobs require repeat to be 1")
+        raise ScheduleFieldError("remaining_runs", "once jobs require repeat to be 1")
     job.run_at = job.run_at.strip()
-    job.run_at = _parse_run_at_utc(timezone, job).isoformat()
+    try:
+        job.run_at = _parse_run_at_utc(timezone, job).isoformat()
+    except CronJobValidationError as error:
+        raise ScheduleFieldError("run_at", str(error)) from error
     job.cron_expression = None
     job.interval_seconds = None
     job.interval_anchor_at = None
@@ -652,10 +683,10 @@ def normalize_job_schedule(timezone: tzinfo, now: datetime, job: CronJob) -> Non
 def _normalize_event_schedule(job: CronJob) -> None:
     """Check an event job's binding; the event itself is checked against the calendar."""
     if not isinstance(job.event_id, str) or not job.event_id.strip():
-        raise CronJobValidationError("event_id is required for event jobs")
+        raise ScheduleFieldError("event_id", "event_id is required for event jobs")
     job.event_id = job.event_id.strip()
     if job.event_edge not in ("start", "end"):
-        raise CronJobValidationError("event_edge must be start or end")
+        raise ScheduleFieldError("event_edge", "event_edge must be start or end")
     offset = job.event_offset_minutes
     if offset is None:
         job.event_offset_minutes = 0
@@ -664,11 +695,14 @@ def _normalize_event_schedule(job: CronJob) -> None:
         or not isinstance(offset, int)
         or abs(offset) > MAX_EVENT_OFFSET_MINUTES
     ):
-        raise CronJobValidationError("event_offset_minutes must be a whole number within 31 days")
+        raise ScheduleFieldError(
+            "event_offset_minutes", "event_offset_minutes must be a whole number within 31 days"
+        )
     if job.remaining_runs is not None:
-        raise CronJobValidationError(
+        raise ScheduleFieldError(
+            "remaining_runs",
             "repeat is not available for a job bound to a calendar event: "
-            "it runs at every occurrence of the event"
+            "it runs at every occurrence of the event",
         )
     job.cron_expression = None
     job.interval_seconds = None

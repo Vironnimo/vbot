@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
 
 from core.automation import _cron_schedule
 from core.automation._cron_jobs import MAX_EVENT_OFFSET_MINUTES, CronJobValidationError
@@ -95,6 +97,50 @@ def _calendar_rule(job: CronJob) -> str | None:
     return ";".join(parts)
 
 
+@lru_cache(maxsize=16)
+def _date_line_gaps(zone: ZoneInfo) -> tuple[tuple[datetime, datetime], ...]:
+    """Skipped wall-clock ranges large enough to collapse two fixed daily ticks.
+
+    ZoneInfo has no public transition iterator. Use CPython's TZif reader with
+    the same system-file / tzdata lookup as ZoneInfo. Seasonal POSIX tail
+    rules cannot describe a one-off change of date line.
+    """
+    from zoneinfo import _common, _tzpath
+
+    assert zone.key is not None
+    path = _tzpath.find_tzfile(zone.key)
+    with open(path, "rb") if path else _common.load_tzdata(zone.key) as data:
+        _, transitions, *_ = _common.load_data(data)
+    gaps = []
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    for seconds in transitions:
+        try:
+            at = epoch + timedelta(seconds=seconds)
+            start = (at - timedelta.resolution).astimezone(zone).replace(
+                tzinfo=None
+            ) + timedelta.resolution
+            end = at.astimezone(zone).replace(tzinfo=None)
+        except OverflowError:
+            continue  # TZif can include sentinels outside the datetime range.
+        if end - start >= timedelta(days=1):
+            gaps.append((start, end))
+    return tuple(gaps)
+
+
+def _colliding_ticks(expression: str, first: datetime) -> bool:
+    zone = first.tzinfo
+    if not isinstance(zone, ZoneInfo):
+        return False
+    for start, end in _date_line_gaps(zone):
+        if end <= first.replace(tzinfo=None):
+            continue
+        ticks = _cron_schedule._wall_ticks(expression, start - timedelta.resolution)
+        skipped = next(ticks)
+        if skipped < end and skipped + (end - start) == next(ticks):
+            return True
+    return False
+
+
 def convertible_reminder(
     cron: CronService, job: CronJob, next_fire: str | None
 ) -> dict[str, Any] | None:
@@ -141,6 +187,10 @@ def convertible_reminder(
         # A gap-shifted first tick must retain its nominal hour for later occurrences.
         minute, hour, *_ = (job.cron_expression or "").split()
         if (local.hour, local.minute) != (int(hour), int(minute)):
+            return None
+        # Calendar keeps distinct nominal occurrences even at an identical
+        # instant; Cron advances past that instant after just one fire.
+        if _colliding_ticks(job.cron_expression or "", local):
             return None
     if not cron.ready_for_reminder_conversion(job):
         return None

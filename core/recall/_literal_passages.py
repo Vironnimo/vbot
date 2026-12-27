@@ -72,7 +72,9 @@ def _matching_passages(
     refs = candidate_refs(connection, candidates)
     if not refs:
         return []
-    bounds, bound_parameters = time_bounds("p", request.since, request.until)
+    bounds, bound_parameters = time_bounds(
+        "p", request.since, request.until, request.excluded_times
+    )
     selects = []
     parameters: list[Any] = []
     scope = [f"p.passage_ref IN ({VIEWED_BY_SESSIONS})", *bounds]

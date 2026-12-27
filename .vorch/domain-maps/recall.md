@@ -55,7 +55,8 @@ name alone does not identify the space (`recall/passage-index.md` -> Index stora
   and, with `include_subagents`, `subagent` Sessions. Never admit `hidden`
   Sessions (`sessions/lists-and-metadata.md` -> Recall visibility).
   Apply explicit exclusions to the named Sessions only, including when
-  a request selects one exact Session.
+  a request selects one exact Session. Apply time bounds and any half-open
+  `excluded_times` intervals before limiting candidates (`recall/backends.md`).
 - A page is a deterministic slice of ranked Messages or Passages with
   canonical identifiers, continuation state, candidate Session count and
   explicit degradation when applicable. Keep scores internal. Built-in

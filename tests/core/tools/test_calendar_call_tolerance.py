@@ -14,7 +14,12 @@ from typing import Any
 import pytest
 
 from core.calendar import CalendarEvent, parse_occurrence_id
-from tests.core.tools.scheduling_tool_support import CalendarTool, calendar_tool, clock_at
+from tests.core.tools.scheduling_tool_support import (
+    CalendarTool,
+    calendar_tool,
+    clock_at,
+    scheduling_tools,
+)
 
 
 @pytest.fixture
@@ -233,19 +238,20 @@ def test_query_dialects_search(tool: CalendarTool, call: dict[str, Any]) -> None
     assert "occurrences: 1" in text and "title: Dentist" in text
 
 
-@pytest.mark.parametrize("action", ["find_free", "freebusy"])
-def test_free_time_dialects_find_free_time(tool: CalendarTool, action: str) -> None:
-    text = tool.succeeded(
-        {
-            "action": action,
-            "timeMin": "2030-01-07T08:00",
-            "timeMax": "2030-01-07T10:00",
-            "duration": 30,
-            "attendees": "[]",
-        }
-    )
-
-    assert text.splitlines()[0] == "free: 1"
+@pytest.mark.parametrize(("action", "duration"), [("find_free", 246), ("freebusy", "4.1h")])
+def test_free_time_dialects_find_free_time(
+    tool: CalendarTool, action: str, duration: str | int
+) -> None:
+    call = {
+        "action": action,
+        "timeMin": "2030-01-07T08:00",
+        "timeMax": "2030-01-07T12:06",
+        "duration": duration,
+        "attendees": "[]",
+    }
+    assert tool.succeeded(call).splitlines()[0] == "free: 1"
+    assert tool.succeeded({**call, "timeMax": "2030-01-07T12:05"}).splitlines()[0] == "free: 0"
+    tool.refused({**call, "duration": "4.500000000000000001h"})
 
 
 @pytest.mark.parametrize(
@@ -303,6 +309,29 @@ def test_create_reminders_with_their_delivery_in_one_call(
         job.event_offset_minutes for job in jobs if job.event_offset_minutes is not None
     ) == sorted(offsets)
     assert all(job.delivery and job.delivery.kind == "app" and job.id in text for job in jobs)
+
+
+@pytest.mark.parametrize(
+    "offsets", [[60, 10, 60], {"overrides": [{"minutes": 10}, {"minutes": 60}]}]
+)
+def test_instruction_recovery_binds_every_distinct_time_to_one_event(
+    tmp_path: Path, offsets: object
+) -> None:
+    calendar, cron = scheduling_tools(tmp_path)
+    create = {"action": "create", "title": "Delivery", "start": "2032-01-14T12:00"}
+    message = calendar.refused({**create, "prompt": "Check", "reminders": offsets})
+    assert not cron.jobs()
+    event, *jobs = message.split("Send: ", 1)[1].split(" Then send to cron: ")
+    calendar.succeeded(json.loads(event))
+    event_id = calendar.only_event().id
+    for job in jobs:
+        cron.succeeded(json.loads(job.replace("<event id from the result>", event_id)))
+    assert sorted((j.event_id, j.prompt, j.event_offset_minutes) for j in cron.jobs()) == [
+        (event_id, "Check", -60),
+        (event_id, "Check", -10),
+    ]
+    for extra in ({"reminders": [10, -1]}, {"reminders": [0, 50000]}, {"instruction": "Other"}):
+        assert '{"action"' not in calendar.refused({**create, "prompt": "Check", **extra})
 
 
 @pytest.mark.parametrize(

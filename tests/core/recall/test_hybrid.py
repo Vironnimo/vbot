@@ -69,6 +69,11 @@ async def test_typed_hybrid_degrades_explicitly_to_literal_passages(
     assert page.degraded is True
     assert page.degradation_reason is not None
 
+    split = await recall.search_page(
+        request("telegram", excluded_times=((timestamp(1), timestamp(2)),))
+    )
+    assert not split.hits
+
 
 async def test_typed_hybrid_keeps_multiple_passages_from_one_session(
     sessions: ChatSessionManager, hybrid_backend: HybridBackendFactory

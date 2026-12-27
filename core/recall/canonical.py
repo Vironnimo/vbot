@@ -161,6 +161,7 @@ class CanonicalSessionRecallBackend:
             roles=request.roles,
             since=None if request.since is None else request.since.isoformat(),
             until=None if request.until is None else request.until.isoformat(),
+            excluded_times=tuple((a.isoformat(), b.isoformat()) for a, b in request.excluded_times),
             excluded_session_ids=request.excluded_session_ids,
             include_subagents=request.include_subagents,
             use_fts=use_fts,
@@ -252,7 +253,7 @@ class CanonicalSessionRecallBackend:
             f"{session_id}:{generation_id}:{revision}"
             for session_id, (generation_id, revision) in sorted(history.items())
         ]
-        selection = {
+        selection: dict[str, object] = {
             "backend": type(self).__name__,
             "agent_id": request.agent_id,
             "project_id": request.project_id,
@@ -268,6 +269,10 @@ class CanonicalSessionRecallBackend:
             "history_id": self.sessions.history_id,
             "history": fingerprint,
         }
+        if request.excluded_times:
+            selection["excluded_times"] = [
+                (a.isoformat(), b.isoformat()) for a, b in request.excluded_times
+            ]
         # Offset and page size may change while traversing the same selection.
         payload = json.dumps(selection, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()

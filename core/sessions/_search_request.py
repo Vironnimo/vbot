@@ -25,6 +25,7 @@ class SessionSearchRequest:
     roles: Sequence[str] | None = None
     since: str | None = None
     until: str | None = None
+    excluded_times: Sequence[tuple[str, str]] = ()
     excluded_session_ids: Sequence[str] = ()
     include_subagents: bool = False
     use_fts: bool = True

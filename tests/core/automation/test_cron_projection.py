@@ -353,6 +353,18 @@ class TestProjectOccurrences:
         ]
         assert not preview.incomplete
 
+        projection = service.projection()
+        [job] = projection.jobs
+        job.remaining_runs = 1
+        upcoming = now + timedelta(hours=1)
+        for start, progress in ((now, now), (upcoming, now + timedelta(minutes=20))):
+            job.last_completed_at = progress.isoformat()
+            preview = projection.project_occurrences(start, upcoming + timedelta(hours=1))
+            assert [row.fire_at_utc for row in preview.occurrences] == [
+                tick for tick in (now, upcoming) if tick >= start
+            ]
+            assert not preview.incomplete
+
     @pytest.mark.asyncio
     async def test_projection_is_sorted_and_sorted_by_fire_time(self, service: CronService) -> None:
         await service.create_job(

@@ -80,6 +80,7 @@ def nearest_passages(
     candidates: Candidates,
     since: datetime | None,
     until: datetime | None,
+    excluded_times: tuple[tuple[datetime, datetime], ...],
 ) -> KnnMatches:
     pinned = _read_header(connection)
     if pinned is None or pinned != header:
@@ -93,12 +94,22 @@ def nearest_passages(
         "embedding MATCH ?",
         "k = ?",
         "scope_key = ?",
-        f"rowid IN ({VIEWED_BY_SESSIONS})",
     ]
     parameters: list[object] = [
         _scope_key(candidates.project, candidates.agent_id),
         refs_parameter(refs),
     ]
+    selection = VIEWED_BY_SESSIONS
+    if excluded_times:
+        # vec0 needs a single KNN query. Exclude whole Passages through the
+        # candidate rowids, not by filtering after the top-K cut.
+        bounds, values = time_bounds("p", None, None, excluded_times)
+        selection = (
+            f"SELECT p.passage_ref FROM passages AS p WHERE p.passage_ref IN ({selection})"
+            f" AND {' AND '.join(bounds)}"
+        )
+        parameters.extend(values)
+    clauses.append(f"rowid IN ({selection})")
     if since is not None:
         clauses.append("end_timestamp >= ?")
         parameters.append(_datetime_micros(since))
@@ -143,7 +154,7 @@ def nearest_passages(
         ),
         truncated=limit > max_k and len(rows) >= max_k,
         generation=pinned.generation,
-        pending=_count_pending(connection, refs, since, until),
+        pending=_count_pending(connection, refs, since, until, excluded_times),
     )
 
 
@@ -152,6 +163,7 @@ def _count_pending(
     refs: Mapping[int, Any],
     since: datetime | None,
     until: datetime | None,
+    excluded_times: tuple[tuple[datetime, datetime], ...] = (),
 ) -> int:
     if not refs:
         return 0
@@ -159,7 +171,7 @@ def _count_pending(
         f"q.passage_ref IN ({VIEWED_BY_SESSIONS})",
         "p.text_hash NOT IN (SELECT text_hash FROM skipped_texts)",
     ]
-    bounds, bound_parameters = time_bounds("p", since, until)
+    bounds, bound_parameters = time_bounds("p", since, until, excluded_times)
     conditions.extend(bounds)
     row = connection.execute(
         # In a fully indexed store no candidate view needs to be enumerated.

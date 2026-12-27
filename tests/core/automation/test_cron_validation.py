@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from core.automation import validate_cron_jobs_data
+import json
+from pathlib import Path
+
+from core.automation import validate_cron_jobs_data, validate_cron_jobs_file
+from tests.core.automation.cron_test_support import make_service
 
 _AGENT_ID_SLUG_ERROR = "must be 1-64 characters using only letters, numbers, hyphen, or underscore"
 
@@ -43,6 +47,48 @@ def test_validate_cron_jobs_data_accepts_missing_defaulted_metadata() -> None:
     )
 
     assert diagnostics == []
+
+
+def test_file_diagnostics_and_loader_agree_on_schedule_requirements(tmp_path: Path) -> None:
+    instant = "2030-01-01T12:00:00Z"
+    interval: dict[str, object] = {
+        "schedule_type": "interval",
+        "interval_seconds": 60,
+        "interval_anchor_at": instant,
+    }
+    once: dict[str, object] = {"schedule_type": "once", "run_at": instant}
+    cron: dict[str, object] = {"schedule_type": "cron", "cron_expression": "0 9 * * *"}
+    cases = [
+        (interval, "interval_seconds", None),
+        (interval, "interval_anchor_at", None),
+        (interval, "interval_anchor_at", "tomorrow"),
+        (once, "run_at", None),
+        (once, "run_at", "tomorrow"),
+        (once, "remaining_runs", 2),
+        (cron, "cron_expression", None),
+        (cron, "cron_expression", "0 * * *"),
+        (cron, "cron_expression", "61 9 * * *"),
+    ]
+    path = tmp_path / "cron" / "jobs.json"
+    path.parent.mkdir(exist_ok=True)
+    base = {"name": "Check", "agent_id": "main", "prompt": "Check"}
+    good = [
+        {**base, "id": f"good{i}", **schedule} for i, schedule in enumerate((interval, once, cron))
+    ]
+    bad = [
+        {**base, "id": f"bad{i}", **schedule, field: value}
+        for i, (schedule, field, value) in enumerate(cases)
+    ]
+    source = json.dumps({"format_version": 2, "jobs": bad + good}).encode()
+    path.write_bytes(source)
+    diagnostics = validate_cron_jobs_file(path).diagnostics
+    assert [(d.severity, d.path) for d in diagnostics] == [
+        ("error", f"$.jobs[{i}].{field}") for i, (_, field, _) in enumerate(cases)
+    ]
+    service, _ = make_service(tmp_path, tz="UTC")
+    assert {job.id for job in service.list_jobs()} == {item["id"] for item in good}
+    assert service.projection().incomplete
+    assert path.read_bytes() == source
 
 
 def test_validate_cron_jobs_data_checks_delivery_watch_and_last_answer() -> None:

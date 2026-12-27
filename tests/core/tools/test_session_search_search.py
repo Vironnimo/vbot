@@ -70,6 +70,79 @@ async def test_search_applies_period_and_backend_default_ranking(tmp_path: Path)
     assert "ranking" not in data
 
 
+@pytest.mark.parametrize(
+    ("zone", "day", "times", "earlier", "later"),
+    [
+        (
+            "Antarctica/Casey",
+            "2010-03-04",
+            ("12:30", "13:00", "15:00", "16:00"),
+            "2010-03-04",
+            "2010-03-05",
+        ),
+        (
+            "America/St_Johns",
+            "2009-11-01",
+            ("02:29", "02:30", "02:31", "03:30"),
+            "2009-10",
+            "2009-11",
+        ),
+    ],
+)
+async def test_local_period_filters_interleaved_dates_before_the_hit_limit(
+    tmp_path: Path, zone: str, day: str, times: tuple[str, ...], earlier: str, later: str
+) -> None:
+    sessions = ChatSessionManager(tmp_path)
+    session = sessions.create("coder", session_id="rollback")
+    messages = [
+        ChatMessage.user("needle", timestamp=datetime.fromisoformat(f"{day}T{time}Z"))
+        for time in times
+    ]
+    for message in messages:
+        session.append(message)
+    await catch_up_keyword_index(sessions)
+    for backend in (
+        CanonicalSessionRecallBackend(sessions),
+        SqliteFtsRecallBackend(RecallBackendContext(tmp_path, sessions)),
+    ):
+        whole = success(
+            await search(
+                tmp_path,
+                {"query": "needle", "period": f"{later}/{earlier}"},
+                backend,
+                timezone=zone,
+            )
+        )
+        assert len(whole["items"]) == 4
+        for period, indexes in (
+            (earlier, (2, 0)),
+            (later, (3, 1)),
+            (f"{day}T{times[1]}Z/{day}T{times[2]}Z", (2, 1)),
+        ):
+            data = success(
+                await search(
+                    tmp_path,
+                    {"query": "needle", "period": period, "limit": 2},
+                    backend,
+                    timezone=zone,
+                )
+            )
+            assert {item["message_id"] for item in data["items"]} == {
+                messages[i].id for i in indexes
+            }
+            assert not data["has_more"]
+
+
+async def test_a_month_includes_its_last_real_day_even_if_the_final_date_was_skipped(
+    tmp_path: Path,
+) -> None:
+    for period in ("1994-12", "1994-11/1994-12"):
+        _, request = await _search_recorded(
+            tmp_path, {"query": "needle", "period": period}, timezone="Pacific/Kiritimati"
+        )
+        assert request.until == datetime(1994, 12, 31, 9, 59, 59, 999999, tzinfo=UTC)
+
+
 async def test_unscoped_search_keeps_repeated_hits_and_one_session_descriptor(
     tmp_path: Path,
 ) -> None:
@@ -553,6 +626,7 @@ async def test_period_without_a_timezone_setting_reads_utc(tmp_path: Path) -> No
         ("2026-03-29T02:25", "Europe/Berlin"),
         ("2026-10-25T02:25", "Europe/Berlin"),
         ("2011-12-30", "Pacific/Apia"),
+        ("1994-12-31", "Pacific/Kiritimati"),
         ("2026-07-01T10:00+05:30:60", "UTC"),
     ],
 )

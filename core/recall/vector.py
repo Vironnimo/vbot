@@ -275,6 +275,7 @@ class VectorRecallBackend(CanonicalSessionRecallBackend):
                 candidates=candidates,
                 since=request.since,
                 until=request.until,
+                excluded_times=request.excluded_times,
             ),
             recover=False,
         )

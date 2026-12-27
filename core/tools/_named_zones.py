@@ -137,12 +137,12 @@ def _changes_from(zone: tzinfo, day: date) -> tuple[datetime, ...]:
         after = before + _SCAN_STEP
         after_offset = offset(zone, after)
         if after_offset != before_offset:
-            changes.append(_first_instant_of(zone, before, after, before_offset))
+            changes.append(first_offset_change(zone, before, after, before_offset))
         before, before_offset = after, after_offset
     return tuple(changes)
 
 
-def _first_instant_of(
+def first_offset_change(
     zone: tzinfo, low: datetime, high: datetime, low_offset: timedelta
 ) -> datetime:
     """The first second after ``low`` at which ``zone`` no longer has ``low_offset``."""
@@ -163,6 +163,7 @@ def _zone_keys() -> dict[str, str]:
 
 
 __all__ = [
+    "first_offset_change",
     "local_readings",
     "named_zone",
     "offset",

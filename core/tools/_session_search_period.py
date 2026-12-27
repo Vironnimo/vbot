@@ -6,12 +6,12 @@ import calendar
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from datetime import time as datetime_time
 from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
-from core.tools._named_zones import local_readings
+from core.tools._named_zones import first_offset_change, local_readings, offset
 from core.tools._session_recall_results import _SessionSearchError
 from core.tools._session_search_arguments import alias_interval
 from core.tools.tools import JsonObject
@@ -38,6 +38,7 @@ class _Period:
     until: datetime | None
     # The inclusive range searched, as the Model should read it back.
     text: str
+    excluded_times: tuple[tuple[datetime, datetime], ...]
 
 
 def _search_period(arguments: JsonObject, zone: _Zone) -> _Period | None:
@@ -48,6 +49,7 @@ def _search_period(arguments: JsonObject, zone: _Zone) -> _Period | None:
             period is None
             or interval is None
             or (period.since, period.until) != (interval.since, interval.until)
+            or period.excluded_times != interval.excluded_times
         ):
             raise _SessionSearchError(
                 "invalid_arguments",
@@ -71,9 +73,35 @@ _MONTH = re.compile(r"\d{4}-\d{2}")
 _DAY = re.compile(r"\d{4}(?:-\d{2}-\d{2}|\d{4}|-W\d{2}-\d|W\d{3})")
 
 
-def _parse_datetime(
-    value: str, name: str, *, end_of_range: bool, zone: _Zone
-) -> tuple[datetime, bool]:
+@dataclass(frozen=True)
+class _Endpoint:
+    instant: datetime
+    local: bool
+    excluded: tuple[datetime, datetime] | None = None
+
+
+def _date_edge(wall: datetime, zone: tzinfo, end: bool) -> _Endpoint:
+    """Select the inclusive civil boundary and any intervening piece of another date."""
+    early = wall.replace(tzinfo=zone, fold=0).astimezone(UTC)
+    late = wall.replace(tzinfo=zone, fold=1).astimezone(UTC)
+    if early == late:
+        return _Endpoint(early.astimezone(zone), True)
+    low, high = sorted((early.replace(microsecond=0), late.replace(microsecond=0)))
+    transition = first_offset_change(zone, low, high, offset(zone, low))
+    if early > late:
+        # Midnight or the end of the day fell in a gap. The nearest real
+        # endpoint can even be on another date when a whole day was skipped.
+        boundary = transition - timedelta.resolution if end else transition
+        return _Endpoint(boundary.astimezone(zone), True)
+    # A rollback across midnight interleaves dates. In a normal repeated
+    # midnight hour the exclusion has zero length and both folds stay in.
+    gap = (early + timedelta.resolution, transition) if end else (transition, late)
+    return _Endpoint(
+        (late if end else early).astimezone(zone), True, gap if gap[0] < gap[1] else None
+    )
+
+
+def _parse_datetime(value: str, name: str, *, end_of_range: bool, zone: _Zone) -> _Endpoint:
     """Parse one period endpoint; also report whether it was read in local time.
 
     A date or month covers all of it; a value without an offset is local time.
@@ -87,10 +115,7 @@ def _parse_datetime(
                 day = date(year, month, calendar.monthrange(year, month)[1] if end_of_range else 1)
             else:
                 day = date.fromisoformat(raw)
-            # Cover both readings of a repeated hour at either edge of a day.
-            parsed = datetime.combine(
-                day, datetime_time.max if end_of_range else datetime_time.min, tzinfo=zone.tz
-            ).replace(fold=int(end_of_range))
+            parsed = datetime.combine(day, datetime_time.max if end_of_range else datetime_time.min)
             local = True
         else:
             parsed = parse_schedule_datetime(raw[:-1] + "Z" if raw.endswith("z") else raw)
@@ -105,14 +130,18 @@ def _parse_datetime(
         if day is not None:
             # A zone can skip midnight or even a whole calendar day. Show the
             # real boundary, but never search a neighbouring date in its place.
-            parsed = parsed.astimezone(UTC).astimezone(zone.tz)
-            if parsed.date() != day:
+            edge = _date_edge(parsed, zone.tz, end_of_range)
+            actual = edge.instant.date()
+            if actual != day and not (
+                _MONTH.fullmatch(raw) and (actual.year, actual.month) == (day.year, day.month)
+            ):
                 raise _SessionSearchError(
                     "invalid_arguments",
                     f"{name} '{raw}' does not exist in {zone.name}. "
                     "Use a valid local date or include a UTC offset.",
                 )
-        elif parsed.tzinfo is None:
+            return edge
+        if parsed.tzinfo is None:
             readings = local_readings(parsed, zone.tz)
             if not readings:
                 raise _SessionSearchError(
@@ -135,7 +164,7 @@ def _parse_datetime(
             f"{name} '{raw}' falls outside years 1-9999 in UTC. "
             "Choose another date or omit this endpoint.",
         ) from error
-    return parsed, local
+    return _Endpoint(parsed, local)
 
 
 def _parse_period(value: Any, zone: _Zone = _UTC_ZONE) -> _Period | None:
@@ -173,21 +202,29 @@ def _parse_period(value: Any, zone: _Zone = _UTC_ZONE) -> _Period | None:
         )
     start = _endpoint(start_raw, "period start", end_of_range=False, zone=zone)
     end = _endpoint(end_raw, "period end", end_of_range=True, zone=zone)
-    if start is not None and end is not None and start[0] > end[0]:
-        start = _endpoint(end_raw, "period start", end_of_range=False, zone=zone)
-        end = _endpoint(start_raw, "period end", end_of_range=True, zone=zone)
-    local = any(bound is not None and bound[1] for bound in (start, end))
-    text = "/".join(bound[0].isoformat() if bound is not None else "" for bound in (start, end))
+    # Compare civil boundaries in their shared zone: adjacent reversed dates
+    # can still overlap in UTC when a rollback crosses midnight.
+    if start is not None and end is not None and start.instant > end.instant:
+        start_raw, end_raw = end_raw, start_raw
+        start = _endpoint(start_raw, "period start", end_of_range=False, zone=zone)
+        end = _endpoint(end_raw, "period end", end_of_range=True, zone=zone)
+    local = any(bound is not None and bound.local for bound in (start, end))
+    text = "/".join(
+        bound.instant.isoformat() if bound is not None else "" for bound in (start, end)
+    )
+    excluded = tuple(bound.excluded for bound in (start, end) if bound and bound.excluded)
+    if excluded:
+        # A single pair of instants would misstate this civil date selection.
+        text = start_raw if start_raw == end_raw else f"{start_raw}/{end_raw}"
     return _Period(
-        since=start[0].astimezone(UTC) if start is not None else None,
-        until=end[0].astimezone(UTC) if end is not None else None,
+        since=start.instant.astimezone(UTC) if start is not None else None,
+        until=end.instant.astimezone(UTC) if end is not None else None,
         text=f"{text} ({zone.name})" if local else text,
+        excluded_times=excluded,
     )
 
 
-def _endpoint(
-    raw: str, name: str, *, end_of_range: bool, zone: _Zone
-) -> tuple[datetime, bool] | None:
+def _endpoint(raw: str, name: str, *, end_of_range: bool, zone: _Zone) -> _Endpoint | None:
     if not raw:
         return None
     return _parse_datetime(raw, name, end_of_range=end_of_range, zone=zone)

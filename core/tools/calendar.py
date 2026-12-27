@@ -29,7 +29,6 @@ from core.tools._calendar_arguments import (
     READ_ACTIONS,
     REFUSAL_PREFIX,
     REMINDER_FIELD,
-    REMINDER_SCHEDULE_STAND_IN,
     STAND_INS,
     UNADVERTISED_PARAMETERS,
     WHEN_FIELD,
@@ -42,6 +41,7 @@ from core.tools._calendar_arguments import (
 from core.tools._calendar_pages import CalendarResultTooLargeError
 from core.tools._calendar_read import _CalendarRead, _not_a_time
 from core.tools._cron_arguments import render_call as render_cron_call
+from core.tools._durations import length_text
 from core.tools._programmatic_results import result_too_large
 from core.tools.contracts import ToolContract, compile_tool_contract
 from core.tools.cron import default_job_delivery
@@ -701,15 +701,18 @@ class _CalendarTool(_CalendarRead):
                     "cover the whole series."
                 )
                 return REFUSAL_PREFIX + " ".join([*texts, *steps])
-            cron_call = render_cron_call(
-                {
-                    "action": "create",
-                    "event_id": (parsed[0] if parsed else item_id) or "<event id from the result>",
-                    "prompt": reminder.get("prompt"),
-                    "schedule": reminder.get("schedule", REMINDER_SCHEDULE_STAND_IN),
-                }
-            )
-            steps.append(f"{'Then send' if steps else 'Send'} to cron: {cron_call}")
+            offsets = reminder_offsets("event", reminder["minutes"])
+            schedules = [f"start - {length_text(n)}" if n else "start" for n in offsets]
+            for schedule in schedules or [reminder["schedule"]]:
+                cron_call = render_cron_call(
+                    {
+                        "action": "create",
+                        "event_id": item_id or "<event id from the result>",
+                        "prompt": reminder["prompt"],
+                        "schedule": schedule,
+                    }
+                )
+                steps.append(f"{'Then send' if steps else 'Send'} to cron: {cron_call}")
         return REFUSAL_PREFIX + " ".join([*texts, *steps])
 
     def _description_with(self, call: JsonObject, line: str) -> str | None:

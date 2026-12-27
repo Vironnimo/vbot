@@ -24,7 +24,7 @@ The offline automation converter publishes `cron/jobs.json` version 2 before rem
 
 ## Validation and schedules
 
-`_cron_diagnostics.py` validates raw catalog records before decoding. `_cron_jobs.py` owns the `CronJob` round trip, `_cron_values.py` its nested values, and `_cron_fields.py` the normalization shared by catalog reads and mutations.
+`_cron_diagnostics.py` validates raw catalog records before decoding. Standalone diagnostics check detached records with the loader's field and schedule normalization, reporting schedule errors at the affected JSON field. They use UTC without looking up runtime targets or the application zone. `_cron_jobs.py` owns the `CronJob` round trip, `_cron_values.py` its nested values, and `_cron_fields.py` the normalization shared by catalog reads and mutations.
 
 When an Identity Agent merges a Skill, Automation References asks Cron to rename matching Skill triggers in that Agent's existing prompts. This local configuration edit checks the owning Agent, preserves the target and schedule, and withdraws Shell Review approval for the changed prompt. It also works when a job's Working Project is on SSH.
 
@@ -38,7 +38,7 @@ When an Identity Agent merges a Skill, Automation References asks Cron to rename
 
 During a watch retry wait the first upcoming check is the later of the first uncovered tick and the retry deadline. It appears once, including on an exact tick. Historical windows stay on the original schedule and future budgets count the delayed check only once.
 
-`CronProjection.project_occurrences` returns `CronPreview(occurrences, incomplete)`. Finite Cron and interval budgets count ticks from the captured clock, including ticks before the requested window; changing the viewed window cannot renew the budget. Historical ticks do not consume it. Interval counting is arithmetic; Cron uses the same next-tick and DST rules as the scheduler.
+`CronProjection.project_occurrences` returns `CronPreview(occurrences, incomplete)`. Finite Cron and interval budgets count ticks from the captured clock, including ticks before the requested window; changing the viewed window cannot renew the budget. Historical ticks do not consume it. Ticks covered by recorded progress stay historical even at the exact clock boundary or after a clock rollback. Interval counting is arithmetic; Cron uses the same next-tick and DST rules as the scheduler.
 
 Preview work is bounded to 8,192 recurrence steps overall and 1,024 per job: one Cron next-tick lookup or one Calendar occurrence iterator advance is a step, including pre-window budget counting and the lookahead needed to establish completeness. A projection reuses finite Cron ticks across windows, distinguishing both folds of repeated local times. Cache hits count as steps in every window. Once and interval jobs do not spend this work budget. Each job returns at most 500 rows by default. A reached work limit without proof of completion, or an additional row beyond the output cap, sets `incomplete`; a budget exhausted exactly at a limit is complete. Safe rows remain available, but unproven future rows are never added, so an incomplete preview can be empty. Event jobs stream candidates in occurrence-start order, then returned rows sort by due time; a partial preview need not contain the earliest due rows when end overrides change their order.
 

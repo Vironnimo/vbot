@@ -687,6 +687,7 @@ class PassageIndex(PassageCatalog):
         candidates: Candidates,
         since: datetime | None = None,
         until: datetime | None = None,
+        excluded_times: tuple[tuple[datetime, datetime], ...] = (),
     ) -> KnnMatches:
         """Return the nearest Passages of the candidates with their reported Session.
 
@@ -714,6 +715,7 @@ class PassageIndex(PassageCatalog):
                     candidates=candidates,
                     since=since,
                     until=until,
+                    excluded_times=excluded_times,
                 )
             )
         except _UnrankableVectorsError as error:
