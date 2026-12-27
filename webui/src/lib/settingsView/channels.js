@@ -99,7 +99,7 @@ function emailFormValues(email) {
     smtp_port: String(smtpPort),
     smtp_security: security === defaultSmtpSecurity(smtpPort) ? '' : security,
     email_folders: Array.isArray(source.folders)
-      ? source.folders.filter((folder) => typeof folder === 'string').join(', ')
+      ? source.folders.filter((folder) => typeof folder === 'string').join('\n')
       : 'INBOX',
     mailbox_access: source.mailbox_access === true,
     require_sender_authentication:
@@ -648,10 +648,11 @@ function connectionFields(source) {
 function emailSettings(source) {
   const address = requiredText(source.email_address, 'email_address');
   const smtpPort = portNumber(source.smtp_port, EMAIL_SMTP_PORT, 'smtp_port');
+  // IMAP names can include commas and edge spaces, but never line breaks.
+  // Let the server reject whitespace-only names rather than selecting INBOX.
   const folders = String(source.email_folders ?? '')
-    .split(/[\n,]/u)
-    .map((folder) => folder.trim())
-    .filter((folder) => folder.length > 0);
+    .split(/\r\n?|\n/u)
+    .filter(Boolean);
   return {
     address,
     username: asOptionalText(source.email_username) ?? address,

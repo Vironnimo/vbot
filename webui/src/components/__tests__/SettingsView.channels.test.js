@@ -894,6 +894,43 @@ describe('SettingsView Channels', () => {
     ).toBe(input);
   });
 
+  it('keeps exact watched folder names when adding or changing a folder', async () => {
+    await openChannels({
+      channels: [
+        channelConfig('mail', {
+          platform: 'email',
+          token_env_var: 'MAIL_PASSWORD',
+          email: {
+            address: 'bot@example.com',
+            imap_host: 'imap.example.com',
+            smtp_host: 'smtp.example.com',
+            folders: ['Team ', 'Invoices, paid'],
+          },
+        }),
+      ],
+    });
+    buttonByAriaLabel('Edit channel mail').click();
+    flushSync();
+    const selector = '#channel-email_folders-input';
+    const original = document.querySelector(selector).value;
+    expect(original).toBe('Team \nInvoices, paid');
+    setInputValue(selector, `${original}\nArchive`);
+    buttonByText('Save').click();
+    await waitForCondition(() => !buttonByText('Save'));
+    expect(callsTo('channel.update')[0][1]).toEqual({
+      id: 'mail',
+      email: { folders: ['Team ', 'Invoices, paid', 'Archive'] },
+    });
+    expect(document.querySelector(selector).value).toBe(`${original}\nArchive`);
+    setInputValue(selector, 'Team\nInvoices, paid\nArchive');
+    buttonByText('Save').click();
+    await waitForCondition(() => !buttonByText('Save'));
+    expect(callsTo('channel.update')[1][1]).toEqual({
+      id: 'mail',
+      email: { folders: ['Team', 'Invoices, paid', 'Archive'] },
+    });
+  });
+
   it('rejects a stale mailbox grant and requires a fresh opt-in to the changed Channel', async () => {
     const oldBasis = 'a'.repeat(64);
     const newBasis = 'b'.repeat(64);
@@ -948,7 +985,7 @@ describe('SettingsView Channels', () => {
       buttonByAriaLabel(t('settings.channels.email.mailbox_access'));
     mailboxAccess().click();
     flushSync();
-    setInputValue('#channel-email_folders-input', 'INBOX, Reports');
+    setInputValue('#channel-email_folders-input', 'INBOX\nReports');
     await backend('channel.update', {
       id: 'mail',
       agent_id: 'assistant-work',
@@ -979,7 +1016,7 @@ describe('SettingsView Channels', () => {
       }),
     );
     expect(document.querySelector('#channel-email_folders-input').value).toBe(
-      'INBOX, Reports',
+      'INBOX\nReports',
     );
 
     await waitForCondition(() => buttonByText('Save')?.disabled === false);
@@ -1021,7 +1058,7 @@ describe('SettingsView Channels', () => {
       flushSync();
     }
     restoreSavedGrant();
-    setInputValue('#channel-email_folders-input', 'INBOX, Updates');
+    setInputValue('#channel-email_folders-input', 'INBOX\nUpdates');
     buttonByText('Save').click();
     await waitForCondition(() => callsTo('channel.update').length === 4);
     expect(callsTo('channel.update')[3][1]).toEqual({
@@ -1042,7 +1079,7 @@ describe('SettingsView Channels', () => {
     await waitForCondition(
       () => mailboxAccess().getAttribute('aria-checked') === 'false',
     );
-    setInputValue('#channel-email_folders-input', 'INBOX, Archive');
+    setInputValue('#channel-email_folders-input', 'INBOX\nArchive');
     buttonByText('Save').click();
     await waitForCondition(() => callsTo('channel.update').length === 5);
     expect(callsTo('channel.update')[4][1]).toEqual({
