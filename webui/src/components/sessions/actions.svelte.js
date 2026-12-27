@@ -54,6 +54,12 @@ export function createSessionActions(context) {
   let policyError = $state(null);
 
   const SESSION_TITLE_MAX_LENGTH = 200;
+  // The server collapses whitespace and counts code points. HTML maxlength
+  // would count UTF-16 code units and reject valid titles before validation.
+  const titleTooLong = $derived(
+    [...editValue.trim().replace(/\s+/g, ' ')].length >
+      SESSION_TITLE_MAX_LENGTH,
+  );
 
   // Enter inline-rename for a row. Seeds the field with the name the row
   // shows, so the user edits it; a Session without any name yet (listed as
@@ -93,6 +99,7 @@ export function createSessionActions(context) {
       cancelRename();
       return;
     }
+    if (titleTooLong) return;
 
     renameSaving = true;
     renameError = null;
@@ -298,7 +305,9 @@ export function createSessionActions(context) {
       editValue = value;
     },
     get renameError() {
-      return renameError;
+      return titleTooLong
+        ? t('sessions.renameTooLong', { max: SESSION_TITLE_MAX_LENGTH })
+        : renameError;
     },
     set renameError(value) {
       renameError = value;
@@ -356,9 +365,6 @@ export function createSessionActions(context) {
     },
     set policyError(value) {
       policyError = value;
-    },
-    get SESSION_TITLE_MAX_LENGTH() {
-      return SESSION_TITLE_MAX_LENGTH;
     },
     get startRename() {
       return startRename;

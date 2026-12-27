@@ -14,7 +14,6 @@
   } from '$lib/agentProfileBinding.js';
   import { suggestAgentDescription } from '$lib/api.js';
   import {
-    AGENT_DESCRIPTION_MAX_LENGTH,
     AGENT_FORM_MODE_CREATE,
     AGENT_FORM_MODE_EDIT,
   } from '$lib/agentForm.js';
@@ -148,7 +147,6 @@
         : undefined}
       value={formValues.description}
       placeholder={t('agents.form.descriptionEmpty')}
-      maxlength={AGENT_DESCRIPTION_MAX_LENGTH}
       onInput={(next) => {
         descriptionEdits++;
         formValues.description = next;

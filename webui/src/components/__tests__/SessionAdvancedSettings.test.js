@@ -90,7 +90,15 @@ describe('SessionAdvancedSettings', () => {
 
     button(t('sessions.rename')).click();
     flushSync();
-    input().value = 'Release planning';
+    expect(input().hasAttribute('maxlength')).toBe(false);
+    input().value = 'A'.repeat(201);
+    input().dispatchEvent(new Event('input', { bubbles: true }));
+    button(t('common.save')).click();
+    flushSync();
+    expect(rpcMock).not.toHaveBeenCalled();
+    expect(input().getAttribute('aria-invalid')).toBe('true');
+    const title = '📗'.repeat(200);
+    input().value = title;
     input().dispatchEvent(new Event('input', { bubbles: true }));
     input().dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
@@ -99,7 +107,7 @@ describe('SessionAdvancedSettings', () => {
     expect(rpcMock).toHaveBeenCalledWith('session.rename', {
       agent_id: 'main',
       session_id: 'ses_1',
-      title: 'Release planning',
+      title,
     });
     flushSync();
     expect(input()).toBeNull();

@@ -890,6 +890,8 @@ export default Object.freeze({
   'sessions.pinError': 'The session could not be pinned.',
   'sessions.rename': 'Rename',
   'sessions.rename_label': 'Rename session',
+  'sessions.renameTooLong':
+    'Use at most {max} characters for the session name.',
   'sessions.rename_placeholder': 'Session name',
   'sessions.rename_error': 'The session could not be renamed.',
   'sessions.compactionPolicy': 'Compaction policy',
