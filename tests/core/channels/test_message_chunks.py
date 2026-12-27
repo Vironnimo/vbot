@@ -81,13 +81,23 @@ def test_ordered_lists_restart_after_paragraphs_and_do_not_renumber_code() -> No
 def test_quotes_continue_across_posts_but_end_at_the_original_boundary(
     marker: str, limit: int
 ) -> None:
-    body = marker + "quote " * 10 + "\nlazy continuation\n\noutside"
+    body = (
+        marker
+        + "quote " * 10
+        + "\nlazy continuation\n\n"
+        + marker
+        + "x" * 45
+        + " A > B " * 12
+        + "\n\noutside"
+    )
     chunks = split_message(body, limit, block_quotes=True)
     assert all(len(chunk) <= limit for chunk in chunks)
     parser = MarkdownIt("commonmark")
     depth = 0
     for chunk in chunks:
-        for token in parser.parse(chunk):
+        tokens = parser.parse(chunk)
+        assert any(token.type == "inline" for token in tokens)
+        for token in tokens:
             if token.type == "blockquote_open":
                 depth += 1
             elif token.type == "blockquote_close":
