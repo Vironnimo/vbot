@@ -132,20 +132,33 @@ class RetentionSweeper:
         self._notify = notify
         self._expire_ephemeral = expire_ephemeral
         self._task: asyncio.Task[None] | None = None
+        self._restart_requested = False
         self._wake: asyncio.Event | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def start(self) -> None:
         """Start sweeping; call inside the serving Event Loop."""
         if self._task is not None and not self._task.done():
+            if self._stopping.is_set():
+                self._restart_requested = True
             return
+        self._restart_requested = False
         self._stopping.clear()
         self._loop = asyncio.get_running_loop()
         self._wake = asyncio.Event()
         self._task = self._loop.create_task(self._run(self._wake), name="archive-retention")
+        self._task.add_done_callback(self._finished)
+
+    def _finished(self, task: asyncio.Task[None]) -> None:
+        # A task cancelled before its first tick never enters its coroutine.
+        if self._task is task and self._restart_requested:
+            self.start()
 
     def stop(self) -> None:
         """Stop sweeping; a purge in progress ends before its next Session or tree."""
+        self._restart_requested = False
+        if self._stopping.is_set():
+            return
         self._stopping.set()
         if self._task is not None:
             self._task.cancel()
@@ -196,14 +209,35 @@ class RetentionSweeper:
         _LOGGER.debug("Archive retention sweep started")
         # Snapshot retries before new expiries, so a skipped purge is tried at
         # most once per sweep rather than immediately retried in this sweep.
-        purging = await _purge.PURGE_WORKERS.run(_pending_purge_ids, services)
-        expired = await self._expire_ephemeral()
-        if expired:
-            _LOGGER.info("Deleted %d expired Ephemeral Sessions", expired)
+        errors: list[Exception] = []
+        try:
+            purging = await _purge.PURGE_WORKERS.run(_pending_purge_ids, services)
+        except Exception as error:
+            errors.append(error)
+            purging = ()
+        try:
+            expired = await self._expire_ephemeral()
+            if expired:
+                _LOGGER.info("Deleted %d expired Ephemeral Sessions", expired)
+        except Exception as error:
+            errors.append(error)
         for entry_id in purging:
             if self._stopping.is_set():
                 return
-            await self._purge(entry_id)
+            try:
+                await self._purge(entry_id)
+            except Exception as error:
+                errors.append(error)
+        try:
+            await self._purge_due()
+        except Exception as error:
+            errors.append(error)
+        if errors:
+            raise ExceptionGroup("Archive sweep incomplete", errors)
+        _LOGGER.debug("Archive retention sweep passed")
+
+    async def _purge_due(self) -> None:
+        services = self._services
         after: ArchiveEntry | None = None
         while not self._stopping.is_set():
             try:
@@ -224,7 +258,6 @@ class RetentionSweeper:
                 await self._purge(entry_id)
             if after is None:
                 break
-        _LOGGER.debug("Archive retention sweep passed")
 
     async def _purge(self, entry_id: str) -> None:
         changed = await _purge.PURGE_WORKERS.run(

@@ -299,6 +299,53 @@ async def test_an_unreadable_period_deletes_nothing_for_retention_until_it_reads
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("warm", [False, True])
+async def test_immediate_restart_resumes_timer_and_manual_purges(
+    world: ArchiveWorld, timer: _Timer, warm: bool
+) -> None:
+    entry_id = await _archived_agent(world, "coder", days=0)
+    service = _service(world, _Setting(30))
+    service.start()
+    if warm:
+        assert await timer.next_wait() == _retention.FIRST_SWEEP_DELAY_SECONDS
+    service.stop()
+    service.start()
+    service.start()
+    try:
+        assert await timer.next_wait() == _retention.FIRST_SWEEP_DELAY_SECONDS
+        [purged] = (await service.purge([entry_id])).purged
+        assert purged.entry_id == entry_id
+        service.retention_changed()
+        assert await timer.next_wait() == _retention.SWEEP_INTERVAL_SECONDS
+        service.stop()
+        service.start()
+    finally:
+        await service.aclose()
+    assert timer._waits.empty()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed_read", ["pending_purges", "expired_ephemeral_addresses"])
+async def test_independent_sweep_phases_survive_read_failures(
+    world: ArchiveWorld, timer: _Timer, monkeypatch: pytest.MonkeyPatch, failed_read: str
+) -> None:
+    due = await _archived_agent(world, "due", days=31)
+    interrupted = await _archived_agent(world, "interrupted", days=0)
+    ledger = world.sessions.archive_ledger
+    ledger.begin_purge(interrupted)
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise OSError("injected read failure")
+
+    owner = ledger if failed_read == "pending_purges" else world.sessions
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, failed_read, unavailable)
+        await _sweep_once(_service(world, _Setting(30)), timer)
+    assert ledger.entry(due) is None
+    assert (ledger.entry(interrupted) is None) == (failed_read != "pending_purges")
+
+
+@pytest.mark.asyncio
 async def test_a_changed_retention_period_applies_at_once(
     world: ArchiveWorld, timer: _Timer
 ) -> None:
