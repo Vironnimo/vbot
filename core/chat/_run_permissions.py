@@ -189,7 +189,11 @@ class SessionPermissions:
             if owner is not None
             else None
         )
-        artifacts = session_artifact_dirs(data_dir, artifact_folder) if artifact_folder else ()
+        artifacts = (
+            session_artifact_dirs(data_dir, artifact_folder, generation_id=generation_id)
+            if artifact_folder
+            else ()
+        )
         if generation_id is not None:
             try:
                 attachments = session_attachment_dir(data_dir, generation_id)

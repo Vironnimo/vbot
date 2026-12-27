@@ -4,7 +4,7 @@
 
 ## Ownership and retention
 
-- Use `<category>/<artifact_owner(...)>/` for Session command logs (`CommandManager`), Computer Use screenshots, and the link or copy that `generate_speech` hands a restricted Session for shared audio under `artifacts/speech`. Sub-Agent activity files go in the Parent's folder because the Parent reads them. Terminal logs have a separate launch scope.
+- Use `<category>/<artifact_owner(...)>/` for Session command logs (`CommandManager`), Computer Use screenshots, and the link or copy that `generate_speech` hands a restricted Session for shared audio under `artifacts/speech`. Sub-Agent activity files use `subagent_artifact_owner(parent_generation_id)` so a move preserves the Parent's read access and address reuse does not transfer it. `session_artifact_dirs` grants that category by generation instead of address when known. Terminal logs have a separate launch scope.
 - Only full access permits path reads of loose files from older versions and of `web_fetch` snapshots at the category root. The latter carry a Session owner in the file. Tools resolve refs and check ownership (`tools/web_fetch.md`).
 - `scratch/` and `scratch-state/` belong to `tools/scratch.md`. The web_fetch browser removes its throwaway `browser/` profile at shutdown and the next start (`tools/web_fetch.md` -> Local browser). Producers remove `atomic/` staging. None is a retained category.
 - Default retention is 72 hours except `subagents` (24 hours) and Storage-managed `providers` crash leftovers (5 minutes). Computer Use writes without leases, so its retention starts at each file's modification time (`extensions/computer-use.md`). Cleanup runs at startup and every 60 seconds. It removes expired inactive regular files and empty expired owner folders.

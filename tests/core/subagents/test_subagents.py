@@ -2063,10 +2063,10 @@ async def test_stop_all_includes_a_child_whose_admission_is_in_flight(
     admission_lock = harness.coordinator._admission_lock  # noqa: SLF001
     acquire = admission_lock.acquire
 
-    async def held_activity(address, generation_id, *, parent):
+    async def held_activity(address, generation_id, **kwargs):
         admission_entered.set()
         await release_admission.wait()
-        return await ensure_activity(address, generation_id, parent=parent)
+        return await ensure_activity(address, generation_id, **kwargs)
 
     async def observed_acquire():
         if admission_lock.locked():
@@ -2456,19 +2456,42 @@ async def test_user_reply_notice_stops_if_parent_replies_resumed(
         assert notices == ["subagent-user-reply:user-input"]
 
 
+@pytest.mark.parametrize("move", ["none", "child", "parent", "both", "child-agent", "parent-agent"])
 async def test_activity_file_follows_every_turn_of_a_subagent(
     harness: SubAgentHarness,
+    move: str,
 ) -> None:
     data = await harness.spawn("review")
     await harness.settle()
-    await harness.call({"action": "send", "id": data["id"], "content": "again"})
-    await harness.settle()
-
     listed = await harness.background_tasks({"action": "list"})
     path = listed["data"]["tasks"][0]["activity_file"]
     assert path in data["activity_note"]
+    child = harness.subagent_session(data["id"])
+    parent = harness.parent
+    if move in ("child", "child-agent", "both"):
+        await harness.sessions.move(
+            child,
+            SessionAddress(
+                None, "worker" if move == "child-agent" else child.agent_id, "moved-child"
+            ),
+        )
+    if move in ("parent", "parent-agent", "both"):
+        parent = SessionAddress(
+            None, "worker" if move == "parent-agent" else parent.agent_id, "moved-parent"
+        )
+        await harness.sessions.move(harness.parent, parent)
+    moved = await harness.background_tasks({"action": "list"}, parent)
+    assert moved["data"]["tasks"][0].get("activity_file") == path
+
+    sent = await harness.call({"action": "send", "id": data["id"], "content": "again"}, parent)
+    assert sent["ok"], sent
+    await harness.settle()
+    text = Path(path).read_text(encoding="utf-8")
+    assert len(harness.loop.turns) == 2
+    for turn in harness.loop.turns:
+        assert turn.run is not None and turn.run.id in text
     files = [file for file in harness.storage.temporary_files.root.rglob("*") if file.is_file()]
     assert len(files) == 1
     files[0].unlink()
-    after_cleanup = await harness.background_tasks({"action": "list"})
+    after_cleanup = await harness.background_tasks({"action": "list"}, parent)
     assert not after_cleanup["data"]["tasks"][0].get("activity_file")

@@ -13,7 +13,7 @@ from weakref import WeakValueDictionary
 
 from core.runs import Run
 from core.sessions import SessionAddress
-from core.storage.temp_files import artifact_owner
+from core.storage.temp_files import artifact_owner, subagent_artifact_owner
 from core.subagents.activity import SubAgentActivity
 from core.subagents.links import SubAgentLink
 from core.utils.logging import get_logger
@@ -32,6 +32,7 @@ _ACTIVITY_LOOKUPS = BoundedWorkerPool(name="subagent-activity-lookup", max_worke
 @dataclass
 class _ActivityCreation:
     task: asyncio.Task[SubAgentActivity | None]
+    address: SessionAddress
     waiters: int = 0
 
 
@@ -41,33 +42,45 @@ class SubAgentActivities:
     def __init__(self, runtime: RuntimeServices) -> None:
         self._runtime = runtime
         self._namespace = secrets.token_bytes(16)
-        self._files: WeakValueDictionary[tuple[SessionAddress, str | None], SubAgentActivity] = (
-            WeakValueDictionary()
-        )
+        self._files: WeakValueDictionary[Path, SubAgentActivity] = WeakValueDictionary()
         self._watchers: set[asyncio.Task[None]] = set()
         self._allocated = False
         self._pending_gaps: OrderedDict[Path, None] = OrderedDict()
-        self._creating: dict[tuple[SessionAddress, str | None], _ActivityCreation] = {}
+        self._creating: dict[Path, _ActivityCreation] = {}
         self._slow_writer: asyncio.Task[SubAgentActivity | None] | None = None
 
     def _file_path(
-        self, address: SessionAddress, generation_id: str | None, parent: SessionAddress
+        self,
+        address: SessionAddress,
+        generation_id: str | None,
+        parent: SessionAddress,
+        parent_generation_id: str | None,
     ) -> Path:
         # A restarted server and a replacement generation must each get a new transcript.
-        child = artifact_owner(address.project_id, address.agent_id, address.session_id)
-        identity = f"{child}/{generation_id or ''}".encode()
-        name = hashlib.blake2b(identity, key=self._namespace, digest_size=16).hexdigest()
-        owner = artifact_owner(parent.project_id, parent.agent_id, parent.session_id)
+        child = generation_id or artifact_owner(
+            address.project_id, address.agent_id, address.session_id
+        )
+        name = hashlib.blake2b(child.encode(), key=self._namespace, digest_size=16).hexdigest()
+        owner = (
+            subagent_artifact_owner(parent_generation_id)
+            if parent_generation_id
+            else artifact_owner(parent.project_id, parent.agent_id, parent.session_id)
+        )
         return self._runtime.storage.temporary_files.root / "subagents" / owner / f"{name}.md"
 
     async def ensure(
-        self, address: SessionAddress, generation_id: str | None, *, parent: SessionAddress
+        self,
+        address: SessionAddress,
+        generation_id: str | None,
+        *,
+        parent: SessionAddress,
+        parent_generation_id: str | None = None,
     ) -> SubAgentActivity | None:
         """Return the Session's activity file, creating it on first use.
 
         The file lies in the temporary-file folder of *parent*, which reads it.
         """
-        key = (address, generation_id)
+        key = self._file_path(address, generation_id, parent, parent_generation_id)
         if (activity := self._files.get(key)) is not None:
             return activity
         if self._slow_writer is not None and not self._slow_writer.done():
@@ -79,11 +92,11 @@ class SubAgentActivities:
                     self._runtime.storage.temporary_files,
                     agent_id=address.agent_id,
                     session_id=address.session_id,
-                    path=self._file_path(address, generation_id, parent),
+                    path=key,
                     pending_gaps=self._pending_gaps,
                 )
             )
-            creation = self._creating[key] = _ActivityCreation(task)
+            creation = self._creating[key] = _ActivityCreation(task, address)
             task.add_done_callback(lambda _done: self._finish_creation(key, creation))
         creation.waiters += 1
         try:
@@ -108,9 +121,7 @@ class SubAgentActivities:
             creation.waiters -= 1
             self._finish_creation(key, creation)
 
-    def _finish_creation(
-        self, key: tuple[SessionAddress, str | None], creation: _ActivityCreation
-    ) -> None:
+    def _finish_creation(self, key: Path, creation: _ActivityCreation) -> None:
         task = creation.task
         if self._slow_writer is task and task.done():
             self._slow_writer = None
@@ -122,7 +133,7 @@ class SubAgentActivities:
             return
         if error := task.exception():
             _LOGGER.warning(
-                "Sub-Agent activity file unavailable (session=%s)", key[0], exc_info=error
+                "Sub-Agent activity file unavailable (session=%s)", creation.address, exc_info=error
             )
         elif key not in self._files:
             # Every caller timed out or was cancelled while the writer allocated.
@@ -136,7 +147,9 @@ class SubAgentActivities:
         def retained() -> dict[SessionAddress, str]:
             found = {}
             for link in links:
-                path = self._file_path(link.session, link.generation_id, link.parent)
+                path = self._file_path(
+                    link.session, link.generation_id, link.parent, link.parent_generation_id
+                )
                 if path.is_file(follow_symlinks=False):
                     found[link.session] = model_path(path.parent.resolve() / path.name)
             return found

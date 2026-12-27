@@ -264,7 +264,12 @@ class SubAgentForwarding:
         if recovered is not None and recovered.parent_generation_id != link.parent_generation_id:
             return
         activity = (
-            await self._activities.ensure(address, generation_id, parent=link.parent)
+            await self._activities.ensure(
+                address,
+                generation_id,
+                parent=link.parent,
+                parent_generation_id=link.parent_generation_id,
+            )
             if recovered is None
             else None
         )
