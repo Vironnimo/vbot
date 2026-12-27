@@ -49,9 +49,9 @@ def split_status_hint(message: str) -> tuple[str, str]:
     return message, ""
 
 
-def _context_warning(used: int, window: int, policy: JsonObject) -> tuple[str, str]:
+def _context_warning(used: int, window: int | None, policy: JsonObject) -> tuple[str, str]:
     """Match the WebUI ring, but keep the trigger visible even at critical fill."""
-    fill = used / window
+    fill = used / window if window else None
     point = None
     detail = ""
     if policy.get("enabled") is False:
@@ -61,20 +61,29 @@ def _context_warning(used: int, window: int, policy: JsonObject) -> tuple[str, s
         kind = trigger.get("type")
         threshold = trigger.get("threshold")
         tokens = trigger.get("tokens")
-        if kind == "context_ratio" and isinstance(threshold, (int, float)) and threshold > 0:
+        if (
+            window
+            and kind == "context_ratio"
+            and isinstance(threshold, (int, float))
+            and threshold > 0
+        ):
             point = threshold
             detail = f"Compact at {threshold * 100:g}%"
         if (
             kind in {"input_tokens", "context_ratio"}
             and isinstance(tokens, int)
             and tokens > 0
-            and (point is None or tokens / window < point)
+            and (not window or point is None or tokens / window < point)
         ):
-            point = tokens / window
+            if used >= tokens and not window:
+                return "$warning", "Compaction threshold met"
+            point = tokens / window if window else None
             detail = f"Compact at {tokens:,} tokens"
-        if point is not None and fill >= point:
+        if point is not None and fill is not None and fill >= point:
             detail = "Compaction threshold met"
 
+    if fill is None:
+        return "$text-muted", detail
     # Allow for binary rounding at e.g. 80% - 10 percentage points.
     warn_at = point - 0.1 - 1e-9 if point is not None and point < 1 else 0.7
     style = "$error" if fill >= 0.9 else "$warning" if fill >= warn_at else "$text-muted"
@@ -150,21 +159,23 @@ def context_display(
     settings = Content.assemble(*segments)
     context = view.facts.get("context_usage") or {}
     used = context.get("input_tokens", context.get("total_tokens", context.get("tokens")))
-    window = context.get("context_window")
     if not isinstance(used, int):
         return settings.truncate(limit, ellipsis=True)
-    if isinstance(window, int) and window > 0:
-        style, detail = _context_warning(used, window, view.facts.get("compaction_policy") or {})
+    window = context.get("context_window")
+    if not isinstance(window, int) or window <= 0:
+        window = None
+    style, detail = _context_warning(used, window, view.facts.get("compaction_policy") or {})
+    if window:
         filled = min(5, max(1 if used > 0 else 0, round(used * 5 / window)))
         bar = "▰" * filled + "▱" * (5 - filled)
         usage = f"{bar} {max(0, used * 100 // window)}%"
         if width >= 92:
             usage += f" ({compact_tokens(used)}/{compact_tokens(window)})"
-        if detail:
-            usage += f" · {detail}"
-        meter = Content.assemble((usage, style))
     else:
-        meter = Content.assemble((f"{compact_tokens(used)} context", "$text-muted"))
+        usage = f"{compact_tokens(used)} context"
+    if detail:
+        usage += f" · {detail}"
+    meter = Content.assemble((usage, style))
     # Give the warning priority over a long Model name, even on narrow terminals.
     room = limit - meter.cell_length - len(separator[0])
     if not settings.plain or room < 1:

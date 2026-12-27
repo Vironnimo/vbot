@@ -1307,6 +1307,11 @@ async def test_catch_up_drains_all_pages_before_completion_is_acknowledged(
                     }
                 }
             if method == "chat.timeline":
+                if reconnect and "refresh_compaction_policy" in params:
+                    raise ClientError(
+                        "unsupported chat.timeline fields: refresh_compaction_policy",
+                        code="invalid_request",
+                    )
                 self.calls.append((method, params))
                 if not self.catching_up:
                     return {"items": [], "next_after": "zero", "history_generation": "g"}

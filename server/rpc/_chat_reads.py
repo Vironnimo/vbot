@@ -183,7 +183,7 @@ class _ChatHistoryProjection:
 class _ChatHistoryRead:
     """One `chat.history` read: the snapshot and the Session facts the response adds.
 
-    An ``unchanged`` snapshot carries no policy or reflection Runs.
+    An ``unchanged`` snapshot omits reflection Runs and, by default, the Policy.
     ``context_window`` is the effective window of the route the Model of the
     Agent as the Session runs it resolves to, for a Context usage that records
     none (the Session has not answered since vBot started recording the window
@@ -272,8 +272,8 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
     ``running`` it holds that the read leaves out has ended), while
     ``background_commands_still_running`` is always the complete list. An
     ``after`` read with nothing appended returns an empty page without
-    ``session_usage``, ``context_usage`` or ``compaction_policy``: the
-    caller's values stay current; its background fields report the live
+    ``session_usage``, ``context_usage`` or, unless the timeline requests
+    ``refresh_compaction_policy``, ``compaction_policy``. Its background fields report the live
     commands only. Every read but a ``before`` one lists in
     ``subagent_background_commands`` the background commands the Session's
     Sub-Agents still run at every depth, regardless of reply target (complete
@@ -292,6 +292,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
     if not include_summary_state and before is None:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "include_summary_state=false requires before")
     after = _optional_string(params, "after")
+    refresh_policy = _optional_bool(params, "refresh_compaction_policy", default=False)
     child_limit = params.get("child_limit") if timeline else None
     if child_limit is not None and (
         not isinstance(child_limit, int)
@@ -347,6 +348,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
                 active_reviews=active_reviews,
                 subagent_walk=subagent_walk,
                 complete_runs=timeline,
+                refresh_policy=refresh_policy,
                 include_inherited=include_inherited,
                 include_summary_state=include_summary_state,
             )
@@ -395,7 +397,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
             )
 
         async def agent_facts() -> _ChatHistoryRead:
-            if before is None and not history.unchanged:
+            if before is None and (not history.unchanged or refresh_policy):
                 return await _with_session_agent(state, address, read, workers)
             return read
 
@@ -550,6 +552,7 @@ def _read_chat_history(
     active_reviews: list[Run] | None,
     subagent_walk: bool,
     complete_runs: bool = False,
+    refresh_policy: bool = False,
     include_inherited: bool = True,
     include_summary_state: bool = True,
 ) -> _ChatHistoryRead:
@@ -573,7 +576,7 @@ def _read_chat_history(
     )
     subagent_sessions = _subagent_sessions(state, address) if subagent_walk else None
     binding = state.runtime.chat_sessions.temporary_binding(address) if before is None else None
-    if history.unchanged:
+    if history.unchanged and not refresh_policy:
         return _ChatHistoryRead(
             history, None, None, subagent_sessions=subagent_sessions, binding=binding
         )
