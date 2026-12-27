@@ -785,16 +785,17 @@ describe('CronView', () => {
       cancelled: 0,
       avg_duration_ms: 65000,
     });
-    // One failure this morning above twenty successes yesterday.
+    // The last page revisits today's date after yesterday's successes.
     const finished = [
       run(8, 'interrupted', '2026-10-24T06:00:00Z'),
-      ...Array.from({ length: 20 }, (_, index) =>
+      ...Array.from({ length: 19 }, (_, index) =>
         run(
           7 - index,
           'completed',
           new Date(Date.UTC(2026, 9, 23, 22) - index * 3600000).toISOString(),
         ),
       ),
+      run(-12, 'completed', '2026-10-24T05:00:00Z'),
     ];
     const recentCalls = [];
     const onOpenSession = vi.fn();

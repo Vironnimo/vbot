@@ -188,15 +188,16 @@ export function upcomingDays(days, jobsById) {
     }));
 }
 
-// Finished Runs grouped by the local date they started, keeping their order.
+// Keep first-seen day order and Run order within each day. Even ordered UTC
+// starts can revisit a local date when the clock rolls back over midnight.
 export function runsByDay(runs, timezone) {
-  const groups = [];
+  const groups = new Map();
   for (const run of runs) {
     const date = localDateKey(run.started_at, timezone);
-    if (groups.at(-1)?.date !== date) groups.push({ date, runs: [] });
-    groups.at(-1).runs.push(run);
+    if (!groups.has(date)) groups.set(date, { date, runs: [] });
+    groups.get(date).runs.push(run);
   }
-  return groups;
+  return [...groups.values()];
 }
 
 // The Automation cost of a Statistics `runs` section, null when unknown.
