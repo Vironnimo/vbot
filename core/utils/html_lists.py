@@ -4,10 +4,32 @@ from __future__ import annotations
 
 import re
 from textwrap import indent
-from typing import override
+from typing import Any, override
 
-from bs4 import Tag
+from bs4 import BeautifulSoup, Tag
 from markdownify import MarkdownConverter
+
+
+class ListSoup(BeautifulSoup):
+    """Handle optional list end tags while building the html.parser tree."""
+
+    @override
+    def handle_starttag(self, name: str, *args: Any, **kwargs: Any) -> Tag | None:
+        # html.parser treats consecutive items as nested. Close them before
+        # visibility checks and depth limits see an artificial chain of parents.
+        if name == "li":
+            for tag in reversed(self.tagStack):
+                if tag.name in {"ol", "ul", "menu", "template"}:
+                    break
+                if tag.name == "li":
+                    self.handle_endtag("li")
+                    break
+        elif name in {"option", "optgroup", "hr"}:
+            if self.tagStack[-1].name == "option":
+                self.handle_endtag("option")
+            if name != "option" and self.tagStack[-1].name == "optgroup":
+                self.handle_endtag("optgroup")
+        return super().handle_starttag(name, *args, **kwargs)
 
 
 def _ordinal(value: object, default: int) -> int:

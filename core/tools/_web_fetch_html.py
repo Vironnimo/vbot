@@ -8,7 +8,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Comment, Tag
 
-from core.utils.html_lists import OrderedListConverter
+from core.utils.html_lists import ListSoup, OrderedListConverter
 
 _NOISE = re.compile(
     r"^(?:cookie[-_]?(?:bar|banner|consent|notice|popup|overlay)"
@@ -472,7 +472,7 @@ def extract_views(
             "HTML exceeded the 4,000,000-character extraction limit; saved content is partial."
         )
         html = html[:_MAX_HTML_CHARS]
-    soup = BeautifulSoup(html.lstrip("\ufeff \t\r\n"), "html.parser")
+    soup = ListSoup(html.lstrip("\ufeff \t\r\n"), "html.parser")
     metadata = _metadata(soup)
     base_tag = soup.find("base", href=True)
     base = link_url(_attr(base_tag, "href"), url) if isinstance(base_tag, Tag) else url
