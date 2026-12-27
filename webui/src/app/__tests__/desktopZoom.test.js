@@ -108,6 +108,27 @@ describe('Desktop zoom', () => {
     expect(zoom.zoom.percent).toBe(125);
   });
 
+  it.each([1, 2, 4, 8])('keeps wheel distance across %i packets', (count) => {
+    for (const direction of [-1, 1]) {
+      zoom.set(100);
+      for (let i = 0; i < count; i++) {
+        window.dispatchEvent(
+          wheel({ ctrlKey: true, deltaY: (direction * 200) / count }),
+        );
+      }
+      expect(zoom.zoom.percent).toBe(direction < 0 ? 125 : 80);
+    }
+  });
+
+  it('starts a fresh wheel gesture after a pause', () => {
+    for (const timeStamp of [100, 1000]) {
+      const event = wheel({ ctrlKey: true, deltaY: -25 });
+      Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+      window.dispatchEvent(event);
+    }
+    expect(zoom.zoom.percent).toBe(100);
+  });
+
   it('stays at the ends of the levels', () => {
     zoom.set(200);
     window.dispatchEvent(key({ ctrlKey: true, key: '+' }));
