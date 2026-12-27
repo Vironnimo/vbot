@@ -14,6 +14,38 @@ _MATH = (
     "{http://purl.oclc.org/ooxml/officeDocument/math}",
 )
 
+# Adobe Symbol encoding. Word stores the byte in the F000 private-use range.
+# Leave font-specific pieces of large delimiters and unknown slots unmapped.
+_SYMBOL = {
+    start + index: char
+    for start, chars in (
+        (0x20, " !∀#∃%&∋()∗+,−./"),
+        (0x30, "0123456789:;<=>?"),
+        (0x40, "≅ΑΒΧ∆ΕΦΓΗΙϑΚΛΜΝΟ"),
+        (0x50, "ΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_"),
+        (0x61, "αβχδεφγηιϕκλµνο"),
+        (0x70, "πθρστυϖωξψζ{|}∼"),
+        (0xA0, "€ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓"),
+        (0xB0, "°±″≥×∝∂•÷≠≡≈…"),
+        (0xBF, "↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉"),
+        (0xD0, "∠∇"),
+        (0xD5, "∏√⋅¬∧∨⇔⇐⇑⇒⇓◊〈"),
+        (0xE5, "∑"),
+        (0xF1, "〉∫⌠"),
+        (0xF5, "⌡"),
+    )
+    for index, char in enumerate(chars)
+}
+
+
+def _symbol(node: Element, w: str) -> str | None:
+    code = node.get(w + "char", "")
+    if node.get(w + "font", "").casefold() != "symbol" or not re.fullmatch(
+        r"(?:[fF]0|00)?[0-9a-fA-F]{2}", code
+    ):
+        return None
+    return _SYMBOL.get(int(code[-2:], 16))
+
 
 def _operand(text: str) -> str:
     """Make grouping explicit when a fraction loses its two-dimensional layout."""
@@ -85,15 +117,10 @@ def _math(node: Element, depth: int = 0) -> list[str | _Fraction] | None:
     return pieces
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class _DecimalList:
     template: str
-    counter: int
-
-    def advance(self) -> str:
-        label = self.template.replace("%1", str(self.counter))
-        self.counter += 1
-        return label
+    start: int
 
 
 def _value(parent: Element, w: str, name: str, default: str = "") -> str:
@@ -157,13 +184,78 @@ def _style_numbers(styles: Element, w: str) -> dict[str, Element]:
     return numbers
 
 
+def _current_paragraphs(root: Element, w: str) -> Iterator[Element]:
+    """Skip whole deleted rows, including paragraphs in nested tables."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.tag == w + "tr" and node.find(f"{w}trPr/{w}del") is not None:
+            continue
+        if node.tag == w + "p":
+            yield node
+        pending.extend(reversed(node))
+
+
+@dataclass(frozen=True, slots=True)
+class PageReference:
+    kind: str
+    variant: str
+    section: int
+    node: Element
+    conditional: bool
+
+
+def page_references(root: Element, settings: Element | None) -> Iterator[PageReference]:
+    """Resolve section inheritance before deciding which variants are enabled."""
+    w = _STRICT if root.tag.startswith(_STRICT) else _TRANSITIONAL
+
+    def enabled(owner: Element | None, name: str) -> bool:
+        flag = owner.find(w + name) if owner is not None else None
+        return flag is not None and flag.get(w + "val", "true").lower() not in {"0", "false", "off"}
+
+    even = enabled(settings, "evenAndOddHeaders")
+    inherited: dict[tuple[str, str], Element] = {}
+    kinds = {w + "headerReference": "header", w + "footerReference": "footer"}
+    # Current sections end at a paragraph's properties or at the end of the body.
+    # Do not follow the old properties under sectPrChange or pPrChange.
+    sections = [
+        section
+        for p in _current_paragraphs(root, w)
+        if (section := p.find(f"{w}pPr/{w}sectPr")) is not None
+    ]
+    sections.extend(root.findall(f"{w}body/{w}sectPr"))
+    for index, section in enumerate(sections, 1):
+        first = enabled(section, "titlePg")
+        for node in section:
+            if kind := kinds.get(node.tag):
+                variant = node.get(w + "type", "")
+                if variant not in {"default", "first", "even"}:
+                    variant = "unknown"
+                inherited[kind, variant] = node
+        for (kind, variant), node in inherited.items():
+            if (variant == "first" and not first) or (variant == "even" and not even):
+                continue
+            conditional = len(sections) > 1 or even or (first and variant != "first")
+            yield PageReference(kind, variant, index, node, conditional)
+
+
 def paragraphs(
-    root: Element, numbering: Element | None, styles: Element | None
-) -> Iterator[tuple[str, bool]]:
-    """Yield each paragraph once, flagging omissions for the search result."""
-    w = _STRICT if root.tag == _STRICT + "document" else _TRANSITIONAL
+    stories: list[tuple[str, Element]], numbering: Element | None, styles: Element | None
+) -> Iterator[tuple[str, str, bool]]:
+    """Parse shared definitions once; headers cannot advance the body's lists."""
+    w = _STRICT if stories[0][1].tag.startswith(_STRICT) else _TRANSITIONAL
     lists = _lists(numbering, w) if numbering is not None else {}
     style_numbers = _style_numbers(styles, w) if styles is not None else {}
+    for prefix, story in stories:
+        for text, partial in _paragraphs(story, w, lists, style_numbers):
+            yield prefix, text, partial
+
+
+def _paragraphs(
+    root: Element, w: str, lists: dict[str, _DecimalList], style_numbers: dict[str, Element]
+) -> Iterator[tuple[str, bool]]:
+    """Yield each paragraph once, flagging omissions for the search result."""
+    counters: dict[str, int] = {}
     skip = {w + "p", w + "pPr", w + "rPr"}
     controls = {
         w + "tab": "\t",
@@ -172,7 +264,7 @@ def paragraphs(
         w + "br": "\n",
         w + "cr": "\n",
     }
-    for paragraph in root.iter(w + "p"):
+    for paragraph in _current_paragraphs(root, w):
         pieces: list[str | _Fraction] = []
         partial = False
         props = paragraph.find(w + "pPr")
@@ -182,7 +274,10 @@ def paragraphs(
                 number = style_numbers.get(_value(props, w, "pStyle"))
             if number is not None and (key := _value(number, w, "numId")) != "0":
                 if key in lists and _value(number, w, "ilvl", "0") == "0":
-                    pieces.append(lists[key].advance())
+                    spec = lists[key]
+                    counter = counters.get(key, spec.start)
+                    pieces.append(spec.template.replace("%1", str(counter)))
+                    counters[key] = counter + 1
                 else:
                     partial = True
                     pieces.append("[list marker omitted] ")
@@ -201,6 +296,12 @@ def paragraphs(
             elif node.tag.rsplit("}", 1)[-1] == "t":
                 if node.text:
                     pieces.append(node.text)
+            elif node.tag == w + "sym":
+                symbol = _symbol(node, w)
+                if symbol is None:
+                    partial = True
+                    symbol = "[symbol omitted]"
+                pieces.append(symbol)
             elif node.tag in controls:
                 pieces.append(controls[node.tag])
             elif node.tag not in skip:

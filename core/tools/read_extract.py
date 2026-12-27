@@ -28,6 +28,8 @@ from xml.etree import ElementTree
 from core.utils.surrogates import replace_lone_surrogates
 
 if TYPE_CHECKING:
+    from zipfile import ZipFile
+
     from pypdf import PageObject
     from pypdf.generic import DictionaryObject
 
@@ -207,7 +209,7 @@ def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
     budget = _ExtractionBudget()
     if kind == "pdf":
         budget.consume(len(data))
-        return ExtractedDocument(_extract_pdf(data, budget))
+        return _extract_pdf(data, budget)
     if kind == "ipynb":
         budget.consume(len(data))
         return _extract_ipynb(data)
@@ -216,7 +218,17 @@ def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
     return _extract_xlsx(data, budget)
 
 
-def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
+def _labeled_text(text: str, prefix: str, output: _ExtractionBudget) -> str:
+    """Keep a source label on isolated hits, charging it before expanding breaks."""
+    if not prefix:
+        output.consume(len(text.encode("utf-8")))
+        return text
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    output.consume(len(text.encode("utf-8")) + len(prefix.encode("utf-8")) * (1 + text.count("\n")))
+    return prefix + text.replace("\n", "\n" + prefix)
+
+
+def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     """Render a PDF's text layer, page-delimited by ``# Page N`` headers.
 
     A scanned (image-only) PDF has no text layer, so every page extracts empty;
@@ -245,7 +257,18 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
                 raise DocumentPasswordError("the PDF requires a password")
             # Many widgets can reference the same inherited field value.
             output = _ExtractionBudget()
-            page_texts = [_pdf_page_text(page, output) for page in reader.pages]
+            page_texts = []
+            cropped = _Unreadable()
+            uncertain_annotations = _Unreadable()
+            for index, page in enumerate(reader.pages, 1):
+                text, uncertain = _pdf_page_text(page, output)
+                # pypdf reports text runs, not reliable glyph bounds. Filtering by
+                # the run origin would drop text crossing the edge of a crop.
+                if text and "/CropBox" in page and page.cropbox != page.mediabox:
+                    cropped.add(f"page {index}")
+                if uncertain:
+                    uncertain_annotations.add(f"page {index}")
+                page_texts.append(text)
         except ExtractionError:
             raise
         except Exception as error:
@@ -253,45 +276,75 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> str:
         finally:
             pypdf_filters.decompress = original_decompress
 
-    if not any(page_texts):
-        return ""
-    return "\n\n".join(f"# Page {index}\n{text}" for index, text in enumerate(page_texts, start=1))
+    warning = []
+    if cropped.count:
+        warning.append(
+            f"PDF page crops were not applied ({cropped.summary()}). "
+            "A match can be outside the visible page. Check the displayed page."
+        )
+    if uncertain_annotations.count:
+        warning.append(
+            f"Check free-text annotations in the PDF ({uncertain_annotations.summary()}). "
+            "Their displayed text can differ from or be missing in this extraction."
+        )
+    body = ""
+    if any(page_texts):
+        body = "\n\n".join(f"# Page {i}\n{text}" for i, text in enumerate(page_texts, 1))
+    return ExtractedDocument(body, " ".join(warning))
 
 
-def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> str:
-    """Visible AcroForm text widgets live outside the page's content stream."""
+def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> tuple[str, bool]:
+    """Read page text and annotations, flagging unverified free-text appearances."""
     from pypdf.constants import AnnotationFlag, FieldDictionaryAttributes
     from pypdf.generic import DictionaryObject
 
     hidden = AnnotationFlag.INVISIBLE | AnnotationFlag.HIDDEN | AnnotationFlag.NO_VIEW
+    uncertain = False
     parts = []
     text = (page.extract_text() or "").strip()
     if text:
         output.consume(len(text.encode("utf-8")))
         parts.append(text)
     for reference in page.annotations or ():
-        widget = reference.get_object()
-        if not isinstance(widget, DictionaryObject) or widget.get("/Subtype") != "/Widget":
+        annotation = reference.get_object()
+        if not isinstance(annotation, DictionaryObject) or "/Subtype" not in annotation:
             continue
-        if "/F" in widget:
-            flags = widget["/F"]  # __getitem__ resolves indirect values.
-            if not isinstance(flags, int) or flags & hidden:
+        subtype = annotation["/Subtype"]
+        if "/F" in annotation:
+            flags = annotation["/F"]  # __getitem__ resolves indirect values.
+            if not isinstance(flags, int):
+                uncertain |= subtype == "/FreeText"
                 continue
-        if widget.get_inherited("/FT") != "/Tx":
+            if flags & hidden:
+                continue
+        if subtype == "/FreeText":
+            if "/Contents" not in annotation:
+                uncertain = True
+                continue
+            contents = annotation["/Contents"]
+            if not isinstance(contents, str) or not contents.strip():
+                uncertain = True
+                continue
+            # Rich content or a separate appearance can supersede the plain text.
+            uncertain |= "/RC" in annotation or "/AP" in annotation or "/Rect" not in annotation
+            output.consume(1)
+            parts.append(_labeled_text(contents, "[PDF annotation] ", output))
             continue
-        field_flags = widget.get_inherited("/Ff", 0)
+        if subtype != "/Widget" or annotation.get_inherited("/FT") != "/Tx":
+            continue
+        field_flags = annotation.get_inherited("/Ff", 0)
         if (
             not isinstance(field_flags, int)
             or field_flags & FieldDictionaryAttributes.FfBits.Password
         ):
             continue
-        value = widget.get_inherited("/V")
+        value = annotation.get_inherited("/V")
         if not isinstance(value, str) or not value.strip():
             continue
-        name = _pdf_field_name(widget, output)
+        name = _pdf_field_name(annotation, output)
         output.consume(len(value.encode("utf-8")) + (3 if name else 1))
         parts.append(f"{name}: {value}" if name else value)
-    return "\n".join(parts)
+    return "\n".join(parts), uncertain
 
 
 def _pdf_field_name(widget: DictionaryObject, output: _ExtractionBudget) -> str:
@@ -434,26 +487,28 @@ def _extract_ipynb(data: bytes) -> ExtractedDocument:
     return ExtractedDocument("\n\n".join(blocks), warning)
 
 
-def _read_zip_member(data: bytes, member: str, budget: _ExtractionBudget) -> bytes | None:
+def _zip_member(archive: ZipFile, member: str, budget: _ExtractionBudget) -> bytes | None:
     """Read one archive member without exceeding the document's expansion budget."""
+    try:
+        info = archive.getinfo(member)
+    except KeyError:
+        return None
+    budget.consume(info.file_size)
+    with archive.open(info) as handle:
+        content = handle.read(info.file_size + 1)
+    if len(content) > info.file_size:
+        raise ExtractionLimitExceededError(
+            f"document exceeds the {_MAX_DOCUMENT_EXTRACTED_SIZE_LABEL} extraction limit"
+        )
+    return content
+
+
+def _read_zip_member(data: bytes, member: str, budget: _ExtractionBudget) -> bytes | None:
     from zipfile import BadZipFile, ZipFile
 
     try:
         with ZipFile(BytesIO(data)) as archive:
-            try:
-                info = archive.getinfo(member)
-            except KeyError:
-                return None
-            budget.consume(info.file_size)
-            with archive.open(info) as handle:
-                content = handle.read(info.file_size + 1)
-            # ``ZipInfo.file_size`` is normally authoritative, but check the
-            # actual result as well so malformed metadata never bypasses the cap.
-            if len(content) > info.file_size:
-                raise ExtractionLimitExceededError(
-                    f"document exceeds the {_MAX_DOCUMENT_EXTRACTED_SIZE_LABEL} extraction limit"
-                )
-            return content
+            return _zip_member(archive, member, budget)
     except (BadZipFile, OSError) as error:
         raise ExtractionError(
             f"cannot open archive: {error}", cause=_archive_damage(data)
@@ -469,17 +524,19 @@ def _parse_xml(data: bytes) -> ElementTree.Element:
         ) from error
 
 
-def _word_targets(data: bytes, owner: str, budget: _ExtractionBudget) -> dict[str, str]:
+def _word_targets(
+    archive: ZipFile, owner: str, budget: _ExtractionBudget
+) -> dict[tuple[str, str], str]:
     """Resolve only internal package members, relative to their source part."""
     folder, name = posixpath.split(owner)
     member = posixpath.join(folder, "_rels", name + ".rels")
-    raw = _read_zip_member(data, member, budget)
+    raw = _zip_member(archive, member, budget)
     if raw is None:
         # Minimal packages may use the conventional paths without a relationships part.
         return {
-            "officeDocument": "word/document.xml",
-            "numbering": posixpath.join(folder, "numbering.xml"),
-            "styles": posixpath.join(folder, "styles.xml"),
+            ("officeDocument", ""): "word/document.xml",
+            ("numbering", ""): posixpath.join(folder, "numbering.xml"),
+            ("styles", ""): posixpath.join(folder, "styles.xml"),
         }
     targets = {}
     for rel in _parse_xml(raw).iter(f"{{{_RELATIONSHIPS_NS}}}Relationship"):
@@ -488,42 +545,94 @@ def _word_targets(data: bytes, owner: str, budget: _ExtractionBudget) -> dict[st
             continue
         target = rel.get("Target")
         if target and ":" not in target and not target.startswith("//"):
-            targets[kind] = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/")
+            key = rel.get("Id", "") if kind in {"header", "footer"} else ""
+            targets[kind, key] = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/")
     return targets
 
 
 def _extract_docx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
-    from core.tools._read_word import paragraphs
+    from zipfile import BadZipFile, ZipFile
 
-    body = _word_targets(data, "", budget).get("officeDocument")
-    document_xml = _read_zip_member(data, body, budget) if body else None
+    try:
+        with ZipFile(BytesIO(data)) as archive:
+            return _word_document(archive, budget)
+    except (BadZipFile, OSError) as error:
+        raise ExtractionError(
+            f"cannot open archive: {error}", cause=_archive_damage(data)
+        ) from error
+
+
+def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocument:
+    from core.tools._read_word import page_references, paragraphs
+
+    body = _word_targets(archive, "", budget).get(("officeDocument", ""))
+    document_xml = _zip_member(archive, body, budget) if body else None
     if not body or document_xml is None:
         raise ExtractionError("docx has no main document", cause="it has no document body")
     root = _parse_xml(document_xml)
-    numbering = styles = None
-    styled = root.find(".//{*}pStyle") is not None
-    numbered = root.find(".//{*}numPr") is not None
-    if styled or numbered:
-        targets = _word_targets(data, body, budget)
+    has_page_parts = any(
+        root.find(f".//{{*}}{kind}Reference") is not None for kind in ("header", "footer")
+    )
+    needs_targets = has_page_parts or any(
+        root.find(f".//{{*}}{name}") is not None for name in ("pStyle", "numPr")
+    )
+    targets = _word_targets(archive, body, budget) if needs_targets else {}
 
-        def part(kind: str) -> ElementTree.Element | None:
-            member = targets.get(kind)
-            raw = _read_zip_member(data, member, budget) if member else None
-            return _parse_xml(raw) if raw is not None else None
+    def part(kind: str) -> ElementTree.Element | None:
+        member = targets.get((kind, ""))
+        raw = _zip_member(archive, member, budget) if member else None
+        return _parse_xml(raw) if raw is not None else None
 
-        styles = part("styles") if styled else None
-        if numbered or (styles is not None and styles.find(".//{*}numPr") is not None):
-            numbering = part("numbering")
+    stories = [("", root)]
+    warnings: set[str] = set()
+    if has_page_parts:
+        seen: set[str] = set()
+        for ref in page_references(root, part("settings")):
+            key = _relationship_id(ref.node.attrib)
+            member = targets.get((ref.kind, key)) if key and ref.variant != "unknown" else None
+            if member and member in seen:
+                continue
+            story = None
+            if member:
+                seen.add(member)
+                raw = _zip_member(archive, member, budget)
+                if raw is not None:
+                    try:
+                        story = _parse_xml(raw)
+                    except ExtractionError:
+                        story = None
+            expected = "hdr" if ref.kind == "header" else "ftr"
+            if story is None or _local_name(story.tag) != expected:
+                warnings.add(
+                    "Some Word headers or footers could not be read. Check the original document."
+                )
+                continue
+            if ref.conditional:
+                warnings.add(
+                    "Check the Word layout to see which headers and footers appear on each page."
+                )
+            stories.append((f"[Section {ref.section} {ref.variant} {ref.kind}] ", story))
+
+    styled = any(story.find(".//{*}pStyle") is not None for _, story in stories)
+    numbered = any(story.find(".//{*}numPr") is not None for _, story in stories)
+    styles = part("styles") if styled else None
+    if styles is not None and styles.find(".//{*}numPr") is not None:
+        numbered = True
+    numbering = part("numbering") if numbered else None
 
     lines: list[str] = []
-    warning = ""
     output = _ExtractionBudget()
-    for line, partial in paragraphs(root, numbering, styles):
-        output.consume(len(line.encode("utf-8")) + (1 if lines else 0))
-        lines.append(line)
+    for prefix, line, partial in paragraphs(stories, numbering, styles):
         if partial:
-            warning = "Check omitted list markers or formulas in the original Word document."
-    return ExtractedDocument("\n".join(lines), warning)
+            warnings.add(
+                "Check omitted list markers, formulas or symbols in the original Word document."
+            )
+        if prefix and not line.strip():
+            continue
+        if lines:
+            output.consume(1)
+        lines.append(_labeled_text(line, prefix, output))
+    return ExtractedDocument("\n".join(lines), " ".join(sorted(warnings)))
 
 
 @dataclass
@@ -645,7 +754,7 @@ def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[_
         if _local_name(sheet.tag) != "sheet":
             continue
         name = sheet.attrib.get("name", "Sheet")
-        relationship_id = _sheet_relationship_id(sheet.attrib)
+        relationship_id = _relationship_id(sheet.attrib)
         target = relationship_targets.get(relationship_id) if relationship_id else None
         member = posixpath.normpath(posixpath.join("/xl", target)).lstrip("/") if target else ""
         state = sheet.get("state")
@@ -657,7 +766,7 @@ def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[_
     return sheets
 
 
-def _sheet_relationship_id(attributes: dict[str, str]) -> str | None:
+def _relationship_id(attributes: dict[str, str]) -> str | None:
     for key, value in attributes.items():
         if _local_name(key) == "id":
             return value
