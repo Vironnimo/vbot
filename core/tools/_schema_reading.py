@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
@@ -140,12 +140,15 @@ class ObjectFields:
     open: bool
 
 
-def object_fields(schema: Mapping[str, Any], root: Any) -> ObjectFields | None:
-    """Return the fields *schema* declares itself and through ``allOf`` and ``$ref``.
+def object_fields(
+    schema: Mapping[str, Any], root: Any, *, matches: Callable[[Any], bool] | None = None
+) -> ObjectFields | None:
+    """Collect parameter candidates, or just those of matching alternatives.
 
     Every branch of ``allOf`` and a reference beside the keywords apply to the
     same instance, so their properties and required names are the object's own;
-    the first declaration of a name wins. A reference resolves inside *root*.
+    the first declaration of a name wins. Alternatives contribute names but
+    never unconditional requirements. A reference resolves inside *root*.
     ``None`` when a branch cannot be read (a reference to an anchor or outside
     the schema): the names it declares would be missing.
     """
@@ -155,17 +158,41 @@ def object_fields(schema: Mapping[str, Any], root: Any) -> ObjectFields | None:
     fields: dict[str, Any] = {}
     required: dict[str, None] = {}
     declared = is_open = False
+    unconditional = len(parts)
+    visited = {id(part) for part in parts}
+    # Append below so common declarations take precedence over alternatives.
     for part in parts:
         properties = part.get("properties")
         if isinstance(properties, dict):
             declared = True
             for name, value in properties.items():
                 fields.setdefault(name, value)
+        if part.get("additionalProperties", False) is not False or "patternProperties" in part:
+            is_open = True
+        for keyword in ("anyOf", "oneOf"):
+            for branch in part.get(keyword, ()):
+                if not isinstance(branch, Mapping) or id(branch) in visited:
+                    continue
+                if matches is not None and not matches(branch):
+                    continue
+                extra = _schema_parts(branch, root)
+                if extra is None:
+                    return None
+                for nested in extra:
+                    if id(nested) not in visited:
+                        visited.add(id(nested))
+                        parts.append(nested)
+    for part in parts[:unconditional]:
         listed = part.get("required")
         if isinstance(listed, list):
             required.update((name, None) for name in listed if isinstance(name, str))
-        if part.get("additionalProperties", False) is not False or "patternProperties" in part:
-            is_open = True
+    for name in required:
+        if name in fields:
+            continue
+        for part in parts:
+            if matches_for_name := field_declarations(part, name):
+                fields[name] = _conjunction(matches_for_name)
+                break
     return ObjectFields(fields, tuple(required), declared, is_open)
 
 
@@ -259,7 +286,7 @@ class RepairShape:
 def declared_parameters(schema: Any) -> tuple[dict[str, Any], tuple[str, ...]]:
     """Return the root parameters *schema* declares (name -> schema) and its required names.
 
-    Root ``allOf`` branches and a local ``$ref`` declare parameters like the
+    Root alternatives, ``allOf`` branches and a local ``$ref`` declare parameters like the
     root's own ``properties`` (``object_fields``); when one of them cannot be
     read, only the root's own declarations count.
     """

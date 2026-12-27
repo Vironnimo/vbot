@@ -44,6 +44,7 @@ from core.tools._schema_reading import (
     SCHEMA_MAPS,
     current_dialect_schema,
     declared_parameters,
+    field_declarations,
     object_fields,
 )
 from core.tools.model_names import model_tool_name
@@ -361,7 +362,7 @@ def _plain_repair_schema(node: Any) -> bool:
         return all(_plain_repair_schema(item) for item in node)
     if not isinstance(node, dict):
         return True
-    return not ({"$ref", "$schema", "patternProperties"} & node.keys()) and all(
+    return not ({"$ref", "$schema", "patternProperties", "oneOf", "anyOf"} & node.keys()) and all(
         _plain_repair_schema(item) for item in node.values()
     )
 
@@ -531,7 +532,9 @@ def _validate_schema_node(
         fields = object_fields(node, root)
         if fields is not None:
             declared = fields.properties
-    unknown_required = sorted(set(required).difference(declared))
+    unknown_required = sorted(
+        name for name in required if name not in declared and not field_declarations(node, name)
+    )
     if unknown_required:
         names = ", ".join(unknown_required)
         raise ToolContractError(

@@ -18,7 +18,7 @@ from core.tools import (
     tool_success,
 )
 from core.tools.call_syntax import normalize_call_arguments
-from core.tools.contracts import current_dialect_schema
+from core.tools.contracts import current_dialect_schema, declared_parameters
 from tests.core.tools.tools_test_support import JsonObject, make_context
 
 
@@ -795,6 +795,76 @@ async def test_dispatch_normalizes_unambiguous_model_encodings_without_mutating_
         "optional": None,
     }
     assert call == original
+
+
+@pytest.mark.asyncio
+async def test_required_parameter_can_be_declared_by_a_pattern() -> None:
+    registry = ToolRegistry()
+    schema = {
+        "type": "object",
+        "properties": {},
+        "patternProperties": {"^tag_": {"type": "string"}},
+        "required": ["tag_blue"],
+        "additionalProperties": False,
+    }
+    received: list[JsonObject] = []
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments)
+        return tool_success({})
+
+    with pytest.raises(ToolContractError):
+        registry.register("sample", "Sample.", {**schema, "required": ["other"]}, handler)
+    registry.register("sample", "Sample.", schema, handler)
+    await registry.dispatch(make_context("sample"), {"tag_blue": "A"}, ["sample"])
+    for invalid in ({"tag_red": "A"}, {"tag_blue": [1]}, {"tag_blue": "A", "other": "B"}):
+        with pytest.raises(ToolContractError):
+            await registry.dispatch(make_context("sample"), invalid, ["sample"])
+    assert received == [{"tag_blue": "A"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+@pytest.mark.parametrize("explicit_closure", [True, False])
+async def test_dispatch_accepts_only_the_selected_operations_fields(
+    union: str, explicit_closure: bool
+) -> None:
+    registry = ToolRegistry()
+    received: list[JsonObject] = []
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments)
+        return tool_success({})
+
+    schema: JsonObject = {
+        "type": "object",
+        "properties": {"operation": {"type": "string"}},
+        "required": ["operation"],
+        union: [
+            {
+                "properties": {"operation": {"const": op}, f"{op}_code": {"type": "string"}},
+                "required": [f"{op}_code"],
+            }
+            for op in ("room", "section")
+        ],
+    }
+    if explicit_closure:
+        schema["unevaluatedProperties"] = False
+    registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
+    names, required = declared_parameters(schema)
+    assert set(names) == {"operation", "room_code", "section_code"}
+    assert required == ("operation",)
+    valid = [{"operation": "room", "room_code": "A"}, {"operation": "section", "section_code": "B"}]
+    for args in valid:
+        await registry.dispatch(make_context("sample"), args, ["sample"])
+    for args in (
+        {"operation": "room"},
+        valid[0] | {"section_code": "B"},
+        valid[1] | {"room_code": "A"},
+    ):
+        with pytest.raises(ToolContractError):
+            await registry.dispatch(make_context("sample"), args, ["sample"])
+    assert received == valid
 
 
 @pytest.mark.asyncio
