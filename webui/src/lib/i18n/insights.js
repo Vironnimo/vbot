@@ -459,6 +459,7 @@ export default Object.freeze({
   'statistics.limits.noHistory':
     'The first automatic snapshot appears when a supported Subscription is available. Further points are recorded at most once per hour.',
   'statistics.limits.noHistoryTitle': 'The flight recorder is ready',
+  'statistics.limits.noHistoryInRange': 'No snapshots in this time range',
   'statistics.limits.noRunsInInterval':
     'No persisted vBot Runs overlap this interval.',
   'statistics.limits.noSuccessfulHistory':

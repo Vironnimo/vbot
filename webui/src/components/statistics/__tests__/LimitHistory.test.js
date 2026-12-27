@@ -188,21 +188,18 @@ describe('LimitHistory', () => {
 
   it('lists ten overlapping Runs until all are asked for', async () => {
     vi.useFakeTimers();
-    rpcMock.mockImplementation(
-      routeHistory(
-        Array.from({ length: 12 }, (_, index) => ({
-          agent_id: 'main',
-          session_id: `s${index}`,
-          session_title: `Run ${index}`,
-          run_id: 'same-run-id-across-sessions',
-          status: 'completed',
-          started_at: '2026-07-25T10:15:00+00:00',
-          duration_ms: 1000,
-          models: [],
-          tool_calls: 0,
-        })),
-      ),
-    );
+    const initial = Array.from({ length: 12 }, (_, index) => ({
+      agent_id: 'main',
+      session_id: `s${index}`,
+      session_title: `Run ${index}`,
+      run_id: 'same-run-id-across-sessions',
+      status: index === 0 ? 'running' : 'completed',
+      started_at: '2026-07-25T10:15:00+00:00',
+      duration_ms: index === 0 ? null : 1000,
+      models: [],
+      tool_calls: 0,
+    }));
+    rpcMock.mockImplementation(routeHistory(initial));
 
     mountedComponent = mount(LimitHistory, { target: document.body });
     await waitForCondition(() => document.querySelector('.limit-runs'));
@@ -217,6 +214,21 @@ describe('LimitHistory', () => {
     flushSync();
     expect(runs()).toHaveLength(12);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(runs()[0].querySelector('.badge').textContent.trim()).toBe(
+      t('statistics.status.running'),
+    );
+    rpcMock.mockImplementation(
+      routeHistory([
+        {
+          ...initial[0],
+          status: 'completed',
+          duration_ms: 1000,
+          tool_calls: 4,
+          measured_input_tokens: 50,
+        },
+        ...initial.slice(1),
+      ]),
+    );
     await vi.advanceTimersByTimeAsync(60_000);
     flushSync();
     expect(
@@ -228,8 +240,86 @@ describe('LimitHistory', () => {
       rpcMock.mock.calls.filter(
         ([method]) => method === 'statistics.run_activity',
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(runs()).toHaveLength(12);
+    expect(runs()[0].querySelector('.badge').textContent.trim()).toBe(
+      t('statistics.status.completed'),
+    );
+    expect(runs()[0].querySelector('.limit-run__meta').textContent).toContain(
+      t('statistics.limits.toolCalls', { count: '4' }),
+    );
+    expect(runs()[0].querySelector('.limit-run__tokens').textContent).toContain(
+      '50',
+    );
+  });
+
+  it('retries activity alone and ignores late replies after selecting another interval', async () => {
+    vi.useFakeTimers();
+    const report = historyReport();
+    report.samples.push({
+      ...report.samples[1],
+      sampled_at: report.generated_at,
+    });
+    const late = Promise.withResolvers();
+    rpcMock
+      .mockImplementation(routeHistory([]))
+      .mockResolvedValueOnce(report)
+      .mockRejectedValueOnce(new Error('activity-failure-sentinel'));
+    mountedComponent = mount(LimitHistory, { target: document.body });
+    await waitForCondition(() =>
+      document.body.textContent.includes('activity-failure-sentinel'),
+    );
+    buttonsLabelled(t('common.retry'))[0].click();
+    await waitForCondition(() =>
+      document.querySelector('.limit-activity .empty-state'),
+    );
+    expect(rpcMock.mock.calls.map(([method]) => method)).toEqual([
+      'provider.usage_history',
+      'statistics.run_activity',
+      'statistics.run_activity',
+    ]);
+    const choices = document.querySelectorAll('.limit-intervals__list button');
+    rpcMock.mockReturnValueOnce(late.promise);
+    choices[0].click();
+    flushSync();
+    choices[1].click();
+    await waitForCondition(() =>
+      document.querySelector('.limit-activity .empty-state'),
+    );
+    expect(
+      rpcMock.mock.calls.slice(-2).map(([, params]) => params.until),
+    ).toEqual([report.samples[1].sampled_at, report.generated_at]);
+    late.reject(new Error('late-error-sentinel'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector('.limit-activity .empty-state')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('late-error-sentinel');
+  });
+
+  it('does not start activity reads for history arriving while hidden', async () => {
+    vi.useFakeTimers();
+    const pending = Promise.withResolvers();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    try {
+      rpcMock
+        .mockImplementation(routeHistory([]))
+        .mockReturnValueOnce(pending.promise);
+      mountedComponent = mount(LimitHistory, { target: document.body });
+      flushSync();
+      visibility.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      flushSync();
+      pending.resolve(historyReport());
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(rpcMock).toHaveBeenCalledTimes(1);
+      visibility.mockReturnValue('visible');
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitForCondition(() =>
+        document.querySelector('.limit-activity .empty-state'),
+      );
+      expect(rpcMock).toHaveBeenCalledTimes(3);
+    } finally {
+      visibility.mockRestore();
+    }
   });
 
   it('keeps deletion failures across refreshes and retries only on confirmation', async () => {
@@ -283,6 +373,9 @@ describe('LimitHistory', () => {
     expect(clearCalls()).toBe(2);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.querySelectorAll('.limit-trace')).toHaveLength(0);
+    expect(document.querySelector('.limit-history__delete').disabled).toBe(
+      true,
+    );
   });
 
   it('dismisses a failed deletion on cancel and keeps the history', async () => {
@@ -309,7 +402,7 @@ describe('LimitHistory', () => {
     expect(clearCalls()).toBe(1);
   });
 
-  it('shows a baseline empty state before the first snapshot exists', async () => {
+  it('allows global deletion with an empty filter but not a known empty history', async () => {
     rpcMock.mockResolvedValue({
       generated_at: '2026-07-25T12:00:00+00:00',
       samples: [],
@@ -321,6 +414,21 @@ describe('LimitHistory', () => {
     );
 
     expect(document.querySelectorAll('.limit-trace')).toHaveLength(0);
+    const remove = document.querySelector('.limit-history__delete');
+    expect(remove.disabled).toBe(false);
+    remove.click();
+    flushSync();
+    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+    expect(clearCalls()).toBe(0);
+    buttonsLabelled(t('common.cancel'))[0].click();
+    flushSync();
+    buttonsLabelled(t('statistics.limits.rangeAll'))[0].click();
+    await waitForCondition(() =>
+      document.querySelector('.limit-history > .empty-state'),
+    );
+    expect(document.querySelector('.limit-history__delete').disabled).toBe(
+      true,
+    );
   });
 
   it('drops other ranges while loading and after failure, even if an older request settles last', async () => {

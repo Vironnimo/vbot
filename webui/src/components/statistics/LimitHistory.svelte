@@ -53,7 +53,7 @@
   let historyReport = $state.raw(null);
   let historyLoading = $state(false);
   let historyError = $state('');
-  let historyNotice = $state('');
+  let deletedSamples = $state(null);
   let selectedIntervalId = $state(null);
   let activityReport = $state.raw(null);
   let activityLoading = $state(false);
@@ -69,10 +69,17 @@
   let destroyed = false;
   let historyGeneration = 0;
   let activityGeneration = 0;
+  let activityWindow = null;
 
   const locale = $derived(activeLocaleTag());
   const samples = $derived(historyReport?.samples ?? []);
   const historySummary = $derived(usageHistorySummary(samples));
+  // Delete is global. An empty filtered report cannot rule out older samples.
+  const historyEmpty = $derived(
+    historyReport !== null &&
+      historySummary.samples === 0 &&
+      (range === 'all' || deletedSamples !== null),
+  );
   const seriesList = $derived(buildUsageHistorySeries(samples));
   const intervals = $derived(usageHistoryIntervals(seriesList));
   const intervalRows = $derived(intervals.slice(0, MAX_INTERVAL_ROWS));
@@ -114,22 +121,14 @@
     return () => clearInterval(timer);
   });
 
-  const activitySince = $derived(selectedInterval?.from.sampledAt);
-  const activityUntil = $derived(selectedInterval?.to.sampledAt);
-
-  $effect(() => {
-    const since = activitySince;
-    const until = activityUntil;
+  function resetActivity() {
+    ++activityGeneration;
+    activityWindow = null;
     showAllRuns = false;
-    if (!since || !until) {
-      ++activityGeneration;
-      activityLoading = false;
-      activityReport = null;
-      activityError = '';
-      return;
-    }
-    loadRunActivity(since, until);
-  });
+    activityLoading = false;
+    activityReport = null;
+    activityError = '';
+  }
 
   async function loadHistory(selectedRange) {
     const generation = ++historyGeneration;
@@ -144,12 +143,15 @@
         return;
       }
       historyReport = result;
+      if (samples.length) deletedSamples = null;
       if (
         selectedIntervalId &&
         !intervals.some((interval) => interval.id === selectedIntervalId)
       ) {
         selectedIntervalId = null;
       }
+      // The same interval can gain a Run or updated totals between snapshots.
+      loadRunActivity();
     } catch (error) {
       if (destroyed || generation !== historyGeneration) {
         return;
@@ -165,9 +167,16 @@
     }
   }
 
-  async function loadRunActivity(since, until) {
+  async function loadRunActivity() {
+    const since = selectedInterval?.from.sampledAt;
+    const until = selectedInterval?.to.sampledAt;
+    if (!since || !until) return resetActivity();
+    if (activityWindow?.since !== since || activityWindow.until !== until)
+      resetActivity();
+    if (!pageVisible) return;
+    activityWindow = { since, until };
     const generation = ++activityGeneration;
-    activityLoading = true;
+    activityLoading = !activityReport;
     activityError = '';
     try {
       const result = await getStatisticsRunActivity({ since, until });
@@ -195,7 +204,7 @@
     if (clearing) return;
     clearing = true;
     clearError = '';
-    historyNotice = '';
+    deletedSamples = null;
     try {
       const result = await clearProviderUsageHistory();
       if (destroyed) {
@@ -203,7 +212,7 @@
       }
       clearConfirmOpen = false;
       historyGeneration += 1;
-      activityGeneration += 1;
+      resetActivity();
       historyLoading = false;
       historyError = '';
       historyReport = {
@@ -211,10 +220,7 @@
         samples: [],
       };
       selectedIntervalId = null;
-      activityReport = null;
-      historyNotice = t('statistics.limits.historyCleared', {
-        count: formatInteger(result?.deleted_samples ?? 0, locale),
-      });
+      deletedSamples = result?.deleted_samples ?? 0;
     } catch (error) {
       if (!destroyed) {
         clearError = errorMessageText(
@@ -324,8 +330,10 @@
           onclick={() => {
             if (range === value) return;
             // Only a refresh of the same range can retain its snapshots.
+            ++historyGeneration;
+            resetActivity();
             historyReport = null;
-            historyNotice = '';
+            deletedSamples = null;
             selectedIntervalId = null;
             range = value;
           }}
@@ -351,8 +359,12 @@
       </Button>
     </Banner>
   {/if}
-  {#if historyNotice}
-    <Banner variant="success" aria-live="polite">{historyNotice}</Banner>
+  {#if deletedSamples !== null}
+    <Banner variant="success" aria-live="polite"
+      >{t('statistics.limits.historyCleared', {
+        count: formatInteger(deletedSamples, locale),
+      })}</Banner
+    >
   {/if}
 
   {#if historyReport === null}
@@ -364,8 +376,10 @@
   {:else if historySummary.samples === 0}
     <EmptyState
       density="compact"
-      title={t('statistics.limits.noHistoryTitle')}
-      description={t('statistics.limits.noHistory')}
+      title={historyEmpty
+        ? t('statistics.limits.noHistoryTitle')
+        : t('statistics.limits.noHistoryInRange')}
+      description={historyEmpty ? t('statistics.limits.noHistory') : ''}
     />
   {:else}
     <dl class="limit-history__summary">
@@ -530,7 +544,10 @@
                 <button
                   type="button"
                   class:active={selectedInterval?.id === interval.id}
-                  onclick={() => (selectedIntervalId = interval.id)}
+                  onclick={() => {
+                    selectedIntervalId = interval.id;
+                    loadRunActivity();
+                  }}
                   use:tooltip={() => ({
                     ...usageHistoryIntervalTooltip(interval, locale),
                     placement: 'right',
@@ -580,8 +597,12 @@
             </Banner>
 
             {#if activityError}
-              <Banner variant="error" aria-live="polite">{activityError}</Banner
-              >
+              <Banner variant="error" aria-live="polite">
+                <span>{activityError}</span>
+                <Button variant="secondary" onClick={() => loadRunActivity()}
+                  >{t('common.retry')}</Button
+                >
+              </Banner>
             {:else if activityLoading}
               <p class="limit-history__loading">
                 {t('statistics.limits.activityLoading')}
@@ -686,8 +707,8 @@
     <Button
       variant="tertiary"
       class="limit-history__delete"
-      disabled={historySummary.samples === 0}
-      disabledReason={historySummary.samples === 0
+      disabled={historyReport === null || historyEmpty}
+      disabledReason={historyEmpty
         ? t('statistics.limits.noHistoryToDelete')
         : ''}
       onClick={() => (clearConfirmOpen = true)}
