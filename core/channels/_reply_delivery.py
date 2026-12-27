@@ -182,7 +182,7 @@ class _ReplyDelivery:
         text: str | None,
         *,
         buttons: list[list[InteractionButton]] | None = None,
-        run_answer: bool = False,
+        run_answer: Literal["live", "recorded"] | None = None,
         attempt: int = 0,
         recovery_bot_id: int | None = None,
         reply_origin: RouteFacts | None = None,
@@ -204,7 +204,7 @@ class _ReplyDelivery:
         key = (reply_plan.platform_target, reply_plan.thread_id)
         async with (
             self._answer_locks.setdefault(key, asyncio.Lock())
-            if run_answer
+            if run_answer is not None
             else contextlib.nullcontext()
         ):
             await self._send_due(
@@ -212,7 +212,7 @@ class _ReplyDelivery:
                 reply_plan,
                 text,
                 buttons,
-                run_answer,
+                run_answer == "recorded",
                 attempt,
                 recovery_bot_id,
                 reply_origin,
@@ -224,7 +224,7 @@ class _ReplyDelivery:
         reply_plan: ReplyPlanFacts,
         text: str,
         buttons: list[list[InteractionButton]] | None,
-        run_answer: bool,
+        recorded_run: bool,
         attempt: int,
         recovery_bot_id: int | None,
         reply_origin: RouteFacts | None,
@@ -236,7 +236,7 @@ class _ReplyDelivery:
                     # A live-only answer has no recorded Run route. Check
                     # its Agent identity against the original live route.
                     reply_origin = await self._refresh_telegram_reply_origin(
-                        reply_origin, reply_ids[0] if run_answer else None
+                        reply_origin, reply_ids[0] if recorded_run else None
                     )
                     if reply_origin is None:
                         for reply_id in reply_ids:
@@ -292,7 +292,7 @@ class _ReplyDelivery:
                         origin=reply_origin,
                         bot_id=recovery_bot_id or self.telegram_bot_id,
                     )
-                if claimed and run_answer:
+                if claimed and recorded_run:
                     with owed_reply_attempt():
                         await call_transport(
                             self._config,
@@ -318,7 +318,7 @@ class _ReplyDelivery:
                 unsent = isinstance(error, ChannelError) and not error.possibly_delivered
                 if (
                     claimed
-                    and run_answer
+                    and recorded_run
                     and isinstance(error, ChannelError)
                     and unsent
                     and error.retryable
@@ -394,7 +394,7 @@ class _ReplyDelivery:
             claimed,
             plan,
             text,
-            run_answer=True,
+            run_answer="recorded",
             attempt=attempt,
             recovery_bot_id=recovery_bot_id,
             reply_origin=reply_origin,
