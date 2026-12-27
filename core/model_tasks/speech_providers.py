@@ -895,17 +895,19 @@ def _google_candidate(payload: Any, *, final: bool) -> Mapping[str, Any] | None:
     return candidate
 
 
-def _google_parts(candidate: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
+def _google_parts(candidate: Mapping[str, Any] | None) -> list[Any] | None:
     content = candidate.get("content") if candidate is not None else None
     parts = content.get("parts") if isinstance(content, Mapping) else None
-    return [part for part in parts if isinstance(part, Mapping)] if isinstance(parts, list) else []
+    return parts if isinstance(parts, list) else None
 
 
 def _google_audio(candidate: Mapping[str, Any] | None) -> list[tuple[bytes, int, int]]:
     """Decode a candidate's inline audio into ``(pcm16le, rate, channels)`` parts."""
 
     decoded = []
-    for part in _google_parts(candidate):
+    for part in _google_parts(candidate) or ():
+        if not isinstance(part, Mapping):
+            continue
         inline = part.get("inlineData")
         if not isinstance(inline, Mapping):
             continue
@@ -954,11 +956,14 @@ def _google_transcription_result(payload: Any) -> SpeechTranscriptionResult:
 
     try:
         candidate = _google_candidate(payload, final=True)
+        parts = _google_parts(candidate)
+        if parts is None or not all(isinstance(part, Mapping) for part in parts):
+            raise ValueError("Google response has malformed transcription parts")
     except ValueError as error:
         raise ProviderError(f"Speech transcription failed: {error}", retryable=False) from error
     texts: list[str] = []
     segments: list[JsonObject] = []
-    for part in _google_parts(candidate):
+    for part in parts:
         transcription = part.get("audioTranscription")
         details = transcription if isinstance(transcription, Mapping) else {}
         text = details.get("text")
@@ -988,7 +993,11 @@ def _google_transcription_result(payload: Any) -> SpeechTranscriptionResult:
             continue
         segment: JsonObject = {"text": text}
         if words:
-            segment.update(start=words[0]["start"], end=words[-1]["end"], words=words)
+            segment.update(
+                start=min(word["start"] for word in words),
+                end=max(word["end"] for word in words),
+                words=words,
+            )
         if isinstance(speaker, str):
             segment["speaker"] = speaker
         segments.append(segment)

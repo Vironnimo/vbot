@@ -704,12 +704,16 @@ def _join_transcripts(texts: list[str]) -> str:
     expected_quotes: list[str] = []
     ends_with_opener = False
     for text in texts:
+        # Drop upload padding, not an explicit line break between utterances.
+        text = text.strip(" \t")
         if not text:
             continue
         if parts:
             left, right = parts[-1][-1], text[0]
             if not (
-                right in ".,?!:;…。，、？！：；،؛؟”’"
+                left.isspace()
+                or right.isspace()
+                or right in ".,?!:;…。，、？！：；،؛؟”’"
                 or (expected_quotes and right == expected_quotes[-1])
                 or unicodedata.category(right) in {"Pe", "Mn", "Mc"}
                 or unicodedata.category(left) == "Ps"
@@ -725,7 +729,7 @@ def _join_transcripts(texts: list[str]) -> str:
             elif char in _QUOTE_PAIRS:
                 expected_quotes.append(_QUOTE_PAIRS[char])
                 ends_with_opener = True
-    return "".join(parts)
+    return "".join(parts).strip()
 
 
 class _Transcriber:
@@ -818,7 +822,7 @@ class _Transcriber:
             self._take.budget_bytes = self.reduced_upload_limit
             self._transcribe(pcm, rate)
             return
-        self._texts.append(text.strip())
+        self._texts.append(text)
         logger.info(
             "Dictation piece %d transcribed (%.1f s)", len(self._texts), len(pcm) / (2 * rate)
         )

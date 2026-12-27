@@ -99,7 +99,7 @@ async def test_console_edits_use_the_catalog_native_image_wire(model_id: str, pa
         model_id=model_id,
     )
     output: dict[str, Any] = (
-        _google_answer(_inline_image(b"test"))
+        _google_answer(_inline_image(b"test"), usage={}, usageMetadata={"promptTokenCount": 12})
         if wire == "google"
         else {"data": [{"b64_json": "dGVzdA==", "mime_type": "image/png"}]}
     )
@@ -116,6 +116,8 @@ async def test_console_edits_use_the_catalog_native_image_wire(model_id: str, pa
     assert result.images[0].data == b"test" and result.images[0].media_type == "image/png"
     request = route.calls[0].request
     if wire == "google":
+        assert result.usage["input_tokens"] == 12
+        assert "output_tokens" not in result.usage
         assert request.headers["x-goog-api-key"] == "test"
         parts = json.loads(request.content)["contents"][0]["parts"]
         assert parts[2]["inlineData"]["data"] == "dHdv"
@@ -703,6 +705,7 @@ async def test_google_returns_the_final_images_and_records_token_usage() -> None
                 _inline_image(b"final-png", "IMAGE/PNG", thoughtSignature="c2ln"),
                 _inline_image(b"final-jpeg", "Image/Jpeg"),
                 usageMetadata=usage_metadata,
+                usage={"cost": 0.008, "opencode": {"list_cost": 0.01}, "input_tokens": 99},
                 modelVersion=_GOOGLE_MODEL,
             ),
         )
@@ -721,6 +724,9 @@ async def test_google_returns_the_final_images_and_records_token_usage() -> None
     assert result.usage == observer.finish.await_args.kwargs["usage"]
     assert result.usage is not None
     assert (result.usage["input_tokens"], result.usage["reasoning_tokens"]) == (12, 300)
+    assert result.usage["output_tokens"] == 1590
+    assert result.usage["reported_cost_usd"] == 0.008
+    assert result.usage["cost"]["list_cost_usd"] == 0.01
     assert "inlineData" not in json.dumps(result.raw)
 
 
@@ -760,10 +766,18 @@ async def test_google_returns_the_final_images_and_records_token_usage() -> None
 async def test_google_render_declined_by_the_model_is_a_refusal(
     body: dict[str, Any], reason: str
 ) -> None:
-    route = respx.post(GOOGLE_GENERATE_URL).mock(return_value=httpx.Response(200, json=body))
+    response = {**body, "usageMetadata": {"promptTokenCount": 0}, "usage": {}}
+    route = respx.post(GOOGLE_GENERATE_URL).respond(200, json=response)
+    observer = AsyncMock()
+    observer.start.return_value = "test-call"
 
     with pytest.raises(ProviderContentRefusedError) as raised:
-        await _client("google").generate("a cat", options={})
+        await _google_image_client(_GOOGLE_MODEL, usage_observer=observer).generate(
+            "a cat", options={}
+        )
 
     assert raised.value.reason == reason
     assert route.call_count == 1
+    usage = observer.finish.await_args.kwargs["usage"]
+    assert usage["input_tokens"] == 0
+    assert "output_tokens" not in usage

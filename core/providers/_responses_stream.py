@@ -88,7 +88,13 @@ def iter_responses_sse_deltas_with_state(
 def _responses_line_deltas(
     lines: Iterable[str], state: ResponsesStreamState
 ) -> Iterator[dict[str, Any]]:
-    for event_name, event_data in _iter_sse_events(lines):
+    for event_name, data in iter_responses_sse_frames(lines):
+        event_data = parse_sse_json_data(data, context="Responses provider")
+        if not isinstance(event_data, Mapping):
+            raise ProviderError(
+                "Responses provider sent non-object JSON in stream",
+                retryable=False,
+            )
         usage = responses_error_usage_delta(event_name, event_data, state)
         if usage is not None:
             yield usage
@@ -99,7 +105,7 @@ def responses_error_usage_delta(
     event_name: str, event_data: Mapping[str, Any], state: ResponsesStreamState
 ) -> dict[str, Any] | None:
     """Emit usage from a failure before the original error propagates."""
-    if _event_type(event_name, event_data) not in RESPONSES_ERROR_EVENTS:
+    if responses_event_type(event_name, event_data) not in RESPONSES_ERROR_EVENTS:
         return None
     response = event_data.get("response")
     if not isinstance(response, Mapping):
@@ -124,7 +130,7 @@ def normalize_responses_stream_event(
     emitting Reasoning items without text or other output ends with a retryable error.
     """
 
-    event_type = _event_type(event_name, event_data)
+    event_type = responses_event_type(event_name, event_data)
     defer_calls = bool(state.incomplete_calls)
     deltas = _stream_event_deltas(event_type, event_data, state)
     if defer_calls or (state.tool_calls and state.completed_response is not None):
@@ -207,7 +213,8 @@ def _stream_event_deltas(
     return []
 
 
-def _iter_sse_events(lines: Iterable[str]) -> Iterator[tuple[str, Mapping[str, Any]]]:
+def iter_responses_sse_frames(lines: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """Frame named Responses events before Chat or image-specific JSON handling."""
     event_name = ""
     data_parts: list[str] = []
     for line in lines:
@@ -229,22 +236,16 @@ def _iter_sse_events(lines: Iterable[str]) -> Iterator[tuple[str, Mapping[str, A
 def _flush_sse_event(
     event_name: str,
     data_parts: list[str],
-) -> Iterator[tuple[str, Mapping[str, Any]]]:
+) -> Iterator[tuple[str, str]]:
     if not data_parts:
         return
     data = "\n".join(data_parts).strip()
     if not data or data == RESPONSES_DONE_MARKER:
         return
-    parsed = parse_sse_json_data(data, context="Responses provider")
-    if not isinstance(parsed, Mapping):
-        raise ProviderError(
-            "Responses provider sent non-object JSON in stream",
-            retryable=False,
-        )
-    yield event_name, parsed
+    yield event_name, data
 
 
-def _event_type(event_name: str, event_data: Mapping[str, Any]) -> str:
+def responses_event_type(event_name: str, event_data: Mapping[str, Any]) -> str:
     event_type = event_data.get("type")
     if isinstance(event_type, str) and event_type:
         return event_type

@@ -23,10 +23,10 @@ _MAX_CARRIER_REPLY_CHARS = 500
 def _image_usage(payload: Mapping[str, Any]) -> JsonObject | None:
     """Images can report billing beside, or inside, their native token usage."""
     raw = payload.get("usage")
-    if isinstance(raw, Mapping):
-        usage = {**raw, **opencode_usage(raw)}
-    else:
-        usage = _normalize_gemini_usage(payload.get("usageMetadata")) or {}
+    usage = {**raw, **opencode_usage(raw)} if isinstance(raw, Mapping) else {}
+    # Native measurements win per field, even when the gateway reports zero
+    # or another count for the same request. Never sum the two snapshots.
+    usage.update(_normalize_gemini_usage(payload.get("usageMetadata")) or {})
     usage.update(opencode_usage(payload))
     return usage or None
 
