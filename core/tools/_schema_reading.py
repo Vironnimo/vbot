@@ -141,7 +141,11 @@ class ObjectFields:
 
 
 def object_fields(
-    schema: Mapping[str, Any], root: Any, *, matches: Callable[[Any], bool] | None = None
+    schema: Mapping[str, Any],
+    root: Any,
+    *,
+    matches: Callable[[Any], bool] | None = None,
+    supplied: Mapping[str, Any] | None = None,
 ) -> ObjectFields | None:
     """Collect parameter candidates, or just those of matching alternatives.
 
@@ -161,14 +165,24 @@ def object_fields(
     unconditional = len(parts)
     visited = {id(part) for part in parts}
     # Append below so common declarations take precedence over alternatives.
-    for part in parts:
+    for index, part in enumerate(parts):
         properties = part.get("properties")
         if isinstance(properties, dict):
             declared = True
             for name, value in properties.items():
                 fields.setdefault(name, value)
-        if part.get("additionalProperties", False) is not False or "patternProperties" in part:
+        if part.get("additionalProperties", False) is not False:
             is_open = True
+        if "patternProperties" in part:
+            if index < unconditional:
+                is_open = True
+            else:
+                # A pattern local to one alternative declares matching names,
+                # not every other argument of the enclosing Tool.
+                declared = True
+                for name in supplied or ():
+                    if name not in fields and (constraints := field_declarations(part, name)):
+                        fields[name] = _conjunction(constraints)
         for keyword in ("anyOf", "oneOf"):
             for branch in part.get(keyword, ()):
                 if not isinstance(branch, Mapping) or id(branch) in visited:

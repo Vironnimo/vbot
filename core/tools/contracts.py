@@ -114,7 +114,7 @@ class ToolContract:
             root_schema=self.input_schema,
             root_validator=self.input_validator,
         )
-        parameters = _closed_root_parameters(self.input_schema)
+        parameters = _closed_root_parameters(self.input_schema, normalized)
         if parameters is None or not isinstance(normalized, dict):
             return normalized
         return {
@@ -134,7 +134,7 @@ class ToolContract:
         same value. Anything else stays as sent, for the owner's repair and
         validation.
         """
-        parameters = _closed_root_parameters(self.input_schema)
+        parameters = _closed_root_parameters(self.input_schema, arguments)
         if parameters is None or not isinstance(arguments, dict) or _PAIR_VALUE not in arguments:
             return arguments
         known = {*parameters, *unadvertised}
@@ -173,7 +173,7 @@ class ToolContract:
         than a label (an object, or text with a line break or longer than a
         label).
         """
-        parameters = _closed_root_parameters(self.input_schema)
+        parameters = _closed_root_parameters(self.input_schema, arguments)
         if parameters is None or not isinstance(arguments, dict):
             return arguments, ()
         known = {*parameters, *(unadvertised or {})}

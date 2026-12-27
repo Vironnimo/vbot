@@ -843,6 +843,7 @@ async def test_dispatch_accepts_only_the_selected_operations_fields(
         union: [
             {
                 "properties": {"operation": {"const": op}, f"{op}_code": {"type": "string"}},
+                "patternProperties": {f"^{op}_tag_": {"type": "string"}},
                 "required": [f"{op}_code"],
             }
             for op in ("room", "section")
@@ -854,12 +855,17 @@ async def test_dispatch_accepts_only_the_selected_operations_fields(
     names, required = declared_parameters(schema)
     assert set(names) == {"operation", "room_code", "section_code"}
     assert required == ("operation",)
-    valid = [{"operation": "room", "room_code": "A"}, {"operation": "section", "section_code": "B"}]
+    valid: list[JsonObject] = [
+        {"operation": "room", "room_code": "A", "room_tag_blue": ""},
+        {"operation": "section", "section_code": "B", "section_tag_large": "yes"},
+    ]
     for args in valid:
         await registry.dispatch(make_context("sample"), args, ["sample"])
     for args in (
         {"operation": "room"},
         valid[0] | {"section_code": "B"},
+        valid[0] | {"section_tag_large": "yes"},
+        valid[0] | {"dry_run": True},
         valid[1] | {"room_code": "A"},
     ):
         with pytest.raises(ToolContractError):

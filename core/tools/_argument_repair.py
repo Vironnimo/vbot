@@ -544,7 +544,7 @@ def _declared_fields_only(value: Any, schema: Any, root_schema: JsonObject) -> b
         return True
     shape = RepairShape(schema, root_schema)
     if isinstance(value, dict):
-        fields = object_fields(schema, root_schema)
+        fields = object_fields(schema, root_schema, supplied=value)
         if fields is None or not fields.declared:
             return True
         if not fields.open and any(key not in fields.properties for key in value):
