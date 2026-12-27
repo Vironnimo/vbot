@@ -1869,6 +1869,17 @@ async def test_history_reports_the_session_effective_compaction_policy(history: 
     assert current["compaction_policy"]["enabled"] is True
     assert current["compaction_policy"]["trigger"] == {"type": "input_tokens", "tokens": 50_000}
 
+    # A metadata-only change leaves the incremental transcript cursor at the end.
+    cursor = inherited["next_after"]
+    unchanged = await history.read(method="chat.timeline", after=cursor)
+    assert "compaction_policy" not in unchanged
+    refreshed = await history.read(
+        method="chat.timeline", after=cursor, refresh_compaction_policy=True
+    )
+    assert refreshed["incremental"] and refreshed["next_after"] == cursor
+    assert refreshed["compaction_policy"] == current["compaction_policy"]
+    assert not refreshed["items"] and "context_usage" not in refreshed
+
     older = await history.read(before=current["messages"][0]["id"])
     assert "compaction_policy" not in older
 

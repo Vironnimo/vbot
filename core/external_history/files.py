@@ -172,7 +172,7 @@ def _require_linear_claude(records: list[dict[str, Any]]) -> None:
     """Never choose a Claude branch by file order. Plain exports lack UUID links."""
     parents: set[str | None] = {None}
     seen: set[str] = set()
-    calls: dict[str, str] = {}
+    calls: dict[str, set[str]] = {}
     for row in records:
         if not isinstance(row, dict):
             raise ExternalHistoryError("The transcript contains a non-object message.")
@@ -198,8 +198,14 @@ def _require_linear_claude(records: list[dict[str, Any]]) -> None:
         parallel_result = False
         match kind, content:
             case "user", [{"type": "tool_result", "tool_use_id": str(call_id)}]:
-                if isinstance(parent, str) and parent == row.get("sourceToolAssistantUUID"):
-                    parallel_result = calls.pop(parent, None) == call_id
+                if (
+                    isinstance(parent, str)
+                    and parent == row.get("sourceToolAssistantUUID")
+                    and (pending := calls.get(parent))
+                    and call_id in pending
+                ):
+                    pending.remove(call_id)
+                    parallel_result = True
         if (
             not isinstance(identity, str)
             or not identity
@@ -212,11 +218,22 @@ def _require_linear_claude(records: list[dict[str, Any]]) -> None:
             )
         seen.add(identity)
         parents = {identity}
-        match kind, content:
-            case "assistant", [{"type": "tool_use", "id": str(call_id)}]:
-                calls[identity] = call_id
-            case _ if not parallel_result:
-                calls.clear()
+        if kind == "assistant" and isinstance(content, list):
+            # One Assistant Message can interleave text and several calls.
+            # Repeated ids cannot establish an unambiguous parallel link.
+            ids = [
+                block["id"]
+                for block in content
+                if isinstance(block, dict)
+                and block.get("type") == "tool_use"
+                and isinstance(block.get("id"), str)
+                and block["id"]
+            ]
+            if ids and len(set(ids)) == len(ids):
+                calls[identity] = set(ids)
+                continue
+        if not parallel_result:
+            calls.clear()
 
 
 def _session_id(declared: str | None, *identities: Any) -> str | None:

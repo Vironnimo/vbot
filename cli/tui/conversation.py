@@ -275,7 +275,20 @@ class ConversationController:
             params = {**view.params(), "limit": 100, "child_limit": 60}
             if after:
                 params["after"] = after
-            response = await self.app.client.rpc("chat.timeline", params)
+                # A Session, Agent or global Policy change need not append a Message.
+                params["refresh_compaction_policy"] = True
+            try:
+                response = await self.app.client.rpc("chat.timeline", params)
+            except ClientError as exc:
+                if (
+                    not after
+                    or exc.code != "invalid_request"
+                    or "refresh_compaction_policy" not in str(exc)
+                ):
+                    raise
+                # Older servers reject the optional field. Keep incremental History usable.
+                del params["refresh_compaction_policy"]
+                response = await self.app.client.rpc("chat.timeline", params)
             if view.refresh_revision != revision or view.key != key or not view.available:
                 return None
             candidate.page(response)

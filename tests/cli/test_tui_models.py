@@ -23,13 +23,23 @@ async def test_context_meter_distinguishes_compaction_from_window_pressure(width
     class ContextServer(ModelServer):
         used = 40_000
         policy: JsonObject = {}
+        window: int | None = 100_000
+        previous: tuple[int, int | None] | None = None
 
         @override
         async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
             response = await super().rpc(method, params)
             if method == "chat.timeline":
-                response["context_usage"] = {"tokens": self.used, "context_window": 100_000}
-                response["compaction_policy"] = self.policy
+                incremental = bool(params and params.get("after"))
+                response.update(next_after="cursor", incremental=incremental)
+                unchanged = incremental and self.previous == (self.used, self.window)
+                if not unchanged:
+                    response["context_usage"] = {"tokens": self.used}
+                    if self.window is not None:
+                        response["context_usage"]["context_window"] = self.window
+                if not unchanged or (params and params.get("refresh_compaction_policy")):
+                    response["compaction_policy"] = self.policy
+                self.previous = self.used, self.window
             return response
 
     server = ContextServer()
@@ -38,6 +48,7 @@ async def test_context_meter_distinguishes_compaction_from_window_pressure(width
     async with app.run_test(size=(width, 30)) as pilot:
         await pilot.pause()
         meter = app.query_one("#settings-model", Static)
+        assert app.conversation is not None
         ratio = {"type": "context_ratio", "threshold": 0.4}
         late = {**ratio, "threshold": 0.95}
         fractional = {**ratio, "threshold": 0.801}
@@ -63,12 +74,25 @@ async def test_context_meter_distinguishes_compaction_from_window_pressure(width
         ]:
             server.used = used
             server.policy = {"enabled": trigger is not None, "trigger": trigger}
-            assert app.conversation
             await app.navigation.refresh(app.conversation)
             content = meter.content
             assert isinstance(content, Content)
             assert f"{used // 1000}%" in content.plain
             assert marker in content.plain.rpartition(" · ")[2]
+            assert content.spans[-1].style == style
+        server.window = None
+        for used, trigger, style, marker in [
+            (20_000, absolute, "$text-muted", "30,000"),
+            (20_000, cap, "$warning", "met"),
+            (30_000, absolute, "$warning", "met"),
+            (30_000, None, "$text-muted", "off"),
+        ]:
+            server.used = used
+            server.policy = {"enabled": trigger is not None, "trigger": trigger}
+            await app.navigation.refresh(app.conversation)
+            content = meter.content
+            assert isinstance(content, Content)
+            assert "%" not in content.plain and marker in content.plain
             assert content.spans[-1].style == style
         await pilot.pause()
         assert meter.region.right <= width

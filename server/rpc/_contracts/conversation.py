@@ -592,6 +592,9 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
     **agents.RPC_ONLY_FIELDS,
     "chat.send": dict(_CHAT_RPC_ONLY_FIELDS),
     "chat.stream": dict(_CHAT_RPC_ONLY_FIELDS),
+    "chat.timeline": {
+        "refresh_compaction_policy": "Accessors can refresh the Policy without new messages."
+    },
     "chat.stop_all": {
         "expected_generation_id": "Binds an Accessor's Stop all to the Session the user opened."
     },
