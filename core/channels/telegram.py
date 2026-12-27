@@ -565,24 +565,7 @@ class TelegramChannelAdapter(ChannelAdapter):
             return False
 
         conversation = await self._addressing.with_reply_origin(conversation, message)
-        comment, conversation = await self._inbound._take_forward_comment_for_media(
-            conversation, message
-        )
-        media_group_id = getattr(message, "media_group_id", None)
-        if media_group_id is not None:
-            self._inbound._buffer_album_message(
-                str(media_group_id),
-                conversation,
-                message,
-                comment=comment,
-                claim=claim,
-            )
-            return True
-
-        await self._inbound.flush_chat(conversation.chat_id)
-        await self._inbound.dispatch_media(
-            conversation, (message,), comment, [claim] if claim else []
-        )
+        await self._inbound.add_media(conversation, message, claim)
         return True
 
     async def _handle_inbound_structured_message(
