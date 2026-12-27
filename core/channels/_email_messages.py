@@ -17,7 +17,7 @@ from email.message import EmailMessage, Message, MIMEPart
 from email.parser import BytesParser
 from email.utils import format_datetime, getaddresses, make_msgid, parsedate_to_datetime
 from io import StringIO
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 from core.channels.adapter import FileData
 from core.channels.config import normalize_email_address
@@ -122,11 +122,23 @@ class ParsedMail:
         )
 
 
+class _IncomingMail(EmailMessage):
+    @override
+    def get_content_maintype(self) -> str:
+        # FeedParser recurses into every message/* before decoding its transfer
+        # encoding. RFC 6532 permits an encoded message/global: read it as a file
+        # leaf so get_payload(decode=True) returns the original international mail.
+        # get_content_type() still reports its actual MIME type.
+        if self.get_content_type() == "message/global":
+            return "application"
+        return super().get_content_maintype()
+
+
 def parse_mail(
     raw: bytes, *, fallback_message_id: str, trusted_authserv_ids: tuple[str, ...] = ()
 ) -> ParsedMail:
     """Read one RFC 5322 mail; ``fallback_message_id`` stands in for a missing Message-ID."""
-    message = BytesParser(policy=policy.default).parsebytes(raw)
+    message = BytesParser(_class=_IncomingMail, policy=policy.default).parsebytes(raw)
     from_headers = message.get_all("From", [])
     from_addresses = getaddresses([str(header) for header in from_headers])
     name, sender = _first_address(from_addresses)
@@ -718,7 +730,12 @@ def _attachments(message: Message) -> list[ParsedAttachment]:
             continue
         attachments.append(
             ParsedAttachment(
-                filename=part.get_filename() or "attachment",
+                filename=part.get_filename()
+                or (
+                    "forwarded-1.eml"
+                    if part.get_content_type() == "message/global"
+                    else "attachment"
+                ),
                 media_type=part.get_content_type(),
                 data=payload,
                 text_encoding=attachment_text_encoding(part.get_content_charset() or "")

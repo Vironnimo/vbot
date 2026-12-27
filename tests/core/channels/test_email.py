@@ -722,9 +722,17 @@ async def test_mail_attachment_preview_uses_declared_text_encoding_without_chang
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("charset", ["utf-8", "iso-8859-1", "x-vbot-unknown"])
+@pytest.mark.parametrize(
+    ("charset", "subtype"),
+    [
+        ("utf-8", "rfc822"),
+        ("iso-8859-1", "rfc822"),
+        ("x-vbot-unknown", "rfc822"),
+        ("utf-8", "global"),
+    ],
+)
 async def test_forwarded_mail_reaches_the_attachment_store_without_losing_its_content(
-    harness: Harness, tmp_path: Path, charset: str
+    harness: Harness, tmp_path: Path, charset: str, subtype: str
 ) -> None:
     forwarded = BytesParser(policy=policy.default).parsebytes(
         make_mail(sender="stranger@example.com", message_id="<forwarded@example.com>")
@@ -742,10 +750,14 @@ async def test_forwarded_mail_reaches_the_attachment_store_without_losing_its_co
     assert isinstance(original, EmailMessage)
     report = b"%PDF-1.7"
     original.add_attachment(report, maintype="application", subtype="pdf", filename="report.pdf")
-    forwarded.add_attachment(original, filename="forwarded.eml")
+    media_type = f"message/{subtype}"
+    if subtype == "global":
+        original.replace_header("Subject", "Grüße")
+        forwarded.policy = policy.SMTPUTF8
+    forwarded.add_attachment(original, subtype=subtype, filename="forwarded.eml")
     await harness.deliver(forwarded.as_bytes())
     assert [item.filename for item in harness.sink.mails[-1].attachments] == ["forwarded.eml"]
-    assert harness.sink.mails[-1].attachments[0].media_type == "message/rfc822"
+    assert harness.sink.mails[-1].attachments[0].media_type == media_type
     assert harness.sink.mails[-1].attachments[0].size > len(report)
     forwarded.replace_header("From", _ME)
     forwarded.replace_header("Message-ID", "<forwarded-conversation@example.com>")
@@ -759,14 +771,16 @@ async def test_forwarded_mail_reaches_the_attachment_store_without_losing_its_co
     # Forward the stored EML through the outbound adapter and open it again.
     data = Path(record.file_path).read_bytes()
     await harness.adapter.send(
-        "See attached.", _ME, files=[FileData(record.filename, "message/rfc822", data)]
+        "See attached.", _ME, files=[FileData(record.filename, media_type, data)]
     )
     sent = parse_mail(harness.sent[-1].as_bytes(), fallback_message_id="fallback")
     [eml] = sent.attachments
-    assert (eml.filename, eml.media_type) == ("forwarded.eml", "message/rfc822")
+    assert (eml.filename, eml.media_type) == ("forwarded.eml", media_type)
+    if subtype == "global":
+        assert eml.data == data == original.as_bytes(policy=policy.SMTPUTF8)
     kept = BytesParser(policy=policy.default).parsebytes(eml.data)
     assert isinstance(kept, EmailMessage)
-    assert (kept["From"], kept["Subject"]) == ("original@example.com", "Forwarded invoice")
+    assert (kept["From"], kept["Subject"]) == ("original@example.com", original["Subject"])
     body = kept.get_body()
     assert body is not None
     assert body.get_payload(decode=True) == payload
