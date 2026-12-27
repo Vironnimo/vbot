@@ -95,6 +95,7 @@ class _Link:
     start: int
     end: int
     address: str
+    image: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,7 +240,7 @@ def _line_presentation(
             image = opening > 0 and text[opening - 1] == "!"
             replacements.append((opening - image, opening + 1, ""))
             replacements.append((found.start(), found.end(), ""))
-            links.append(_Link(opening + 1, found.start(), found["address"]))
+            links.append(_Link(opening + 1, found.start(), found["address"], image=image))
         elif found["autolink"]:
             replacements.append((found.start(), found.start() + 1, ""))
             replacements.append((found.end() - 1, found.end(), ""))
@@ -399,7 +400,7 @@ def _literal_links_match(passage: str, requested: list[_Link], page: MarkdownPag
     # The literal query includes the brackets, so links correspond in order.
     _, actual = _presentation(passage)
     return len(actual) == len(requested) and all(
-        _target_matches(want.address, got.address, page)
+        want.image == got.image and _target_matches(want.address, got.address, page)
         for want, got in zip(requested, actual, strict=True)
     )
 
@@ -409,7 +410,7 @@ def _label_matches(
     links: tuple[_Link, ...],
     start: int,
     end: int,
-    address: str,
+    requested: _Link,
     page: MarkdownPage,
 ) -> bool:
     # A label's brackets can lie anywhere in the dropped syntax on either
@@ -421,7 +422,12 @@ def _label_matches(
     index = bisect_left(links, last, key=lambda link: link.end)
     while index < len(links) and links[index].end <= right:
         link = links[index]
-        if left <= link.start <= first and _target_matches(address, link.address, page):
+        # A linked image can share the exact visible label with its wrapper.
+        if (
+            link.image == requested.image
+            and left <= link.start <= first
+            and _target_matches(requested.address, link.address, page)
+        ):
             return True
         index += 1
     return False
@@ -463,15 +469,15 @@ def _matches(
                 (
                     bisect_left(indices, link.start, key=projected.resume),
                     bisect_left(indices, link.end, key=projected.resume),
-                    link.address,
+                    link,
                 )
                 for link in requested
             ]
             for found in _search(readable, query):
                 start, end = readable.original(*found)
                 if start >= offset and all(
-                    _label_matches(readable, links, found[0] + a, found[0] + b, target, markdown)
-                    for a, b, target in labels
+                    _label_matches(readable, links, found[0] + a, found[0] + b, link, markdown)
+                    for a, b, link in labels
                 ):
                     yield _match(text, (start, end), readable.text, found, query)
 

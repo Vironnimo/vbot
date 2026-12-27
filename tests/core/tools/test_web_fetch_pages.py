@@ -375,7 +375,8 @@ async def test_find_respects_link_target_case_regardless_of_label_formatting(
     target = "https://docs.example/Mai?sku=Ab#Pos_A"
     body = (
         f"[Plan]({target}) and [**Map**]({target}) and <{target}> for **details**\n\n"
-        "[North](/A) and [West](/a)\n\n[**East**](/e) and [South](/s)"
+        "[North](/A) and [West](/a)\n\n[**East**](/e) and [South](/s)\n\n"
+        "[![Plan](/west)](/east)"
     )
     install_http_get(
         monkeypatch,
@@ -398,6 +399,10 @@ async def test_find_respects_link_target_case_regardless_of_label_formatting(
         ("[East](/s) and [South](/e)", False),
         ("East and [South](/s)", True),
         ("East and [South](/e)", False),
+        ("[![Plan](/west)](/east)", True),
+        ("[![**Plan**](/west)](/east)", True),
+        ("[![Plan](/east)](/west)", False),
+        ("[![Plan](/west)](/west)", False),
     ):
         result = await tool.dispatch(context, {"ref": ref, "find": [term]})
         assert result["ok"]
