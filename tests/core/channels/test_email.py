@@ -59,6 +59,7 @@ from tests.core.channels.engine_test_support import (
     make_completed_run,
     make_sessions,
     make_trigger_service,
+    settle_replies,
 )
 
 _CHANNEL = "mail"
@@ -1035,6 +1036,8 @@ async def test_a_conversation_mail_the_queue_rejects_is_not_handed_over_again(
         ('<img alt="/stop all" src="a">', None, "Subject: Re: Plan\n\n/stop all"),
         ('/rename Me<img alt=" tracking">', None, "/rename Me"),
         ('/new<img alt=" tracking">', None, "/new"),
+        ('<span>/ne</span>w<input type="hidden" value="tracking">', None, "/new"),
+        ('/report<input value="-4">.csv', None, "Subject: Re: Plan\n\n/report-4.csv"),
     ],
 )
 async def test_only_a_recognized_command_skips_the_mail_subject(
@@ -1047,7 +1050,7 @@ async def test_only_a_recognized_command_skips_the_mail_subject(
         make_mail(
             subject="Re: Plan",
             text=body,
-            html=body if "<img" in body else None,
+            html=body if "<" in body else None,
             attachment=attachment,
         )
     )
@@ -1055,6 +1058,58 @@ async def test_only_a_recognized_command_skips_the_mail_subject(
     [(_facts, text, media)] = harness.engine.inbound
     assert text == expected
     assert media == int(attachment is not None)
+
+
+@pytest.mark.asyncio
+async def test_interrupted_html_commands_receive_only_one_refusal(
+    harness: Harness, channel_data_directory: Path
+) -> None:
+    examples = [
+        "/ne<select><option>North</option></select>w",
+        "/rename A<select><option>North</option></select>B",
+        "/rename <input value='North'>",
+        "/sec<img alt='logo'>ret TOKEN private-value",
+        "/secret TOKEN private<input value='North'>-value",
+        "/secret<select><option>North</select>TOKEN private-value",
+        "/se<img>cret<select><option>North</select>TOKEN private-value",
+        '<input value="/secret TOKEN private-value">',
+        "/ne<template><input value='private-value'></template>w",
+        "/ne<!-- omitted -->w",
+    ]
+    trigger = AsyncMock()
+    engine = make_channel_engine(
+        channel_data_directory,
+        harness.adapter._config,
+        make_trigger_service(trigger),
+        make_sessions(channel_data_directory),
+        command_dispatcher=CommandDispatcher(ChatRunManager()),
+    )
+    harness.adapter._engine = engine
+    connect(engine, harness.adapter)
+    try:
+        ids = {f"<m{i}@example.com>" for i in range(len(examples))}
+        for index, html in enumerate(examples):
+            mail = make_mail(
+                html=html,
+                message_id=f"<m{index}@example.com>",
+                attachment=("private.pdf", b"%PDF-1.7") if "TOKEN" in html else None,
+            )
+            assert not parse_mail(mail, fallback_message_id="unused").command_text
+            harness.inbox.add(mail)
+            harness.inbox.add(mail)
+        await harness.clock.tick()
+        await drain(engine, _ME)
+        await settle_replies(engine)
+        trigger.assert_not_awaited()
+        assert len(harness.sent) == len(examples) and not harness.sink.mails
+        assert {message["In-Reply-To"] for message in harness.sent} == ids
+        for message in harness.sent:
+            assert message["To"] == _ME and not message.is_multipart()
+            notice = message.get_content()
+            assert "plain text" in notice and "private" not in notice and "North" not in notice
+        assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 1 + 2 * len(examples))
+    finally:
+        await engine.stop()
 
 
 @pytest.mark.asyncio

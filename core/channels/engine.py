@@ -460,7 +460,12 @@ class ChannelConversationEngine:
         return tuple(observed)
 
     async def interrupt_inbound(
-        self, conversation: ConversationFacts, claim: InboundClaim, message: str, *, bot_id: int
+        self,
+        conversation: ConversationFacts,
+        claim: InboundClaim,
+        message: str,
+        *,
+        bot_id: int | None,
     ) -> None:
         """Consume an input and durably send its interruption notice to its source."""
         plan = self._routing._reply_plan_for(conversation)

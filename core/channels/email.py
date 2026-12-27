@@ -88,6 +88,10 @@ RETRY_SECONDS = (30, 60, 120, 300, 600)
 _sleep = asyncio.sleep
 _IDLE_PROBE_SECONDS = 3600
 _IDLE_EARLY_ABORT_SECONDS = 5
+_INTERRUPTED_COMMAND = (
+    "HTML formatting makes this command ambiguous. It was not run or sent to the Agent. "
+    "Send the command again as plain text."
+)
 
 
 @dataclass
@@ -476,12 +480,32 @@ class EmailChannelAdapter(ChannelAdapter):
             message_id=mail.message_id,
             thread_id=mail.message_id,
         )
+        claim = self._received.receipt_claim(self._config.id, mail.message_id)
         command = self._engine.prepare_command(mail.command_text)
+        # Never run a Command supplied by a form or alt text. Still protect a
+        # Secret visible only there, or an argument that would disappear entirely.
+        rendered = (
+            self._engine.prepare_command(mail.text)
+            if mail.text != mail.command_text and mail.text.startswith("/")
+            else None
+        )
+        if (
+            rendered is not None
+            and rendered.argument is not None
+            and (rendered.secret_argument if command is None else command.argument is None)
+        ) or any(
+            self._engine.prepare_command(text) is not None for text in mail.interrupted_commands
+        ):
+            # Even a rejected Command can carry a Secret. Keep all its content
+            # out of Chat, including attachments, and never echo it in the reply.
+            await settle_before_cancelling(
+                self._engine.interrupt_inbound(facts, claim, _INTERRUPTED_COMMAND, bot_id=None)
+            )
+            return True
         if command is not None and command.secret_argument and mail.attachments:
             # Even an inline logo must not turn a Secret argument into Run input.
             mail = replace(mail, attachments=())
         text = conversation_text(mail, is_command=command is not None)
-        claim = self._received.receipt_claim(self._config.id, mail.message_id)
         if mail.attachments:
             admission = self._engine.handle_inbound_media(
                 facts,

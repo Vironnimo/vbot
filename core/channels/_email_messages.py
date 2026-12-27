@@ -75,6 +75,8 @@ class ParsedMail:
     text: str
     text_cut: bool
     command_text: str
+    # Candidate readings used only to refuse an ambiguous HTML Command.
+    interrupted_commands: tuple[str, ...]
     attachments: tuple[ParsedAttachment, ...]
     references: tuple[str, ...]
     header_message_id: str | None
@@ -156,7 +158,7 @@ def parse_mail(
     message_id = header_message_id or fallback_message_id
     if not header_message_id and (legacy := _MESSAGE_ID.search(str(first_message_id or ""))):
         message_id = legacy[0]
-    text, cut, command_text = _body_text(message)
+    text, cut, command_text, interrupted = _body_text(message)
     return ParsedMail(
         message_id=message_id,
         sender=sender,
@@ -177,6 +179,7 @@ def parse_mail(
         text=text,
         text_cut=cut,
         command_text=command_text,
+        interrupted_commands=interrupted,
         attachments=tuple(_attachments(message)),
         references=_references(message),
         header_message_id=header_message_id,
@@ -440,14 +443,14 @@ def _sent_at(message: Message) -> str | None:
         return None
 
 
-def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str]:
+def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str, tuple[str, ...]]:
     body = (
         message.get_body(preferencelist=("plain", "html"))
         if isinstance(message, EmailMessage)
         else None
     )
     if body is None:
-        return "", False, ""
+        return "", False, "", ()
     text = _part_text(body)
     if (
         body.get_content_subtype() == "plain"
@@ -459,12 +462,13 @@ def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str]:
             body = alternative
             text = _part_text(body)
     command_text = None
+    interrupted: tuple[str, ...] = ()
     if body.get_content_subtype() == "html":
-        text, command_text = _html_text(text)
+        text, command_text, interrupted = _html_text(text)
     elif str(body.get_param("format")).lower() == "flowed":
         text = _flowed_text(text, delsp=str(body.get_param("delsp")).lower() == "yes")
     text, cut = _bounded_text(text)
-    return text, cut, text if command_text is None else _bounded_text(command_text)[0]
+    return text, cut, text if command_text is None else _bounded_text(command_text)[0], interrupted
 
 
 def _bounded_text(text: str) -> tuple[str, bool]:
@@ -594,13 +598,19 @@ def _hidden_field(field: Tag) -> bool:
     return False
 
 
-def _form_value(field: Tag) -> str:
+def _form_value(field: Tag) -> str | None:
+    """None for a hidden control, empty text for a visible one without a readable value."""
     from bs4 import Tag
 
     if _hidden_field(field):
-        return ""
+        return None
     if field.name == "input":
-        if str(field.get("type", "text")).lower() in ("text", "number"):
+        kind = str(field.get("type", "text")).lower()
+        if kind == "hidden":
+            return None
+        if kind == "checkbox":
+            return "[x] " if field.has_attr("checked") else "[ ] "
+        if kind in ("text", "number"):
             return str(field.get("value", ""))
         return ""
     options = [option for option in field.find_all("option") if isinstance(option, Tag)]
@@ -618,23 +628,36 @@ def _form_value(field: Tag) -> str:
     return "; ".join(labels)
 
 
-def _html_text(html: str) -> tuple[str, str | None]:
-    """Return content and, when different, the text eligible for Commands."""
-    from bs4 import Tag
+def _interrupted_readings(joined: str, spaced: str) -> tuple[str, ...]:
+    """Check a gap inside the name and another before the argument as well."""
+    joined, spaced = _bounded_text(joined)[0], _bounded_text(spaced)[0]
+    readings = dict.fromkeys((joined, spaced))
+    # Chat accepts names up to 64 characters. At most one argument character
+    # is needed for recognition; no need to copy long arguments for each split.
+    name = ""
+    for fragment in spaced.split(maxsplit=65):
+        name += fragment
+        if (
+            len(name) > 65
+            or not joined.startswith(name)
+            or len(name) >= len(joined)
+            or joined[len(name)].isspace()
+        ):
+            break
+        readings[f"{name} {joined[len(name)]}"] = None
+    return tuple(readings)
+
+
+def _html_text(html: str) -> tuple[str, str | None, tuple[str, ...]]:
+    """Return content, eligible Command text and readings for refusal only."""
+    from bs4 import Comment, Tag
 
     from core.utils.html_lists import ListSoup, OrderedListConverter
 
     soup = ListSoup(html, "html.parser")
     for tag in soup.find_all(["script", "style", "template"]):
         if tag.parent is not None:
-            tag.decompose()
-    for field in soup.find_all("input"):
-        if (
-            isinstance(field, Tag)
-            and str(field.get("type")).lower() == "checkbox"
-            and not _hidden_field(field)
-        ):
-            field.replace_with("[x] " if "checked" in field.attrs else "[ ] ")
+            tag.clear()
     tables = {
         id(table): table
         for cell in soup.select("td[rowspan], th[rowspan], td[colspan], th[colspan]")
@@ -649,6 +672,14 @@ def _html_text(html: str) -> tuple[str, str | None]:
             table.insert_before("\n[Table layout unavailable: merged cells could not be mapped.]\n")
 
     class MailMarkdown(OrderedListConverter):
+        gap = ""
+
+        def convert_input(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+            return self.gap
+
+        convert_select = convert_img = convert_input
+        convert_template = convert_script = convert_style = convert_input
+
         def convert_pre(self, el: Tag, text: str, parent_tags: set[str]) -> str:
             code = text.strip("\n")
             if not code:
@@ -657,9 +688,11 @@ def _html_text(html: str) -> tuple[str, str | None]:
             fence = "`" * max(3, longest + 1)
             return f"\n\n{fence}\n{code}\n{fence}\n\n"
 
-    def render() -> str:
+    def render(gap: str = "") -> str:
         try:
-            return str(MailMarkdown(strip=["img"], heading_style="ATX").convert_soup(soup))
+            converter = MailMarkdown(heading_style="ATX")
+            converter.gap = gap
+            return str(converter.convert_soup(soup))
         except Exception:
             return soup.get_text("\n")
 
@@ -670,17 +703,29 @@ def _html_text(html: str) -> tuple[str, str | None]:
         if isinstance(field, Tag) and field.parent is not None:
             value = _form_value(field)
             field.clear()
-            if value:
+            if value is not None:
                 fields.append((field, value))
     visible = render()
+    interrupted: tuple[str, ...] = ()
+    if visible.lstrip().startswith("/"):
+        # Only Chat can decide whether either reading is a Command. Never
+        # execute one made by joining tokens across a gap or dropping a value
+        # (even a trailing one, e.g. /rename <select> would clear the title).
+        # Trailing tracking images leave both readings identical.
+        for comment in soup.find_all(string=lambda node: isinstance(node, Comment)):
+            comment.replace_with(soup.new_tag("template"))
+        separated = render(" ")
+        if fields or visible.strip() != separated.strip():
+            interrupted = _interrupted_readings(visible, separated)
     images = [image for image in soup.find_all("img") if image.get("alt")]
     if not images and not fields:
-        return visible, None
+        return visible, "" if interrupted else None, interrupted
     for field, value in fields:
-        field.replace_with(value)
+        if value:
+            field.replace_with(value)
     for image in images:
         image.replace_with(str(image["alt"]))
-    return render(), visible
+    return render(), "" if interrupted else visible, interrupted
 
 
 def _attachment_parts(message: MIMEPart) -> Iterable[MIMEPart]:
