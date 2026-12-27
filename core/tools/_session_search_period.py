@@ -6,17 +6,17 @@ import calendar
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, tzinfo
 from datetime import time as datetime_time
 from typing import Any
 from zoneinfo import ZoneInfoNotFoundError
 
-from core.tools._named_zones import first_offset_change, local_readings, offset
+from core.tools._named_zones import local_readings
 from core.tools._session_recall_results import _SessionSearchError
 from core.tools._session_search_arguments import alias_interval
 from core.tools.tools import JsonObject
 from core.utils.logging import get_logger
-from core.utils.timestamps import named_timezone, parse_schedule_datetime
+from core.utils.timestamps import civil_date_edge, named_timezone, parse_schedule_datetime
 
 _LOGGER = get_logger("tools.session_search")
 
@@ -80,27 +80,6 @@ class _Endpoint:
     excluded: tuple[datetime, datetime] | None = None
 
 
-def _date_edge(wall: datetime, zone: tzinfo, end: bool) -> _Endpoint:
-    """Select the inclusive civil boundary and any intervening piece of another date."""
-    early = wall.replace(tzinfo=zone, fold=0).astimezone(UTC)
-    late = wall.replace(tzinfo=zone, fold=1).astimezone(UTC)
-    if early == late:
-        return _Endpoint(early.astimezone(zone), True)
-    low, high = sorted((early.replace(microsecond=0), late.replace(microsecond=0)))
-    transition = first_offset_change(zone, low, high, offset(zone, low))
-    if early > late:
-        # Midnight or the end of the day fell in a gap. The nearest real
-        # endpoint can even be on another date when a whole day was skipped.
-        boundary = transition - timedelta.resolution if end else transition
-        return _Endpoint(boundary.astimezone(zone), True)
-    # A rollback across midnight interleaves dates. In a normal repeated
-    # midnight hour the exclusion has zero length and both folds stay in.
-    gap = (early + timedelta.resolution, transition) if end else (transition, late)
-    return _Endpoint(
-        (late if end else early).astimezone(zone), True, gap if gap[0] < gap[1] else None
-    )
-
-
 def _parse_datetime(value: str, name: str, *, end_of_range: bool, zone: _Zone) -> _Endpoint:
     """Parse one period endpoint; also report whether it was read in local time.
 
@@ -130,8 +109,9 @@ def _parse_datetime(value: str, name: str, *, end_of_range: bool, zone: _Zone) -
         if day is not None:
             # A zone can skip midnight or even a whole calendar day. Show the
             # real boundary, but never search a neighbouring date in its place.
-            edge = _date_edge(parsed, zone.tz, end_of_range)
-            actual = edge.instant.date()
+            instant, excluded = civil_date_edge(parsed, zone.tz, end=end_of_range)
+            local_edge = instant.astimezone(zone.tz)
+            actual = local_edge.date()
             if actual != day and not (
                 _MONTH.fullmatch(raw) and (actual.year, actual.month) == (day.year, day.month)
             ):
@@ -140,7 +120,7 @@ def _parse_datetime(value: str, name: str, *, end_of_range: bool, zone: _Zone) -
                     f"{name} '{raw}' does not exist in {zone.name}. "
                     "Use a valid local date or include a UTC offset.",
                 )
-            return edge
+            return _Endpoint(local_edge, True, excluded)
         if parsed.tzinfo is None:
             readings = local_readings(parsed, zone.tz)
             if not readings:

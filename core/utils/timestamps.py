@@ -13,7 +13,7 @@ which accepts the canonical form only: anything else there is bad data.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
 _CANONICAL_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
@@ -23,6 +23,38 @@ _OFFSET_FIELDS = re.compile(r"[+-]\d{2}:?(\d{2})(?::?(\d{2}))?(?:[.,]\d+)?\Z")
 def named_timezone(name: str) -> tzinfo:
     """Resolve an application timezone, including UTC on hosts without IANA data."""
     return UTC if name == "UTC" else ZoneInfo(name)
+
+
+def first_offset_change(zone: tzinfo, low: datetime, high: datetime) -> datetime:
+    """Bisect UTC seconds straddling one zone transition, returning its first second."""
+    before = low.astimezone(zone).utcoffset()
+    first, last = 0, int((high - low).total_seconds())
+    while last - first > 1:
+        middle = (first + last) // 2
+        if (low + timedelta(seconds=middle)).astimezone(zone).utcoffset() == before:
+            first = middle
+        else:
+            last = middle
+    return low + timedelta(seconds=last)
+
+
+def civil_date_edge(
+    wall: datetime, zone: tzinfo, *, end: bool
+) -> tuple[datetime, tuple[datetime, datetime] | None]:
+    """Resolve local midnight or time.max to an inclusive UTC edge and a half-open hole."""
+    early = wall.replace(tzinfo=zone, fold=0).astimezone(UTC)
+    late = wall.replace(tzinfo=zone, fold=1).astimezone(UTC)
+    if early == late:
+        return early, None
+    low, high = sorted((early.replace(microsecond=0), late.replace(microsecond=0)))
+    transition = first_offset_change(zone, low, high)
+    if early > late:
+        # A skipped boundary (possibly an entire date) has no local reading.
+        return (transition - timedelta.resolution if end else transition), None
+    # A rollback across midnight interleaves dates. A normal repeated
+    # midnight has no hole and both folds stay in the selection.
+    gap = (early + timedelta.resolution, transition) if end else (transition, late)
+    return (late if end else early), gap if gap[0] < gap[1] else None
 
 
 def parse_schedule_datetime(text: str) -> datetime:

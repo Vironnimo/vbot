@@ -76,6 +76,7 @@ class CronProjection:
         window_end_utc: datetime,
         *,
         max_per_job: int = MAX_PROJECTED_OCCURRENCES_PER_JOB,
+        excluded_times: tuple[tuple[datetime, datetime], ...] = (),
     ) -> CronPreview:
         window_start = _as_utc(window_start_utc)
         window_end = _as_utc(window_end_utc)
@@ -91,7 +92,9 @@ class CronProjection:
                 continue
             if job.once_fire_held:
                 instant = schedule._parse_run_at_utc(self.timezone, job)
-                if window_start <= instant < window_end:
+                if window_start <= instant < window_end and not any(
+                    a <= instant < b for a, b in excluded_times
+                ):
                     incomplete = True
                 continue
             work.job_remaining = MAX_PREVIEW_STEPS_PER_JOB
@@ -126,6 +129,10 @@ class CronProjection:
             count = 0
             try:
                 for occurrence in candidates:
+                    if excluded_times and any(
+                        a <= occurrence.fire_at_utc < b for a, b in excluded_times
+                    ):
+                        continue
                     if count == max_per_job:
                         incomplete = True
                         break
