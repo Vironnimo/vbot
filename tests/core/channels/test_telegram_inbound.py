@@ -137,8 +137,9 @@ async def test_every_message_handler_refuses_chats_outside_the_allowlist(
     await adapter.stop()
 
 
+@pytest.mark.parametrize("sender_chat", [None, SimpleNamespace(id=-123, title="News")])
 async def test_a_forum_topic_shares_its_groups_session_and_access_scope(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sender_chat: SimpleNamespace | None
 ) -> None:
     trigger = AsyncMock(
         return_value=make_completed_run(output_text="ok", session_id=_GROUP_SESSION)
@@ -154,22 +155,28 @@ async def test_a_forum_topic_shares_its_groups_session_and_access_scope(
         access_registry=registry,
     )
 
-    await adapter._handle_inbound_message(
-        make_update(chat_id=-10001, message_thread_id=42, is_topic_message=True), None
-    )
+    update = make_update(chat_id=-10001, message_thread_id=42, is_topic_message=True)
+    update.effective_message.sender_chat = sender_chat
+    update.effective_message.from_user = update.effective_user
+    await adapter._handle_inbound_message(update, None)
     await drain_chat_queue(adapter, -10001)
 
     # Groups (negative chat ids) ignore dm_scope and share one Session per chat.
     assert sessions.exists(_address(_GROUP_SESSION))
+    sender = (
+        MessageSender(id="-123", display_name="News")
+        if sender_chat
+        else MessageSender(id="50", display_name="50")
+    )
     assert_member_trigger(
         trigger,
         "assistant",
         "hello",
         _GROUP_SESSION,
-        sender=MessageSender(id="50", display_name="50"),
+        sender=sender,
         reply_surface=CHANNEL_GROUP_REPLY_SURFACE,
     )
-    assert registry.participants == {"-10001": {"50": "50"}}
+    assert registry.participants == {"-10001": {sender.id: sender.display_name}}
     await adapter.stop()
 
 
@@ -224,6 +231,13 @@ async def test_outbound_sessions_are_routed_by_the_target_chat(
         (make_update(chat_id=-10001, text="hey HELPFUL   bot!"), True),
         (make_update(chat_id=-10001, text="what did you mean?", reply_to_user_id=999), True),
         (make_media_update(chat_id=-10001, caption="@MyBot look at this", photo=photo("u1")), True),
+        (make_update(chat_id=-10001, text="Contact sam@MyBot.example"), False),
+        (
+            make_media_update(chat_id=-10001, caption="sam+work@MyBot.example", photo=photo("u1")),
+            False,
+        ),
+        (make_update(chat_id=-10001, text="sam@MyBot.example, (@MyBot) please reply"), True),
+        (make_update(chat_id=-10001, text="/unknown@MyBot"), True),
         (make_update(chat_id=-10001, text="hi @MyBotty"), False),
         (make_update(chat_id=-10001, text="Unhelpful Bot"), False),
         (make_update(chat_id=-10001, text="Helpful Botany"), False),
@@ -234,6 +248,10 @@ async def test_outbound_sessions_are_routed_by_the_target_chat(
         "visible-name",
         "reply-to-bot",
         "caption",
+        "email-in-text",
+        "email-in-caption",
+        "email-and-address",
+        "command-address",
         "longer-username",
         "name-inside-word",
         "name-prefix",

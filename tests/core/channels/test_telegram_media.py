@@ -381,6 +381,7 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
     bot.get_file.return_value = quoted_file
     quoted_photo = SimpleNamespace(
         from_user=SimpleNamespace(id=77, full_name="Juan", username="juan"),
+        sender_chat=SimpleNamespace(id=-123, title="News") if structured else None,
         text="Red or Blue" if caption is None else None,
         caption=caption,
         photo=photo("juan-1") if caption else None,
@@ -426,9 +427,10 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
         bot.get_file.assert_not_awaited()
     assert trigger.await_args is not None
     blocks = trigger.await_args.args[1]
+    author = "News|-123" if structured else "Juan|77"
     assert blocks[:2] == [
         TextBlock(type="text", text=question),
-        TextBlock(type="text", text="[quoted-message] [Juan|77|member]:"),
+        TextBlock(type="text", text=f"[quoted-message] [{author}|member]:"),
     ]
     if selection:
         assert f'"{selection}"' in blocks[2].text
