@@ -979,6 +979,35 @@ def test_openclaw_branch_logs_require_an_active_path(tmp_path: Path, tail: dict[
         ExternalHistory().read("openclaw", "s", path=str(database))
 
 
+def test_claude_parallel_results_belong_to_their_own_tool_calls(tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    calls: list[dict[str, Any]] = [
+        {
+            "type": "assistant",
+            "uuid": key,
+            "parentUuid": parent,
+            "message": {"content": [{"type": "tool_use", "id": key}]},
+        }
+        for key, parent in [("a", None), ("b", "a")]
+    ]
+    results: list[dict[str, Any]] = [
+        {
+            "type": "user",
+            "uuid": key + "-result",
+            "parentUuid": key,
+            "sourceToolAssistantUUID": key,
+            "message": {"content": [{"type": "tool_result", "tool_use_id": key}]},
+        }
+        for key in ("a", "b")
+    ]
+    path.write_text("\n".join(map(json.dumps, calls + results)), encoding="utf-8")
+    assert ExternalHistory().show("claude-code", "s", path=str(path))["total"] == 4
+    results[0]["message"] = {"content": [{"type": "tool_result", "tool_use_id": "b"}]}
+    path.write_text("\n".join(map(json.dumps, calls + results)), encoding="utf-8")
+    with pytest.raises(ExternalHistoryError):
+        ExternalHistory().show("claude-code", "s", path=str(path))
+
+
 def test_import_identity_depends_on_content_not_file_mtime(tmp_path: Path) -> None:
     path = tmp_path / "source.json"
     payload: dict[str, Any] = {

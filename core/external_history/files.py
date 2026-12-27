@@ -91,11 +91,15 @@ def read_session(source: str, path: Path) -> ExternalSession:
     elif isinstance(data, list):
         if source == "openclaw":
             _require_linear_openclaw(data)
+        elif source == "claude-code":
+            _require_linear_claude(data)
         _lines(result, data)
     elif isinstance(data, dict) and isinstance(data.get("messages"), list):
         info = data.get("session", data)
         if source == "openclaw":
             _require_linear_openclaw(chain(({**info, "type": "session"},), data["messages"]))
+        elif source == "claude-code":
+            _require_linear_claude(data["messages"])
         declared_id = _session_id(None, data.get("session_id"), info.get("session_id"))
         # OpenClaw can also carry an internal row id alongside the public id.
         if source != "openclaw" or declared_id is None:
@@ -162,6 +166,57 @@ def _require_linear_openclaw(records: Iterable[dict[str, Any]]) -> None:
                 "Use a complete export of the selected conversation, or read its "
                 "SQLite database with the active-path index. Nothing was imported."
             )
+
+
+def _require_linear_claude(records: list[dict[str, Any]]) -> None:
+    """Never choose a Claude branch by file order. Plain exports lack UUID links."""
+    parents: set[str | None] = {None}
+    seen: set[str] = set()
+    calls: dict[str, str] = {}
+    for row in records:
+        if not isinstance(row, dict):
+            raise ExternalHistoryError("The transcript contains a non-object message.")
+        if "uuid" not in row and "parentUuid" not in row:
+            continue
+        identity = row.get("uuid")
+        parent = row.get("parentUuid")
+        message = row.get("message", row)
+        kind = row.get("type")
+        if kind in (None, "message") and isinstance(message, dict):
+            kind = message.get("role")
+        if kind == "system" and row.get("subtype") == "compact_boundary" and parent is None:
+            parent = row.get("logicalParentUuid")
+        if kind not in {"user", "assistant"} and not (kind == "system" and row.get("content")):
+            # Attachments and progress can bridge two Messages or be skipped by the next link.
+            if isinstance(identity, str) and identity not in seen and parent in parents:
+                seen.add(identity)
+                parents.add(identity)
+            continue
+        # Parallel Tool Results point to their own Assistant Tool blocks, not
+        # necessarily to the previous row. Accept only a matching pending call.
+        content = message.get("content") if isinstance(message, dict) else None
+        parallel_result = False
+        match kind, content:
+            case "user", [{"type": "tool_result", "tool_use_id": str(call_id)}]:
+                if isinstance(parent, str) and parent == row.get("sourceToolAssistantUUID"):
+                    parallel_result = calls.pop(parent, None) == call_id
+        if (
+            not isinstance(identity, str)
+            or not identity
+            or identity in seen
+            or ("parentUuid" in row and parent not in parents and not parallel_result)
+        ):
+            raise ExternalHistoryError(
+                "This Claude Code transcript does not identify a single conversation path. "
+                "Use a complete export of the selected conversation. Nothing was imported."
+            )
+        seen.add(identity)
+        parents = {identity}
+        match kind, content:
+            case "assistant", [{"type": "tool_use", "id": str(call_id)}]:
+                calls[identity] = call_id
+            case _ if not parallel_result:
+                calls.clear()
 
 
 def _session_id(declared: str | None, *identities: Any) -> str | None:
