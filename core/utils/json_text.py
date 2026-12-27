@@ -19,8 +19,60 @@ import json
 import re
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from typing import Any
 
 JsonPath = tuple[str | int, ...]
+
+
+def conflicting_values_message(field: str, first: tuple[str, Any], second: tuple[str, Any]) -> str:
+    """Show both readings without copying a whole content payload into an error."""
+
+    def shown(value: Any) -> str:
+        try:
+            text = json.dumps(value, ensure_ascii=False)
+        except TypeError, ValueError:
+            text = repr(value)
+        return text if len(text) <= 80 else text[:77] + "..."
+
+    return (
+        f"Conflicting values for {field}: {first[0]} is {shown(first[1])} and "
+        f"{second[0]} is {shown(second[1])}. Send only the intended one."
+    )
+
+
+def json_value_key(value: Any) -> str:
+    """Compare JSON values without Python's bool/number equality shortcut."""
+    return json.dumps(value, sort_keys=True, allow_nan=False)
+
+
+class DuplicateJsonFieldError(ValueError):
+    """A repeated field that cannot be silently combined by this reader."""
+
+    def __init__(self, key: str, first: Any, second: Any, *, equal: bool) -> None:
+        self.equal = equal
+        super().__init__(
+            f"Duplicate JSON field {key}; provide one intended value."
+            if equal
+            else conflicting_values_message(
+                key, (f"{key} (first occurrence)", first), (f"{key} (again)", second)
+            )
+        )
+
+
+def checked_json_object(
+    pairs: list[tuple[str, Any]], *, allow_equal_duplicates: bool = True
+) -> dict[str, Any]:
+    """JSON object_pairs_hook: check decoded names before dict construction loses repeats."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            equal = json_value_key(result[key]) == json_value_key(value)
+            if not equal or not allow_equal_duplicates:
+                raise DuplicateJsonFieldError(key, result[key], value, equal=equal)
+        else:
+            result[key] = value
+    return result
+
 
 # A bare value: one run without whitespace, quotes, backslashes, commas,
 # braces or brackets, ending where JSON structure continues. A colon belongs to
@@ -457,11 +509,15 @@ def explain_json_break(
 
 
 __all__ = [
+    "DuplicateJsonFieldError",
     "JsonBreak",
     "JsonPath",
+    "checked_json_object",
+    "conflicting_values_message",
     "escape_inner_quotes",
     "explain_json_break",
     "field_label",
     "json_break",
+    "json_value_key",
     "quote_bare_values",
 ]

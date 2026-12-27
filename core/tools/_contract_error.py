@@ -5,10 +5,10 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from core.tools.model_names import model_tool_name
+from core.utils.json_text import conflicting_values_message
 
 
 class ToolContractError(ValueError):
@@ -33,19 +33,7 @@ class ToolContractError(ValueError):
     ) -> ToolContractError:
         """Name both supplied instructions so the caller can choose one."""
         prefix = f"{model_tool_name(tool_name)} was not run: " if tool_name else "Nothing was run. "
-        return cls(
-            f"{prefix}Conflicting values for {field}: {first[0]} is {_shown(first[1])} and "
-            f"{second[0]} is {_shown(second[1])}. Send only the intended one."
-        )
-
-
-def _shown(value: Any) -> str:
-    """Quote a supplied value without copying a whole content payload into an error."""
-    try:
-        text = json.dumps(value, ensure_ascii=False)
-    except TypeError, ValueError:
-        text = repr(value)
-    return text if len(text) <= 80 else text[:77] + "..."
+        return cls(prefix + conflicting_values_message(field, first, second))
 
 
 __all__ = ["ToolContractError"]

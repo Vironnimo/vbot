@@ -27,7 +27,12 @@ if TYPE_CHECKING:
 
 from core.tools._contract_error import ToolContractError
 from core.tools._schema_reading import RepairShape, object_fields
-from core.utils.json_text import escape_inner_quotes
+from core.utils.json_text import (
+    DuplicateJsonFieldError,
+    checked_json_object,
+    escape_inner_quotes,
+    json_value_key,
+)
 
 JsonObject = dict[str, Any]
 _JSON_NUMBER_PATTERN = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$")
@@ -47,7 +52,7 @@ class _AmbiguousEncodingError(ToolContractError):
     def __init__(self, schema: JsonObject, readings: list[Any]) -> None:
         super().__init__("Ambiguous argument encoding; provide the intended JSON value.")
         self.schema = schema
-        self.readings = tuple({_json_key(item): item for item in readings}.values())
+        self.readings = tuple({json_value_key(item): item for item in readings}.values())
 
 
 def normalize_schema_value(
@@ -634,13 +639,9 @@ def _normalize_object_value(
     return selected
 
 
-def _json_key(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, allow_nan=False)
-
-
 def same_json_value(left: Any, right: Any) -> bool:
     """Compare JSON values without Python's bool/number equality shortcut."""
-    return _json_key(left) == _json_key(right)
+    return json_value_key(left) == json_value_key(right)
 
 
 def load_json_value(value: str) -> Any:
@@ -663,18 +664,11 @@ def json_argument_decoder(
 def _unique_json_object(
     pairs: list[tuple[str, Any]], *, allow_equal_duplicates: bool = False
 ) -> JsonObject:
-    result: JsonObject = {}
-    for key, value in pairs:
-        if key in result:
-            if not same_json_value(result[key], value):
-                raise ToolContractError.conflicting_values(
-                    key, (f"{key} (first occurrence)", result[key]), (f"{key} (again)", value)
-                )
-            if allow_equal_duplicates:
-                continue
-            raise ToolContractError(f"Duplicate JSON field {key}; provide one intended value.")
-        result[key] = value
-    return result
+    try:
+        return checked_json_object(pairs, allow_equal_duplicates=allow_equal_duplicates)
+    except DuplicateJsonFieldError as error:
+        prefix = "" if error.equal else "Nothing was run. "
+        raise ToolContractError(prefix + str(error)) from error
 
 
 def _reject_non_json_constant(value: str) -> None:
