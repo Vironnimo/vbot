@@ -830,6 +830,35 @@ def test_gap_hides_unconfirmed_scope_until_its_next_verified_state(
         service.entries_at(workspace, "coder", target)
 
 
+@pytest.mark.parametrize("second", [4, 5])
+def test_later_numbers_do_not_mask_a_missing_revision_in_an_irregular_history(
+    service: MemoryService, workspace: Path, agents_root: Path, second: int
+) -> None:
+    for text in ("North", "South"):
+        service.add_entry(workspace, "agent", text, writer=_TOOL)
+    for text in ("A", "B", "C"):
+        service.add_entry(workspace, "user", text, writer=_TOOL)
+    path = agents_root / "coder" / "memory-history.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    target = second + 1
+    for row, number in zip(rows, (1, second, target, 2, 3), strict=True):
+        row["id"] = number
+    lines = [json.dumps(row).encode() + b"\n" for row in rows]
+    intact = b"".join(lines)
+    path.write_bytes(intact)
+    expected = {"agent": ["North", "South"], "user": ["A"]}
+    assert service.entries_at(workspace, "coder", target) == expected
+    if second == 4:
+        assert service.entries_at(workspace, "coder", second)["user"] == []
+    path.write_bytes(b"".join(lines[:1] + lines[2:]))
+    with pytest.raises(MemoryError, match=rf"revision {target}.*agent"):
+        service.entries_at(workspace, "coder", target)
+    with pytest.raises(MemoryError):
+        service.compare(workspace, "coder", 1, target)
+    path.write_bytes(intact)
+    assert service.entries_at(workspace, "coder", target) == expected
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_sync_confirms_unchanged_scope_once_after_gap(
     service: MemoryService, workspace: Path, agents_root: Path, existing: bool
