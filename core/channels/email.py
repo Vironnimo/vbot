@@ -40,6 +40,7 @@ from core.channels._email_state import (
 from core.channels._email_transport import (
     IdleRejectedError,
     ImapMailbox,
+    IncompleteFetchError,
     MailboxConnection,
     MailSender,
     send_smtp,
@@ -63,7 +64,13 @@ from core.channels.config import (
     normalize_email_address,
 )
 from core.channels.engine import ChannelConversationEngine
-from core.channels.mail import HEADER_ONLY_TEXT, InboundMailSink, MailboxAccount, MailboxReference
+from core.channels.mail import (
+    HEADER_ONLY_TEXT,
+    INCOMPLETE_MAIL_TEXT,
+    InboundMailSink,
+    MailboxAccount,
+    MailboxReference,
+)
 from core.chat.content_blocks import ContentBlock
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
@@ -134,6 +141,7 @@ class EmailChannelAdapter(ChannelAdapter):
         self._mailbox: MailboxConnection | None = None
         self._connected = False
         self._retries: dict[str, tuple[int, float]] = {}  # attempts and next eligible time
+        self._short_reads: dict[str, tuple[int, int, int]] = {}  # UIDVALIDITY, UID, attempts
         self._idle = _idle_health.setdefault(engine, _IdleHealth())
         # IMAP (including IDLE) and outbound SMTP use independent connections.
         self._mailbox_pool = BoundedWorkerPool(
@@ -276,6 +284,7 @@ class EmailChannelAdapter(ChannelAdapter):
                 continue
             if await self._sync_folder(mailbox, folder):
                 self._retries.pop(folder, None)
+                self._short_reads.pop(folder, None)
             else:
                 attempts = self._retries.get(folder, (0, 0))[0]
                 delay = RETRY_SECONDS[min(attempts, len(RETRY_SECONDS) - 1)]
@@ -317,11 +326,31 @@ class EmailChannelAdapter(ChannelAdapter):
         if selected_validity is not None and selected_validity != status.uid_validity:
             raise ChannelError("IMAP folder changed while it was opening", retryable=True)
         for uid in await self._mailbox_io(mailbox, mailbox.uids_after, watermark.last_uid):
-            raw, header_only = await self._mailbox_io(mailbox, mailbox.fetch, uid)
+            try:
+                raw, header_only = await self._mailbox_io(mailbox, mailbox.fetch, uid)
+                missing_body = HEADER_ONLY_TEXT if header_only else None
+            except IncompleteFetchError:
+                # Retry this UID on later passes, without holding up healthy folders.
+                # A server can consistently overestimate RFC822.SIZE. Never treat
+                # an unverified prefix as a complete message or execute it.
+                previous = self._short_reads.get(folder)
+                key = (status.uid_validity, uid)
+                attempts = previous[2] + 1 if previous and previous[:2] == key else 1
+                self._short_reads[folder] = (*key, attempts)
+                if attempts < 3:
+                    return False
+                raw = await self._mailbox_io(mailbox, mailbox.fetch_headers, uid)
+                if raw and attempts == 3:
+                    _LOGGER.warning(
+                        "Email Channel used headers after repeated short IMAP reads (channel=%s)",
+                        self._config.id,
+                    )
+                missing_body = INCOMPLETE_MAIL_TEXT
             if raw and not await self._handle_mail(
-                raw, header_only, folder, watermark, uid, selected_validity
+                raw, missing_body, folder, watermark, uid, selected_validity
             ):
                 return False
+            self._short_reads.pop(folder, None)
             self._retries.pop(folder, None)
             watermark = replace(watermark, last_uid=uid)
             await database.run_async(
@@ -341,7 +370,7 @@ class EmailChannelAdapter(ChannelAdapter):
     async def _handle_mail(
         self,
         raw: bytes,
-        header_only: bool,
+        missing_body: str | None,
         folder: str,
         watermark: MailboxWatermark,
         uid: int,
@@ -355,10 +384,8 @@ class EmailChannelAdapter(ChannelAdapter):
             fallback_message_id=fallback_id,
             trusted_authserv_ids=self._settings.trusted_authserv_ids,
         )
-        if header_only:
-            mail = replace(
-                mail, text=HEADER_ONLY_TEXT, text_cut=True, command_text="", attachments=()
-            )
+        if missing_body:
+            mail = replace(mail, text=missing_body, text_cut=True, command_text="", attachments=())
         # A direct client can file a Sent copy under any name without a
         # Channel receipt. Preserve self-mail delivered into a filtered folder.
         address = self._settings.address
@@ -494,7 +521,7 @@ class EmailChannelAdapter(ChannelAdapter):
             raise ChannelError("Attachment storage is unavailable")
         self._attachment_store.ensure_within_limit(len(attachment.data))
         record = await self._attachment_store.store_async(attachment.filename, attachment.data)
-        return content_blocks_for_attachment(record)
+        return content_blocks_for_attachment(record, text_encoding=attachment.text_encoding)
 
     async def send_text(
         self,

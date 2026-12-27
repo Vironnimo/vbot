@@ -17,11 +17,12 @@ from email.message import EmailMessage, Message, MIMEPart
 from email.parser import BytesParser
 from email.utils import format_datetime, getaddresses, make_msgid, parsedate_to_datetime
 from io import StringIO
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 from core.channels.adapter import FileData
 from core.channels.config import normalize_email_address
 from core.channels.mail import MAIL_TEXT_MAX_CHARS, InboundMail, MailAttachment, MailboxReference
+from core.chat.content_blocks import attachment_text_encoding
 from core.utils.timestamps import format_canonical_timestamp
 
 if TYPE_CHECKING:
@@ -56,6 +57,7 @@ class ParsedAttachment:
     filename: str
     media_type: str
     data: bytes
+    text_encoding: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,11 +122,23 @@ class ParsedMail:
         )
 
 
+class _IncomingMail(EmailMessage):
+    @override
+    def get_content_maintype(self) -> str:
+        # FeedParser recurses into every message/* before decoding its transfer
+        # encoding. RFC 6532 permits an encoded message/global: read it as a file
+        # leaf so get_payload(decode=True) returns the original international mail.
+        # get_content_type() still reports its actual MIME type.
+        if self.get_content_type() == "message/global":
+            return "application"
+        return super().get_content_maintype()
+
+
 def parse_mail(
     raw: bytes, *, fallback_message_id: str, trusted_authserv_ids: tuple[str, ...] = ()
 ) -> ParsedMail:
     """Read one RFC 5322 mail; ``fallback_message_id`` stands in for a missing Message-ID."""
-    message = BytesParser(policy=policy.default).parsebytes(raw)
+    message = BytesParser(_class=_IncomingMail, policy=policy.default).parsebytes(raw)
     from_headers = message.get_all("From", [])
     from_addresses = getaddresses([str(header) for header in from_headers])
     name, sender = _first_address(from_addresses)
@@ -435,6 +449,15 @@ def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str]:
     if body is None:
         return "", False, ""
     text = _part_text(body)
+    if (
+        body.get_content_subtype() == "plain"
+        and not text.strip()
+        and isinstance(message, EmailMessage)
+    ):
+        alternative = message.get_body(preferencelist=("html",))
+        if alternative is not None:
+            body = alternative
+            text = _part_text(body)
     command_text = None
     if body.get_content_subtype() == "html":
         text, command_text = _html_text(text)
@@ -560,6 +583,44 @@ def _expand_table(table: Tag) -> bool:
     return True
 
 
+def _hidden_field(field: Tag) -> bool:
+    for tag in (field, *field.parents):
+        if tag.has_attr("hidden") or re.search(
+            r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b",
+            str(tag.get("style", "")),
+            re.IGNORECASE,
+        ):
+            return True
+    return False
+
+
+def _form_value(field: Tag) -> str:
+    from bs4 import Tag
+
+    if _hidden_field(field):
+        return ""
+    if field.name == "input":
+        if str(field.get("type", "text")).lower() in ("text", "number"):
+            return str(field.get("value", ""))
+        return ""
+    options = [option for option in field.find_all("option") if isinstance(option, Tag)]
+    selected = [option for option in options if option.has_attr("selected")]
+    if not field.has_attr("multiple"):
+        if not selected and str(field.get("size", "1")) == "1":
+            selected = [option for option in options if not option.has_attr("disabled")][:1]
+        selected = selected[-1:]
+    chosen = {id(option) for option in selected}
+    labels: list[str] = []
+    # html.parser nests adjacent options when their optional end tags are
+    # omitted. Remove each inner option before reading the preceding label.
+    for option in reversed(options):
+        if not _hidden_field(option):
+            marker = "[x] " if id(option) in chosen else "[ ] "
+            labels.append(marker + str(option.get("label") or option.get_text(" ", strip=True)))
+        option.extract()
+    return "; ".join(reversed(labels))
+
+
 def _html_text(html: str) -> tuple[str, str | None]:
     """Return content and, when different, the text eligible for Commands."""
     from bs4 import BeautifulSoup, Tag
@@ -573,7 +634,7 @@ def _html_text(html: str) -> tuple[str, str | None]:
         if (
             isinstance(field, Tag)
             and str(field.get("type")).lower() == "checkbox"
-            and "hidden" not in field.attrs
+            and not _hidden_field(field)
         ):
             field.replace_with("[x] " if "checked" in field.attrs else "[ ] ")
     tables = {
@@ -604,12 +665,21 @@ def _html_text(html: str) -> tuple[str, str | None]:
         except Exception:
             return soup.get_text("\n")
 
-    # Alt text is data for the Agent. It cannot supply a Command or change
+    # Form values and alt text are data. They cannot supply a Command or change
     # its arguments, even by pushing visible text beyond the truncation limit.
+    fields = []
+    for field in soup.find_all(["input", "select"]):
+        if isinstance(field, Tag) and field.parent is not None:
+            value = _form_value(field)
+            field.clear()
+            if value:
+                fields.append((field, value))
     visible = render()
     images = [image for image in soup.find_all("img") if image.get("alt")]
-    if not images:
+    if not images and not fields:
         return visible, None
+    for field, value in fields:
+        field.replace_with(value)
     for image in images:
         image.replace_with(str(image["alt"]))
     return render(), visible
@@ -660,9 +730,17 @@ def _attachments(message: Message) -> list[ParsedAttachment]:
             continue
         attachments.append(
             ParsedAttachment(
-                filename=part.get_filename() or "attachment",
+                filename=part.get_filename()
+                or (
+                    "forwarded-1.eml"
+                    if part.get_content_type() == "message/global"
+                    else "attachment"
+                ),
                 media_type=part.get_content_type(),
                 data=payload,
+                text_encoding=attachment_text_encoding(part.get_content_charset() or "")
+                if part.get_content_maintype() == "text" and part.get_param("charset") is not None
+                else None,
             )
         )
     return attachments

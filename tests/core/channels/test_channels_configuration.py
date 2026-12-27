@@ -204,6 +204,8 @@ def test_channel_config_defaults_and_round_trips_gating_fields() -> None:
             None,
         ),
         ({"platform": "email", "email": {**_EMAIL, "folders": []}}, "$.email.folders", None),
+        ({"platform": "email", "email": {**_EMAIL, "folders": [" "]}}, "$.email.folders", None),
+        ({"platform": "email", "email": {**_EMAIL, "folders": ["A\t"]}}, "$.email.folders", None),
         (
             {"platform": "email", "email": {**_EMAIL, "trusted_authserv_ids": ["bad; id"]}},
             "$.email.trusted_authserv_ids",
@@ -291,9 +293,20 @@ def test_email_config_fills_its_defaults_and_round_trips(tmp_path: Path) -> None
     )
     assert trusted.trusted_authserv_ids == ("mx.example.com",)
     folders = EmailSettings.from_dict(
-        config.email.updated({"folders": [" Inbox ", "Archiv", "INBOX", "archiv", "ınbox"]})
+        config.email.updated(
+            {"folders": [" Inbox ", "Archiv", "inbox", "INBOX", "archiv", "ınbox", "Archiv\xa0"]}
+        )
     )
-    assert folders.folders == ("INBOX", "Archiv", "archiv", "ınbox")
+    storage.save(replace(config, email=folders))
+    saved = ChannelStorage(tmp_path).get(config.id).email
+    assert saved and saved.folders == (
+        " Inbox ",
+        "Archiv",
+        "INBOX",
+        "archiv",
+        "ınbox",
+        "Archiv\xa0",
+    )
     moved = EmailSettings.from_dict(
         config.email.updated({"address": "new@example.com", "smtp_port": 465})
     )

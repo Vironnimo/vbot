@@ -37,6 +37,7 @@ from core.channels.config import ChannelConfig, ChannelConfigError, ChannelError
 from core.channels.email import EmailChannelAdapter
 from core.channels.engine import ChannelConversationEngine
 from core.channels.mail import (
+    INCOMPLETE_MAIL_TEXT,
     InboundMail,
     MailAttachment,
     MailboxAccount,
@@ -45,7 +46,9 @@ from core.channels.mail import (
 )
 from core.channels.state import ChannelStateStore
 from core.chat import CommandDispatcher
+from core.chat.block_resolver import ContentBlockResolver
 from core.chat.commands import PreparedCommand
+from core.chat.content_blocks import content_block_from_dict, content_block_to_dict
 from core.runs import ChatRunManager
 from tests.core.channels.channels_test_support import wait_until
 from tests.core.channels.engine_test_support import (
@@ -141,6 +144,9 @@ class FakeMailbox:
 
     def fetch(self, uid: int) -> tuple[bytes, bool]:
         return self.folders[self.selected].mails.get(uid, b""), False
+
+    def fetch_headers(self, uid: int) -> bytes:
+        return self.folders[self.selected].mails[uid].partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
 
     def idle(self, seconds: float) -> None:
         self.idling.set()
@@ -494,6 +500,46 @@ def test_html_mail_preserves_checkboxes_and_marks_unrepresentable_tables() -> No
     assert text.count("Team") == text.count("Lead") == 1
 
 
+@pytest.mark.parametrize("plain", ["", "  \t", "Plain text"])
+def test_mail_prefers_plain_text_only_when_it_has_content(plain: str) -> None:
+    message = EmailMessage()
+    message.set_content(plain)
+    message.add_alternative("<p>Appointment Friday</p>", subtype="html")
+    parsed = parse_mail(message.as_bytes(), fallback_message_id="fallback")
+    assert parsed.text == parsed.command_text == (plain.strip() or "Appointment Friday")
+    assert not parsed.attachments
+
+
+@pytest.mark.asyncio
+async def test_html_form_values_reach_conversation_and_triggers_as_data(harness: Harness) -> None:
+    for number, selected in ((14, "North"), (41, "South")):
+        options = "".join(
+            f"<option{' selected' if label in (selected, 'West') else ''}>{label}"
+            for label in ("North", "South", "West")
+        )
+        html = (
+            '<input readonly value="/new">'
+            f'<p>Boxes: <input type="number" readonly value="{number}"></p>'
+            f'<p>Order: <input type="text" value="AT-{number}"></p>'
+            f"<p>Gates: <select disabled multiple>{options}</select></p>"
+            '<input type="hidden" value="secret"><input type="password" value="secret">'
+            '<input hidden value="secret"><input placeholder="secret">'
+            '<div style="display:none"><input value="secret"></div>'
+        )
+        await harness.deliver(make_mail(message_id=f"<a{number}@example.org>", html=html))
+        await harness.deliver(
+            make_mail(sender="shop@example.org", message_id=f"<b{number}@example.org>", html=html)
+        )
+        trigger = harness.sink.mails[-1]
+        assert not trigger.text_cut and "secret" not in trigger.text
+        assert harness.engine.inbound[-1][1] == f"Subject: Plan\n\n{trigger.text}"
+        assert trigger.text.startswith("/new")
+        assert f"Boxes: {number}" in trigger.text and f"Order: AT-{number}" in trigger.text
+        for label in ("North", "South", "West"):
+            marker = "[x]" if label in (selected, "West") else "[ ]"
+            assert f"{marker} {label}" in trigger.text and trigger.text.count(label) == 1
+
+
 def test_html_mail_keeps_ordered_list_numbers() -> None:
     html = '<ol reversed start="4"><li>A</li><li value="0">B</li><li>C</li></ol>'
     text = parse_mail(make_mail(html=html), fallback_message_id="unused").text
@@ -619,9 +665,74 @@ def test_mail_unwraps_only_declared_flowed_paragraphs(params: str, expected: str
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("charset", ["utf-8", "iso-8859-1", "x-vbot-unknown"])
+async def test_mail_attachment_preview_uses_declared_text_encoding_without_changing_the_file(
+    harness: Harness, tmp_path: Path
+) -> None:
+    store = AttachmentStore(tmp_path)
+    harness.adapter._attachment_store = store
+    resolver = ContentBlockResolver(store)
+    mail = EmailMessage(policy=policy.SMTP)
+    mail.set_content("Invoice")
+    cases = [
+        ("iso-8859-1", b"Gr\xf6\xdfe", "Größe"),
+        ("windows-1252", b"21 \x80", "21 €"),
+        ("utf-16", "North".encode("utf-16"), "North"),
+        ("utf-8", b"broken \xff", None),
+        ("iso-8859-1", b"binary\x00\xff", None),
+        ("x-unknown", b"unknown", None),
+        ("unicode-escape", b"\\u0041", None),
+    ]
+    for index, (charset, raw, _) in enumerate(cases):
+        mail.add_attachment(
+            raw,
+            maintype="text",
+            subtype="plain",
+            filename=f"{index}.txt",
+            params={"charset": charset},
+            cte="quoted-printable" if index == 1 else "base64",
+        )
+    mail.add_attachment(
+        b"\xff\x00", maintype="application", subtype="octet-stream", filename="data.bin"
+    )
+    parsed = parse_mail(mail.as_bytes(), fallback_message_id="fallback")
+    for attachment, (_, original, preview) in zip(
+        parsed.attachments, [*cases, ("", b"\xff\x00", None)], strict=True
+    ):
+        [block] = await harness.adapter.build_media_blocks({"attachment": attachment})
+        assert (
+            block.type == "file"
+            and Path(store.get(block.attachment_id).file_path).read_bytes() == original
+        )
+        persisted = content_block_to_dict(block)
+        assert content_block_from_dict(persisted) == block
+        [message] = await resolver.resolve_messages(
+            [{"role": "user", "content": [persisted]}],
+            generation_id="test-generation",
+            input_modalities=frozenset({"text"}),
+            wire_media_types=frozenset(),
+            server_files=False,
+        )
+        note, *texts = message["content"]
+        assert "Path:" not in note["text"]
+        if preview is None:
+            assert not texts
+            assert ("unavailable" in note["text"]) == (attachment.media_type == "text/plain")
+        else:
+            assert [item["text"] for item in texts] == [f"1| {preview}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("charset", "subtype"),
+    [
+        ("utf-8", "rfc822"),
+        ("iso-8859-1", "rfc822"),
+        ("x-vbot-unknown", "rfc822"),
+        ("utf-8", "global"),
+    ],
+)
 async def test_forwarded_mail_reaches_the_attachment_store_without_losing_its_content(
-    harness: Harness, tmp_path: Path, charset: str
+    harness: Harness, tmp_path: Path, charset: str, subtype: str
 ) -> None:
     forwarded = BytesParser(policy=policy.default).parsebytes(
         make_mail(sender="stranger@example.com", message_id="<forwarded@example.com>")
@@ -639,10 +750,14 @@ async def test_forwarded_mail_reaches_the_attachment_store_without_losing_its_co
     assert isinstance(original, EmailMessage)
     report = b"%PDF-1.7"
     original.add_attachment(report, maintype="application", subtype="pdf", filename="report.pdf")
-    forwarded.add_attachment(original, filename="forwarded.eml")
+    media_type = f"message/{subtype}"
+    if subtype == "global":
+        original.replace_header("Subject", "Grüße")
+        forwarded.policy = policy.SMTPUTF8
+    forwarded.add_attachment(original, subtype=subtype, filename="forwarded.eml")
     await harness.deliver(forwarded.as_bytes())
     assert [item.filename for item in harness.sink.mails[-1].attachments] == ["forwarded.eml"]
-    assert harness.sink.mails[-1].attachments[0].media_type == "message/rfc822"
+    assert harness.sink.mails[-1].attachments[0].media_type == media_type
     assert harness.sink.mails[-1].attachments[0].size > len(report)
     forwarded.replace_header("From", _ME)
     forwarded.replace_header("Message-ID", "<forwarded-conversation@example.com>")
@@ -656,14 +771,16 @@ async def test_forwarded_mail_reaches_the_attachment_store_without_losing_its_co
     # Forward the stored EML through the outbound adapter and open it again.
     data = Path(record.file_path).read_bytes()
     await harness.adapter.send(
-        "See attached.", _ME, files=[FileData(record.filename, "message/rfc822", data)]
+        "See attached.", _ME, files=[FileData(record.filename, media_type, data)]
     )
     sent = parse_mail(harness.sent[-1].as_bytes(), fallback_message_id="fallback")
     [eml] = sent.attachments
-    assert (eml.filename, eml.media_type) == ("forwarded.eml", "message/rfc822")
+    assert (eml.filename, eml.media_type) == ("forwarded.eml", media_type)
+    if subtype == "global":
+        assert eml.data == data == original.as_bytes(policy=policy.SMTPUTF8)
     kept = BytesParser(policy=policy.default).parsebytes(eml.data)
     assert isinstance(kept, EmailMessage)
-    assert (kept["From"], kept["Subject"]) == ("original@example.com", "Forwarded invoice")
+    assert (kept["From"], kept["Subject"]) == ("original@example.com", original["Subject"])
     body = kept.get_body()
     assert body is not None
     assert body.get_payload(decode=True) == payload
@@ -716,6 +833,26 @@ async def test_watermark_holds_a_mail_until_its_triggers_take_it(harness: Harnes
     assert len(harness.engine.inbound) == 2
     # Back to the normal wait once the mail is taken.
     assert harness.clock.delays[-1] == email_module.POLL_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_imap_folders_with_edge_spaces_have_independent_cursors(harness: Harness) -> None:
+    for name in ("Team", "Team ", " Team"):
+        harness.mailbox.folders[name] = FakeFolder()
+    harness.adapter._settings = EmailSettings.from_dict(
+        _SETTINGS.updated({"folders": ["Team ", " Team"]})
+    )
+    await harness.clock.tick()
+    for index, name in enumerate(("Team", "Team ", " Team")):
+        harness.mailbox.folders[name].add(make_mail(message_id=f"<{index}@example.com>"))
+    await harness.clock.tick()
+    assert [facts.message_id for facts, _, _ in harness.engine.inbound] == [
+        "<1@example.com>",
+        "<2@example.com>",
+    ]
+    assert harness.state.email.watermark(_CHANNEL, "Team") is None
+    for name in ("Team ", " Team"):
+        assert harness.state.email.watermark(_CHANNEL, name) == MailboxWatermark(_ACCOUNT, 1, 1)
 
 
 @pytest.mark.asyncio
@@ -1408,6 +1545,60 @@ def test_imap_mailbox_reads_without_changing_the_mailbox(monkeypatch: pytest.Mon
     FakeImapClient.last.size = 11
     FakeImapClient.last.body = [rb'7 (BODY[] "UID 9 \"yes\"" UID 7)']
     assert mailbox.fetch(7) == (b'UID 9 "yes"', False)
+    FakeImapClient.last.size = 0
+    FakeImapClient.last.body = [b'7 (UID 7 BODY[] "")']
+    assert mailbox.fetch(7) == (b"", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("imap_client")
+@pytest.mark.parametrize("failure", ["quoted-empty", "literal-empty", "prefix", "persistent"])
+async def test_inconsistent_imap_fetch_retries_before_admitting_mail(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    transport = ImapMailbox(_SETTINGS, "secret")
+    mail = make_mail(text="Monday noon.\nMeeting point: North.")
+    uid = harness.inbox.add(mail)
+    harness.inbox.add(make_mail(message_id="<next@example.com>"))
+    attempts = 0
+
+    def fetch(command: str, target: str, section: str) -> tuple[str, list[Any]]:
+        nonlocal attempts
+        raw = harness.inbox.mails[int(target)]
+        prefix = f"1 (UID {target} ".encode()
+        if section == "(RFC822.SIZE)":
+            return "OK", [prefix + b"RFC822.SIZE %d)" % len(raw)]
+        if section == "(BODY.PEEK[HEADER])":
+            assert failure == "persistent" and attempts == 3
+            header = raw.partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
+            return "OK", [(prefix + b"BODY[HEADER] {%d}" % len(header), header), b")"]
+        assert section == "(BODY.PEEK[])"
+        if int(target) == uid:
+            attempts += 1
+            if attempts < 3 or failure == "persistent":
+                if failure == "quoted-empty":
+                    return "OK", [prefix + b'BODY[] "")']
+                raw = b"" if failure == "literal-empty" else raw.split(b"Meeting point")[0]
+        return "OK", [(prefix + b"BODY[] {%d}" % len(raw), raw), b")"]
+
+    monkeypatch.setattr(FakeImapClient.last, "uid", fetch)
+    monkeypatch.setattr(harness.mailbox, "fetch", transport.fetch)
+    monkeypatch.setattr(harness.mailbox, "fetch_headers", transport.fetch_headers)
+    for delay in email_module.RETRY_SECONDS[:2]:
+        await harness.clock.tick()
+        assert harness.clock.delays[-1] == delay
+        assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, uid - 1)
+        assert not harness.engine.inbound
+    await harness.clock.tick()
+    await harness.clock.tick()
+    assert attempts == 3
+    first, second = harness.engine.inbound
+    expected = (
+        INCOMPLETE_MAIL_TEXT if failure == "persistent" else "Monday noon.\nMeeting point: North."
+    )
+    assert first[1] == f"Subject: Plan\n\n{expected}"
+    assert second[0].message_id == "<next@example.com>"
+    assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, uid + 1)
 
 
 @pytest.mark.usefixtures("imap_client")
@@ -1540,6 +1731,9 @@ class FakeSmtp:
     ("fail", "retryable", "possibly_delivered"),
     [
         (("connect", OSError("refused")), True, False),
+        (("connect", smtplib.SMTPConnectError(421, b"private detail")), True, False),
+        (("connect", smtplib.SMTPConnectError(554, b"private detail")), False, False),
+        (("tls", smtplib.SMTPResponseException(530, b"private detail")), False, False),
         (("tls", OSError("closed")), True, False),
         (("login", smtplib.SMTPAuthenticationError(535, b"no")), False, False),
         (("login", smtplib.SMTPAuthenticationError(454, b"temporary")), True, False),
@@ -1553,6 +1747,9 @@ class FakeSmtp:
     ],
     ids=[
         "connect",
+        "greeting-temporary",
+        "greeting-permanent",
+        "tls-permanent",
         "tls",
         "login",
         "temporary-login",
@@ -1587,6 +1784,9 @@ def test_send_smtp_classifies_its_failures_for_delivery(
         possibly_delivered,
     )
     assert FakeSmtp.sent == []
+    if isinstance(fail[1], smtplib.SMTPResponseException) and fail[0] in ("connect", "tls"):
+        assert str(fail[1].smtp_code) in raised.value.user_message
+        assert "private detail" not in raised.value.user_message
     assert FakeSmtp.closed is (fail[0] != "connect")
 
 
