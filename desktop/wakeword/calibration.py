@@ -229,6 +229,10 @@ class PhraseCalibration:
     def _advance_phase(self, now: float) -> None:
         if self._phase != PHASE_NOISE or now < self._noise_deadline:
             return
+        if not self._noise_samples:
+            # A stalled listener is not a quiet room. Keep the overall timeout.
+            self._noise_deadline = now + NOISE_SECONDS
+            return
         self._noise_level = percentile(self._noise_samples, NOISE_PERCENTILE)
         self._phase = PHASE_PHRASES
         self._reset_capture()

@@ -80,6 +80,20 @@ def test_guided_calibration_measures_noise_then_recommends_a_sensitivity() -> No
     assert calibration.recommended_sensitivity == 0.65
 
 
+@pytest.mark.parametrize("poll_first", [True, False])
+def test_empty_background_window_waits_for_actual_samples(poll_first: bool) -> None:
+    calibration = PhraseCalibration(MODEL, now=START)
+    now = START + NOISE_SECONDS
+    if poll_first:
+        status = calibration.status(now)
+        assert status is not None and status["phase"] == "noise"
+    calibration.feed({MODEL: 0.4}, now)
+    pending = calibration.status(now)
+    assert pending is not None and pending["noise_level"] is None
+    measured = calibration.status(now + NOISE_SECONDS)
+    assert measured is not None and measured["noise_level"] == pytest.approx(0.4)
+
+
 def test_restart_begins_again_with_the_noise_phase() -> None:
     calibration = PhraseCalibration(MODEL, now=START)
     _quiet_room(calibration)
