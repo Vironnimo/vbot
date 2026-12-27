@@ -401,8 +401,21 @@ class TaskModelService:
                 continue
 
             target_changed = not task_model_targets_equal(target, previous_target)
+            previous_fallbacks = previous.get("fallbacks", [])
+            raw_fallbacks = raw_binding.get("fallbacks", previous_fallbacks)
+            promoted = None
+            if target_changed and "fallbacks" not in raw_binding:
+                # A sparse target change can promote an existing route. Only
+                # remove it from an inherited chain, never repair an explicit one.
+                for index, entry in enumerate(previous_fallbacks):
+                    if task_model_targets_equal(target, entry["target"]):
+                        promoted = entry
+                        raw_fallbacks = previous_fallbacks[:index] + previous_fallbacks[index + 1 :]
+                        break
             if "options" in raw_binding:
                 raw_options = raw_binding["options"]
+            elif promoted is not None:
+                raw_options = promoted.get("options", {})
             elif target_changed:
                 raw_options = {}
             else:
@@ -413,20 +426,19 @@ class TaskModelService:
             stored = previous.get("options") if isinstance(previous, Mapping) else None
             previous_options: Mapping[str, Any] = stored if isinstance(stored, Mapping) else {}
             try:
-                fallbacks = normalize_fallbacks(
-                    task_type,
-                    raw_binding.get("fallbacks", previous.get("fallbacks", [])),
-                    primary_target=target,
-                )
+                fallbacks = normalize_fallbacks(task_type, raw_fallbacks, primary_target=target)
             except StorageError as exc:
                 raise TaskModelValidationError(str(exc)) from exc
-            previous_fallbacks = previous.get("fallbacks", [])
             options_changed = not settings_values_equal(options, previous_options)
             if not (target_changed or options_changed) and settings_values_equal(
                 fallbacks, previous_fallbacks
             ):
                 continue
-            if not target_changed and options_changed:
+            if promoted is not None and options:
+                options = self._without_stale_options(
+                    task_type, target, options, promoted.get("options", {})
+                )
+            elif not target_changed and options_changed:
                 options = self._without_stale_options(task_type, target, options, previous_options)
             binding: JsonObject = {"target": target, "options": options}
             if "fallbacks" in raw_binding or "fallbacks" in previous:
