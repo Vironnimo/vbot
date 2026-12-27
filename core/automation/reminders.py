@@ -56,7 +56,7 @@ async def create_with_reminders(
     return event, cron.list_jobs(event_id=event.id)
 
 
-def _calendar_rule(job: CronJob) -> str | None:
+def _calendar_rule(job: CronJob, first: datetime) -> str | None:
     """Represent conservative wall-clock and fixed-day schedules without approximation."""
     if job.schedule_type == "interval":
         days, remainder = divmod(job.interval_seconds or 0, 86400)
@@ -80,6 +80,14 @@ def _calendar_rule(job: CronJob) -> str | None:
     ):
         return None
     expanded, _ = _cron_schedule._cron_parser().croniter.expand(job.cron_expression)
+    # RRULE starts at the resolved local instant. A skipped date can move a
+    # Friday to Saturday without changing the hour, losing that very first fire.
+    fields = (first.minute, first.hour, first.day, first.month, first.isoweekday() % 7)
+    if first.second or any(
+        allowed != ["*"] and value not in allowed
+        for value, allowed in zip(fields, expanded, strict=True)
+    ):
+        return None
     _, _, days, months, weekdays = expanded
     frequency = "DAILY"
     if days != ["*"]:
@@ -171,27 +179,22 @@ def convertible_reminder(
         return None
     fields: dict[str, Any] = {"title": job.name, "kind": "reminder", "start": next_fire}
     zone = "UTC" if job.schedule_type == "interval" else cron.system_timezone_name()
-    if job.schedule_type != "once":
-        rule = _calendar_rule(job)
-        if rule is None:
-            return None
-        fields["rrule"] = rule
-        fields["timezone"] = zone
     try:
         local = start.astimezone(named_timezone(zone))
     except OverflowError:
         return None
     if not is_event_year(local.year):
         return None
-    if job.schedule_type == "cron":
-        # A gap-shifted first tick must retain its nominal hour for later occurrences.
-        minute, hour, *_ = (job.cron_expression or "").split()
-        if (local.hour, local.minute) != (int(hour), int(minute)):
+    if job.schedule_type != "once":
+        rule = _calendar_rule(job, local)
+        if rule is None:
             return None
-        # Calendar keeps distinct nominal occurrences even at an identical
-        # instant; Cron advances past that instant after just one fire.
-        if _colliding_ticks(job.cron_expression or "", local):
-            return None
+        fields["rrule"] = rule
+        fields["timezone"] = zone
+    # Calendar keeps distinct nominal occurrences even at an identical
+    # instant; Cron advances past that instant after just one fire.
+    if job.schedule_type == "cron" and _colliding_ticks(job.cron_expression or "", local):
+        return None
     if not cron.ready_for_reminder_conversion(job):
         return None
     return fields

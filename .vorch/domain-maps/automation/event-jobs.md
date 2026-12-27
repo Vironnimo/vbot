@@ -36,7 +36,7 @@ The single action `automation.convert_to_reminder` (user decision 2026-12-01) re
 
 An attempt without a completion at or after it blocks conversion. Compare the instants, as the UTC timestamps can differ in precision and offset spelling.
 
-Calendar preserves distinct occurrence ids even when a skipped date shifts two starts onto the same instant. Cron fires only once there. Reject conversion before staging if future nominal ticks would collide. `_date_line_gaps` caches the zone's immutable skipped wall ranges by `ZoneInfo` object, using CPython's TZif reader because `ZoneInfo` exposes no transition iterator.
+Calendar preserves distinct occurrence ids even when a skipped date shifts two starts onto the same instant. Cron fires only once there. Reject conversion before staging if future nominal ticks would collide or if the resolved first local time no longer matches the schedule, including its weekday and date. `_date_line_gaps` caches the zone's immutable skipped wall ranges by `ZoneInfo` object, using CPython's TZif reader because `ZoneInfo` exposes no transition iterator.
 
 | Agent-facing text | Reason |
 |---|---|
