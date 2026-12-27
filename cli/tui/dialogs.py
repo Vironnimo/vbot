@@ -357,6 +357,9 @@ class PathDialog(ModalScreen[str | None]):
                 raise ValueError("Enter a local path.")
             if "\x00" in raw:
                 raise ValueError("The path contains an invalid null character.")
+            # Path drops a trailing separator and a final dot component.
+            if os.path.basename(raw) in {"", ".", ".."}:
+                raise ValueError("The path ends at a directory. Add a file name.")
             path = Path(raw).expanduser()
             if os.name == "nt" and any(
                 part != ".." and part.endswith((" ", ".")) for part in path.parts
