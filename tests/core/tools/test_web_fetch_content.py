@@ -264,6 +264,28 @@ async def test_page_facts_survive_main_content_selection(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("output", ["text", "markdown"])
+async def test_ruby_keeps_base_words_and_readings_searchable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    _serve(
+        monkeypatch,
+        text=(
+            "<main><ruby>東<rp>(</rp><rt>とう</rt><rp>)</rp>京<rt>きょう</rt></ruby>"
+            " - <ruby>大<rt>おお</rt></ruby><ruby>阪<rt>さか</rt></ruby></main>"
+        ),
+    )
+    registry, context = web_fetch_registry(), make_context(tmp_path)
+    page = assert_success_envelope(
+        await registry.dispatch(context, {"url": "https://example.com/", "output": output})
+    )
+    for term in ("東京", "とうきょう", "大阪", "おおさか"):
+        assert term in page["content"]
+        result = await registry.dispatch(context, {"ref": page["ref"], "find": [term]})
+        assert "shown" in assert_success_envelope(result)
+
+
+@pytest.mark.asyncio
 async def test_without_main_markup_navigation_and_footer_stay_in_the_page_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

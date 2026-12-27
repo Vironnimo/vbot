@@ -167,6 +167,7 @@ class _Converter(OrderedListConverter):
         self.main_text: str | None = None
         # The alt texts shown for each image of the view being converted.
         self._images: dict[str, set[str]] = {}
+        self._readings: dict[int, list[str]] = {}
 
     def process_tag(self, node, parent_tags=None):
         # In these containers the subtree has the same Markdown as a standalone
@@ -253,6 +254,27 @@ class _Converter(OrderedListConverter):
         if "_noformat" in parent_tags:
             return text
         return _script(el, text, _SUBSCRIPT, "_")
+
+    def convert_rp(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        # Fallback parentheses for clients without ruby layout.
+        return "" if el.parent and el.parent.name == "ruby" else text
+
+    def convert_rt(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        if not el.parent or el.parent.name != "ruby":
+            return text
+        self._readings.setdefault(id(el.parent), []).append(text.strip())
+        return ""
+
+    def convert_ruby(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        # Keep the base word intact, even when each character has its own
+        # adjacent ruby element. Show the readings once after the word.
+        readings = self._readings.pop(id(el), [])
+        sibling = el.next_sibling
+        if isinstance(sibling, Tag) and sibling.name == "ruby":
+            self._readings[id(sibling)] = readings
+            return text
+        reading = "".join(readings)
+        return f"{text}（{reading}）" if reading else text
 
 
 def _metadata(soup: BeautifulSoup) -> dict[str, str]:
