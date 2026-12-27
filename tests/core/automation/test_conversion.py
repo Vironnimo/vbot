@@ -53,6 +53,7 @@ async def test_migrated_jobs_keep_their_credentials_and_startup_receipts(tmp_pat
                 "last_run_id": "run",
                 "last_session_id": "session",
                 "last_started_startup_id": "after",
+                "future_options": [{"retry": True}],
             }
         ],
     )
@@ -86,6 +87,14 @@ async def test_migrated_jobs_keep_their_credentials_and_startup_receipts(tmp_pat
         with pytest.raises(OSError, match="interrupted"):
             convert_automation_documents(tmp_path)
     assert not inputs.exists() and startup.exists()
+    published = catalog.read_bytes()
+    modified = json.loads(published)
+    modified["jobs"][-1]["future_options"][0]["retry"] = 1
+    catalog.write_text(json.dumps(modified), encoding="utf8")
+    with pytest.raises(ValueError, match="already exists"):
+        convert_automation_documents(tmp_path)
+    assert startup.exists() and json.loads(catalog.read_bytes()) == modified
+    catalog.write_bytes(published)
     assert convert_automation_documents(tmp_path)
     assert not convert_automation_documents(tmp_path)
     reopened = CronService(cast(Any, None), tmp_path)
@@ -106,13 +115,19 @@ async def test_migrated_jobs_keep_their_credentials_and_startup_receipts(tmp_pat
     assert not startup.exists()
 
 
-@pytest.mark.parametrize("conflict", ["already exists", "format_version", "Duplicate JSON key"])
+@pytest.mark.parametrize(
+    "conflict",
+    ["already exists", "format_version", "Duplicate JSON key", "conflicting catalog field"],
+)
 def test_conflicting_catalogs_remain_untouched(tmp_path, conflict):
     old = {"id": "same-id", "name": "Configured", "agent_id": "main"}
     catalog = _write(tmp_path, "cron/jobs.json", jobs=[old])
     if conflict == "format_version":
         catalog.write_text('{"format_version":99,"format_version":1,"jobs":[]}', encoding="utf8")
     source = _write(tmp_path, "automation/inputs.json", inputs=[old])
+    if conflict == "conflicting catalog field":
+        catalog = _write(tmp_path, "cron/jobs.json", jobs=[], future={"values": [False]})
+        source = _write(tmp_path, "automation/inputs.json", inputs=[], future={"values": [0]})
     if conflict == "Duplicate JSON key":
         source.write_text(
             '{"format_version":1,"inputs":[{"id":"one","id":"two"}]}', encoding="utf8"

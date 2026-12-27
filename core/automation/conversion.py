@@ -241,6 +241,11 @@ def _system_jobs(data_dir: Path) -> set[str]:
     return ids
 
 
+def _same_record(left: Any, right: Any) -> bool:
+    """Match persisted types even in opaque nested fields (True == 1 in Python)."""
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
 def convert_automation_documents(
     data_dir: Path, *, sessions: _SessionBindings | None = None
 ) -> bool:
@@ -275,7 +280,7 @@ def convert_automation_documents(
         for key, value in document.items():
             if key in {"format_version", collection}:
                 continue
-            if key == "jobs" or (key in catalog and catalog[key] != value):
+            if key == "jobs" or (key in catalog and not _same_record(catalog[key], value)):
                 raise ValueError(f"{source}: conflicting catalog field {key}")
             catalog[key] = value
         stamp = datetime.fromtimestamp(source.stat().st_mtime, UTC).isoformat()
@@ -285,7 +290,7 @@ def convert_automation_documents(
             )
             identity = converted["id"]
             if identity in existing:
-                if version == 2 and existing[identity] == converted:
+                if version == 2 and _same_record(existing[identity], converted):
                     continue
                 raise ValueError(f"{source}: automation id {identity} already exists")
             errors = [
