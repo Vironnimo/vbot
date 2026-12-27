@@ -500,8 +500,9 @@ order and span the earliest valid start through the latest valid end, even for
 overlapping or out-of-order timings. A completed candidate requires `content.parts`
 to be a list of objects. A missing or malformed list or a non-object entry leaves
 the outcome unknown without replay, not successful silence. A part's own text can supply
-a missing or unusable utterance. Recognized words without either text make the transcript
-incomplete, even after valid utterances. Report an unknown outcome without replay. An
+a missing or unusable utterance. Without usable text, a malformed `audioTranscription`
+object, a non-string utterance or recognized words make the transcript incomplete,
+even after valid utterances. Report an unknown outcome without replay. An
 empty part without recognized words is valid silence. Malformed optional word timings
 are omitted while text, speaker labels and valid timings still survive. The
 25 MB vBot audio ceiling stays well below Google's 100 MB inline request limit.

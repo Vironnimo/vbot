@@ -970,6 +970,11 @@ def _google_transcription_result(payload: Any) -> SpeechTranscriptionResult:
         if not isinstance(text, str) or not text.strip():
             text = part.get("text")
         text = text.strip() if isinstance(text, str) else ""
+        if not text and (
+            ("audioTranscription" in part and not isinstance(transcription, Mapping))
+            or ("text" in details and not isinstance(details["text"], str))
+        ):
+            raise ProviderError("Google returned an unreadable speech segment", retryable=False)
         words: list[JsonObject] = []
         raw_words = details.get("words")
         for word in raw_words if isinstance(raw_words, list) else ():
