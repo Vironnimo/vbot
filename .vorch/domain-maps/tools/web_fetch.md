@@ -93,6 +93,7 @@ Removed 2026-10-11: `Long pages arrive in parts; the result shows the call for t
 ## Extraction and ownership
 
 - `core/utils/html_lists.py` preserves ordered list numbers (`start`, `reversed`, `li value`) in both HTML views and in HTML mail.
+- Without a single image source, `srcset` or `data-srcset` supplies the first URL, keeping internal commas and excluding descriptors after ASCII whitespace. Image deduplication keeps distinct fragments (e.g. SVG views).
 - Saved pages must identify themselves by the file's exact ref and carry a finite fetch time. A mismatched ref or malformed view metadata makes the snapshot unreadable, including for continuation and typo suggestions.
 - An unparseable HTML link loses its target, keeping its label. An unparseable `<base>` falls back to the page URL. Invalid image dimensions do not qualify an image for icon removal.
 - `web_fetch.py` registers the Tool, dispatches calls and coordinates saved pages. `_web_fetch_request.py` resolves validated URL and ref requests. `_web_fetch_routes.py` chooses direct, browser and service attempts within a shared budget. `_web_fetch_response.py` classifies content, builds results and combines pages. The NUL probe in `read_extract.py` is shared with `read`. DNS and HTTP remain asynchronous; parsing, token budgeting, snapshot I/O and attachment persistence use the Tool worker boundary. `_web_fetch_walls.py` recognizes pages that stand in for the requested one: bot checks, login walls, firewall blocks and script-only shells (Transport constraints and recovery below).

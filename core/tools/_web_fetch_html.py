@@ -117,7 +117,15 @@ def _image_key(src: str) -> str:
         if key.lower() not in _IMAGE_SIZE_PARAMETERS
     )
     path = _IMAGE_SIZE_SUFFIX.sub("", parts.path)
-    return f"{parts.netloc.lower()}{path}?{urlencode(query)}"
+    # A fragment can select a different view of the same SVG.
+    return f"{parts.netloc.lower()}{path}?{urlencode(query)}#{parts.fragment}"
+
+
+def _first_srcset_url(candidates: str) -> str:
+    # HTML skips initial commas and ASCII whitespace, then takes the URL up
+    # to ASCII whitespace. Only trailing commas separate it from a new URL.
+    token = re.search(r"[^, \t\n\f\r][^ \t\n\f\r]*", candidates)
+    return token[0].rstrip(",") if token else ""
 
 
 def _script(node: Tag, text: str, translation: dict[int, str], mark: str) -> str:
@@ -350,12 +358,7 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
             if not src or src.lower().startswith("data:"):
                 src = _attr(node, "data-src") or _attr(node, "data-lazy-src") or src
             if not src:
-                src = (
-                    (_attr(node, "srcset") or _attr(node, "data-srcset"))
-                    .split(",")[0]
-                    .strip()
-                    .split(" ")[0]
-                )
+                src = _first_srcset_url(_attr(node, "srcset") or _attr(node, "data-srcset"))
             src = link_url(src, base)
             node["src"] = src and site_path(src, page_url)
             node["alt"] = (_attr(node, "alt") or _attr(node, "title") or "Image")[:500]

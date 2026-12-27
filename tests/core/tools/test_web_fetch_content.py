@@ -162,6 +162,12 @@ async def test_page_facts_survive_main_content_selection(
     <div hidden><input type="checkbox" checked aria-label="West gate"></div>
     <a href="install">Install guide</a> <a href="https://other.example/source">Source</a>
     <img data-src="chart.png" alt="Chart">
+    <img alt="West" srcset="plan,west.png\t1x, large.png 2x">
+    <img alt="East" data-srcset="plan.png?hall=A,East\n320w, large.png 640w">
+    <img alt="Simple" srcset="simple.png, large.png 2x">
+    <img alt="Map" src="map.svg" srcset="large.png 2x">
+    <img alt="Map" src="map.svg#west"><img alt="Map" src="map.svg#east">
+    <img alt="Map" src="map.svg?w=400#west">
     <img src="gallery-1.jpg"><figure><img src="diagram.png"><figcaption>Flow</figcaption></figure>
     <img src="/cdn/item.jpg?v=17&amp;width=400" alt="Item" title="Zoom">
     <img src="/cdn/item.jpg?v=17&amp;width=800" alt="Item">
@@ -238,6 +244,17 @@ async def test_page_facts_survive_main_content_selection(
     assert "3." in main["content"] and "Then **start** it." in main["content"]
     for view in (main, page):
         assert "4. Base\n9. Jump\n   2. Two\n   1. One\n10. Continue" in view["content"]
+        for address in (
+            "plan,west.png",
+            "plan.png?hall=A,East",
+            "simple.png",
+            "map.svg",
+            "map.svg#west",
+            "map.svg#east",
+        ):
+            assert f"](/docs/{address})" in view["content"]
+        assert view["content"].count("![Map]") == 3
+        assert "large.png" not in view["content"]
     assert main["title"] == "Reference"
     assert main["note"] == _MAIN_CONTENT_NOTE
     for elsewhere in ("License fact", "Deutsch", "Edit page", "Related navbox"):
