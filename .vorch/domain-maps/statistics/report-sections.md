@@ -108,8 +108,11 @@ Report-wide rules:
   the window. Recurrence means at most two steps. Only the first Chat step
   after a checkpoint and before the next one can supply measured input,
   even after the window. It includes new request content and cannot
-  measure estimator error. Return the latest 50 checkpoints and preserve
-  the CLI's count and reclaim fields.
+  measure estimator error. Return the latest 50 checkpoints. Each top
+  Session's `reclaim_observations` counts all paired estimates in the
+  window, including zero savings, not just those in the recent list.
+  `estimated_reclaimed_tokens` sums only those pairs; zero observations
+  means unknown savings, not proven zero.
 - Cache hit rates rank the worst 20 Sessions with at least two turns with
   Usage and positive total input. Suspected breaks include the 20 largest
   read shortfalls alongside the evaluated and suspected turn counts.

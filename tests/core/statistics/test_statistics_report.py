@@ -1056,6 +1056,40 @@ def test_compactions_report_distribution_reclaim_strategy_window_and_forks(
     assert top[0]["estimated_reclaimed_tokens"] == 90_000
     assert {row["session_id"] for row in top[1:]} == {source.id, fork.id}
 
+    # A missing pair is not a measured zero, even after it leaves the recent list.
+    unknown = manager.create("main")
+    for session in (unknown, fork):
+        session.append(
+            ChatMessage.compaction_checkpoint(
+                summary="compacted",
+                projection=[ChatMessage.user("tail")],
+                compacted_token_count=0,
+                timestamp=day_three,
+            )
+        )
+    source.append_many(
+        [
+            _compaction(at=day_three + timedelta(minutes=i), before=200, after=200)
+            for i in range(1, 52)
+        ]
+    )
+    report = statistics(clock=_clock).report(since=day_three, sections=["diagnostics"])
+    compactions = report["diagnostics"]["compactions"]
+    assert all(row["before_tokens"] is not None for row in compactions["recent"])
+    assert {
+        row["session_id"]: (
+            row["reclaim_observations"],
+            row["compactions"],
+            row["estimated_reclaimed_tokens"],
+        )
+        for row in compactions["top_sessions"]
+    } == {
+        unknown.id: (0, 1, 0),
+        source.id: (51, 51, 0),
+        fork.id: (1, 2, 70_000),
+        second_session_id: (1, 1, 50_000),
+    }
+
 
 def test_participant_sessions_with_identical_display_ids_stay_distinct_after_rebuild(
     manager: ChatSessionManager, statistics: StatisticsFactory, index: StatisticsIndex

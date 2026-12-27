@@ -32,6 +32,7 @@ class CompactionSessionStat:
     agent_id: str
     session_id: str
     compactions: int
+    reclaim_observations: int
     estimated_reclaimed_tokens: int
     last_compaction: str
 
@@ -67,6 +68,26 @@ class CompactionObservation:
     duration_ms: int | None
     steps_since_previous: int | None
     next_input_tokens: int | None
+
+
+def _reclaimed(rows: list[CompactionObservation]) -> list[int]:
+    return [
+        max(0, row.before_tokens - row.after_tokens)
+        for row in rows
+        if row.before_tokens is not None and row.after_tokens is not None
+    ]
+
+
+def _session_stat(group: list[CompactionObservation]) -> CompactionSessionStat:
+    known = _reclaimed(group)
+    return CompactionSessionStat(
+        agent_id=group[0].agent_id,
+        session_id=group[0].session_id,
+        compactions=len(group),
+        reclaim_observations=len(known),
+        estimated_reclaimed_tokens=sum(known),
+        last_compaction=group[-1].timestamp,
+    )
 
 
 @dataclass(frozen=True)
@@ -138,11 +159,7 @@ class CompactionAccumulator:
         paired = [r for r in rows if r.before_tokens is not None and r.after_tokens is not None]
         before = [r.before_tokens for r in paired if r.before_tokens is not None]
         after = sorted(r.after_tokens for r in paired if r.after_tokens is not None)
-        reclaim = sorted(
-            max(0, r.before_tokens - r.after_tokens)
-            for r in paired
-            if r.before_tokens is not None and r.after_tokens is not None
-        )
+        reclaim = sorted(_reclaimed(paired))
         durations = sorted(r.duration_ms for r in rows if r.duration_ms is not None)
         intervals = [r.steps_since_previous for r in rows if r.steps_since_previous is not None]
         next_input = [r.next_input_tokens for r in rows if r.next_input_tokens is not None]
@@ -177,17 +194,7 @@ class CompactionAccumulator:
                 _nearest_rank_percentile(reclaim, 95),
             ),
             top_sessions=[
-                CompactionSessionStat(
-                    group[0].agent_id,
-                    group[0].session_id,
-                    len(group),
-                    sum(
-                        max(0, r.before_tokens - r.after_tokens)
-                        for r in group
-                        if r.before_tokens is not None and r.after_tokens is not None
-                    ),
-                    group[-1].timestamp,
-                )
+                _session_stat(group)
                 for group in sorted(
                     groups, key=lambda group: (-len(group), group[0].agent_id, group[0].session_id)
                 )[:20]

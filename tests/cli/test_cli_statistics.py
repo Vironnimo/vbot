@@ -734,9 +734,22 @@ def test_statistics_compactions_reads_the_diagnostics_section(
                 "agent_id": "main",
                 "session_id": "session-1",
                 "compactions": 3,
+                "reclaim_observations": 2,
                 "estimated_reclaimed_tokens": 150000,
                 "last_compaction": "2026-06-13T08:45:00+00:00",
-            }
+            },
+            {
+                "session_id": "unknown",
+                "compactions": 1,
+                "reclaim_observations": 0,
+                "estimated_reclaimed_tokens": 0,
+            },
+            {
+                "session_id": "unchanged",
+                "compactions": 1,
+                "reclaim_observations": 1,
+                "estimated_reclaimed_tokens": 0,
+            },
         ],
     }
     rpc.reply(
@@ -752,7 +765,9 @@ def test_statistics_compactions_reads_the_diagnostics_section(
         "average=2.50 p50=2.00 p95=3.00 max=3",
         "total=220000",
         "summary_tail: 4",
-        "main session-1: compactions=3",
+        "main session-1: compactions=3 estimated_reclaimed_tokens=150000 reclaim_observations=2/3",
+        "unknown: compactions=1 estimated_reclaimed_tokens=- reclaim_observations=0/1",
+        "unchanged: compactions=1 estimated_reclaimed_tokens=0 reclaim_observations=1/1",
     ):
         assert text in out
 
