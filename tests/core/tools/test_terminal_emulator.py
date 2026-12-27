@@ -640,7 +640,7 @@ def test_scroll_up_and_down_move_the_region_and_keep_the_cursor() -> None:
     assert emulator.screen_text() == "\n\nb!"
 
 
-@pytest.mark.parametrize("columns", [40, 47, 48, 49])
+@pytest.mark.parametrize("columns", [40, 47, 48, 49, 120])
 def test_completed_paragraphs_reflow_in_the_main_screen_and_late_viewer(columns: int) -> None:
     source = TerminalEmulator(80, 10, scrollback_lines=20)
     text = "Lieferauftrag 0155, Zustellung heute an Tor Nord"
@@ -659,6 +659,18 @@ def test_completed_paragraphs_reflow_in_the_main_screen_and_late_viewer(columns:
         assert terminal.observe().screen == text + "\nFertig"
         terminal.feed("\x1b[H\x1b8!")
         assert terminal.screen_text() == text + "\nFertig!"
+
+    # A savepoint on the second row of a completed paragraph is not the
+    # start of that paragraph. ESC 8 must still edit the second row.
+    source = TerminalEmulator(80, 10, scrollback_lines=20)
+    source.feed("A" * 80 + "B" * 10 + "\x1b7" + "C" * 10 + "\r\nFertig")
+    source.resize(columns, 10)
+    viewer = TerminalEmulator(columns, 10, scrollback_lines=20)
+    viewer.feed(source.ansi_snapshot())
+    for terminal in (source, viewer):
+        terminal.resize(80, 10)
+        terminal.feed("\x1b8!")
+        assert terminal.screen_text() == "A" * 80 + "\n" + "B" * 10 + "!" + "C" * 9 + "\nFertig"
 
 
 def test_width_reflow_at_the_scrollback_boundary_keeps_older_addresses() -> None:

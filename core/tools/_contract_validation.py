@@ -49,6 +49,7 @@ def _argument_problems(
     # matching branches extend the default-closed root parameter list.
     parameters = _closed_root_parameters(
         schema,
+        advertised,
         matches=None
         if errors
         else lambda branch: validator.evolve(schema=branch).is_valid(advertised),

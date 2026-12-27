@@ -346,7 +346,13 @@ def list_services_normalizer(name: str, schema: dict[str, Any]) -> Callable[[Any
 
 
 def call_service_normalizer(name: str, schema: dict[str, Any]) -> Callable[[Any], Any]:
-    repair_schema = {**schema, "properties": {**schema["properties"], "target": {}}}
+    # Keep even empty misplaced selectors until _repair_call_service checks
+    # them. Dispatch still applies the closed public contract after repair.
+    repair_schema = {
+        **schema,
+        "properties": {**schema["properties"], "target": {}},
+        "additionalProperties": True,
+    }
     return _normalizer(
         name,
         repair_schema,

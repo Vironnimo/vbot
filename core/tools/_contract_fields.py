@@ -163,16 +163,16 @@ _LABEL_LENGTH = 80
 
 
 def _closed_root_parameters(
-    schema: Any, *, matches: Callable[[Any], bool] | None = None
+    schema: Any, supplied: Any = None, *, matches: Callable[[Any], bool] | None = None
 ) -> tuple[str, ...] | None:
     """Return a Tool input schema's complete top-level parameter names.
 
     Model-facing schemas omit ``additionalProperties``, so a Tool's declared
     root properties are its complete parameter list: an omitted keyword closes
     the root like ``false``. A root composed with ``allOf`` (or a ``$ref``)
-    declares its branches' properties too. An explicit schema or ``true``, or
-    ``patternProperties``, in the root or a branch keeps it open (``None``), and
-    so does a branch that cannot be read.
+    declares its branches' properties too. An explicit open schema, an
+    unconditional ``patternProperties`` or an unreadable branch keeps it open
+    (``None``). Alternative patterns admit only matching supplied names.
     """
     if not isinstance(schema, Mapping):
         return None
@@ -180,7 +180,9 @@ def _closed_root_parameters(
     # Do not strip even seemingly inert inputs before that decision.
     if "unevaluatedProperties" in schema:
         return None
-    fields = object_fields(schema, schema, matches=matches)
+    fields = object_fields(
+        schema, schema, matches=matches, supplied=supplied if isinstance(supplied, dict) else None
+    )
     if fields is None or not fields.declared or fields.open:
         return None
     return tuple(fields.properties)
