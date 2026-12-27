@@ -338,7 +338,7 @@ def _option_field_types(
 def _duplicate_option(instance: ServerInstance, name: str) -> CommandResult:
     return CommandResult(
         ok=False,
-        message=f"Duplicate option {name!r}. Nothing was changed. Specify each option only once.",
+        message=f"Duplicate option {name!r}. Specify each option only once.",
         instance=instance,
         refused=True,
     )
@@ -348,7 +348,7 @@ def _option_json(instance: ServerInstance, raw: str, *, allow_text: bool) -> Any
     try:
         return parse_setting_value(raw, allow_text=allow_text)
     except JsonConfigValidationError as exc:
-        return _duplicate_option(instance, exc.diagnostics[0].path)
+        return _duplicate_option(instance, exc.diagnostics[0].path.removeprefix("$."))
     except (ValueError, RecursionError) as exc:
         source = "Option value" if allow_text else "--options"
         return CommandResult(

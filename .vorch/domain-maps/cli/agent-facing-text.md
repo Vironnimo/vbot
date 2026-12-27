@@ -259,7 +259,6 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | Task Model schema failure: `The server response did not include Task Model option types.` | Without the declared types, a select value such as `2` can be misread as a number and saved incorrectly. |
 | Task Model schema failure: `Nothing was changed.` | Schema lookup now fails before the write instead of silently falling back to guessed JSON types. |
 | `Duplicate option ...` | Names the repeated option or JSON path without echoing either value. |
-| Duplicate option: `Nothing was changed.` | Distinguishes a local refusal from a partially applied binding. |
 | `Specify each option only once.` | Reordering repeated pairs or JSON keys cannot resolve the ambiguity. |
 | `Option value is not valid JSON: ...` / `--options is not valid JSON: ...` | Identifies the invalid value source before sending a lossy or unencodable request. |
 | Archive recovery: `restart that server on its own computer` | An unqualified local restart command after a remote failure targets the wrong installation. Concrete inspection and purge commands retain the resolved target instead. |
