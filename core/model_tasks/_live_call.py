@@ -425,7 +425,16 @@ class LiveCallSession:
                 self._log_id,
                 event.fatal,
             )
-            self._publish({"type": "error", "code": "provider_error", "fatal": event.fatal})
+            # Wire codes can be provider-controlled. Forward only known owner notices.
+            code = (
+                event.code
+                if event.code in {"access_denied", "rate_limited", "model_unavailable"}
+                else "provider_error"
+            )
+            update: JsonObject = {"type": "error", "code": code, "fatal": event.fatal}
+            if code == "rate_limited" and event.retry_after is not None:
+                update["retry_after"] = event.retry_after
+            self._publish(update)
             if event.fatal:
                 self.abort_soon("provider_error")
         elif isinstance(event, WireConnection):

@@ -400,7 +400,15 @@ async def test_control_join_failure_reports_the_created_call():
 
 
 @pytest.mark.asyncio
-async def test_codex_events_become_turn_captions_delegations_and_close():
+@pytest.mark.parametrize(
+    ("final", "expected"),
+    [
+        ({}, "Please check"),
+        ({"transcript": None}, "Please check"),
+        ({"transcript": "Corrected"}, "Corrected"),
+    ],
+)
+async def test_codex_events_become_turn_captions_delegations_and_close(final, expected):
     socket = FakeSocket(
         [
             {"type": "session.started", "session": {"id": "rtc_1", "expires_at": 1790287137}},
@@ -420,7 +428,7 @@ async def test_codex_events_become_turn_captions_delegations_and_close():
             },
             {
                 "type": "turn.done",
-                "turn": {"id": "t1", "role": "user", "transcript": " Please check"},
+                "turn": {"id": "t1", "role": "user", **final},
             },
             {
                 "type": "session.usage.updated",
@@ -448,7 +456,7 @@ async def test_codex_events_become_turn_captions_delegations_and_close():
         WireCaption(role="user", text="Please", final=False),
         WireCaption(role="user", text="Please check", final=False),
         WireDelegation(delegation_id="item_1", request="Check whether the build passed"),
-        WireCaption(role="user", text="Please check", final=True),
+        WireCaption(role="user", text=expected, final=True),
         WireUsage({"audio_duration_ms": 1200, "input_tokens": 32}),
         WireProblem(code="invalid_value", message="bad"),
         WireClosed(
@@ -473,7 +481,8 @@ async def test_public_events_split_captions_by_role_and_carry_no_request_text():
                 "type": "session.delegation.created",
                 "delegation": {"id": "del_2", "target": "responses"},
             },
-            {"type": "session.output_transcript.delta", "delta": "On it."},
+            {"type": "session.output_transcript.delta", "delta": "session.output_audio.delta"},
+            {"delta": "session.input_audio.append", "type": "session.input_transcript.delta"},
             {"type": "session.closed", "reason": "close_requested", "usage": {"seconds": 12}},
         ]
     )
@@ -484,8 +493,10 @@ async def test_public_events_split_captions_by_role_and_carry_no_request_text():
         WireCaption(role="user", text="Start two terminals", final=False),
         WireDelegation(delegation_id="del_1", request=None),
         WireCaption(role="user", text="Start two terminals", final=True),
-        WireCaption(role="assistant", text="On it.", final=False),
-        WireCaption(role="assistant", text="On it.", final=True),
+        WireCaption(role="assistant", text="session.output_audio.delta", final=False),
+        WireCaption(role="assistant", text="session.output_audio.delta", final=True),
+        WireCaption(role="user", text="session.input_audio.append", final=False),
+        WireCaption(role="user", text="session.input_audio.append", final=True),
         WireClosed(reason="close_requested", usage={"seconds": 12}, confirmed=True),
     ]
 
@@ -655,7 +666,7 @@ async def test_codex_results_and_announcements_use_bounded_speakable_appends():
         assert event["delegation_item_id"] == "item_1"
         assert event["channel"] == "speakable"
         assert len(event["content"][0]["text"].encode("utf-8")) <= 500
-    assert " ".join(event["content"][0]["text"] for event in results) == long_text.strip()
+    assert "".join(event["content"][0]["text"] for event in results) == long_text.strip()
     assert socket.sent[-2] == {
         "type": "session.context.append",
         "channel": "speakable",
@@ -690,9 +701,9 @@ async def test_public_results_use_commentary_and_closed_socket_raises_send_error
 
 
 def test_chunk_text_respects_byte_budget_without_splitting_characters():
-    text = "ab " + "é" * 400 + " tail"
+    text = "é" * 50 + "\t3456" + "é" * 45 + " \n\nparagraph " + "é" * 100 + " tail"
     chunks = chunk_text(text, 100)
 
     assert all(len(chunk.encode("utf-8")) <= 100 for chunk in chunks)
-    assert "".join(chunks).replace(" ", "") == text.replace(" ", "")
+    assert "".join(chunks) == text
     assert chunk_text("   ", 100) == []

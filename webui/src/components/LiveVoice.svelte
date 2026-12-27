@@ -1,7 +1,7 @@
 <script>
   import { onMount, untrack } from 'svelte';
   import { tooltip } from '$lib/tooltip.js';
-  import { t } from '$lib/i18n.js';
+  import { activeLocaleTag, t } from '$lib/i18n.js';
   import {
     desktopMicrophoneAccess,
     isDesktopAccessor,
@@ -101,7 +101,13 @@
     not_usable: () => t('live.error.notUsable'),
     invalid_offer: () => t('live.error.invalidOffer'),
     access_denied: () => t('live.error.access'),
-    rate_limited: () => t('live.error.rateLimited'),
+    model_unavailable: () => t('live.error.modelUnavailable'),
+    rate_limited: (retryAfter) =>
+      retryAfter
+        ? t('live.error.rateLimitedWait', {
+            seconds: retryAfter.toLocaleString(activeLocaleTag()),
+          })
+        : t('live.error.rateLimited'),
     outcome_unknown: () => t('live.error.unknown'),
     provider_error: () => t('live.error.provider'),
     control_failed: () => t('live.error.control'),
@@ -129,9 +135,9 @@
   };
   const TOAST_VARIANTS = { error: 'error', warn: 'warn', info: 'info' };
 
-  function showNotice({ code, severity = 'error' }) {
+  function showNotice({ code, severity = 'error', retryAfter }) {
     const message =
-      MESSAGES[code]?.() ??
+      MESSAGES[code]?.(retryAfter) ??
       t('live.error.generic', {
         code,
       });

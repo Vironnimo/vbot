@@ -513,7 +513,8 @@ def _classify_google_status(
             )
             exhausted.status_code = status_code
             raise exhausted
-        delay = _retry_delay_seconds(error)
+        # Live setup closes can carry only the message, without a JSON envelope.
+        delay = _retry_delay_seconds(error or {"message": detail})
         if delay is not None and "retry-after" not in response_headers:
             response_headers = httpx.Headers({**response_headers, "retry-after": delay})
     classify_http_status(

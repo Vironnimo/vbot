@@ -81,7 +81,9 @@ _PUBLIC_APPEND_MAX_BYTES = 1500
 _CALL_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 # The sideband mirrors call audio (~128 KB/s). The event type leads each frame,
 # so those frames are dropped before JSON decoding.
-_AUDIO_FRAME_MARKERS = ('"session.input_audio.append"', '"session.output_audio.delta"')
+_AUDIO_FRAME = re.compile(
+    r'\s*\{\s*"type"\s*:\s*"session\.(?:input_audio\.append|output_audio\.delta)"'
+)
 _CAPTION_ROLES = frozenset({"user", "assistant"})
 
 # Events that can carry a finished function call of the hosted backend model.
@@ -360,7 +362,7 @@ class OpenAILiveWire:
                 async for frame in self._socket:
                     if not isinstance(frame, str):
                         continue
-                    if _is_audio_frame(frame):
+                    if _AUDIO_FRAME.match(frame):
                         losses_without_events = 0
                         continue
                     try:
@@ -514,30 +516,25 @@ class OpenAILiveWire:
             raise WireSendError("Live control channel is closed") from exc
 
 
-def _is_audio_frame(frame: str) -> bool:
-    head = frame[:96]
-    return any(marker in head for marker in _AUDIO_FRAME_MARKERS)
-
-
 def chunk_text(text: str, max_bytes: int) -> list[str]:
     """Split *text* into pieces of at most *max_bytes* UTF-8 bytes.
 
-    Pieces break at whitespace when possible and never split a character.
+    Only trim the outside. Keep separators at chunk boundaries verbatim.
     """
 
     remaining = text.strip()
     chunks: list[str] = []
     while remaining:
-        if len(remaining.encode("utf-8")) <= max_bytes:
+        cut = _byte_prefix_length(remaining, max_bytes)
+        if cut == len(remaining):
             chunks.append(remaining)
             break
-        cut = _byte_prefix_length(remaining, max_bytes)
         space = remaining.rfind(" ", 0, cut)
         if space > cut // 2:
-            cut = space
-        chunks.append(remaining[:cut].strip())
-        remaining = remaining[cut:].strip()
-    return [chunk for chunk in chunks if chunk]
+            cut = space + 1
+        chunks.append(remaining[:cut])
+        remaining = remaining[cut:]
+    return chunks
 
 
 def _byte_prefix_length(text: str, max_bytes: int) -> int:
@@ -644,10 +641,12 @@ class _CodexEvents:
         turn_id, role, text = turn.get("id"), turn.get("role"), turn.get("transcript")
         if not isinstance(turn_id, str) or role not in _CAPTION_ROLES:
             return []
-        text = text if isinstance(text, str) else ""
         if final:
-            self._turns.pop(turn_id, None)
+            previous = self._turns.pop(turn_id, None)
+            if not isinstance(text, str):
+                text = previous[1] if previous and previous[0] == role else ""
         else:
+            text = text if isinstance(text, str) else ""
             self._turns[turn_id] = (role, text)
         return [WireCaption(role=role, text=text.strip(), final=final)]
 

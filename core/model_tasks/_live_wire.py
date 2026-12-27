@@ -155,11 +155,12 @@ class TurnUsage(dict[str, Any]):
 
 @dataclass(frozen=True)
 class WireProblem:
-    """A provider-reported error event that did not end the call."""
+    """A provider problem. Only known public codes and a wait in seconds reach the owner."""
 
     code: str
     message: str
     fatal: bool = False
+    retry_after: float | None = None
 
 
 @dataclass(frozen=True)

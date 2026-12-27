@@ -79,7 +79,7 @@ export function createLiveVoiceState() {
 // `guard.isCurrent()` turns false once the requesting call stops.
 // `reportContext(context)` tells the running call what the app shows
 // (`{view, selected_agent_id, selected_project_id, chat_session}`); the call
-// sends it whenever its socket opens. `onNotice({code, severity})`
+// sends it whenever its socket opens. `onNotice({code, severity, retryAfter?})`
 // reports errors ('error'/'warn') and call endings the user did not request
 // ('info'). An optional `checkMicrophoneAccess()` runs before the microphone
 // opens and resolves a notice code that ends the start, or null to continue.
@@ -105,7 +105,12 @@ export function createLiveVoice({
   // What the app shows, as last reported; every owner socket receives it.
   let appContext = null;
   const isCurrent = (call) => call !== null && call === current;
-  const notify = (code, severity) => onNotice({ code, severity });
+  const notify = (code, severity, retryAfter) => {
+    const notice = { code, severity };
+    if (Number.isFinite(retryAfter) && retryAfter > 0)
+      notice.retryAfter = Math.ceil(retryAfter);
+    onNotice(notice);
+  };
 
   const media = createCallMedia({
     state,
@@ -352,7 +357,7 @@ export function createLiveVoice({
     if (call.errorReported) return;
     call.errorReported = true;
     state.error = code;
-    notify(code, 'error');
+    notify(code, 'error', frame.retry_after);
     beginClosing(call);
     requestStop(call);
   }

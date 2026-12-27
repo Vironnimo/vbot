@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import json
 import time
 from collections import OrderedDict
@@ -44,6 +45,7 @@ from core.model_tasks._live_wire import (
     WireUsage,
 )
 from core.providers.tool_schema import render_tool_definitions
+from core.tools._argument_repair import json_argument_decoder, same_json_value
 
 SESSION_LIFETIME_SECONDS = 120 * 60
 TURN_DETECTION: JsonObject = {
@@ -104,8 +106,32 @@ class _Step:
 @dataclass
 class _Call:
     call_id: str
-    name: str
-    arguments: Any
+    name: str = ""
+    arguments: Any = None
+    conflict: bool = False
+
+    def collect(self, source: JsonObject) -> None:
+        name = _text(source.get("name"))
+        if name.strip():
+            if self.name and self.name != name:
+                self.conflict = True
+            self.name = name
+        arguments = source.get("arguments")
+        if arguments is None or (isinstance(arguments, str) and not arguments.strip()):
+            return
+        try:
+            if isinstance(arguments, str):
+                # Leave non-JSON spellings for the Tool's argument preparation.
+                with contextlib.suppress(json.JSONDecodeError):
+                    arguments = json_argument_decoder(allow_equal_duplicates=True).decode(arguments)
+            if arguments is None:
+                return
+            if self.arguments is not None and not same_json_value(self.arguments, arguments):
+                self.conflict = True
+            self.arguments = arguments
+        except ValueError, RecursionError:
+            # Includes conflicting fields within one JSON argument object.
+            self.conflict = True
 
 
 @dataclass
@@ -437,9 +463,19 @@ class XaiSession:
             step.close = True
             return
         lowered = message.lower()
-        if code == "response_cancel_not_active" or "truncat" in lowered:
+        refused_create = (
+            self._create_event_id is not None and error.get("event_id") == self._create_event_id
+        )
+        if (
+            self._started
+            and not refused_create
+            and (
+                code == "response_cancel_not_active"
+                or (not code and lowered.rstrip(".") == "audio truncation failed")
+            )
+        ):
             return
-        if "already has an active response" in lowered:
+        if self._started and "already has an active response" in lowered:
             # A response vBot did not see yet is running; its events open the
             # gate again.
             self._clear_create()
@@ -449,9 +485,10 @@ class XaiSession:
         if not self._started:
             # The session configuration was rejected; the call cannot run.
             step.close = True
-        elif self._create_event_id is not None and error.get("event_id") == self._create_event_id:
+        elif refused_create:
             # The provider refused the response; the additions stay in context.
             self._spoken = max(self._spoken, self._create_covers)
+            self._create_attempts = 0
             self._clear_create()
 
     def _on_speech_started(self, step: _Step, event: JsonObject) -> None:
@@ -563,7 +600,7 @@ class XaiSession:
             return
         if response_id in self._fenced or item_id in self._finalized:
             return
-        if not _carrier_matches(self._caption_carrier, item_id, kind):
+        if not _carrier_matches(self._caption_carrier, item_id, kind.removesuffix(".delta")):
             return
         self._mark_output(response_id)
         text = self._assistant_text.get(item_id, "") + delta
@@ -575,6 +612,10 @@ class XaiSession:
         response_id = _text(event.get("response_id")) or None
         item_id = _text(event.get("item_id"))
         if not item_id or response_id in self._fenced or item_id in self._finalized:
+            return
+        if not _carrier_matches(
+            self._caption_carrier, item_id, event["type"].removesuffix(".done")
+        ):
             return
         text = event.get("transcript")
         if not isinstance(text, str):
@@ -589,14 +630,7 @@ class XaiSession:
         if response is None:
             return
         response.has_output = True
-        response.calls.setdefault(
-            call_id,
-            _Call(
-                call_id=call_id,
-                name=_text(source.get("name")),
-                arguments=source.get("arguments"),
-            ),
-        )
+        response.calls.setdefault(call_id, _Call(call_id)).collect(source)
 
     def _on_response_done(self, step: _Step, event: JsonObject) -> None:
         response = event.get("response")
@@ -634,6 +668,12 @@ class XaiSession:
             for call in record.calls.values():
                 self._dispatch(step, call)
             return
+        if response.get("status") == "failed" and response_id not in self._fenced:
+            # An acknowledged failure is not a missing create acknowledgement.
+            self._spoken = max(self._spoken, record.covers)
+            step.events.append(
+                WireProblem(code="response_failed", message="The voice response failed.")
+            )
         for call in record.calls.values():
             # The call was cut off with its response; it never runs.
             self._handled_calls.add(call.call_id)
@@ -654,12 +694,19 @@ class XaiSession:
         if call.call_id in self._handled_calls:
             return
         self._handled_calls.add(call.call_id)
+        if call.conflict or not call.name or call.arguments is None:
+            failure = live_failure(
+                "invalid_tool_call",
+                "This Tool call did not run. Its name or arguments were missing or inconsistent. "
+                "If still needed, send one complete call with the intended arguments.",
+            )
+            step.commands.append(_call_output(call.call_id, live_result_text(failure)))
+            self._added += 1
+            return
         # The call prepares every name and argument spelling itself.
         self._awaiting[call.call_id] = call.name
         step.events.append(
-            WireToolCall(
-                call_id=call.call_id, name=call.name, arguments=_decoded_arguments(call.arguments)
-            )
+            WireToolCall(call_id=call.call_id, name=call.name, arguments=call.arguments)
         )
 
     # -- helpers ----------------------------------------------------------
@@ -808,16 +855,6 @@ def _carrier_matches(carriers: _Recent, item_id: str, kind: str) -> bool:
         carriers.put(item_id, kind)
         return True
     return carrier == kind
-
-
-def _decoded_arguments(arguments: Any) -> Any:
-    """Decode JSON argument text; text that is not JSON stays as it is."""
-    if not isinstance(arguments, str):
-        return arguments
-    try:
-        return json.loads(arguments) if arguments.strip() else {}
-    except ValueError:
-        return arguments
 
 
 def _text(value: Any) -> str:

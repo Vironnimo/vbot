@@ -311,7 +311,13 @@ class GoogleSession:
             return False
         return self._go_away or code in _RESUMABLE_CLOSE_CODES
 
-    def finish(self, *, code: int | None = None, reason: str = "") -> list[WireEvent]:
+    def finish(
+        self,
+        *,
+        code: int | None = None,
+        reason: str = "",
+        resume_problem: WireProblem | None = None,
+    ) -> list[WireEvent]:
         """Return the final events once the socket ended; the last is :class:`WireClosed`.
 
         *code* and *reason* are the WebSocket close the server sent, if any.
@@ -319,10 +325,11 @@ class GoogleSession:
 
         step = _Step()
         self._finish_captions(step)
-        if self._close_reason is None and code in _FATAL_CLOSE_CODES:
-            step.events.append(
-                WireProblem(code=f"close_{code}", message=reason or str(code), fatal=True)
-            )
+        problem = resume_problem
+        if problem is None and code in _FATAL_CLOSE_CODES:
+            problem = WireProblem(code=f"close_{code}", message=reason or str(code), fatal=True)
+        if self._close_reason is None and problem is not None:
+            step.events.append(problem)
             self._close_reason = "provider_error"
         elif self._close_reason is None and self._go_away:
             # The connection ended after goAway and could not be resumed.
@@ -545,30 +552,29 @@ class GoogleSession:
         """Sum each turn's counts; every turn bills its whole prompt again."""
         if not isinstance(metadata, Mapping):
             return
-        prompt = _count(metadata, "promptTokenCount") + _count(metadata, "toolUsePromptTokenCount")
-        thoughts = _count(metadata, "thoughtsTokenCount")
         counts = {
-            "input_tokens": prompt,
-            "output_tokens": _count(metadata, "responseTokenCount") + thoughts,
-            "reasoning_tokens": thoughts,
+            "input_tokens": _count(metadata, "promptTokenCount", "toolUsePromptTokenCount"),
+            "output_tokens": _count(metadata, "responseTokenCount", "thoughtsTokenCount"),
+            "reasoning_tokens": _count(metadata, "thoughtsTokenCount"),
             "cache_read_tokens": _count(metadata, "cachedContentTokenCount"),
         }
         changed = False
         for key, value in counts.items():
-            if value and self._usage.add(key, value):
+            if self._usage.add(key, value):
                 changed = True
         if changed:
             step.events.append(WireUsage(usage=TurnUsage(self._usage)))
 
 
 # Closes that report an error rather than an ended connection: invalid
-# argument (1007), policy or not found (1008), and an internal error (1011).
-_FATAL_CLOSE_CODES = frozenset({1007, 1008, 1011})
+# argument (1007), policy or not found (1008), internal error (1011),
+# service restart (1012) and temporary overload (1013).
+_FATAL_CLOSE_CODES = frozenset({1007, 1008, 1011, 1012, 1013})
 # Errors in the session's own setup or key, which a new connection repeats.
 _SETUP_CLOSE_CODES = frozenset({1007, 1008})
 # Ends worth a resume: a dropped transport, going away, and the transient
 # internal error the server sends now and then (live 2026-11-17).
-_RESUMABLE_CLOSE_CODES = frozenset({None, 1001, 1006, 1011})
+_RESUMABLE_CLOSE_CODES = frozenset({None, 1001, 1006, 1011, 1012, 1013})
 
 
 def _declaration(tool: JsonObject, *, non_blocking: bool) -> JsonObject:
@@ -594,9 +600,15 @@ def _arguments(arguments: Any) -> Any:
         return arguments
 
 
-def _count(metadata: Mapping[str, Any], name: str) -> int:
+def _count(metadata: Mapping[str, Any], name: str, extra: str | None = None) -> int | None:
+    """A reported zero is a measurement, not the default for a missing field."""
     value = metadata.get(name)
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+    addition = metadata.get(extra, 0) if extra else 0
+    if type(addition) is not int or addition < 0:
+        return None
+    if type(value) is not int or value < 0:
+        return addition or None
+    return value + addition
 
 
 def _seconds(value: Any) -> float | None:

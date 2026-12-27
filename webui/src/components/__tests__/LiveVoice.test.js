@@ -421,6 +421,7 @@ describe('sidebar Live control', () => {
       not_usable: 'live.error.notUsable',
       invalid_offer: 'live.error.invalidOffer',
       access_denied: 'live.error.access',
+      model_unavailable: 'live.error.modelUnavailable',
       rate_limited: 'live.error.rateLimited',
       outcome_unknown: 'live.error.unknown',
       provider_error: 'live.error.provider',
@@ -451,6 +452,7 @@ describe('sidebar Live control', () => {
       fake.onNotice({ code, severity: 'error' });
     fake.onNotice({ code: 'announcement_failed', severity: 'warn' });
     fake.onNotice({ code: 'replaced', severity: 'info' });
+    fake.onNotice({ code: 'rate_limited', severity: 'error', retryAfter: 7 });
 
     const toast = (message, variant) => ({
       title: t('live.title'),
@@ -462,6 +464,7 @@ describe('sidebar Live control', () => {
       // Codes without a dedicated message still identify the problem.
       toast(t('live.error.generic', { code: 'announcement_failed' }), 'warn'),
       toast(t('live.notice.replaced'), 'info'),
+      toast(t('live.error.rateLimitedWait', { seconds: '7' }), 'error'),
     ]);
   });
 
