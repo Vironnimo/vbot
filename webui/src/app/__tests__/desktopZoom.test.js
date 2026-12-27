@@ -108,15 +108,24 @@ describe('Desktop zoom', () => {
     expect(zoom.zoom.percent).toBe(125);
   });
 
-  it.each([1, 2, 4, 8])('keeps wheel distance across %i packets', (count) => {
+  it.each([
+    [[200], 125, 80],
+    [[100, 100], 125, 80],
+    [Array(4).fill(50), 125, 80],
+    [Array(8).fill(25), 125, 80],
+    [[...Array(10).fill(3.9), 1], 110, 90],
+    [[...Array(25).fill(5.6), 10], 125, 80],
+    [[39.999], 100, 100],
+    [[149.999], 110, 90],
+  ])('keeps the zoom step across wheel packets %j', (packets, up, down) => {
     for (const direction of [-1, 1]) {
       zoom.set(100);
-      for (let i = 0; i < count; i++) {
+      for (const distance of packets) {
         window.dispatchEvent(
-          wheel({ ctrlKey: true, deltaY: (direction * 200) / count }),
+          wheel({ ctrlKey: true, deltaY: direction * distance }),
         );
       }
-      expect(zoom.zoom.percent).toBe(direction < 0 ? 125 : 80);
+      expect(zoom.zoom.percent).toBe(direction < 0 ? up : down);
     }
   });
 
