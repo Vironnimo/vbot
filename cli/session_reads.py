@@ -394,7 +394,7 @@ def _show_text(instance: ServerInstance, data: JsonObject, params: JsonObject) -
             f"Entries: {len(entries)}, chronological within this page;"
             + (" older entries available below" if data.get("next_cursor") else " no older entries")
         )
-    shortened = False
+    shortened_entry = None
     last_run = None
     context_sequences = {
         data[key]["seq"] for key in ("task", "latest_answer") if isinstance(data.get(key), dict)
@@ -443,6 +443,8 @@ def _show_text(instance: ServerInstance, data: JsonObject, params: JsonObject) -
                 "    " + _text(item["text"]) + (" ... [shortened]" if item.get("truncated") else "")
             )
         for call in item.get("pending_calls", []):
+            if call.get("arguments_truncated") and shortened_entry is None:
+                shortened_entry = item
             lines.append(
                 f"    {_text(call.get('name'))} [{_text(call.get('status'))}; "
                 f"no visible Result]: {_text(call.get('arguments'))}"
@@ -453,15 +455,11 @@ def _show_text(instance: ServerInstance, data: JsonObject, params: JsonObject) -
                 "    Note: more than 20 resultless Tool declarations; "
                 "use the exact transcript script for all declarations."
             )
-        shortened |= bool(item.get("truncated") or item.get("arguments_truncated"))
-    if entries and (shortened or data.get("summary")):
-        detail = next(
-            (
-                item
-                for item in entries
-                if item.get("truncated") or item.get("arguments_truncated") or item.get("tool")
-            ),
-            entries[-1],
+        if shortened_entry is None and (item.get("truncated") or item.get("arguments_truncated")):
+            shortened_entry = item
+    if "entry" not in params and entries and (shortened_entry or data.get("summary")):
+        detail = shortened_entry or next(
+            (item for item in entries if item.get("tool")), entries[-1]
         )
         lines.append(
             "Note: compact/shortened content is not the complete transcript. Read an entry with: "
