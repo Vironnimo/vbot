@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import codecs
+import re
 from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass
@@ -34,7 +36,7 @@ from core.chat._audio_blocks import (
     SpeechTranscriber as SpeechTranscriber,
 )
 from core.chat._quick_chat import FrameBinder, QuickChatNote, capture_note
-from core.chat.content_blocks import ContentBlock
+from core.chat.content_blocks import ContentBlock, attachment_text_encoding
 from core.chat.errors import ChatError
 from core.chat.file_mentions import file_mention_request_text
 from core.tools.read import render_text_file
@@ -675,13 +677,25 @@ class ContentBlockResolver:
         filename = self._require_string(block, "filename")
         media_type = self._require_string(block, "media_type")
         record = self._content.load_record_or_none(attachment_id, generation_id)
-        path_note = self._record_path_note("File", record, filename, media_type)
         if record is None:
-            return [path_note], None
+            return [self._record_path_note("File", record, filename, media_type)], None
         raw = self._content.read_bytes(attachment_id)
 
-        content = render_text_file(raw)
-        rendered = [path_note]
+        encoding = self._optional_string(block, "text_encoding")
+        reason = None
+        if encoding is not None:
+            encoding = attachment_text_encoding(encoding)
+            decoded = _decode_attachment_text(raw, encoding)
+            if decoded is None:
+                reason = "Text preview unavailable: unsupported encoding or invalid text."
+                return [
+                    self._record_path_note("File", record, filename, media_type, reason=reason)
+                ], None
+            reason = f"Text encoding: {encoding}"
+            content = render_text_file(decoded.encode("utf-8"))
+        else:
+            content = render_text_file(raw)
+        rendered = [self._record_path_note("File", record, filename, media_type, reason=reason)]
         if content:
             rendered.append({"type": "text", "text": content})
         return rendered, raw
@@ -692,7 +706,13 @@ class ContentBlockResolver:
             isinstance(block, dict)
             and block.get("type") == "file"
             and isinstance(block.get("media_type"), str)
-            and block["media_type"].startswith("text/")
+            and (
+                block["media_type"].startswith("text/")
+                or (
+                    block["media_type"] == "application/octet-stream"
+                    and isinstance(block.get("text_encoding"), str)
+                )
+            )
         )
 
     @staticmethod
@@ -737,6 +757,24 @@ class ContentBlockResolver:
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise ChatError(f"content block field '{key}' must be a positive integer")
         return value
+
+
+def _decode_attachment_text(raw: bytes, encoding: str) -> str | None:
+    # Generic UTF-16/32 without a BOM depends on the host byte order.
+    if encoding == "unsupported":
+        return None
+    if encoding == "utf-16" and not raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return None
+    if encoding == "utf-32" and not raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return None
+    try:
+        text = raw.decode(encoding)
+    except UnicodeError:
+        return None
+    # Even random bytes can decode as Latin-1. Keep control-laden data opaque.
+    if re.search(r"[\x00-\x08\x0e-\x1f\x7f-\x9f\ufffe\uffff]", text):
+        return None
+    return text
 
 
 def _image_label(image_reference: int | None) -> str:

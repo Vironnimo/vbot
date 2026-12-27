@@ -22,6 +22,8 @@ Why each sentence of the context-command note (`core/chat/_context_commands.py`)
 | `This image did not fit alongside the conversation.` | Even with all other images removed, the request was too large. Avoid implying the file itself is invalid. |
 | `Use a smaller copy or a crop if needed.` | Reopening the same bytes alone would repeat the failure. Leave room for the Agent to continue without the image. |
 | `this media type cannot be shown to the model directly` (`core/chat/block_resolver.py`) | A video loaded successfully but the Model or Provider cannot accept its format. The local note includes a path. |
+| `Text encoding: <codec>` (`core/chat/block_resolver.py`) | Gives the verified decoder for a subsequent read of the original bytes, which can differ from the preview's encoding. |
+| `Text preview unavailable: unsupported encoding or invalid text.` | A file declared as text was not previewed. Avoid treating it as empty or relying on guessed replacement characters. |
 | `This video did not fit alongside the conversation.` (`core/chat/_request_media.py`) | The Provider rejected the request size. The Agent has no video in this request. |
 | `Use a shorter or compressed copy.` | A smaller file can fit without changing the conversation. |
 | `Local date: YYYY-MM-DD.` | Anchors relative dates such as "today" in the configured timezone, including during overnight Tool work and after Compaction. |

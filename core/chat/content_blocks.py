@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
@@ -90,6 +91,24 @@ class FileBlock:
     attachment_id: str
     filename: str
     media_type: str
+    # Optional preview hint for declared text. The stored type remains byte-sniffed.
+    text_encoding: str | None = None
+
+
+def attachment_text_encoding(label: str) -> str:
+    """Accept common, deterministic character sets, not arbitrary Python codecs."""
+    if len(label) <= 64 and re.fullmatch(r"[\w.-]+", label, re.ASCII):
+        try:
+            name = codecs.lookup(label).name
+        except LookupError, ValueError, OverflowError:
+            return "unsupported"
+        if re.fullmatch(
+            r"ascii|utf-8(-sig)?|utf-(16|32)(-[bl]e)?|iso8859-\d+|cp\d+|koi8-[ru]|"
+            r"shift_jis|euc_(jp|kr)|big5|gb(2312|k|18030)|iso2022_jp",
+            name,
+        ):
+            return name
+    return "unsupported"
 
 
 # Snapshot outcomes for a file the user referenced with an ``@``-mention:
@@ -185,12 +204,15 @@ def content_block_to_dict(block: ContentBlock) -> dict[str, Any]:
         return payload
 
     if isinstance(block, FileBlock):
-        return {
+        payload = {
             "type": "file",
             "attachment_id": block.attachment_id,
             "filename": block.filename,
             "media_type": block.media_type,
         }
+        if block.text_encoding is not None:
+            payload["text_encoding"] = block.text_encoding
+        return payload
 
     if isinstance(block, FileMentionBlock):
         return {
@@ -231,6 +253,9 @@ def content_block_from_dict(data: dict[str, Any]) -> ContentBlock:
             attachment_id=_require_string(data, "attachment_id"),
             filename=_require_string(data, "filename"),
             media_type=_require_string(data, "media_type"),
+            text_encoding=attachment_text_encoding(_require_string(data, "text_encoding"))
+            if "text_encoding" in data
+            else None,
         )
 
     if block_type == "file_mention":

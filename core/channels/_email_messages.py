@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from core.channels.adapter import FileData
 from core.channels.config import normalize_email_address
 from core.channels.mail import MAIL_TEXT_MAX_CHARS, InboundMail, MailAttachment, MailboxReference
+from core.chat.content_blocks import attachment_text_encoding
 from core.utils.timestamps import format_canonical_timestamp
 
 if TYPE_CHECKING:
@@ -56,6 +57,7 @@ class ParsedAttachment:
     filename: str
     media_type: str
     data: bytes
+    text_encoding: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -719,6 +721,9 @@ def _attachments(message: Message) -> list[ParsedAttachment]:
                 filename=part.get_filename() or "attachment",
                 media_type=part.get_content_type(),
                 data=payload,
+                text_encoding=attachment_text_encoding(part.get_content_charset() or "")
+                if part.get_content_maintype() == "text" and part.get_param("charset") is not None
+                else None,
             )
         )
     return attachments

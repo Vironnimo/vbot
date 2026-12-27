@@ -521,7 +521,7 @@ class EmailChannelAdapter(ChannelAdapter):
             raise ChannelError("Attachment storage is unavailable")
         self._attachment_store.ensure_within_limit(len(attachment.data))
         record = await self._attachment_store.store_async(attachment.filename, attachment.data)
-        return content_blocks_for_attachment(record)
+        return content_blocks_for_attachment(record, text_encoding=attachment.text_encoding)
 
     async def send_text(
         self,

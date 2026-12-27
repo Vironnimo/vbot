@@ -46,7 +46,9 @@ from core.channels.mail import (
 )
 from core.channels.state import ChannelStateStore
 from core.chat import CommandDispatcher
+from core.chat.block_resolver import ContentBlockResolver
 from core.chat.commands import PreparedCommand
+from core.chat.content_blocks import content_block_from_dict, content_block_to_dict
 from core.runs import ChatRunManager
 from tests.core.channels.channels_test_support import wait_until
 from tests.core.channels.engine_test_support import (
@@ -660,6 +662,63 @@ def test_mail_unwraps_only_declared_flowed_paragraphs(params: str, expected: str
     quoted = expected if params else "BLUE- \n> 123"
     space = "" if "delsp=YES" in params else " "
     assert parsed.text == f"{expected}\n\n> {quoted}{space}\n>> Deeper\n-- \nName"
+
+
+@pytest.mark.asyncio
+async def test_mail_attachment_preview_uses_declared_text_encoding_without_changing_the_file(
+    harness: Harness, tmp_path: Path
+) -> None:
+    store = AttachmentStore(tmp_path)
+    harness.adapter._attachment_store = store
+    resolver = ContentBlockResolver(store)
+    mail = EmailMessage(policy=policy.SMTP)
+    mail.set_content("Invoice")
+    cases = [
+        ("iso-8859-1", b"Gr\xf6\xdfe", "Größe"),
+        ("windows-1252", b"21 \x80", "21 €"),
+        ("utf-16", "North".encode("utf-16"), "North"),
+        ("utf-8", b"broken \xff", None),
+        ("iso-8859-1", b"binary\x00\xff", None),
+        ("x-unknown", b"unknown", None),
+        ("unicode-escape", b"\\u0041", None),
+    ]
+    for index, (charset, raw, _) in enumerate(cases):
+        mail.add_attachment(
+            raw,
+            maintype="text",
+            subtype="plain",
+            filename=f"{index}.txt",
+            params={"charset": charset},
+            cte="quoted-printable" if index == 1 else "base64",
+        )
+    mail.add_attachment(
+        b"\xff\x00", maintype="application", subtype="octet-stream", filename="data.bin"
+    )
+    parsed = parse_mail(mail.as_bytes(), fallback_message_id="fallback")
+    for attachment, (_, original, preview) in zip(
+        parsed.attachments, [*cases, ("", b"\xff\x00", None)], strict=True
+    ):
+        [block] = await harness.adapter.build_media_blocks({"attachment": attachment})
+        assert (
+            block.type == "file"
+            and Path(store.get(block.attachment_id).file_path).read_bytes() == original
+        )
+        persisted = content_block_to_dict(block)
+        assert content_block_from_dict(persisted) == block
+        [message] = await resolver.resolve_messages(
+            [{"role": "user", "content": [persisted]}],
+            generation_id="test-generation",
+            input_modalities=frozenset({"text"}),
+            wire_media_types=frozenset(),
+            server_files=False,
+        )
+        note, *texts = message["content"]
+        assert "Path:" not in note["text"]
+        if preview is None:
+            assert not texts
+            assert ("unavailable" in note["text"]) == (attachment.media_type == "text/plain")
+        else:
+            assert [item["text"] for item in texts] == [f"1| {preview}"]
 
 
 @pytest.mark.asyncio

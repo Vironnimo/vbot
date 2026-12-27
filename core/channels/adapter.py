@@ -472,7 +472,9 @@ class FileData:
     data: bytes
 
 
-def content_blocks_for_attachment(record: AttachmentRecord) -> list[ContentBlock]:
+def content_blocks_for_attachment(
+    record: AttachmentRecord, *, text_encoding: str | None = None
+) -> list[ContentBlock]:
     """Classify one stored inbound attachment into its canonical content blocks.
 
     Shared by every channel adapter so inbound-file handling cannot drift between
@@ -498,6 +500,9 @@ def content_blocks_for_attachment(record: AttachmentRecord) -> list[ContentBlock
         attachment_id=record.id,
         filename=record.filename,
         media_type=record.media_type,
+        text_encoding=text_encoding
+        if record.media_type in {"text/plain", "application/octet-stream"}
+        else None,
     )
     return [file_block]
 
