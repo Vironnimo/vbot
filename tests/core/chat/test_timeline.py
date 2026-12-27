@@ -235,39 +235,29 @@ def test_history_keeps_the_latest_occurrence_when_an_older_declaration_reappears
     ]
 
 
-def test_history_keeps_creation_order_when_a_legacy_alias_moves() -> None:
-    # A result can survive without its declaration in one visible Run segment.
-    # The legacy previous key can also match an actual call id of "None".
-    records = [message("early", "tool", tool_call_id="call", name="read", content="orphan")]
-    for assistant_id, call_id, path in (
-        ("alias-owner", "None", "alias"),
-        ("alias-owner", "call", "rebound"),
-        ("orphan-owner", "call", "claimed"),
-        ("other-alias-owner", "None", "other alias"),
-        ("latest-owner", "call", "newest"),
-        ("other-alias-owner", "call", "other rebound"),
-    ):
-        records.append(
-            message(
-                assistant_id,
-                "assistant",
-                tool_calls=[{"id": call_id, "name": "read", "arguments": {"path": path}}],
-            )
-        )
-    records.append(message("late", "tool", tool_call_id="call", name="read", content="latest"))
-    children = run_block(history_timeline(records))["items"]
-    assert [child["id"] for child in children] == [
-        "assistant-run-run-tool_call-0",
-        "assistant-run-run-tool_call-1",
-        "assistant-run-run-tool_call-2",
-        "assistant-run-run-tool_call-3",
+def test_literal_none_tool_id_is_not_an_absent_provisional_alias() -> None:
+    calls = [
+        {"id": "None", "name": "read", "arguments": {"path": "a"}},
+        {"id": "call", "name": "read", "arguments": {"path": "b"}},
     ]
+    records = [
+        message("assistant", "assistant", tool_calls=calls),
+        message("first", "tool", tool_call_id="None", name="read", content="first"),
+        message("second", "tool", tool_call_id="call", name="read", content="second"),
+    ]
+    for projection in (history_timeline, project_live):
+        children = run_block(projection(records))["items"]
+        assert [(row["toolCallId"], row["result"]) for row in children] == [
+            ("None", "first"),
+            ("call", "second"),
+        ]
     assert [history_tool_call(records, "run", child["id"]) for child in children] == [
-        {"name": "read", "arguments": {"path": "claimed"}, "result": "orphan"},
-        {"name": "read", "arguments": {"path": "rebound"}, "result": None},
-        {"name": "read", "arguments": {"path": "other rebound"}, "result": None},
-        {"name": "read", "arguments": {"path": "newest"}, "result": "latest"},
+        {"name": "read", "arguments": {"path": "a"}, "result": "first"},
+        {"name": "read", "arguments": {"path": "b"}, "result": "second"},
     ]
+    # A result can survive before its declaration in one visible Run segment.
+    orphan_first = [records[1], records[0], records[2]]
+    assert run_block(history_timeline(orphan_first))["items"][0]["arguments"] == {"path": "a"}
 
 
 @pytest.mark.parametrize("parent_first", [False, True])

@@ -90,15 +90,14 @@ class ToolRows:
         call_id = call.get("id") or payload.get("tool_call_id") or payload.get("id")
         assistant_id = payload.get("assistant_message_id")
         key = f"id-{call_id}" if call_id else f"index-{call.get('index', 0)}"
-        occurrence = None
         if self._history_tools is not None:
-            occurrence = self._history_tools.find(key, assistant_id)
-            child = occurrence.row if occurrence is not None else None
+            child = self._history_tools.find(key, assistant_id)
         else:
             assert self.live_tools is not None
+            previous_id = payload.get("previous_tool_call_id")
             child = self.live_tools.find(
                 key,
-                f"id-{payload.get('previous_tool_call_id')}",
+                f"id-{previous_id}" if previous_id else None,
                 assistant_id,
                 unfinished=kind == "tool_call_delta",
             )
@@ -146,7 +145,7 @@ class ToolRows:
             }
             self._rows.run["items"].append(child)
         if self._history_tools is not None:
-            self._history_tools.record(child, occurrence, key, assistant_id)
+            self._history_tools.record(child, key, assistant_id)
         else:
             assert self.live_tools is not None
             self.live_tools.record(child, key)
