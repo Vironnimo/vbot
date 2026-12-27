@@ -265,10 +265,15 @@ def _format_usage_window(window: object) -> str:
     unit = _string_or_default(window.get("unit"), "units")
     used_units = _usage_number(window.get("used_units"))
     total_units = _usage_number(window.get("total_units"))
+    remaining_units = _usage_number(window.get("remaining_units"))
     if used_units is not None and total_units is not None:
-        line += f" units={used_units:g}/{total_units:g} {unit}"
-    elif used_units is not None:
+        return f"{line} units={used_units:g}/{total_units:g} {unit}"
+    if used_units is not None:
         line += f" units={used_units:g} {unit}"
+    if remaining_units is not None:
+        line += f" remaining_units={remaining_units:g} {unit}"
+    if total_units is not None:
+        line += f" total_units={total_units:g} {unit}"
     return line
 
 
