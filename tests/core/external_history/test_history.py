@@ -421,14 +421,24 @@ def test_large_entries_page_without_losing_text_and_invalid_logs_refuse(tmp_path
     reader = ExternalHistory()
     offset = char_offset = 0
     chunks: list[str] = []
+    revisions: set[str] = set()
     while True:
         page = reader.show("hermes", "s", path=str(path), offset=offset, char_offset=char_offset)
+        revisions.add(page["revision"])
         chunks.extend(item["content"] for item in page["items"])
         assert sum(len(item["content"]) for item in page["items"]) <= 6000
         if page["next_offset"] is None:
             break
         offset, char_offset = page["next_offset"], page["next_char_offset"]
     assert "".join(chunks) == content
+    assert len(revisions) == 1
+    # Even changing just the last character, outside page one, invalidates that page.
+    before = path.stat()
+    export = json.loads(path.read_text(encoding="utf-8"))
+    export["messages"][0]["content"] = content[:-2] + "都\n"
+    path.write_text(json.dumps(export), encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert reader.show("hermes", "s", path=str(path))["revision"] not in revisions
     invalid = tmp_path / "broken.jsonl"
     invalid.write_text(
         '{"type":"user","message":{"role":"user","content":"ok"}}\n{"incomplete":', encoding="utf-8"

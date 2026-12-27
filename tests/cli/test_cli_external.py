@@ -38,14 +38,29 @@ def test_external_show_keeps_source_paging_and_server_target(rpc: FakeRpc, run_c
     assert rpc.params("external.show")["source_session_id"] == "s"
 
 
-@pytest.mark.parametrize("next_char_offset", [3, 4], ids=["complete", "gap-in-entry"])
+@pytest.mark.parametrize(
+    ("next_char_offset", "revisions", "calls_before_error"),
+    [
+        (3, ("a", "a", "a"), None),
+        (4, ("a", "a", "a"), 1),
+        (3, (None, None, None), 1),
+        (3, ("a", "b", "b"), 2),
+        (3, ("a", "a", "b"), 3),
+    ],
+    ids=["complete", "gap-in-entry", "no-revision", "changed-mid-entry", "changed-between-entries"],
+)
 def test_external_all_reassembles_entry_fragments(
-    rpc: FakeRpc, run_cli: RunCli, next_char_offset: int
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    next_char_offset: int,
+    revisions: tuple[str | None, ...],
+    calls_before_error: int | None,
 ):
     entry = {"ordinal": 0, "role": "tool", "characters": 7}
     rpc.reply(
         "external.show",
         {
+            "revision": revisions[0],
             "items": [{**entry, "content": "abc", "char_offset": 0}],
             "total": 2,
             "next_offset": 0,
@@ -55,6 +70,7 @@ def test_external_all_reassembles_entry_fragments(
     rpc.reply(
         "external.show",
         {
+            "revision": revisions[1],
             "items": [{**entry, "content": "defg", "char_offset": 3}],
             "total": 2,
             "next_offset": 1,
@@ -64,6 +80,7 @@ def test_external_all_reassembles_entry_fragments(
     rpc.reply(
         "external.show",
         {
+            "revision": revisions[2],
             "items": [
                 {
                     "ordinal": 1,
@@ -79,12 +96,13 @@ def test_external_all_reassembles_entry_fragments(
         },
     )
     code, out, _ = run_cli("external", "show", "codex", "s", "--limit", "1", "--all", "--json")
-    if next_char_offset != 3:
-        assert code == 1 and "inconsistent continuation" in json.loads(out)["error"]["message"]
-        assert len(rpc.calls) == 1
+    data = json.loads(out)
+    if calls_before_error is not None:
+        assert code == 1 and data["ok"] is False and "items" not in data
+        assert len(rpc.calls) == calls_before_error
         return
     assert code == 0
-    assert [row["content"] for row in json.loads(out)["items"]] == ["abcdefg", "x"]
+    assert [row["content"] for row in data["items"]] == ["abcdefg", "x"]
     assert [(p["offset"], p["char_offset"]) for _, p in rpc.calls] == [(0, 0), (0, 3), (1, 0)]
 
 
