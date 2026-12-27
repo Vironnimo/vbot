@@ -62,6 +62,38 @@ async def test_external_session_import_is_idempotent_and_readable(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_import_distinguishes_literal_working_directory_from_no_directory(tmp_path: Path):
+    state = make_state(tmp_path, StubAdapter())
+    path = tmp_path / "source.json"
+    params = {"source": "hermes", "path": str(path), "source_session_id": "s"}
+    destinations: dict[str, str] = {}
+    headers: list[dict[str, str | None]] = [
+        {},
+        {"cwd": None},
+        {"cwd": "None"},
+        {"cwd": ""},
+        {"cwd": None},
+    ]
+    for header in headers:
+        source = {"id": "s", **header, "messages": [{"role": "user", "content": "hello"}]}
+        path.write_text(json.dumps(source), encoding="utf-8")
+        expected = header.get("cwd") or ""
+        listing = await rpc_result(
+            state, "external.list", source="hermes", path=str(path), query="None"
+        )
+        assert listing["total"] == int(expected == "None")
+        assert (await rpc_result(state, "external.show", **params))["cwd"] == expected
+        result = await rpc_result(state, "external.import_session", agent_id="coder", **params)
+        session_id = result["session_id"]
+        assert destinations.setdefault(expected, session_id) == session_id
+        address = SessionAddress(None, "coder", session_id)
+        assert (
+            state.runtime.chat_sessions.get_metadata(address)["external_import"]["cwd"] == expected
+        )
+    assert len(set(destinations.values())) == 2
+
+
+@pytest.mark.asyncio
 async def test_directory_import_requires_an_unambiguous_source(tmp_path: Path, monkeypatch):
     state = make_state(tmp_path, StubAdapter())
     folder = tmp_path / "exports"

@@ -70,6 +70,16 @@ def read_records(path: Path) -> Any:
         ) from exc
 
 
+def _working_directory(value: Any) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ExternalHistoryError(
+            "The transcript's working directory must be a string or null. Nothing was imported."
+        )
+    return value
+
+
 def read_session(source: str, path: Path) -> ExternalSession:
     data = read_records(path)
     modified = timestamp(path.stat().st_mtime, "1970-01-01T00:00:00.000000Z")
@@ -87,7 +97,7 @@ def read_session(source: str, path: Path) -> ExternalSession:
         if source != "openclaw" or declared_id is None:
             declared_id = _session_id(declared_id, info.get("id"))
         result.title = str(info.get("title") or "")
-        result.cwd = str(info.get("cwd", ""))
+        result.cwd = _working_directory(info.get("cwd"))
         for item in data["messages"]:
             if not isinstance(item, dict):
                 raise ExternalHistoryError("The transcript contains a non-object message.")
@@ -188,7 +198,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
             previous, pending_message = pending_message, None
             if kind == "session_meta":
                 declared_id = _session_id(declared_id, payload.get("id"))
-                result.cwd = str(payload.get("cwd", ""))
+                result.cwd = _working_directory(payload.get("cwd"))
             elif kind == "response_item":
                 item_kind = payload.get("type")
                 if not isinstance(item_kind, str) or not item_kind:
@@ -268,7 +278,8 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
             continue
         if result.source == "claude-code":
             declared_id = _session_id(declared_id, row.get("sessionId"))
-            result.cwd = str(row.get("cwd", result.cwd))
+            if row.get("cwd") is not None:
+                result.cwd = _working_directory(row["cwd"])
             if kind == "custom-title":
                 result.title = str(row.get("customTitle") or "")
             if kind in {"user", "assistant"} and not isinstance(row.get("message"), dict):
@@ -279,7 +290,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
         if result.source == "openclaw":
             if kind == "session":
                 declared_id = _session_id(declared_id, row.get("id"))
-                result.cwd = str(row.get("cwd", ""))
+                result.cwd = _working_directory(row.get("cwd"))
             elif kind == "message":
                 if not isinstance(row.get("message"), dict):
                     raise ExternalHistoryError("The transcript contains a non-object message.")
@@ -351,7 +362,7 @@ def _opencode(result: ExternalSession, data: Any) -> None:
     info = data.get("info", {})
     declared_id = _session_id(None, info.get("id"))
     result.title = str(info.get("title") or result.title)
-    result.cwd = str(info.get("directory", ""))
+    result.cwd = _working_directory(info.get("directory"))
     for row in data["messages"]:
         if not isinstance(row, dict):
             raise ExternalHistoryError(

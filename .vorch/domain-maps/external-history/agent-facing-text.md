@@ -12,6 +12,7 @@ The user requested the first-continuation notice because numerous foreign Tool c
 | `Source image: ...` | Distinguishes standalone Codex image references without presenting embedded bytes as authored User text. |
 | `The Codex message contains invalid image references.` | A malformed image list cannot be treated as a text-only message. |
 | `The transcript contains an invalid Session id.` / `The transcript contains multiple Session ids.` | A malformed or mixed export cannot establish which Session owns the conversation. |
+| `The transcript's working directory must be a string or null. Nothing was imported.` | Rendering a non-path value as text can identify an unrelated import as a match. The caller can correct the export before retrying. |
 | `An OpenCode message cannot be matched to its parts.` | Guessing which Message owns a part can import another Session's content. |
 | `Use a complete export of the selected conversation. Nothing was imported.` | Identifies how to recover an unambiguous history and rules out partial import. |
 | Skill description: `Read saved Sessions and Memories ...` | Routes lookups in any of the five named applications here; vBot history and import stay with vbot-docs. |
