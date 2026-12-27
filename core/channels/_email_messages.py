@@ -435,6 +435,15 @@ def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str]:
     if body is None:
         return "", False, ""
     text = _part_text(body)
+    if (
+        body.get_content_subtype() == "plain"
+        and not text.strip()
+        and isinstance(message, EmailMessage)
+    ):
+        alternative = message.get_body(preferencelist=("html",))
+        if alternative is not None:
+            body = alternative
+            text = _part_text(body)
     command_text = None
     if body.get_content_subtype() == "html":
         text, command_text = _html_text(text)
@@ -560,6 +569,44 @@ def _expand_table(table: Tag) -> bool:
     return True
 
 
+def _hidden_field(field: Tag) -> bool:
+    for tag in (field, *field.parents):
+        if tag.has_attr("hidden") or re.search(
+            r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b",
+            str(tag.get("style", "")),
+            re.IGNORECASE,
+        ):
+            return True
+    return False
+
+
+def _form_value(field: Tag) -> str:
+    from bs4 import Tag
+
+    if _hidden_field(field):
+        return ""
+    if field.name == "input":
+        if str(field.get("type", "text")).lower() in ("text", "number"):
+            return str(field.get("value", ""))
+        return ""
+    options = [option for option in field.find_all("option") if isinstance(option, Tag)]
+    selected = [option for option in options if option.has_attr("selected")]
+    if not field.has_attr("multiple"):
+        if not selected and str(field.get("size", "1")) == "1":
+            selected = [option for option in options if not option.has_attr("disabled")][:1]
+        selected = selected[-1:]
+    chosen = {id(option) for option in selected}
+    labels: list[str] = []
+    # html.parser nests adjacent options when their optional end tags are
+    # omitted. Remove each inner option before reading the preceding label.
+    for option in reversed(options):
+        if not _hidden_field(option):
+            marker = "[x] " if id(option) in chosen else "[ ] "
+            labels.append(marker + str(option.get("label") or option.get_text(" ", strip=True)))
+        option.extract()
+    return "; ".join(reversed(labels))
+
+
 def _html_text(html: str) -> tuple[str, str | None]:
     """Return content and, when different, the text eligible for Commands."""
     from bs4 import BeautifulSoup, Tag
@@ -573,7 +620,7 @@ def _html_text(html: str) -> tuple[str, str | None]:
         if (
             isinstance(field, Tag)
             and str(field.get("type")).lower() == "checkbox"
-            and "hidden" not in field.attrs
+            and not _hidden_field(field)
         ):
             field.replace_with("[x] " if "checked" in field.attrs else "[ ] ")
     tables = {
@@ -604,12 +651,21 @@ def _html_text(html: str) -> tuple[str, str | None]:
         except Exception:
             return soup.get_text("\n")
 
-    # Alt text is data for the Agent. It cannot supply a Command or change
+    # Form values and alt text are data. They cannot supply a Command or change
     # its arguments, even by pushing visible text beyond the truncation limit.
+    fields = []
+    for field in soup.find_all(["input", "select"]):
+        if isinstance(field, Tag) and field.parent is not None:
+            value = _form_value(field)
+            field.clear()
+            if value:
+                fields.append((field, value))
     visible = render()
     images = [image for image in soup.find_all("img") if image.get("alt")]
-    if not images:
+    if not images and not fields:
         return visible, None
+    for field, value in fields:
+        field.replace_with(value)
     for image in images:
         image.replace_with(str(image["alt"]))
     return render(), visible

@@ -498,6 +498,46 @@ def test_html_mail_preserves_checkboxes_and_marks_unrepresentable_tables() -> No
     assert text.count("Team") == text.count("Lead") == 1
 
 
+@pytest.mark.parametrize("plain", ["", "  \t", "Plain text"])
+def test_mail_prefers_plain_text_only_when_it_has_content(plain: str) -> None:
+    message = EmailMessage()
+    message.set_content(plain)
+    message.add_alternative("<p>Appointment Friday</p>", subtype="html")
+    parsed = parse_mail(message.as_bytes(), fallback_message_id="fallback")
+    assert parsed.text == parsed.command_text == (plain.strip() or "Appointment Friday")
+    assert not parsed.attachments
+
+
+@pytest.mark.asyncio
+async def test_html_form_values_reach_conversation_and_triggers_as_data(harness: Harness) -> None:
+    for number, selected in ((14, "North"), (41, "South")):
+        options = "".join(
+            f"<option{' selected' if label in (selected, 'West') else ''}>{label}"
+            for label in ("North", "South", "West")
+        )
+        html = (
+            '<input readonly value="/new">'
+            f'<p>Boxes: <input type="number" readonly value="{number}"></p>'
+            f'<p>Order: <input type="text" value="AT-{number}"></p>'
+            f"<p>Gates: <select disabled multiple>{options}</select></p>"
+            '<input type="hidden" value="secret"><input type="password" value="secret">'
+            '<input hidden value="secret"><input placeholder="secret">'
+            '<div style="display:none"><input value="secret"></div>'
+        )
+        await harness.deliver(make_mail(message_id=f"<a{number}@example.org>", html=html))
+        await harness.deliver(
+            make_mail(sender="shop@example.org", message_id=f"<b{number}@example.org>", html=html)
+        )
+        trigger = harness.sink.mails[-1]
+        assert not trigger.text_cut and "secret" not in trigger.text
+        assert harness.engine.inbound[-1][1] == f"Subject: Plan\n\n{trigger.text}"
+        assert trigger.text.startswith("/new")
+        assert f"Boxes: {number}" in trigger.text and f"Order: AT-{number}" in trigger.text
+        for label in ("North", "South", "West"):
+            marker = "[x]" if label in (selected, "West") else "[ ]"
+            assert f"{marker} {label}" in trigger.text and trigger.text.count(label) == 1
+
+
 def test_html_mail_keeps_ordered_list_numbers() -> None:
     html = '<ol reversed start="4"><li>A</li><li value="0">B</li><li>C</li></ol>'
     text = parse_mail(make_mail(html=html), fallback_message_id="unused").text
