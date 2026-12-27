@@ -272,7 +272,7 @@ def test_free_time_never_answers_for_attendees(tool: CalendarTool, call: dict[st
         ({"reminders": {"overrides": [{"method": "popup", "minutes": 30}]}}, [-30], "event"),
         ({"minutes_before": 15}, [-15], "event"),
         ({"minutes_before": "15", "reminder_minutes": [15]}, [-15], "event"),
-        ({"reminder_minutes": [60, 0, 60]}, [-60, 0], "event"),
+        ({"action": "Create", "reminder_minutes": [60, 0, 60]}, [-60, 0], "event"),
         ({"reminder_minutes": '["15", 0.0]'}, [-15, 0], "event"),
         ({"reminders": {"useDefault": False}}, [], "event"),
         (
@@ -318,11 +318,12 @@ def test_instruction_recovery_binds_every_distinct_time_to_one_event(
     tmp_path: Path, offsets: object
 ) -> None:
     calendar, cron = scheduling_tools(tmp_path)
-    create = {"action": "create", "title": "Delivery", "start": "2032-01-14T12:00"}
+    create = {"action": "CREATE", "title": "Delivery", "when": "2032-01-14T12:00"}
     message = calendar.refused({**create, "prompt": "Check", "reminders": offsets})
     assert not cron.jobs()
     event, *jobs = message.split("Send: ", 1)[1].split(" Then send to cron: ")
     calendar.succeeded(json.loads(event))
+    assert calendar.only_event().start == "2032-01-14T12:00:00"
     event_id = calendar.only_event().id
     for job in jobs:
         cron.succeeded(json.loads(job.replace("<event id from the result>", event_id)))
@@ -330,8 +331,22 @@ def test_instruction_recovery_binds_every_distinct_time_to_one_event(
         (event_id, "Check", -60),
         (event_id, "Check", -10),
     ]
-    for extra in ({"reminders": [10, -1]}, {"reminders": [0, 50000]}, {"instruction": "Other"}):
+    for extra in (
+        {"reminders": [10, -1]},
+        {"reminders": [0, 50000]},
+        {"instruction": "Other"},
+        {"start": "2032-01-14T14:00"},
+    ):
         assert '{"action"' not in calendar.refused({**create, "prompt": "Check", **extra})
+
+    update = {"action": "Update", "id": event_id, "prompt": "Inspect"}
+    moved = calendar.refused({**update, "when": "2032-01-16T12:00", "reminders": offsets})
+    change, *moved_jobs = moved.split("Send: ", 1)[1].split(" Then send to cron: ")
+    calendar.succeeded(json.loads(change))
+    assert calendar.only_event().start == "2032-01-16T12:00:00"
+    assert {json.loads(job)["schedule"] for job in moved_jobs} == {"start - 1h", "start - 10m"}
+    relative = calendar.refused({**update, "when": "end - 5m"})
+    assert json.loads(relative.split("Send to cron: ", 1)[1])["schedule"] == "end - 5m"
 
 
 @pytest.mark.parametrize(
