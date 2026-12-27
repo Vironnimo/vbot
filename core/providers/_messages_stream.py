@@ -264,9 +264,12 @@ class AnthropicMessagesStreamDecoder:
         if isinstance(delta, dict):
             stop_reason = delta.get("stop_reason")
             if stop_reason is not None:
-                # Some gateways omit content_block_stop.
+                # Some gateways omit content_block_stop. These fragments and
+                # the finish are one event, not evidence of progress past a Call.
                 for state in self.content_blocks_by_index.values():
-                    normalized_deltas.extend(self._pending_tool_input(state))
+                    for fragment in self._pending_tool_input(state):
+                        fragment["defer_tool_calls"] = True
+                        normalized_deltas.append(fragment)
                 normalized_deltas.append(
                     {
                         "type": "finish",
