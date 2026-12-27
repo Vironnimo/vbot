@@ -8,7 +8,7 @@ from textual.content import Content
 
 from cli.formatting import ssh_location
 from cli.tui.rendering import terminal_label
-from cli.tui.state import Conversation
+from cli.tui.state import Conversation, JsonObject
 
 if TYPE_CHECKING:
     from cli.tui.app import ConversationApp
@@ -49,12 +49,36 @@ def split_status_hint(message: str) -> tuple[str, str]:
     return message, ""
 
 
-def _context_bar(used: int, window: int) -> tuple[str, int, str]:
-    pct = max(0, used * 100 // window)
-    filled = min(5, max(1 if used > 0 else 0, round(used * 5 / window)))
-    bar = "▰" * filled + "▱" * (5 - filled)
-    style = "$error" if pct >= 90 else "$warning" if pct >= 75 else "$text-muted"
-    return bar, pct, style
+def _context_warning(used: int, window: int, policy: JsonObject) -> tuple[str, str]:
+    """Match the WebUI ring, but keep the trigger visible even at critical fill."""
+    fill = used / window
+    point = None
+    detail = ""
+    if policy.get("enabled") is False:
+        detail = "Auto-compact off"
+    elif policy.get("enabled") is True:
+        trigger = policy.get("trigger") or {}
+        kind = trigger.get("type")
+        threshold = trigger.get("threshold")
+        tokens = trigger.get("tokens")
+        if kind == "context_ratio" and isinstance(threshold, (int, float)) and threshold > 0:
+            point = threshold
+            detail = f"Compact at {threshold * 100:g}%"
+        if (
+            kind in {"input_tokens", "context_ratio"}
+            and isinstance(tokens, int)
+            and tokens > 0
+            and (point is None or tokens / window < point)
+        ):
+            point = tokens / window
+            detail = f"Compact at {tokens:,} tokens"
+        if point is not None and fill >= point:
+            detail = "Compaction threshold met"
+
+    # Allow for binary rounding at e.g. 80% - 10 percentage points.
+    warn_at = point - 0.1 - 1e-9 if point is not None and point < 1 else 0.7
+    style = "$error" if fill >= 0.9 else "$warning" if fill >= warn_at else "$text-muted"
+    return style, detail
 
 
 def where_content(where: str) -> Content:
@@ -111,42 +135,38 @@ def welcome_subtitle(agent: str, model: object, effort: object) -> str:
 
 
 def context_display(
-    view: Conversation, width: int, model: object, effort: object
-) -> tuple[str, Content]:
+    view: Conversation, width: int, model: object, effort: object, *, limit: int
+) -> Content:
     """Styled Model, thinking effort and color-coded context meter."""
     segments: list[str | tuple[str, str]] = []
-    plain_parts: list[str] = []
-
-    def add_sep() -> None:
-        if segments:
-            segments.append((" · ", "$text-dim"))
+    separator = (" · ", "$text-dim")
 
     if isinstance(model, str) and model:
-        name = terminal_label(short_model(model))
-        add_sep()
-        segments.append((name, "$foreground"))
-        plain_parts.append(name)
+        segments.append((terminal_label(short_model(model)), "$foreground"))
     if isinstance(effort, str) and effort:
-        effort = terminal_label(effort)
-        add_sep()
-        segments.append((effort, "$text-muted"))
-        plain_parts.append(effort)
+        if segments:
+            segments.append(separator)
+        segments.append((terminal_label(effort), "$text-muted"))
+    settings = Content.assemble(*segments)
     context = view.facts.get("context_usage") or {}
     used = context.get("input_tokens", context.get("total_tokens", context.get("tokens")))
     window = context.get("context_window")
-    if isinstance(used, int):
-        add_sep()
-        if isinstance(window, int) and window > 0:
-            bar, pct, bar_style = _context_bar(used, window)
-            if width >= 92:
-                usage = f"{bar} {pct}% ({compact_tokens(used)}/{compact_tokens(window)})"
-            else:
-                usage = f"{bar} {pct}%"
-            segments.append((usage, bar_style))
-            plain_parts.append(usage)
-        else:
-            usage = f"{compact_tokens(used)} context"
-            segments.append((usage, "$text-muted"))
-            plain_parts.append(usage)
-    plain = " · ".join(plain_parts)
-    return plain, Content.assemble(*segments) if segments else Content("")
+    if not isinstance(used, int):
+        return settings.truncate(limit, ellipsis=True)
+    if isinstance(window, int) and window > 0:
+        style, detail = _context_warning(used, window, view.facts.get("compaction_policy") or {})
+        filled = min(5, max(1 if used > 0 else 0, round(used * 5 / window)))
+        bar = "▰" * filled + "▱" * (5 - filled)
+        usage = f"{bar} {max(0, used * 100 // window)}%"
+        if width >= 92:
+            usage += f" ({compact_tokens(used)}/{compact_tokens(window)})"
+        if detail:
+            usage += f" · {detail}"
+        meter = Content.assemble((usage, style))
+    else:
+        meter = Content.assemble((f"{compact_tokens(used)} context", "$text-muted"))
+    # Give the warning priority over a long Model name, even on narrow terminals.
+    room = limit - meter.cell_length - len(separator[0])
+    if not settings.plain or room < 1:
+        return meter.truncate(limit, ellipsis=True)
+    return Content.assemble(settings.truncate(room, ellipsis=True), separator, meter)
