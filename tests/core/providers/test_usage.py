@@ -424,6 +424,67 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
             None,
             id="copilot-no-quota-snapshots",
         ),
+        pytest.param(
+            "github-copilot",
+            FakeResponse(
+                payload={
+                    "quota_snapshots": {
+                        "premium_interactions": {"entitlement": 300, "remaining": 225},
+                        "chat": {"entitlement": 100, "remaining": 110, "percent_remaining": 75},
+                    }
+                }
+            ),
+            {
+                "windows": [
+                    UsageWindow(
+                        label="Premium",
+                        used_percent=25,
+                        used_units=75,
+                        remaining_units=225,
+                        total_units=300,
+                        unit="interactions",
+                    ),
+                    UsageWindow(label="Chat", used_percent=25),
+                ]
+            },
+            id="copilot-independent-counter-and-percentage-evidence",
+        ),
+        pytest.param(
+            "github-copilot",
+            FakeResponse(
+                payload={
+                    "quota_snapshots": {
+                        "premium_interactions": {
+                            "entitlement": 300,
+                            "remaining": 0,
+                            "percent_remaining": "?",
+                        },
+                        "chat": {"entitlement": 300, "remaining": 300},
+                    }
+                }
+            ),
+            {
+                "windows": [
+                    UsageWindow(
+                        label="Premium",
+                        used_percent=100,
+                        used_units=300,
+                        remaining_units=0,
+                        total_units=300,
+                        unit="interactions",
+                    ),
+                    UsageWindow(
+                        label="Chat",
+                        used_percent=0,
+                        used_units=0,
+                        remaining_units=300,
+                        total_units=300,
+                        unit="interactions",
+                    ),
+                ]
+            },
+            id="copilot-count-only-boundaries",
+        ),
         # The activity-history shape ``/api/usage`` returns since 2026-10-07.
         pytest.param(
             "ollama-cloud",
