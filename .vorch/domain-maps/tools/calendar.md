@@ -108,6 +108,8 @@ Shared reason for every row (user decision 2026-10-08): minimal, trained shapes;
 | `"start.dateTime" and "start.datetime" disagree.` / `Pass one value for ...` | Conflicting aliases in a Google time object would let key order choose the time or zone. Equal aliases still work. |
 | `the default ...-day window exceeds year 9999.` / `Pass an explicit time_max.` | The default duration can overflow where an explicitly bounded window still fits. |
 | Reminder recovery: `Use a one-time cron job for this occurrence; an event-bound job would cover the whole series.` | Keeps a one-occurrence request from becoming a series-wide reminder. |
+| `Then send to cron:` (one call per distinct offset) | Following the correction for a custom instruction with several lead times must schedule them all against the same event id, without also creating personal notifications. |
+| `An event job needs one instruction.` / `Send one prompt or omit it for personal notifications.` | Invalid or conflicting instructions cannot silently become personal notifications or leave only the last instruction in the proposed jobs. |
 | timezone: `IANA zone for timed create/update, such as America/New_York.` | Named recurrence clocks must survive different DST dates; fixed-offset conversion lost that meaning in the reviewed Tool. |
 | timezone: `Omit on create for the application zone; on update to keep the stored zone.` | Prevents changing old events when application settings change. |
 | timezone: `Changing it keeps local clock times.` | Defines the choice the Agent makes: retime the event in a new zone. |

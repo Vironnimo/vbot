@@ -239,20 +239,19 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
         value["kind"] = "reminder"
     if value.get("kind") == "calendar#event":
         value.pop("kind")
-    if _action_word(value.get("action", "create")) in {"create", "update"} and not any(
-        spelling(key) in _PROMPT_KEYS for key in value
-    ):
-        _read_reminder_minutes(value, contract)
     # A delete must not silently discard even a zero offset or a request to
     # clear notifications. Capture these before consuming reminder aliases.
     has_offsets = any(
         spelling(key) in _REMINDER_KEYS | _BEFORE_KEYS and item not in (None, "")
         for key, item in value.items()
     )
-    minutes = value.pop("reminder_minutes", None)
-    reminder = _take_reminder(value)
-    if minutes is not None:
-        value["reminder_minutes"] = minutes
+    if _action_word(value.get("action", "create")) in ("create", "update", _REMINDER_ACTION):
+        _read_reminder_minutes(value, contract)
+    else:
+        for key in list(value):
+            if spelling(key) in _REMINDER_KEYS | _BEFORE_KEYS:
+                value.pop(key)
+    reminder = _take_instruction(value)
     for key in [key for key in value if spelling(key) in _RULE_KEYS]:
         value[key] = _rule_text(value[key], problems)
     normalized = normalize_call_arguments(
@@ -378,50 +377,26 @@ def _read_reminder_minutes(value: dict[str, Any], contract: ToolContract) -> Non
         value["reminder_minutes"] = selected
 
 
-def _take_reminder(arguments: dict[str, Any]) -> dict[str, str] | None:
-    """Take reminder and instruction fields out of the call; None when none asks for one."""
-    asked = False
-    schedule: str | None = None
+def _take_instruction(arguments: dict[str, Any]) -> str | None:
     prompt: str | None = None
     for key in list(arguments):
-        word = spelling(key)
-        if word in _REMINDER_KEYS:
+        if spelling(key) in _PROMPT_KEYS:
             item = arguments.pop(key)
-            if _requests_reminder(item):
-                asked = True
-                schedule = schedule or _before_start(_reminder_minutes(item))
-        elif word in _BEFORE_KEYS:
-            asked = True
-            schedule = schedule or _before_start(duration_minutes(arguments.pop(key)))
-        elif word in _PROMPT_KEYS:
-            item = arguments.pop(key)
-            if isinstance(item, str) and item.strip() and not _TEMPLATE.match(item):
-                asked, prompt = True, item.strip()
-    if not asked:
-        return None
-    result = {"prompt": prompt or REMINDER_PROMPT_STAND_IN}
-    if schedule is not None:
-        result["schedule"] = schedule
-    return result
-
-
-def _requests_reminder(item: Any) -> bool:
-    return item not in (None, False, "", [], {})
-
-
-def _reminder_minutes(item: Any) -> int | None:
-    if isinstance(item, dict):
-        overrides = item.get("overrides")
-        if overrides is None:
-            return duration_minutes(item.get("minutes"))
-        item = overrides
-    if isinstance(item, list) and item:
-        return _reminder_minutes(item[0])
-    return duration_minutes(item)
-
-
-def _before_start(minutes: int | None) -> str | None:
-    return None if minutes is None else f"start - {length_text(minutes)}"
+            if item in (None, ""):
+                continue
+            if (
+                not isinstance(item, str)
+                or not item.strip()
+                or _TEMPLATE.match(item)
+                or prompt is not None
+                and prompt != item.strip()
+            ):
+                raise ToolContractError(
+                    REFUSAL_PREFIX + "An event job needs one instruction. "
+                    "Send one prompt or omit it for personal notifications."
+                )
+            prompt = item.strip()
+    return prompt
 
 
 def _rule_text(value: Any, problems: _Problems) -> Any:
@@ -538,11 +513,11 @@ def _omit_placeholders(arguments: dict[str, Any]) -> None:
             del arguments[name]
 
 
-def _read_action(arguments: dict[str, Any], reminder: dict[str, str] | None) -> str | None:
+def _read_action(arguments: dict[str, Any], reminder: str | None) -> str | None:
     """Settle the action, inferring a missing one, and attach a requested reminder."""
     action = arguments.get("action")
     if action == _REMINDER_ACTION:
-        reminder = reminder or {"prompt": REMINDER_PROMPT_STAND_IN}
+        reminder = reminder or REMINDER_PROMPT_STAND_IN
         action = None
     if action is None:
         if "id" in arguments and (
@@ -569,9 +544,11 @@ def _read_action(arguments: dict[str, Any], reminder: dict[str, str] | None) -> 
     arguments["action"] = action
     if reminder is not None and action in {"create", "update"}:
         when = arguments.pop(WHEN_FIELD, None)
-        if isinstance(when, str) and "schedule" not in reminder:
-            reminder["schedule"] = when
-        arguments[REMINDER_FIELD] = reminder
+        arguments[REMINDER_FIELD] = {
+            "prompt": reminder,
+            "minutes": arguments.pop("reminder_minutes", []),
+            "schedule": when if isinstance(when, str) else REMINDER_SCHEDULE_STAND_IN,
+        }
     return action if isinstance(action, str) else None
 
 
