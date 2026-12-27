@@ -109,18 +109,21 @@ def _quote_lines(message: str, tokens: list[Token]) -> list[tuple[int, int]]:
     return lines
 
 
-def _quote_prefix(lines: list[tuple[int, int]], rest: str) -> str:
+def _quote_prefix(lines: list[tuple[int, int]], rest: str) -> tuple[str, int]:
     position = -len(rest)
     index = bisect_right(lines, position, key=lambda line: line[0]) - 1
     if index < 0:
-        return ""
+        return "", 0
     start, depth = lines[index]
+    offset = 0
     if position == start:
-        offset = 0
         while depth and (match := _QUOTE_MARKER.match(rest, offset)):
             offset = match.end()
             depth -= 1
-    return "> " * depth
+    elif depth and rest.startswith(">"):
+        # A comparison in the middle of a line is not another quote marker.
+        return "> " * depth + "\\", 0
+    return "> " * depth, offset
 
 
 def utf16_length(text: str) -> int:
@@ -168,8 +171,9 @@ def split_message(
     fence: _Fence | None = None
     while rest:
         prefix = f"{fence.opener}\n" if fence is not None else ""
+        quote_end = 0
         if quotes and fence is None:
-            quote = _quote_prefix(quotes, rest)
+            quote, quote_end = _quote_prefix(quotes, rest)
             # A cut at trailing whitespace can leave just the line ending.
             # An empty quote marker there would end the quoted paragraph
             # before its unmarked continuation on the next line.
@@ -190,7 +194,7 @@ def split_message(
             chunk, tail, fence = prefix + rest, "", None
         else:
             chunk, tail, fence = _next_chunk(
-                rest, prefix, budget + measure(prefix), measure, code_fences
+                rest, prefix, budget + measure(prefix), measure, code_fences, quote_end
             )
         for ref in selected:
             if ref.start < -len(tail) < ref.end:
@@ -235,6 +239,7 @@ def _next_chunk(
     limit: int,
     measure: Callable[[str], int],
     code_fences: bool,
+    quote_end: int,
 ) -> tuple[str, str, _Fence | None]:
     reserve = 0  # Room kept for a closing fence marker.
     while True:
@@ -243,7 +248,9 @@ def _next_chunk(
             # The fence markers alone exhaust the chunk: continue as plain text.
             cut, resume = _choose_cut(rest, limit, measure)
             return rest[:cut], rest[resume:], None
-        cut, resume = _choose_cut(rest, budget, measure, keep_opener=code_fences and not prefix)
+        cut, resume = _choose_cut(
+            rest, budget, measure, keep_opener=code_fences and not prefix, earliest=quote_end + 1
+        )
         body = prefix + rest[:cut]
         fence = _open_fence(body) if code_fences else None
         if (
@@ -264,7 +271,12 @@ def _next_chunk(
 
 
 def _choose_cut(
-    text: str, budget: int, measure: Callable[[str], int], *, keep_opener: bool = False
+    text: str,
+    budget: int,
+    measure: Callable[[str], int],
+    *,
+    keep_opener: bool = False,
+    earliest: int = 1,
 ) -> tuple[int, int]:
     """Return (chunk end, next start) within ``budget`` using the preferred boundary."""
     end = _fitting_length(text, budget, measure)
@@ -272,7 +284,6 @@ def _choose_cut(
         # Not even one character fits. Send one grapheme to guarantee progress.
         step = _grapheme_cut(text, end)
         return step, step
-    earliest = 1
     if keep_opener:
         newline = text.find("\n", 0, end + 1)
         if newline >= 0 and _FENCE_OPEN.fullmatch(text[:newline]):
