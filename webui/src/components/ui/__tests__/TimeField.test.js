@@ -84,6 +84,8 @@ describe('TimeField', () => {
     ['930', '09:30'],
     ['9:30', '09:30'],
     ['9.30', '09:30'],
+    ['10.05', '10:05'],
+    ['10.05 p.m.', '22:05'],
     ['2130', '21:30'],
     ['9:30 pm', '21:30'],
     ['9p', '21:00'],
@@ -101,7 +103,16 @@ describe('TimeField', () => {
     const input = render();
     input.focus();
 
-    for (const text of ['25', '9:75', '13pm', 'noon']) type(input, text);
+    for (const text of [
+      '25',
+      '9:75',
+      '13pm',
+      'noon',
+      '10.5',
+      '10.5 PM',
+      '10:5 PM',
+    ])
+      type(input, text);
     expect(changes).toEqual([]);
 
     input.blur();

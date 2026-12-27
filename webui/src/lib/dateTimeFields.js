@@ -361,7 +361,11 @@ function dayPeriods(locale) {
 }
 
 function readMeridiem(text, locale) {
-  const compact = normalizeWord(text).replace(/\s/g, '');
+  // Ignore punctuation in a.m./p.m., never in the numeric clock: dropping
+  // a separator would turn an incomplete "10.5" into the valid "105".
+  const compact = text.toLocaleLowerCase().replace(/\s/g, '');
+  const clock = compact.match(/^[\d.:h]+/)?.[0] ?? '';
+  const suffix = normalizeWord(compact.slice(clock.length));
   const periods = dayPeriods(locale);
   const candidates = [
     ['pm', periods.pm],
@@ -372,11 +376,8 @@ function readMeridiem(text, locale) {
     ['am', 'a'],
   ];
   for (const [meridiem, word] of candidates) {
-    if (word && compact.endsWith(word)) {
-      return {
-        meridiem,
-        rest: compact.slice(0, compact.length - word.length),
-      };
+    if (word && suffix === word) {
+      return { meridiem, rest: clock };
     }
   }
   return { meridiem: '', rest: compact };

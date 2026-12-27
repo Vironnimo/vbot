@@ -148,7 +148,6 @@ export function buildUsageHistorySeries(samples) {
               targetKey,
               connection: snapshot.connection,
               account: snapshot.account || 'default',
-              displayName: snapshot.display_name || snapshot.connection,
               plan: snapshot.plan ?? null,
               label: window.label,
               windowSeconds: duration,
@@ -158,6 +157,7 @@ export function buildUsageHistorySeries(samples) {
           }
           series.plan = snapshot.plan ?? series.plan;
           series.points.push({
+            displayName: snapshot.display_name || snapshot.connection,
             sampledAt: sample.sampled_at,
             timestamp: sampledAt.getTime(),
             usedPercent: clampUsagePercent(window.used_percent),
@@ -169,12 +169,10 @@ export function buildUsageHistorySeries(samples) {
     }
   }
   return [...byKey.values()]
-    .map((series) => ({
-      ...series,
-      points: series.points.sort(
-        (left, right) => left.timestamp - right.timestamp,
-      ),
-    }))
+    .map((series) => {
+      series.points.sort((left, right) => left.timestamp - right.timestamp);
+      return { ...series, displayName: series.points.at(-1).displayName };
+    })
     .sort(
       (left, right) =>
         left.displayName.localeCompare(right.displayName) ||
@@ -216,7 +214,7 @@ export function usageHistoryIntervals(seriesList) {
         seriesKey: series.key,
         connection: series.connection,
         account: series.account,
-        displayName: series.displayName,
+        displayName: current.displayName,
         label: series.label,
         from: previous,
         to: current,

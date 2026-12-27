@@ -79,7 +79,32 @@
   let selectedRunDay = $state('');
 
   let locale = $derived(activeLocaleTag());
-  let currentDayKey = $derived(todayKey(viewState.systemTimeZone));
+  let currentDayKey = $state(todayKey());
+  function refreshToday() {
+    const today = todayKey(viewState.systemTimeZone);
+    currentDayKey = today;
+    return today;
+  }
+
+  // Refresh the marker, not the selected period. Align to clock minutes
+  // rather than assuming a day is 24 hours, and resync after sleep.
+  $effect(() => {
+    let timer;
+    function sync() {
+      clearTimeout(timer);
+      refreshToday();
+      if (!document.hidden)
+        timer = setTimeout(sync, 60_000 - (Date.now() % 60_000));
+    }
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('focus', sync);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('focus', sync);
+    };
+  });
   let gridDays = $derived(monthGridDays(viewState.anchorKey, currentDayKey));
   let anchorDate = $derived(dayKeyToUtcDate(viewState.anchorKey));
   let heading = $derived(
@@ -494,8 +519,7 @@
         </Button>
         <Button
           variant="secondary"
-          onClick={() =>
-            showPeriod(viewState.view, todayKey(viewState.systemTimeZone))}
+          onClick={() => showPeriod(viewState.view, refreshToday())}
         >
           {t('calendar.today')}
         </Button>

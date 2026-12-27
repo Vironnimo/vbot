@@ -162,11 +162,14 @@ describe('statisticsLimits usage history', () => {
   ];
 
   it('builds stable per-target/window series and ranks comparable changes', () => {
-    const series = buildUsageHistorySeries(samples);
+    const renamed = structuredClone(samples);
+    renamed[2].providers[0].display_name = 'West';
+    const series = buildUsageHistorySeries(renamed);
     const intervals = usageHistoryIntervals(series);
 
     expect(series).toHaveLength(1);
     expect(series[0]).toMatchObject({
+      displayName: 'West',
       connection: 'openai:subscription',
       account: 'default',
       label: '5h',
@@ -174,10 +177,14 @@ describe('statisticsLimits usage history', () => {
     expect(series[0].points).toHaveLength(3);
     expect(intervals).toHaveLength(2);
     expect(intervals[0]).toMatchObject({
+      displayName: 'OpenAI',
       kind: 'change',
       delta: 28.5,
     });
-    expect(intervals[1].kind).toBe('reset');
+    expect(intervals[1]).toMatchObject({ kind: 'reset', displayName: 'West' });
+    expect(
+      usageHistoryIntervals(buildUsageHistorySeries(renamed.slice(1))),
+    ).toEqual([intervals[1]]);
   });
 
   it('breaks chart lines at reset boundaries instead of implying continuity', () => {

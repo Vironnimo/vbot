@@ -214,6 +214,49 @@ describe('server timezone rendering', () => {
     },
   );
 
+  it.each([
+    [
+      'Antarctica/Casey',
+      '2010-03-04T14:55',
+      '2010-03-04T15:05',
+      ['2010-03-04', '2010-03-05'],
+    ],
+    [
+      'Antarctica/Casey',
+      '2010-03-04T12:55',
+      '2010-03-04T15:05',
+      ['2010-03-04', '2010-03-05'],
+    ],
+    [
+      'Antarctica/Casey',
+      '2010-03-04T14:55',
+      '2010-03-04T16:05',
+      ['2010-03-04', '2010-03-05'],
+    ],
+    [
+      'America/St_Johns',
+      '2009-11-01T02:30:55',
+      '2009-11-01T02:31:05',
+      ['2009-10-31', '2009-11-01'],
+    ],
+    [
+      'Pacific/Apia',
+      '2011-12-30T09:55',
+      '2011-12-30T10:05',
+      ['2011-12-29', '2011-12-31'],
+    ],
+    ['Pacific/Apia', '2011-12-30T09:55', '2011-12-30T10:00', ['2011-12-29']],
+  ])(
+    'places spans crossing a date jump in %s at %s to %s once per real day',
+    (zone, start, end, days) => {
+      const item = { start_utc: `${start}Z`, end_utc: `${end}Z` };
+      const visible = windowForView('week', days[0]);
+      expect(groupOccurrencesByDay([item], zone, visible)).toEqual(
+        Object.fromEntries(days.map((day) => [day, [item]])),
+      );
+    },
+  );
+
   it('groups occurrences by their day in the server timezone', () => {
     const late = {
       title: 'late',
