@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import heapq
 import re
+import unicodedata
+from bisect import bisect_left
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
@@ -54,7 +56,7 @@ _INLINE = re.compile(
     r"|<(?P<autolink>(?i:https?|mailto|tel):[^<>\s]+)>"
     r"|(?P<image>\[Image: )(?P<alt>[^\n]*?)(?P<omitted>; embedded image omitted\])"
     r"|(?P<spans>[ \t]\[(?:rowspan|colspan)=\d+(?:, (?:rowspan|colspan)=\d+)?\])"
-    r"|(?P<marker>\*+|~~|`+)"
+    r"|(?P<marker>\*+|_+|~~|`+)"
     r"|(?P<pipe>\|)"
 )
 # Superscript and subscript digits and signs read as the plain characters, so
@@ -84,6 +86,15 @@ class MarkdownPage:
 
     url: str
     from_html: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _Link:
+    """A destination bound to the source range of its label."""
+
+    start: int
+    end: int
+    address: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,7 +221,7 @@ def _line_presentation(
     body: int,
     end: int,
     replacements: list[_Replacement],
-    addresses: list[str],
+    links: list[_Link],
     openings: dict[str, list[int]],
 ) -> None:
     closers = _code_closers(text, body, end)
@@ -228,11 +239,11 @@ def _line_presentation(
             image = opening > 0 and text[opening - 1] == "!"
             replacements.append((opening - image, opening + 1, ""))
             replacements.append((found.start(), found.end(), ""))
-            addresses.append(found["address"])
+            links.append(_Link(opening + 1, found.start(), found["address"]))
         elif found["autolink"]:
             replacements.append((found.start(), found.start() + 1, ""))
             replacements.append((found.end() - 1, found.end(), ""))
-            addresses.append(found["autolink"])
+            links.append(_Link(*found.span("autolink"), found["autolink"]))
         elif found["image"]:
             replacements.append((found.start("image"), found.end("image"), ""))
             replacements.append((found.start("omitted"), found.end("omitted"), " "))
@@ -249,11 +260,18 @@ def _line_presentation(
             # Remove neither delimiter until both ends of the span are known.
             before = text[found.start() - 1] if found.start() > body else " "
             after = text[found.end()] if found.end() < end else " "
-            if openings.get(marker) and not before.isspace() and not after.isalnum():
+            can_open = not before.isalnum()
+            can_close = not after.isalnum()
+            if marker.startswith("_"):
+                # CommonMark underscores need whitespace or punctuation on
+                # the outside. A combining mark is still part of the word.
+                can_open = before.isspace() or unicodedata.category(before)[0] in "PS"
+                can_close = after.isspace() or unicodedata.category(after)[0] in "PS"
+            if openings.get(marker) and not before.isspace() and can_close:
                 opening = openings[marker].pop()
                 replacements.append((opening, opening + len(marker), ""))
                 replacements.append((found.start(), found.end(), ""))
-            elif not after.isspace() and not before.isalnum():
+            elif not after.isspace() and can_open:
                 openings.setdefault(marker, []).append(found.start())
         elif found["pipe"]:
             before = text[found.start() - 1] if found.start() > body else " "
@@ -263,10 +281,10 @@ def _line_presentation(
                 replacements.append((found.start(), found.end(), " "))
 
 
-def _presentation(text: str) -> tuple[list[_Replacement], list[str]]:
-    """Return the Markdown syntax of ``text`` to read differently, and its link addresses."""
+def _presentation(text: str) -> tuple[list[_Replacement], list[_Link]]:
+    """Return the Markdown syntax to read differently and links in closing order."""
     replacements: list[_Replacement] = []
-    addresses: list[str] = []
+    links: list[_Link] = []
     openings: dict[str, list[int]] = {}
     quote_depth = 0
     fence: str | None = None
@@ -308,7 +326,7 @@ def _presentation(text: str) -> tuple[list[_Replacement], list[str]]:
             ):
                 openings.clear()
             quote_depth = depth
-            _line_presentation(text, body, end, replacements, addresses, openings)
+            _line_presentation(text, body, end, replacements, links, openings)
             if prefix["heading"]:
                 openings.clear()
         start = end + 1
@@ -317,13 +335,14 @@ def _presentation(text: str) -> tuple[list[_Replacement], list[str]]:
     for replacement in replacements:
         if replacement[0] < replacement[1] and (not kept or replacement[0] >= kept[-1][1]):
             kept.append(replacement)
-    return kept, addresses
+    return kept, links
 
 
 @lru_cache(maxsize=4)
-def _readable(text: str, markdown: bool) -> SearchText:
+def _readable(text: str, markdown: bool) -> tuple[SearchText, tuple[_Link, ...]]:
     """The page as a reader sees it; repeated searches of one page share it."""
-    return _fold(text, _presentation(text)[0] if markdown else [])
+    replacements, links = _presentation(text) if markdown else ([], [])
+    return _fold(text, replacements), tuple(links)
 
 
 def _fold(text: str, replacements: list[_Replacement]) -> SearchText:
@@ -358,39 +377,62 @@ def _target_key(address: str) -> str:
     return f"{scheme.lower()}//{userinfo}{separator}{host.lower()}{address[authority.end() :]}"
 
 
-def _links_match(passage: str, addresses: list[str], page: MarkdownPage) -> bool:
-    """Compare complete link targets, allowing the extractor's own-site shortening."""
-    if not addresses:
+def _target_matches(address: str, actual: str, page: MarkdownPage) -> bool:
+    """Compare one complete target, allowing the extractor's own-site shortening."""
+    target = _target_key(actual)
+    if _target_key(address) == target:
         return True
-    targets = {
-        _target_key(link["address"] or link["autolink"])
-        for link in _INLINE.finditer(passage)
-        if link["target"] or link["autolink"]
-    }
     try:
-        for address in addresses:
-            if _target_key(address) in targets:
-                continue
-            from core.tools._web_fetch_html import link_url, site_path
+        from core.tools._web_fetch_html import link_url, site_path
 
-            if address.startswith("#") and len(address) > 1:
-                address = urljoin(page.url, address)
-            if page.from_html and "utm_" in address:
-                # Match the campaign cleanup applied to links in HTML only.
-                address = link_url(address, page.url)
-            if _target_key(address) not in targets and site_path(address, page.url) not in targets:
-                return False
-        return True
+        if address.startswith("#") and len(address) > 1:
+            address = urljoin(page.url, address)
+        if page.from_html and "utm_" in address:
+            address = link_url(address, page.url)
+        return _target_key(address) == target or site_path(address, page.url) == target
     except ValueError:
         # A malformed address can still match literally, but has no site-relative form.
         return False
 
 
+def _literal_links_match(passage: str, requested: list[_Link], page: MarkdownPage) -> bool:
+    # The literal query includes the brackets, so links correspond in order.
+    _, actual = _presentation(passage)
+    return len(actual) == len(requested) and all(
+        _target_matches(want.address, got.address, page)
+        for want, got in zip(requested, actual, strict=True)
+    )
+
+
+def _label_matches(
+    readable: SearchText,
+    links: tuple[_Link, ...],
+    start: int,
+    end: int,
+    address: str,
+    page: MarkdownPage,
+) -> bool:
+    # A label's brackets can lie anywhere in the dropped syntax on either
+    # side of its readable range. Other links in the passage do not count.
+    left = readable.original(start - 1, start)[1] if start else 0
+    first = readable.resume(start)
+    last = readable.original(end - 1, end)[1] if end else 0
+    right = readable.resume(end)
+    index = bisect_left(links, last, key=lambda link: link.end)
+    while index < len(links) and links[index].end <= right:
+        link = links[index]
+        if left <= link.start <= first and _target_matches(address, link.address, page):
+            return True
+        index += 1
+    return False
+
+
 def _matches(
-    text: str, readable: SearchText, find: str, *, markdown: MarkdownPage | None, offset: int
+    text: str, find: str, *, markdown: MarkdownPage | None, offset: int
 ) -> Iterator[_Match]:
     """Yield literal and readable-text matches together in page order."""
-    replacements, addresses = _presentation(find) if markdown is not None else ([], [])
+    readable, links = _readable(text, markdown is not None)
+    replacements, requested = _presentation(find) if markdown is not None else ([], [])
     literal = (
         _match(text, found.span(), text, found.span(), find)
         for found in re.finditer(re.escape(find), text, re.IGNORECASE)
@@ -403,23 +445,34 @@ def _matches(
     matched = False
     for match in heapq.merge(literal, folded, key=lambda match: match.start):
         if match.start >= offset and (
-            not addresses
+            not requested
             or markdown is None
-            or _links_match(text[match.start : match.end], addresses, markdown)
+            or _literal_links_match(text[match.start : match.end], requested, markdown)
         ):
             matched = True
             yield match
     if markdown is not None and not matched:
-        query = _fold(find, replacements).text.strip()
+        projected = _fold(find, replacements)
+        query = projected.text.strip()
         if query != plain:
+            # Translate each requested label into offsets within the search
+            # phrase once. Ignore leading and trailing presentation whitespace.
+            prefix = len(projected.text) - len(projected.text.lstrip())
+            indices = range(prefix, prefix + len(query))
+            labels = [
+                (
+                    bisect_left(indices, link.start, key=projected.resume),
+                    bisect_left(indices, link.end, key=projected.resume),
+                    link.address,
+                )
+                for link in requested
+            ]
             for found in _search(readable, query):
                 start, end = readable.original(*found)
-                # The syntax after the match, such as a link's target, ends where
-                # the next readable character starts.
-                # A match starting on an autolink's first letter also needs its opening '<'.
-                link_start = start - 1 if start and text[start - 1] == "<" else start
-                passage = text[link_start : readable.resume(found[1])]
-                if start >= offset and _links_match(passage, addresses, markdown):
+                if start >= offset and all(
+                    _label_matches(readable, links, found[0] + a, found[0] + b, target, markdown)
+                    for a, b, target in labels
+                ):
                     yield _match(text, (start, end), readable.text, found, query)
 
 
@@ -427,8 +480,7 @@ def literal_spans(
     text: str, find: str, *, markdown: MarkdownPage | None, offset: int
 ) -> Iterator[tuple[int, int]]:
     """Yield distinct source occurrences without retaining a large page's matches."""
-    readable = _readable(text, markdown is not None)
-    matches = _matches(text, readable, find, markdown=markdown, offset=offset)
+    matches = _matches(text, find, markdown=markdown, offset=offset)
     pending: tuple[int, int] | None = None
     for match in matches:
         if pending and match.start < pending[1]:
@@ -451,11 +503,10 @@ def find_spans(
     searched as the alternatives it separates. Overlapping matches merge into one
     range.
     """
-    readable = _readable(text, markdown is not None)
-    matches = list(_matches(text, readable, find, markdown=markdown, offset=offset))
+    matches = list(_matches(text, find, markdown=markdown, offset=offset))
     alternatives = () if matches else pipe_alternatives(find)
     for alternative in alternatives:
-        matches.extend(_matches(text, readable, alternative, markdown=markdown, offset=offset))
+        matches.extend(_matches(text, alternative, markdown=markdown, offset=offset))
     matches.sort(key=lambda match: (match.start, match.end))
     merged: list[tuple[int, int]] = []
     for match in matches:

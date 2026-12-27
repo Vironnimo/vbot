@@ -563,7 +563,8 @@ def _expand_table(table: Tag) -> bool:
 def _html_text(html: str) -> tuple[str, str | None]:
     """Return content and, when different, the text eligible for Commands."""
     from bs4 import BeautifulSoup, Tag
-    from markdownify import MarkdownConverter
+
+    from core.utils.html_lists import OrderedListConverter
 
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup.find_all(["script", "style"]):
@@ -588,7 +589,7 @@ def _html_text(html: str) -> tuple[str, str | None]:
                     cell.attrs.pop("rowspan", None)
             table.insert_before("\n[Table layout unavailable: merged cells could not be mapped.]\n")
 
-    class MailMarkdown(MarkdownConverter):
+    class MailMarkdown(OrderedListConverter):
         def convert_pre(self, el: Tag, text: str, parent_tags: set[str]) -> str:
             code = text.strip("\n")
             if not code:

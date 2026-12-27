@@ -152,6 +152,8 @@ async def test_page_facts_survive_main_content_selection(
     <article class="gdpr">GDPR fact</article>
     <ol start="3"><li>Install <pre><code class="language-sh">pip install useful
     echo `done`</code></pre>Then <b>start</b> it.<ul><li>Child A</li><li>Child B</li></ul></li></ol>
+    <ol start="4"><li>Base</li><li value="9">Jump<ol reversed><li>Two</li><li>One</li></ol></li>
+    <li>Continue</li></ol>
     <table><caption>Prices in EUR per month</caption><tr><th>Plan</th><th>Price</th></tr>
     <tr><td rowspan="2">Basic</td><td>12</td></tr><tr><td>15</td></tr></table>
     <p><label for="north">North gate</label><label for="south">South gate</label>
@@ -160,6 +162,12 @@ async def test_page_facts_survive_main_content_selection(
     <div hidden><input type="checkbox" checked aria-label="West gate"></div>
     <a href="install">Install guide</a> <a href="https://other.example/source">Source</a>
     <img data-src="chart.png" alt="Chart">
+    <img alt="West" srcset="plan,west.png\t1x, large.png 2x">
+    <img alt="East" data-srcset="plan.png?hall=A,East\n320w, large.png 640w">
+    <img alt="Simple" srcset="simple.png, large.png 2x">
+    <img alt="Map" src="map.svg" srcset="large.png 2x">
+    <img alt="Map" src="map.svg#west"><img alt="Map" src="map.svg#east">
+    <img alt="Map" src="map.svg?w=400#west">
     <img src="gallery-1.jpg"><figure><img src="diagram.png"><figcaption>Flow</figcaption></figure>
     <img src="/cdn/item.jpg?v=17&amp;width=400" alt="Item" title="Zoom">
     <img src="/cdn/item.jpg?v=17&amp;width=800" alt="Item">
@@ -234,12 +242,47 @@ async def test_page_facts_survive_main_content_selection(
     ):
         assert noise not in main["content"]
     assert "3." in main["content"] and "Then **start** it." in main["content"]
+    for view in (main, page):
+        assert "4. Base\n9. Jump\n   2. Two\n   1. One\n10. Continue" in view["content"]
+        for address in (
+            "plan,west.png",
+            "plan.png?hall=A,East",
+            "simple.png",
+            "map.svg",
+            "map.svg#west",
+            "map.svg#east",
+        ):
+            assert f"](/docs/{address})" in view["content"]
+        assert view["content"].count("![Map]") == 3
+        assert "large.png" not in view["content"]
     assert main["title"] == "Reference"
     assert main["note"] == _MAIN_CONTENT_NOTE
     for elsewhere in ("License fact", "Deutsch", "Edit page", "Related navbox"):
         assert elsewhere not in main["content"] and elsewhere in page["content"]
     for hidden in ("data:image", "Advertisement", "Stale price", "West gate"):
         assert hidden not in page["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output", ["text", "markdown"])
+async def test_ruby_keeps_base_words_and_readings_searchable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    _serve(
+        monkeypatch,
+        text=(
+            "<main><ruby>東<rp>(</rp><rt>とう</rt><rp>)</rp>京<rt>きょう</rt></ruby>"
+            " - <ruby>大<rt>おお</rt></ruby><ruby>阪<rt>さか</rt></ruby></main>"
+        ),
+    )
+    registry, context = web_fetch_registry(), make_context(tmp_path)
+    page = assert_success_envelope(
+        await registry.dispatch(context, {"url": "https://example.com/", "output": output})
+    )
+    for term in ("東京", "とうきょう", "大阪", "おおさか"):
+        assert term in page["content"]
+        result = await registry.dispatch(context, {"ref": page["ref"], "find": [term]})
+        assert "shown" in assert_success_envelope(result)
 
 
 @pytest.mark.asyncio

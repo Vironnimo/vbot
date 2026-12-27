@@ -7,7 +7,8 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Comment, Tag
-from markdownify import MarkdownConverter
+
+from core.utils.html_lists import OrderedListConverter
 
 _NOISE = re.compile(
     r"^(?:cookie[-_]?(?:bar|banner|consent|notice|popup|overlay)"
@@ -116,7 +117,15 @@ def _image_key(src: str) -> str:
         if key.lower() not in _IMAGE_SIZE_PARAMETERS
     )
     path = _IMAGE_SIZE_SUFFIX.sub("", parts.path)
-    return f"{parts.netloc.lower()}{path}?{urlencode(query)}"
+    # A fragment can select a different view of the same SVG.
+    return f"{parts.netloc.lower()}{path}?{urlencode(query)}#{parts.fragment}"
+
+
+def _first_srcset_url(candidates: str) -> str:
+    # HTML skips initial commas and ASCII whitespace, then takes the URL up
+    # to ASCII whitespace. Only trailing commas separate it from a new URL.
+    token = re.search(r"[^, \t\n\f\r][^ \t\n\f\r]*", candidates)
+    return token[0].rstrip(",") if token else ""
 
 
 def _script(node: Tag, text: str, translation: dict[int, str], mark: str) -> str:
@@ -146,7 +155,7 @@ def _script(node: Tag, text: str, translation: dict[int, str], mark: str) -> str
     return f"{mark}{body}" if len(body) == 1 else f"{mark}({body})"
 
 
-class _Converter(MarkdownConverter):
+class _Converter(OrderedListConverter):
     """Keep code fences safe and spanning table cells unambiguous."""
 
     def __init__(
@@ -158,6 +167,7 @@ class _Converter(MarkdownConverter):
         self.main_text: str | None = None
         # The alt texts shown for each image of the view being converted.
         self._images: dict[str, set[str]] = {}
+        self._readings: dict[int, list[str]] = {}
 
     def process_tag(self, node, parent_tags=None):
         # In these containers the subtree has the same Markdown as a standalone
@@ -244,6 +254,27 @@ class _Converter(MarkdownConverter):
         if "_noformat" in parent_tags:
             return text
         return _script(el, text, _SUBSCRIPT, "_")
+
+    def convert_rp(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        # Fallback parentheses for clients without ruby layout.
+        return "" if el.parent and el.parent.name == "ruby" else text
+
+    def convert_rt(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        if not el.parent or el.parent.name != "ruby":
+            return text
+        self._readings.setdefault(id(el.parent), []).append(text.strip())
+        return ""
+
+    def convert_ruby(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+        # Keep the base word intact, even when each character has its own
+        # adjacent ruby element. Show the readings once after the word.
+        readings = self._readings.pop(id(el), [])
+        sibling = el.next_sibling
+        if isinstance(sibling, Tag) and sibling.name == "ruby":
+            self._readings[id(sibling)] = readings
+            return text
+        reading = "".join(readings)
+        return f"{text}（{reading}）" if reading else text
 
 
 def _metadata(soup: BeautifulSoup) -> dict[str, str]:
@@ -349,12 +380,7 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
             if not src or src.lower().startswith("data:"):
                 src = _attr(node, "data-src") or _attr(node, "data-lazy-src") or src
             if not src:
-                src = (
-                    (_attr(node, "srcset") or _attr(node, "data-srcset"))
-                    .split(",")[0]
-                    .strip()
-                    .split(" ")[0]
-                )
+                src = _first_srcset_url(_attr(node, "srcset") or _attr(node, "data-srcset"))
             src = link_url(src, base)
             node["src"] = src and site_path(src, page_url)
             node["alt"] = (_attr(node, "alt") or _attr(node, "title") or "Image")[:500]

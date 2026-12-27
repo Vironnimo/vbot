@@ -494,6 +494,12 @@ def test_html_mail_preserves_checkboxes_and_marks_unrepresentable_tables() -> No
     assert text.count("Team") == text.count("Lead") == 1
 
 
+def test_html_mail_keeps_ordered_list_numbers() -> None:
+    html = '<ol reversed start="4"><li>A</li><li value="0">B</li><li>C</li></ol>'
+    text = parse_mail(make_mail(html=html), fallback_message_id="unused").text
+    assert "4. A\n0. B\n-1. C" in text
+
+
 def test_html_mail_preserves_literal_markdown_in_a_code_block() -> None:
     sample = "start\n```\n# Example\n````\nend"
     html = f"<pre><code>{sample}</code></pre><p>After</p>"

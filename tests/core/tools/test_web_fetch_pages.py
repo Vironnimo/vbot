@@ -373,7 +373,10 @@ async def test_find_respects_link_target_case_regardless_of_label_formatting(
     tmp_path, monkeypatch, programmatic
 ):
     target = "https://docs.example/Mai?sku=Ab#Pos_A"
-    body = f"[Plan]({target}) and [**Map**]({target}) and <{target}> for **details**"
+    body = (
+        f"[Plan]({target}) and [**Map**]({target}) and <{target}> for **details**\n\n"
+        "[North](/A) and [West](/a)\n\n[**East**](/e) and [South](/s)"
+    )
     install_http_get(
         monkeypatch,
         lambda url: make_result(text=body, headers={"content-type": "text/markdown"}, url=url),
@@ -387,6 +390,18 @@ async def test_find_respects_link_target_case_regardless_of_label_formatting(
             result = await tool.dispatch(context, {"ref": ref, "find": query.format(address)})
             assert result["ok"]
             assert ("shown" in result["data"]) == (part == "https://docs.example")
+    for term, expected in (
+        ("[North](/A) and [West](/a)", True),
+        ("[North](/a) and [West](/A)", False),
+        ("[North](/A) and [West](/A)", False),
+        ("[East](/e) and [South](/s)", True),
+        ("[East](/s) and [South](/e)", False),
+        ("East and [South](/s)", True),
+        ("East and [South](/e)", False),
+    ):
+        result = await tool.dispatch(context, {"ref": ref, "find": [term]})
+        assert result["ok"]
+        assert ("shown" in result["data"]) == expected, term
 
 
 @pytest.mark.asyncio
@@ -503,7 +518,8 @@ async def test_find_keeps_unpaired_markers_in_markdown_and_search_terms(tmp_path
         "# *Menu\nMilk* costs 5. Token` is active.\n\n"
         "- *Menu\n- Cake* costs 3.\n\n1. *Menu\n2. Bread* costs 2.\n\n"
         "*Menu\n  \t\nJam* costs 1.\n\n"
-        "A *fresh\nMint* costs 2. **Tea** costs 4. `*Text*` is code."
+        "A *fresh\nMint* costs 2. **Tea** costs 4. `*Text*` is code.\n"
+        "Try _Mint_ and __Tea__. Use mint_tea_id or `_iced_` or \\_hot\\_."
     )
     install_http_get(
         monkeypatch,
@@ -517,6 +533,9 @@ async def test_find_keeps_unpaired_markers_in_markdown_and_search_terms(tmp_path
         "fresh Mint costs",
         "Tea costs",
         "*Text* is code",
+        "Try Mint and Tea.",
+        "Try _Mint_ and __Tea__.",
+        "mint_tea_id or _iced_ or _hot_",
     ):
         assert "shown" in (await tool.dispatch(context, {"ref": ref, "find": term}))["data"]
     for term in (
@@ -527,6 +546,9 @@ async def test_find_keeps_unpaired_markers_in_markdown_and_search_terms(tmp_path
         "Token is active",
         "Tea* costs",
         "Text is code",
+        "mintteaid",
+        "or iced or",
+        "or hot.",
     ):
         assert "shown" not in (await tool.dispatch(context, {"ref": ref, "find": term}))["data"]
 
