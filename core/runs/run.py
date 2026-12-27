@@ -226,6 +226,8 @@ class Run(_RunEvents):
         self.expected_session_generation_id = expected_session_generation_id
         self.history_edit = history_edit
         self.auto_resume_of = auto_resume_of
+        # Live only. A resumed Run is admitted even while its upload waits.
+        self.waiting_for_resume_upload = False
         self.retry_of = retry_of
         self.created_at = datetime.now(UTC).isoformat()
         super().__init__(run_id, self.created_at, event_retention_limit, subscriber_queue_limit)

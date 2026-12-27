@@ -684,6 +684,13 @@ class ProviderAdapter(ABC):
         """Whether full requests upload inline images beyond the local computer."""
         return self._networked_endpoint
 
+    def reports_remote_upload_acceptance(self, model_id: str) -> bool:
+        """Whether the stream signals acceptance of a remote image upload."""
+        return (
+            self.network_image_upload(model_id)
+            and self.wire_profile(model_id).protocol == "responses"
+        )
+
     def image_upload_check(
         self, model_id: str, limit: int, on_excess: Callable[[int, tuple[int, ...]], None]
     ) -> ImageUploadCheck | None:

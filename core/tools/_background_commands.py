@@ -396,8 +396,8 @@ def _shown_task(row: JsonObject) -> JsonObject:
     return {
         "title": str(row.get("command") or row.get("title") or row.get("id")),
         "meta": " · ".join(
-            str(row[key])
-            for key in ("id", "status", "last_turn", "runtime", "last_tool")
+            f"waiting for {row[key]}" if key == "waiting_for" else str(row[key])
+            for key in ("id", "status", "waiting_for", "last_turn", "runtime", "last_tool")
             if row.get(key) is not None
         ),
     }

@@ -71,6 +71,7 @@ class _RetryOwner:
     on_restart: Callable[[], None] | None
     on_packet: Callable[[], None] | None
     on_payload: PayloadObserver | None
+    on_response_start: Callable[[], None] | None
     active: bool = True
 
 
@@ -89,6 +90,18 @@ def stream_packet_received() -> None:
     scope = _retry_owner.get()
     if scope is not None and scope.on_packet is not None and scope.task is asyncio.current_task():
         scope.on_packet()
+
+
+def stream_response_started() -> None:
+    """Report the first accepted response event, excluding transport and rejection packets."""
+    scope = _retry_owner.get()
+    if (
+        scope is not None
+        and scope.on_response_start is not None
+        and scope.task is asyncio.current_task()
+    ):
+        started, scope.on_response_start = scope.on_response_start, None
+        started()
 
 
 def request_payload_dispatched(
@@ -120,6 +133,7 @@ def caller_owns_retries(
     *,
     on_packet: Callable[[], None] | None = None,
     on_payload: PayloadObserver | None = None,
+    on_response_start: Callable[[], None] | None = None,
 ) -> Iterator[None]:
     """Use one operation attempt when the caller owns end-to-end recovery.
 
@@ -127,10 +141,13 @@ def caller_owns_retries(
     Tasks and other Runs cannot reset its measurement.
     """
     scope = _RetryOwner(
-        asyncio.current_task() if on_restart or on_packet or on_payload else None,
+        asyncio.current_task()
+        if on_restart or on_packet or on_payload or on_response_start
+        else None,
         on_restart,
         on_packet,
         on_payload,
+        on_response_start,
     )
     with _retry_owner.set(scope):
         try:
@@ -138,6 +155,7 @@ def caller_owns_retries(
         finally:
             scope.active = False
             scope.on_payload = None
+            scope.on_response_start = None
             scope.on_packet = None
             scope.on_restart = None
             scope.task = None

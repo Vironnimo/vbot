@@ -77,6 +77,11 @@ if TYPE_CHECKING:
 
 _LOGGER = get_logger("chat")
 
+# A restart loses every Responses socket at once. Four 19 MB histories
+# share about 13 seconds of upload at 48 Mbit/s, before compression.
+_RESUME_UPLOADS = 4
+_LARGE_IMAGE_UPLOAD = 4 * 1024 * 1024
+
 _PrepareAttempt = Callable[[], Awaitable[tuple[list[JsonObject], list[JsonObject], str | None]]]
 
 
@@ -158,9 +163,8 @@ class WireRequestRunner:
     stream (``ProviderStreamingUnsupportedError`` before any output) is asked
     for a completed response instead; no other path sends without streaming.
 
-    Stateless besides its injected dependencies: the resolved target, tools, and
-    Run travel through the arguments, and the loop's collaborators are reached
-    through the injected dependencies object.
+    Only the first large uploads after Auto-Resume share capacity across Runs.
+    The resolved target, tools and Run travel through the arguments.
     """
 
     def __init__(
@@ -169,6 +173,21 @@ class WireRequestRunner:
         dependencies: ChatLoopDependencies,
     ) -> None:
         self._dependencies = dependencies
+        self._resume_uploads = asyncio.BoundedSemaphore(_RESUME_UPLOADS)
+
+    async def _wait_for_resume_upload(self, run: Run, budget: RecoveryBudget, target: str) -> None:
+        # Waiting precedes the request timer and Usage. A retry still has
+        # to fit the recovery window opened by its first failure.
+        deadline = budget.deadline(target)
+        remaining = None if deadline is None else max(0.0, deadline - budget.clock())
+        run.waiting_for_resume_upload = self._resume_uploads.locked()
+        try:
+            async with asyncio.timeout(remaining):
+                await self._resume_uploads.acquire()
+        except TimeoutError as exc:
+            raise budget.exhausted() from exc
+        finally:
+            run.waiting_for_resume_upload = False
 
     async def send_assistant_request(
         self,
@@ -190,6 +209,7 @@ class WireRequestRunner:
         fast_mode: bool,
         public_model: str,
         request_context_usage: JsonObject,
+        image_base64_bytes: int = 0,
         provider_id: str = "",
         connection_id: str = "",
         recovery: RecoveryBudget | None = None,
@@ -301,9 +321,41 @@ class WireRequestRunner:
                 projected_masker = masker
             return messages, tools, call_id
 
+        budget = recovery if recovery is not None else RecoveryBudget()
+        refusal = budget.take_stream_refusal(response_model)
+        use_streaming = refusal is None and not (
+            isinstance(adapter, ProviderAdapter)
+            and adapter.wire.route_fact(model_id, "stream") == 1
+        )
+        learn_plain = refusal == "route"
+        pace_upload = (
+            image_base64_bytes >= _LARGE_IMAGE_UPLOAD
+            and run.auto_resume_of is not None
+            and run.iteration_count == 0
+            and chunk_timeout_seconds is not None
+            and isinstance(adapter, ProviderAdapter)
+            and adapter.reports_remote_upload_acceptance(model_id)
+        )
+        uploading = False
+        pending_wait: JsonObject | None = None
+
+        def publish_status(status: JsonObject) -> None:
+            nonlocal pending_wait
+            if status["state"] == "waiting" and pace_upload and use_streaming:
+                pending_wait = status
+                return
+            run.emit(PROVIDER_REQUEST_STATUS_EVENT, status)
+
         def retry_notice(notice: RetryNotice) -> None:
-            run.emit(
-                PROVIDER_REQUEST_STATUS_EVENT,
+            if (
+                not notice.waiting
+                and pace_upload
+                and use_streaming
+                and self._resume_uploads.locked()
+            ):
+                # Backoff ended, but the retry is still waiting locally.
+                run.emit(PROVIDER_REQUEST_STATUS_EVENT, {"state": "finished"})
+            publish_status(
                 {
                     "state": "retrying" if notice.waiting else "waiting",
                     "model": response_model,
@@ -311,7 +363,7 @@ class WireRequestRunner:
                     "max_attempts": notice.max_attempts,
                     "delay_seconds": notice.delay_seconds,
                     "error_kind": _exception_to_error_kind(notice.error),
-                },
+                }
             )
             if notice.waiting:
                 # Each attempt is DEBUG; the Run's terminal line reports the count.
@@ -328,21 +380,36 @@ class WireRequestRunner:
         # Publish the guard's projection while the Provider is working. Active
         # History reads and the live stream must describe the same request.
         run.terminal_payload_extras["context_usage"] = request_context_usage
-        run.emit(
-            PROVIDER_REQUEST_STATUS_EVENT,
-            {"state": "waiting", "model": response_model, "context_usage": request_context_usage},
+        publish_status(
+            {"state": "waiting", "model": response_model, "context_usage": request_context_usage}
         )
-        budget = recovery if recovery is not None else RecoveryBudget()
-        refusal = budget.take_stream_refusal(response_model)
-        use_streaming = refusal is None and not (
-            isinstance(adapter, ProviderAdapter)
-            and adapter.wire.route_fact(model_id, "stream") == 1
-        )
-        learn_plain = refusal == "route"
+
+        async def admit() -> bool:
+            nonlocal uploading, pending_wait
+            if pace_upload and use_streaming:
+                await self._wait_for_resume_upload(run, budget, response_model)
+                uploading = True
+                run.raise_if_cancelled()
+                if not budget.available(response_model):
+                    raise budget.exhausted() from budget.last_error
+            # A Steer that arrived during the wait must reach this request.
+            if before_request is not None and not await before_request():
+                return False
+            if pending_wait is not None:
+                run.emit(PROVIDER_REQUEST_STATUS_EVENT, pending_wait)
+                pending_wait = None
+            return True
+
+        def release_upload() -> None:
+            nonlocal uploading
+            if uploading:
+                uploading = False
+                self._resume_uploads.release()
+
         try:
             while True:
                 run.raise_if_cancelled()
-                if not await budget.begin(response_model, retry_notice, admit=before_request):
+                if not await budget.begin(response_model, retry_notice, admit=admit):
                     if not use_streaming:
                         budget.defer_plain_request(response_model, route_wide=learn_plain)
                     return None
@@ -360,7 +427,10 @@ class WireRequestRunner:
                     # recovery. Standalone Adapter consumers keep their retries.
                     timer = OutputTimer()
                     with caller_owns_retries(
-                        timer.request_sent, on_packet=timer.packet_received, on_payload=on_payload
+                        timer.request_sent,
+                        on_packet=timer.packet_received,
+                        on_payload=on_payload,
+                        on_response_start=release_upload if uploading else None,
                     ):
                         if use_streaming:
                             (
@@ -448,6 +518,9 @@ class WireRequestRunner:
                     if isinstance(exc, NetworkError):
                         raise budget.exhausted() from exc
                     raise
+                finally:
+                    # No response start on a failed attempt. Release before backoff.
+                    release_upload()
                 status = (
                     "cancelled"
                     if use_streaming and run.cancel_requested
@@ -486,6 +559,8 @@ class WireRequestRunner:
                     budget.complete(response_model)
                 return step
         finally:
+            # Admission can end before the attempt (Steer, refusal or cancellation).
+            release_upload()
             run.emit(PROVIDER_REQUEST_STATUS_EVENT, {"state": "finished"})
 
     async def _send_non_streaming_assistant_request(
