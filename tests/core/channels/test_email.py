@@ -521,7 +521,10 @@ async def test_html_form_values_reach_conversation_and_triggers_as_data(harness:
             '<input readonly value="/new">'
             f'<p>Boxes: <input type="number" readonly value="{number}"></p>'
             f'<p>Order: <input type="text" value="AT-{number}"></p>'
-            f"<p>Gates: <select disabled multiple>{options}</select></p>"
+            f"<p>Gates: <select disabled multiple><option hidden>Choose{options}</select></p>"
+            "<p>Teams: <select><optgroup hidden><option>secret<optgroup>"
+            "<option selected>Red<option>Blue</select></p>"
+            '<template><input value="secret"><select><option>secret</select></template>'
             '<input type="hidden" value="secret"><input type="password" value="secret">'
             '<input hidden value="secret"><input placeholder="secret">'
             '<div style="display:none"><input value="secret"></div>'
@@ -534,6 +537,7 @@ async def test_html_form_values_reach_conversation_and_triggers_as_data(harness:
         assert not trigger.text_cut and "secret" not in trigger.text
         assert harness.engine.inbound[-1][1] == f"Subject: Plan\n\n{trigger.text}"
         assert trigger.text.startswith("/new")
+        assert "Choose" not in trigger.text and "Teams: [x] Red; [ ] Blue" in trigger.text
         assert f"Boxes: {number}" in trigger.text and f"Order: AT-{number}" in trigger.text
         for label in ("North", "South", "West"):
             marker = "[x]" if label in (selected, "West") else "[ ]"
@@ -541,9 +545,13 @@ async def test_html_form_values_reach_conversation_and_triggers_as_data(harness:
 
 
 def test_html_mail_keeps_ordered_list_numbers() -> None:
-    html = '<ol reversed start="4"><li>A</li><li value="0">B</li><li>C</li></ol>'
+    html = (
+        '<ol reversed start="4"><li>A</li><li value="0">B</li><li>C</li></ol>'
+        '<ol reversed><li>A<ol reversed><li>X<li>Y</ol><li value="9">B<li>C</ol>'
+    )
     text = parse_mail(make_mail(html=html), fallback_message_id="unused").text
     assert "4. A\n0. B\n-1. C" in text
+    assert "3. A\n   2. X\n   1. Y\n9. B\n8. C" in text
 
 
 def test_html_mail_preserves_literal_markdown_in_a_code_block() -> None:

@@ -611,25 +611,23 @@ def _form_value(field: Tag) -> str:
         selected = selected[-1:]
     chosen = {id(option) for option in selected}
     labels: list[str] = []
-    # html.parser nests adjacent options when their optional end tags are
-    # omitted. Remove each inner option before reading the preceding label.
-    for option in reversed(options):
+    for option in options:
         if not _hidden_field(option):
             marker = "[x] " if id(option) in chosen else "[ ] "
             labels.append(marker + str(option.get("label") or option.get_text(" ", strip=True)))
-        option.extract()
-    return "; ".join(reversed(labels))
+    return "; ".join(labels)
 
 
 def _html_text(html: str) -> tuple[str, str | None]:
     """Return content and, when different, the text eligible for Commands."""
-    from bs4 import BeautifulSoup, Tag
+    from bs4 import Tag
 
-    from core.utils.html_lists import OrderedListConverter
+    from core.utils.html_lists import ListSoup, OrderedListConverter
 
-    soup = BeautifulSoup(html, "html.parser")
-    for tag in soup.find_all(["script", "style"]):
-        tag.decompose()
+    soup = ListSoup(html, "html.parser")
+    for tag in soup.find_all(["script", "style", "template"]):
+        if tag.parent is not None:
+            tag.decompose()
     for field in soup.find_all("input"):
         if (
             isinstance(field, Tag)

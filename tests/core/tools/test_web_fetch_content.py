@@ -152,8 +152,8 @@ async def test_page_facts_survive_main_content_selection(
     <article class="gdpr">GDPR fact</article>
     <ol start="3"><li>Install <pre><code class="language-sh">pip install useful
     echo `done`</code></pre>Then <b>start</b> it.<ul><li>Child A</li><li>Child B</li></ul></li></ol>
-    <ol start="4"><li>Base</li><li value="9">Jump<ol reversed><li>Two</li><li>One</li></ol></li>
-    <li>Continue</li></ol>
+    <ol start="4"><li>Base<li value="9">Jump<ol reversed><li>Two<li>One</ol><li>Continue</ol>
+    <ol reversed><li hidden>Unused<li>A<li>B<li>C</ol>
     <table><caption>Prices in EUR per month</caption><tr><th>Plan</th><th>Price</th></tr>
     <tr><td rowspan="2">Basic</td><td>12</td></tr><tr><td>15</td></tr></table>
     <p><label for="north">North gate</label><label for="south">South gate</label>
@@ -244,6 +244,7 @@ async def test_page_facts_survive_main_content_selection(
     assert "3." in main["content"] and "Then **start** it." in main["content"]
     for view in (main, page):
         assert "4. Base\n9. Jump\n   2. Two\n   1. One\n10. Continue" in view["content"]
+        assert "3. A\n2. B\n1. C" in view["content"]
         for address in (
             "plan,west.png",
             "plan.png?hall=A,East",
