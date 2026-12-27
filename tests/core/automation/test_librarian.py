@@ -399,13 +399,23 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
     partial = await harness.service.status("main")
     assert partial["last_pass"]["archived"] == 6 and partial["changes"] == []
     assert partial["last_pass"]["history_incomplete"] is True
+    for all_retained in (False, True):
+        overview = await harness.service.overview(all_retained=all_retained)
+        row = overview["passes"][0]
+        assert (row["archived"], row["history_incomplete"], row["counts_source"]) == (
+            6,
+            True,
+            "saved_pass",
+        )
     history_path.write_bytes(saved)
+    assert "history_incomplete" not in (await harness.service.overview())["passes"][0]
 
     # A reused revision number cannot turn Undo into a change to a person's pin.
     pin = next(row for row in harness.authoring.recorded_revisions(root) if row.kind == "pin")
     stale = harness.state()
     stale["last_pass"]["archived_revisions"][0] = pin.id
     harness.write_state("main", stale)
+    assert (await harness.service.overview())["passes"][0]["history_incomplete"]
     with pytest.raises(LibrarianStateError):
         await harness.service.undo("main", last_pass["started_at"])
     assert harness.authoring.records(root)["old-pinned"].pinned
