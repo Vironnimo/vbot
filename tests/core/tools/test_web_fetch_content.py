@@ -17,7 +17,7 @@ import pytest
 import core.tools.read_extract as read_extract_module
 from core.attachments import AttachmentTooLargeError
 from core.tools._public_http import PublicResponse
-from tests.core.tools.read_test_support import xlsx_bytes
+from tests.core.tools.read_test_support import docx_bytes, pdf_bytes, xlsx_bytes
 from tests.core.tools.web_fetch_test_support import (
     assert_failure_envelope,
     assert_success_envelope,
@@ -498,6 +498,40 @@ async def test_non_html_responses_become_text_or_a_binary_notice(
         # The address and extraction notices cannot establish a match in the document.
         found = await fetch(tmp_path, {"ref": data["ref"], "find": "example.com"})
         assert found["ok"] and "shown" not in found["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_document_search_and_continuations_keep_extraction_warnings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, programmatic: bool
+) -> None:
+    from pypdf import PdfWriter
+    from pypdf.generic import RectangleObject
+
+    writer = PdfWriter(clone_from=BytesIO(pdf_bytes(["North", "West"])))
+    writer.pages[0].cropbox = RectangleObject((20, 715, 590, 790))
+    pdf = BytesIO()
+    writer.write(pdf)
+    word = docx_bytes(
+        '<w:p><w:r><w:sym w:font="Unknown" w:char="F0A3"/><w:t> 8 mm</w:t></w:r></w:p>'
+    )
+    tool = web_fetch_registry()
+    context = replace(make_context(tmp_path), programmatic=programmatic)
+    for name, body, term, hit in (
+        ("label.pdf", pdf.getvalue(), "West", True),
+        ("limit.docx", word, "≤", False),
+    ):
+        _serve(monkeypatch, content_type="application/octet-stream", content=body)
+        fresh = assert_success_envelope(
+            await tool.dispatch(context, {"url": f"https://example.com/{name}", "find": term})
+        )
+        assert ("shown" in fresh) == hit
+        ref = fresh["ref"]
+        full = assert_success_envelope(await tool.dispatch(context, {"ref": ref}))
+        assert fresh["note"] == full["note"]
+        for args in ({"find": term}, {"find": [term, "absent"]}, {"offset": 1}):
+            saved = assert_success_envelope(await tool.dispatch(context, {"ref": ref, **args}))
+            assert saved["note"] == full["note"]
 
 
 @pytest.mark.asyncio

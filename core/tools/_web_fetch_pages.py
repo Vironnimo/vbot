@@ -44,7 +44,8 @@ _CATEGORY = "web_fetch"
 _RETENTION_HOURS = int(TEMPORARY_FILE_RETENTION[_CATEGORY].total_seconds() // 3600)
 _PARTIAL_WARNING = "Saved content is partial (2,000,000-character limit per view)."
 # Snapshot limitations worth repeating when a later part is read.
-_LASTING_WARNINGS = ("partial", "Service unavailable")
+_SERVICE_WARNING = "Service unavailable"
+_LASTING_WARNINGS = ("partial", _SERVICE_WARNING)
 # Characters a find passage shows before and after its match: a paragraph of
 # prose, or about eight lines before and twenty-five after in plain text and code,
 # where a match is mostly a name whose definition follows.
@@ -297,7 +298,11 @@ def _note(snapshot: dict[str, Any], *, first_read: bool, scope: str) -> str:
         elif warning.startswith("Embedded or interactive"):
             if first_read:
                 notes.append("Embedded or interactive content appears as labels or links.")
-        elif first_read or any(marker in warning for marker in _LASTING_WARNINGS):
+        elif (
+            first_read
+            or snapshot.get("source") == "document"
+            or any(marker in warning for marker in _LASTING_WARNINGS)
+        ):
             notes.append(warning)
     return " ".join(notes)
 
@@ -592,12 +597,15 @@ _SAVED_PART_NAMES = {
 
 
 def _is_cut(snapshot: dict[str, Any], text: str) -> bool:
-    """Whether a view holds only part of the page: cut at the saved limit, or taken
-    from HTML cut at its extraction limit."""
+    """Whether the search covers a limited extraction rather than the whole page."""
     warnings = snapshot.get("warnings", [])
     if _PARTIAL_WARNING in warnings and len(text) >= MAX_SAVED_CHARS:
         return True
-    return any("partial" in warning for warning in warnings if warning != _PARTIAL_WARNING)
+    return any(
+        snapshot.get("source") == "document" or "partial" in warning
+        for warning in warnings
+        if warning != _PARTIAL_WARNING and not warning.startswith(_SERVICE_WARNING)
+    )
 
 
 def _past_the_end(snapshot: dict[str, Any], scope: str, offset: int) -> str:
