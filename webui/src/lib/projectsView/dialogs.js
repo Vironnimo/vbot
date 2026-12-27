@@ -141,10 +141,10 @@ export function createProjectDialogs({
       // the new selection is ready, so typing cannot reach the old form.
       const loaded = await loadProjects();
       if (isActive()) {
-        // A failed list refresh does not undo a confirmed add. Use the
+        // A failed or partial list cannot disprove a confirmed add. Use the
         // mutation's record and scan, without claiming a complete list.
         if (
-          !loaded &&
+          (!loaded || state.projectsIncomplete) &&
           !state.projects.some((row) => row.project_id === project.project_id)
         ) {
           state.projects = [...state.projects, project];

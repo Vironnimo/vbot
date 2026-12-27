@@ -117,7 +117,11 @@
         } catch (error) {
           if (disposed) return;
           job.status = 'failed';
-          if (replaceExisting || job.decision?.operation === 'preview')
+          if (
+            replaceExisting ||
+            job.decision?.operation === 'preview' ||
+            error.details?.data?.reason === 'skill_source_changed'
+          )
             job.previewRequired = true;
           job.decision = null;
           job.error = error.message;

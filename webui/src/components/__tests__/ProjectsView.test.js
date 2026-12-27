@@ -262,12 +262,13 @@ describe('ProjectsView list and selection', () => {
   });
 
   it.each([
-    [false, false],
-    [true, false],
-    [false, true],
+    [false, 'complete'],
+    [true, 'complete'],
+    [false, 'failure'],
+    [false, 'partial'],
   ])(
-    'adds a project from the modal and reviews its team and report (SSH: %s, list failure: %s)',
-    async (useSsh, listFailure) => {
+    'adds a project from the modal and reviews its team and report (SSH: %s, list: %s)',
+    async (useSsh, list) => {
       const refreshed = Promise.withResolvers();
       listProjectsMock
         .mockResolvedValueOnce({ projects: [] })
@@ -351,7 +352,12 @@ describe('ProjectsView list and selection', () => {
 
       await waitForCondition(() => listProjectsMock.mock.calls.length === 2);
       expect(inputById('projects-add-display-name')?.disabled).toBe(true);
-      if (listFailure) refreshed.reject(new Error('list offline'));
+      if (list === 'failure') refreshed.reject(new Error('list offline'));
+      else if (list === 'partial')
+        refreshed.resolve({
+          projects: [project({ project_id: 'other', display_name: 'Other' })],
+          incomplete: true,
+        });
       else
         refreshed.resolve({
           projects: [project({ project_id: 'demo', display_name: 'My Repo' })],
@@ -363,7 +369,7 @@ describe('ProjectsView list and selection', () => {
       // Showing the added Project is a step to its place.
       expect(navigation.place).toEqual(['demo']);
       expect(document.body.textContent.includes('list offline')).toBe(
-        listFailure,
+        list === 'failure',
       );
       expect(addProjectMock).toHaveBeenCalledTimes(useSsh ? 2 : 1);
       // A non-clean report surfaces a collapsed summary at the top of the Team

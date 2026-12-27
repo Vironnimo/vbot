@@ -48,7 +48,7 @@ from core.skills import (
     SkillWriter,
     SkillWriteResult,
 )
-from core.skills.authoring import SkillSource
+from core.skills.authoring import SkillSource, SkillSourceChangedError
 from core.skills.policy import SkillPackageRef
 from core.statistics.skills import SkillActivationUse
 from core.utils.logging import get_logger
@@ -319,6 +319,10 @@ async def _skill_install(
         result = await _SKILL_READ_WORKERS.run(install)
     except AgentNotFoundError as error:
         raise RpcError(RPC_ERROR_AGENT_NOT_FOUND, str(error)) from error
+    except SkillSourceChangedError as error:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, str(error), data={"reason": "skill_source_changed"}
+        ) from error
     except (SkillAuthoringError, OSError) as error:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(error)) from error
     if result.operation in {"installed", "replaced", "unchanged"}:

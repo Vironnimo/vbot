@@ -91,13 +91,18 @@ describe('SessionAdvancedSettings', () => {
     button(t('sessions.rename')).click();
     flushSync();
     expect(input().hasAttribute('maxlength')).toBe(false);
-    input().value = 'A'.repeat(201);
-    input().dispatchEvent(new Event('input', { bubbles: true }));
-    button(t('common.save')).click();
-    flushSync();
-    expect(rpcMock).not.toHaveBeenCalled();
-    expect(input().getAttribute('aria-invalid')).toBe('true');
-    const title = '📗'.repeat(200);
+    for (const tooLong of [
+      'A'.repeat(201),
+      'A'.repeat(198) + '\ufeff\ufeffZ',
+    ]) {
+      input().value = tooLong;
+      input().dispatchEvent(new Event('input', { bubbles: true }));
+      button(t('common.save')).click();
+      flushSync();
+      expect(rpcMock).not.toHaveBeenCalled();
+      expect(input().getAttribute('aria-invalid')).toBe('true');
+    }
+    const title = '\u001c' + '📗'.repeat(200) + '\u0085';
     input().value = title;
     input().dispatchEvent(new Event('input', { bubbles: true }));
     input().dispatchEvent(

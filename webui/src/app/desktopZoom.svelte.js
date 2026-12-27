@@ -44,7 +44,9 @@ function wheelPixels(event) {
 }
 
 function wheelSteps(delta) {
-  const distance = Math.abs(delta);
+  // Fractional wheel packets can sum to just below an exact step boundary.
+  // Allow a billionth of a CSS pixel here, never once per packet.
+  const distance = Math.abs(delta) + 1e-9;
   return distance < WHEEL_STEP_DELTA
     ? 0
     : Math.max(1, Math.round(distance / WHEEL_NOTCH_PIXELS));
