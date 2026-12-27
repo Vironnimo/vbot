@@ -233,19 +233,20 @@ def test_query_dialects_search(tool: CalendarTool, call: dict[str, Any]) -> None
     assert "occurrences: 1" in text and "title: Dentist" in text
 
 
-@pytest.mark.parametrize("action", ["find_free", "freebusy"])
-def test_free_time_dialects_find_free_time(tool: CalendarTool, action: str) -> None:
-    text = tool.succeeded(
-        {
-            "action": action,
-            "timeMin": "2030-01-07T08:00",
-            "timeMax": "2030-01-07T10:00",
-            "duration": 30,
-            "attendees": "[]",
-        }
-    )
-
-    assert text.splitlines()[0] == "free: 1"
+@pytest.mark.parametrize(("action", "duration"), [("find_free", 246), ("freebusy", "4.1h")])
+def test_free_time_dialects_find_free_time(
+    tool: CalendarTool, action: str, duration: str | int
+) -> None:
+    call = {
+        "action": action,
+        "timeMin": "2030-01-07T08:00",
+        "timeMax": "2030-01-07T12:06",
+        "duration": duration,
+        "attendees": "[]",
+    }
+    assert tool.succeeded(call).splitlines()[0] == "free: 1"
+    assert tool.succeeded({**call, "timeMax": "2030-01-07T12:05"}).splitlines()[0] == "free: 0"
+    tool.refused({**call, "duration": "4.500000000000000001h"})
 
 
 @pytest.mark.parametrize(

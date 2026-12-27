@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+from fractions import Fraction
 from typing import Any
 
 from core.tools.call_syntax import is_placeholder, spelling
@@ -110,8 +111,8 @@ def duration_minutes(value: Any) -> int | None:
         return int(text) or None
     decimal = _DECIMAL_DURATION.match(text)
     if decimal is not None:
-        minutes = float(decimal.group(1)) * _UNIT_MINUTES[decimal.group(2)[0]]
-        return int(minutes) if minutes.is_integer() else None
+        minutes = Fraction(decimal.group(1)) * _UNIT_MINUTES[decimal.group(2)[0]]
+        return int(minutes) if minutes > 0 and minutes.is_integer() else None
     canonical = duration_text(text)
     return None if canonical is None else int(canonical[:-1]) * _UNIT_MINUTES[canonical[-1]]
 
