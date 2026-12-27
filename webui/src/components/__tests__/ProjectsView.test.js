@@ -261,9 +261,13 @@ describe('ProjectsView list and selection', () => {
     await waitForCondition(() => listedIds() === 'alpha,gamma,beta');
   });
 
-  it.each([false, true])(
-    'adds a project from the modal and reviews its team and report (SSH: %s)',
-    async (useSsh) => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+  ])(
+    'adds a project from the modal and reviews its team and report (SSH: %s, list failure: %s)',
+    async (useSsh, listFailure) => {
       const refreshed = Promise.withResolvers();
       listProjectsMock
         .mockResolvedValueOnce({ projects: [] })
@@ -347,15 +351,21 @@ describe('ProjectsView list and selection', () => {
 
       await waitForCondition(() => listProjectsMock.mock.calls.length === 2);
       expect(inputById('projects-add-display-name')?.disabled).toBe(true);
-      refreshed.resolve({
-        projects: [project({ project_id: 'demo', display_name: 'My Repo' })],
-      });
+      if (listFailure) refreshed.reject(new Error('list offline'));
+      else
+        refreshed.resolve({
+          projects: [project({ project_id: 'demo', display_name: 'My Repo' })],
+        });
       await waitForCondition(() =>
         document.body.textContent.includes('Builder'),
       );
       expect(inputById('projects-add-display-name')).toBeNull();
       // Showing the added Project is a step to its place.
       expect(navigation.place).toEqual(['demo']);
+      expect(document.body.textContent.includes('list offline')).toBe(
+        listFailure,
+      );
+      expect(addProjectMock).toHaveBeenCalledTimes(useSsh ? 2 : 1);
       // A non-clean report surfaces a collapsed summary at the top of the Team
       // section; the findings themselves stay hidden until expanded.
       expect(document.body.textContent).toContain(
@@ -1848,7 +1858,7 @@ describe('ProjectsView Skill whitelist', () => {
   });
 
   it('re-scans Team and Skills through the single repository action', async () => {
-    const record = serveProject({}, { skills: [] });
+    const record = serveProject({}, { skills: ['alpha', 'bravo'] });
     view.mount();
 
     await waitForCondition(() => showProjectMock.mock.calls.length === 1);
@@ -1856,6 +1866,13 @@ describe('ProjectsView Skill whitelist', () => {
       () => !buttonByTestId('project-repository-rescan').disabled,
     );
     const source = { id: 'claude.agents', enabled: true };
+    const filter = document.querySelector(
+      '.skills-selection input[type="search"]',
+    );
+    filter.value = 'alpha';
+    filter.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(toggleByAriaLabel('Toggle skill bravo')).toBeFalsy();
     showProjectMock.mockResolvedValue({
       project: {
         ...record,
@@ -1863,6 +1880,7 @@ describe('ProjectsView Skill whitelist', () => {
         instruction_status: { main_file: 'CLAUDE.md', missing: [] },
       },
       scan: cleanScan({
+        skills: ['bravo'],
         sources: [
           {
             ...source,
@@ -1881,6 +1899,13 @@ describe('ProjectsView Skill whitelist', () => {
       document.querySelector('.projects-team-member'),
     );
     expect(showProjectMock).toHaveBeenCalledTimes(2);
+    expect(filter.isConnected).toBe(true);
+    expect(filter.value).toBe('alpha');
+    filter.value = '';
+    filter.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(toggleByAriaLabel('Toggle skill bravo')).toBeTruthy();
+    expect(setProjectMock).not.toHaveBeenCalled();
     expect(toggleByAriaLabel('Toggle Claude Code')).toBeTruthy();
     expect(
       document.querySelector('[data-testid="project-main-instruction-file"]')
