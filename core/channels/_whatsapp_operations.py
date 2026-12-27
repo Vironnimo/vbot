@@ -50,9 +50,6 @@ class WhatsAppSetup:
                 await install_bridge(self._channel_root / channel_id)
                 self._states[channel_id] = {"setup": "ready", "error": None}
                 _LOGGER.info("WhatsApp support installed (channel=%s)", channel_id)
-            except asyncio.CancelledError:
-                self._states[channel_id] = {"setup": "cancelled", "error": None}
-                raise
             except Exception as error:
                 reason = str(error) if isinstance(error, ChannelError) else "WhatsApp setup failed"
                 self._states[channel_id] = {"setup": "failed", "error": reason}
@@ -61,11 +58,17 @@ class WhatsAppSetup:
         self.tasks[channel_id] = asyncio.create_task(install(), name=f"channel:{channel_id}:setup")
 
     def status(self, channel_id: str) -> dict[str, Any]:
+        # Cancellation can precede the first instruction of install(). Only the
+        # current task can determine that outcome, including after a restart.
+        task = self.tasks.get(channel_id)
+        if task is not None and task.cancelled():
+            return {"setup": "cancelled", "error": None}
         return self._states.get(channel_id, {})
 
     def activities(self) -> list[dict[str, Any]]:
         activities: list[dict[str, Any]] = []
-        for channel_id, setup in self._states.items():
+        for channel_id in self._states:
+            setup = self.status(channel_id)
             if setup.get("setup") == "installing":
                 activities.append({"channel_id": channel_id, "state": "running"})
             elif setup.get("setup") == "ready":
