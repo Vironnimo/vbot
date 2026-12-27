@@ -422,8 +422,9 @@ def test_history_prints_window_health_or_metric_series(
     ((method, params),) = rpc.calls
     assert method == "performance.history"
     assert params["names"] == names and params["limit"] == 2016
-    since_age = datetime.now(UTC) - datetime.fromisoformat(params["since"])
-    assert timedelta(hours=6) <= since_age < timedelta(hours=6, minutes=1)
+    until = datetime.fromisoformat(params["until"])
+    assert until - datetime.fromisoformat(params["since"]) == timedelta(hours=6)
+    assert timedelta(0) <= datetime.now(UTC) - until < timedelta(minutes=1)
     lines = out.splitlines()
     assert lines[0].startswith("performance history: 1 windows of 600 s, oldest first")
     assert lines[1:] == [STARTED_LINE, *expected]
@@ -530,6 +531,11 @@ def test_history_distinguishes_offsets_during_clock_change_and_dates_at_midnight
                     "started_at": "2026-10-25T22:55:00+00:00",
                     "ended_at": "2026-10-25T23:05:00+00:00",
                 },
+                {
+                    **HISTORY_WINDOW,
+                    "started_at": "2026-10-26T11:00:00.250000+00:00",
+                    "ended_at": "2026-10-26T11:00:42+00:00",
+                },
             ],
         },
     )
@@ -539,6 +545,7 @@ def test_history_distinguishes_offsets_during_clock_change_and_dates_at_midnight
     assert code == 0
     assert "2026-10-25 02:55+02:00 to 02:05+01:00" in out
     assert "2026-10-25 23:55+01:00 to 2026-10-26 00:05+01:00" in out
+    assert "2026-10-26 12:00:00.250000+01:00 to 12:00:42+01:00" in out
 
     class BerlinLocalTime(datetime):
         @override
