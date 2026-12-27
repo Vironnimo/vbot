@@ -258,6 +258,10 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | Session delete `--yes`: `Omit for ordinary archiving` | Removes an unnecessary confirmation call; the existing archive result supplies the restore command. |
 | Task Model schema failure: `The server response did not include Task Model option types.` | Without the declared types, a select value such as `2` can be misread as a number and saved incorrectly. |
 | Task Model schema failure: `Nothing was changed.` | Schema lookup now fails before the write instead of silently falling back to guessed JSON types. |
+| `Duplicate option ...` | Names the repeated option or JSON path without echoing either value. |
+| Duplicate option: `Nothing was changed.` | Distinguishes a local refusal from a partially applied binding. |
+| `Specify each option only once.` | Reordering repeated pairs or JSON keys cannot resolve the ambiguity. |
+| `Option value is not valid JSON: ...` / `--options is not valid JSON: ...` | Identifies the invalid value source before sending a lossy or unencodable request. |
 | Archive recovery: `restart that server on its own computer` | An unqualified local restart command after a remote failure targets the wrong installation. Concrete inspection and purge commands retain the resolved target instead. |
 | Extension document-file error: `name a UTF-8 file or a UTF-16 file with BOM, or - to read standard input` | Names the shared content decoder's supported file formats without repeating an input value that may contain credentials. |
 | SKILL.md task rows for Session settings, Computer access and sending a message with Model options | A change to a Session's Computers needs the user's Session controls. Other settings can change without submitting work. |

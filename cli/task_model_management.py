@@ -8,13 +8,14 @@ from typing import Any
 
 from cli._pagination import list_result
 from cli._recovery import format_command, target_options
-from cli.config_management import coerce_config_value
+from cli.config_management import parse_setting_value
 from cli.formatting import bool_text as _bool_text
 from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
+from core.config_validation import JsonConfigValidationError
 
 
 def task_model_list(instance: ServerInstance) -> CommandResult:
@@ -233,15 +234,9 @@ def task_model_set(
 
     binding: dict[str, Any] = {"target": target}
     if options_json is not None:
-        try:
-            options = json.loads(options_json)
-        except json.JSONDecodeError as exc:
-            return CommandResult(
-                ok=False,
-                message=f"--options is not valid JSON: {exc}",
-                instance=instance,
-                refused=True,
-            )
+        options = _option_json(instance, options_json, allow_text=False)
+        if isinstance(options, CommandResult):
+            return options
         if not isinstance(options, dict):
             return CommandResult(
                 ok=False, message="--options must be a JSON object", instance=instance, refused=True
@@ -255,13 +250,11 @@ def task_model_set(
         for pair in option_pairs:
             name, raw_value = pair
             if name in options:
-                return CommandResult(
-                    ok=False,
-                    message=f"--option was provided more than once for {name!r}",
-                    instance=instance,
-                    refused=True,
-                )
-            options[name] = _option_value(field_types.get(name), raw_value)
+                return _duplicate_option(instance, name)
+            value = _option_value(instance, field_types.get(name), raw_value)
+            if isinstance(value, CommandResult):
+                return value
+            options[name] = value
         binding["options"] = options
 
     payload = _rpc_call(instance, "task_model.update", {"model_tasks": {task_type: binding}})
@@ -281,11 +274,10 @@ def task_model_set_option(
     field_types = _option_field_types(instance, task_type, None)
     if isinstance(field_types, CommandResult):
         return field_types
-    return _patch_task_model_options(
-        instance,
-        task_type,
-        set_values={name: _option_value(field_types.get(name), raw_value)},
-    )
+    value = _option_value(instance, field_types.get(name), raw_value)
+    if isinstance(value, CommandResult):
+        return value
+    return _patch_task_model_options(instance, task_type, set_values={name: value})
 
 
 def task_model_unset_option(
@@ -343,7 +335,31 @@ def _option_field_types(
     }
 
 
-def _option_value(field_type: str | None, raw_value: str) -> Any:
+def _duplicate_option(instance: ServerInstance, name: str) -> CommandResult:
+    return CommandResult(
+        ok=False,
+        message=f"Duplicate option {name!r}. Nothing was changed. Specify each option only once.",
+        instance=instance,
+        refused=True,
+    )
+
+
+def _option_json(instance: ServerInstance, raw: str, *, allow_text: bool) -> Any:
+    try:
+        return parse_setting_value(raw, allow_text=allow_text)
+    except JsonConfigValidationError as exc:
+        return _duplicate_option(instance, exc.diagnostics[0].path)
+    except (ValueError, RecursionError) as exc:
+        source = "Option value" if allow_text else "--options"
+        return CommandResult(
+            ok=False,
+            message=f"{source} is not valid JSON: {exc}",
+            instance=instance,
+            refused=True,
+        )
+
+
+def _option_value(instance: ServerInstance, field_type: str | None, raw_value: str) -> Any:
     """Read a CLI option value as the type its Settings field declares.
 
     Choice and text fields keep the text as written, so a duration choice
@@ -355,7 +371,7 @@ def _option_value(field_type: str | None, raw_value: str) -> Any:
         return raw_value
     if field_type == "boolean":
         return _BOOLEAN_WORDS.get(raw_value.strip().lower(), raw_value)
-    return coerce_config_value(raw_value)
+    return _option_json(instance, raw_value, allow_text=True)
 
 
 def _patch_task_model_options(

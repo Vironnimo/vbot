@@ -274,6 +274,30 @@ def test_task_model_set_rejects_options_that_are_not_a_json_object(
     assert rpc.calls == []
 
 
+@pytest.mark.parametrize(
+    ("args", "stdin"),
+    [
+        (("set", TTS_TARGET, "--options", '{"voice":"Harper","voice":"Klaus"}'), None),
+        (("set", TTS_TARGET, "--options-stdin"), r'{"voice":"Klaus","vo\u0069ce":"Harper"}'),
+        (("set", TTS_TARGET, "--option", "voice", "Harper", "--option", "voice", "Klaus"), None),
+        (("set-option", "extra_options", '{"voice":1,"voice":2}'), None),
+    ],
+)
+def test_task_model_duplicate_options_never_reach_a_write(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    monkeypatch: pytest.MonkeyPatch,
+    args: tuple[str, ...],
+    stdin: str | None,
+) -> None:
+    if stdin is not None:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    rpc.reply("task_model.options", _OPTION_SCHEMA)
+    code, out, _err = run_cli("task-model", args[0], "text_to_speech", *args[1:])
+    assert code == 2 and "voice" in out
+    assert all(method == "task_model.options" for method, _ in rpc.calls)
+
+
 def test_task_model_clear_saves_an_empty_target(rpc: FakeRpc, run_cli: RunCli) -> None:
     rpc.reply("task_model.update", {"model_tasks": {}})
 
