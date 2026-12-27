@@ -609,8 +609,9 @@ def test_run_button_origin_uses_the_verified_bot_and_survives_an_additive_upgrad
         old.database.write(
             lambda connection: connection.execute(
                 "INSERT INTO channel_run_buttons "
-                "(channel_id, binding_id, platform_target, origin_session_id, button_data_json, "
-                "created_at) VALUES ('tg', 'legacy', '-100', 'origin', ?, ?)",
+                "(channel_id, binding_id, platform_target, thread_id, origin_session_id, "
+                "button_data_json, created_at) "
+                "VALUES ('tg', 'legacy', '-100', '1', 'origin', ?, ?)",
                 ('["run:yes", "run:no"]', legacy.created_at),
             )
         )
@@ -626,9 +627,17 @@ def test_run_button_origin_uses_the_verified_bot_and_survives_an_additive_upgrad
         origin_agent_identity="reporter-created",
     )
     try:
+        for chat, topic in (("-200", None), ("-100", "7")):
+            assert (
+                current.claim_run_button_binding(
+                    "tg", "legacy", platform_target=chat, thread_id=topic
+                ).status
+                == "target_mismatch"
+            )
         legacy_claim = current.claim_run_button_binding(
             "tg", "legacy", platform_target="-100", thread_id=None
         )
+        assert legacy_claim.status == "claimed"
         assert legacy_claim.binding == replace(legacy, consumed=True)
         current.save_run_button_binding("tg", binding)
     finally:
@@ -636,6 +645,12 @@ def test_run_button_origin_uses_the_verified_bot_and_survives_an_additive_upgrad
 
     reopened = _open(tmp_path)
     try:
+        assert (
+            reopened.claim_run_button_binding(
+                "tg", "legacy", platform_target="-100", thread_id=None
+            ).status
+            == "consumed"
+        )
 
         def claim(bot_id: int | None) -> RunButtonClaim:
             return reopened.claim_run_button_binding(
@@ -679,6 +694,11 @@ def test_run_button_claims_check_target_and_thread_and_can_be_restored(
     store.discard_run_button_binding("tg", "binding")
     assert claim("-100", "7") == "missing"
     assert store.restore_run_button_binding("tg", "binding") is False
+
+    store.save_run_button_binding("tg", replace(_binding(thread_id="1"), platform_target="100"))
+    assert claim("100", None) == "target_mismatch"
+    assert claim("100", "1") == "claimed"
+    store.discard_run_button_binding("tg", "binding")
 
     # SQLite's permissive numeric casts and other platforms' textual IDs
     # must never authorize a callback for a different stored destination.

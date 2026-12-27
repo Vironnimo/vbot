@@ -177,7 +177,9 @@ class ConversationOrigins:
                     conversation.chat_id,
                     _QueuedInternalPrompt(
                         conversation=conversation,
-                        prompt=_format_interaction_note(conversation, restored_event),
+                        prompt=_format_interaction_note(
+                            conversation, restored_event, wire_event=event
+                        ),
                         route=live_route,
                         binding_id=claim.binding.id,
                         retry_keyboard=_interaction_retry_keyboard(event),

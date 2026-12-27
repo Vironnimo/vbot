@@ -381,6 +381,7 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
     bot.get_file.return_value = quoted_file
     quoted_photo = SimpleNamespace(
         from_user=SimpleNamespace(id=77, full_name="Juan", username="juan"),
+        sender_chat=SimpleNamespace(id=-123, title="News") if structured else None,
         text="Red or Blue" if caption is None else None,
         caption=caption,
         photo=photo("juan-1") if caption else None,
@@ -426,9 +427,10 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
         bot.get_file.assert_not_awaited()
     assert trigger.await_args is not None
     blocks = trigger.await_args.args[1]
+    author = "News|-123" if structured else "Juan|77"
     assert blocks[:2] == [
         TextBlock(type="text", text=question),
-        TextBlock(type="text", text="[quoted-message] [Juan|77|member]:"),
+        TextBlock(type="text", text=f"[quoted-message] [{author}|member]:"),
     ]
     if selection:
         assert f'"{selection}"' in blocks[2].text
@@ -544,6 +546,90 @@ async def test_an_album_becomes_one_run_once_its_items_stop_arriving(
         id="50", display_name="Alice Example"
     )
     await adapter.stop()
+
+
+@pytest.mark.parametrize(
+    ("mode", "addressed_item", "intervening_text"),
+    [
+        ("mention", "right", False),
+        ("mention", "left", False),
+        ("all", None, False),
+        ("all", None, True),
+    ],
+)
+async def test_another_topics_photo_waits_for_the_complete_album(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    addressed_item: str | None,
+    intervening_text: bool,
+) -> None:
+    clock = ManualClock()
+    trigger = AsyncMock(
+        side_effect=lambda *_args, **_kwargs: make_completed_run(
+            output_text="ok", session_id=_GROUP_SESSION
+        )
+    )
+    adapter, _, _, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[-10001],
+        response_mode=mode,
+        bot_username="MyBot",
+        bot_id=999,
+        clock=clock,
+        trigger_run=trigger,
+        attachment_store=AttachmentStore(tmp_path),
+    )
+    bot.get_file.side_effect = [telegram_file(PNG_BYTES + bytes([i])) for i in range(3)]
+
+    async def send(name: str, topic: int, message_id: int) -> None:
+        update = make_media_update(
+            chat_id=-10001,
+            message_id=message_id,
+            is_topic_message=True,
+            media_group_id="pair" if topic == 11 else None,
+            photo=photo(name),
+            caption="@MyBot compare" if name == addressed_item else None,
+        )
+        update.effective_message.message_thread_id = topic
+        await adapter._handle_inbound_media(update, None)
+
+    try:
+        await send("left", 11, 1)
+        await clock.advance(0.05)
+        if intervening_text:
+            await adapter._handle_inbound_message(
+                make_update(
+                    chat_id=-10001,
+                    message_id=2,
+                    text="separate",
+                    is_topic_message=True,
+                    message_thread_id=22,
+                ),
+                None,
+            )
+        await send("other", 22, 3)
+        await clock.advance(0.05)
+        await send("right", 11, 4)
+        await clock.advance(_ALBUM_WINDOW - 0.05)
+        bot.get_file.assert_not_awaited()
+        await clock.advance(0.1)
+        await drain_chat_queue(adapter, -10001)
+        turns = [
+            body
+            if isinstance(body, str)
+            else [part.filename for part in body if isinstance(part, MediaBlock)]
+            for body in _run_contents(trigger)
+        ]
+        assert turns == [
+            ["telegram-photo-left.jpg", "telegram-photo-right.jpg"],
+            *(["separate"] if intervening_text else []),
+            *([["telegram-photo-other.jpg"]] if mode == "all" else []),
+        ]
+        assert all(call.args[2] == _GROUP_SESSION for call in trigger.await_args_list)
+    finally:
+        await adapter.stop()
 
 
 @pytest.mark.parametrize("release", ["command", "stop", "timer"])

@@ -75,6 +75,43 @@ async def test_whatsapp_setup_is_idempotent_and_shutdown_cancels_install(
     assert service.setup_activities() == []
 
 
+@pytest.mark.parametrize("shutdown", ["stop", "aclose"])
+async def test_cancelled_setup_before_first_step_does_not_block_pairing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shutdown: str
+) -> None:
+    service, start_adapter = await whatsapp_service(tmp_path, monkeypatch)
+    install = AsyncMock()
+    monkeypatch.setattr("core.channels._whatsapp_setup.install_bridge", install)
+    monkeypatch.setattr("core.channels._whatsapp_setup.bridge_ready", lambda _: True)
+    start = service._whatsapp.start
+    closing: asyncio.Task[None] | None = None
+
+    def schedule_shutdown(channel_id: str) -> None:
+        nonlocal closing
+        # Queue shutdown immediately ahead of the installer's first step.
+        if shutdown == "stop":
+            asyncio.get_running_loop().call_soon(service.stop)
+        else:
+            closing = asyncio.create_task(service.aclose())
+        start(channel_id)
+
+    monkeypatch.setattr(service._whatsapp, "start", schedule_shutdown)
+    try:
+        await service.setup_whatsapp("wa")
+        if closing is not None:
+            await closing
+        with pytest.raises(asyncio.CancelledError):
+            await service._whatsapp.tasks["wa"]
+        install.assert_not_awaited()
+        service.start()
+        assert service.setup_activities() == []
+        assert (await service.whatsapp_status("wa"))["setup"] == "cancelled"
+        await service.pair_whatsapp("wa")
+        start_adapter.assert_called_once()
+    finally:
+        await service.aclose()
+
+
 async def test_failed_whatsapp_setup_is_background_activity_until_the_channel_goes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -20,15 +20,15 @@ def _normalize_legacy_telegram_bindings(
     binding_ids: set[str] | None = None,
     old_target: str | None = None,
 ) -> None:
-    """Repair old decimal spellings only where a Telegram binding is about to be used."""
+    """Repair old Telegram targets only where a binding is about to be used."""
     query = (
         "SELECT binding_id, platform_target, thread_id FROM channel_run_buttons "
         "JOIN channels USING (channel_id) WHERE channel_id = ? AND platform = 'telegram' "
         "AND (platform_target != CAST(CAST(platform_target AS INTEGER) AS TEXT) "
-        "OR thread_id != CAST(CAST(thread_id AS INTEGER) AS TEXT))"
+        "OR thread_id != CAST(CAST(thread_id AS INTEGER) AS TEXT) OR thread_id = '1')"
     )
-    # CAST only screens candidates. The platform parser decides identity;
-    # SQLite alone would accept malformed values such as '7not-a-topic'.
+    # Topic 1 can mean General even in canonical decimal spelling. Only the
+    # platform parser decides identity; SQLite also accepts '7not-a-topic'.
     args = [channel_id]
     if binding_ids is not None:
         query += " AND binding_id IN (SELECT value FROM json_each(?))"

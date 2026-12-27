@@ -49,7 +49,12 @@ def _format_observed_message(conversation: ConversationFacts, text: str) -> str:
     return f"{CHANNEL_MESSAGE_NOTE_PREFIX}[{display_name}|{sender_id}|{role}]: {text}"
 
 
-def _format_interaction_note(conversation: ConversationFacts, event: InteractionEvent) -> str:
+def _format_interaction_note(
+    conversation: ConversationFacts,
+    event: InteractionEvent,
+    *,
+    wire_event: InteractionEvent | None = None,
+) -> str:
     """Render the neutral kernel note for a run-triggering button tap.
 
     Without a checklist it calls out the tapped button and lists every current
@@ -65,7 +70,9 @@ def _format_interaction_note(conversation: ConversationFacts, event: Interaction
         lines = [
             "A button on your message was tapped.",
             "Tapped button: "
-            + _quote_interaction_data(label=_tapped_button_label(event), data=event.data),
+            + _quote_interaction_data(
+                label=_tapped_button_label(wire_event or event) or event.data, data=event.data
+            ),
         ]
     if conversation.kind == "group":
         lines.append(
@@ -151,13 +158,13 @@ def _restore_bound_interaction_event(
     )
 
 
-def _tapped_button_label(event: InteractionEvent) -> str:
-    """The label of the button whose data was tapped, or the raw data as fallback."""
+def _tapped_button_label(event: InteractionEvent) -> str | None:
+    """Match the wire callback before identical public payloads lose their indices."""
     for row in event.buttons:
         for button in row:
             if button.data == event.data:
                 return button.label
-    return event.data
+    return None
 
 
 def _interaction_retry_keyboard(event: InteractionEvent) -> dict[str, Any]:

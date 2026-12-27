@@ -344,6 +344,40 @@ async def test_a_submitted_checklist_reports_only_the_items_changed_since_sendin
     assert not any("chk:" in line or done in line for line in note_lines)
 
 
+async def test_bound_tap_distinguishes_labels_with_identical_public_data(tmp_path: Path) -> None:
+    storage = channel_state(tmp_path)
+    trigger = AsyncMock(return_value=make_completed_run(output_text="ok", session_id="origin"))
+    engine, sessions, _, _ = make_engine(
+        tmp_path, trigger_run=trigger, run_button_binding_registry=storage
+    )
+    sessions.create("assistant", session_id="origin")
+    storage.save_run_button_binding(
+        "tg-assistant",
+        RunButtonBinding(
+            id="route",
+            platform_target="12345",
+            thread_id=None,
+            origin_session_id="origin",
+            original_button_data=("run:choose", "run:choose"),
+            created_at=utc_now_timestamp(),
+        ),
+    )
+    north = InteractionButton(label="North", data=bound_run_callback_data("route", 0))
+    south = InteractionButton(label="South", data=bound_run_callback_data("route", 1))
+    event = _tap_event(south.data, (north,), (south,))
+    try:
+        assert await engine.trigger_interaction_reply(make_conversation(), event) == "enqueued"
+        await drain(engine, 12345)
+        assert trigger.await_args is not None
+        note = trigger.await_args.args[1]
+        records = [json.loads(line[line.index("{") :]) for line in note.splitlines() if "{" in line]
+        assert records == [
+            {"label": label, "data": "run:choose"} for label in ("South", "North", "South")
+        ]
+    finally:
+        await engine.stop()
+
+
 async def test_bound_tap_repoints_conversation_and_orders_followup_in_origin_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

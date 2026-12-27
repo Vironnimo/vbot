@@ -292,15 +292,13 @@ def _telegram_attachment(message: Any) -> tuple[object, str] | None:
 
 
 def _telegram_message_author(message: Any) -> tuple[str, str | None] | None:
-    user = getattr(message, "from_user", None)
-    user_id = getattr(user, "id", None)
-    if _is_integer(user_id):
-        return str(user_id), _user_display_name(user)
-
+    # When a chat speaks, Telegram can include a shared compatibility user.
     sender_chat = getattr(message, "sender_chat", None)
     sender_chat_id = getattr(sender_chat, "id", None)
     if not _is_integer(sender_chat_id):
-        return None
+        user = getattr(message, "from_user", None)
+        user_id = getattr(user, "id", None)
+        return (str(user_id), _user_display_name(user)) if _is_integer(user_id) else None
     display_name = next(
         (
             value.strip()

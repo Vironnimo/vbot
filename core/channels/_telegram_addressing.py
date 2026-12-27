@@ -18,6 +18,7 @@ from ._telegram_messages import (
     _is_integer,
     _parse_message_id,
     _telegram_bot_display_name,
+    _telegram_message_author,
     _telegram_message_id,
     _user_display_name,
     telegram_binding_target,
@@ -25,6 +26,7 @@ from ._telegram_messages import (
 from ._telegram_setup_api import TelegramBotInfo
 
 _LOGGER = get_logger("channels.telegram")
+_EMAIL_TOKEN = re.compile(r"(?<![\w.+-])\w[\w.+-]*@[\w.-]+")
 
 
 class TelegramAddressing:
@@ -71,6 +73,11 @@ class TelegramAddressing:
         for attribute_name in ("text", "caption"):
             value = getattr(message, attribute_name, None)
             if isinstance(value, str):
+                if attribute_name == "text" and self.strip_bot_command_suffix(value) != value:
+                    return True
+                # An address can contain both @username and a visible name.
+                # Mask only for this check, not for the turn or configured aliases.
+                value = _EMAIL_TOKEN.sub("\0", value)
                 for pattern in self._bot_address_patterns:
                     if pattern.search(value):
                         return True
@@ -82,9 +89,8 @@ class TelegramAddressing:
         replied_message = getattr(message, "reply_to_message", None)
         if replied_message is None:
             return False
-        replied_user = getattr(replied_message, "from_user", None)
-        replied_user_id = getattr(replied_user, "id", None)
-        return _is_integer(replied_user_id) and replied_user_id == self.bot_id
+        author = _telegram_message_author(replied_message)
+        return author is not None and author[0] == str(self.bot_id)
 
     def strip_bot_command_suffix(self, text: str) -> str:
         # Telegram group clients send commands as `/cmd@botusername`. Strip the suffix
@@ -106,13 +112,27 @@ class TelegramAddressing:
         message = getattr(update, "effective_message", None)
         chat = getattr(update, "effective_chat", None)
         user = getattr(update, "effective_user", None)
-        if message is None or chat is None or user is None:
+        if message is None or chat is None:
             return None
 
         chat_id = getattr(chat, "id", None)
-        user_id = getattr(user, "id", None)
-        if not (_is_integer(chat_id) and _is_integer(user_id)):
+        if not _is_integer(chat_id):
             return None
+        # For a callback the message belongs to the bot, not to the tapper.
+        if (
+            chat_id < 0
+            and getattr(update, "callback_query", None) is None
+            and getattr(message, "sender_chat", None) is not None
+        ):
+            author = _telegram_message_author(message)
+            if author is None:
+                return None
+            user_id, display_name = author
+        else:
+            raw_user_id = getattr(user, "id", None)
+            if not _is_integer(raw_user_id):
+                return None
+            user_id, display_name = str(raw_user_id), _user_display_name(user)
 
         # message_thread_id is only a topic when is_topic_message is set: in non-forum
         # supergroups Telegram also fills it for plain reply threads, and sending a
@@ -126,12 +146,12 @@ class TelegramAddressing:
             platform=self.platform,
             channel_id=self._channel_id,
             chat_id=str(chat_id),
-            user_id=str(user_id),
+            user_id=user_id,
             access_scope_id=str(chat_id) if chat_id < 0 else None,
             thread_id=thread_id,
             # Telegram group chats are identified by negative chat ids.
             kind="group" if chat_id < 0 else "direct",
-            user_display_name=_user_display_name(user),
+            user_display_name=display_name,
             message_id=_telegram_message_id(message),
             mentioned_bot=self._mentions_bot(message),
             is_reply_to_bot=self._is_reply_to_bot(message),
