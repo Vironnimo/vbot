@@ -495,6 +495,13 @@ def test_the_next_open_completes_only_pending_evidence_matching_the_installed_fi
     assert pending["verification"] == "pending"
     assert pending["recovered_at"] is None
     assert (Path(pending["quarantine"]) / "notes.db").read_bytes() == b"damaged"
+    for acknowledged in (False, True):
+        if acknowledged:
+            assert acknowledge_incident(data_dir, pending["incident_id"])
+            pending["acknowledged"] = True
+        status = data_store_status(data_dir)
+        assert status["state"] == "degraded" and status["pending_restores"] == ["notes"]
+        assert status["incidents"] == ([] if acknowledged else [pending])
     # A newer vBot may have added fields meanwhile; they never block completion.
     pending["operator_note"] = {"source": "newer vBot"}
     pending["possible_loss_interval"]["confidence"] = "exact"
@@ -505,6 +512,7 @@ def test_the_next_open_completes_only_pending_evidence_matching_the_installed_fi
         raw_execute(notes_spec(data_dir).path, "INSERT INTO notes (body) VALUES ('later')")
         assert stored_bodies(notes_spec(data_dir)) == ["one", "two", "later"]
         assert read_incident(data_dir, "notes") == pending
+        assert data_store_status(data_dir)["pending_restores"] == ["notes"]
         return
 
     # The installed newest copy is confirmed; an older snapshot is never tried.
@@ -516,6 +524,8 @@ def test_the_next_open_completes_only_pending_evidence_matching_the_installed_fi
     completed = read_incident(data_dir, "notes")
     assert completed is not None
     assert completed["verification"] == "ok"
+    assert "pending_restores" not in data_store_status(data_dir)
+    assert active_incidents(data_dir) == [completed]
     for kept in ("incident_id", "quarantine", "possible_loss_interval", "operator_note"):
         assert completed[kept] == pending[kept], kept
     assert acknowledge_incident(data_dir, completed["incident_id"]) is True
@@ -604,6 +614,42 @@ def test_a_staging_failure_stops_the_candidate_fallback(
     assert path.read_bytes() == b"damaged"
     assert not quarantine_root(data_dir).exists()
     assert read_incident(data_dir, "notes") is None
+
+
+@pytest.mark.parametrize("damage", ["json", "permission"])
+def test_unreadable_incident_does_not_hide_or_block_other_notices(
+    data_dir: Path,
+    damage: str,
+    deny_access: Callable[[Path], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reports = [
+        write_incident(
+            data_dir,
+            name,
+            cause="test",
+            quarantine_path=None,
+            restored_snapshot_id="saved",
+            restored_snapshot_time="2026-08-31T10:00:00.000000Z",
+            failure_detected_at="2026-08-31T10:05:00.000000Z",
+        )
+        for name in ("alpha", "beta", "gamma")
+    ]
+    broken = incident_path(data_dir, "beta")
+    saved = broken.read_bytes()
+    if damage == "json":
+        broken.write_bytes(b"{")
+    else:
+        deny_access(broken)
+    status = data_store_status(data_dir)
+    assert status["state"] == "unavailable" and "beta" in status["reason"]
+    assert status["incidents"] == active_incidents(data_dir) == [reports[0], reports[2]]
+    assert acknowledge_incident(data_dir, reports[2]["incident_id"])
+    assert active_incidents(data_dir) == [reports[0]]
+    monkeypatch.undo()
+    assert broken.read_bytes() == (b"{" if damage == "json" else saved)
+    broken.write_bytes(saved)
+    assert active_incidents(data_dir) == reports[:2]
 
 
 def test_invalid_incident_evidence_is_reported_and_never_rewritten(data_dir: Path) -> None:

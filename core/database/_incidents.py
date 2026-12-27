@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from core.database.errors import (
     DatabaseCorruptError,
+    DatabaseError,
     DatabaseUnavailableError,
     IncidentConflictError,
 )
@@ -147,8 +148,10 @@ def read_incident(data_dir: Path, name: str) -> dict[str, Any] | None:
     return _parse_incident(payload, name)
 
 
-def read_incidents(data_dir: Path) -> dict[str, dict[str, Any]]:
-    """Every recorded recovery incident by database name."""
+def read_incidents(
+    data_dir: Path, *, errors: list[DatabaseError] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Read by database, strictly unless the caller handles per-file errors."""
     root = Path(data_dir) / INCIDENT_ROOT_NAME
     try:
         entries = sorted(root.iterdir())
@@ -164,20 +167,31 @@ def read_incidents(data_dir: Path) -> dict[str, dict[str, Any]]:
             validate_database_name(entry.stem)
         except ValueError:
             continue
-        incident = read_incident(data_dir, entry.stem)
+        try:
+            incident = read_incident(data_dir, entry.stem)
+        except DatabaseError as error:
+            if errors is None:
+                raise
+            errors.append(error)
+            continue
         if incident is not None:
             incidents[entry.stem] = incident
     return incidents
 
 
 def active_incidents(data_dir: Path) -> list[dict[str, Any]]:
+    """Show readable notices; never signal all clear on an incomplete scan."""
+    errors: list[DatabaseError] = []
+    active = unacknowledged(read_incidents(data_dir, errors=errors))
+    if errors and not active:
+        raise errors[0]
+    return active
+
+
+def unacknowledged(incidents: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     """Unacknowledged incidents, oldest failure first."""
     return sorted(
-        (
-            incident
-            for incident in read_incidents(data_dir).values()
-            if not incident["acknowledged"]
-        ),
+        (incident for incident in incidents.values() if not incident["acknowledged"]),
         key=lambda incident: (incident["possible_loss_interval"]["end"], incident["database"]),
     )
 
@@ -193,9 +207,8 @@ def acknowledge_incident(data_dir: Path, incident_id: str) -> bool:
     if lock is None:
         raise DatabaseUnavailableError("recovery incident acknowledgement lock is busy")
     try:
-        incidents = read_incidents(data_dir)
-        if not incidents:
-            return False
+        errors: list[DatabaseError] = []
+        incidents = read_incidents(data_dir, errors=errors)
         for name, incident in incidents.items():
             if incident["incident_id"] != incident_id:
                 continue
@@ -206,6 +219,10 @@ def acknowledge_incident(data_dir: Path, incident_id: str) -> bool:
                     what="recovery incident acknowledgement",
                 )
             return True
+        if errors:
+            raise errors[0]
+        if not incidents:
+            return False
         raise IncidentConflictError("the recovery incident has changed; refresh status")
     finally:
         lock.release()
