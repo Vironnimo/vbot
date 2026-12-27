@@ -78,6 +78,10 @@ _ALTERNATION = re.compile(r"\S\|\S")
 # "\s", "\w" (not LaTeX commands such as "\sum").
 _PATTERN_SYNTAX = re.compile(r"\.[*+]|\\[bdsw](?![A-Za-z])")
 type _Replacement = tuple[int, int, str]
+# Unconsumed opening spans grouped by marker, original length modulo three,
+# and whether the run could also close. This bounds the search for a compatible
+# opener even in a long paragraph full of ambiguous punctuation.
+type _Openings = dict[tuple[str, int, bool], list[tuple[int, int]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,13 +221,61 @@ def _code_closers(text: str, start: int, end: int) -> dict[int, int]:
     return closers
 
 
+def _emphasis(
+    found: re.Match[str],
+    before: str,
+    after: str,
+    openings: _Openings,
+    replacements: list[_Replacement],
+) -> None:
+    """Pair runs from the inside out, leaving unmatched characters literal."""
+    marker = found[0][0]
+    size = len(found[0])
+    # CommonMark permits intraword stars, but not intraword underscores.
+    left_punctuation = unicodedata.category(before)[0] in "PS"
+    right_punctuation = unicodedata.category(after)[0] in "PS"
+    can_open = not after.isspace() and (
+        before.isspace() or left_punctuation or (marker == "*" and not right_punctuation)
+    )
+    can_close = not before.isspace() and (
+        after.isspace() or right_punctuation or (marker == "*" and not left_punctuation)
+    )
+    pos = found.start()
+    while can_close and pos < found.end():
+        # If either delimiter can serve both roles, their original lengths
+        # cannot sum to a multiple of three unless both are multiples of three.
+        choices = [
+            stack
+            for (char, remainder, dual), stack in openings.items()
+            if stack
+            and char == marker
+            and not (remainder and (can_open or dual) and (size + remainder) % 3 == 0)
+        ]
+        if not choices:
+            break
+        stack = max(choices, key=lambda spans: spans[-1])
+        left, right = stack.pop()
+        width = min(right - left, found.end() - pos)
+        replacements.append((right - width, right, ""))
+        replacements.append((pos, pos + width, ""))
+        pos += width
+        if right - width > left:
+            stack.append((left, right - width))
+        # A later delimiter cannot close across this pair.
+        for pending in openings.values():
+            while pending and pending[-1][0] > left:
+                pending.pop()
+    if can_open and pos < found.end():
+        openings.setdefault((marker, size % 3, can_close), []).append((pos, found.end()))
+
+
 def _line_presentation(
     text: str,
     body: int,
     end: int,
     replacements: list[_Replacement],
     links: list[_Link],
-    openings: dict[str, list[int]],
+    openings: _Openings,
 ) -> None:
     closers = _code_closers(text, body, end)
     code_end = body
@@ -261,19 +313,7 @@ def _line_presentation(
             # Remove neither delimiter until both ends of the span are known.
             before = text[found.start() - 1] if found.start() > body else " "
             after = text[found.end()] if found.end() < end else " "
-            can_open = not before.isalnum()
-            can_close = not after.isalnum()
-            if marker.startswith("_"):
-                # CommonMark underscores need whitespace or punctuation on
-                # the outside. A combining mark is still part of the word.
-                can_open = before.isspace() or unicodedata.category(before)[0] in "PS"
-                can_close = after.isspace() or unicodedata.category(after)[0] in "PS"
-            if openings.get(marker) and not before.isspace() and can_close:
-                opening = openings[marker].pop()
-                replacements.append((opening, opening + len(marker), ""))
-                replacements.append((found.start(), found.end(), ""))
-            elif not after.isspace() and can_open:
-                openings.setdefault(marker, []).append(found.start())
+            _emphasis(found, before, after, openings, replacements)
         elif found["pipe"]:
             before = text[found.start() - 1] if found.start() > body else " "
             after = text[found.end()] if found.end() < end else " "
@@ -286,7 +326,7 @@ def _presentation(text: str) -> tuple[list[_Replacement], list[_Link]]:
     """Return the Markdown syntax to read differently and links in closing order."""
     replacements: list[_Replacement] = []
     links: list[_Link] = []
-    openings: dict[str, list[int]] = {}
+    openings: _Openings = {}
     quote_depth = 0
     fence: str | None = None
     start = 0

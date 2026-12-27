@@ -524,7 +524,9 @@ async def test_find_keeps_unpaired_markers_in_markdown_and_search_terms(tmp_path
         "- *Menu\n- Cake* costs 3.\n\n1. *Menu\n2. Bread* costs 2.\n\n"
         "*Menu\n  \t\nJam* costs 1.\n\n"
         "A *fresh\nMint* costs 2. **Tea** costs 4. `*Text*` is code.\n"
-        "Try _Mint_ and __Tea__. Use mint_tea_id or `_iced_` or \\_hot\\_."
+        "Try _Mint_ and __Tea__. Use mint_tea_id or `_iced_` or \\_hot\\_.\n"
+        "Delivery _Gate __North___ is open. At ___Gate__ West_ wait.\n"
+        "Order __Tea___ now. Use _A!__!B_ here."
     )
     install_http_get(
         monkeypatch,
@@ -541,6 +543,10 @@ async def test_find_keeps_unpaired_markers_in_markdown_and_search_terms(tmp_path
         "Try Mint and Tea.",
         "Try _Mint_ and __Tea__.",
         "mint_tea_id or _iced_ or _hot_",
+        "Delivery Gate North is open.",
+        "At Gate West wait.",
+        "Order Tea_ now.",
+        "Use A!__!B here.",
     ):
         assert "shown" in (await tool.dispatch(context, {"ref": ref, "find": term}))["data"]
     for term in (
@@ -554,6 +560,8 @@ async def test_find_keeps_unpaired_markers_in_markdown_and_search_terms(tmp_path
         "mintteaid",
         "or iced or",
         "or hot.",
+        "Order Tea now.",
+        "Use A!!B here.",
     ):
         assert "shown" not in (await tool.dispatch(context, {"ref": ref, "find": term}))["data"]
 
