@@ -220,6 +220,21 @@ async def test_result_reader_filters_rows_and_paginates_without_losing_values(ho
     ]
     assert "next" not in second
 
+    # Twenty values alone fit the page, but not with the envelope and next call.
+    values = [str(index).zfill(240) for index in range(30)]
+    document["payload"]["rows"] = values
+    read = {"action": "read", "result_id": receipt["result_id"], "pointer": "/rows"}
+    first = store.read_result(document, read)
+    assert 0 < len(first["entries"]) < RESULT_READ_ENTRIES
+    assert len(json.dumps(first, ensure_ascii=False)) <= RESULT_VIEW_CHARACTERS
+    second = store.read_result(document, first["next"])
+    assert [entry["value"] for entry in first["entries"] + second["entries"]] == values
+    assert "next" not in second
+    assert (
+        store.read_result(document, read, programmatic=True)["entries"]
+        == first["entries"] + second["entries"]
+    )
+
 
 @pytest.mark.asyncio
 async def test_large_projected_row_expansion_keeps_requested_fields(host):

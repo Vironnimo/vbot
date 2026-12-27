@@ -310,6 +310,19 @@ async def test_a_directory_is_listed_and_paged_without_being_stamped(
     )
     assert content(await read(tmp_path, {"path": "folder"})).splitlines()[1:] == ["gone", "private"]
 
+    # POSIX names may contain line breaks, and a literal JSON spelling is
+    # a different entry. One physical line must identify exactly one name.
+    names = ['"a\\nb"', "a\nb", "a\rb", "a\u2028b"]
+    entries = [
+        SimpleNamespace(name=name, path=str(folder / name), is_dir=lambda: True) for name in names
+    ]
+    monkeypatch.setattr(read_module, "os", SimpleNamespace(scandir=lambda _: nullcontext(entries)))
+    for programmatic in (False, True):
+        ctx = replace(make_context(tmp_path), programmatic=programmatic)
+        page = await read(tmp_path, {"path": "folder"}, context=ctx)
+        lines = content(page).splitlines()[0 if programmatic else 1 :]
+        assert [json.loads(line.removesuffix("/")) for line in lines] == names
+
     # Exercise listing pagination without creating hundreds of filesystem entries.
     entries = [
         SimpleNamespace(name=f"{i:04}-" + "x" * 195, path=str(folder / str(i)), is_dir=lambda: True)

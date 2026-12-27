@@ -27,6 +27,8 @@ from core.tools.call_syntax import (
     SpellingAliases,
     is_placeholder,
     normalize_call_arguments,
+    result_fields,
+    result_pointer,
     spelling,
 )
 from core.tools.contracts import ToolContract, ToolContractError, compile_tool_contract
@@ -156,7 +158,11 @@ def normalize_background_tasks_arguments(arguments: Any) -> Any:
         arguments,
         enum_fields=("action",),
         field_aliases=_ID_ALIASES,
-        field_normalizers={"action": _action_word, "pointer": _pointer, "fields": _fields},
+        field_normalizers={
+            "action": _action_word,
+            "pointer": result_pointer,
+            "fields": result_fields,
+        },
         empty_as_omitted=("action", "id"),
         placeholder_as_omitted=("id",),
     )
@@ -189,20 +195,6 @@ def normalize_background_tasks_arguments(arguments: Any) -> Any:
         if task_id.startswith(COMMAND_ID_PREFIX) and "offset" in normalized:
             normalized[COMMAND_OFFSET] = str(normalized.pop("offset"))
     return normalized
-
-
-def _pointer(value: Any) -> Any:
-    if not isinstance(value, str):
-        return value
-    # The empty key is addressed by "/", and keys may end in whitespace.
-    text = value.lstrip().removeprefix("#")
-    return text if not text or text.startswith("/") else "/" + text
-
-
-def _fields(value: Any) -> Any:
-    if isinstance(value, str) and "," in value and not value.lstrip().startswith("["):
-        return [item.strip() for item in value.split(",") if item.strip()]
-    return value
 
 
 def _action_word(value: Any) -> Any:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from core.tools._schema_reading import object_fields
@@ -162,7 +162,9 @@ _NAME_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
 _LABEL_LENGTH = 80
 
 
-def _closed_root_parameters(schema: Any) -> tuple[str, ...] | None:
+def _closed_root_parameters(
+    schema: Any, *, matches: Callable[[Any], bool] | None = None
+) -> tuple[str, ...] | None:
     """Return a Tool input schema's complete top-level parameter names.
 
     Model-facing schemas omit ``additionalProperties``, so a Tool's declared
@@ -174,7 +176,11 @@ def _closed_root_parameters(schema: Any) -> tuple[str, ...] | None:
     """
     if not isinstance(schema, Mapping):
         return None
-    fields = object_fields(schema, schema)
+    # This schema explicitly decides which fields successful branches cover.
+    # Do not strip even seemingly inert inputs before that decision.
+    if "unevaluatedProperties" in schema:
+        return None
+    fields = object_fields(schema, schema, matches=matches)
     if fields is None or not fields.declared or fields.open:
         return None
     return tuple(fields.properties)

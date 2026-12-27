@@ -1,5 +1,7 @@
 # Shared Conversation Timeline
 
+Tool-call ids are opaque, including the literal string `None`. Only a live event with an explicit `previous_tool_call_id` can rekey a provisional row; History matches final ids only.
+
 Read this when changing conversation ordering, History/live overlap, semantic Run projection, timeline paging or the interactive streaming protocol. WebUI presentation remains in `webui/chat.md`; terminal interaction in `cli/tui.md`.
 
 ## Ownership

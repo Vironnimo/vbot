@@ -95,7 +95,7 @@
     requestAnimationFrame(report);
   };
   const restoreField = (els, value) => {
-    for (const el of els) {
+    for (const [index, el] of els.entries()) {
       if (el.tagName === 'INPUT' && el.type === 'radio') {
         el.checked = el.value === String(value);
       } else if (el.tagName === 'INPUT' && el.type === 'checkbox') {
@@ -107,12 +107,16 @@
         el.multiple &&
         Array.isArray(value)
       ) {
-        const chosen = value.map(String);
+        // Identical selections share one flat list. Different selections
+        // are stored as one list per control, in document order.
+        const chosen = (Array.isArray(value[index]) ? value[index] : value).map(
+          String,
+        );
         for (const option of el.options)
           option.selected = chosen.includes(option.value);
       } else if (value !== null && value !== undefined) {
         el.value = String(
-          Array.isArray(value) ? (value[els.indexOf(el)] ?? value[0]) : value,
+          Array.isArray(value) ? (value[index] ?? value[0]) : value,
         );
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));

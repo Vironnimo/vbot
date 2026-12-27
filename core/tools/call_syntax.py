@@ -14,9 +14,46 @@ import copy
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, override
+from urllib.parse import unquote
 
 from core.tools._argument_repair import load_json_value, same_json_value
-from core.tools.contracts import ToolContract, ToolContractError
+from core.tools.contracts import ToolContract, ToolContractError, decode_json_argument
+
+
+def result_pointer(value: Any) -> Any:
+    """Read a saved-result JSON Pointer, optionally in URI fragment form."""
+    if not isinstance(value, str):
+        return value
+    # The empty key is addressed by "/", and keys may end in whitespace.
+    text = value.lstrip()
+    if text.startswith("#"):
+        try:
+            if re.search(r"%(?![0-9a-fA-F]{2})", text):
+                raise ValueError
+            text = unquote(text[1:], errors="strict")
+        except ValueError:
+            raise ToolContractError(
+                "Nothing was read: pointer contains an invalid URI escape. "
+                "Send a plain JSON Pointer starting with / instead."
+            ) from None
+    return text if not text or text.startswith("/") else "/" + text
+
+
+def result_fields(value: Any) -> Any:
+    """Read a saved-result field selection without splitting commas inside names."""
+    if not isinstance(value, str):
+        return value
+    if value.lstrip().startswith("["):
+        try:
+            return decode_json_argument(value, {"type": "array", "items": {"type": "string"}})
+        except ValueError, RecursionError, ToolContractError:
+            raise ToolContractError(
+                "Nothing was read: fields is not a valid JSON array. "
+                'Send fields as an array, for example "fields":["room","height"].'
+            ) from None
+    if "," in value:
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return value
 
 
 def spelling(value: str) -> str:

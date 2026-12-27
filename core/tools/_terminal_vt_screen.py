@@ -14,7 +14,7 @@ from pyte import charsets, graphics
 from pyte import modes as screen_modes
 from pyte.screens import Cursor, Savepoint, wcwidth
 
-from ._terminal_cells import _is_wide, _sgr_color, _sgr_parameters
+from ._terminal_cells import _is_wide, _rewrap_line, _sgr_color, _sgr_parameters
 from ._terminal_vt_types import (
     _ALTERNATE_SCREEN_MODES,
     _BRACKETED_PASTE_MODE,
@@ -91,12 +91,14 @@ class _EmulatorScreen(pyte.Screen):
         columns: int,
         lines: int,
         on_scroll: Callable[[Any], None],
-        restore_history: Callable[[int], list[Any]],
+        restore_history: Callable[[int | None], list[Any]],
+        on_reflow: Callable[[list[int]], None],
         on_clear: Callable[[], None],
         on_clear_history: Callable[[], None],
     ) -> None:
         self._on_scroll = on_scroll
         self._restore_history = restore_history
+        self._on_reflow = on_reflow
         self._on_clear = on_clear
         self._on_clear_history = on_clear_history
         self._primary_state: dict[str, Any] | None = None
@@ -709,6 +711,7 @@ class _EmulatorScreen(pyte.Screen):
         then scroll top rows into history so the cursor row stays visible."""
         if lines == self.lines and columns == self.columns:
             return
+        restored: list[Any] = []
         if lines < self.lines:
             dropped = max(0, self.cursor.y - (lines - 1))
             for y in range(dropped):
@@ -722,7 +725,7 @@ class _EmulatorScreen(pyte.Screen):
                 self._shift_saved_cursor(-dropped)
             for y in range(lines, self.lines):
                 self.buffer.pop(y, None)
-        elif keep_history and self.cursor.y == self.lines - 1:
+        elif lines > self.lines and keep_history and self.cursor.y == self.lines - 1:
             # Like xterm, grow above a cursor on the bottom row while older
             # lines remain; with rows below the cursor, grow below it instead.
             restored = self._restore_history(lines - self.lines)
@@ -734,11 +737,17 @@ class _EmulatorScreen(pyte.Screen):
                 self.buffer.update(enumerate(restored))
                 self.cursor.y += count
                 self._shift_saved_cursor(count)
-        if columns < self.columns:
+        old_columns = self.columns
+        if keep_history and (
+            columns != old_columns or any(max(row, default=-1) >= columns for row in restored)
+        ):
+            self.columns = columns
+            self._reflow_primary(lines, columns)
+        if columns < old_columns:
             for line in self.buffer.values():
-                for x in range(columns, self.columns):
+                for x in range(columns, old_columns):
                     line.pop(x, None)
-        elif columns > self.columns:
+        elif columns > old_columns:
             # Continue the existing eight-column grid from its last stop.
             last = max((x for x in self.tabstops if x < columns), default=0)
             self.tabstops.update(range(last + 8, columns, 8))
@@ -746,6 +755,57 @@ class _EmulatorScreen(pyte.Screen):
         self.dirty.update(range(lines))
         self.lines, self.columns = lines, columns
         self.margins = None
+
+    def _reflow_primary(self, lines: int, columns: int) -> None:
+        """Rewrap completed paragraphs. As in xterm, the program owns the cursor line."""
+        start = self.cursor.y
+        while start and getattr(self.buffer[start - 1], "wrapped", False):
+            start -= 1
+        if not start:
+            return
+        # Include the retained start of a paragraph that straddles the viewport.
+        prefix = self._restore_history(None)
+        source = prefix + [self.buffer[y] for y in range(start)]
+        rows: list[Any] = []
+        positions: list[int] = []
+        first = 0
+        for index, line in enumerate(source):
+            if getattr(line, "wrapped", False):
+                continue
+            paragraph = _rewrap_line(source[first : index + 1], columns)
+            positions.extend([len(rows)] * (index + 1 - first))
+            rows.extend(paragraph)
+            first = index + 1
+        cursor = len(rows) + self.cursor.y - start
+        positions.extend(range(len(rows), len(rows) + lines - start))
+        rows.extend(self.buffer[y] for y in range(start, lines))
+        # Widening can make room for complete paragraphs from scrollback.
+        # Restore whole ones so their former soft breaks can disappear too.
+        while cursor < self.cursor.y:
+            last = self._restore_history(1)
+            if not last:
+                break
+            earlier = self._restore_history(None) + last
+            paragraph = _rewrap_line(earlier, columns)
+            prefix = earlier + prefix
+            positions = [0] * len(earlier) + [pos + len(paragraph) for pos in positions]
+            cursor += len(paragraph)
+            rows = paragraph + rows
+        self._on_reflow(positions)
+        for saved in self.savepoints:
+            original = saved.cursor.y + len(prefix)
+            if 0 <= original < len(positions):
+                saved.cursor.y = positions[original]
+            else:
+                saved.cursor.y += len(prefix)
+        # Take spare rows below the cursor first, then scroll the overflow.
+        dropped = max(0, cursor + 1 - lines)
+        for line in rows[:dropped]:
+            self._on_scroll(line)
+        self.cursor.y = cursor - dropped
+        self._shift_saved_cursor(-dropped)
+        self.buffer.clear()
+        self.buffer.update(enumerate(rows[dropped : dropped + lines]))
 
     def _capture_state(self) -> dict[str, Any]:
         return {

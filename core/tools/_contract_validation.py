@@ -43,15 +43,22 @@ def _argument_problems(
         return [f"Arguments must be a JSON object of named parameters; received {received}."], True
     problems: list[str] = []
     unknown: set[str] = set()
-    parameters = _closed_root_parameters(schema)
+    advertised = {key: value for key, value in arguments.items() if key not in unadvertised}
+    errors = list(validator.iter_errors(advertised))
+    # Before validation, preserve all candidate names. On a valid call only
+    # matching branches extend the default-closed root parameter list.
+    parameters = _closed_root_parameters(
+        schema,
+        matches=None
+        if errors
+        else lambda branch: validator.evolve(schema=branch).is_valid(advertised),
+    )
     if parameters is not None:
         for key in arguments:
             if key not in parameters and key not in unadvertised:
                 problems.append(_unknown_parameter(key, parameters, arguments))
                 unknown.add(key)
     names_matter = bool(unknown)
-    advertised = {key: value for key, value in arguments.items() if key not in unadvertised}
-    errors = list(validator.iter_errors(advertised))
     supplied = {key: arguments[key] for key in unadvertised if key in arguments}
     if supplied:
         extra = validator_for_schema({"type": "object", "properties": dict(unadvertised)})
@@ -344,15 +351,13 @@ def _best_validation_error(error: ValidationError) -> ValidationError:
     if not leaves:
         return error
     # ``anyOf``/``oneOf`` reports every branch. Discard complete alternatives
-    # whose discriminator enum does not match the supplied value; otherwise an
+    # whose discriminator does not match the supplied value; otherwise an
     # error from an unrelated operation can hide the actionable error in the
     # selected branch.
     mismatched_alternatives = {
         prefix
         for leaf in leaves
-        if leaf.validator == "enum"
-        and isinstance(leaf.validator_value, list)
-        and leaf.instance not in leaf.validator_value
+        if leaf.validator in ("const", "enum")
         for prefix in _alternative_prefixes(tuple(leaf.absolute_schema_path))
     }
     matching_leaves = [

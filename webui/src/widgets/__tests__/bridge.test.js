@@ -8,12 +8,17 @@ const asset = (name) =>
     'utf8',
   );
 
-it('keeps a sent render error when the widget mounts again', async () => {
+it('restores sent controls and render errors when the widget mounts again', async () => {
   const posts = [];
+  const list = (name) => `<select name="${name}" multiple>
+    <option>a</option><option>b</option><option>a,b</option>
+  </select>`;
   const dom = new JSDOM(
     `<script data-libraries="{}">${asset('runtime.js')}</script>
     <script>${asset('bridge.js')}</script>
-    <vbot-range name="gap" value="12"></vbot-range>`,
+    <vbot-range name="gap" value="12"></vbot-range>
+    ${list('rooms')}${list('rooms')}${list('rooms')}
+    ${list('same')}${list('same')}`,
     {
       runScripts: 'dangerously',
       pretendToBeVisual: true,
@@ -24,7 +29,12 @@ it('keeps a sent render error when the widget mounts again', async () => {
   );
   try {
     const { window } = dom;
-    const sent = { gap: 12, widget_error: 'Chart failed' };
+    const sent = {
+      gap: 12,
+      widget_error: 'Chart failed',
+      rooms: [['a', 'b'], [], ['a,b']],
+      same: ['a', 'b'],
+    };
     window.dispatchEvent(
       new window.MessageEvent('message', {
         source: window,

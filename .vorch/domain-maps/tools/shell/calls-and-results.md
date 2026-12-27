@@ -75,6 +75,8 @@ Nothing ran, and the update token is released. 64 unfinished commands fail `comm
 
 ## `background_tasks` dialects
 
+Saved-result `pointer` and `fields` use the same syntax and refusals as the connection reader (`extensions/mcp.md` -> Ownership and invariants, Agent-facing text).
+
 `normalize_background_tasks_arguments`:
 
 - `id`: `result_id`, `task_id`, `command_id`, `subagent_id`, `work_id`, `shell_id`, `bash_id`, `process_id`, `proc_id`, `job_id`; `terminal_id`, `session_id` and `agent_id` only when their value has a prefix this Tool reads. Conflicting values fail. A list of one id is that id.
