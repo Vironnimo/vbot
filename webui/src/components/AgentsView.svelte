@@ -23,6 +23,7 @@
   import { createAgentCatalogs } from './agents/catalogs.svelte.js';
   import { createAgentRoster } from './agents/roster.svelte.js';
   import Banner from './ui/Banner.svelte';
+  import Button from './ui/Button.svelte';
   import ConfirmDialog from './ui/ConfirmDialog.svelte';
   import ArchiveDeleteOption from './archive/ArchiveDeleteOption.svelte';
   import AgentListPane from './agents/AgentListPane.svelte';
@@ -109,16 +110,12 @@
   // label its inherit options from the live global default (an agent's
   // "effective" does not exist yet at create time). Empty object on failure.
   let createModalAgentDefaults = $state({});
-  const catalogs = createAgentCatalogs(
-    remembered,
-    () => ({
-      models: modelsRefreshToken,
-      projects: projectsRefreshToken,
-      agents: agentsRefreshToken,
-      skills: skillsRefreshToken,
-    }),
-    (error) => (loadError = error?.message || t('agents.loadError')),
-  );
+  const catalogs = createAgentCatalogs(remembered, () => ({
+    models: modelsRefreshToken,
+    projects: projectsRefreshToken,
+    agents: agentsRefreshToken,
+    skills: skillsRefreshToken,
+  }));
   const roster = createAgentRoster({
     boundProfile,
     remembered,
@@ -311,6 +308,24 @@
   }
 </script>
 
+{#snippet catalogWarnings(toolsOnly = false)}
+  {#each Object.entries(catalogs.errors) as [name, error] (name)}
+    {#if !toolsOnly || name === 'tools'}
+      <Banner variant="error" role="alert">
+        {name === 'tools'
+          ? t('agents.toolsUnavailable')
+          : name === 'skills'
+            ? t('agents.skillsUnavailable')
+            : t('agents.modelsUnavailable')}
+        {error}
+        <Button variant="tertiary" onClick={() => catalogs.loadCatalog(name)}
+          >{t('common.retry')}</Button
+        >
+      </Banner>
+    {/if}
+  {/each}
+{/snippet}
+
 <section
   class="agents-view"
   class:view={!boundProfile}
@@ -378,6 +393,7 @@
             projectOptions={catalogs.projects}
             projectCatalogError={catalogs.projectError}
             {loadError}
+            {catalogWarnings}
             onAgentUpdated={roster.update}
             onAgentRenamed={roster.rename}
             onAgentCreated={handleAgentCreated}
@@ -396,6 +412,7 @@
 
     <AgentSharedDefaults
       place={defaultsPlace}
+      {catalogWarnings}
       availableTools={catalogs.tools}
       {modelsRefreshToken}
       {onToast}

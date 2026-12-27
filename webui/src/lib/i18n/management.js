@@ -490,6 +490,12 @@ export default Object.freeze({
   'agents.deleted': 'Agent moved to the Archive.',
   'agents.deletedPermanently': 'Agent deleted permanently.',
   'agents.loadError': 'Agents could not be loaded.',
+  'agents.toolsUnavailable':
+    'Could not load tools. The list may be out of date.',
+  'agents.skillsUnavailable':
+    'Could not load skills. The list may be out of date.',
+  'agents.modelsUnavailable':
+    'Could not load models and connections. The list may be out of date.',
   'agents.saveError': 'Agent could not be saved.',
   'agents.deleteError': 'Agent could not be deleted.',
   'agents.order.saveError': 'Agent order could not be saved.',

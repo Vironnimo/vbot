@@ -57,6 +57,7 @@
     projectOptions = [],
     projectCatalogError = '',
     loadError = '',
+    catalogWarnings,
     onAgentUpdated = () => {},
     onAgentRenamed = () => {},
     onAgentCreated = async () => {},
@@ -660,6 +661,7 @@
     {#if unavailable}
       <Banner variant="error" role="alert">{t('agents.loadError')}</Banner>
     {/if}
+    {@render catalogWarnings?.()}
     {#if errorMessage}
       <Banner variant="error" role="alert">
         {errorMessage}

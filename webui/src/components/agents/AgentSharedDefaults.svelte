@@ -22,6 +22,7 @@
   let {
     place,
     availableTools,
+    catalogWarnings,
     modelsRefreshToken,
     onBack,
     onToast,
@@ -167,6 +168,7 @@
           ></Banner
         >
       {:else if sharedSettings}
+        {@render catalogWarnings?.(true)}
         <section
           class="s-section"
           data-settings-section="defaults"

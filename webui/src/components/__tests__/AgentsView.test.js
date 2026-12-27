@@ -903,7 +903,7 @@ describe('AgentsView', () => {
   });
 
   it('reports model and Project catalog load failures in their sections', async () => {
-    const handler = createAgentsRpcMock();
+    const handler = createAgentsRpcMock({ tools: [{ name: 'records' }] });
     rpcMock.mockImplementation(async (method, params) => {
       if (method === 'connection.list') {
         throw new Error('connection catalog failed');
@@ -926,11 +926,53 @@ describe('AgentsView', () => {
     expect(
       document.querySelector('.agents-view__catalog-error').textContent,
     ).toContain('projects offline');
+    expect(
+      document.querySelector(
+        '[data-tool-name="records"][data-tool-access-toggle]',
+      ),
+    ).toBeTruthy();
     await openSearchableDropdown('agent-model');
     expect(searchableOptionLabels('agent-model')).not.toContain(
       'openai/gpt-5.2',
     );
   });
+
+  it.each(['tool.list', 'skill.inventory', 'model.list'])(
+    'retries only the failed %s catalog and keeps the others usable',
+    async (failed) => {
+      const handler = createAgentsRpcMock({ tools: [{ name: 'records' }] });
+      let reject = true;
+      rpcMock.mockImplementation(async (method, params) => {
+        if (method === failed && reject) throw new Error('catalog offline');
+        return handler(method, params);
+      });
+      mountedComponent = mount(AgentsView, { target: document.body });
+      const tools = () =>
+        document.querySelector(
+          '[data-tool-name="records"][data-tool-access-toggle]',
+        );
+      await waitForCondition(() =>
+        document.body.textContent.includes('catalog offline'),
+      );
+      expect(Boolean(tools())).toBe(failed !== 'tool.list');
+      const before = rpcMock.mock.calls.length;
+      reject = false;
+      getButton(t('common.retry')).click();
+      await waitForCondition(
+        () => !document.body.textContent.includes('catalog offline'),
+      );
+      expect(tools()).toBeTruthy();
+      expect(
+        rpcMock.mock.calls
+          .slice(before)
+          .map(([method]) => method)
+          .filter((method) =>
+            ['model.list', 'tool.list', 'skill.inventory'].includes(method),
+          ),
+      ).toEqual([failed]);
+      expect(getAgentUpdateCalls()).toHaveLength(0);
+    },
+  );
 
   it('shows only the model name in the inset agent list row', async () => {
     rpcMock.mockImplementation(createAgentsRpcMock());
