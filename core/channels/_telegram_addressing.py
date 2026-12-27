@@ -26,7 +26,13 @@ from ._telegram_messages import (
 from ._telegram_setup_api import TelegramBotInfo
 
 _LOGGER = get_logger("channels.telegram")
-_EMAIL_TOKEN = re.compile(r"(?<![\w.+-])\w[\w.+-]*@[\w.-]+")
+# Local parts may start with punctuation (notably phone numbers prefixed
+# with '+'). Keep punctuation around a standalone @mention, e.g. **@bot**.
+_PUNCT = r".!#$%&'*+/=?^`{|}~-"
+_LOCAL = rf"[\w{_PUNCT}]"
+_EMAIL_TOKEN = re.compile(
+    rf'(?<!{_LOCAL})(?:"(?:[^"\\\r\n]|\\.)+"|[{_PUNCT}]*+\w{_LOCAL}*+|[{_PUNCT}]++(?=@[\w-]+\.\w))@[\w.-]+'
+)
 
 
 class TelegramAddressing:

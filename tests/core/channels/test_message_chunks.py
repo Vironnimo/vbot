@@ -107,6 +107,12 @@ def test_quotes_continue_across_posts_but_end_at_the_original_boundary(
     assert sum(chunk.count("quote") for chunk in chunks) == 10
     assert chunks[-1].endswith("outside")
 
+    # The next post starts with a wider list ordinal, not a continuation
+    # of the preceding item's quote. Only the original quote is nested.
+    first = "9. " + marker + "word " * 3
+    posts = split_message(first + "\n1. outside", len(first), ordered_lists=True, block_quotes=True)
+    assert posts == [first, "10. outside"]
+
 
 def test_tilde_fences_keep_their_marker_length() -> None:
     message = "~~~~ js\n" + "\n".join(f"let v{index} = {index};" for index in range(8)) + "\n~~~~"

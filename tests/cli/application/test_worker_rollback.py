@@ -217,8 +217,7 @@ def _newer_data(data_dir: Path, monkeypatch: pytest.MonkeyPatch):
     [
         "healthy",
         "normal-start-fails",
-        "verification-spawn-fails",
-        "normal-spawn-fails",
+        "spawn-fails",
     ],
 )
 def test_incompatible_return_preserves_current_data_and_the_retained_recovery_point(
@@ -226,12 +225,15 @@ def test_incompatible_return_preserves_current_data_and_the_retained_recovery_po
 ):
     install, data_dir, point = switched
     spec, extra = _newer_data(data_dir, monkeypatch)
+    fail_verification = True
     return_failure = False
 
     def start(_install, *, version_id=None, verification=False, **_kw):
         # This rollback targets rel_old, so the previous version is rel_new.
-        if version_id == "rel_new" and fallback == (
-            "verification-spawn-fails" if verification else "normal-spawn-fails"
+        if (
+            version_id == "rel_new"
+            and fallback == "spawn-fails"
+            and verification == fail_verification
         ):
             if return_failure:
                 return CommandResult(
@@ -256,25 +258,32 @@ def test_incompatible_return_preserves_current_data_and_the_retained_recovery_po
     assert f"rollback --restore-data {point.data_snapshot} --yes" in (
         result.message if fallback == "healthy" else result.error
     )
-    if fallback.endswith("spawn-fails"):
-        trigger = "update" if fallback == "verification-spawn-fails" else "server_start"
-        assert recovery_reports == [(data_dir, trigger)]
-        assert "test launch refusal" in result.error
-        assert str(data_dir / "recovery-reports" / "report.md") in result.error
-        if fallback == "verification-spawn-fails":
-            # Both versions failed verification. The diagnosis must be the same
-            # whether the previous launch raised or returned the same failure.
-            return_failure = True
-            retry = _request(install, point, request_id="upd_again")
-            worker.run(install, retry.id)
-            # Each operation names a different safety snapshot after the cause.
-            returned = load_operation(install, retry.id)
-            assert returned.phase == result.phase
-            assert (
-                returned.error.partition("test launch refusal")[:2]
-                == result.error.partition("test launch refusal")[:2]
-            )
-            assert recovery_reports == [(data_dir, "update")] * 2
+    if fallback == "spawn-fails":
+
+        def diagnosis(outcome: Operation) -> str:
+            assert outcome.phase == "needs_attention"
+            assert outcome.error is not None
+            assert str(data_dir / "recovery-reports" / "report.md") in outcome.error
+            assert f"rollback --restore-data {point.data_snapshot} --yes" in outcome.error
+            # Each attempt names a different safety snapshot after the cause.
+            summary, cause, _details = outcome.error.partition("test launch refusal")
+            assert summary and cause
+            return summary
+
+        def retry(request_id: str) -> str:
+            request = _request(install, point, request_id=request_id)
+            worker.run(install, request.id)
+            return diagnosis(load_operation(install, request.id))
+
+        # A failure verifying both versions has one diagnosis, whether raised
+        # or returned. A restart failure *after* verification must be distinct.
+        verification_error = diagnosis(result)
+        return_failure = True
+        assert retry("upd_returned") == verification_error
+        return_failure = False
+        fail_verification = False
+        assert retry("upd_restart") != verification_error
+        assert recovery_reports == [(data_dir, "update")] * 2 + [(data_dir, "server_start")]
     assert install.version().name == "rel_new"
     assert stored_bodies(spec) == ["before the update", "after the update"]
     assert stored_bodies(extra) == ["a newer database"]
