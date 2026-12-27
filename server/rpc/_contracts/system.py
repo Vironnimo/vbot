@@ -36,6 +36,9 @@ RPC_ONLY_FIELDS = {
         "usage_detail": "Accessors can load the recent calls on demand.",
         "sparse_usage_series": "Usage charts can fill empty intervals from the series bounds.",
     },
+    "statistics.run_activity": {
+        "include_revision": "Accessors can check the same selection across multiple pages.",
+    },
 }
 
 _STRING = string()

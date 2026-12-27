@@ -422,6 +422,29 @@ async def test_run_activity_returns_correlated_run_details(tmp_path: Path) -> No
         {"since": "2026-06-01T12:00:00Z", "until": "2026-06-01T12:01:00Z", "limit": 1, "offset": 1},
     )
     assert tail["total_runs"] == 1 and tail["runs"] == [] and not tail["truncated"]
+    assert "revision" not in result
+
+    other = manager.create("main")
+    _complete(other, "other", ChatMessage.assistant(model="m", content="", timestamp=BASE), 10)
+    params = {
+        "since": "2026-06-01T12:00:00Z",
+        "until": "2026-06-01T12:01:00Z",
+        "limit": 1,
+        "include_revision": True,
+    }
+    first = await _result(state, "statistics.run_activity", params)
+    params["offset"] = 1
+    second = await _result(state, "statistics.run_activity", params)
+    assert first["revision"] == second["revision"] and first["runs"] != second["runs"]
+    # Same address, same Run data, different generation. Counts cannot detect the replacement.
+    manager.delete(other.address)
+    replacement = manager.create("main", session_id=other.id)
+    _complete(
+        replacement, "other", ChatMessage.assistant(model="m", content="", timestamp=BASE), 10
+    )
+    changed = await _result(state, "statistics.run_activity", params)
+    assert first["total_runs"] == changed["total_runs"] == 2
+    assert first["revision"] != changed["revision"]
 
 
 @pytest.mark.asyncio

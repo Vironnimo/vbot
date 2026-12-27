@@ -258,8 +258,8 @@ def test_statistics_overlapping_runs_keep_the_exact_interval(rpc: FakeRpc, run_c
     bounds = {"since": "2026-06-01T14:32:01Z", "until": "2026-06-01T14:34:59Z"}
     report = {"total_runs": 1, "runs": [{"run_id": "run1", "status": "running"}], "window": bounds}
     method = "statistics.run_activity"
-    first = {**report, "total_runs": 2, "truncated": True}
-    last = {**report, "runs": [{"run_id": "run0"}], "total_runs": 2, "truncated": False}
+    first = {**report, "total_runs": 2, "truncated": True, "revision": "both"}
+    last = {**first, "runs": [{"run_id": "run0"}], "truncated": False}
     rpc.reply(method, report).reply(method, report).reply(method, first).reply(method, last)
     args = ("statistics", "run-activity", "--since", bounds["since"], "--until", bounds["until"])
     code, out, _ = run_cli(*args)
@@ -269,7 +269,7 @@ def test_statistics_overlapping_runs_keep_the_exact_interval(rpc: FakeRpc, run_c
     assert code == 0 and json.loads(out) == report
     code, out, _ = run_cli(*args, "--limit", "1", "--all", "--json")
     assert code == 0 and [row["run_id"] for row in json.loads(out)["runs"]] == ["run1", "run0"]
-    assert rpc.calls[-1][1] == {**bounds, "limit": 1, "offset": 1}
+    assert rpc.calls[-1][1] == {**bounds, "limit": 1, "offset": 1, "include_revision": True}
 
 
 def test_statistics_first_text_page_keeps_the_default_limit_and_interval(
@@ -301,10 +301,15 @@ def test_statistics_run_activity_detects_drift_and_keeps_oversized_runs_reachabl
         "total_runs": 3,
         "runs": [{"run_id": "a", "session_id": "x" * 12_000}],
         "truncated": True,
+        "revision": "abc",
     }
     rpc.reply(method, first).reply(method, first).reply(
         method, {"total_runs": 2, "runs": [{"run_id": "c"}], "truncated": False}
     )
+    for _ in range(2):
+        rpc.reply(method, {**first, "runs": [{"run_id": "a"}]}).reply(
+            method, {**first, "revision": "bcd", "runs": [{"run_id": "c"}]}
+        )
     args = (
         "statistics",
         "run-activity",
@@ -324,6 +329,11 @@ def test_statistics_run_activity_detects_drift_and_keeps_oversized_runs_reachabl
     )
     code, out, _ = run_cli(*args, "--all", "--json")
     assert code == 1 and "changed" in json.loads(out)["error"]["message"]
+    for options in ((), ("--json",)):
+        code, out, _ = run_cli(*args, "--all", *options)
+        assert code == 1 and "changed" in out
+        if options:
+            assert "runs" not in json.loads(out)
 
 
 def test_statistics_overview_prints_cost_runs_leaders_and_insights(
