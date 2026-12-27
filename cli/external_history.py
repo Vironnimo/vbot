@@ -35,10 +35,11 @@ def dispatch_external(args: argparse.Namespace, instance: ServerInstance) -> Com
         ("project", "project_id"),
         ("scope", "scope"),
         ("expected_digest", "expected_digest"),
-        ("working_project", "working_project_id"),
     ):
         if getattr(args, name, None) is not None and not (action == "sources" and name == "limit"):
             params[target] = getattr(args, name)
+    if action == "import-session" and (args.workspace or args.working_project is not None):
+        params["working_project_id"] = args.working_project
     if action == "import-memory" and args.entries_file is not None:
         try:
             reviewed = _read_text_file(args.entries_file)

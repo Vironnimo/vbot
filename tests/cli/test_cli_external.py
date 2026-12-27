@@ -249,3 +249,20 @@ def test_external_import_session_can_return_a_preexisting_destination(
     )
     assert code == 0 and "session show stored --agent coder@project" in out
     assert "session delete" not in out and "Undo:" not in out
+
+
+def test_external_import_session_distinguishes_default_workspace_and_project(
+    rpc: FakeRpc, run_cli: RunCli
+):
+    args = ("external", "import-session", "hermes", "src", "--agent", "coder", "--json")
+    with pytest.raises(SystemExit) as error:
+        run_cli(*args, "--workspace", "--working-project", "desk")
+    assert error.value.code == 2 and not rpc.calls
+    method = "external.import_session"
+    rpc.reply(method, {"session_id": "stored"})
+    assert run_cli(*args)[0] == 0
+    assert "working_project_id" not in rpc.params(method)
+    assert run_cli(*args, "--workspace")[0] == 0
+    assert rpc.calls[-1][1]["working_project_id"] is None
+    assert run_cli(*args, "--working-project", "workspace")[0] == 0
+    assert rpc.calls[-1][1]["working_project_id"] == "workspace"

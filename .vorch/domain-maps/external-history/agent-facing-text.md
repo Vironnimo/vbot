@@ -55,7 +55,9 @@ The user requested the first-continuation notice because numerous foreign Tool c
 | `Normal output is enough ...` | Explains why source text is indented and why embedded Next markers are not CLI guidance. |
 | Example report distinguishing a recorded test run from a rerun | Models copy the example; it must preserve historical attribution. |
 | vbot-docs import routing row and reference opening | Routes explicit import requests to the mutation recipes rather than the read-only Skill. |
-| Import recipe's source/destination placeholders and Working Project rule | Prevents guessed paths/Agent ids and continuing work in the wrong repository. |
+| Import recipe's source/destination placeholders and Project Agent rule | Prevents guessed paths/Agent ids or attempting to change a Project Agent's binding. |
+| `Working Project for this Identity Agent's Session.` / `Omit both location options to use the Agent's default.` | A named Project overrides the default for the import alone. |
+| `Import into this Identity Agent's Workspace without a Working Project.` | The Agent's default can point at a Project, so omission cannot select the Workspace reliably. |
 | Complete-history, inert-Tool, Compaction and media description | States what is transferred and which source capabilities are not activated. |
 | Snapshot repetition, changed snapshot and no-Run rules | Makes retry effects and the continuation boundary clear. |
 | Session import outcome and continuation command | A repeated import can return an existing Session with subsequent conversation. Report the entries present and point to that Session with its owner, since ids can repeat across owners. Archiving it would also remove work after import. |

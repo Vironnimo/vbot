@@ -13,7 +13,7 @@ vbot external list <source>
 vbot external import-session <source> <source-session-id> --path "<source-path>" --agent <agent>
 ```
 
-For an Identity Agent, `--working-project <project-id>` selects the repository the continued Session works in; omission uses its default. A Project Agent is addressed as `agent@project` and works in that Project.
+For an Identity Agent, use `--working-project <project-id>` for a specific Project or `--workspace` for the Agent's Workspace without a Project. Omit both to use the Agent's default. A Project Agent is addressed as `agent@project` and works in that Project.
 
 Import preserves the complete available conversation and source records. Historical Tools become labeled text, with their names, arguments and results; vBot supplies current Tools and inserts an environment-change System Reminder at the first continuation. Imported history is marked in the Timeline, and long histories use normal Compaction. Attachments remain source references or serialized source blocks; the import does not copy referenced files or running processes.
 
