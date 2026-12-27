@@ -379,6 +379,8 @@ def test_usage_sums_every_turn_and_counts_thoughts_as_output():
     [
         ([_handle()], 1006, True, WireClosed(None, None, confirmed=False)),
         ([_handle()], 1011, True, None),
+        ([_handle()], 1012, True, None),
+        ([_handle()], 1013, True, None),
         ([], 1006, False, WireClosed(None, None, confirmed=False)),
         ([_handle()], 1000, False, WireClosed(None, None, confirmed=False)),
         (
@@ -389,7 +391,16 @@ def test_usage_sums_every_turn_and_counts_thoughts_as_output():
         ),
         ([_handle()], 1007, False, None),
     ],
-    ids=["dropped", "internal-error", "no-handle", "normal-close", "go-away", "setup-error"],
+    ids=[
+        "dropped",
+        "internal-error",
+        "restart",
+        "overload",
+        "no-handle",
+        "normal-close",
+        "go-away",
+        "setup-error",
+    ],
 )
 def test_connection_ends_decide_between_resuming_and_closing(messages, code, resumes, closed):
     session = _session()
@@ -576,6 +587,8 @@ async def test_setup_closes_are_classified_with_the_adapter_status_policy(
 
     assert type(caught.value) is error
     assert caught.value.retryable is retryable
+    if error is ProviderRateLimitError:
+        assert caught.value.retry_after == 7
     assert socket.closed
 
 
@@ -740,6 +753,62 @@ async def test_a_dropped_connection_resumes_and_sends_results_held_while_detache
     assert first.sent[1:] == []
     assert second.sent[0]["setup"]["sessionResumption"] == {"handle": "h1"}
     assert second.sent[1]["toolResponse"]["functionResponses"][0]["id"] == "c1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("disconnect", "failure", "code", "delay"),
+    [
+        (1006, _rejected(403, b"private"), "access_denied", None),
+        (1011, _rejected(429), "rate_limited", None),
+        (1012, _closed(1007, "API key not valid. private"), "access_denied", None),
+        (1013, _closed(1008, "models/private is not found"), "model_unavailable", None),
+        (1011, _closed(1011, "Quota exceeded. Please retry in 7s."), "rate_limited", 7),
+    ],
+)
+async def test_failed_resume_reports_the_last_rejection_without_provider_details(
+    disconnect, failure, code, delay, caplog
+):
+    first = FakeSocket(_handle("private"), _closed(disconnect, "old transport"))
+    second = (
+        FakeSocket(failure, setup_complete=False)
+        if isinstance(failure, ConnectionClosedError)
+        else failure
+    )
+    connect = FakeConnect(first, second)
+    wire = await _open(connect)
+    events = [event async for event in wire.events()]
+    assert len(connect.calls) == 2
+    assert events[:2] == [WireStarted(None), WireConnection(True)]
+    problem, closed = events[2:]
+    assert isinstance(problem, WireProblem) and problem.fatal
+    assert (problem.code, problem.retry_after) == (code, delay)
+    assert "private" not in repr(events) + caplog.text
+    assert closed == WireClosed("provider_error", None, confirmed=True)
+    if isinstance(second, FakeSocket):
+        assert second.closed
+
+
+@pytest.mark.asyncio
+async def test_failed_planned_resume_keeps_the_current_socket_usable():
+    first = FakeSocket(_handle(), {"goAway": {"timeLeft": "50s"}})
+
+    class RejectedSocket(FakeSocket):
+        @override
+        async def close(self) -> None:
+            await super().close()
+            first.push(_said("Still here."))
+
+    second = RejectedSocket(_closed(1007, "API key not valid."), setup_complete=False)
+    wire = await _open(FakeConnect(first, second))
+    events = wire.events()
+    assert await anext(events) == WireStarted(None)
+    assert await asyncio.wait_for(anext(events), 1) == WireCaption(
+        "assistant", "Still here.", final=False
+    )
+    assert second.closed and not first.closed
+    await wire.request_close()
+    assert not [event async for event in events if isinstance(event, WireProblem)]
 
 
 @pytest.mark.asyncio

@@ -85,6 +85,10 @@ export default Object.freeze({
     'The Provider rejected access to the Live voice Model. Check your account and its access to this Model.',
   'live.error.rateLimited':
     'The Provider is limiting requests. Wait a moment, then start again.',
+  'live.error.rateLimitedWait':
+    'The Provider is limiting requests. Wait at least {seconds} s before starting another call.',
+  'live.error.modelUnavailable':
+    'The Provider could not find the Live voice Model. Check the Model in Settings before starting another call.',
   'live.error.unknown':
     'The Provider may have started the call, but it could not be confirmed. The request was not repeated.',
   'live.error.provider':

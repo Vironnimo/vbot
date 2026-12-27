@@ -311,7 +311,13 @@ class GoogleSession:
             return False
         return self._go_away or code in _RESUMABLE_CLOSE_CODES
 
-    def finish(self, *, code: int | None = None, reason: str = "") -> list[WireEvent]:
+    def finish(
+        self,
+        *,
+        code: int | None = None,
+        reason: str = "",
+        resume_problem: WireProblem | None = None,
+    ) -> list[WireEvent]:
         """Return the final events once the socket ended; the last is :class:`WireClosed`.
 
         *code* and *reason* are the WebSocket close the server sent, if any.
@@ -319,10 +325,11 @@ class GoogleSession:
 
         step = _Step()
         self._finish_captions(step)
-        if self._close_reason is None and code in _FATAL_CLOSE_CODES:
-            step.events.append(
-                WireProblem(code=f"close_{code}", message=reason or str(code), fatal=True)
-            )
+        problem = resume_problem
+        if problem is None and code in _FATAL_CLOSE_CODES:
+            problem = WireProblem(code=f"close_{code}", message=reason or str(code), fatal=True)
+        if self._close_reason is None and problem is not None:
+            step.events.append(problem)
             self._close_reason = "provider_error"
         elif self._close_reason is None and self._go_away:
             # The connection ended after goAway and could not be resumed.
@@ -560,13 +567,14 @@ class GoogleSession:
 
 
 # Closes that report an error rather than an ended connection: invalid
-# argument (1007), policy or not found (1008), and an internal error (1011).
-_FATAL_CLOSE_CODES = frozenset({1007, 1008, 1011})
+# argument (1007), policy or not found (1008), internal error (1011),
+# service restart (1012) and temporary overload (1013).
+_FATAL_CLOSE_CODES = frozenset({1007, 1008, 1011, 1012, 1013})
 # Errors in the session's own setup or key, which a new connection repeats.
 _SETUP_CLOSE_CODES = frozenset({1007, 1008})
 # Ends worth a resume: a dropped transport, going away, and the transient
 # internal error the server sends now and then (live 2026-11-17).
-_RESUMABLE_CLOSE_CODES = frozenset({None, 1001, 1006, 1011})
+_RESUMABLE_CLOSE_CODES = frozenset({None, 1001, 1006, 1011, 1012, 1013})
 
 
 def _declaration(tool: JsonObject, *, non_blocking: bool) -> JsonObject:

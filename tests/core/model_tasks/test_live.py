@@ -666,11 +666,20 @@ async def test_provider_errors_are_visible_and_fatal_errors_end_the_call(
 ):
     wire, host = FakeWire(), FakeHost()
     call, voice = _call(wire, host)
-    wire.push(WireStarted(None), WireProblem("probe", "private provider text", fatal=fatal))
+    problem = (
+        WireProblem("rate_limited", "private provider text", fatal=True, retry_after=7)
+        if disconnect
+        else WireProblem("probe", "private provider text", fatal=fatal)
+    )
+    wire.push(WireStarted(None), problem)
     if disconnect:
         wire.push(None)
     await _until(lambda: bool(host.of_type("error")))
-    assert host.of_type("error") == [{"type": "error", "code": "provider_error", "fatal": fatal}]
+    assert host.of_type("error") == [
+        {"type": "error", "code": "rate_limited", "fatal": True, "retry_after": 7}
+        if disconnect
+        else {"type": "error", "code": "provider_error", "fatal": fatal}
+    ]
     assert "private provider text" not in caplog.text
     if fatal:
         await asyncio.wait_for(call.wait_closed(), 1)

@@ -41,11 +41,17 @@ from core.model_tasks._live_wire import (
     JsonObject,
     PlaybackReceipt,
     WireEvent,
+    WireProblem,
     WireSendError,
     relay_media,
     websocket_url,
 )
-from core.providers.errors import NetworkError, ProviderError
+from core.providers.errors import (
+    NetworkError,
+    ProviderAuthError,
+    ProviderError,
+    ProviderRateLimitError,
+)
 from core.providers.task_client import ProviderTaskClient
 from core.utils.errors import VBotError
 from core.utils.ids import new_id
@@ -210,7 +216,7 @@ class GoogleLiveWire:
         self._lock = asyncio.Lock()
         self._state_changed = asyncio.Event()
         self._pending: list[WireEvent] = list(session.start())
-        self._resumer: asyncio.Task[bool] | None = None
+        self._resumer: asyncio.Task[WireProblem | None] | None = None
         self._closing = False
 
     @property
@@ -230,6 +236,7 @@ class GoogleLiveWire:
         socket = self._socket
         code: int | None = None
         reason = ""
+        resume_problem: WireProblem | None = None
         unplanned = 0
         try:
             while True:
@@ -278,7 +285,8 @@ class GoogleLiveWire:
                     detached = self._session.detach()
                 for event in detached:
                     yield event
-                if not await self._resume():
+                resume_problem = await self._resume()
+                if self._closing or resume_problem is not None:
                     break
                 socket, code, reason = self._socket, None, ""
         finally:
@@ -287,7 +295,7 @@ class GoogleLiveWire:
                 await cancel_and_wait(self._resumer)
         for event in self._take_pending():
             yield event
-        for event in self._session.finish(code=code, reason=reason):
+        for event in self._session.finish(code=code, reason=reason, resume_problem=resume_problem):
             yield event
 
     async def deliver_result(self, delegation_id: str, text: str) -> None:
@@ -346,8 +354,8 @@ class GoogleLiveWire:
             self._resume(), name=f"live-google-resume:{self._call_id}"
         )
 
-    async def _resume(self) -> bool:
-        """Open a connection that continues the session and swap it in."""
+    async def _resume(self) -> WireProblem | None:
+        """Swap connections. A failed attempt only ends a call that was already detached."""
 
         try:
             socket = await self._client.connect(self._connector)
@@ -357,7 +365,7 @@ class GoogleLiveWire:
                 self._call_id,
                 type(exc).__name__,
             )
-            return False
+            return _resume_problem(exc)
         try:
             await self._client.set_up(socket, self._session.setup())
         except BaseException as exc:
@@ -370,20 +378,20 @@ class GoogleLiveWire:
                 self._call_id,
                 type(exc).__name__,
             )
-            return False
+            return _resume_problem(exc)
         # Until the swap commits, the resumer owns the new socket. After
         # that it owns the retired socket, even if a held send is cancelled.
         old = socket
         try:
             async with self._lock:
                 if self._closing:
-                    return False
+                    return None
                 old, self._socket = self._socket, socket
                 step = self._session.attach()
                 self._pending.extend(step.events)
                 with contextlib.suppress(WireSendError):
                     await self._send(step.commands)
-            return True
+            return None
         finally:
             self._state_changed.set()
             with contextlib.suppress(Exception):
@@ -409,6 +417,24 @@ class GoogleLiveWire:
                     await self._send(step.commands)
             if step.resume:
                 self._start_resume()
+
+
+def _resume_problem(error: Exception) -> WireProblem:
+    """Never forward the response body, handshake headers or resumption handle."""
+    if isinstance(error, ProviderAuthError):
+        return WireProblem("access_denied", "Gemini Live rejected access.", fatal=True)
+    if isinstance(error, ProviderRateLimitError):
+        return WireProblem(
+            "rate_limited",
+            "Gemini Live is limiting requests.",
+            fatal=True,
+            retry_after=error.retry_after,
+        )
+    if isinstance(error, ProviderError) and error.status_code == 404:
+        return WireProblem(
+            "model_unavailable", "Gemini Live could not find the requested Model.", fatal=True
+        )
+    return WireProblem("provider_error", "Gemini Live could not resume the call.", fatal=True)
 
 
 def _bidi_url(base_url: str) -> str:

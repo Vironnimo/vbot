@@ -638,9 +638,15 @@ describe('Live call frames', () => {
   it('reports a fatal error once, ends the call and waits for its closed frame', async () => {
     const f = liveFixture();
     await f.goLive();
-    f.frame({ type: 'error', code: 'control_failed', fatal: true });
+    f.frame({
+      type: 'error',
+      code: 'rate_limited',
+      fatal: true,
+      retry_after: 6.75,
+    });
     expect(f.onNotice).toHaveBeenCalledExactlyOnceWith({
-      code: 'control_failed',
+      code: 'rate_limited',
+      retryAfter: 7,
       severity: 'error',
     });
     expect(f.state.phase).toBe('closing');
@@ -650,7 +656,7 @@ describe('Live call frames', () => {
     f.frame({ type: 'error', code: 'provider_error', fatal: true });
     f.frame({ type: 'closed', reason: 'error', usage: null });
     expect(f.onNotice).toHaveBeenCalledOnce();
-    expect(f.state).toMatchObject({ phase: 'off', error: 'control_failed' });
+    expect(f.state).toMatchObject({ phase: 'off', error: 'rate_limited' });
   });
 
   it('keeps the call after a non-fatal error', async () => {
