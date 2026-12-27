@@ -454,10 +454,16 @@ class LearningChanges:
                 for owner_id, home in sorted(self._skill_homes().items())
                 if owner_id != agent_id
             )
-            skills = {
-                owner_id: (home, self._skills.recorded_revisions(home))
-                for owner_id, home in homes.items()
-            }
+            skills = {}
+            for owner_id, home in homes.items():
+                revisions, skipped = self._skills.recorded_history(home)
+                if skills_only and skipped:
+                    # A version calculated from the same truncated group can
+                    # still match. Never authorize it from partial evidence.
+                    raise LearningError(
+                        "The Skill history is incomplete. Check the history before retrying Undo."
+                    )
+                skills[owner_id] = (home, revisions)
             if skills_only:
                 return _Histories([], skills, {})
             memory = self._memory.recorded_revisions(agent_id)

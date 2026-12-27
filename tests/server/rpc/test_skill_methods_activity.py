@@ -114,6 +114,47 @@ async def test_activity_orders_real_edits_and_never_targets_a_replacement(activi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("damage", ["agent.json", "skill-history.jsonl"])
+@pytest.mark.parametrize("neighbor", [False, True])
+async def test_activity_keeps_readable_changes_without_offering_incomplete_undo(
+    activity: Any, damage: str, neighbor: bool
+) -> None:
+    runtime = activity.runtime
+    assert not (await rpc_result(activity, "skill.activity"))["history_incomplete"]
+    writer = SkillWriter(
+        actor="reflection",
+        run_id="review",
+        subject_created_at=runtime.agents.get("one").incarnation,
+    )
+    for owner in ("one", "two") if neighbor else ("two",):
+        runtime.skill_authoring.create(runtime.agent_skills_dir(owner), "demo", _DOC, writer=writer)
+    original = await rpc_result(activity, "skill.activity")
+    path = runtime.agent_skills_dir("two").parent / damage
+    saved = path.read_bytes()
+    path.write_bytes(b"{")
+    partial = await rpc_result(activity, "skill.activity")
+    assert partial["history_incomplete"]
+    if neighbor:
+        [group] = partial["groups"]
+        assert not group["can_undo"] and not group["undone"]
+        [row] = group["changes"]
+        assert row["scope"] == "agent:one" and row["action"] == "revert"
+        if damage == "skill-history.jsonl":
+            error = await rpc_error(
+                activity,
+                "learning.undo_skills",
+                agent_id="one",
+                run_id="review",
+                expected=group["expected"],
+            )
+            assert error["code"] == "domain_error"
+    else:
+        assert partial["groups"] == []
+    path.write_bytes(saved)
+    assert (await rpc_result(activity, "skill.activity")) == original
+
+
+@pytest.mark.asyncio
 async def test_activity_groups_shared_reflection_and_undo_after_one_change(activity: Any) -> None:
     runtime = activity.runtime
     author = runtime.agents.get("one")

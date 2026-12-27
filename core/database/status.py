@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core.database._connections import classified_error, connect_tracked
+from core.database._incidents import read_incidents, unacknowledged
 from core.database._update_checkpoint_health import pending_update_checkpoint_status
 from core.database.config_backups import config_backup_summary
 from core.database.errors import DatabaseError, DatabaseUnavailableError
@@ -23,7 +24,6 @@ from core.database.marker import (
     read_maintenance,
     read_marker,
 )
-from core.database.recovery import active_incidents
 from core.database.snapshots import read_snapshot_health, snapshot_inventory
 from core.database.spec import DatabaseHealth, DatabaseSpec, canonical_database_path
 from core.utils.file_status import is_file_strict
@@ -95,11 +95,16 @@ def data_store_status(
         snapshot_health["pending_update_checkpoints"] = pending_checkpoints
     if checkpoint_problem:
         snapshot_health["update_checkpoint_error"] = checkpoint_problem
+    incident_errors: list[DatabaseError] = []
     try:
-        incidents = active_incidents(data_dir)
+        inventory = read_incidents(data_dir, errors=incident_errors)
     except DatabaseError as exc:
-        incidents = []
-        problems.append(str(exc))
+        inventory = {}
+        incident_errors.append(exc)
+    problems.extend(str(error) for error in incident_errors)
+    incidents = unacknowledged(inventory)
+    # Acknowledgement dismisses a notice. Only recovery verifies the installed copy.
+    pending = [name for name, item in inventory.items() if item["verification"] == "pending"]
     unavailable = [
         f"{name}: {member['reason']}"
         for name, member in members.items()
@@ -112,13 +117,14 @@ def data_store_status(
     ]
     if secret_store is not None and secret_store.get("degraded_reason"):
         degraded.append(f"secrets: {secret_store['degraded_reason']}")
+    degraded.extend(f"{name}: restore verification pending" for name in pending)
     state: str
     reason: str | None
     if guard is not None:
         state, reason = "maintenance", f"data maintenance is incomplete ({guard.operation})"
     elif problems or unavailable:
         state, reason = "unavailable", "; ".join(problems + unavailable)
-    elif incidents:
+    elif incidents and not pending:
         state, reason = "recovered_with_incident", None
     elif degraded:
         state, reason = "degraded", "; ".join(degraded)
@@ -143,6 +149,7 @@ def data_store_status(
         "snapshots": snapshots,
         "snapshot_health": snapshot_health,
         "incidents": incidents,
+        **({"pending_restores": pending} if pending else {}),
         "config_backups": config_backup_summary(data_dir),
         **({} if secret_store is None else {"secrets": dict(secret_store)}),
     }

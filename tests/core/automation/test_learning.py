@@ -391,7 +391,7 @@ def test_an_unreadable_undo_report_still_signals_writes(
     agent: _Agent, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agent.skills.create(agent.home, "deploy", skill_document("deploy"), writer=REVIEW_SKILLS)
-    read = agent.skills.recorded_revisions
+    read = agent.skills.recorded_history
 
     def read_until_undone(home: Path) -> Any:
         if not (home / "deploy").is_dir():
@@ -399,7 +399,7 @@ def test_an_unreadable_undo_report_still_signals_writes(
         return read(home)
 
     with monkeypatch.context() as patch:
-        patch.setattr(agent.skills, "recorded_revisions", read_until_undone)
+        patch.setattr(agent.skills, "recorded_history", read_until_undone)
         with pytest.raises(LearningUndoFailedError):
             agent.learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace)
     assert agent.learning.of_run(AGENT_ID, REVIEW).summary.undone

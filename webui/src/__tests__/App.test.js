@@ -1223,38 +1223,46 @@ describe('App', () => {
     expect(providerSetup()).toBeNull();
   });
 
-  it('holds a recovered data store in a Dialog until it is acknowledged', async () => {
-    const incident = {
-      incident_id: 'incident-1',
-      database: 'sessions',
-      restored_snapshot_id: 'snapshot-1',
-      possible_loss_interval: { start: 'start', end: 'end' },
-    };
-    const acknowledged = vi.fn(() => ({ incidents: [] }));
-    rpcMock.mockImplementation(
-      createAppRpcMock({
-        methods: {
-          'data_store.status': () => ({ incidents: [incident] }),
-          'data_store.incident_acknowledge': acknowledged,
-        },
-      }),
-    );
-    mountApp().onEvent({ type: 'connection_ready', active_runs: [] });
+  it.each(['pending', 'ok'])(
+    'holds a %s recovery notice in a Dialog until it is acknowledged',
+    async (verification) => {
+      const incident = {
+        verification,
+        incident_id: 'incident-1',
+        database: 'sessions',
+        restored_snapshot_id: 'snapshot-1',
+        possible_loss_interval: { start: 'start', end: 'end' },
+      };
+      const acknowledged = vi.fn(() => ({ incidents: [] }));
+      rpcMock.mockImplementation(
+        createAppRpcMock({
+          methods: {
+            'data_store.status': () => ({ incidents: [incident] }),
+            'data_store.incident_acknowledge': acknowledged,
+          },
+        }),
+      );
+      mountApp().onEvent({ type: 'connection_ready', active_runs: [] });
 
-    const dialog = () => document.querySelector('[role="dialog"]');
-    await waitForCondition(() =>
-      expect(dialog()?.textContent).toContain(t('dataStore.recoveredTitle')),
-    );
-    expect(dialog().textContent).toContain('sessions');
-    expect(dialog().querySelector('[aria-label]')?.disabled).toBe(true);
+      const dialog = () => document.querySelector('[role="dialog"]');
+      await waitForCondition(() =>
+        expect(dialog()?.textContent).toContain(
+          verification === 'pending'
+            ? t('dataStore.pendingTitle')
+            : t('dataStore.recoveredTitle'),
+        ),
+      );
+      expect(dialog().textContent).toContain('sessions');
+      expect(dialog().querySelector('[aria-label]')?.disabled).toBe(true);
 
-    buttonWithText(
-      '[role="dialog"] button',
-      t('dataStore.acknowledge'),
-    ).click();
-    await waitForCondition(() => expect(dialog()).toBeNull());
-    expect(acknowledged).toHaveBeenCalledOnce();
-  });
+      buttonWithText(
+        '[role="dialog"] button',
+        t('dataStore.acknowledge'),
+      ).click();
+      await waitForCondition(() => expect(dialog()).toBeNull());
+      expect(acknowledged).toHaveBeenCalledOnce();
+    },
+  );
 
   it('announces the prepared vBot version until its notice is dismissed', async () => {
     const example = '\n\n```md\n## Highlights\n```\n\nKeep this step.';

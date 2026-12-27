@@ -33,6 +33,7 @@
   let groups = $state.raw(null);
   let retry = $state(0);
   let failed = $state(false);
+  let incomplete = $state(false);
   let loading = $state(false);
   let visible = $derived(showAll ? groups : groups?.slice(0, initialRows));
 
@@ -52,6 +53,7 @@
         if (!Array.isArray(result?.groups))
           throw new Error('Invalid Skill activity');
         groups = result.groups;
+        incomplete = result.history_incomplete === true;
         onActivity(result);
         if (groups.some((group) => group.active))
           timer = setTimeout(() => retry++, 5000);
@@ -202,14 +204,15 @@
   <h2 id={`${uid}-title`}>
     {t('skills.activity.title')}
   </h2>
-  {#if failed}
-    <Banner variant="error" role="alert">
-      {t('skills.activity.error')}
-      <Button variant="secondary" onClick={() => retry++}
+  {#if failed || incomplete}
+    <Banner variant={failed ? 'error' : 'warn'} role="alert">
+      {failed ? t('skills.activity.error') : t('skills.activity.incomplete')}
+      <Button variant="secondary" disabled={loading} onClick={() => retry++}
         >{t('common.retry')}</Button
       >
     </Banner>
-  {:else}
+  {/if}
+  {#if !failed && (!incomplete || groups?.length)}
     <div class="skills-overview__panel">
       {#if groups === null}
         <p class="skills-overview__empty loading-delayed">

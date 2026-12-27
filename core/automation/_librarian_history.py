@@ -45,6 +45,15 @@ if TYPE_CHECKING:
     from core.skills import SkillRevision
 
 
+def _aging_archive(revision: SkillRevision) -> bool:
+    return (
+        revision.kind == "archive"
+        and revision.actor == "librarian"
+        and revision.reason == "inactive"
+        and revision.run_id is None
+    )
+
+
 @dataclass
 class _ActivePass:
     """A running pass and how far it got.
@@ -171,17 +180,10 @@ class _LibrarianHistory:
             passes.extend((agent.id, agent.name, record) for record in state.passes)
         passes.sort(key=lambda item: parse_timestamp(item[2].started_at), reverse=True)
         recent = passes if all_retained else passes[:limit]
-        records = [record for _, _, record in recent]
-        history, incomplete = (
-            self._recorded_homes(*(owner for owner, _, _ in recent), report=records)
-            if any(record.run_id is not None for record in records)
-            else ({}, False)
-        )
+        rows, _ = self._reported_passes([(owner, record) for owner, _, record in recent])
         reported = [
             {"agent_id": owner, "agent_name": name, **record}
-            for (owner, name, _), record in zip(
-                recent, self._reported_passes(records, history, incomplete), strict=True
-            )
+            for (owner, name, _), record in zip(recent, rows, strict=True)
         ]
         return problem, reported, len(passes), unreadable
 
@@ -272,14 +274,7 @@ class _LibrarianHistory:
             (owner, revision)
             for owner, revisions in history.items()
             for revision in revisions
-            if (
-                owner == agent_id
-                and revision.id in archived
-                and revision.kind == "archive"
-                and revision.actor == "librarian"
-                and revision.reason == "inactive"
-                and revision.run_id is None
-            )
+            if (owner == agent_id and revision.id in archived and _aging_archive(revision))
             or _by_run(revision, record.run_id)
         ]
         return sorted(revisions, key=lambda item: (item[1].at, item[1].id, item[0]), reverse=True)
@@ -293,9 +288,9 @@ class _LibrarianHistory:
         still work when an owner's history is temporarily inaccessible.
         """
         # Only consolidation Runs can write across homes. Aging revisions
-        # belong to the pass subject and only the latest pass lists changes.
+        # belong to the pass subject.
         shared = report is None or any(record.run_id is not None for record in report)
-        if not shared and not (report and report[0].archived_revisions):
+        if not shared and not agent_ids:
             return {}, False
         with self._runtime.agents.lifecycle_guard(), self._authoring.exclusive():
             owners = set(agent_ids)
@@ -327,31 +322,36 @@ class _LibrarianHistory:
     ) -> tuple[list[dict[str, Any]], list[tuple[str, SkillRevision]]]:
         if not passes:
             return [], []
-        history, incomplete = self._recorded_homes(agent_id, report=passes)
+        reported, history = self._reported_passes([(agent_id, record) for record in passes])
         changes = self._pass_revisions(agent_id, passes[0], history)
-        reported = self._reported_passes(passes, history, incomplete)
-        archived = {revision.id for _, revision in changes if revision.run_id is None}
-        if len(archived) != passes[0].archived or archived != set(passes[0].archived_revisions):
-            reported[0] = {
-                **passes[0].to_dict(),
-                "history_incomplete": True,
-                "counts_source": "saved_pass",
-            }
         return reported, changes
 
     def _reported_passes(
         self,
-        passes: Sequence[LibrarianPass],
-        history: dict[str, list[SkillRevision]],
-        incomplete: bool,
-    ) -> list[dict[str, Any]]:
-        """Reconstruct Run counts, including shared writes absent from older pass records."""
-        wanted = {record.run_id for record in passes if record.run_id is not None}
+        passes: Sequence[tuple[str, LibrarianPass]],
+    ) -> tuple[list[dict[str, Any]], dict[str, list[SkillRevision]]]:
+        """Verify aging and consolidation counts against a single snapshot per owner."""
+        history, incomplete = self._recorded_homes(
+            *(owner for owner, record in passes if record.archived_revisions or record.run_id),
+            report=[record for _, record in passes],
+        )
+        aging = {
+            (owner, row.id)
+            for owner, rows in history.items()
+            for row in rows
+            if _aging_archive(row)
+        }
+        wanted = {record.run_id for _, record in passes if record.run_id is not None}
         counts = _counts_by_run(history, wanted) if wanted and not incomplete else {}
         reported = []
-        for record in passes:
+        for owner, record in passes:
             item = record.to_dict()
-            if record.run_id is not None:
+            archived = set(record.archived_revisions)
+            if len(archived) != record.archived or any(
+                (owner, rev) not in aging for rev in archived
+            ):
+                item.update(history_incomplete=True, counts_source="saved_pass")
+            elif record.run_id is not None:
                 # A missing owner or a log cut at a line boundary leaves no parse error.
                 # Counts can grow when we recover old shared writes, never shrink.
                 recovered = counts.get(record.run_id)
@@ -365,4 +365,4 @@ class _LibrarianHistory:
                 else:
                     item.update(created=recovered[0], changed=recovered[1], merged=recovered[2])
             reported.append(item)
-        return reported
+        return reported, history

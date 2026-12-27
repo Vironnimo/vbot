@@ -71,10 +71,20 @@
 
 {#if dataStoreIncident}
   <!-- Data may be missing, so this is confirmed, not closed. -->
-  <Modal title={t('dataStore.recoveredTitle')} closeDisabled>
+  {@const pending = dataStoreIncident.verification === 'pending'}
+  <Modal
+    title={pending
+      ? t('dataStore.pendingTitle')
+      : t('dataStore.recoveredTitle')}
+    closeDisabled
+  >
     {#snippet body()}
       <div class="modal-body app-data-store-incident" role="alert">
-        <p>{t('dataStore.recoveredMessage')}</p>
+        <p>
+          {pending
+            ? t('dataStore.pendingMessage')
+            : t('dataStore.recoveredMessage')}
+        </p>
         <p class="app-data-store-incident__meta">
           {t('dataStore.database')}: {dataStoreIncident.database}
           · {t('dataStore.snapshot')}: {dataStoreIncident.restored_snapshot_id}

@@ -12,7 +12,7 @@ from core.agents import AgentStore
 from core.automation._librarian_state import LibrarianPass
 from core.automation.learning import reflection_skill_version, undone_revision_ids
 from core.automation.librarian import LibrarianService
-from core.skills import SkillAuthoringService, SkillRevision
+from core.skills import SkillAuthoringError, SkillAuthoringService, SkillRevision
 from core.skills.authoring import skill_owner_roster
 
 _GROUP_LIMIT = 20
@@ -31,10 +31,12 @@ class _Change:
     def order(self) -> tuple[str, int, str]:
         return self.revision.at, self.revision.id, self.owner
 
-    def to_dict(self, *, grouped: bool, active: bool, incarnation: str | None) -> dict[str, Any]:
+    def to_dict(
+        self, *, grouped: bool, allow_action: bool, incarnation: str | None
+    ) -> dict[str, Any]:
         revision = self.revision
         action = None
-        if not active and not self.undone:
+        if allow_action and not self.undone:
             if self.archived:
                 # Group undo follows revert chains, including partial undo.
                 # A standalone Restore would instead block the group's undo.
@@ -130,9 +132,16 @@ def recent_skill_activity(
                 for revision in record.archived_revisions:
                     by_archive[owner, revision] = key
         histories = {}
+        incomplete_homes: set[str] = set()
         for owner in (_GLOBAL, *incarnations):
             root = agent_root(owner) if owner else global_root
-            revisions = authoring.recorded_revisions(root)
+            try:
+                revisions, skipped = authoring.recorded_history(root)
+            except SkillAuthoringError:
+                incomplete_homes.add(owner)
+                continue
+            if skipped:
+                incomplete_homes.add(owner)
             archived = (
                 authoring.recoverable_archive_ids(root)
                 if any(row.archive_id for row in revisions)
@@ -140,6 +149,7 @@ def recent_skill_activity(
             )
             histories[owner] = revisions, archived
 
+    complete = roster.complete and not incomplete_homes
     groups: dict[str, list[_Change]] = {}
     for owner, (revisions, archived) in histories.items():
         for item in _changes(owner, revisions, archived):
@@ -164,8 +174,8 @@ def recent_skill_activity(
         pass_states[key] = {
             "agent_id": owner,
             "started_at": record.started_at,
-            "undone": roster.complete and not remaining,
-            "can_undo": roster.complete and owner not in running and _can_undo(remaining),
+            "undone": complete and not remaining,
+            "can_undo": complete and owner not in running and _can_undo(remaining),
         }
 
     result = []
@@ -190,8 +200,8 @@ def recent_skill_activity(
             remaining = [item for item in changes if not item.undone]
             group.update(
                 kind="reflection",
-                undone=roster.complete and not remaining,
-                can_undo=roster.complete
+                undone=complete and not remaining,
+                can_undo=complete
                 and not active
                 and bool(incarnations.get(group["agent_id"]))
                 and _can_undo(remaining),
@@ -207,16 +217,21 @@ def recent_skill_activity(
             # Aging can publish an archive just before the progress record lands.
             active = True
         group["active"] = active
+        grouped = group["kind"] != "single"
         group["changes"] = [
             item.to_dict(
-                grouped=group["kind"] != "single",
-                active=active,
+                grouped=grouped,
+                allow_action=not active and item.owner not in incomplete_homes,
                 incarnation=incarnations.get(item.owner),
             )
             for item in changes
         ]
         result.append(group)
-    return {"groups": result, "passes": list(pass_states.values())}
+    return {
+        "groups": result,
+        "passes": list(pass_states.values()),
+        "history_incomplete": not complete,
+    }
 
 
 def _can_undo(remaining: list[_Change]) -> bool:

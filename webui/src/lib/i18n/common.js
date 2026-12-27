@@ -413,6 +413,9 @@ export default Object.freeze({
   'dataStore.acknowledgeFailedTitle': 'Recovery notice still needs attention',
   'dataStore.acknowledgeFailed': 'Refresh the status and try again.',
   'dataStore.recoveredTitle': 'Data recovered',
+  'dataStore.pendingTitle': 'Database recovery not yet verified',
+  'dataStore.pendingMessage':
+    'vBot could not confirm that the database matches the snapshot. Recent changes may be missing. Acknowledging this notice does not verify the recovery.',
   'dataStore.recoveredMessage':
     'A damaged database was restored from a verified data snapshot. Recent changes may be missing.',
   'dataStore.database': 'Database',

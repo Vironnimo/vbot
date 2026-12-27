@@ -357,13 +357,20 @@ def _replay(log: _Log, through: int | None = None) -> None:
     numbers = None
     for revision in log.revisions:
         if revision.id > log.highest_id + 1:
-            # Older histories can count backwards. A jump over numbers present
-            # later in the file is not a gap in a sequential run. Keep the
-            # normal path linear and never enumerate a possibly huge ID range.
+            # Older histories can start high and count backwards. Between
+            # recorded high-water marks, a later row accounts only for its
+            # own number, not every number in the jump. Count distinct ids
+            # without enumerating a possibly huge missing range.
             if numbers is None:
-                numbers = sorted(row.id for row in log.revisions)
-            if numbers[bisect_right(numbers, log.highest_id)] == revision.id:
+                numbers = sorted({row.id for row in log.revisions})
+            present = bisect_right(numbers, revision.id) - bisect_right(numbers, log.highest_id)
+            if present == 1:
                 log.unverified.update(_SCOPES)
+            elif present < revision.id - log.highest_id:
+                # Mixed numbering is not evidence that a never-recorded
+                # scope existed. Do not invent empty baselines for it, but
+                # do not carry a previously recorded state across the hole.
+                log.unverified.update(log.states)
         log.highest_id = max(log.highest_id, revision.id)
         _advance(log, revision)
         if revision.id == through:
