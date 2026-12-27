@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from cli._server_target import CommandResult
 from cli.application import _update_data, operations, rollback, worker
 from cli.application.state import Operation, load_operation
 from core.database import DatabaseFormatError, Migration, open_database, read_marker, recovery
@@ -48,9 +49,11 @@ def switched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return install, data_dir, initial
 
 
-def _request(install, point: Operation, *, restore: bool = False) -> Operation:
+def _request(
+    install, point: Operation, *, restore: bool = False, request_id: str = "upd_back"
+) -> Operation:
     operation = Operation(
-        id="upd_back",
+        id=request_id,
         previous_version="rel_new",
         package=str(install.version("rel_old")),
         local_package=True,
@@ -213,7 +216,6 @@ def _newer_data(data_dir: Path, monkeypatch: pytest.MonkeyPatch):
     "fallback",
     [
         "healthy",
-        "verification-fails",
         "normal-start-fails",
         "verification-spawn-fails",
         "normal-spawn-fails",
@@ -224,19 +226,25 @@ def test_incompatible_return_preserves_current_data_and_the_retained_recovery_po
 ):
     install, data_dir, point = switched
     spec, extra = _newer_data(data_dir, monkeypatch)
+    return_failure = False
 
     def start(_install, *, version_id=None, verification=False, **_kw):
+        # This rollback targets rel_old, so the previous version is rel_new.
         if version_id == "rel_new" and fallback == (
             "verification-spawn-fails" if verification else "normal-spawn-fails"
         ):
+            if return_failure:
+                return CommandResult(
+                    ok=False,
+                    message="test launch refusal",
+                    instance=worker.processes.target(install),
+                )
             raise PermissionError("test launch refusal")
         try:
             open_database(notes_spec(data_dir) if version_id == "rel_old" else spec).close()
         except DatabaseFormatError:
             return SimpleNamespace(ok=False, message="incompatible data")
-        if fallback == "verification-fails" or (
-            fallback == "normal-start-fails" and not verification
-        ):
+        if fallback == "normal-start-fails" and not verification:
             return SimpleNamespace(ok=False, message="current version still fails to start")
         return _ok()
 
@@ -253,6 +261,20 @@ def test_incompatible_return_preserves_current_data_and_the_retained_recovery_po
         assert recovery_reports == [(data_dir, trigger)]
         assert "test launch refusal" in result.error
         assert str(data_dir / "recovery-reports" / "report.md") in result.error
+        if fallback == "verification-spawn-fails":
+            # Both versions failed verification. The diagnosis must be the same
+            # whether the previous launch raised or returned the same failure.
+            return_failure = True
+            retry = _request(install, point, request_id="upd_again")
+            worker.run(install, retry.id)
+            # Each operation names a different safety snapshot after the cause.
+            returned = load_operation(install, retry.id)
+            assert returned.phase == result.phase
+            assert (
+                returned.error.partition("test launch refusal")[:2]
+                == result.error.partition("test launch refusal")[:2]
+            )
+            assert recovery_reports == [(data_dir, "update")] * 2
     assert install.version().name == "rel_new"
     assert stored_bodies(spec) == ["before the update", "after the update"]
     assert stored_bodies(extra) == ["a newer database"]
