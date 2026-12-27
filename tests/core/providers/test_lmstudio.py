@@ -222,7 +222,7 @@ async def test_admission_forgets_a_missing_instance_only_after_a_valid_listing(m
     listings = ([loaded], None, [{}], [{"key": MODEL_ID, "loaded_instances": [None]}], partial)
     listing = respx.get("http://localhost:1234/api/v1/models").mock(
         side_effect=[
-            httpx.Response(200, json={"models": entries}) for entries in (*listings, partial)
+            httpx.Response(200, json={"models": entries}) for entries in (*listings, partial, [{}])
         ]
     )
     try:
@@ -232,6 +232,9 @@ async def test_admission_forgets_a_missing_instance_only_after_a_valid_listing(m
         # An incomplete listing must not trigger a duplicate native load.
         with pytest.raises(ProviderError):
             await adapter.send([{"role": "user", "content": "Hello"}], model_id=MODEL_ID)
+        with pytest.raises(ProviderError) as incomplete:
+            await adapter.send([{"role": "user", "content": "Hello"}], model_id=MODEL_ID)
+        assert adapter.admission_context_window(MODEL_ID) == 4096
         assert all(call.request.method == "GET" for call in respx.calls)
         listing.mock(side_effect=failure("offline"))
         await adapter.refresh_admission_context(MODEL_ID)
@@ -240,6 +243,10 @@ async def test_admission_forgets_a_missing_instance_only_after_a_valid_listing(m
         await adapter.refresh_admission_context(MODEL_ID)
         assert adapter.admission_context_window(MODEL_ID) is None
         assert reported == [(MODEL_ID, 4096), (MODEL_ID, None)]
+        if models != [NATIVE_MODEL]:
+            with pytest.raises(ProviderError) as absent:
+                await adapter.send([{"role": "user", "content": "Hello"}], model_id=MODEL_ID)
+            assert str(incomplete.value) != str(absent.value)
     finally:
         await adapter.aclose()
 
