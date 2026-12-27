@@ -1010,7 +1010,8 @@ async def test_native_claude_usage_is_passive_current_and_expires_without_invent
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime(2026, 11, 7, tzinfo=UTC)
-    observed = ClaudeAgentUsage(clock=lambda: now)
+    tick = 0.0
+    observed = ClaudeAgentUsage(clock=lambda: now, monotonic=lambda: tick)
     runtime = usage_runtime("claude-agent")
     transport = FakeTransport({})
 
@@ -1083,7 +1084,8 @@ async def test_native_claude_usage_is_passive_current_and_expires_without_invent
         ]
         assert unified.windows[0].reset_at == _iso(reset)
         measured = now
-        now += timedelta(seconds=300)
+        now -= timedelta(hours=1)
+        tick += 300
         update = {"rate_limit_type": "five_hour", "status": "allowed", "utilization": 0.2}
         for reading in (0.2, None):
             observed.observe({**update, "utilization": reading})
@@ -1091,6 +1093,7 @@ async def test_native_claude_usage_is_passive_current_and_expires_without_invent
             assert observed.observation()[0] == measured
         observed.observe({**update, "rate_limit_type": "seven_day"})
         assert observed.age_seconds() == 0
+        assert observed.observation()[0] == now
         observed.clear()
         assert (await service.report()).providers == []
         assert transport.calls == []

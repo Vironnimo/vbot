@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from threading import Lock
-from typing import Any, TypeGuard
+from typing import Any, NamedTuple, TypeGuard
 
 from core.providers._usage_parsers import _as_number, _epoch_to_iso, clamp_percent
 from core.providers._usage_types import UsageWindow
@@ -19,12 +20,24 @@ _WINDOWS: dict[str, tuple[str, int | None]] = {
 }
 
 
+class _Reading(NamedTuple):
+    window: UsageWindow
+    observed_at: datetime
+    tick: float
+
+
 class ClaudeAgentUsage:
     """Keep only normalized public window facts, never raw SDK or login data."""
 
-    def __init__(self, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._clock = clock
-        self._windows: dict[str, tuple[UsageWindow, datetime]] = {}
+        self._monotonic = monotonic
+        self._windows: dict[str, _Reading] = {}
         self._lock = Lock()
 
     def observe(self, info: object) -> None:
@@ -46,7 +59,10 @@ class ClaudeAgentUsage:
             }
             with self._lock:
                 now = self._now()
-                self._windows = {key: (window, now) for key, window in windows.items()}
+                tick = self._monotonic()
+                self._windows = {
+                    key: _Reading(window, now, tick) for key, window in windows.items()
+                }
             return
         window_type = info.get("rate_limit_type") or info.get("rateLimitType")
         if not _known(window_type, info.get("status")):
@@ -58,23 +74,28 @@ class ClaudeAgentUsage:
                 # observation's percentage, even when its label stayed unchanged.
                 self._windows.pop(window_type, None)
             else:
-                self._windows[window_type] = window, self._now()
+                self._windows[window_type] = _Reading(window, self._now(), self._monotonic())
 
     def age_seconds(self) -> float | None:
         """Age of the oldest active measurement, or None when no window remains."""
-        observed_at, _ = self.observation()
-        return None if observed_at is None else (self._now() - observed_at).total_seconds()
+        with self._lock:
+            oldest = self._oldest_active()
+            return None if oldest is None else self._monotonic() - oldest.tick
 
     def observation(self) -> tuple[datetime | None, tuple[UsageWindow, ...]]:
         """Read fresh immutable facts and their measurement time together."""
-        now = self._now()
         with self._lock:
-            for window_type, (window, _) in tuple(self._windows.items()):
-                if window.reset_at is not None and datetime.fromisoformat(window.reset_at) <= now:
-                    self._windows.pop(window_type)
-            windows = tuple(self._windows[key][0] for key in _WINDOWS if key in self._windows)
-            oldest = min((when for _, when in self._windows.values()), default=None)
-            return oldest, windows
+            oldest = self._oldest_active()
+            windows = tuple(self._windows[key].window for key in _WINDOWS if key in self._windows)
+            return oldest.observed_at if oldest else None, windows
+
+    def _oldest_active(self) -> _Reading | None:
+        now = self._now()
+        for window_type, reading in tuple(self._windows.items()):
+            reset = reading.window.reset_at
+            if reset is not None and datetime.fromisoformat(reset) <= now:
+                self._windows.pop(window_type)
+        return min(self._windows.values(), key=lambda reading: reading.tick, default=None)
 
     def clear(self) -> None:
         with self._lock:

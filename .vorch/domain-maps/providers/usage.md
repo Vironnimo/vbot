@@ -63,7 +63,7 @@ The hourly sampler isolates each automatic attempt. An unexpected collection fai
 
 ## Supported Connections
 
-- `claude-agent:subscription`: five-hour, weekly, Model-specific weekly and extra-usage windows from SDK `RateLimitInfo`; values come from `unifiedWindows` of Run streams and of the minimal usage probe when observations are missing or older than 15 minutes, verified live against Claude Code 2.1.317.
+- `claude-agent:subscription`: five-hour, weekly, Model-specific weekly and extra-usage windows from SDK `RateLimitInfo`; values come from `unifiedWindows` of Run streams and of the minimal usage probe (Claude Code 2.1.317). Missing windows or an oldest active reading at least 15 minutes old trigger a probe subject to its cooldown. Age and cooldown use monotonic time; observation and reset timestamps remain absolute.
 - `openai:subscription`: ChatGPT usage windows/credits and account-scoped Codex headers; verified endpoint details in `providers/openai.md`.
 - `github-copilot:oauth`: Copilot entitlement/usage using stored GitHub OAuth extra; details in `providers/github-copilot.md`.
 - `ollama-cloud:api-key`: Ollama Cloud session/weekly limits or monthly included credits with exact reset times, plus purchased USD credits, from the documented `/api/balance`; details in `providers/ollama.md`.
