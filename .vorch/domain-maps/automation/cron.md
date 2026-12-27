@@ -24,7 +24,7 @@ The offline automation converter publishes `cron/jobs.json` version 2 before rem
 
 ## Validation and schedules
 
-`_cron_diagnostics.py` validates raw catalog records before decoding. `_cron_jobs.py` owns the `CronJob` round trip, `_cron_values.py` its nested values, and `_cron_fields.py` the normalization shared by catalog reads and mutations.
+`_cron_diagnostics.py` validates raw catalog records before decoding. Standalone diagnostics check detached records with the loader's field and schedule normalization, reporting schedule errors at the affected JSON field. They use UTC without looking up runtime targets or the application zone. `_cron_jobs.py` owns the `CronJob` round trip, `_cron_values.py` its nested values, and `_cron_fields.py` the normalization shared by catalog reads and mutations.
 
 When an Identity Agent merges a Skill, Automation References asks Cron to rename matching Skill triggers in that Agent's existing prompts. This local configuration edit checks the owning Agent, preserves the target and schedule, and withdraws Shell Review approval for the changed prompt. It also works when a job's Working Project is on SSH.
 

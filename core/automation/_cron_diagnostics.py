@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
 from core.automation._cron_fields import (
     cron_run_overrides,
     job_permission_rules,
+    normalize_job_fields,
 )
 from core.automation._cron_notification_model import (
     ALERT_FIELDS,
@@ -193,6 +195,10 @@ def _validate_cron_jobs_root(data: Any) -> list[JsonDiagnostic]:
 
 def validate_cron_jobs_data(data: Any) -> list[JsonDiagnostic]:
     """Validate a decoded raw ``cron/jobs.json`` document."""
+    from core.automation._cron_jobs import CronJob
+    from core.automation._cron_schedule import ScheduleFieldError, normalize_job_schedule
+    from core.automation._cron_timing import _utc_now
+
     diagnostics: list[JsonDiagnostic] = []
     entries = validate_collection_root(
         diagnostics,
@@ -203,8 +209,28 @@ def validate_cron_jobs_data(data: Any) -> list[JsonDiagnostic]:
         label="cron jobs field",
         older_hint="run vbot data-store convert --yes",
     )
+    now = _utc_now()
     for index, item in enumerate(entries or []):
-        _validate_cron_job_data(diagnostics, f"$.jobs[{index}]", item)
+        path = f"$.jobs[{index}]"
+        before = len(diagnostics)
+        _validate_cron_job_data(diagnostics, path, item)
+        if any(d.severity == "error" for d in diagnostics[before:]):
+            continue
+        # Decode a detached record like the loader. No live target lookups or
+        # effective timezone are available in a standalone file check.
+        try:
+            job = CronJob.from_dict(item)
+            normalize_job_fields(job)
+            normalize_job_schedule(UTC, now, job)
+        except ScheduleFieldError as error:
+            hint = {
+                "cron_expression": " Use five valid cron fields, e.g. 0 9 * * *.",
+                "interval_anchor_at": " Supply an ISO 8601 timestamp in UTC.",
+                "run_at": " Supply an ISO 8601 timestamp.",
+            }.get(error.field, "")
+            add_error(diagnostics, f"{path}.{error.field}", f"{error}{hint}")
+        except (CronJobValidationError, TypeError, ValueError) as error:
+            add_error(diagnostics, path, str(error))
     validate_unique_ids(diagnostics, entries or [], "$.jobs")
     return diagnostics
 
