@@ -50,6 +50,7 @@ from core.tools._calendar_times import (
     _take_original_start,
     resolve_event_length,
 )
+from core.tools._cron_schedule_arguments import event_time_readings
 from core.tools._durations import duration_minutes, length_text
 from core.tools._named_zones import named_zone
 from core.tools._scheduling_call import _TEMPLATE, _json_object, _Problems
@@ -239,18 +240,9 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
         value["kind"] = "reminder"
     if value.get("kind") == "calendar#event":
         value.pop("kind")
-    # A delete must not silently discard even a zero offset or a request to
-    # clear notifications. Capture these before consuming reminder aliases.
-    has_offsets = any(
-        spelling(key) in _REMINDER_KEYS | _BEFORE_KEYS and item not in (None, "")
-        for key, item in value.items()
-    )
-    if _action_word(value.get("action", "create")) in ("create", "update", _REMINDER_ACTION):
-        _read_reminder_minutes(value, contract)
-    else:
-        for key in list(value):
-            if spelling(key) in _REMINDER_KEYS | _BEFORE_KEYS:
-                value.pop(key)
+    # Keep raw aliases (including [] to clear) until enum repair has settled
+    # the action. Otherwise "Create" can succeed without its notifications.
+    offsets = _take_offsets(value)
     reminder = _take_instruction(value)
     for key in [key for key in value if spelling(key) in _RULE_KEYS]:
         value[key] = _rule_text(value[key], problems)
@@ -264,11 +256,14 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
     )
     if not isinstance(normalized, dict):
         return normalized
+    offsets.extend(_take_offsets(normalized))  # Shared call wrappers.
+    if normalized.get("action") in (None, "create", "update", _REMINDER_ACTION):
+        _read_reminder_minutes(normalized, offsets, contract)
     if normalized.get("query") is None or normalized.get("query") == "":
         normalized.pop("query", None)
     _omit_placeholders(normalized)
     action = _read_action(normalized, reminder)
-    if action == "delete" and (has_offsets or reminder is not None):
+    if action == "delete" and (offsets or reminder is not None):
         raise ToolContractError(
             REFUSAL_PREFIX + "Nothing was changed. A deletion cannot also set reminders. "
             "To delete the entry, omit the reminder fields. To change its notifications, "
@@ -328,12 +323,21 @@ def _lift_wrappers(arguments: dict[str, Any], problems: _Problems) -> dict[str, 
     return result
 
 
-def _read_reminder_minutes(value: dict[str, Any], contract: ToolContract) -> None:
-    selected: list[int] | None = None
+def _take_offsets(value: dict[str, Any]) -> list[tuple[str, Any]]:
+    fields = []
     for key in list(value):
-        if spelling(key) not in _REMINDER_KEYS | _BEFORE_KEYS:
-            continue
-        item = value.pop(key)
+        if spelling(key) in _REMINDER_KEYS | _BEFORE_KEYS:
+            item = value.pop(key)
+            if item not in (None, ""):
+                fields.append((key, item))
+    return fields
+
+
+def _read_reminder_minutes(
+    value: dict[str, Any], fields: list[tuple[str, Any]], contract: ToolContract
+) -> None:
+    selected: list[int] | None = None
+    for key, item in fields:
         if isinstance(item, dict) and ("overrides" in item or "useDefault" in item):
             if (
                 set(item) - {"useDefault", "overrides"}
@@ -543,11 +547,22 @@ def _read_action(arguments: dict[str, Any], reminder: str | None) -> str | None:
             action = "get"
     arguments["action"] = action
     if reminder is not None and action in {"create", "update"}:
-        when = arguments.pop(WHEN_FIELD, None)
+        minutes = arguments.pop("reminder_minutes", [])
+        when = arguments.get(WHEN_FIELD)
+        # A date or timestamp still edits the appointment. Only a relative
+        # event time can stand in for an otherwise unspecified job schedule.
+        schedule = REMINDER_SCHEDULE_STAND_IN
+        if (
+            not minutes
+            and isinstance(when, str)
+            and not _is_time(when)
+            and event_time_readings(when)
+        ):
+            schedule = arguments.pop(WHEN_FIELD)
         arguments[REMINDER_FIELD] = {
             "prompt": reminder,
-            "minutes": arguments.pop("reminder_minutes", []),
-            "schedule": when if isinstance(when, str) else REMINDER_SCHEDULE_STAND_IN,
+            "minutes": minutes,
+            "schedule": schedule,
         }
     return action if isinstance(action, str) else None
 

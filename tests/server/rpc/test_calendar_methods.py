@@ -130,6 +130,46 @@ async def test_calendar_window_returns_event_and_cron_layers(
 
 
 @pytest.mark.asyncio
+async def test_calendar_window_keeps_both_parts_of_a_day_across_midnight_rollback(
+    state: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.automation import _cron_timing
+    from tests.core.automation.cron_test_support import make_service
+
+    zone = "Antarctica/Casey"
+    service = state.runtime.calendar_service
+    service.set_timezone(zone)
+    monkeypatch.setattr(_cron_timing, "_utc_now", lambda: datetime(2010, 3, 2, tzinfo=UTC))
+    cron, _ = make_service(tmp_path, calendar=service, tz=zone)
+    state.runtime.cron_service = cron
+    # At 15:00 UTC the clock went from March 5 01:59:59 to March 4 23:00.
+    for hour in (12, 13, 15, 16):
+        at = f"2010-03-04T{hour}:00Z"
+        service.create_event(title=str(hour), start=at, kind="reminder", timezone="UTC")
+        await cron.create_job(
+            agent_id="agent-one", name=str(hour), prompt="Check", schedule_type="once", run_at=at
+        )
+    for name, start, end in (
+        ("late", "15:15", "15:45"),
+        ("early", "13:30", "15:00"),
+        ("both", "12:55", "15:05"),
+    ):
+        service.create_event(
+            title=name, start=f"2010-03-04T{start}Z", end=f"2010-03-04T{end}Z", timezone="UTC"
+        )
+    service.create_event(title="all day", start="2010-03-05")
+    for lower, upper, spans, points in (
+        ("2010-03-04", "2010-03-04", ["both", "late"], ["12", "15"]),
+        ("2010-03-05", "2010-03-05", ["both", "early", "all day"], ["13", "16"]),
+        ("2010-03-04T13:00Z", "2010-03-04T15:00Z", ["both", "early", "all day"], ["13"]),
+    ):
+        window = await rpc_result(state, "calendar.window", **{"from": lower, "to": upper})
+        assert sorted(row["title"] for row in window["occurrences"]) == sorted(spans + points)
+        assert [row["name"] for row in window["cron"]] == points
+        assert not window["calendar_incomplete"] and not window["cron_incomplete"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("count", [500, 501])
 async def test_calendar_window_reports_an_event_cut_off(state: SimpleNamespace, count: int) -> None:
     state.runtime.calendar_service.create_event(

@@ -1062,17 +1062,23 @@ async def test_reminder_conversion_compares_attempt_and_completion_instants(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("zone", "date"), [("Pacific/Apia", "2011-12-27"), ("Pacific/Kwajalein", "1993-08-18")]
+    ("zone", "date", "expression"),
+    [
+        ("Pacific/Apia", "2011-12-27", "45 18 * * *"),
+        ("Pacific/Kwajalein", "1993-08-18", "45 18 * * *"),
+        ("Pacific/Apia", "2011-12-30T02:00", "0 9 * * 5"),
+        ("Pacific/Apia", "2011-12-30T02:00", "0 9 30 * *"),
+    ],
 )
-async def test_reminder_conversion_refuses_colliding_ticks_before_writing(
-    services: _Services, zone: str, date: str
+async def test_reminder_conversion_refuses_duplicated_or_lost_ticks_before_writing(
+    services: _Services, zone: str, date: str, expression: str
 ) -> None:
     calendar, cron = services.calendar, services.cron
     calendar.set_timezone(zone)
     cron.set_timezone(zone)
     services.clock.now = datetime.fromisoformat(date).replace(tzinfo=UTC)
     job = await cron.create_job(
-        agent_id="agent-one", prompt=_PROMPT, schedule_type="cron", cron_expression="45 18 * * *"
+        agent_id="agent-one", prompt=_PROMPT, schedule_type="cron", cron_expression=expression
     )
     assert convertible_reminder(cron, job, cron.next_fire_at(job)) is None
     with pytest.raises(CronJobValidationError):
@@ -1081,7 +1087,7 @@ async def test_reminder_conversion_refuses_colliding_ticks_before_writing(
 
     services.clock.now += timedelta(days=365)
     later = await cron.create_job(
-        agent_id="agent-one", prompt=_PROMPT, schedule_type="cron", cron_expression="45 18 * * *"
+        agent_id="agent-one", prompt=_PROMPT, schedule_type="cron", cron_expression=expression
     )
     assert convertible_reminder(cron, later, cron.next_fire_at(later)) is not None
 

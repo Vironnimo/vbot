@@ -37,6 +37,9 @@ from core.calendar.recurrence import (
     parse_date_string,
 )
 from core.calendar.when import looks_like_date
+from core.utils.timestamps import civil_date_edge
+
+type _Interval = tuple[datetime, datetime]
 
 
 class CalendarProjection:
@@ -114,6 +117,7 @@ class CalendarProjection:
         window_end_utc: datetime,
         *,
         max_per_event: int = MAX_OCCURRENCES_PER_EVENT,
+        excluded_times: tuple[_Interval, ...] = (),
     ) -> tuple[list[EventOccurrence], bool]:
         """Return the capped preview and whether another occurrence exists."""
         if (
@@ -127,6 +131,12 @@ class CalendarProjection:
         occurrences: list[EventOccurrence] = []
         for event in self._events.values():
             items = self._iter_event_window(event, window_start, window_end)
+            if excluded_times:
+                items = (
+                    item
+                    for item in items
+                    if not _outside_dates(item, window_start, window_end, excluded_times)
+                )
             occurrences.extend(islice(items, max_per_event))
             if not incomplete:
                 incomplete = next(items, None) is not None
@@ -227,34 +237,48 @@ class CalendarProjection:
                 return
         yield FreeSlot(start_utc=cursor, end_utc=window_end)
 
-    def parse_window_bound(self, value: str, *, is_end: bool) -> datetime:
-        """Parse one window bound: a date (local day) or an ISO 8601 datetime."""
+    def _window_edge(self, value: str, *, is_end: bool) -> tuple[datetime, _Interval | None]:
         text = value.strip() if isinstance(value, str) else ""
         if not text:
             raise CalendarValidationError("window bounds must be non-empty strings")
         try:
             if looks_like_date(text):
                 day = parse_date_string(text, field_name="window bound")
-                parsed = datetime.combine(day, time.min)
+                wall = datetime.combine(day, time.min)
                 if is_end:
-                    parsed += timedelta(days=1)
-            else:
-                parsed = _parse_iso_datetime(text, field_name="window bound")
+                    # Reject an unrepresentable following midnight as before.
+                    wall = wall + timedelta(days=1) - timedelta.resolution
+                instant, gap = civil_date_edge(wall, self._timezone, end=is_end)
+                return (instant + timedelta.resolution if is_end else instant), gap
+            parsed = _parse_iso_datetime(text, field_name="window bound")
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=self._timezone)
-            return parsed.astimezone(UTC)
+            return parsed.astimezone(UTC), None
         except OverflowError as error:
             raise CalendarValidationError(
                 f"window bound {text!r} falls outside the supported range"
             ) from error
 
-    def parse_window(
+    def parse_window_bound(self, value: str, *, is_end: bool) -> datetime:
+        """Return one outer UTC bound of a local day or ISO 8601 datetime."""
+        return self._window_edge(value, is_end=is_end)[0]
+
+    def parse_window(self, window_start_value: str, window_end_value: str) -> _Interval:
+        """Return the enclosing UTC interval. For civil previews keep the holes too."""
+        start, end, _ = self.parse_preview_window(window_start_value, window_end_value)
+        return start, end
+
+    def parse_preview_window(
         self, window_start_value: str, window_end_value: str
-    ) -> tuple[datetime, datetime]:
-        """Parse and validate a query window from agent-facing bound strings."""
-        window_start = self.parse_window_bound(window_start_value, is_end=False)
-        window_end = self.parse_window_bound(window_end_value, is_end=True)
-        return _checked_window(window_start, window_end)
+    ) -> tuple[datetime, datetime, tuple[_Interval, ...]]:
+        """Resolve both layers' shared half-open bounds before applying their preview caps."""
+        start, lower_gap = self._window_edge(window_start_value, is_end=False)
+        end, upper_gap = self._window_edge(window_end_value, is_end=True)
+        # Adjacent reversed dates may overlap in UTC across a midnight rollback.
+        if lower_gap and upper_gap and window_start_value.strip() > window_end_value.strip():
+            raise CalendarValidationError("window end must be after its start")
+        start, end = _checked_window(start, end)
+        return start, end, tuple(gap for gap in (lower_gap, upper_gap) if gap)
 
     def _event(self, event_id: str) -> CalendarEvent:
         event = self._events.get(event_id)
@@ -285,6 +309,16 @@ class CalendarProjection:
                 f"Calendar occurrence not found: {event.id} has no occurrence at {key}"
             )
         return occurrence
+
+
+def _outside_dates(
+    item: EventOccurrence, start: datetime, end: datetime, holes: tuple[_Interval, ...]
+) -> bool:
+    # A point or all-day label belongs to its start day. A timed span is
+    # visible once even if it reaches the selection on both sides of a hole.
+    if item.kind == "reminder" or item.all_day:
+        return any(a <= item.start_utc < b for a, b in holes)
+    return any(a <= max(start, item.start_utc) and min(end, item.end_utc) <= b for a, b in holes)
 
 
 def _checked_window(window_start: datetime, window_end: datetime) -> tuple[datetime, datetime]:

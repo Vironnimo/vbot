@@ -16,6 +16,7 @@ from functools import cache, lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from core.tools.call_syntax import spelling
+from core.utils.timestamps import first_offset_change
 
 _UTC_NAMES = frozenset({"utc", "z", "gmt", "zulu", "etcutc", "etcgmt", "universal", "utc0", "gmt0"})
 _OFFSET = re.compile(r"^(?:utc|gmt)?\s*([+-])(\d{1,2})(?::?([0-5]\d))?$", re.IGNORECASE)
@@ -137,24 +138,9 @@ def _changes_from(zone: tzinfo, day: date) -> tuple[datetime, ...]:
         after = before + _SCAN_STEP
         after_offset = offset(zone, after)
         if after_offset != before_offset:
-            changes.append(first_offset_change(zone, before, after, before_offset))
+            changes.append(first_offset_change(zone, before, after))
         before, before_offset = after, after_offset
     return tuple(changes)
-
-
-def first_offset_change(
-    zone: tzinfo, low: datetime, high: datetime, low_offset: timedelta
-) -> datetime:
-    """The first second after ``low`` at which ``zone`` no longer has ``low_offset``."""
-    # Offsets change on whole seconds, so bisect over whole seconds.
-    first, last = 0, int((high - low).total_seconds())
-    while last - first > 1:
-        middle = (first + last) // 2
-        if offset(zone, low + timedelta(seconds=middle)) == low_offset:
-            first = middle
-        else:
-            last = middle
-    return low + timedelta(seconds=last)
 
 
 @cache
@@ -163,7 +149,6 @@ def _zone_keys() -> dict[str, str]:
 
 
 __all__ = [
-    "first_offset_change",
     "local_readings",
     "named_zone",
     "offset",

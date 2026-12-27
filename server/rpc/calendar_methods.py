@@ -59,9 +59,11 @@ async def _calendar_window(state: Any, params: JsonObject) -> JsonObject:
 def _window_response(
     calendar: CalendarProjection, cron: CronProjection, start: str, end: str
 ) -> JsonObject:
-    window_start, window_end = calendar.parse_window(start, end)
-    cron_preview = cron.project_occurrences(window_start, window_end)
-    occurrences, calendar_incomplete = calendar.preview_occurrences(window_start, window_end)
+    window_start, window_end, excluded = calendar.parse_preview_window(start, end)
+    cron_preview = cron.project_occurrences(window_start, window_end, excluded_times=excluded)
+    occurrences, calendar_incomplete = calendar.preview_occurrences(
+        window_start, window_end, excluded_times=excluded
+    )
     return {
         "occurrences": [_occurrence_payload(item) for item in occurrences],
         "calendar_incomplete": calendar_incomplete,

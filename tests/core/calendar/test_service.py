@@ -733,6 +733,10 @@ class TestParseWindow:
     def test_rejects_end_before_start(self, service: CalendarService) -> None:
         with pytest.raises(CalendarValidationError, match="after"):
             service.parse_window("2026-09-04", "2026-09-03")
+        # The outer UTC bounds of reversed dates can still be in order.
+        service.set_timezone("Antarctica/Casey")
+        with pytest.raises(CalendarValidationError, match="after"):
+            service.parse_window("2010-03-05", "2010-03-04")
 
     @pytest.mark.parametrize(
         ("start", "end"),
