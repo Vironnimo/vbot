@@ -354,7 +354,7 @@ def _pick_minimax_model(model_remains: list[Any]) -> tuple[Mapping[str, Any], fl
             continue
         total = _first_number(entry, _MINIMAX_TOTAL_KEYS)
         remaining = _first_number(entry, _MINIMAX_REMAINING_KEYS)
-        if total is not None and total > 0 and remaining is not None:
+        if total is not None and total > 0 and remaining is not None and 0 <= remaining <= total:
             return entry, total, remaining
     raise UsageFetchError("Unsupported response shape")
 

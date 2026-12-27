@@ -591,6 +591,16 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                     "model_remains": [
                         {"model_name": "MiniMax-Text-01", "current_interval_total_count": 5},
                         {"model_name": "MiniMax-M1", "current_interval_total_count": 10},
+                        {
+                            "model_name": "MiniMax-M2",
+                            "current_interval_total_count": 10,
+                            "current_interval_remain_count": 11,
+                        },
+                        {
+                            "model_name": "MiniMax-M3",
+                            "current_interval_total_count": 10,
+                            "current_interval_remain_count": -1,
+                        },
                     ]
                 }
             ),
