@@ -1061,6 +1061,32 @@ async def test_reminder_conversion_compares_attempt_and_completion_instants(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("zone", "date"), [("Pacific/Apia", "2011-12-27"), ("Pacific/Kwajalein", "1993-08-18")]
+)
+async def test_reminder_conversion_refuses_colliding_ticks_before_writing(
+    services: _Services, zone: str, date: str
+) -> None:
+    calendar, cron = services.calendar, services.cron
+    calendar.set_timezone(zone)
+    cron.set_timezone(zone)
+    services.clock.now = datetime.fromisoformat(date).replace(tzinfo=UTC)
+    job = await cron.create_job(
+        agent_id="agent-one", prompt=_PROMPT, schedule_type="cron", cron_expression="45 18 * * *"
+    )
+    assert convertible_reminder(cron, job, cron.next_fire_at(job)) is None
+    with pytest.raises(CronJobValidationError):
+        await convert_to_reminder(calendar, cron, job.id, actor="rpc", operator=True)
+    assert not calendar.list_events() and cron.get_job(job.id) == job
+
+    services.clock.now += timedelta(days=365)
+    later = await cron.create_job(
+        agent_id="agent-one", prompt=_PROMPT, schedule_type="cron", cron_expression="45 18 * * *"
+    )
+    assert convertible_reminder(cron, later, cron.next_fire_at(later)) is not None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("conversion", [False, True], ids=("new", "converted"))
 async def test_reminder_recovery_uses_only_durable_job_bindings(
     tmp_path: Path,
