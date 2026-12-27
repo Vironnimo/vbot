@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Protocol
 
@@ -63,7 +64,7 @@ def render_directory_listing(
     header = f"Directory {directory} ({total} {noun}):"
     used = len((header + suffix).encode("utf-8"))
     for name, entry in listed[start - 1 : start - 1 + max_entries]:
-        line = name if name.endswith("/") else _with_size(name, entry)
+        line = _entry_line(name, entry)
         size = len(line.encode("utf-8")) + 1
         last = start + len(shown)
         hint = (
@@ -94,8 +95,13 @@ def _listing_order(item: tuple[str, ListingEntry]) -> tuple[str, str]:
     return item[0].casefold(), item[0]
 
 
-def _with_size(name: str, entry: ListingEntry) -> str:
-    """Return ``name`` with the entry's size, or alone when it cannot be read."""
+def _entry_line(name: str, entry: ListingEntry) -> str:
+    """Keep one line per name, reserving leading quotes for JSON strings."""
+    directory = name.endswith("/")
+    if not name.isprintable() or name.startswith('"'):
+        name = json.dumps(name.removesuffix("/")) + ("/" if directory else "")
+    if directory:
+        return name
     try:
         size = entry.stat().st_size
     except OSError:

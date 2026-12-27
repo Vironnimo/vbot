@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator, Sequence
 from itertools import chain
 
 from core.tools import _programmatic_results as bridge
-from core.tools._read_listing import ListingEntry, _entry_name, _listing_order, _with_size
+from core.tools._read_listing import ListingEntry, _entry_line, _entry_name, _listing_order
 from core.tools._read_text import (
     _INVALID_UTF8,
     _TEXT_STREAM_CHUNK_CHARACTERS,
@@ -155,7 +155,7 @@ def directory_data(
         name, entry = listed[i]
         if i > start:
             output.append("\n")
-        output.append(name if name.endswith("/") else _with_size(name, entry))
+        output.append(_entry_line(name, entry))
     data: JsonObject = {"content": output.buffer.getvalue()}
     if hidden:
         data["permission_denied"] = hidden
