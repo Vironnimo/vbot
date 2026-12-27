@@ -441,12 +441,12 @@ class GoalService:
         word = text.casefold()
         if not text:
             return _commands.notice(_commands.status_text(await self.goal(address)))
-        if word == "pause":
-            return await _commands.pause_goal(self, address)
+        if word in ("pause", "clear"):
+            return await _commands.pause_or_clear_goal(
+                self, address, context.expected_generation_id, clear=word == "clear"
+            )
         if word == "resume":
             return await settle_before_cancelling(_commands.resume_goal(self, address, context))
-        if word == "clear":
-            return await _commands.clear_goal(self, address)
         return await settle_before_cancelling(_commands.set_goal(self, address, context, text))
 
     # -- Run observation -----------------------------------------------------------

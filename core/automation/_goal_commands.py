@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-from core.automation._goal_state import DEFAULT_GOAL_TURN_LIMIT, _goal, _now
+from core.automation._goal_state import DEFAULT_GOAL_TURN_LIMIT, _goal, _now, _stage_pause
 from core.chat.commands import CommandExecutionContext, CommandFeedback, CommandOutcome, CommandRun
 from core.chat.messages import ChatMessage, GoalEvent
 from core.chat.wire_shaping import quote_external_value
@@ -101,30 +101,40 @@ async def set_goal(
     return CommandOutcome(command="goal", runs=(CommandRun(role="primary", run=run),))
 
 
-async def pause_goal(service: GoalService, address: SessionAddress) -> CommandOutcome:
-    async with service._lock(address):
-        goal = await service.goal(address)
-        if goal is None:
-            return notice(status_text(None))
-        if goal["status"] not in ("active", "blocked"):
-            return notice(f"The goal is already {goal['status']}.")
+async def pause_or_clear_goal(
+    service: GoalService, address: SessionAddress, generation_id: str | None, *, clear: bool
+) -> CommandOutcome:
+    sessions = service._sessions
+    if generation_id is None:
+        generation_id = (await sessions.get_async(address)).generation_id
+        assert generation_id is not None
+    unchanged = status_text(None)
 
-        def mutate(metadata: dict[str, Any]) -> None:
-            current = _goal(metadata.get(SESSION_GOAL_META_KEY))
-            if current is None or current["status"] not in ("active", "blocked"):
-                return
-            metadata[SESSION_GOAL_META_KEY] = {
-                **current,
-                "status": "paused",
-                "pause_reason": "user",
-                "updated_at": _now(),
-            }
+    def mutate(metadata: dict[str, Any]) -> ChatMessage | None:
+        nonlocal unchanged
+        if clear:
+            if metadata.pop(SESSION_GOAL_META_KEY, None) is None:
+                return None
+            return ChatMessage.note("", goal_event=GoalEvent("cleared"))
+        goal = _goal(metadata.get(SESSION_GOAL_META_KEY))
+        if goal is not None and goal["status"] not in ("active", "blocked"):
+            unchanged = f"The goal is already {goal['status']}."
+            return None
+        return _stage_pause(metadata, "user")
 
-        await service._sessions.run_async(service._sessions.mutate_metadata, address, mutate)
-    service._cancel_deferred(address)
-    recorded = await service._record(address, GoalEvent("paused", reason="user"))
-    service._notify(address, history=recorded)
-    return notice("Goal paused. Resume it with /goal resume.")
+    # Chat can hold the Session lock through a Tool requesting the goal lock.
+    async with sessions.write_lock(address), service._lock(address):
+        recorded = await sessions.run_async(
+            sessions.mutate_metadata_with_note,
+            address,
+            mutate,
+            expected_generation_id=generation_id,
+        )
+        if not recorded:
+            return notice(unchanged)
+        service._cancel_deferred(address)
+        service._notify(address, history=True)
+    return notice("Goal cleared." if clear else "Goal paused. Resume it with /goal resume.")
 
 
 async def resume_goal(
@@ -199,22 +209,6 @@ async def _activate_command_goal(
                 exc_info=True,
             )
         raise
-
-
-async def clear_goal(service: GoalService, address: SessionAddress) -> CommandOutcome:
-    removed: dict[str, bool] = {}
-
-    def mutate(metadata: dict[str, Any]) -> None:
-        removed["goal"] = metadata.pop(SESSION_GOAL_META_KEY, None) is not None
-
-    async with service._lock(address):
-        await service._sessions.run_async(service._sessions.mutate_metadata, address, mutate)
-    if not removed.get("goal"):
-        return notice(status_text(None))
-    service._cancel_deferred(address)
-    recorded = await service._record(address, GoalEvent("cleared"))
-    service._notify(address, history=recorded)
-    return notice("Goal cleared.")
 
 
 async def _start_user_run(

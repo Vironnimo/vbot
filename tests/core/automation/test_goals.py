@@ -23,7 +23,13 @@ from core.chat.messages import ChatMessage
 from core.database import DatabaseUnavailableError
 from core.projects import AgentResolutionError
 from core.runs import ChatRunManager, Run, RunAdmission, RunKind
-from core.sessions import SESSION_GOAL_META_KEY, SessionAddress, SessionTakeover, _store_mutations
+from core.sessions import (
+    SESSION_GOAL_META_KEY,
+    SessionAddress,
+    SessionNotFoundError,
+    SessionTakeover,
+    _store_mutations,
+)
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("current_format_data_directory")]
 
@@ -111,7 +117,7 @@ class _Harness:
             lambda address, history: self.changes.append((address, history))
         )
 
-    async def command(self, argument: str | None) -> str:
+    async def command(self, argument: str | None, *, generation_id: str | None = None) -> str:
         outcome = await self.goals.execute_command(
             CommandExecutionContext(
                 agent_id="coder",
@@ -119,6 +125,7 @@ class _Harness:
                 project_id=None,
                 reply_surface=ReplySurface.webui(),
                 command_text=f"/goal {argument}" if argument else "/goal",
+                expected_generation_id=generation_id,
             ),
             argument,
         )
@@ -612,6 +619,41 @@ async def test_shutdown_drains_a_goal_fallback_that_is_preparing_a_run(
     assert harness.goal()["turns"] == 0
 
 
+@pytest.mark.parametrize("command", ["pause", "clear"])
+async def test_goal_commands_commit_one_row_with_the_original_generation(
+    harness: _Harness, command: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions = harness.sessions
+    goal = {"objective": "Original", "status": "active"}
+    sessions.mutate_metadata(_ADDRESS, lambda meta: meta.update(goal=goal))
+    generation = sessions.get(_ADDRESS).generation_id
+
+    def unavailable(*args: Any, **kwargs: Any) -> None:
+        raise DatabaseUnavailableError("Session database busy")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(_store_mutations, "append_messages", unavailable)
+        with pytest.raises(DatabaseUnavailableError):
+            await harness.command(command)
+    assert harness.goal() == goal and not harness.rows() and not harness.changes
+
+    await harness.command(command)
+    await harness.command(command)
+    moved = SessionAddress(None, "coder", "moved")
+    await sessions.move(_ADDRESS, moved)
+    replacement = {"objective": "Replacement", "status": "active"}
+    sessions.create(
+        _ADDRESS.agent_id, _ADDRESS.session_id, metadata={SESSION_GOAL_META_KEY: replacement}
+    )
+    with pytest.raises(SessionNotFoundError):
+        await harness.command(command, generation_id=generation)
+    assert harness.goal() == replacement and not harness.rows()
+    assert harness.rows(moved) == (
+        [{"event": "cleared"}] if command == "clear" else [{"event": "paused", "reason": "user"}]
+    )
+    assert harness.changes == [(_ADDRESS, True)]
+
+
 async def test_goal_commands_pause_resume_and_clear(harness: _Harness) -> None:
     harness.loop.turns = [_marks(harness.goals, "blocked")]
     await harness.command("Write the migration")
@@ -851,32 +893,28 @@ async def test_goal_commands_and_tool_updates_do_not_invert_the_history_lock(
         harness.sessions.mutate_metadata(
             _ADDRESS, lambda metadata: metadata[SESSION_GOAL_META_KEY].update(status="active")
         )
-    tool_entered, metadata_changed, release_run = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    run_async = harness.sessions.run_async
+    tool_entered, waiting_for_history, release_run = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+    write_lock = harness.sessions.write_lock
 
-    async def record_mutation(operation: Any, *args: Any, **kwargs: Any) -> Any:
-        result = await run_async(operation, *args, **kwargs)
-        if operation in (harness.sessions.mutate_metadata, harness.goals._pause_metadata):  # noqa: SLF001
-            metadata_changed.set()
-        return result
+    def observe_wait(address: SessionAddress) -> Any:
+        waiting_for_history.set()
+        return write_lock(address)
 
     async def tool(run: Run) -> None:
         # Chat holds this lock through the assistant Tool calls and their results.
         async with harness.sessions.write_lock(_ADDRESS):
             tool_entered.set()
-            await metadata_changed.wait()
-            if command == "clear":
-                from core.automation.goals import NoGoalError
-
-                with pytest.raises(NoGoalError):
-                    await harness.goals.update_from_agent(_ADDRESS, "complete", run_id=run.id)
-            else:
-                await harness.goals.update_from_agent(_ADDRESS, "complete", run_id=run.id)
+            await waiting_for_history.wait()
+            await harness.goals.update_from_agent(_ADDRESS, "complete", run_id=run.id)
         await release_run.wait()
 
     await harness.user_run(tool)
     await tool_entered.wait()
-    monkeypatch.setattr(harness.sessions, "run_async", record_mutation)
+    monkeypatch.setattr(harness.sessions, "write_lock", observe_wait)
     try:
         async with asyncio.timeout(2):
             if command == "stop":

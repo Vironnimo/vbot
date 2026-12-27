@@ -53,8 +53,10 @@ the display record.
 - `set` and `resumed` are the context note of the Run they start, so they sit
   in that Run before its first output; `turn` is the context note of each
   automatic Run. The Run emits `goal_event_recorded` for live clients.
-- Restart and Agent Takeover pauses commit the History row in the transaction
-  that changes the goal. A failed append rolls back the pause.
+- `/goal pause`, `/goal clear`, restart and Agent Takeover pauses commit the
+  History row and metadata in one generation-checked transaction. A failed
+  append rolls back the change. Live commands take the Session write lock
+  before the goal admission lock, matching Chat's Tool calls.
 - The other changes, and a set or resume that starts no Run, are written
   outside any Run through `_record` under the Session's write lock.
   `complete`, `blocked` and `paused` with `agent` follow the Run that set them,
