@@ -7,7 +7,8 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Comment, Tag
-from markdownify import MarkdownConverter
+
+from core.utils.html_lists import OrderedListConverter
 
 _NOISE = re.compile(
     r"^(?:cookie[-_]?(?:bar|banner|consent|notice|popup|overlay)"
@@ -146,7 +147,7 @@ def _script(node: Tag, text: str, translation: dict[int, str], mark: str) -> str
     return f"{mark}{body}" if len(body) == 1 else f"{mark}({body})"
 
 
-class _Converter(MarkdownConverter):
+class _Converter(OrderedListConverter):
     """Keep code fences safe and spanning table cells unambiguous."""
 
     def __init__(
