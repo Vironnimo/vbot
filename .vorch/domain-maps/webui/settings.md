@@ -101,6 +101,8 @@ The System page's Computers section (`settings/SettingsComputersPanel.svelte`) o
 
 ## External history import
 
+A changed Memory source blocks only its rejected preview until the next successful browse. Import success applies to the chosen destination; changing scope or Project retains the facts but requires a separate explicit import.
+
 `ExternalHistoryDialog.svelte` serializes reads and imports. Choosing a Session clears the previous preview before reading; only a successful preview of the selection enables import. A failed first page offers Retry. The Memory facts draft belongs to one source application, path and digest, not a preview fragment. Reselecting that version after paging keeps the edits. For digest checks see `external-history/imports.md` -> Memory previews.
 
 ## Conversation search settings

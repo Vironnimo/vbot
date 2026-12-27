@@ -1,5 +1,6 @@
 <script>
   import { onMount, onDestroy, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { t } from '$lib/i18n.js';
   import { defaultChoiceValue, markDefaultOption } from '$lib/defaultChoice.js';
   import {
@@ -64,7 +65,9 @@
   let memoryProject = $state('');
   let busy = $state(false);
   let saving = $state(false);
-  let sourceChanged = $state(false);
+  // Rejected previews stay blocked until Browse replaces this page. Two
+  // documents on it can have the same digest but different paths.
+  const rejectedPreviews = new SvelteMap();
   let error = $state('');
   let result = $state(null);
   let disposed = false;
@@ -85,8 +88,9 @@
       await action();
     } catch (failure) {
       if (!disposed) {
-        error = failure.message;
-        if (failure.code === 'external_memory_changed') sourceChanged = true;
+        if (failure.code === 'external_memory_changed' && selected)
+          rejectedPreviews.set(selected, failure.message);
+        else error = failure.message;
       }
     } finally {
       if (!disposed) {
@@ -110,7 +114,7 @@
     factsFor = null;
     result = null;
     error = '';
-    sourceChanged = false;
+    rejectedPreviews.clear();
   }
   function browse(offset = 0, charOffset = 0) {
     return perform(async () => {
@@ -135,7 +139,7 @@
         selected = null;
         preview = null;
         result = null;
-        sourceChanged = false;
+        rejectedPreviews.clear();
       }
     });
   }
@@ -144,6 +148,7 @@
     selected = item;
     preview = null;
     if (mode === 'memories') {
+      error = '';
       if (
         factsFor?.source === source &&
         factsFor.path === item.path &&
@@ -308,6 +313,9 @@
         >{t('external.browse')}</Button
       >
       {#if error}<Banner variant="error">{error}</Banner>{/if}
+      {#if rejectedPreviews.has(selected)}
+        <Banner variant="error">{rejectedPreviews.get(selected)}</Banner>
+      {/if}
       {#each page?.warnings || [] as warning, index (index)}<Banner
           variant="warn">{warning}</Banner
         >{/each}
@@ -402,7 +410,10 @@
                 { value: 'user', label: t('external.scope.user') },
                 { value: 'project', label: t('external.scope.project') },
               ]}
-              onValueChange={(value) => (scope = value)}
+              onValueChange={(value) => {
+                scope = value;
+                result = null;
+              }}
             />
           {/if}
           {#if effectiveScope === 'project' && !owner.projectId}
@@ -411,7 +422,10 @@
               value={memoryProject}
               disabled={busy}
               options={projectOptions}
-              onValueChange={(value) => (memoryProject = value)}
+              onValueChange={(value) => {
+                memoryProject = value;
+                result = null;
+              }}
             />
           {/if}
           <TextArea
@@ -445,7 +459,7 @@
       loading={saving}
       disabled={busy ||
         !agentAddress ||
-        sourceChanged ||
+        rejectedPreviews.has(selected) ||
         !selected ||
         (mode === 'sessions' && !preview) ||
         Boolean(result) ||
