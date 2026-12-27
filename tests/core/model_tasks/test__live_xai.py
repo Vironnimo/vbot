@@ -613,7 +613,8 @@ def test_a_refused_create_is_reported_and_not_repeated(message):
     assert session.tick() == []
 
 
-def test_a_failed_response_reports_once_and_only_new_additions_trigger_a_create():
+@pytest.mark.parametrize("before_ack", [True, False])
+def test_a_failed_response_reports_once_and_only_new_additions_trigger_a_create(before_ack):
     session = _session()
     session.announce("first")
     session.receive(_created("r"))
@@ -622,9 +623,15 @@ def test_a_failed_response_reports_once_and_only_new_additions_trigger_a_create(
     assert not failed.commands and session.next_deadline() is None
     assert not session.receive(_done("r", "failed")).events
     assert len(_creates(session.announce("second"))) == 1
+    if before_ack:
+        assert not _creates(session.announce("third"))
     session.receive(_created("s"))
-    session.announce("third")
+    if not before_ack:
+        assert not _creates(session.announce("third"))
     assert len(_creates(session.receive(_done("s", "failed")).commands)) == 1
+    session.receive(_created("t"))
+    assert not _creates(session.receive(_done("t")).commands)
+    assert session.next_deadline() is None
 
 
 def test_a_stalled_response_stops_blocking_the_gate():
