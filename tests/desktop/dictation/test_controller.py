@@ -633,7 +633,7 @@ def test_a_long_take_is_transcribed_in_pieces_and_inserted_as_one_text(
     if whole_words:
         rig.server.numbered = lambda n: ("Hallo", ", Welt. 你", "好！")[n - 1]
     else:
-        rig.server.numbered = lambda n: f"Teil {n}"
+        rig.server.numbered = lambda n: f"Teil {n}\n"
     rig.server.budget_bytes = budget
     if budget_ready != "immediate":
         rig.server.release_budget.clear()
@@ -680,7 +680,7 @@ def test_a_long_take_is_transcribed_in_pieces_and_inserted_as_one_text(
         assert [_energy(upload) for upload in heard] == [_energy(WORD)] * 3
         assert rig.inserted_text() == "Hallo, Welt. 你好！"
     else:
-        assert rig.inserted_text() == " ".join(f"Teil {n}" for n in range(1, len(heard) + 1))
+        assert rig.inserted_text() == "\n".join(f"Teil {n}" for n in range(1, len(heard) + 1))
     assert rig.server.urls == [SERVER_URL]
     assert rig.cues.played == ["listen", "done"]
 
@@ -693,6 +693,8 @@ def test_a_long_take_is_transcribed_in_pieces_and_inserted_as_one_text(
         (["Er sagt ‚", "Hallo", "‘", "und geht."], "Er sagt ‚Hallo‘ und geht."),
         (["He says", "“", "hi", "”", "and leaves."], "He says “hi” and leaves."),
         (["مرحبا", "، كيف الحال", "؟"], "مرحبا، كيف الحال؟"),
+        (["  Eins ", "\r\nZwei  ", "\n", "Drei\n"], "Eins\r\nZwei\nDrei"),
+        (["Eins\n", "\nZwei", "  ", " Drei"], "Eins\n\nZwei Drei"),
     ],
 )
 def test_dictation_preserves_quote_pairs_and_punctuation_across_upload_cuts(
