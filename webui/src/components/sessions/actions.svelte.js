@@ -54,10 +54,11 @@ export function createSessionActions(context) {
   let policyError = $state(null);
 
   const SESSION_TITLE_MAX_LENGTH = 200;
-  // The server collapses whitespace and counts code points. HTML maxlength
-  // would count UTF-16 code units and reject valid titles before validation.
+  // JavaScript's \s would also discard U+FEFF. Count code points after joining.
+  // eslint-disable-next-line no-control-regex -- Python's str.split() includes four extra separators.
+  const titleWords = /[^\p{White_Space}\u001c-\u001f]+/gu;
   const titleTooLong = $derived(
-    [...editValue.trim().replace(/\s+/g, ' ')].length >
+    [...(editValue.match(titleWords) ?? []).join(' ')].length >
       SESSION_TITLE_MAX_LENGTH,
   );
 
