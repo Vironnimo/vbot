@@ -43,6 +43,9 @@ Reasons for the Tool-level texts of `core/tools/live.py` and the recovery instru
 
 | Text | Reason |
 |---|---|
+| xAI `This Tool call did not run.` | An unresolvable call must not be mistaken for a confirmed effect. |
+| `Its name or arguments were missing or inconsistent.` | A partial call or conflicting copies cannot identify one action safely. |
+| `If still needed, send one complete call with the intended arguments.` | A correction must supply the entire intended action, not another fragment or a guessed target. |
 | `Show the app's selection, available Agents and Projects, running or recently finished Sessions, and coding Terminals.` / `Use the returned Session and Terminal refs in other calls.` | Names the live catalog and tells the Agent where exact conversation and Terminal targets come from. |
 | `Start background Chat Sessions at a vBot Agent, all with the same task.` / `Each appears in the sidebar ...` / `Codex and Claude Code run in coding Terminals.` | Distinguishes parallel copies from different tasks, the eventual completion notice from the immediate start receipt, and vBot Agents from coding programs. |
 | `Send the user's answer or follow-up ...` / `Sessions receive literal text, including a leading slash.` / `Terminals pass the text to the running Codex or Claude Code program.` | An Agent can quote a Slash Command in a Session. A coding program interprets its own Terminal input. |

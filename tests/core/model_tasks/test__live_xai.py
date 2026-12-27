@@ -200,6 +200,7 @@ def test_assistant_captions_stream_and_finish_once_across_duplicate_event_names(
             "delta": "Opening",
         },
         {"type": "response.text.delta", "response_id": "r1", "item_id": "a1", "delta": " ignored"},
+        {"type": "response.text.done", "response_id": "r1", "item_id": "a1", "text": "wrong"},
         {
             "type": "response.output_audio_transcript.delta",
             "response_id": "r1",
@@ -210,7 +211,7 @@ def test_assistant_captions_stream_and_finish_once_across_duplicate_event_names(
             "type": "response.output_audio_transcript.done",
             "response_id": "r1",
             "item_id": "a1",
-            "transcript": "Opening now.",
+            "transcript": "Opening now!",
         },
         {"type": "response.text.done", "response_id": "r1", "item_id": "a1", "text": "late"},
     ):
@@ -219,7 +220,7 @@ def test_assistant_captions_stream_and_finish_once_across_duplicate_event_names(
     assert events == [
         WireCaption("assistant", "Opening", final=False),
         WireCaption("assistant", "Opening now.", final=False),
-        WireCaption("assistant", "Opening now.", final=True),
+        WireCaption("assistant", "Opening now!", final=True),
     ]
 
 
@@ -366,6 +367,44 @@ def test_completed_calls_run_once_and_results_return_as_tool_output():
     session.receive(_created("r1"))
     session.receive(_call("r1", "c1"))
     assert session.receive(_done("r1")).events == []
+
+
+def test_call_snapshots_fill_gaps_but_never_choose_between_conflicting_effects():
+    session = _session()
+    session.receive(_created("r"))
+    args = {"target": "West"}
+    final = {"type": "function_call", "name": "open", "arguments": args}
+    for call_id in ("item", "done", "target", "name", "missing"):
+        first = _call("r", call_id, "open", json.dumps(args))
+        if call_id == "item":
+            del first["name"]
+        if call_id in {"done", "missing"}:
+            del first["arguments"]
+        session.receive(first)
+    session.receive(
+        {
+            "type": "response.output_item.done",
+            "response_id": "r",
+            "item": {**final, "call_id": "item"},
+        }
+    )
+    session.receive(_call("r", "duplicate", "open", '{"target":"East","target":"West"}'))
+    step = session.receive(
+        _done(
+            "r",
+            output=[
+                {"type": "function_call", "call_id": "item", "name": "", "arguments": ""},
+                {**final, "call_id": "done"},
+                {**final, "call_id": "target", "arguments": {"target": "East"}},
+                {**final, "call_id": "name", "name": "stop"},
+            ],
+        )
+    )
+    assert step.events == [WireToolCall("item", "open", args), WireToolCall("done", "open", args)]
+    assert set(_outputs(step.commands)) == {"target", "name", "missing", "duplicate"}
+    assert not _creates(step.commands)
+    assert not _creates(session.deliver("item", "ok"))
+    assert len(_creates(session.deliver("done", "ok"))) == 1
 
 
 @pytest.mark.parametrize(
@@ -549,7 +588,10 @@ def test_active_response_errors_wait_for_that_response_and_benign_errors_stay_si
     ]
 
 
-def test_a_refused_create_is_reported_and_not_repeated():
+@pytest.mark.parametrize(
+    "message", ["failed", "Please truncate the request.", "Audio truncation failed"]
+)
+def test_a_refused_create_is_reported_and_not_repeated(message):
     clock = Clock()
     session = _session(clock=clock)
     session.announce("vBot update: {}")
@@ -560,15 +602,29 @@ def test_a_refused_create_is_reported_and_not_repeated():
             "error": {
                 "type": "internal_error",
                 "code": "server_error",
-                "message": "failed",
+                "message": message,
                 "event_id": "vbot_rc_1",
             },
         }
     )
 
-    assert refused.events == [WireProblem(code="server_error", message="failed")]
+    assert refused.events == [WireProblem(code="server_error", message=message)]
     clock.now += 10
     assert session.tick() == []
+
+
+def test_a_failed_response_reports_once_and_only_new_additions_trigger_a_create():
+    session = _session()
+    session.announce("first")
+    session.receive(_created("r"))
+    failed = session.receive(_done("r", "failed"))
+    assert len(failed.events) == 1 and isinstance(failed.events[0], WireProblem)
+    assert not failed.commands and session.next_deadline() is None
+    assert not session.receive(_done("r", "failed")).events
+    assert len(_creates(session.announce("second"))) == 1
+    session.receive(_created("s"))
+    session.announce("third")
+    assert len(_creates(session.receive(_done("s", "failed")).commands)) == 1
 
 
 def test_a_stalled_response_stops_blocking_the_gate():
@@ -760,11 +816,11 @@ def test_max_duration_closes_the_socket_and_confirms_the_close():
 def test_a_rejected_setup_is_a_problem_that_ends_the_call():
     session = XaiSession(tools=[REQUEST_TOOL])
     step = session.receive(
-        {"type": "error", "error": {"type": "invalid_request_error", "message": "bad voice"}}
+        {"type": "error", "error": {"type": "invalid_request_error", "message": "Input truncated."}}
     )
 
     assert step.close
-    assert step.events == [WireProblem(code="invalid_request_error", message="bad voice")]
+    assert step.events == [WireProblem(code="invalid_request_error", message="Input truncated.")]
 
 
 def test_usage_accumulates_numeric_counts_and_ignores_empty_usage():
