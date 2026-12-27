@@ -7,7 +7,7 @@ The Run note of a reserved Run-button tap (`_format_interaction_note` in `_conve
 | Text | Reason |
 |---|---|
 | `A button on your message was tapped.` | Identifies the event and the Agent's sent message without treating every other button as a requested action. |
-| `Tapped button:` with a JSON record containing `label` and `data` | Names the selected action while keeping message-authored values separate from the kernel's instructions. |
+| `Tapped button:` with a JSON record containing `label` and `data` | Names the selected action while keeping message-authored values separate from the kernel's instructions. The wire callback identifies the label even when two buttons share the same public data. Only public data appears in the note, including as fallback for a missing label. |
 | `Current buttons on the message (top to bottom, left to right):` | Preserves keyboard order and state for interpreting the tapped action; each label/data pair remains a quoted record. |
 | `Carry out the tapped action, then confirm in this chat.` | Restricts a generic tap to the chosen action, including an extra button beside a checklist; the other buttons and checklist state are context, not additional requests. |
 | `The checklist you sent to this chat was submitted.` | Replaces the generic tap header for the done button, so the Agent knows the checklist it sent earlier is meant, not a new request. |
