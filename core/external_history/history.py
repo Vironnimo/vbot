@@ -9,6 +9,7 @@ import re
 import sqlite3
 import stat
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -410,11 +411,21 @@ class ExternalHistory:
             }
             for i, e in enumerate(session.entries)
         ]
+        summary = session.summary()
+        # Each page reopens the source. Bind the entire preview, including derived
+        # timestamps and labels, without serializing the full transcript at once.
+        revision = hashlib.sha256()
+        for record in chain((summary,), entries):
+            revision.update(json.dumps(record, ensure_ascii=False).encode("utf-8", "surrogatepass"))
         if query:
             entries = [
                 entry for entry in entries if query.casefold() in entry["content"].casefold()
             ]
-        return {**session.summary(), **_content_page(entries, offset, limit, char_offset)}
+        return {
+            **summary,
+            "revision": revision.hexdigest(),
+            **_content_page(entries, offset, limit, char_offset),
+        }
 
     def read_memory_document(self, source: str, path: str) -> ExternalMemory:
         item = source_root(source, path)

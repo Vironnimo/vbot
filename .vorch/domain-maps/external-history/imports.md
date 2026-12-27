@@ -2,6 +2,8 @@
 
 ## Import identity
 
+For an Identity Agent, `external import-session --workspace` sends an explicit `working_project_id: null`, distinct from `--working-project workspace` (a Project id). Omitting both leaves the Agent default in effect. A Project Agent works in its addressing Project and accepts neither override.
+
 `external.import_session` reads the complete source Session before creating a destination. `core/sessions/store.py` checks for reuse in the same write transaction that creates the Session, its initial metadata and Messages on a miss. It matches the source application and Session id, content digest, source title and source working directory within the same live Agent, addressing Project and Working Project. A changed snapshot creates a separate Session. Neither a fork with inherited import metadata nor a Session still associated with an archived Working Project qualifies (`tests/core/sessions/test_sessions_lifecycle.py`).
 
 The preview, digest (`core/external_history/history.py::import_metadata`) and returned `entry_count` use the original source records, including on reuse. One source record can produce multiple Messages (`tests/server/rpc/test_external_history_methods.py`).

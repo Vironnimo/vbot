@@ -35,10 +35,11 @@ def dispatch_external(args: argparse.Namespace, instance: ServerInstance) -> Com
         ("project", "project_id"),
         ("scope", "scope"),
         ("expected_digest", "expected_digest"),
-        ("working_project", "working_project_id"),
     ):
         if getattr(args, name, None) is not None and not (action == "sources" and name == "limit"):
             params[target] = getattr(args, name)
+    if action == "import-session" and (args.workspace or args.working_project is not None):
+        params["working_project_id"] = args.working_project
     if action == "import-memory" and args.entries_file is not None:
         try:
             reviewed = _read_text_file(args.entries_file)
@@ -223,6 +224,20 @@ def _read_all_pages(
     characters_read = 0
     warnings: dict[str, None] = {}
     position = (0, 0)
+    revision = first.data.get("revision")
+    if (
+        method == "external.show"
+        and first.data.get("next_offset") is not None
+        and not (isinstance(revision, str) and revision)
+    ):
+        return RpcPayload(
+            instance=instance,
+            ok=False,
+            message=(
+                "The server did not identify the external Session revision. "
+                "Update the server before reading multiple pages with --all."
+            ),
+        )
     invalid = RpcPayload(
         instance=instance,
         ok=False,
@@ -246,6 +261,7 @@ def _read_all_pages(
             not isinstance(items, list)
             or type(data.get("total")) is not int
             or data.get("total") != first.data.get("total")
+            or (method == "external.show" and data.get("revision") != revision)
         ):
             return invalid
         for index, row in enumerate(items):

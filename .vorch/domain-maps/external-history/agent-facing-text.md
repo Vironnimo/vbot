@@ -12,7 +12,9 @@ The user requested the first-continuation notice because numerous foreign Tool c
 | `Source image: ...` | Distinguishes standalone Codex image references without presenting embedded bytes as authored User text. |
 | `The Codex message contains invalid image references.` | A malformed image list cannot be treated as a text-only message. |
 | `The transcript contains an invalid Session id.` / `The transcript contains multiple Session ids.` | A malformed or mixed export cannot establish which Session owns the conversation. |
+| `The transcript's working directory must be a string or null. Nothing was imported.` | Rendering a non-path value as text can identify an unrelated import as a match. The caller can correct the export before retrying. |
 | `An OpenCode message cannot be matched to its parts.` | Guessing which Message owns a part can import another Session's content. |
+| `This Claude Code transcript does not identify a single conversation path.` | Sibling responses and their historical Tool Results can contradict one another. The last physical row is not a branch selection. |
 | `Use a complete export of the selected conversation. Nothing was imported.` | Identifies how to recover an unambiguous history and rules out partial import. |
 | Skill description: `Read saved Sessions and Memories ...` | Routes lookups in any of the five named applications here; vBot history and import stay with vbot-docs. |
 | `Read saved Sessions and Memory documents ... without importing them or changing the source.` | Gives the shared supported reader instead of asking the Agent to reverse-engineer each source. |
@@ -51,10 +53,14 @@ The user requested the first-continuation notice because numerous foreign Tool c
 | `Part of this OpenClaw transcript is unavailable.` | Refuses an incomplete active path whether the event payload is cold or its index points to a missing event. The same error tells the Agent to use a complete native export. |
 | `For code processing multiple records ...` | Keeps JSON available for structured work without burdening ordinary reads. |
 | `--all --json` on a complete selection | Returns one document across server pages, joining character slices into complete entries and Memory documents. |
+| `The server did not identify the external Session revision.` | Without revision evidence, joining pages can invent conversation content even when lengths and entry counts match. |
+| `Update the server before reading multiple pages with --all.` | Repeating the same read against an older server cannot establish a consistent revision. |
 | `Normal output is enough ...` | Explains why source text is indented and why embedded Next markers are not CLI guidance. |
 | Example report distinguishing a recorded test run from a rerun | Models copy the example; it must preserve historical attribution. |
 | vbot-docs import routing row and reference opening | Routes explicit import requests to the mutation recipes rather than the read-only Skill. |
-| Import recipe's source/destination placeholders and Working Project rule | Prevents guessed paths/Agent ids and continuing work in the wrong repository. |
+| Import recipe's source/destination placeholders and Project Agent rule | Prevents guessed paths/Agent ids or attempting to change a Project Agent's binding. |
+| `Working Project for this Identity Agent's Session.` / `Omit both location options to use the Agent's default.` | A named Project overrides the default for the import alone. |
+| `Import into this Identity Agent's Workspace without a Working Project.` | The Agent's default can point at a Project, so omission cannot select the Workspace reliably. |
 | Complete-history, inert-Tool, Compaction and media description | States what is transferred and which source capabilities are not activated. |
 | Snapshot repetition, changed snapshot and no-Run rules | Makes retry effects and the continuation boundary clear. |
 | Session import outcome and continuation command | A repeated import can return an existing Session with subsequent conversation. Report the entries present and point to that Session with its owner, since ids can repeat across owners. Archiving it would also remove work after import. |

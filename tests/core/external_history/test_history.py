@@ -421,14 +421,24 @@ def test_large_entries_page_without_losing_text_and_invalid_logs_refuse(tmp_path
     reader = ExternalHistory()
     offset = char_offset = 0
     chunks: list[str] = []
+    revisions: set[str] = set()
     while True:
         page = reader.show("hermes", "s", path=str(path), offset=offset, char_offset=char_offset)
+        revisions.add(page["revision"])
         chunks.extend(item["content"] for item in page["items"])
         assert sum(len(item["content"]) for item in page["items"]) <= 6000
         if page["next_offset"] is None:
             break
         offset, char_offset = page["next_offset"], page["next_char_offset"]
     assert "".join(chunks) == content
+    assert len(revisions) == 1
+    # Even changing just the last character, outside page one, invalidates that page.
+    before = path.stat()
+    export = json.loads(path.read_text(encoding="utf-8"))
+    export["messages"][0]["content"] = content[:-2] + "都\n"
+    path.write_text(json.dumps(export), encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert reader.show("hermes", "s", path=str(path))["revision"] not in revisions
     invalid = tmp_path / "broken.jsonl"
     invalid.write_text(
         '{"type":"user","message":{"role":"user","content":"ok"}}\n{"incomplete":', encoding="utf-8"
@@ -907,6 +917,19 @@ def test_hermes_respects_session_boundaries_and_display_history(
             "message": {"role": "assistant", "content": "alternate"},
         },
         {"type": "leaf", "id": "control", "parentId": "a", "targetId": "u"},
+        {
+            "type": "message",
+            "id": "side",
+            "parentId": "a",
+            "appendMode": "side",
+            "message": {"role": "assistant", "content": "other"},
+        },
+        {
+            "type": "message",
+            "id": "u",
+            "parentId": "a",
+            "message": {"role": "assistant", "content": "duplicate"},
+        },
     ],
 )
 def test_openclaw_branch_logs_require_an_active_path(tmp_path: Path, tail: dict[str, Any]) -> None:
@@ -934,6 +957,13 @@ def test_openclaw_branch_logs_require_an_active_path(tmp_path: Path, tail: dict[
     path.write_text("\n".join(json.dumps(row) for row in [*rows, tail]), encoding="utf-8")
     with pytest.raises(ExternalHistoryError, match="branch navigation"):
         ExternalHistory().read("openclaw", "s", path=str(path))
+    wrapped = tmp_path / "wrapped.json"
+    export = {"session": rows[0], "messages": rows[1:]}
+    wrapped.write_text(json.dumps(export), encoding="utf-8")
+    assert ExternalHistory().show("openclaw", "s", path=str(wrapped))["total"] == 2
+    wrapped.write_text(json.dumps({**export, "messages": [*rows[1:], tail]}), encoding="utf-8")
+    with pytest.raises(ExternalHistoryError, match="branch navigation"):
+        ExternalHistory().read("openclaw", "s", path=str(wrapped), for_import=True)
     database = tmp_path / "source.db"
     with sqlite3.connect(database) as db:
         db.executescript(
@@ -947,6 +977,35 @@ def test_openclaw_branch_logs_require_an_active_path(tmp_path: Path, tail: dict[
         )
     with pytest.raises(ExternalHistoryError, match="branch navigation"):
         ExternalHistory().read("openclaw", "s", path=str(database))
+
+
+def test_claude_parallel_results_belong_to_their_own_tool_calls(tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    calls: list[dict[str, Any]] = [
+        {
+            "type": "assistant",
+            "uuid": key,
+            "parentUuid": parent,
+            "message": {"content": [{"type": "tool_use", "id": key}]},
+        }
+        for key, parent in [("a", None), ("b", "a")]
+    ]
+    results: list[dict[str, Any]] = [
+        {
+            "type": "user",
+            "uuid": key + "-result",
+            "parentUuid": key,
+            "sourceToolAssistantUUID": key,
+            "message": {"content": [{"type": "tool_result", "tool_use_id": key}]},
+        }
+        for key in ("a", "b")
+    ]
+    path.write_text("\n".join(map(json.dumps, calls + results)), encoding="utf-8")
+    assert ExternalHistory().show("claude-code", "s", path=str(path))["total"] == 4
+    results[0]["message"] = {"content": [{"type": "tool_result", "tool_use_id": "b"}]}
+    path.write_text("\n".join(map(json.dumps, calls + results)), encoding="utf-8")
+    with pytest.raises(ExternalHistoryError):
+        ExternalHistory().show("claude-code", "s", path=str(path))
 
 
 def test_import_identity_depends_on_content_not_file_mtime(tmp_path: Path) -> None:

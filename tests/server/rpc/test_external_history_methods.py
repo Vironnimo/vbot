@@ -62,6 +62,67 @@ async def test_external_session_import_is_idempotent_and_readable(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_import_distinguishes_literal_working_directory_from_no_directory(tmp_path: Path):
+    state = make_state(tmp_path, StubAdapter())
+    path = tmp_path / "source.json"
+    params = {"source": "hermes", "path": str(path), "source_session_id": "s"}
+    destinations: dict[str, str] = {}
+    headers: list[dict[str, str | None]] = [
+        {},
+        {"cwd": None},
+        {"cwd": "None"},
+        {"cwd": ""},
+        {"cwd": None},
+    ]
+    for header in headers:
+        source = {"id": "s", **header, "messages": [{"role": "user", "content": "hello"}]}
+        path.write_text(json.dumps(source), encoding="utf-8")
+        expected = header.get("cwd") or ""
+        listing = await rpc_result(
+            state, "external.list", source="hermes", path=str(path), query="None"
+        )
+        assert listing["total"] == int(expected == "None")
+        assert (await rpc_result(state, "external.show", **params))["cwd"] == expected
+        result = await rpc_result(state, "external.import_session", agent_id="coder", **params)
+        session_id = result["session_id"]
+        assert destinations.setdefault(expected, session_id) == session_id
+        address = SessionAddress(None, "coder", session_id)
+        assert (
+            state.runtime.chat_sessions.get_metadata(address)["external_import"]["cwd"] == expected
+        )
+    assert len(set(destinations.values())) == 2
+
+
+@pytest.mark.asyncio
+async def test_claude_import_requires_one_conversation_path(tmp_path: Path):
+    state = make_state(tmp_path, StubAdapter())
+    path = tmp_path / "s.jsonl"
+    params = {"source": "claude-code", "source_session_id": "s", "path": str(path)}
+    prompt = {"type": "user", "uuid": "u", "parentUuid": None, "message": {"content": "prompt"}}
+    north, south = [
+        {"type": "assistant", "uuid": name, "parentUuid": "u", "message": {"content": name}}
+        for name in ("north", "south")
+    ]
+    follow = {"type": "user", "uuid": "f", "parentUuid": "north", "message": {"content": "next"}}
+    sessions = state.runtime.chat_sessions
+    before = [s.id for s in sessions.list("coder")]
+    for answers in ([north, south], [south, north], [north]):
+        rows = [prompt, *answers, follow]
+        path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+        if len(answers) == 2:
+            assert (await rpc_error(state, "external.show", **params))[
+                "code"
+            ] == "external_history_error"
+            error = await rpc_error(state, "external.import_session", agent_id="coder", **params)
+            assert error["code"] == "external_history_error"
+            assert [s.id for s in sessions.list("coder")] == before
+        else:
+            result = await rpc_result(state, "external.import_session", agent_id="coder", **params)
+            saved = sessions.get(SessionAddress(None, "coder", result["session_id"])).load()
+            assert [m.content for m in saved] == ["prompt", "north", "next"]
+
+
+@pytest.mark.asyncio
 async def test_directory_import_requires_an_unambiguous_source(tmp_path: Path, monkeypatch):
     state = make_state(tmp_path, StubAdapter())
     folder = tmp_path / "exports"

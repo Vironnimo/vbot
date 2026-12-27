@@ -67,9 +67,19 @@ def add_external_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
             command.add_argument(
                 "--agent", required=True, help="Destination Agent id or agent@project"
             )
-            command.add_argument(
+            location = command.add_mutually_exclusive_group()
+            location.add_argument(
                 "--working-project",
-                help="Project the continued Session works in. Omit for the Agent's default.",
+                metavar="<project-id>",
+                help=(
+                    "Working Project for this Identity Agent's Session. "
+                    "Omit both location options to use the Agent's default."
+                ),
+            )
+            location.add_argument(
+                "--workspace",
+                action="store_true",
+                help="Import into this Identity Agent's Workspace without a Working Project.",
             )
         if name == "import-memory":
             owner = command.add_mutually_exclusive_group(required=True)
