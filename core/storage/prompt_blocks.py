@@ -57,7 +57,7 @@ from core.json_documents import (
     warn_unknown_fields,
     write_json_document,
 )
-from core.prompts import LayoutEntry
+from core.prompts import LayoutEntry, load_bundled_default_layout
 from core.settings import is_valid_agent_id
 from core.storage.errors import StorageError
 from core.storage.prompt_reads import missing_prompt_file, read_prompt_text
@@ -263,7 +263,7 @@ class PromptBlockStore:
     def _persist_layout(
         self,
         target_path: Path,
-        entries: Sequence[LayoutEntry],
+        entries: Sequence[LayoutEntry] | None,
         *,
         reset: bool = False,
         replace_existing: bool = True,
@@ -272,6 +272,8 @@ class PromptBlockStore:
         try:
             if not replace_existing and exists_strict(target_path, follow_symlinks=False):
                 return False
+            if entries is None:
+                entries = self._default_layout_for_seed()
             self._ensure_directories()
             body = {"entries": [self._serialize_layout_entry(entry) for entry in entries]}
             write_json_document(
@@ -294,6 +296,18 @@ class PromptBlockStore:
             raise StorageError(f"Cannot write layout {target_path}: {exc}") from exc
         return True
 
+    def _default_layout_for_seed(self) -> Sequence[LayoutEntry]:
+        # Unlike rendering, this fallback would persist even after a read failure ends.
+        path = self.layout_path(None)
+        try:
+            if exists_strict(path, follow_symlinks=False):
+                saved = _parse_layout(read_replaced_text(path))
+                if saved:
+                    return saved
+        except (OSError, ValueError, RecursionError) as exc:
+            raise StorageError(f"Cannot seed Agent prompt layout from {path}: {exc}") from exc
+        return load_bundled_default_layout()
+
     def prune_layout(
         self,
         scope: str | None,
@@ -315,7 +329,7 @@ class PromptBlockStore:
     def seed_agent_layout(
         self,
         agent_id: str,
-        default_layout: Sequence[LayoutEntry],
+        default_layout: Sequence[LayoutEntry] | None = None,
         *,
         overwrite: bool = False,
     ) -> Path | None:

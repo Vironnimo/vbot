@@ -40,7 +40,9 @@ async def deliver_to_parent(
 ) -> JsonObject:
     caller = _caller(context)
     parent = link.parent
-    activity = await coordinator._activities.ensure(caller, link.generation_id, parent=parent)
+    activity = await coordinator._activities.ensure(
+        caller, link.generation_id, parent=parent, parent_generation_id=link.parent_generation_id
+    )
     delivery_id = new_id("subagent-message")
     delivery = coordinator._trigger_service.submit_completion(
         parent,

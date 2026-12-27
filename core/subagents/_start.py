@@ -312,6 +312,10 @@ async def _start_subagent(
                         target=target_agent_id, choices=choices
                     ),
                 )
+        parent = _caller(context)
+        parent_generation_id = context.session_generation_id
+        if parent_generation_id is None:
+            parent_generation_id = (await sessions.get_async(parent)).generation_id
         session = await sessions.run_async(
             _open_subagent_session,
             runtime,
@@ -323,7 +327,6 @@ async def _start_subagent(
             overrides,
         )
         address = session.address
-        parent = _caller(context)
         passed_only = context.subagent_session
 
         async def execute(run: Run) -> Any:
@@ -361,7 +364,7 @@ async def _start_subagent(
             await _remove_unstarted_session(runtime, address, session.generation_id)
             raise
     activity = await coordinator._activities.ensure(
-        address, session.generation_id, parent=_caller(context)
+        address, session.generation_id, parent=parent, parent_generation_id=parent_generation_id
     )
     activity_file = activity.path.as_posix() if activity is not None else None
     _LOGGER.info(

@@ -909,13 +909,31 @@ async def test_agent_creation_can_retry_after_prompt_seeding_fails(
     assert error["code"] == "domain_error"
     assert not scope.parent.exists()
 
+    saved = [LayoutEntry(id="core:intro", enabled=False)]
+    path = storage.write_block_layout(None, saved)
+    read_text = Path.read_text
+
+    def unavailable(file: Path, *args: Any, **kwargs: Any) -> str:
+        if file == path:
+            raise PermissionError("temporary read failure")
+        return read_text(file, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", unavailable)
+        error = await rpc_error(
+            state, "agent.create", id="writer", custom_system_prompt_enabled=True
+        )
+    assert error["code"] == "domain_error"
+    assert not scope.parent.exists()
+    assert storage.read_block_layout(None) == saved
+
     _write_prompt_copy(storage.prompts_dir, "updated default")
     created = await rpc_result(
         state, "agent.create", id="writer", custom_system_prompt_enabled=True
     )
     assert created["custom_system_prompt_enabled"] is True
     assert storage.read_agent_prompt_fragment("writer", "runtime.md") == "updated default"
-    assert storage.read_block_layout("writer") == load_bundled_default_layout()
+    assert storage.read_block_layout("writer") == saved
 
 
 @pytest.mark.asyncio

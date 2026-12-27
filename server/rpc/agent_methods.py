@@ -24,7 +24,7 @@ from core.permissions import (
     permission_rules_to_dict,
 )
 from core.projects import ProjectNotFoundError
-from core.prompts import INLINE_FILE_MAX_BYTES, load_bundled_default_layout
+from core.prompts import INLINE_FILE_MAX_BYTES
 from core.runs import RunAdmissionBlockedError
 from core.runtime._new_tools import apply_new_tools, new_tools_offer
 from core.settings import (
@@ -594,8 +594,7 @@ def _seed_agent_custom_prompt(state: Any, agent_id: str) -> None:
 
     storage = state.runtime.storage
     storage.copy_agent_prompt_fragments(agent_id)
-    default_layout = storage.read_block_layout(None) or load_bundled_default_layout()
-    storage.seed_agent_block_layout(agent_id, default_layout)
+    storage.seed_agent_block_layout(agent_id)
 
 
 async def _delete_agent(state: Any, params: JsonObject) -> JsonObject:

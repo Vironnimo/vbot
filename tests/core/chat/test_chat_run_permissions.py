@@ -30,6 +30,7 @@ from core.sessions import SUBAGENT_PARENT_META_KEY, SessionAddress, is_prompt_bl
 from core.skills.policy import SkillPackageRef
 from core.skills.skills import SkillMetadata, SkillRegistry
 from core.storage.layout import DataDirectoryLayout
+from core.storage.temp_files import artifact_owner, subagent_artifact_owner
 from core.tools import ToolContext, ToolNotAllowedError, ToolRegistry, tool_success
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
@@ -128,6 +129,12 @@ async def test_a_restricted_run_checks_tool_accesses_against_its_expanded_bounda
     workspace = tmp_path / "workspace"
     scratch = tmp_path / "scratch" / "s1"
     assert boundary.restricted
+    transcripts = DataDirectoryLayout(tmp_path / "data").subagent_temporary
+    assert context.session_generation_id is not None
+    owner = subagent_artifact_owner(context.session_generation_id)
+    assert boundary.check_path(transcripts / owner / "child.md", "read") is None
+    for other in (subagent_artifact_owner("old-generation"), artifact_owner(None, "coder", "s1")):
+        assert boundary.check_path(transcripts / other / "child.md", "read") is not None
     # {workdir} is the Session's working directory; the Scratch Area and the
     # Workspace are writable.
     assert boundary.check_path(workspace / "notes.md", "read") is None

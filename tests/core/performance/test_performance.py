@@ -8,6 +8,8 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, override
 
@@ -171,10 +173,14 @@ async def test_recording_start_status_and_stop_result_follow_the_contract(
     service = _service(tmp_path)
     with caplog.at_level(logging.INFO, logger="vbot.performance"):
         status = service.start_recording(label="secret label text", max_seconds=60)
-        with measure("chat.run", track="main/ses_1", name="run", args={"run_id": "run_1"}):
+        args: dict[str, Any] = {"run_id": "run_1"}
+        with measure("chat.run", track="main/ses_1", name="run", args=args):
             await asyncio.sleep(0)
+        args.clear()
+        args["subscribers"] = [1, 2]
         set_gauge("runs.active", 1)
-        count("events.test", track="events", args={"subscribers": 2})
+        count("events.test", track="events", args=args)
+        args["subscribers"].append(3)
         result = await service.stop_recording()
 
     assert set(status) == STATUS_KEYS
@@ -192,7 +198,7 @@ async def test_recording_start_status_and_stop_result_follow_the_contract(
     span = next(span for span in _complete_spans(result) if span["name"] == "run")
     assert span["cat"] == "chat" and span["args"] == {"run_id": "run_1"}
     instant = next(event for event in _trace_events(result) if event["ph"] == "i")
-    assert instant["name"] == "events.test" and instant["args"] == {"subscribers": 2}
+    assert instant["name"] == "events.test" and instant["args"] == {"subscribers": [1, 2]}
     summary_file = Path(result["trace_path"].replace(".trace.json", ".summary.json"))
     assert json.loads(summary_file.read_text(encoding="utf-8"))["stopped_reason"] == "requested"
     assert service.recording_status() is None
@@ -326,9 +332,28 @@ async def test_concurrent_measures_on_one_track_use_different_lanes(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_recording_seeds_current_gauges_on_their_tracks(tmp_path: Path) -> None:
+async def test_recording_seeds_current_gauges_on_their_tracks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     service = _service(tmp_path)
     set_gauge("worker_pool.test.active", 2, track="worker pool test")
+    sink = performance_module._SINK
+    lock = sink.lock
+    now = 10.0
+    monkeypatch.setattr(performance_module, "perf_counter", lambda: now)
+
+    @contextmanager
+    def update_at_publication() -> Iterator[None]:
+        nonlocal now
+        with lock:
+            yield
+        # First writer after the start boundary, before start_recording returns.
+        monkeypatch.setattr(sink, "lock", lock)
+        now += 1
+        set_gauge("worker_pool.test.active", 0)
+        set_gauge("new", 1, track="new pool")
+
+    monkeypatch.setattr(sink, "lock", update_at_publication())
     service.start_recording()
     result = await service.stop_recording()
 
@@ -336,9 +361,15 @@ async def test_recording_seeds_current_gauges_on_their_tracks(tmp_path: Path) ->
     processes = {
         event["pid"]: event["args"]["name"] for event in events if event["name"] == "process_name"
     }
-    counter = next(event for event in events if event["ph"] == "C")
-    assert processes[counter["pid"]] == "worker pool test"
-    assert result["summary"]["gauges_max"] == {"worker_pool.test.active": 2}
+    assert [
+        (processes[e["pid"]], e["ts"], e["args"]["value"]) for e in events if e["ph"] == "C"
+    ] == [
+        ("worker pool test", 0, 2),
+        ("worker pool test", 1_000_000, 0),
+        ("new pool", 1_000_000, 1),
+    ]
+    assert result["summary"]["gauges_max"] == {"worker_pool.test.active": 2, "new": 1}
+    assert (await service.snapshot())["gauges"]["worker_pool.test.active"] == 0
     await service.aclose()
 
 

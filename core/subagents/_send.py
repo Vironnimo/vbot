@@ -201,9 +201,7 @@ async def send(
 
         if result["ok"]:
             await finish_despite_cancel(
-                _announce_send(
-                    coordinator, context, link.id, address, generation_id, result["data"]["status"]
-                )
+                _announce_send(coordinator, context, link, result["data"]["status"])
             )
         return result
 
@@ -313,18 +311,21 @@ async def _deliver_send(
 async def _announce_send(
     coordinator: SubAgentCoordinator,
     context: ToolContext,
-    subagent_id: str,
-    address: SessionAddress,
-    generation_id: str,
+    link: SubAgentLink,
     status: str,
 ) -> None:
-    activity = await coordinator._activities.ensure(address, generation_id, parent=_caller(context))
+    activity = await coordinator._activities.ensure(
+        link.session,
+        link.generation_id,
+        parent=link.parent,
+        parent_generation_id=link.parent_generation_id,
+    )
     await _emit(
         context,
         SUBAGENT_SESSION_STARTED_EVENT,
         _event_data(
-            subagent_id,
-            address,
+            link.id,
+            link.session,
             status="running" if status != "queued" else "queued",
             activity_file=activity.path.as_posix() if activity is not None else None,
         ),

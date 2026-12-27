@@ -39,6 +39,8 @@ After a write I/O failure the service keeps one closed Recording in memory. A re
 
 ## Trace events
 
+Recording start seeds each current gauge on its Track at time zero, including it in the maximum. Gauge writers share the start and stop lock, so a later update is only a later sample. Spans and counted occurrences snapshot their arguments when reported; reusing nested argument data cannot relabel earlier events.
+
 A span takes the lowest Lane in its Track that is free at its start. Concurrent spans never overlap on one Lane, even when a span is reported retroactively. See `tests/core/performance/test_recording.py` for overlap and reuse.
 
 Each Track emits a `process_name` metadata event and each Lane a `thread_name` (`lane <n>`); spans are `X` events with `cat` = first metric segment; gauges and `event_loop.lag` are `C` counters; stalls are process-scoped `i` events named `event_loop.stall` with `duration_ms`, `gc_ms`, `cpu_window_ms`, `loop_cpu_ms`, `samples`, `awaited_by` and `threads` args; counted occurrences with a track are process-scoped `i` events named after their counter (an accepted client report is a `webui.reports` event on the `webui` Track with `rpcs`, `long_tasks`, `long_task_max_ms` and `invalidations` args); garbage collections of at least 1 ms are `gc gen<n>` spans on the `runtime` Track.

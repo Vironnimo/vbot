@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Collection, Iterator, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
@@ -202,7 +203,7 @@ class Recording:
             if track is None or not self._accepts_events():
                 return
             pid = self._track(track).pid
-            self._append(("i", pid, 0, self._ts(at), None, name, category, args))
+            self._append(("i", pid, 0, self._ts(at), None, name, category, deepcopy(args)))
 
     def gauge(self, name: str, value: float, track: str, at: float) -> None:
         """Track a gauge maximum and emit its counter sample."""
@@ -317,7 +318,7 @@ class Recording:
     ) -> None:
         start_us = self._ts(started)
         duration_us = max(0, self._ts(ended) - start_us)
-        self._append(("X", pid, tid, start_us, duration_us, name, category, args))
+        self._append(("X", pid, tid, start_us, duration_us, name, category, deepcopy(args)))
 
     def _append(self, event: _Event) -> None:
         if len(self._events) >= self._max_events:

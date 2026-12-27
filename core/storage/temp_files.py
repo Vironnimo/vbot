@@ -66,7 +66,7 @@ _SWEEP_WORKERS = BoundedWorkerPool(name="temporary-files", max_workers=1)
 
 
 def artifact_owner(project_id: str | None, agent_id: str, session_id: str) -> str:
-    """The folder name of one Session's temporary files, the same in every category.
+    """The folder name of one Session's address-scoped temporary files.
 
     Derived from the full Session address, so Sessions of different Agents or
     Projects that share a Session id never share a folder.
@@ -75,11 +75,27 @@ def artifact_owner(project_id: str | None, agent_id: str, session_id: str) -> st
     return "s" + hashlib.sha256(address.encode("utf-8")).hexdigest()[:31]
 
 
-def session_artifact_dirs(data_dir: str | Path, owner: str) -> tuple[Path, ...]:
+def subagent_artifact_owner(parent_generation_id: str) -> str:
+    """The Parent generation keeps its activity transcripts across Session moves."""
+    return "s" + hashlib.sha256(parent_generation_id.encode("utf-8")).hexdigest()[:31]
+
+
+def session_artifact_dirs(
+    data_dir: str | Path, owner: str, *, generation_id: str | None = None
+) -> tuple[Path, ...]:
     """Every folder holding temporary files vBot handed to the Session ``owner`` names."""
     _require_owner(owner)
     temporary = DataDirectoryLayout(data_dir).temporary
-    return tuple(temporary / category / owner for category in SESSION_ARTIFACT_CATEGORIES)
+    return tuple(
+        temporary
+        / category
+        / (
+            subagent_artifact_owner(generation_id)
+            if category == "subagents" and generation_id
+            else owner
+        )
+        for category in SESSION_ARTIFACT_CATEGORIES
+    )
 
 
 def terminal_log_scope(data_dir: str | Path, owner: str | None) -> TerminalLogScope:
@@ -593,5 +609,6 @@ __all__ = [
     "TemporaryFileManager",
     "artifact_owner",
     "session_artifact_dirs",
+    "subagent_artifact_owner",
     "terminal_log_scope",
 ]
