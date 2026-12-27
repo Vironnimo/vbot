@@ -10,7 +10,7 @@ not on the server. A socket remembers the request it continues by its
 :class:`ResponsesRequestDigest`, never the request itself, so an idle socket does
 not hold a Session's screenshots. :class:`ResponsesTransports` is the Runtime-wide owner that keeps
 a Session's socket and its continuation open between Runs (each Run has its own
-Adapter), bounds how many stay open and for how long, and tracks WebSocket
+Adapter), limits idle sockets per Session and Connection, and tracks WebSocket
 availability and the backend's message size refusals per Connection.
 :class:`ResponsesWebSocket` streams one Adapter's requests over those sockets.
 """
@@ -272,7 +272,7 @@ class ResponsesWebSocket:
                 # The request authenticates again and owns any credential recovery.
                 return None
             if not self._transports.can_preconnect(key):
-                return None  # Another request took the space during authentication.
+                return None  # The Session warmed up or the Connection entered backoff.
             url = self._websocket_url()
             route = (conversation_id, model_id, account)
             handshake = _handshake_fingerprint(url, headers)
@@ -389,6 +389,14 @@ class ResponsesWebSocket:
                     raise
                 if error.handshake_status in _AUTH_HANDSHAKE_STATUSES:
                     # The SSE request owns credential recovery.
+                    raise
+                if (
+                    error.keepalive_timeout
+                    and not error.events_received
+                    and not error.delivery_uncertain
+                ):
+                    # A ping can queue behind a large upload. Repeating the full
+                    # frame twice can use up Chat's timeout before HTTP gets a turn.
                     raise
                 unavailable = self._transports.record_websocket_failure(self._connection, retry)
                 if (
@@ -637,6 +645,13 @@ class ResponsesWebSocket:
                 f"Responses WebSocket failed: {exc}",
                 events_received=events_received,
                 message_too_big=too_big,
+                keepalive_timeout=(
+                    isinstance(exc, ConnectionClosed)
+                    and not exc.rcvd_then_sent
+                    and exc.sent is not None
+                    and exc.sent.code == CloseCode.INTERNAL_ERROR
+                    and exc.sent.reason == "keepalive ping timeout"
+                ),
                 # Go may have accepted a generation even before the first
                 # event. Leave uncertain delivery to Chat's recovery budget.
                 delivery_uncertain=self._opencode_go and dispatched and not too_big,

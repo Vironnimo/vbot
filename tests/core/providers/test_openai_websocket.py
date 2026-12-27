@@ -64,6 +64,7 @@ from .openai_test_support import (
     codex_sse_response,
     jwt_with_account,
     platform_adapter,
+    websocket_ping_timeout,
 )
 
 MODEL_ID = "gpt-5.6-terra"
@@ -1037,7 +1038,7 @@ async def test_codex_websocket_failure_after_event_propagates_and_next_attempt_r
         [
             [
                 {"type": "response.created", "response": {"id": "resp_started"}},
-                OSError("socket dropped"),
+                websocket_ping_timeout(),
             ]
         ]
     )
@@ -1079,15 +1080,20 @@ def _handshake_refused(status_code: int) -> InvalidStatus:
         pytest.param([OSError("refused") for _ in range(3)], True, id="repeated-failures"),
         pytest.param([_handshake_refused(426)], True, id="upgrade-required"),
         pytest.param([_handshake_refused(401)], False, id="credentials-refused"),
+        pytest.param(
+            [FakeCodexWebSocket([[websocket_ping_timeout()]])],
+            False,
+            id="local-ping-timeout",
+        ),
     ],
 )
 @pytest.mark.asyncio
 async def test_failed_codex_websockets_fall_back_to_sse_for_a_bounded_time(
-    failures: list[BaseException], sse_window: bool
+    failures: list[BaseException | FakeCodexWebSocket], sse_window: bool
 ) -> None:
     """Exhausted reconnects or HTTP 426 send the Connection's requests over SSE
-    for a while; refused credentials send only this request, whose SSE path owns
-    credential recovery."""
+    for a while. A refused credential or a local ping timeout sends only
+    this request over SSE."""
 
     clock = WebSocketClock()
     websocket = FakeCodexWebSocket([_final_turn("resp_ws")])
@@ -1266,50 +1272,29 @@ async def test_unused_subscription_preconnect_closes_without_sending(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("when_full", ["before-start", "during-auth", "during-handshake"])
-async def test_preconnect_only_uses_spare_capacity(when_full: str) -> None:
-    shared = ResponsesTransports(max_sockets=1)
+async def test_preconnect_rechecks_the_session_after_authentication() -> None:
+    shared = ResponsesTransports()
     warm = FakeCodexWebSocket([_tool_call_turn("chat"), _final_turn("continued")])
-    unused = FakeCodexWebSocket([])
+    connector = FakeCodexWebSocketConnector([warm])
     waiting = asyncio.Event()
     release = asyncio.Event()
-    opened = False
 
     async def authenticate() -> str:
-        if when_full == "during-auth":
-            waiting.set()
-            await release.wait()
-        return jwt_with_account()
-
-    async def connect(_url: str, **_kwargs: Any) -> Any:
-        nonlocal opened
-        opened = True
         waiting.set()
         await release.wait()
-        return unused
+        return jwt_with_account()
 
-    chat = codex_adapter(
-        responses_transports=shared, responses_websocket_connect=FakeCodexWebSocketConnector([warm])
-    )
+    chat = codex_adapter(responses_transports=shared, responses_websocket_connect=connector)
     other = codex_adapter(
-        authenticate, responses_transports=shared, responses_websocket_connect=connect
+        authenticate, responses_transports=shared, responses_websocket_connect=connector
     )
     try:
-        if when_full != "before-start":
-            _start_chat(other)
-            await waiting.wait()
-        turn = await _send(chat, tools=CODEX_TOOLS, conversation_id="active")
-        if when_full == "before-start":
-            _start_chat(other)
+        _start_chat(other)
+        await waiting.wait()
+        turn = await _send(chat, tools=CODEX_TOOLS)
         release.set()
-        await asyncio.sleep(0)
-        assert opened == (when_full == "during-handshake")
-        if opened:
-            await _settle(unused)
-            assert unused.closed
-        await _send(
-            chat, _messages_with_tool_result(turn), tools=CODEX_TOOLS, conversation_id="active"
-        )
+        await _send(other, _messages_with_tool_result(turn), tools=CODEX_TOOLS)
+        assert len(connector.calls) == 1
         assert warm.sent_payloads[1]["previous_response_id"] == "chat"
     finally:
         release.set()
@@ -1522,25 +1507,23 @@ async def test_overlapping_requests_continue_the_socket_with_the_matching_screen
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("connection", "chat_affinity", "max_sockets"),
+    ("connection", "chat_affinity"),
     [
-        ("codex", None, 3),
-        ("codex", "shared-lineage", 3),
-        ("platform", None, 3),
-        ("platform", None, 2),
+        ("codex", None),
+        ("codex", "shared-lineage"),
+        ("platform", None),
     ],
 )
 async def test_utility_requests_preserve_the_chat_socket(
     connection: str,
     chat_affinity: str | None,
-    max_sockets: int,
 ) -> None:
     """Even a matching prompt and two longer histories leave the Tool Result on Chat."""
     chat = FakeCodexWebSocket([_tool_call_turn("resp_chat"), _final_turn("resp_next")])
     auxiliary = FakeCodexWebSocket([_final_turn("resp_aux")])
     title = FakeCodexWebSocket([_final_turn("resp_title")])
     connector = FakeCodexWebSocketConnector([chat, auxiliary, title])
-    transports = ResponsesTransports(max_sockets=max_sockets)
+    transports = ResponsesTransports()
     make_adapter = codex_adapter if connection == "codex" else platform_adapter
     adapter = make_adapter(responses_websocket_connect=connector, responses_transports=transports)
     options = {"model_id": "gpt-6.2-sol", "tools": CODEX_TOOLS}
@@ -1746,34 +1729,56 @@ async def test_an_idle_session_socket_closes_when_its_idle_time_runs_out() -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("newer", ["chat", "closed", "utility", "preconnect"])
-async def test_global_socket_limit_preserves_usable_chat_continuations_first(newer: str) -> None:
-    transports = ResponsesTransports(max_sockets=2)
-    sockets = [FakeCodexWebSocket([_final_turn(f"resp_{n}")]) for n in range(3)]
-    connector = FakeCodexWebSocketConnector(list(sockets))
-    adapter = codex_adapter(responses_websocket_connect=connector, responses_transports=transports)
-    other = codex_adapter(responses_websocket_connect=connector, responses_transports=transports)
+@pytest.mark.stress
+async def test_parallel_sessions_keep_their_own_websocket_between_tool_calls() -> None:
+    """A Parent and 50 Sub-Agents all pause for Tools before any sends a Result."""
+    transports = ResponsesTransports()
+    sockets = [
+        FakeCodexWebSocket([_tool_call_turn(f"chat_{i}"), _final_turn(f"done_{i}")])
+        for i in range(51)
+    ]
+    connectors = [FakeCodexWebSocketConnector([socket]) for socket in sockets]
+    adapters = [
+        codex_adapter(responses_transports=transports, responses_websocket_connect=connector)
+        for connector in connectors
+    ]
+    history = _screenshot_history()
     try:
-        await _send(adapter, conversation_id="orchestrator:old")
-        if newer == "preconnect":
-            _start_chat(other)
-            await asyncio.sleep(0)
-        else:
-            context = adapter.request_context_kwargs(
-                agent_id="orchestrator",
-                session_id="sess-42",
-                request_kind="utility" if newer == "utility" else "chat",
+        contexts = []
+        for i, adapter in enumerate(adapters):
+            session = f"sess-{i}"
+            conversation = responses_conversation_id("orchestrator", session)
+            adapter.start_chat_transport(
+                MODEL_ID,
+                address=SessionAddress(None, "orchestrator", session),
+                affinity_id=conversation,
+                fast_mode=False,
             )
-            await _send(adapter, **context)
-            if newer == "closed":
-                sockets[1].state = State.CLOSED
-        await _send(adapter, conversation_id="orchestrator:next")
-        await _settle(sockets[0 if newer == "chat" else 1])
-        assert [s.closed for s in sockets] == [newer == "chat", newer != "chat", False]
+            contexts.append({"conversation_id": conversation, "tools": CODEX_TOOLS})
+        await asyncio.sleep(0)
+        assert all(len(connector.calls) == 1 for connector in connectors)
+        assert all(not socket.sent_payloads for socket in sockets)
+        turns = await asyncio.gather(
+            *(
+                _stream(adapter, history, **ctx)
+                for adapter, ctx in zip(adapters, contexts, strict=True)
+            )
+        )
+        await asyncio.gather(
+            *(
+                _stream(adapter, _messages_with_tool_result(turn, history), **ctx)
+                for adapter, turn, ctx in zip(adapters, turns, contexts, strict=True)
+            )
+        )
+        for i, socket in enumerate(sockets):
+            first, continued = socket.sent_payloads
+            assert "previous_response_id" not in first
+            assert continued["previous_response_id"] == f"chat_{i}"
+            assert continued["input"] == [_TOOL_OUTPUT]
     finally:
-        await other.aclose()
-        await adapter.aclose()
+        await asyncio.gather(*(adapter.aclose() for adapter in adapters))
         await transports.aclose()
+    assert all(socket.closed for socket in sockets)
 
 
 @pytest.mark.parametrize("closing", ["session", "connection", "provider"])
