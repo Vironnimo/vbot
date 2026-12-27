@@ -752,6 +752,8 @@ class _EmulatorScreen(pyte.Screen):
             last = max((x for x in self.tabstops if x < columns), default=0)
             self.tabstops.update(range(last + 8, columns, 8))
         self.cursor.x = min(self.cursor.x, columns - 1)
+        for saved in self.savepoints:
+            saved.cursor.x = min(saved.cursor.x, columns - 1)
         self.dirty.update(range(lines))
         self.lines, self.columns = lines, columns
         self.margins = None
@@ -764,8 +766,7 @@ class _EmulatorScreen(pyte.Screen):
         if not start:
             return
         # Include the retained start of a paragraph that straddles the viewport.
-        prefix = self._restore_history(None)
-        source = prefix + [self.buffer[y] for y in range(start)]
+        source = self._restore_history(None) + [self.buffer[y] for y in range(start)]
         rows: list[Any] = []
         positions: list[int] = []
         first = 0
@@ -787,23 +788,18 @@ class _EmulatorScreen(pyte.Screen):
                 break
             earlier = self._restore_history(None) + last
             paragraph = _rewrap_line(earlier, columns)
-            prefix = earlier + prefix
             positions = [0] * len(earlier) + [pos + len(paragraph) for pos in positions]
             cursor += len(paragraph)
             rows = paragraph + rows
         self._on_reflow(positions)
-        for saved in self.savepoints:
-            original = saved.cursor.y + len(prefix)
-            if 0 <= original < len(positions):
-                saved.cursor.y = positions[original]
-            else:
-                saved.cursor.y += len(prefix)
         # Take spare rows below the cursor first, then scroll the overflow.
         dropped = max(0, cursor + 1 - lines)
         for line in rows[:dropped]:
             self._on_scroll(line)
+        # xterm shifts the saved cursor by the rows added or removed, unlike
+        # an input marker which always refers to the start of its paragraph.
+        self._shift_saved_cursor(cursor - self.cursor.y - dropped)
         self.cursor.y = cursor - dropped
-        self._shift_saved_cursor(-dropped)
         self.buffer.clear()
         self.buffer.update(enumerate(rows[dropped : dropped + lines]))
 

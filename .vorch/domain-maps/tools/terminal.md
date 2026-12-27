@@ -107,7 +107,7 @@ Generic terminal bytes cannot reliably distinguish a question, approval request,
 
 ## Transport, rendering, and local operator surface
 
-Width changes reflow completed primary-screen paragraphs above the cursor, not the active input paragraph or the alternate screen. Cells retain styles and wide glyphs; the input marker and cursor follow their paragraphs. Reflow scrolls overflow into bounded history, restoring a wrapped prefix when the paragraph crosses the viewport boundary. Older retained history keeps its line addresses. Snapshots replay soft wraps without inserting hard line breaks, so a reconnected xterm can widen those lines again.
+Width changes reflow completed primary-screen paragraphs above the cursor, not the active input paragraph or the alternate screen. Cells retain styles and wide glyphs. The input marker follows the start of its paragraph. Like xterm, the saved cursor shifts by the number of rows added or removed and its column is clamped to the new width. Reflow scrolls overflow into bounded history, restoring a wrapped prefix when the paragraph crosses the viewport boundary. Older retained history keeps its line addresses. Snapshots replay soft wraps without inserting hard line breaks, so a reconnected xterm can widen those lines again.
 
 The POSIX read selector is registered on first use and released with the PTY master after in-flight operations end. Terminal activity reads fresh Windows Job PIDs and CPU accounting directly; the full process facts used for command and Desktop status still include process names.
 
