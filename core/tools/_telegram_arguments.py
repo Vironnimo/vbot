@@ -183,8 +183,9 @@ TELEGRAM_TOOL_PARAMETERS: JsonObject = {
         },
         "poll_explanation": {
             **_STRING,
-            "maxLength": 200,
-            "description": "Explanation shown after a quiz answer.",
+            "description": (
+                "Explanation shown after a quiz answer. Up to 200 UTF-16 units after formatting."
+            ),
         },
         "topic_name": {
             **_STRING,

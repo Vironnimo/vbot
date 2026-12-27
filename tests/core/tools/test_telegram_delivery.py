@@ -564,6 +564,7 @@ def test_stand_in_text_suggests_only_the_same_telegram_delivery(tmp_path: Path) 
 
 def test_quiz_and_partial_delivery_preserve_effects(tmp_path: Path) -> None:
     tool = _TelegramDelivery(tmp_path / "workspace")
+    explanation = "<b>" + "a" * 199 + "&amp;</b>"
     delivered(
         tool.call(
             {
@@ -571,6 +572,8 @@ def test_quiz_and_partial_delivery_preserve_effects(tmp_path: Path) -> None:
                 "question": "Which?",
                 "options": ["A", "B"],
                 "correct_option_ids": [0],
+                "poll_explanation": explanation,
+                "parse_mode": "HTML",
                 "is_anonymous": "false",
                 "disable_notification": True,
             }
@@ -582,6 +585,8 @@ def test_quiz_and_partial_delivery_preserve_effects(tmp_path: Path) -> None:
         question="Which?",
         options=("A", "B"),
         correct_option_ids=(0,),
+        poll_explanation=explanation,
+        parse_mode="HTML",
         anonymous=False,
         silent=True,
     )
