@@ -174,8 +174,11 @@ async def test_thinking_streams_visibly_and_accumulates_opaque_reasoning_blocks(
     ]
 
 
+@pytest.mark.parametrize("initial", [{}, {"city": "Berlin"}])
 @pytest.mark.asyncio
-async def test_tool_use_streams_name_then_argument_fragments_and_finishes_as_tool_calls() -> None:
+async def test_tool_use_streams_name_then_argument_fragments_and_finishes_as_tool_calls(
+    initial: dict,
+) -> None:
     body = sse(
         {
             "type": "content_block_start",
@@ -184,7 +187,7 @@ async def test_tool_use_streams_name_then_argument_fragments_and_finishes_as_too
                 "type": "tool_use",
                 "id": "toolu_abc",
                 "name": "get_weather",
-                "input": {},
+                "input": initial,
             },
         },
         {
@@ -223,6 +226,24 @@ async def test_tool_use_streams_name_then_argument_fragments_and_finishes_as_too
             "arguments_delta": ':"Berlin"}',
         },
         {"type": "finish", "reason": "tool_calls"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_tool_use_without_fragments_keeps_complete_input_once() -> None:
+    arguments = {"city": "Bonn", "options": {"rain": True}}
+    block = {"type": "tool_use", "name": "weather", "input": arguments}
+    body = sse(
+        {"type": "content_block_start", "index": 0, "content_block": {**block, "id": "a"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "content_block_start", "index": 1, "content_block": {**block, "id": "b"}},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+    )
+    accumulator = StreamingAccumulator()
+    for delta in await stream_chunks(body):
+        accumulator.add_delta(delta)
+    assert accumulator.finalize_assistant_fields().tool_calls == [
+        {"id": call_id, "name": "weather", "arguments": arguments} for call_id in ("a", "b")
     ]
 
 
