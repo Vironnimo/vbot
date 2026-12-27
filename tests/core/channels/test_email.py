@@ -1618,6 +1618,9 @@ class FakeSmtp:
     ("fail", "retryable", "possibly_delivered"),
     [
         (("connect", OSError("refused")), True, False),
+        (("connect", smtplib.SMTPConnectError(421, b"private detail")), True, False),
+        (("connect", smtplib.SMTPConnectError(554, b"private detail")), False, False),
+        (("tls", smtplib.SMTPResponseException(530, b"private detail")), False, False),
         (("tls", OSError("closed")), True, False),
         (("login", smtplib.SMTPAuthenticationError(535, b"no")), False, False),
         (("login", smtplib.SMTPAuthenticationError(454, b"temporary")), True, False),
@@ -1631,6 +1634,9 @@ class FakeSmtp:
     ],
     ids=[
         "connect",
+        "greeting-temporary",
+        "greeting-permanent",
+        "tls-permanent",
         "tls",
         "login",
         "temporary-login",
@@ -1665,6 +1671,9 @@ def test_send_smtp_classifies_its_failures_for_delivery(
         possibly_delivered,
     )
     assert FakeSmtp.sent == []
+    if isinstance(fail[1], smtplib.SMTPResponseException) and fail[0] in ("connect", "tls"):
+        assert str(fail[1].smtp_code) in raised.value.user_message
+        assert "private detail" not in raised.value.user_message
     assert FakeSmtp.closed is (fail[0] != "connect")
 
 

@@ -304,6 +304,10 @@ def send_smtp(settings: EmailSettings, password: str, message: EmailMessage) -> 
                 retryable=True,
             ) from None
         raise ChannelError("The SMTP server refused the login") from None
+    except smtplib.SMTPResponseException as error:
+        # Connection greeting, HELO and STARTTLS refusals carry a reply code
+        # even though smtplib also categorizes them as OSError.
+        raise _refused("connection setup", error.smtp_code) from None
     except (OSError, smtplib.SMTPException) as error:
         raise ChannelError(
             f"Cannot reach the SMTP server ({type(error).__name__})", retryable=True
