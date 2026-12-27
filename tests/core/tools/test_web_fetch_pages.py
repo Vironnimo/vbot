@@ -503,7 +503,8 @@ async def test_find_keeps_unpaired_markers_in_markdown_and_search_terms(tmp_path
         "# *Menu\nMilk* costs 5. Token` is active.\n\n"
         "- *Menu\n- Cake* costs 3.\n\n1. *Menu\n2. Bread* costs 2.\n\n"
         "*Menu\n  \t\nJam* costs 1.\n\n"
-        "A *fresh\nMint* costs 2. **Tea** costs 4. `*Text*` is code."
+        "A *fresh\nMint* costs 2. **Tea** costs 4. `*Text*` is code.\n"
+        "Try _Mint_ and __Tea__. Use mint_tea_id or `_iced_` or \\_hot\\_."
     )
     install_http_get(
         monkeypatch,
@@ -517,6 +518,9 @@ async def test_find_keeps_unpaired_markers_in_markdown_and_search_terms(tmp_path
         "fresh Mint costs",
         "Tea costs",
         "*Text* is code",
+        "Try Mint and Tea.",
+        "Try _Mint_ and __Tea__.",
+        "mint_tea_id or _iced_ or _hot_",
     ):
         assert "shown" in (await tool.dispatch(context, {"ref": ref, "find": term}))["data"]
     for term in (
@@ -527,6 +531,9 @@ async def test_find_keeps_unpaired_markers_in_markdown_and_search_terms(tmp_path
         "Token is active",
         "Tea* costs",
         "Text is code",
+        "mintteaid",
+        "or iced or",
+        "or hot.",
     ):
         assert "shown" not in (await tool.dispatch(context, {"ref": ref, "find": term}))["data"]
 

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import heapq
 import re
+import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
@@ -54,7 +55,7 @@ _INLINE = re.compile(
     r"|<(?P<autolink>(?i:https?|mailto|tel):[^<>\s]+)>"
     r"|(?P<image>\[Image: )(?P<alt>[^\n]*?)(?P<omitted>; embedded image omitted\])"
     r"|(?P<spans>[ \t]\[(?:rowspan|colspan)=\d+(?:, (?:rowspan|colspan)=\d+)?\])"
-    r"|(?P<marker>\*+|~~|`+)"
+    r"|(?P<marker>\*+|_+|~~|`+)"
     r"|(?P<pipe>\|)"
 )
 # Superscript and subscript digits and signs read as the plain characters, so
@@ -249,11 +250,18 @@ def _line_presentation(
             # Remove neither delimiter until both ends of the span are known.
             before = text[found.start() - 1] if found.start() > body else " "
             after = text[found.end()] if found.end() < end else " "
-            if openings.get(marker) and not before.isspace() and not after.isalnum():
+            can_open = not before.isalnum()
+            can_close = not after.isalnum()
+            if marker.startswith("_"):
+                # CommonMark underscores need whitespace or punctuation on
+                # the outside. A combining mark is still part of the word.
+                can_open = before.isspace() or unicodedata.category(before)[0] in "PS"
+                can_close = after.isspace() or unicodedata.category(after)[0] in "PS"
+            if openings.get(marker) and not before.isspace() and can_close:
                 opening = openings[marker].pop()
                 replacements.append((opening, opening + len(marker), ""))
                 replacements.append((found.start(), found.end(), ""))
-            elif not after.isspace() and not before.isalnum():
+            elif not after.isspace() and can_open:
                 openings.setdefault(marker, []).append(found.start())
         elif found["pipe"]:
             before = text[found.start() - 1] if found.start() > body else " "
