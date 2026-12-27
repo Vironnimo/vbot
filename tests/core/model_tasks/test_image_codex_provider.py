@@ -81,9 +81,9 @@ def _openai_codex_image_sse(
                 },
             }
         )
+        + f"event: response.{terminal}\n"
         + _sse_event(
             {
-                "type": f"response.{terminal}",
                 "response": {
                     "status": terminal,
                     "incomplete_details": {"reason": reason} if reason else None,
@@ -213,7 +213,7 @@ _BLUE = {
 
 @pytest.mark.asyncio
 @respx.mock
-@pytest.mark.parametrize("bom", [False, True], ids=["lf", "bom-crlf"])
+@pytest.mark.parametrize("framing", ["lf", "bom-crlf", "named"])
 @pytest.mark.parametrize(
     ("streamed", "output", "failed_index"),
     [
@@ -248,14 +248,23 @@ async def test_subscription_image_preserves_each_returned_entry(
     streamed: list[dict[str, Any]],
     output: list[dict[str, Any]],
     failed_index: int | None,
-    bom: bool,
+    framing: str,
 ) -> None:
-    body = "".join(
-        _sse_event({"type": "response.output_item.done", "item": item}) for item in streamed
-    )
+    body = ""
+    for index, item in enumerate(streamed):
+        if framing == "named" and index == 0:
+            body += "event: response.output_item.done\n" + _sse_event({"item": item})
+        else:
+            # An explicit JSON type wins over a conflicting SSE event name.
+            body += "event: ignored\n" + _sse_event(
+                {"type": "response.output_item.done", "item": item}
+            )
     if output:
-        body += _sse_event({"type": "response.completed", "response": {"output": output}})
-    if bom:
+        if framing == "named":
+            body += "event: response.completed\n" + _sse_event({"response": {"output": output}})
+        else:
+            body += _sse_event({"type": "response.completed", "response": {"output": output}})
+    if framing == "bom-crlf":
         body = "\ufeff" + body.replace("\n", "\r\n")
     route = respx.post(OPENAI_CODEX_RESPONSES_URL).mock(
         return_value=httpx.Response(

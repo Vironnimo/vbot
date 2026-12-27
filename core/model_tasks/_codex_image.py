@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from core.model_tasks._image_codec import (
@@ -16,6 +16,7 @@ from core.providers._responses_output import (
     _message_output_text_parts,
     responses_incomplete_outcome,
 )
+from core.providers._responses_stream import iter_responses_sse_frames, responses_event_type
 from core.providers._responses_values import _non_empty_string_or_none, _response_output_items
 from core.providers.adapter import (
     TERMINAL_OUTCOME_CONTENT_FILTERED,
@@ -210,12 +211,7 @@ def _parse_openai_codex_image_response(
     failure: ProviderError | None = None
     snapshots: list[tuple[int, Mapping[str, Any]]] = []
 
-    for data in _iter_sse_data_from_text(sse_body):
-        if data.strip() == "[DONE]":
-            continue
-        event = parse_sse_json_data(data, context="OpenAI Codex image generation")
-        if not isinstance(event, Mapping):
-            continue
+    for event in _codex_image_events(sse_body):
         event_type = event.get("type")
         if event_type == "response.output_item.done":
             item = event.get("item")
@@ -286,20 +282,20 @@ def _parse_openai_codex_image_response(
     )
 
 
-def _iter_sse_data_from_text(body: str):
-    data_parts: list[str] = []
-    for line in split_stream_lines(body.removeprefix("\ufeff")):
-        if line == "":
-            if data_parts:
-                yield "\n".join(data_parts)
-                data_parts = []
+def _codex_image_events(body: str, *, accounting: bool = False) -> Iterator[JsonObject]:
+    lines = split_stream_lines(body.removeprefix("\ufeff"))
+    for name, data in iter_responses_sse_frames(lines):
+        try:
+            event = parse_sse_json_data(data, context="OpenAI Codex image generation")
+        except ProviderError:
+            # Result parsing owns malformed-content errors. Accounting still
+            # collects any reported Usage from the other frames.
+            if not accounting:
+                raise
             continue
-        if line.startswith(":"):
-            continue
-        if line.startswith("data:"):
-            data_parts.append(line[len("data:") :].lstrip(" "))
-    if data_parts:
-        yield "\n".join(data_parts)
+        if isinstance(event, dict):
+            event["type"] = responses_event_type(name, event)
+            yield event
 
 
 def _openai_codex_usage(completed_response: Mapping[str, Any] | None) -> JsonObject | None:
@@ -324,16 +320,8 @@ def codex_response_usage(body: str) -> tuple[JsonObject, ProviderError | None]:
     """Read Usage before image decoding, keeping telemetry from malformed responses."""
     terminal: Mapping[str, Any] | None = None
     failure: ProviderError | None = None
-    for data in _iter_sse_data_from_text(body):
-        if data.strip() == "[DONE]":
-            continue
-        try:
-            event = parse_sse_json_data(data, context="OpenAI Codex image accounting")
-        except ProviderError:
-            # The ordinary parser owns malformed-content errors. Earlier
-            # reported Usage is still valid even when later data is broken.
-            continue
-        if isinstance(event, Mapping) and event.get("type") in _CODEX_TERMINAL_EVENTS:
+    for event in _codex_image_events(body, accounting=True):
+        if event.get("type") in _CODEX_TERMINAL_EVENTS:
             terminal, failure = _codex_terminal(event)
     usage = _openai_codex_usage(terminal) or {}
     return usage, failure
