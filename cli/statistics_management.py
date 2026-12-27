@@ -198,7 +198,6 @@ def statistics_run_activity(
         return format_command((*tokens, *target_options(instance)))
 
     runs: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
     expected_total: int | None = None
     expected_revision: str | None = None
     while True:
@@ -236,6 +235,8 @@ def statistics_run_activity(
             or ("truncated" in payload.data and payload.data["truncated"] is not more)
         ):
             return invalid("The server returned a Run activity page that disagrees with its total.")
+        # Only the selection revision includes Session generations. Distinct
+        # participant Runs can share every display id, even across pages.
         if all_rows and (runs or more):
             revision = payload.data.get("revision")
             if not isinstance(revision, str) or not revision:
@@ -245,13 +246,6 @@ def statistics_run_activity(
                     "The overlapping Runs changed while reading pages. Repeat the query."
                 )
             expected_revision = revision
-        for row in batch:
-            identity = (str(row.get("agent_id", "")), str(row.get("session_id", "")), row["run_id"])
-            if identity in seen:
-                return invalid(
-                    "The overlapping Runs changed while reading pages. Repeat the query."
-                )
-            seen.add(identity)
         runs.extend(batch)
         if not all_rows or not more:
             break

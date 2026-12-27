@@ -258,17 +258,23 @@ def test_statistics_overlapping_runs_keep_the_exact_interval(rpc: FakeRpc, run_c
     bounds = {"since": "2026-06-01T14:32:01Z", "until": "2026-06-01T14:34:59Z"}
     report = {"total_runs": 1, "runs": [{"run_id": "run1", "status": "running"}], "window": bounds}
     method = "statistics.run_activity"
-    first = {**report, "total_runs": 2, "truncated": True, "revision": "both"}
-    last = {**first, "runs": [{"run_id": "run0"}], "truncated": False}
-    rpc.reply(method, report).reply(method, report).reply(method, first).reply(method, last)
+    shared = {"agent_id": "extension:swarm", "session_id": "ses_shared", "run_id": "shared"}
+    participants = [{**shared, "session_title": title} for title in ("p1", "p2")]
+    pair = {**report, "total_runs": 2, "runs": participants}
+    first = {**pair, "runs": participants[:1], "truncated": True, "revision": "both"}
+    last = {**first, "runs": participants[1:], "truncated": False}
+    rpc.reply(method, report).reply(method, report).reply(method, pair).reply(method, first).reply(
+        method, last
+    )
     args = ("statistics", "run-activity", "--since", bounds["since"], "--until", bounds["until"])
     code, out, _ = run_cli(*args)
     assert code == 0 and "run1" in out and "1 of 1" in out
     assert rpc.params("statistics.run_activity") == bounds
     code, out, _ = run_cli(*args, "--json")
     assert code == 0 and json.loads(out) == report
-    code, out, _ = run_cli(*args, "--limit", "1", "--all", "--json")
-    assert code == 0 and [row["run_id"] for row in json.loads(out)["runs"]] == ["run1", "run0"]
+    for options in (("--limit", "2"), ("--limit", "1", "--all")):
+        code, out, _ = run_cli(*args, *options, "--json")
+        assert code == 0 and json.loads(out)["runs"] == participants
     assert rpc.calls[-1][1] == {**bounds, "limit": 1, "offset": 1, "include_revision": True}
 
 
