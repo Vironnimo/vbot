@@ -352,4 +352,5 @@ class NetworkChannelAdapter(ChannelAdapter):
             _MESSAGE_CHUNK_LIMIT,
             ordered_lists=mattermost,
             reference_links=mattermost,
+            block_quotes=mattermost,
         )
