@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,6 +52,35 @@ def _aging_archive(revision: SkillRevision) -> bool:
         and revision.reason == "inactive"
         and revision.run_id is None
     )
+
+
+def _verified_pass_counts(
+    passes: Sequence[tuple[str, LibrarianPass]],
+    history: Mapping[str, Sequence[SkillRevision]],
+    *,
+    incomplete: bool = False,
+) -> Iterator[tuple[int, int, int] | None]:
+    """Yield consolidation counts or None when the pass lacks revision evidence."""
+    if not passes:
+        return
+    aging = {
+        (owner, row.id) for owner, rows in history.items() for row in rows if _aging_archive(row)
+    }
+    wanted = {record.run_id for _, record in passes if record.run_id is not None}
+    counts = _counts_by_run(history, wanted) if wanted and not incomplete else {}
+    for owner, record in passes:
+        archived = set(record.archived_revisions)
+        if len(archived) != record.archived or any((owner, rev) not in aging for rev in archived):
+            yield None
+            continue
+        saved = record.created, record.changed, record.merged
+        recovered = counts.get(record.run_id) if record.run_id is not None else saved
+        # A missing owner or a log cut at a line boundary leaves no parse error.
+        # Counts can grow when we recover old shared writes, never shrink.
+        if recovered is None or any(now < old for now, old in zip(recovered, saved, strict=True)):
+            yield None
+        else:
+            yield recovered
 
 
 @dataclass
@@ -335,34 +364,13 @@ class _LibrarianHistory:
             *(owner for owner, record in passes if record.archived_revisions or record.run_id),
             report=[record for _, record in passes],
         )
-        aging = {
-            (owner, row.id)
-            for owner, rows in history.items()
-            for row in rows
-            if _aging_archive(row)
-        }
-        wanted = {record.run_id for _, record in passes if record.run_id is not None}
-        counts = _counts_by_run(history, wanted) if wanted and not incomplete else {}
+        counts = _verified_pass_counts(passes, history, incomplete=incomplete)
         reported = []
-        for owner, record in passes:
+        for (_, record), recovered in zip(passes, counts, strict=True):
             item = record.to_dict()
-            archived = set(record.archived_revisions)
-            if len(archived) != record.archived or any(
-                (owner, rev) not in aging for rev in archived
-            ):
+            if recovered is None:
                 item.update(history_incomplete=True, counts_source="saved_pass")
-            elif record.run_id is not None:
-                # A missing owner or a log cut at a line boundary leaves no parse error.
-                # Counts can grow when we recover old shared writes, never shrink.
-                recovered = counts.get(record.run_id)
-                if (
-                    recovered is None
-                    or recovered[0] < record.created
-                    or recovered[1] < record.changed
-                    or recovered[2] < record.merged
-                ):
-                    item.update(history_incomplete=True, counts_source="saved_pass")
-                else:
-                    item.update(created=recovered[0], changed=recovered[1], merged=recovered[2])
+            else:
+                item.update(created=recovered[0], changed=recovered[1], merged=recovered[2])
             reported.append(item)
         return reported, history
