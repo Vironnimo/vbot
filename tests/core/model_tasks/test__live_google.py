@@ -345,6 +345,8 @@ def test_usage_sums_every_turn_and_counts_thoughts_as_output():
             "usageMetadata": {
                 "promptTokenCount": 600,
                 "responseTokenCount": 10,
+                "toolUsePromptTokenCount": None,
+                "thoughtsTokenCount": None,
                 "cachedContentTokenCount": 0,
             }
         }
