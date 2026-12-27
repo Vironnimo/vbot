@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from io import StringIO
 from typing import Any
@@ -184,6 +185,9 @@ class AnthropicMessagesStreamDecoder:
             name = content_block.get("name")
             block_state["id"] = tool_call_id
             block_state["name"] = name if isinstance(name, str) else ""
+            # Compatible gateways can supply complete input here instead of
+            # fragments. Defer it so a subsequent delta cannot duplicate it.
+            block_state["initial_input"] = content_block.get("input")
             self.content_blocks_by_index[index] = block_state
             # An empty/malformed name is still an addressable Tool attempt.
             # Register its identity even if no argument fragments follow, so
@@ -229,6 +233,8 @@ class AnthropicMessagesStreamDecoder:
         if index is None:
             return []
         block_state = self.content_blocks_by_index.get(index, {})
+        if block_state.get("type") == TOOL_USE_BLOCK_TYPE:
+            return self._pending_tool_input(block_state)
         block = block_state.get("block")
         if isinstance(block, dict):
             for key in ("thinking", "text"):
@@ -258,6 +264,9 @@ class AnthropicMessagesStreamDecoder:
         if isinstance(delta, dict):
             stop_reason = delta.get("stop_reason")
             if stop_reason is not None:
+                # Some gateways omit content_block_stop.
+                for state in self.content_blocks_by_index.values():
+                    normalized_deltas.extend(self._pending_tool_input(state))
                 normalized_deltas.append(
                     {
                         "type": "finish",
@@ -319,6 +328,16 @@ class AnthropicMessagesStreamDecoder:
             block["signature"] = signature
 
     @staticmethod
+    def _pending_tool_input(block_state: dict[str, Any]) -> list[dict[str, Any]]:
+        initial = block_state.pop("initial_input", None)
+        if initial is None or initial == {}:
+            return []
+        text = initial if isinstance(initial, str) else json.dumps(initial, ensure_ascii=False)
+        return AnthropicMessagesStreamDecoder._normalize_tool_input_delta(
+            {"partial_json": text}, block_state
+        )
+
+    @staticmethod
     def _normalize_tool_input_delta(
         delta: dict[str, Any],
         block_state: dict[str, Any],
@@ -330,6 +349,7 @@ class AnthropicMessagesStreamDecoder:
             arguments_delta = delta.get("input_delta")
         if not isinstance(arguments_delta, str) or not arguments_delta:
             return []
+        block_state.pop("initial_input", None)
         tool_call_id = block_state.get("id")
         if not isinstance(tool_call_id, str) or not tool_call_id:
             return []

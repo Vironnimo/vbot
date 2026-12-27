@@ -50,6 +50,8 @@ Go uses `OPENCODE_API_KEY`, including named Account suffixes, in common with Zen
 
 The API-key Connection opts into gzip for HTTP requests on all four Chat wires. Synthetic 2026-12-04 gzip requests completed over `h2` in both response modes on the Go Chat Completions (`glm-5.3-flash`), Messages (`claude-haiku-5-5`), Responses (`gpt-6-luna`) and Gemini (`gemini-4-argon`) endpoints. The three non-Gemini wires reported identical input counts in the gzip and plain pairs. The Gemini SSE plain control timed out and its gzip request completed. The vBot Adapters returned content, usage and completion on a gzip exchange for each route. [OpenCode endpoint and Session header contract](https://opencode.ai/docs/console/harnesses/)
 
+Buffered Responses with `status: failed` enter the stream's error classification before rejection learning. A nonempty output or measured generation prevents replay. Reported Usage survives failures and adds to a repaired request's totals without changing its final Context counters.
+
 ## Responses WebSocket (2026-12-12)
 
 Streamed Chat with a Session generation on the standard Go endpoint can use [OpenCode's Responses WebSocket](https://dev.opencode.ai/docs/console/api/responses-websocket/) at `wss://opencode.ai/inference/go/openai/v1/responses`. The Runtime's Responses pool spans Runs. The handshake uses the same Bearer key, vBot User-Agent and opaque cache affinity as HTTP. A socket is local to the Connection, resolved Account, full Session address (including the addressing Project), generation, Model and handshake. A fork may share cache affinity only. Other wires, completed sends, Compaction, utility calls and custom gateway overrides keep HTTP.

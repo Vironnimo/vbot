@@ -129,19 +129,32 @@ def _copilot_window(raw: Any, label: str, reset_at: str | None) -> UsageWindow |
     if not isinstance(raw, Mapping):
         return None
     percent_remaining = _as_number(raw.get("percent_remaining"))
-    if percent_remaining is None:
-        return None
     remaining = _as_number(raw.get("remaining"))
     total = _as_number(raw.get("entitlement"))
+    unlimited = raw.get("unlimited") if isinstance(raw.get("unlimited"), bool) else None
+    if remaining is not None and remaining < 0:
+        remaining = None
+    if total is not None and total < 0:
+        total = None
+    if total is not None and remaining is not None and remaining > total:
+        # Neither counter tells us which one is wrong. Keep independent evidence.
+        remaining = total = None
+    used = total - remaining if total is not None and remaining is not None else None
+    if percent_remaining is not None and 0 <= percent_remaining <= 100:
+        percent = 100.0 - percent_remaining
+    elif used is not None and total and not unlimited:
+        percent = used / total * 100.0
+    else:
+        return None
     return UsageWindow(
         label=label,
-        used_percent=clamp_percent(100.0 - percent_remaining),
+        used_percent=percent,
         reset_at=reset_at,
-        used_units=(total - remaining) if total is not None and remaining is not None else None,
+        used_units=used,
         remaining_units=remaining,
         total_units=total,
         unit="interactions" if total is not None or remaining is not None else None,
-        unlimited=raw.get("unlimited") if isinstance(raw.get("unlimited"), bool) else None,
+        unlimited=unlimited,
     )
 
 
@@ -341,7 +354,7 @@ def _pick_minimax_model(model_remains: list[Any]) -> tuple[Mapping[str, Any], fl
             continue
         total = _first_number(entry, _MINIMAX_TOTAL_KEYS)
         remaining = _first_number(entry, _MINIMAX_REMAINING_KEYS)
-        if total is not None and total > 0 and remaining is not None:
+        if total is not None and total > 0 and remaining is not None and 0 <= remaining <= total:
             return entry, total, remaining
     raise UsageFetchError("Unsupported response shape")
 

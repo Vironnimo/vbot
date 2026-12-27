@@ -895,6 +895,17 @@ def test_every_native_login_is_ready_and_only_subscriptions_are_marked(
     assert "private" not in str(result)
 
 
+@pytest.mark.parametrize("models", [None, False, 0, "bad", {}])
+def test_unreadable_native_catalog_does_not_change_sign_in(models: object) -> None:
+    info = {"claude_code_version": "2.1.357", "models": models}
+    signed_in = login_info({**info, "account": {"subscriptionType": "pro"}})
+    assert signed_in["connected"] and signed_in["status"] == "ready"
+    assert "models" not in signed_in and signed_in["message"]
+    signed_out = login_info({**info, "account": {}})
+    assert not signed_out["connected"] and signed_out["status"] == "logged_out"
+    assert "claude auth login" in signed_out["message"]
+
+
 def test_native_model_aliases_become_their_exact_resolved_models() -> None:
     result = login_info(
         {

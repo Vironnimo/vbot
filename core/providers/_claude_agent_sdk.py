@@ -162,9 +162,14 @@ def login_info(info: Any) -> JsonObject:
     result: JsonObject = {
         "connected": connected,
         "status": "ready" if connected else "logged_out",
-        "models": _catalog_models(info.get("models", [])),
         "subscription": subscription,
     }
+    models = info.get("models", [])
+    if isinstance(models, list):
+        result["models"] = _catalog_models(models)
+    elif connected:
+        # Omit the catalog: publishing an empty list would remove known Models.
+        result["message"] = "Claude Code returned an unreadable Model list. Refresh the catalog."
     if not connected:
         result["message"] = "Run `claude auth login` on the vBot server."
     return result

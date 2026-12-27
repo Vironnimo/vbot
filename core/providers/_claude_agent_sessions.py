@@ -160,6 +160,7 @@ class ClaudeAgentSessions:
                 if (
                     check_context
                     and info.get("connected") is True
+                    and "models" in info
                     and match
                     and tuple(map(int, match.groups())) >= (2, 1, 257)
                 ):

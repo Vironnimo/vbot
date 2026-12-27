@@ -28,6 +28,7 @@ from core.providers.adapter import (
     ProviderAdapter,
     ToolCallIdProfile,
     cache_tool_result_text,
+    normalize_tool_call_candidate,
     normalize_tool_call_candidates,
     normalize_tool_call_ids,
     project_tool_result_content_fallbacks,
@@ -158,7 +159,7 @@ def _on_fixed_stack(call: Callable[[], Any]) -> Any:
     "arguments",
     [
         pytest.param(
-            '{"zeta":99,"alpha":{"y":[{"b":2,"a":1}],"x":"\\u00e9"},"zeta":1}', id="encoded"
+            '{"zeta":1,"alpha":{"y":[{"b":2,"a":1}],"x":"\\u00e9"},"zeta":1}', id="encoded"
         ),
         pytest.param({"zeta": 1, "alpha": {"y": [{"b": 2, "a": 1}], "x": "é"}}, id="object"),
     ],
@@ -175,6 +176,29 @@ def test_valid_arguments_become_recursively_key_sorted_json_values(arguments: An
     assert json.dumps(candidate["arguments"]) == json.dumps(expected)
     assert TOOL_CALL_REJECTION_FIELD not in candidate
     assert json.dumps(arguments) == json.dumps(original)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        '{"city":"Bonn","city":"Berlin"}',
+        '{"options":[{"city":"Berlin","c\\u0069ty":"Bonn"}]}',
+        '{"city": Bonn,"city":"Berlin"}',
+    ],
+)
+def test_conflicting_encoded_fields_reject_the_call_before_dispatch(arguments: str) -> None:
+    call = {
+        "tool_call_id": "call_city",
+        "name": "get_weather",
+        "arguments": arguments,
+        "fallback_id": "t0",
+    }
+    [candidate] = normalize_tool_call_candidates(**call)
+    assert candidate == normalize_tool_call_candidate(**call)
+    assert candidate["id"] == "call_city" and candidate["arguments"] == {}
+    rejection = candidate[TOOL_CALL_REJECTION_FIELD]
+    assert rejection["code"] == "malformed_tool_arguments"
+    assert all(value in rejection["message"] for value in ("city", "Bonn", "Berlin"))
 
 
 @pytest.mark.parametrize(
@@ -304,6 +328,12 @@ def test_bare_argument_values_are_read_as_text_only_when_that_is_their_one_readi
             [{"path": "README.md"}, {}],
             [False, True],
             id="non-object-member",
+        ),
+        pytest.param(
+            '{"a":true,"a":1}{"a":[{"x":1},{"x":2}]}',
+            [{}, {"a": [{"x": 1}, {"x": 2}]}],
+            [True, False],
+            id="conflict-in-first-object-only",
         ),
     ],
 )

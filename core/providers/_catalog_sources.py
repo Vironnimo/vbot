@@ -388,7 +388,9 @@ async def _fetch_connection_catalog(
             raise ModelDiscoveryError(str(probe.get("message") or "Native Provider is busy"))
         if not probe.get("connected"):
             raise ModelDiscoveryError(str(probe.get("message") or "External login is not ready"))
-        raw_models = probe.get("models", [])
+        raw_models = probe.get("models")
+        if not isinstance(raw_models, list):
+            raise ModelDiscoveryError(str(probe.get("message") or "Native catalog unavailable"))
     return await discovery.fetch_model_catalog(
         provider,
         credential_value,

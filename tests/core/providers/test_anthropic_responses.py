@@ -168,6 +168,9 @@ def test_normalize_response_maps_blocks_to_canonical_assistant_fields() -> None:
             thinking,
             redacted,
             {"type": "text", "text": "Checking"},
+            {"type": "text"},
+            {"type": "text", "text": None},
+            {"type": "text", "text": 3},
             {"type": "text", "text": " now."},
             {
                 "type": "tool_use",

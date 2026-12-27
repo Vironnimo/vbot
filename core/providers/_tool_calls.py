@@ -11,9 +11,15 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from core.utils.json_text import explain_json_break, quote_bare_values
+from core.utils.json_text import (
+    DuplicateJsonFieldError,
+    checked_json_object,
+    explain_json_break,
+    quote_bare_values,
+)
 
 JsonObject = dict[str, Any]
+type _NormalizedArguments = tuple[JsonObject, str | DuplicateJsonFieldError | None]
 
 _ALPHANUMERIC_TOOL_CALL_ID_CHARACTERS = frozenset(string.ascii_letters + string.digits)
 
@@ -84,7 +90,9 @@ def normalize_tool_call_candidates(
             resolved_id if index == 0 else _recovered_tool_call_id(resolved_id, fallback_id, index)
         )
         candidate_arguments = (
-            decoded_arguments
+            arguments
+            if isinstance(decoded_arguments, DuplicateJsonFieldError)
+            else decoded_arguments
             if isinstance(decoded_arguments, Mapping)
             else json.dumps(decoded_arguments, ensure_ascii=False, separators=(",", ":"))
         )
@@ -147,7 +155,7 @@ def _build_tool_call_candidate(
     arguments: Any,
     fallback_id: str,
     rejection: Any,
-    normalized: tuple[JsonObject, str | None],
+    normalized: _NormalizedArguments,
     argument_sequence_index: Any,
     argument_sequence_length: Any,
 ) -> JsonObject:
@@ -159,7 +167,7 @@ def _build_tool_call_candidate(
     if resolved_name == INVALID_TOOL_CALL_NAME and name != INVALID_TOOL_CALL_NAME:
         problems.append("the call arrived without a Tool name, so it was garbled on the way.")
     if argument_error is not None:
-        problems.append(argument_error)
+        problems.append(str(argument_error))
 
     normalized_rejection = _normalized_existing_tool_call_rejection(rejection)
     if rejection is not None and normalized_rejection is None:
@@ -183,8 +191,12 @@ def _build_tool_call_candidate(
         if len(problems) == 1 and argument_error:
             code = "malformed_tool_arguments"
             message = (
-                f"{resolved_name} was not run: {argument_error}\n"
-                "Send the call again with its arguments as one JSON object."
+                f"{resolved_name} was not run. {argument_error}"
+                if isinstance(argument_error, DuplicateJsonFieldError)
+                else (
+                    f"{resolved_name} was not run: {argument_error}\n"
+                    "Send the call again with its arguments as one JSON object."
+                )
             )
         else:
             code = "malformed_tool_call"
@@ -204,7 +216,19 @@ def _decode_tool_argument_values(arguments: Any) -> list[Any] | None:
     if not isinstance(arguments, str) or not arguments:
         return None
 
-    decoder = json.JSONDecoder()
+    # Keep decoding to the end of a conflicting value: its neighbors are
+    # independent calls only if the entire sequence is syntactically valid.
+    conflicts: list[DuplicateJsonFieldError] = []
+
+    def checked(pairs: list[tuple[str, Any]]) -> JsonObject:
+        if not conflicts:
+            try:
+                return checked_json_object(pairs)
+            except DuplicateJsonFieldError as conflict:
+                conflicts.append(conflict.with_traceback(None))
+        return {}
+
+    decoder = json.JSONDecoder(object_pairs_hook=checked)
     values: list[Any] = []
     position = 0
     while position < len(arguments):
@@ -216,7 +240,7 @@ def _decode_tool_argument_values(arguments: Any) -> list[Any] | None:
             value, position = decoder.raw_decode(arguments, position)
         except ValueError, RecursionError:
             return None
-        values.append(value)
+        values.append(conflicts.pop() if conflicts else value)
     return values or None
 
 
@@ -237,7 +261,7 @@ def _valid_argument_sequence_metadata(index: Any, length: Any) -> bool:
     )
 
 
-def _normalize_tool_call_arguments(arguments: Any) -> tuple[JsonObject, str | None]:
+def _normalize_tool_call_arguments(arguments: Any) -> _NormalizedArguments:
     """Return the arguments as a canonical object, or ``{}`` and what is wrong with them.
 
     A text whose only flaw is bare values (``"path": .``) is read with those
@@ -260,7 +284,9 @@ def _normalize_tool_call_arguments(arguments: Any) -> tuple[JsonObject, str | No
     return _roundtrip_tool_arguments(normalized)
 
 
-def _normalize_decoded_arguments(decoded: Any) -> tuple[JsonObject, str | None]:
+def _normalize_decoded_arguments(decoded: Any) -> _NormalizedArguments:
+    if isinstance(decoded, DuplicateJsonFieldError):
+        return {}, decoded
     if not isinstance(decoded, dict):
         return {}, f"its arguments are {_json_kind(decoded)}, not a JSON object."
     try:
@@ -297,14 +323,17 @@ def _roundtrip_tool_arguments(normalized: JsonObject) -> tuple[JsonObject, str |
 
 def _decode_arguments_text(arguments: str) -> tuple[Any, str | None]:
     try:
-        return json.loads(arguments), None
-    except json.JSONDecodeError as error:
-        repaired = quote_bare_values(arguments)
-        if repaired is not None:
-            decoded = json.loads(repaired)
-            if isinstance(decoded, Mapping):
-                return decoded, None
-        return None, _malformed_arguments_problem(arguments, error)
+        try:
+            return json.loads(arguments, object_pairs_hook=checked_json_object), None
+        except json.JSONDecodeError as error:
+            repaired = quote_bare_values(arguments)
+            if repaired is not None:
+                decoded = json.loads(repaired, object_pairs_hook=checked_json_object)
+                if isinstance(decoded, Mapping):
+                    return decoded, None
+            return None, _malformed_arguments_problem(arguments, error)
+    except DuplicateJsonFieldError as conflict:
+        return conflict.with_traceback(None), None
     except ValueError, RecursionError:
         return None, "its arguments are too large or too deeply nested to read as JSON."
 

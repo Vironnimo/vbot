@@ -454,7 +454,9 @@ def _cached_text_block(text: str) -> dict[str, Any]:
 
 def _extract_anthropic_text(content_blocks: Any) -> str | None:
     text_parts = [
-        block["text"] for block in _content_blocks(content_blocks) if block.get("type") == "text"
+        block["text"]
+        for block in _content_blocks(content_blocks)
+        if block.get("type") == TEXT_BLOCK_TYPE and isinstance(block.get("text"), str)
     ]
     return "".join(text_parts) if text_parts else None
 

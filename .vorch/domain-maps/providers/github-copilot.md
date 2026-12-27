@@ -73,7 +73,10 @@ The Copilot usage fetcher in `core/providers/usage.py` (see `providers/usage.md`
 - Expected body: `quota_snapshots.{premium_interactions,chat}.percent_remaining`
   (-> window `used = 100 - percent_remaining`, labels `Premium` / `Chat`),
   `copilot_plan` -> plan, `quota_reset_date` -> each window's reset. Missing/unknown
-  snapshots yield empty windows (dropped), never a crash.
+  snapshots yield empty windows (dropped). Without a usable percentage, finite
+  windows can derive usage from `0 <= remaining <= entitlement` and a positive
+  entitlement. A contradictory pair is omitted, not turned into negative usage;
+  an independently usable percentage still stands.
 
 ## Constraints & Gotchas
 

@@ -424,6 +424,67 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
             None,
             id="copilot-no-quota-snapshots",
         ),
+        pytest.param(
+            "github-copilot",
+            FakeResponse(
+                payload={
+                    "quota_snapshots": {
+                        "premium_interactions": {"entitlement": 300, "remaining": 225},
+                        "chat": {"entitlement": 100, "remaining": 110, "percent_remaining": 75},
+                    }
+                }
+            ),
+            {
+                "windows": [
+                    UsageWindow(
+                        label="Premium",
+                        used_percent=25,
+                        used_units=75,
+                        remaining_units=225,
+                        total_units=300,
+                        unit="interactions",
+                    ),
+                    UsageWindow(label="Chat", used_percent=25),
+                ]
+            },
+            id="copilot-independent-counter-and-percentage-evidence",
+        ),
+        pytest.param(
+            "github-copilot",
+            FakeResponse(
+                payload={
+                    "quota_snapshots": {
+                        "premium_interactions": {
+                            "entitlement": 300,
+                            "remaining": 0,
+                            "percent_remaining": "?",
+                        },
+                        "chat": {"entitlement": 300, "remaining": 300},
+                    }
+                }
+            ),
+            {
+                "windows": [
+                    UsageWindow(
+                        label="Premium",
+                        used_percent=100,
+                        used_units=300,
+                        remaining_units=0,
+                        total_units=300,
+                        unit="interactions",
+                    ),
+                    UsageWindow(
+                        label="Chat",
+                        used_percent=0,
+                        used_units=0,
+                        remaining_units=300,
+                        total_units=300,
+                        unit="interactions",
+                    ),
+                ]
+            },
+            id="copilot-count-only-boundaries",
+        ),
         # The activity-history shape ``/api/usage`` returns since 2026-10-07.
         pytest.param(
             "ollama-cloud",
@@ -530,6 +591,16 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                     "model_remains": [
                         {"model_name": "MiniMax-Text-01", "current_interval_total_count": 5},
                         {"model_name": "MiniMax-M1", "current_interval_total_count": 10},
+                        {
+                            "model_name": "MiniMax-M2",
+                            "current_interval_total_count": 10,
+                            "current_interval_remain_count": 11,
+                        },
+                        {
+                            "model_name": "MiniMax-M3",
+                            "current_interval_total_count": 10,
+                            "current_interval_remain_count": -1,
+                        },
                     ]
                 }
             ),
@@ -949,7 +1020,8 @@ async def test_native_claude_usage_is_passive_current_and_expires_without_invent
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = datetime(2026, 11, 7, tzinfo=UTC)
-    observed = ClaudeAgentUsage(clock=lambda: now)
+    tick = 0.0
+    observed = ClaudeAgentUsage(clock=lambda: now, monotonic=lambda: tick)
     runtime = usage_runtime("claude-agent")
     transport = FakeTransport({})
 
@@ -1022,7 +1094,8 @@ async def test_native_claude_usage_is_passive_current_and_expires_without_invent
         ]
         assert unified.windows[0].reset_at == _iso(reset)
         measured = now
-        now += timedelta(seconds=300)
+        now -= timedelta(hours=1)
+        tick += 300
         update = {"rate_limit_type": "five_hour", "status": "allowed", "utilization": 0.2}
         for reading in (0.2, None):
             observed.observe({**update, "utilization": reading})
@@ -1030,6 +1103,7 @@ async def test_native_claude_usage_is_passive_current_and_expires_without_invent
             assert observed.observation()[0] == measured
         observed.observe({**update, "rate_limit_type": "seven_day"})
         assert observed.age_seconds() == 0
+        assert observed.observation()[0] == now
         observed.clear()
         assert (await service.report()).providers == []
         assert transport.calls == []

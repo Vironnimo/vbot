@@ -17,6 +17,7 @@ from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
     ProviderError,
+    ProviderPartialResponseError,
     ProviderRateLimitError,
     ProviderRequestTooLargeError,
 )
@@ -211,6 +212,59 @@ async def test_responses_error_event_preserves_http_recovery(
     assert failure.value.status_code == status
     if status == 429:
         assert failure.value.retry_after == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["limit", "partial", "generated", "rate_limit_exceeded", "invalid_request_error"]
+)
+async def test_buffered_failed_responses_preserve_usage_and_repair_only_empty_rejections(
+    mode: str,
+) -> None:
+    adapter = go_adapter()
+    limit = mode in {"limit", "partial", "generated"}
+    error = {
+        "code": "invalid_request_error" if limit else mode,
+        "message": "supports at most 4000 completion tokens" if limit else "test rejection",
+    }
+    usage = {"input_tokens": 2, "output_tokens": int(mode == "generated")}
+    output = [{"type": "output_text", "text": "private partial text"}] if mode == "partial" else []
+    failed = {"status": "failed", "output": output, "error": error, "usage": usage}
+    with respx.mock, caller_owns_retries():
+        route = respx.post(RESPONSES_URL).mock(
+            side_effect=[
+                httpx.Response(200, json=failed),
+                success_response("responses", streaming=False),
+            ]
+        )
+        request = adapter.send(HELLO, model_id=RESPONSES_MODEL, max_output_tokens=8000)
+        if mode == "limit":
+            response = await request
+            normalized = adapter.normalize_response(response, model_id=RESPONSES_MODEL)
+            assert normalized["content"] == "Done"
+            assert normalized["usage"] == {
+                "input_tokens": 13,
+                "output_tokens": 5,
+                "last_request_usage": {"input_tokens": 11, "output_tokens": 5},
+            }
+            assert [
+                json.loads(call.request.content)["max_output_tokens"] for call in route.calls
+            ] == [8000, 4000]
+        else:
+            with pytest.raises(ProviderError) as caught:
+                await request
+            assert type(caught.value) is (
+                ProviderPartialResponseError
+                if limit
+                else ProviderRateLimitError
+                if mode == "rate_limit_exceeded"
+                else ProviderError
+            )
+            assert caught.value.failure_usage == usage
+            assert error["message"] in str(caught.value) and "private partial text" not in str(
+                caught.value
+            )
+            assert route.call_count == 1
 
 
 def _upstream_error(failure: dict[str, Any], **changes: object) -> str:

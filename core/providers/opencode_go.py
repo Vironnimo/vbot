@@ -20,6 +20,8 @@ from core.providers._opencode_session import (
     OPENCODE_SESSION_ID_KWARG,
     OpenCodeSessionRouting,
 )
+from core.providers._responses_errors import classify_responses_error
+from core.providers._responses_output import _extract_responses_usage
 from core.providers._responses_profile import (
     RESPONSES_DOCUMENT_TYPES,
     RESPONSES_REASONING_FIELDS,
@@ -44,6 +46,7 @@ from core.providers._responses_wire import (
     responses_returned_reasoning,
     stream_responses_sse,
 )
+from core.providers._wire_attempt_usage import RepairedResponse, buffered_usage
 from core.providers._wire_learning import (
     execute_learning_from_rejections,
     stream_learning_from_rejections,
@@ -54,7 +57,7 @@ from core.providers.anthropic_compatible import (
     ANTHROPIC_VERSION,
     AnthropicCompatibleAdapter,
 )
-from core.providers.errors import ProviderError
+from core.providers.errors import ProviderError, ProviderPartialResponseError
 from core.providers.gemini_compatible import GeminiCompatibleAdapter
 from core.providers.http import (
     PreparedRequest,
@@ -528,15 +531,22 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
             if protocol == "messages":
                 return self._messages.normalize_response(response, model_id=model_id)
             if protocol == "responses":
-                return normalize_responses_response(response)
+                return self._normalize_responses(response)
             return super().normalize_response(response, model_id=model_id)
         if "candidates" in response or "promptFeedback" in response:
             return self._gemini.normalize_response(response)
         if "choices" in response:
             return super().normalize_response(response, model_id=model_id)
         if isinstance(response.get("output"), list):
-            return normalize_responses_response(response)
+            return self._normalize_responses(response)
         return self._messages.normalize_response(response, model_id=model_id)
+
+    @staticmethod
+    def _normalize_responses(response: dict[str, Any]) -> dict[str, Any]:
+        normalized = normalize_responses_response(response)
+        if isinstance(response, RepairedResponse):
+            normalized["usage"] = buffered_usage(response.failed_usage, normalized.get("usage"))
+        return normalized
 
     @override
     def _classify_http_status(
@@ -634,7 +644,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
         *,
         request_headers: Mapping[str, str],
     ) -> dict[str, Any]:
-        return await post_json_with_retry(
+        response = await post_json_with_retry(
             self._client,
             OPENCODE_GO_RESPONSES_ENDPOINT,
             request,
@@ -642,6 +652,22 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
             handle_error_status=self._handle_responses_error_status,
             provider_context="OpenCode Go Responses",
         )
+        if response.get("status") == "failed":
+            usage = _extract_responses_usage(response.get("usage"))
+            try:
+                failure = classify_responses_error(
+                    response, on_error_status=_raise_if_go_gateway_error
+                )
+            except ProviderError as classified:
+                # Gateway-specific statuses and request-size errors raise directly.
+                failure = classified
+            if response.get("output") or (
+                usage and (usage.get("output_tokens") or usage.get("reasoning_tokens"))
+            ):
+                failure = ProviderPartialResponseError(str(failure))
+            failure.failure_usage = usage
+            raise failure
+        return response
 
     async def _stream_responses(
         self,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -644,6 +645,10 @@ async def test_usage_reports_ask_claude_code_for_missing_or_stale_windows(
     # replace this module's clock without changing asyncio's process-wide clock.
     now = 0.0
     monkeypatch.setattr(provider_runtime, "time", SimpleNamespace(monotonic=lambda: now))
+    wall = datetime(2026, 11, 7, tzinfo=UTC)
+    owner._claude_usage = provider_runtime.ClaudeAgentUsage(
+        clock=lambda: wall, monotonic=lambda: now
+    )
 
     async def report() -> list[float]:
         _observed_at, windows = owner.current_claude_usage()
@@ -658,9 +663,18 @@ async def test_usage_reports_ask_claude_code_for_missing_or_stale_windows(
     now += provider_runtime.CLAUDE_USAGE_REFRESH_SECONDS
     native.usage = {"status": "allowed", "rate_limit_type": "five_hour", "utilization": 0.25}
     assert await report() == [] and native.usage_probes == 2
-    # Fresh observations, from a probe or a Run, need no probe.
+    # A passive measurement, even after the active cooldown, ages only
+    # with elapsed time. Moving UTC changes neither side of the boundary.
     now += provider_runtime.CLAUDE_USAGE_REFRESH_SECONDS
+    native.bindings["usage_observer"]()(native.usage)
+    wall += timedelta(hours=1)
+    now += provider_runtime.CLAUDE_USAGE_REFRESH_SECONDS - 1
     assert await report() == [25.0] and native.usage_probes == 2
+    wall -= timedelta(hours=2)
+    now += 1
+    native.usage = {**native.usage, "utilization": 0.75}
+    assert await report() == [25.0] and native.usage_probes == 3
+    assert await report() == [75.0] and native.usage_probes == 3
 
 
 @pytest.mark.asyncio

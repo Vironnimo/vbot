@@ -251,17 +251,21 @@ def _to_gemini_user_parts(
     return parts, image_count
 
 
+def _candidate_parts(candidate: Mapping[str, Any]) -> list[Any]:
+    content = candidate.get("content")
+    parts = content.get("parts") if isinstance(content, Mapping) else None
+    return parts if isinstance(parts, list) else [parts] if isinstance(parts, Mapping) else []
+
+
 def gemini_returned_reasoning(response: Mapping[str, Any]) -> bool:
     """Whether a ``generateContent`` reply carries thought text (a reasoning summary)."""
 
-    content = _primary_candidate(response).get("content")
-    parts = content.get("parts") if isinstance(content, Mapping) else None
-    return isinstance(parts, list) and any(
+    return any(
         isinstance(part, Mapping)
         and part.get("thought") is True
         and isinstance(part.get("text"), str)
         and bool(part.get("text"))
-        for part in parts
+        for part in _candidate_parts(_primary_candidate(response))
     )
 
 
@@ -293,15 +297,7 @@ def _primary_candidate(response: Mapping[str, Any]) -> Mapping[str, Any]:
 
 def _normalize_gemini_response(response: Mapping[str, Any]) -> dict[str, Any]:
     candidate = _primary_candidate(response)
-    content = candidate.get("content")
-    raw_parts = content.get("parts") if isinstance(content, Mapping) else None
-    parts = (
-        raw_parts
-        if isinstance(raw_parts, list)
-        else [raw_parts]
-        if isinstance(raw_parts, Mapping)
-        else []
-    )
+    parts = _candidate_parts(candidate)
     replay_parts = [copy.deepcopy(dict(part)) for part in parts if isinstance(part, Mapping)]
     text_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -378,12 +374,7 @@ class GeminiStreamDecoder:
         deltas: list[dict[str, Any]] = []
         replay_state = False
         candidate = _primary_candidate(chunk)
-        content = candidate.get("content")
-        parts = content.get("parts") if isinstance(content, Mapping) else []
-        part_values = (
-            parts if isinstance(parts, list) else [parts] if isinstance(parts, Mapping) else []
-        )
-        for raw_part in part_values:
+        for raw_part in _candidate_parts(candidate):
             if not isinstance(raw_part, Mapping):
                 continue
             function_call = _complete_function_call(raw_part)
