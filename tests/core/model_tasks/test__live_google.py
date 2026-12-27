@@ -318,7 +318,19 @@ def test_a_stalled_turn_stops_blocking_and_extended_thinking_keeps_its_turn_open
 
 def test_usage_sums_every_turn_and_counts_thoughts_as_output():
     session = _session()
+    assert (
+        session.receive(
+            {"usageMetadata": {"promptTokenCount": False, "responseTokenCount": -1}}
+        ).events
+        == []
+    )
+    zero = {"input_tokens": 0, "output_tokens": 0}
+    assert session.receive(
+        {"usageMetadata": {"promptTokenCount": 0, "responseTokenCount": 0}}
+    ).events == [WireUsage(zero)]
+    assert session.finish()[-1].usage == zero
 
+    session = _session()
     first = session.receive(
         {
             "usageMetadata": {
@@ -341,15 +353,14 @@ def test_usage_sums_every_turn_and_counts_thoughts_as_output():
     assert first.events == [
         WireUsage({"input_tokens": 500, "output_tokens": 90, "reasoning_tokens": 40})
     ]
-    assert second.events == [
-        WireUsage({"input_tokens": 1100, "output_tokens": 100, "reasoning_tokens": 40})
-    ]
-    assert session.receive({"usageMetadata": {}}).events == []
-    assert session.finish()[-1].usage == {
+    totals = {
         "input_tokens": 1100,
         "output_tokens": 100,
         "reasoning_tokens": 40,
+        "cache_read_tokens": 0,
     }
+    assert second.events == [WireUsage(totals)]
+    assert session.receive({"usageMetadata": {}}).events == []
     # The prompt still counts when an impossible component spoils the output.
     assert session.receive(
         {
@@ -359,7 +370,8 @@ def test_usage_sums_every_turn_and_counts_thoughts_as_output():
                 "thoughtsTokenCount": 1_000_000_001,
             }
         }
-    ).events == [WireUsage({"input_tokens": 1103, "output_tokens": 100, "reasoning_tokens": 40})]
+    ).events == [WireUsage({**totals, "input_tokens": 1103})]
+    assert session.finish()[-1].usage == {**totals, "input_tokens": 1103}
 
 
 @pytest.mark.parametrize(

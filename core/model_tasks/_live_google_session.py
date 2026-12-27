@@ -545,17 +545,15 @@ class GoogleSession:
         """Sum each turn's counts; every turn bills its whole prompt again."""
         if not isinstance(metadata, Mapping):
             return
-        prompt = _count(metadata, "promptTokenCount") + _count(metadata, "toolUsePromptTokenCount")
-        thoughts = _count(metadata, "thoughtsTokenCount")
         counts = {
-            "input_tokens": prompt,
-            "output_tokens": _count(metadata, "responseTokenCount") + thoughts,
-            "reasoning_tokens": thoughts,
+            "input_tokens": _count(metadata, "promptTokenCount", "toolUsePromptTokenCount"),
+            "output_tokens": _count(metadata, "responseTokenCount", "thoughtsTokenCount"),
+            "reasoning_tokens": _count(metadata, "thoughtsTokenCount"),
             "cache_read_tokens": _count(metadata, "cachedContentTokenCount"),
         }
         changed = False
         for key, value in counts.items():
-            if value and self._usage.add(key, value):
+            if self._usage.add(key, value):
                 changed = True
         if changed:
             step.events.append(WireUsage(usage=TurnUsage(self._usage)))
@@ -594,9 +592,15 @@ def _arguments(arguments: Any) -> Any:
         return arguments
 
 
-def _count(metadata: Mapping[str, Any], name: str) -> int:
+def _count(metadata: Mapping[str, Any], name: str, extra: str | None = None) -> int | None:
+    """A reported zero is a measurement, not the default for a missing field."""
     value = metadata.get(name)
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+    addition = metadata.get(extra, 0) if extra else 0
+    if type(addition) is not int or addition < 0:
+        return None
+    if type(value) is not int or value < 0:
+        return addition or None
+    return value + addition
 
 
 def _seconds(value: Any) -> float | None:
