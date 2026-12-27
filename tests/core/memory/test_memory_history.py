@@ -16,6 +16,7 @@ from core.memory import (
     MemoryFileError,
     MemoryRevertError,
     MemoryRevertIncompleteError,
+    MemoryScope,
     MemoryService,
     MemoryWriter,
 )
@@ -830,30 +831,51 @@ def test_gap_hides_unconfirmed_scope_until_its_next_verified_state(
         service.entries_at(workspace, "coder", target)
 
 
-@pytest.mark.parametrize("second", [4, 5])
+@pytest.mark.parametrize(
+    ("numbers", "scopes", "missing", "damage"),
+    [
+        ((1, 4, 5, 2, 3), ("agent", "agent", "user", "user", "user"), 1, "deleted"),
+        ((1, 5, 6, 2, 3), ("agent", "agent", "user", "user", "user"), 1, "deleted"),
+        ((1, 4, 5, 2, 3), ("agent", "user", "agent", "user", "agent"), 1, "invalid"),
+        ((5, 1, 2, 3, 4), ("agent", "agent", "user", "agent", "user"), 3, "torn"),
+    ],
+)
 def test_later_numbers_do_not_mask_a_missing_revision_in_an_irregular_history(
-    service: MemoryService, workspace: Path, agents_root: Path, second: int
+    service: MemoryService,
+    workspace: Path,
+    agents_root: Path,
+    numbers: tuple[int, ...],
+    scopes: tuple[MemoryScope, ...],
+    missing: int,
+    damage: str,
 ) -> None:
-    for text in ("North", "South"):
-        service.add_entry(workspace, "agent", text, writer=_TOOL)
-    for text in ("A", "B", "C"):
-        service.add_entry(workspace, "user", text, writer=_TOOL)
+    for i, scope in enumerate(scopes):
+        service.add_entry(workspace, scope, str(i), writer=_TOOL)
     path = agents_root / "coder" / "memory-history.jsonl"
     rows = [json.loads(line) for line in path.read_bytes().splitlines()]
-    target = second + 1
-    for row, number in zip(rows, (1, second, target, 2, 3), strict=True):
+    target = numbers[missing + 1]
+    for row, number in zip(rows, numbers, strict=True):
         row["id"] = number
     lines = [json.dumps(row).encode() + b"\n" for row in rows]
     intact = b"".join(lines)
     path.write_bytes(intact)
-    expected = {"agent": ["North", "South"], "user": ["A"]}
+    expected = {
+        name: [str(i) for i, scope in enumerate(scopes[: missing + 2]) if scope == name]
+        for name in ("agent", "user")
+    }
     assert service.entries_at(workspace, "coder", target) == expected
-    assert service.entries_at(workspace, "coder", second)["user"] == []
-    path.write_bytes(b"".join(lines[:1] + lines[2:]))
-    with pytest.raises(MemoryError, match=rf"revision {target}.*agent"):
+    if damage == "deleted":
+        assert service.entries_at(workspace, "coder", numbers[1])["user"] == []
+        lines[missing] = b""
+    elif damage == "torn":
+        lines[missing] = b"{\n"
+    else:
+        lines[missing] = json.dumps({**rows[missing], "actor": False}).encode() + b"\n"
+    path.write_bytes(b"".join(lines))
+    with pytest.raises(MemoryError, match=rf"revision {target}.*{rows[missing]['scope']}"):
         service.entries_at(workspace, "coder", target)
     with pytest.raises(MemoryError):
-        service.compare(workspace, "coder", 1, target)
+        service.compare(workspace, "coder", numbers[missing - 1], target)
     path.write_bytes(intact)
     assert service.entries_at(workspace, "coder", target) == expected
 

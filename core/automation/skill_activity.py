@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from core.agents import AgentStore
+from core.automation._librarian_history import _aging_archive, _verified_pass_counts
 from core.automation._librarian_state import LibrarianPass
 from core.automation.learning import reflection_skill_version, undone_revision_ids
 from core.automation.librarian import LibrarianService
@@ -132,6 +133,7 @@ def recent_skill_activity(
                 for revision in record.archived_revisions:
                     by_archive[owner, revision] = key
         histories = {}
+        archives = {}
         incomplete_homes: set[str] = set()
         for owner in (_GLOBAL, *incarnations):
             root = agent_root(owner) if owner else global_root
@@ -142,21 +144,31 @@ def recent_skill_activity(
                 continue
             if skipped:
                 incomplete_homes.add(owner)
-            archived = (
+            archives[owner] = (
                 authoring.recoverable_archive_ids(root)
                 if any(row.archive_id for row in revisions)
                 else set()
             )
-            histories[owner] = revisions, archived
+            histories[owner] = revisions
 
-    complete = roster.complete and not incomplete_homes
+    # A cleanly truncated log can still parse without skipped lines. Use the
+    # same evidence as Librarian status and Undo, without reopening any home.
+    complete = (
+        roster.complete
+        and not incomplete_homes
+        and all(
+            counts is not None for counts in _verified_pass_counts(list(passes.values()), histories)
+        )
+    )
     groups: dict[str, list[_Change]] = {}
-    for owner, (revisions, archived) in histories.items():
-        for item in _changes(owner, revisions, archived):
+    for owner, revisions in histories.items():
+        for item in _changes(owner, revisions, archives[owner]):
             row = item.revision
             key = f"revision:{owner}:{row.id}"
-            if row.actor == "librarian":
-                key = by_archive.get((owner, row.id), by_run.get(row.run_id or "", key))
+            if _aging_archive(row):
+                key = by_archive.get((owner, row.id), key)
+            elif row.actor == "librarian" and row.run_id:
+                key = by_run.get(row.run_id, key)
             elif row.actor == "reflection" and row.run_id and row.kind != "revert":
                 key = f"reflection:{row.run_id}"
             groups.setdefault(key, []).append(item)

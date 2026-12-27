@@ -70,6 +70,7 @@ class MemoryRevision:
     revert_transaction: str | None = None
     # Stable only within this in-memory replay of the owner's readable rows.
     position: int = field(default=0, repr=False, compare=False)
+    skipped_before: bool = field(default=False, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -124,7 +125,7 @@ def append_revision(path: Path, revision: MemoryRevision) -> None:
         raise MemoryError(f"failed to write Memory history {path}: {exc}") from exc
 
 
-def _parse_revision(line: bytes, position: int) -> MemoryRevision | None:
+def _parse_revision(line: bytes, position: int, *, skipped_before: bool) -> MemoryRevision | None:
     """Return the revision one history line records, or ``None`` for any other line.
 
     Bytes that are not UTF-8, text that is not JSON, another format version and
@@ -138,6 +139,7 @@ def _parse_revision(line: bytes, position: int) -> MemoryRevision | None:
         return MemoryRevision(
             id=_integer(data["id"]),
             position=position,
+            skipped_before=skipped_before,
             at=_text(data["at"]),
             scope=_member(data["scope"], _SCOPES),
             kind=_member(data["kind"], _REVISION_KINDS),

@@ -235,6 +235,8 @@ async def test_activity_groups_aging_and_shared_writes_and_retains_pass_state(
         "trigger": "manual",
         "consolidation": "ran",
         "run_id": "pass",
+        "changed": 1,
+        "archived": 1,
         "archived_revisions": [aged.revision],
     }
     (own.parent / "librarian.json").write_text(
@@ -248,6 +250,20 @@ async def test_activity_groups_aging_and_shared_writes_and_retains_pass_state(
         ("agent:one", "revert"),
         ("agent:two", "revert"),
     }
+    # Losing a complete last line does not increment the history reader's
+    # skipped-line counter. Neither half alone proves the whole pass.
+    for root in (own, shared):
+        path = root.parent / "skill-history.jsonl"
+        intact = path.read_bytes()
+        path.write_bytes(b"".join(intact.splitlines(keepends=True)[:-1]))
+        partial = await rpc_result(activity, "skill.activity")
+        assert partial["history_incomplete"]
+        [state] = partial["passes"]
+        assert not state["can_undo"] and not state["undone"]
+        remaining = next(item for item in partial["groups"] if item["kind"] == "librarian")
+        assert not remaining["can_undo"] and not remaining["undone"]
+        path.write_bytes(intact)
+    assert (await rpc_result(activity, "skill.activity")) == result
     for index in range(20):
         skills.edit(shared, "demo", _DOC + str(index), writer=HUMAN_WRITER)
     result = await rpc_result(activity, "skill.activity")
@@ -256,3 +272,7 @@ async def test_activity_groups_aging_and_shared_writes_and_retains_pass_state(
     assert result["passes"] == [
         {"agent_id": "one", "started_at": _START, "can_undo": True, "undone": False},
     ]
+    skills.revert(own, [aged.revision], writer=HUMAN_WRITER)
+    (shared.parent / "skill-history.jsonl").unlink()
+    partial = await rpc_result(activity, "skill.activity")
+    assert partial["history_incomplete"] and not partial["passes"][0]["undone"]

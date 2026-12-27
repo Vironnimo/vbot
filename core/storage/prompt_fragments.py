@@ -104,8 +104,8 @@ class PromptFragmentStore:
 
         return self._resources_dir / "prompts"
 
-    def copy_agent_prompt_fragments(self, agent_id: str, *, overwrite: bool = False) -> list[Path]:
-        """Seed an Agent prompt scope from the currently effective default fragments.
+    def prepare_agent_copies(self, agent_id: str, *, overwrite: bool = False) -> dict[Path, bytes]:
+        """Read all required defaults before publishing any part of the scope.
 
         Existing Agent copies are preserved unless ``overwrite`` is true. Only
         normal editable system-prompt fragments are copied; backend-only prompt
@@ -117,7 +117,7 @@ class PromptFragmentStore:
         target_dir = self.agent_prompts_dir(safe_agent_id)
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        written_paths: list[Path] = []
+        copies: dict[Path, bytes] = {}
         for fragment_name in sorted(AGENT_PROMPT_FRAGMENT_NAMES):
             target_path = target_dir / fragment_name
             try:
@@ -129,11 +129,19 @@ class PromptFragmentStore:
             if preserve:
                 continue
 
-            content = self.read_prompt_fragment(fragment_name)
+            copies[target_path] = self.read_prompt_fragment(fragment_name).encode("utf-8")
+        return copies
+
+    def publish_agent_copies(
+        self, copies: dict[Path, bytes], *, overwrite: bool = False
+    ) -> list[Path]:
+        """Preserve existing files, including ones created during preparation."""
+        written_paths: list[Path] = []
+        for target_path, content in copies.items():
             try:
                 atomic_write_bytes(
                     target_path,
-                    content.encode("utf-8"),
+                    content,
                     data_dir=self._data_dir,
                     replace_existing=overwrite,
                 )
@@ -146,7 +154,7 @@ class PromptFragmentStore:
                     # Another writer published this Agent's copy during staging.
                     continue
                 raise StorageError(
-                    f"Cannot copy Agent prompt fragment {fragment_name}: {exc}"
+                    f"Cannot copy Agent prompt fragment {target_path.name}: {exc}"
                 ) from exc
             written_paths.append(target_path)
         return written_paths

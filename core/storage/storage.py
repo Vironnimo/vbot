@@ -736,7 +736,14 @@ class StorageManager:
     def copy_agent_prompt_fragments(self, agent_id: str, *, overwrite: bool = False) -> list[Path]:
         """Seed an Agent prompt scope from the currently effective default fragments."""
 
-        return self._prompt_fragments.copy_agent_prompt_fragments(agent_id, overwrite=overwrite)
+        copies = self._prompt_fragments.prepare_agent_copies(agent_id, overwrite=overwrite)
+        return self._prompt_fragments.publish_agent_copies(copies, overwrite=overwrite)
+
+    def seed_agent_prompt(self, agent_id: str) -> None:
+        """Seed a custom scope once, without freezing defaults after a failed source read."""
+        copies = self._prompt_fragments.prepare_agent_copies(agent_id)
+        self.seed_agent_block_layout(agent_id)
+        self._prompt_fragments.publish_agent_copies(copies)
 
     def agent_prompts_dir(self, agent_id: str) -> Path:
         """Return the prompt-fragment directory for one Agent."""
