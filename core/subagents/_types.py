@@ -56,6 +56,7 @@ class SubAgentState:
     generation_id: str | None = None
     run_id: str | None = None
     item_id: str | None = None
+    waiting_for_resume_upload: bool = False
 
     @property
     def answer_pending(self) -> bool:

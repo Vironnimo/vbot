@@ -240,6 +240,8 @@ A confirmed remote Context overflow before any answer or started Tool allows one
 
 ## Streaming recovery
 
+After a restart all Sessions have lost their WebSockets. For Auto-Resume's first Model step, `WireRequestRunner` admits up to four remote streaming Responses uploads at a time per ChatLoop when the estimated base64 image content is at least 4 MiB. Other requests and Agent concurrency are unaffected. Each attempt waits after backoff and before the final Steer check, Provider wait status, Usage and the stream timer. An existing recovery deadline still applies. Capacity returns at the first accepted response event (`providers/request-policy.md`) or when the attempt exits. Only a blocked Run sets `waiting_for_resume_upload` for the Parent's `background_tasks` view.
+
 `request_runner.py` wraps Chat's Model attempts in the task-local `core.utils.retry.caller_owns_retries()` scope. Nested utility retries make one attempt, leaving the recovery budget in Chat's hands. Other callers retain their own retry policy. Adapters own bounded protocol repairs (`providers/request-policy.md`).
 
 `_stream_timeout.py` applies stall timers while awaiting the next Provider delta. Time spent consuming accepted chunks is outside the transport and Model-progress windows. An absolute recovery deadline still applies on the next read. The stream keeps a single timer that checks the active read, so a suspended consumer cannot time out another task.

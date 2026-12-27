@@ -82,8 +82,11 @@ def _subagent_fields(
         data["last_turn"] = last_turn
     if subagent.reply_target == "user":
         data["reply_to"] = "user"
-    if subagent.status == "working" and subagent.last_tool is not None:
-        data["last_tool"] = subagent.last_tool
+    if subagent.status == "working":
+        if subagent.waiting_for_resume_upload:
+            data["waiting_for"] = "initial upload after restart"
+        if subagent.last_tool is not None:
+            data["last_tool"] = subagent.last_tool
     if local_files and subagent.activity_file is not None:
         data["activity_file"] = subagent.activity_file
     return data

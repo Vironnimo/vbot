@@ -387,6 +387,9 @@ class SubAgentTreeControl:
                     status=turn.status,
                     run_id=turn.run_id,
                     item_id=turn.item_id,
+                    waiting_for_resume_upload=(
+                        turn.run is not None and turn.run.waiting_for_resume_upload
+                    ),
                     last_tool=_latest_tool_name(turn.run) if turn.run is not None else None,
                     activity_file=activity_paths.get(address),
                     reply_target=link.reply_target,

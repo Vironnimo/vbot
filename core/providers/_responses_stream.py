@@ -32,6 +32,7 @@ from core.providers.http import (
     split_stream_lines,
     wrap_network_error,
 )
+from core.utils.retry import stream_response_started
 
 # A runaway Model can emit Reasoning items without readable text or other output for
 # as long as the response lasts: one response reached 5,594 of them in 14 minutes, and
@@ -133,6 +134,14 @@ def normalize_responses_stream_event(
     event_type = responses_event_type(event_name, event_data)
     defer_calls = bool(state.incomplete_calls)
     deltas = _stream_event_deltas(event_type, event_data, state)
+    # SSE and WebSocket can both send metadata or a repairable rejection
+    # before accepting an upload. Neither starts the Model response.
+    if deltas or event_type in {
+        "response.created",
+        "response.in_progress",
+        "response.output_item.added",
+    }:
+        stream_response_started()
     if defer_calls or (state.tool_calls and state.completed_response is not None):
         # A later fragment cannot confirm an explicitly unfinished Call.
         # Fragments from a terminal snapshot must also wait for its outcome.

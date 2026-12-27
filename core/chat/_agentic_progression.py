@@ -484,6 +484,7 @@ class AgenticProgression:
                             output_scope=output_scope,
                             public_model=target.public_model,
                             request_context_usage=request_context_usage,
+                            image_base64_bytes=request_estimate.image_base64_bytes,
                             provider_id=target.provider_id,
                             connection_id=target.connection_id,
                             recovery=context.recovery,

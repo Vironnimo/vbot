@@ -1372,9 +1372,12 @@ async def test_background_tasks_lists_and_checks_the_whole_tree(
             result = await harness.background_tasks(request)
             assert result["error"]["code"] == "task_unavailable"
 
+    [inner_run] = harness.manager.active_runs()
+    inner_run.waiting_for_resume_upload = True
     listed = await harness.background_tasks({"action": "list"})
     checked = await harness.background_tasks({"action": "status", "id": outer["id"]})
-    deeper = await harness.background_tasks({"action": "status", "id": inner["id"]})
+    inner_status = {"action": "status", "id": inner["id"]}
+    deeper = await harness.background_tasks(inner_status)
 
     rows = listed["data"]["tasks"]
     assert [(row["id"], row["type"], row["status"]) for row in rows] == [
@@ -1385,6 +1388,11 @@ async def test_background_tasks_lists_and_checks_the_whole_tree(
     assert "parent_id" not in rows[0]
     assert "last_turn" not in rows[0]
     assert (rows[1]["parent_id"], rows[1]["title"]) == (outer["id"], "Do inner")
+    assert rows[1]["waiting_for"] == deeper["data"]["waiting_for"] == "initial upload after restart"
+    inner_run.waiting_for_resume_upload = False
+    uploading = await harness.background_tasks(inner_status)
+    assert uploading["data"]["status"] == "working"
+    assert "waiting_for" not in uploading["data"]
     assert rows[2]["subagent"] == outer["id"]
     # Only a deeper Sub-Agent works, and its answer goes to its own Parent: no
     # message is to come to the caller.
