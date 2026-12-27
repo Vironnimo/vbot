@@ -69,6 +69,10 @@ _OPENAI_CACHE_SCOPE_MAX_LENGTH = 64
 
 _RESPONSES_WEBSOCKET_CONNECT_TIMEOUT_SECONDS = 10.0
 
+# A ping can sit behind a large, unfragmented image upload on a busy uplink.
+# Give it the same window as Chat's transport guard and Codex send().
+_RESPONSES_WEBSOCKET_PING_TIMEOUT_SECONDS = 180.0
+
 _RESPONSES_WEBSOCKET_STATUS_CODE = 101
 
 ResponsesTransport = Literal["auto", "sse"]

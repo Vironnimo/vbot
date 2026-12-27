@@ -34,6 +34,7 @@ from websockets.frames import CloseCode
 from core.providers._codex_turn_state import TURN_STATE_HEADER, CodexTurnState
 from core.providers._openai_constants import (
     _RESPONSES_WEBSOCKET_CONNECT_TIMEOUT_SECONDS,
+    _RESPONSES_WEBSOCKET_PING_TIMEOUT_SECONDS,
     _RESPONSES_WEBSOCKET_STATUS_CODE,
     ResponsesWebSocketConnector,
     ResponsesWebSocketRoute,
@@ -682,6 +683,7 @@ class ResponsesWebSocket:
                 url,
                 additional_headers=headers,
                 open_timeout=_RESPONSES_WEBSOCKET_CONNECT_TIMEOUT_SECONDS,
+                ping_timeout=_RESPONSES_WEBSOCKET_PING_TIMEOUT_SECONDS,
                 max_size=None,
                 # Without a context, websockets parses the CA bundle per connection.
                 ssl=shared_ssl_context() if url.startswith("wss://") else None,
