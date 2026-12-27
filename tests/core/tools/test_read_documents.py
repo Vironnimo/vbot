@@ -3,13 +3,83 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
 from tests.core.tools.read_test_support import content, docx_bytes, make_context, read
 
 pytestmark = pytest.mark.asyncio
+
+
+def _section_docx(*, first: bool, even: bool, broken: bool = False) -> bytes:
+    """The second section links to the previous section's first-page header."""
+    word = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+    base = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+    package = "http://schemas.openxmlformats.org/package/2006/relationships"
+    section = (
+        f'<w:sectPr xmlns:r="{base}">'
+        '<w:headerReference w:type="default" r:id="a"/>'
+        '<w:headerReference w:type="first" r:id="b"/>'
+        '<w:footerReference w:type="default" r:id="c"/>'
+        '<w:footerReference w:type="even" r:id="d"/>'
+        '<w:titlePg w:val="off"/></w:sectPr>'
+    )
+    body = "<w:p><w:r><w:t>Body</w:t></w:r></w:p>"
+    if broken:
+        body += section  # No layout-dependent parts to cause a warning on their own.
+    else:
+        body += f"<w:p><w:pPr>{section}</w:pPr></w:p>"
+        body += f'<w:sectPr><w:titlePg w:val="{int(first)}"/></w:sectPr>'
+    data = BytesIO(docx_bytes(body, strict=True, main_part="text/main.xml"))
+    with ZipFile(data, "a") as archive:
+        rels = [f'<Relationship Type="{base}/settings" Id="s" Target="settings.xml"/>']
+        archive.writestr(
+            "text/settings.xml",
+            f'<w:settings xmlns:w="{word}"><w:evenAndOddHeaders w:val="{int(even)}"/></w:settings>',
+        )
+        for key, kind, text in (
+            ("a", "header", "Minutes"),
+            ("b", "header", "Draft"),
+            ("c", "footer", "Confidential"),
+            ("d", "footer", "EvenOnly"),
+        ):
+            rels.append(f'<Relationship Type="{base}/{kind}" Id="{key}" Target="../{key}.xml"/>')
+            tag = "hdr" if kind == "header" else "ftr"
+            if key != "c" or not broken:
+                archive.writestr(
+                    f"{key}.xml",
+                    f'<w:{tag} xmlns:w="{word}"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:{tag}>',
+                )
+        archive.writestr(
+            "text/_rels/main.xml.rels",
+            f'<Relationships xmlns="{package}">{"".join(rels)}</Relationships>',
+        )
+    return data.getvalue()
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_word_headers_follow_section_settings_and_inheritance(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "sections.docx"
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    for enabled in (True, False):
+        path.write_bytes(_section_docx(first=enabled, even=enabled))
+        full = (await read(tmp_path, {"path": path.name}, context=ctx))["data"]
+        text = full["content"]
+        assert "Body" in text and text.count("Minutes") == text.count("Confidential") == 1
+        assert ("Draft" in text) == ("EvenOnly" in text) == enabled
+        assert "note" in full  # Section pagination is unknown.
+        hits = (await read(tmp_path, {"path": path.name, "pattern": "Draft"}, context=ctx))["data"]
+        assert hits["search_complete"] is False
+        assert ("[Section 2 first header] Draft" in hits["content"]) == enabled
+
+    path.write_bytes(_section_docx(first=False, even=False, broken=True))
+    partial = (await read(tmp_path, {"path": path.name, "pattern": "Body"}, context=ctx))["data"]
+    assert partial["search_complete"] is False and "Body" in partial["content"]
 
 
 @pytest.mark.parametrize("programmatic", [False, True])
