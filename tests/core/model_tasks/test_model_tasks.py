@@ -461,6 +461,37 @@ def test_fallback_settings_preserve_options_and_allow_repairing_an_unavailable_p
 
 
 @pytest.mark.parametrize(
+    ("connection", "overrides"),
+    [("api-key", {}), ("openrouter:api-key", {"options": {"language": "fr"}})],
+)
+def test_sparse_target_change_promotes_only_the_matching_fallback(connection, overrides):
+    first = {"target": "openrouter/first::api-key", "options": {}}
+    backup = {"target": "openrouter/backup::api-key", "options": {"language": "en"}}
+    last = {"target": "openrouter/backup::api-key:work", "options": {"language": "es"}}
+    original = {
+        "target": "openrouter/primary::api-key",
+        "options": {"language": "de"},
+        "fallbacks": [first, backup, last],
+    }
+    service = TaskModelService(
+        _Providers(),
+        _Models([_model("backup", (TASK_SPEECH_TO_TEXT,))]),
+        _Credentials(),
+        _Storage({TASK_SPEECH_TO_TEXT: original}),
+    )
+    target = f"openrouter/backup::{connection}"
+    with pytest.raises(TaskModelValidationError):
+        service.update({TASK_SPEECH_TO_TEXT: {**original, "target": target}})
+    assert service.settings()[TASK_SPEECH_TO_TEXT] == original
+    saved = service.update({TASK_SPEECH_TO_TEXT: {"target": target, **overrides}})
+    assert saved[TASK_SPEECH_TO_TEXT] == {
+        "target": target,
+        "options": overrides.get("options", backup["options"]),
+        "fallbacks": [first, last],
+    }
+
+
+@pytest.mark.parametrize(
     "fallbacks",
     [
         [{"target": "local/primary"}],

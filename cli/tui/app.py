@@ -372,19 +372,15 @@ class ConversationApp(App[int]):
         location = status.where_text(self, view)
         model = effective_value(self, view, "model")
         effort = effective_value(self, view, "thinking_effort")
-        context_plain, context_content = status.context_display(view, width, model, effort)
         context_limit = max(12, width - 16 - hint_room)
-        if len(context_plain) > context_limit:
-            context_plain = truncated(context_plain, context_limit)
-            context_content = Content(context_plain)
-        where_plain = truncated(location, max(12, width - len(context_plain) - 8 - hint_room))
+        context = status.context_display(view, width, model, effort, limit=context_limit)
+        where_plain = truncated(location, max(12, width - context.cell_length - 8 - hint_room))
         self._show(
             "#settings-where",
             status.where_content(where_plain),
-            key=where_plain,
             layout=False,
         )
-        self._show("#settings-model", context_content, key=context_plain)
+        self._show("#settings-model", context)
         self._update_status(view)
         if hasattr(self, "transcript"):
             self.transcript.set_welcome(
@@ -426,14 +422,14 @@ class ConversationApp(App[int]):
         selector: str,
         value: str | Content,
         *,
-        key: str | None = None,
         layout: bool = True,
     ) -> Static:
         """Update one chrome row only when its content changed."""
         widget = self.query_one(selector, Static)
         if isinstance(value, str):
             value = terminal_text(value)
-        shown_key = key if key is not None else str(value)
+        # Content equality ignores styles, including a changed context warning.
+        shown_key = value if isinstance(value, str) else (value.plain, value.spans)
         if getattr(widget, "_shown_text", None) != shown_key:
             widget._shown_text = shown_key  # type: ignore[attr-defined]
             widget.update(value, layout=layout)

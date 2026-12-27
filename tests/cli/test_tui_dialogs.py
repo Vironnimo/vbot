@@ -285,11 +285,11 @@ async def test_path_dialog_accepts_existing_open_file_and_nonexistent_safe_desti
         )
         await pilot.pause()
         # Win32 can silently resolve the space-suffixed path to its neighbour.
-        spaced = str(existing) + " "
-        app.screen.query_one("#path", Input).value = spaced
-        await pilot.press("enter")
-        assert isinstance(app.screen, PathDialog) and app.screen.problem
-        assert open_result == []
+        for suffix in (" ", "/", os.sep + "."):
+            app.screen.query_one("#path", Input).value = str(existing) + suffix
+            await pilot.press("enter")
+            assert isinstance(app.screen, PathDialog) and app.screen.problem
+            assert open_result == []
         app.screen.query_one("#path", Input).value = str(existing)
         await pilot.click("#choose")
         await pilot.pause()
@@ -305,6 +305,11 @@ async def test_path_dialog_accepts_existing_open_file_and_nonexistent_safe_desti
         await pilot.pause()
         assert isinstance(app.screen, PathDialog)
         assert "already exists" in app.screen.problem
+        for suffix in (os.sep, "/."):
+            app.screen.query_one("#path", Input).value = str(destination) + suffix
+            await pilot.press("enter")
+            assert isinstance(app.screen, PathDialog) and app.screen.problem
+            assert save_result == []
         app.screen.query_one("#path", Input).value = str(destination)
         assert app.screen.query_one("#path", Input).value == str(destination)
         await pilot.press("ctrl+s")

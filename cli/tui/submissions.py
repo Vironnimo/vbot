@@ -27,7 +27,7 @@ from cli.tui.drafts import (
     secret_command_argument,
 )
 from cli.tui.mentions import recheck_selection, resolve_mentions, retained_mentions
-from cli.tui.rendering import pretty
+from cli.tui.rendering import pretty, terminal_label
 from cli.tui.state import Conversation, JsonObject
 from cli.tui.transport import ClientError
 from core.utils.ids import new_id
@@ -141,15 +141,23 @@ class SubmissionController:
         }
 
         def label(record: JsonObject) -> str:
-            target = ssh_location(record.get("ssh_directory")) or project_locations.get(
-                record.get("project") or ""
-            )
             parts = [record["agent"], record.get("session") or "New conversation"]
-            if target:
+            project = record.get("project")
+            if target := ssh_location(record.get("ssh_directory")):
                 parts.append(target)
+            elif project and (record.get("project_selected") or record.get("session")):
+                parts.append(f"Project: {project}")
+                if location := project_locations.get(project):
+                    parts.append(location)
+            elif not record.get("session") and "@" not in record["agent"]:
+                parts.append("Workspace" if record.get("project_selected") else "Agent default")
+            if record["attachments"]:
+                parts.append(
+                    ", ".join(terminal_label(item["filename"]) for item in record["attachments"])
+                )
             if not record["draft"] and not record.get("session") and record.get("overrides"):
                 parts.extend(str(value) for value in record["overrides"].values())
-            else:
+            elif record["draft"]:
                 parts.append(record["draft"][:100])
             return " · ".join(parts)
 
