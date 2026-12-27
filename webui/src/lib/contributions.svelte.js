@@ -71,6 +71,7 @@ export function createContributions(source) {
   let ready = $state(false);
   let saving = $state(false);
   let error = $state('');
+  let loadError = $state('');
   let mounted = $state({});
   const registrations = new SvelteMap();
   let readRevision = 0;
@@ -136,6 +137,7 @@ export function createContributions(source) {
       return;
     }
     const conflict = draft.adopt(settings);
+    loadError = '';
     baseline = copy(fromSettings(settings));
     ready = true;
     if (conflict) error = t('settings.saveConflict');
@@ -152,11 +154,11 @@ export function createContributions(source) {
         try {
           const settings = await readSettings();
           if (revision !== readRevision) continue;
-          if (!unconfirmed) error = '';
+          if (!pending()) error = '';
           acceptSettings(settings);
         } catch (failure) {
           if (revision !== readRevision) continue;
-          error = `${t('settings.saveError')} ${failure.message}`;
+          loadError = `${t('contributions.loadError')} ${failure.message}`;
           if (!refreshQueued || saving) return false;
         }
       }
@@ -267,6 +269,9 @@ export function createContributions(source) {
     get error() {
       return error;
     },
+    get loadError() {
+      return loadError;
+    },
     get pending() {
       return pending();
     },
@@ -276,7 +281,8 @@ export function createContributions(source) {
     participant,
     acceptSettings,
     refresh,
-    retry: () => (ready ? participant.runSave('manual') : refresh()),
+    retry: () =>
+      !ready || loadError ? refresh() : participant.runSave('manual'),
     migrate(useLegacy) {
       if (!migrationPending()) return Promise.resolve(false);
       layouts = useLegacy ? copy(legacy) : {};

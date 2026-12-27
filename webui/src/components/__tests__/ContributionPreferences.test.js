@@ -78,6 +78,56 @@ it('configures native composer controls before Chat has ever mounted and refines
   unregister();
 });
 
+it('reloads a stale layout after a failed refresh without saving it', async () => {
+  init('en');
+  const readSettings = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({
+      appearance: {
+        ui_layout: {
+          'chat.composer.actions': { hidden: ['core:composer.microphone'] },
+        },
+      },
+    });
+  const writeSettings = vi.fn();
+  let registry;
+  component = mount(ContributionContextHost, {
+    target: document.body,
+    props: {
+      component: ContributionPreferences,
+      source: {
+        settings: { appearance: { ui_layout: {} } },
+        readSettings,
+        writeSettings,
+      },
+      onRegistry: (value) => {
+        registry = value;
+      },
+    },
+  });
+  flushSync();
+  const mic = document.querySelector(
+    '[data-sortable-key="core:composer.microphone"] [role="switch"]',
+  );
+  expect(await registry.refresh()).toBe(false);
+  flushSync();
+  expect(mic.getAttribute('aria-checked')).toBe('true');
+  expect(document.querySelector('[role="alert"]').textContent).toContain(
+    'offline',
+  );
+  const retry = [...document.querySelectorAll('button')].find(
+    (element) => element.textContent.trim() === t('contributions.loadRetry'),
+  );
+  retry.click();
+  await vi.waitFor(() => expect(registry.loadError).toBe(''));
+  flushSync();
+  expect(mic.getAttribute('aria-checked')).toBe('false');
+  expect(retry.isConnected).toBe(false);
+  expect(readSettings).toHaveBeenCalledTimes(2);
+  expect(writeSettings).not.toHaveBeenCalled();
+});
+
 it('offers explicit browser migration and keeps failed shared saves recoverable', async () => {
   init('en');
   localStorage.setItem(

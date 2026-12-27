@@ -10,6 +10,8 @@ export default Object.freeze({
   'contributions.replacement': 'Replace {name}',
   'contributions.standard': 'Standard element',
   'contributions.loading': 'Loading shared layout…',
+  'contributions.loadError':
+    'Could not load the shared layout. The controls shown may be out of date.',
   'contributions.loadRetry': 'Reload shared layout',
   'contributions.migration':
     'This browser has an older local layout. Choose whether to share it with all browsers connected to this server or start with the standard layout. The local copy stays until your choice is saved.',
