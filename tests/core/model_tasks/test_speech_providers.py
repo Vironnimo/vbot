@@ -866,6 +866,9 @@ _PRIVATE_WORDS = [{"word": "private", "startOffset": "0s", "endOffset": "1s"}]
         {"content": {"parts": "private"}},
         {"content": {"parts": {"audioTranscription": {"text": "private"}}}},
         {"content": {"parts": [{"audioTranscription": {"text": "First."}}, "private"]}},
+        {"content": {"parts": [{"text": "First."}, {"audioTranscription": "private"}]}},
+        {"content": {"parts": [{"audioTranscription": [{"text": "private"}]}]}},
+        {"content": {"parts": [{"audioTranscription": {"text": 1}}]}},
         {"content": {"parts": [{"audioTranscription": {"words": _PRIVATE_WORDS}}]}},
         {
             "content": {
@@ -875,7 +878,6 @@ _PRIVATE_WORDS = [{"word": "private", "startOffset": "0s", "endOffset": "1s"}]
                 ]
             }
         },
-        {"content": {"parts": [{"audioTranscription": {"text": 1, "words": _PRIVATE_WORDS}}]}},
     ],
 )
 @pytest.mark.asyncio

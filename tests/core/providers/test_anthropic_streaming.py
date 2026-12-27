@@ -229,22 +229,43 @@ async def test_tool_use_streams_name_then_argument_fragments_and_finishes_as_too
     ]
 
 
+@pytest.mark.parametrize(
+    ("block_stop", "stop_reason", "outcome"),
+    [
+        (True, "tool_use", "tool_calls"),
+        (False, "tool_use", "tool_calls"),
+        (False, "max_tokens", "output_truncated"),
+        (False, "refusal", "content_filtered"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_tool_use_without_fragments_keeps_complete_input_once() -> None:
+async def test_tool_use_without_fragments_keeps_complete_input_once(
+    block_stop: bool, stop_reason: str, outcome: str
+) -> None:
     arguments = {"city": "Bonn", "options": {"rain": True}}
     block = {"type": "tool_use", "name": "weather", "input": arguments}
+    boundary = [{"type": "content_block_stop", "index": 0}] if block_stop else []
     body = sse(
         {"type": "content_block_start", "index": 0, "content_block": {**block, "id": "a"}},
-        {"type": "content_block_stop", "index": 0},
+        *boundary,
         {"type": "content_block_start", "index": 1, "content_block": {**block, "id": "b"}},
-        {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+        {"type": "message_delta", "delta": {"stop_reason": stop_reason}},
     )
     accumulator = StreamingAccumulator()
+    started = []
     for delta in await stream_chunks(body):
         accumulator.add_delta(delta)
-    assert accumulator.finalize_assistant_fields().tool_calls == [
+        if accumulator.finish_reason is None:
+            started.extend(accumulator.take_completed_tool_calls())
+    expected = [
         {"id": call_id, "name": "weather", "arguments": arguments} for call_id in ("a", "b")
     ]
+    assert accumulator.finish_reason == outcome
+    assert started == (expected[:1] if block_stop else [])
+    assert started + accumulator.take_completed_tool_calls() == (
+        expected if outcome == "tool_calls" else []
+    )
+    assert accumulator.finalize_assistant_fields().tool_calls == expected
 
 
 @pytest.mark.parametrize("name", [None, ""])

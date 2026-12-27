@@ -530,11 +530,14 @@ class XaiSession:
         response_id = _text(response.get("id")) if isinstance(response, dict) else ""
         if not response_id:
             return
+        # Our create can only cover items sent before it, even if a new
+        # announcement crossed its acknowledgement. VAD can start its own turn.
+        covers = self._create_covers if self._create_event_id is not None else self._added
         self._clear_create()
         self._create_attempts = 0
         self._active = response_id
         self._responses[response_id] = _Response(
-            covers=self._added,
+            covers=covers,
             touched=self._clock(),
             open_user_items=tuple(self._user_open),
         )

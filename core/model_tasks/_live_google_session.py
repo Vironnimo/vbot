@@ -603,7 +603,9 @@ def _arguments(arguments: Any) -> Any:
 def _count(metadata: Mapping[str, Any], name: str, extra: str | None = None) -> int | None:
     """A reported zero is a measurement, not the default for a missing field."""
     value = metadata.get(name)
-    addition = metadata.get(extra, 0) if extra else 0
+    addition = metadata.get(extra) if extra else None
+    if addition is None:
+        addition = 0
     if type(addition) is not int or addition < 0:
         return None
     if type(value) is not int or value < 0:

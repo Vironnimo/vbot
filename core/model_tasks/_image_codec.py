@@ -16,6 +16,7 @@ from core.model_tasks.image_types import (
 from core.providers._gemini_wire import _normalize_gemini_usage
 from core.providers._opencode_usage import opencode_usage
 from core.providers.task_client import is_omittable_option
+from core.usage import request_token_count
 
 _MAX_CARRIER_REPLY_CHARS = 500
 
@@ -26,7 +27,12 @@ def _image_usage(payload: Mapping[str, Any]) -> JsonObject | None:
     usage = {**raw, **opencode_usage(raw)} if isinstance(raw, Mapping) else {}
     # Native measurements win per field, even when the gateway reports zero
     # or another count for the same request. Never sum the two snapshots.
-    usage.update(_normalize_gemini_usage(payload.get("usageMetadata")) or {})
+    # An omitted native cache count is only an inferred miss.
+    gateway_cache = request_token_count(usage.get("cache_read_tokens"))
+    usage.update(
+        _normalize_gemini_usage(payload.get("usageMetadata"), prior_cache_read=gateway_cache or 0)
+        or {}
+    )
     usage.update(opencode_usage(payload))
     return usage or None
 
