@@ -244,6 +244,7 @@ describe('CalendarView', () => {
       unmount(mountedComponent);
       mountedComponent = null;
     }
+    vi.useRealTimers();
   });
 
   it('renders the month grid with today when nothing is scheduled', async () => {
@@ -257,14 +258,45 @@ describe('CalendarView', () => {
     expect(document.querySelector('.empty-state__title')).toBeNull();
   });
 
+  it.each([
+    ['UTC', '23:59'],
+    ['Europe/Berlin', '21:59'],
+    ['Asia/Kolkata', '18:29'],
+  ])(
+    'updates Today across midnight and sleep in %s without navigating',
+    async (timezone, time) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(`2026-09-22T${time}:45Z`));
+      serveWindow(calendarWindow({ timezone }));
+      const navigation = createStandaloneNavigation();
+      mountedComponent = await mountCalendarView({ navigation });
+      const todayNumber = () =>
+        document.querySelector('.is-today .calendar-day-number')?.textContent;
+      expect(todayNumber()).toBe('22');
+      await vi.advanceTimersByTimeAsync(15_000);
+      flushSync();
+      expect(todayNumber()).toBe('23');
+      expect(navigation.place).toEqual(['month', '2026-09-22']);
+      showView('week');
+      await waitForCondition(() => todayNumber() === '23');
+      vi.setSystemTime(Date.now() + 86_400_000);
+      window.dispatchEvent(new Event('focus'));
+      flushSync();
+      expect(todayNumber()).toBe('24');
+      showView('agenda');
+      button(t('calendar.today')).click();
+      await waitForCondition(() =>
+        document.querySelector('.calendar-agenda-today'),
+      );
+      expect(document.querySelector('.calendar-agenda-free')).not.toBeNull();
+      expect(rpcCalls('calendar.window').at(-1).from).toBe('2026-09-24');
+    },
+  );
+
   describe('on a fixed day', () => {
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date('2026-09-23T12:00:00Z'));
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
     });
 
     it('shows incomplete preview feedback alongside entries until a complete reload', async () => {
@@ -721,7 +753,8 @@ describe('CalendarView', () => {
 
         if (outcome === 'success') pending.resolve({ event: { id: 'evt-1' } });
         else pending.reject(new Error('previous-draft-failed'));
-        await vi.runAllTimersAsync();
+        // Settle this save without advancing the recurring Today clock.
+        await vi.advanceTimersByTimeAsync(0);
         flushSync();
 
         expect(

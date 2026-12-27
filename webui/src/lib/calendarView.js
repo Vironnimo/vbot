@@ -233,30 +233,80 @@ export function groupByDay(items, dayKeyOf) {
   return grouped;
 }
 
+const DAY_MS = 86_400_000;
+
+// A local date may disappear or occur in disjoint UTC spans. Split the
+// visible window into stretches of constant offset once for all appointments.
+// IANA offsets are less than a day and transitions more than a day apart.
+function visibleOffsets(timeZone, from, until) {
+  const periods = [];
+  let start = from - DAY_MS;
+  const end = until + DAY_MS;
+  // Intl's numeric year alone cannot distinguish 1 BC from 1 AD. Probe
+  // inside year 1 at the lower edge (well before any IANA transitions).
+  const earliest = utcMilliseconds(1, 0, 2);
+  const offsetAt = (at) =>
+    timeZoneOffsetMilliseconds(Math.max(earliest, at), timeZone);
+  let offset = offsetAt(start);
+  for (let probe = start + DAY_MS; probe <= end; probe += DAY_MS) {
+    const next = offsetAt(probe);
+    if (next === offset) continue;
+    let low = probe - DAY_MS;
+    let high = probe;
+    while (high - low > 1) {
+      const middle = Math.floor((low + high) / 2);
+      if (offsetAt(middle) === offset) low = middle;
+      else high = middle;
+    }
+    periods.push({ start, end: high, offset });
+    start = high;
+    offset = next;
+  }
+  periods.push({ start, end, offset });
+  return periods;
+}
+
 // Repeat an occurrence on every visible day it overlaps. Calendar ends are
 // exclusive, including midnight and all-day dates; bound the walk to the view.
 export function groupOccurrencesByDay(items, timeZone, { from, to }) {
   const grouped = {};
+  const firstDay = dayKeyToUtcDate(from).getTime();
+  const until = dayKeyToUtcDate(to).getTime() + DAY_MS;
+  // All-day dates are already local calendar labels, not UTC instants.
+  const calendarDays = [{ start: firstDay, end: until, offset: 0 }];
+  let periods;
   for (const item of items) {
-    const first = dayKeyForOccurrence(item, timeZone);
-    const last =
-      item.kind === 'reminder'
-        ? first
-        : item.all_day
-          ? item.end
-            ? addDaysToKey(item.end.slice(0, 10), -1)
-            : first
-          : item.end_utc
-            ? dayKeyInZone(new Date(Date.parse(item.end_utc) - 1), timeZone)
-            : first;
-    for (
-      let day = first > from ? first : from;
-      first && day <= to && day <= last;
-      day = addDaysToKey(day, 1)
-    ) {
-      (grouped[day] ??= []).push(item);
-      if (day === to) break;
+    const endText = item.all_day ? item.end?.slice(0, 10) : item.end_utc;
+    if (item.kind === 'reminder' || !endText) {
+      const day = dayKeyForOccurrence(item, timeZone);
+      if (day >= from && day <= to) (grouped[day] ??= []).push(item);
+      continue;
     }
+    if (!item.all_day) periods ??= visibleOffsets(timeZone, firstDay, until);
+    const start = Date.parse(
+      item.all_day ? item.start?.slice(0, 10) : item.start_utc,
+    );
+    const end = Date.parse(endText);
+    const days = new Set();
+    for (const period of item.all_day ? calendarDays : periods) {
+      const wallStart = Math.max(
+        firstDay,
+        Math.max(period.start, start) + period.offset,
+      );
+      const wallEnd = Math.min(
+        until,
+        Math.min(period.end, end) + period.offset,
+      );
+      if (wallStart >= wallEnd) continue;
+      for (
+        let day = Math.floor(wallStart / DAY_MS) * DAY_MS;
+        day < wallEnd;
+        day += DAY_MS
+      ) {
+        days.add(new Date(day).toISOString().slice(0, 10));
+      }
+    }
+    for (const day of days) (grouped[day] ??= []).push(item);
   }
   return grouped;
 }
