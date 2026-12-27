@@ -256,6 +256,16 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             unresolved=("path_read",),
         ),
         case(
+            "foreach ($m in 'abc','def') { git diff --stat \"${m}^1..$m\" }",
+            id="bounded loop repeated references expand in lockstep",
+            paths=("read w/p/abc^1..abc/**", "read w/p/def^1..def/**"),
+        ),
+        case(
+            "foreach ($m in 'a','b') { foreach ($n in 'x','y') { Get-Content \"$m/$n\" } }",
+            id="bounded loop different variables in one path stay unresolved",
+            unresolved=("path_read",),
+        ),
+        case(
             "foreach ($f in 'src/a','src/b') { Get-Content $f.FullName }",
             id="bounded loop literal strings do not acquire file object properties",
             unresolved=("path_read",),

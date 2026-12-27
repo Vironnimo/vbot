@@ -193,8 +193,12 @@ function ConvertTo-Word($Ast) {
 
 function Get-InterpolatedLoopTarget($Loops, $Word) {
     # "src/$name.py" in a loop over literal strings names one path per element.
-    if ($Loops.Count -ne 1 -or $Loops[0].kind -ne 'paths') { return $null }
+    if (-not $Loops.Count) { return $null }
     $loop = $Loops[0]
+    # Repeated references use the same element, not a product of two lists.
+    foreach ($ref in $Loops) {
+        if ($ref.kind -ne 'paths' -or $ref.variable -ne $loop.variable) { return $null }
+    }
     $paths = New-List
     foreach ($argument in $loop.arguments) {
         $elements = if ($null -ne $argument.items) { $argument.items } else { @($argument) }

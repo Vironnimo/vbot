@@ -56,7 +56,8 @@ const QUOTE_END = {
   '‹': '›',
   '›': '‹',
 };
-const WORD_CHAR = /[\p{L}\p{M}\p{N}_]/u;
+const WORD_BEFORE = /[\p{L}\p{M}\p{N}_]$/u;
+const WORD_AFTER = /^[\p{L}\p{M}\p{N}_]/u;
 
 // Trailing sentence punctuation is not part of a bare path: "see @foo.py."
 // mentions foo.py. Trimming is retried against the file list, so a file
@@ -165,11 +166,14 @@ function outsidePairs(markers, text, code) {
     }
     if (mark[0] === '@' || mark[0] === '\\' || code !== (mark[0] === '`'))
       continue;
-    const afterWord = WORD_CHAR.test(text[index - 1] ?? '');
+    // An adjacent Unicode letter can span two UTF-16 code units.
+    const afterWord = WORD_BEFORE.test(
+      text.slice(Math.max(0, index - 2), index),
+    );
     if (
       (mark === "'" || mark === '’') &&
       afterWord &&
-      WORD_CHAR.test(text[index + 1] ?? '')
+      WORD_AFTER.test(text.slice(index + 1, index + 3))
     )
       continue;
     const close = code ? mark : QUOTE_END[mark];
@@ -547,10 +551,10 @@ export function createMentionIndex({ files = [], directories = [] } = {}) {
       current[count] = itemIndex;
       count += 1;
     }
-    // A subsequence hit never outranks a substring hit, so it is scored only
-    // while the substring hits leave room.
-    for (let position = 0; position < count && !best.full(); position += 1) {
-      if (subsequenceOnly[position]) {
+    // Only a list full of substring hits rules out every subsequence hit.
+    if (!best.full()) {
+      for (let position = 0; position < count; position += 1) {
+        if (!subsequenceOnly[position]) continue;
         const item = items[current[position]];
         best.offer(subsequenceScore(item.lower, normalized), item);
       }

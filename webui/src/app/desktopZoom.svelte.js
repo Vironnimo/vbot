@@ -11,6 +11,7 @@ const WHEEL_STEP_DELTA = 40;
 // One mouse wheel notch. Chromium merges quick notches into one event, which
 // then zooms one step per notch.
 const WHEEL_NOTCH_PIXELS = 100;
+const WHEEL_GESTURE_GAP_MS = 250;
 const WHEEL_LINE_PIXELS = 40;
 const WHEEL_PAGE_PIXELS = 800;
 
@@ -42,6 +43,13 @@ function wheelPixels(event) {
   return event.deltaY;
 }
 
+function wheelSteps(delta) {
+  const distance = Math.abs(delta);
+  return distance < WHEEL_STEP_DELTA
+    ? 0
+    : Math.max(1, Math.round(distance / WHEEL_NOTCH_PIXELS));
+}
+
 /**
  * Create the zoom owner. `onError(error)` hears a failed change; the owner then
  * reads the Desktop's level again. `zoom` is null until the first read.
@@ -54,6 +62,7 @@ export function createDesktopZoom({ onError = () => {} } = {}) {
   let wanted = null;
   let sending = false;
   let wheelDelta = 0;
+  let lastWheelTime = 0;
   let target = null;
 
   async function load() {
@@ -108,6 +117,7 @@ export function createDesktopZoom({ onError = () => {} } = {}) {
     const action = zoomShortcut(event);
     if (!action) return;
     event.preventDefault();
+    wheelDelta = 0;
     apply(action);
   }
 
@@ -118,15 +128,23 @@ export function createDesktopZoom({ onError = () => {} } = {}) {
     }
     event.preventDefault();
     const pixels = wheelPixels(event);
-    if (Math.sign(pixels) !== Math.sign(wheelDelta)) wheelDelta = 0;
+    if (!Number.isFinite(pixels) || !pixels || !zoom) return;
+    if (
+      event.timeStamp - lastWheelTime > WHEEL_GESTURE_GAP_MS ||
+      Math.sign(pixels) !== Math.sign(wheelDelta)
+    )
+      wheelDelta = 0;
+    lastWheelTime = event.timeStamp;
+    // Chromium can split the same movement across any number of events.
+    const previous = wheelSteps(wheelDelta);
     wheelDelta += pixels;
-    const distance = Math.abs(wheelDelta);
-    if (distance < WHEEL_STEP_DELTA) return;
-    const steps = Math.max(1, Math.round(distance / WHEEL_NOTCH_PIXELS));
+    const steps = Math.min(
+      zoom.levels.length,
+      wheelSteps(wheelDelta) - previous,
+    );
     for (let step = 0; step < steps; step += 1) {
       apply(wheelDelta < 0 ? 'in' : 'out');
     }
-    wheelDelta = 0;
   }
 
   function start(eventTarget = window) {
@@ -145,6 +163,7 @@ export function createDesktopZoom({ onError = () => {} } = {}) {
     if (!target) return;
     target.removeEventListener('keydown', handleKeydown);
     target.removeEventListener('wheel', handleWheel, { capture: true });
+    wheelDelta = 0;
     target = null;
   }
 

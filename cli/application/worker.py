@@ -201,20 +201,19 @@ def _start_previous_server(
             breakaway=False,
         )
     except (ApplicationError, OSError) as exc:
-        result = attach_recovery_report(
-            CommandResult(ok=False, message=str(exc), instance=processes.target(install)),
-            trigger="update" if verification else "server_start",
+        result = CommandResult(ok=False, message=str(exc), instance=processes.target(install))
+        if not verification:
+            result = attach_recovery_report(result, trigger="server_start")
+    if result.ok:
+        return
+    if verification:
+        # A verification start writes no report itself: here neither version verified.
+        result = attach_recovery_report(result, trigger="update")
+        raise ApplicationError(
+            f"Neither the candidate nor the previous version could be verified. "
+            f"Previous version: {result.message}. {data_note} "
+            f"Recovery needs attention.{report_sentence(result)}"
         )
-    else:
-        if result.ok:
-            return
-        if verification:
-            # A verification start writes no report itself: here no version starts.
-            result = attach_recovery_report(result, trigger="update")
-            raise ApplicationError(
-                f"Candidate and previous version could not open the data. {data_note} "
-                f"Recovery needs attention.{report_sentence(result)}"
-            )
     raise ApplicationError(
         f"The current version could not restart: {result.message}. "
         f"{data_note}{report_sentence(result)}"

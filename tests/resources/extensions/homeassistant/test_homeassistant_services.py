@@ -443,6 +443,8 @@ async def test_call_service_reads_other_call_shapes_exactly(
         ({"domain": "42", "service": "turn_on"}, "is not a Home Assistant domain name"),
         ({"domain": "light", "service": "turn/on"}, "is not a Home Assistant service name"),
         ({"action": "light.turn_on", "area": "kitchen"}, '"area"'),
+        ({"action": "light.turn_on", "label": "kitchen"}, '"label"'),
+        ({"action": "light.turn_on", "labels": ["kitchen"]}, '"labels"'),
         ({"action": "light.turn_on", "devices": "fan"}, '"devices"'),
         ({"action": "light.turn_on", "floorid": "upstairs"}, '"floorid"'),
         ({"action": "light.turn_on", "target": {"floor": "1"}}, "target cannot hold floor"),
