@@ -8,11 +8,13 @@ the Channel registry: disabling/deleting a transport cannot revoke accepted cont
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import asdict, dataclass, fields
 from typing import TYPE_CHECKING, Any
 
 from core.channels.adapter import ConversationFacts, InboundClaim
 from core.channels.config import ChannelConfig, ChannelError
+from core.database import DatabaseUnavailableError
 from core.sessions.errors import SessionNotFoundError
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
@@ -105,7 +107,16 @@ class ChannelObservationInbox:
 
             return True
 
-        return await self._state.database.write_async(insert)
+        try:
+            return await self._state.database.write_async(insert)
+        except DatabaseUnavailableError, OSError, sqlite3.DatabaseError:
+            # The batch commits atomically. Only this admission's fresh delivery
+            # id proves it committed; a replay can have the same platform receipt.
+            if observations:
+                first = await self._get(observations[0].delivery_id)
+                if first is not None and first.owner == owner:
+                    return True
+            raise
 
     async def _get(self, delivery_id: str) -> _Observation | None:
         rows = await self._state.database.read_async(
