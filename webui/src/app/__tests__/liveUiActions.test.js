@@ -81,11 +81,21 @@ describe('Live voice UI actions', () => {
     const f = fixture();
     expect(
       f.actions.open(
-        { view: 'chat', agent_id: 'coder', session_id: 's2' },
+        {
+          view: 'chat',
+          agent_id: 'coder',
+          session_id: 's2',
+          generation_id: 'g1',
+        },
         f.guard,
       ),
     ).toBe(true);
-    expect(f.navigateToSession).toHaveBeenCalledWith('coder', 's2');
+    expect(f.navigateToSession).toHaveBeenCalledWith(
+      'coder',
+      's2',
+      false,
+      'g1',
+    );
     expect(f.actions.open({ view: 'terminals' }, f.guard)).toBe(true);
     expect(f.navigator.open).toHaveBeenCalledWith('terminals');
   });

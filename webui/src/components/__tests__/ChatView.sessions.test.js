@@ -1503,12 +1503,68 @@ describe('ChatView Sessions', () => {
   });
 
   describe('Live call Session', () => {
+    it('offers Live for a personal Chat and addresses the displayed generation', async () => {
+      const start = vi.fn();
+      const liveChatAction = (conversation) => ({
+        kind: 'start',
+        label: t('live.chat.start'),
+        onClick: () => start(conversation),
+      });
+      const directory = { host: 'build', path: '/work' };
+      serveSessions({
+        'alpha::session-1': { is_personal_chat: true },
+        'alpha::sub-session-1': { is_personal_chat: false },
+        'alpha::direct': { is_personal_chat: true, ssh_directory: directory },
+        'alpha::project': {
+          is_personal_chat: true,
+          working_project_id: 'remote',
+        },
+      });
+      const rpc = createChatRpcMock({
+        sessionMessages: {
+          direct: [message('d', 'SSH directory response')],
+          project: [message('p', 'SSH Project response')],
+        },
+      });
+      rpcMock.mockImplementation(async (method, params) => {
+        const result = await rpc(method, params);
+        return method === 'chat.timeline'
+          ? { ...result, history_generation: 'g1' }
+          : result;
+      });
+      const props = reactiveProps({
+        liveChatAction,
+        projects: [{ project_id: 'remote', ssh_directory: directory }],
+        pendingSessionNavigation: null,
+      });
+      await chat.mountChat(props);
+      const button = () =>
+        document.querySelector(`button[aria-label="${t('live.chat.start')}"]`);
+      button().click();
+      expect(start).toHaveBeenCalledExactlyOnceWith({
+        agent_id: 'alpha',
+        session_id: 'session-1',
+        generation_id: 'g1',
+      });
+      for (const [sessionId, text] of [
+        ['sub-session-1', 'Sub-agent response'],
+        ['direct', 'SSH directory response'],
+        ['project', 'SSH Project response'],
+      ]) {
+        props.pendingSessionNavigation = { agentId: 'alpha', sessionId };
+        await waitForText(text);
+        expect(button()).toBeNull();
+      }
+    });
+
     it.each([
       ['live-voice', 'live.agent.voice'],
       ['live-backend', 'live.agent.backend'],
     ])(
       'shows a Session of %s for reading, without a composer',
       async (agentId, nameKey) => {
+        const liveChatAction = vi.fn();
+        serveSessions({ [`${agentId}::call-1`]: { is_personal_chat: true } });
         rpcMock.mockImplementation(
           createChatRpcMock({
             sessionMessages: {
@@ -1518,6 +1574,7 @@ describe('ChatView Sessions', () => {
         );
         await chat.mountChat(
           {
+            liveChatAction,
             sharedAgents: [createAgent()],
             sharedSelectedAgentId: 'alpha',
             pendingSessionNavigation: {
@@ -1532,6 +1589,7 @@ describe('ChatView Sessions', () => {
         expect(selectedAgentName()).toBe(t(nameKey));
         // Only the call writes to its Sessions.
         expect(composerInput()).toBeNull();
+        expect(liveChatAction).not.toHaveBeenCalled();
         expect(document.body.textContent).toContain(t('chat.liveCallNotice'));
       },
     );

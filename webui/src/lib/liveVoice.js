@@ -33,7 +33,12 @@ const SOCKET_WATCHDOG_INTERVAL_MS = 10000;
 const ENDED_NOTICES = { hung_up: 'hung_up', idle: 'idle', expired: 'expired' };
 function checkStatus(status) {
   if (status?.configured !== true) throw failure('not_configured');
-  if (status.usable !== true) throw failure('not_usable');
+  if (status.usable !== true)
+    throw failure(
+      status.reason === 'conversation_unavailable'
+        ? status.reason
+        : 'not_usable',
+    );
 }
 
 export function createLiveVoiceState() {
@@ -55,13 +60,13 @@ export function createLiveVoiceState() {
     captions: [],
     // What the operator did, oldest first, bounded: {seq, tool, ok,
     // arguments, result, links: [{ref, kind, label, agent_id?, session_id?,
-    // terminal_id?}]}. Captions and actions share `seq`, their order of arrival.
+    // generation_id?, terminal_id?}]}. Captions and actions share `seq`, their order of arrival.
     // Both stay after the call until the next start.
     actions: [],
-    // The call's Sessions, {agent_id, session_id} each: the voice model's
-    // from the start, the vBot backend's once the call created it (null
-    // before and for a call without one). Kept after the call too.
-    sessions: { voice: null, backend: null },
+    // The voice Session and either an ordinary Chat Session (work) or a
+    // private backend Session. Kept after the call until the next start.
+    sessions: { voice: null, backend: null, work: null },
+    switching: false,
     // Last error code that ended a call; kept until the next start.
     error: '',
     // The call is held (microphone and assistant audio off) for something
@@ -164,6 +169,7 @@ export function createLiveVoice({
     Object.assign(state, {
       phase: 'off',
       callId: null,
+      switching: false,
       muted: false,
       held: false,
       reconnecting: false,
@@ -497,9 +503,12 @@ export function createLiveVoice({
       .catch(() => {});
   }
 
-  async function start() {
+  async function start(conversation = null) {
     if (current) return;
     const call = {
+      // Keep the Chat selected at click time across permissions and retries.
+      // The sidebar and Desktop requests leave selection to the server.
+      destination: conversation ? { conversation: { ...conversation } } : {},
       callId: null,
       activity: createCallActivity(state),
       microphone: null,
@@ -532,7 +541,7 @@ export function createLiveVoice({
     Object.assign(state, createLiveVoiceState(), { phase: 'connecting' });
     armStartupTimer(call);
     try {
-      let status = await api.getLiveVoiceStatus();
+      let status = await api.getLiveVoiceStatus(call.destination);
       if (!isCurrent(call)) return;
       checkStatus(status);
 
@@ -576,7 +585,7 @@ export function createLiveVoice({
         ) {
           preparedTargets.add(identity);
           media.resetTarget(call);
-          status = await api.getLiveVoiceStatus();
+          status = await api.getLiveVoiceStatus(call.destination);
           if (!isCurrent(call)) return;
           checkStatus(status);
           continue;
@@ -596,6 +605,36 @@ export function createLiveVoice({
         call,
         error instanceof LiveVoiceFailure ? error.code : 'connection_failed',
       );
+    }
+  }
+
+  // Only a sessions event changes the displayed work Session. The user can
+  // also switch by voice, and the reply may arrive after a newer switch.
+  async function focus(conversation) {
+    const call = current;
+    if (
+      !call?.reachedLive ||
+      call.closing ||
+      state.reconnecting ||
+      !state.sessions.work ||
+      state.switching
+    )
+      return;
+    state.switching = true;
+    try {
+      const result = await api.focusLiveCall(call.callId, conversation);
+      if (!isCurrent(call) || call.closing || result?.ok === true) return;
+      const code = result?.error;
+      notify(
+        code === 'conversation_unavailable' || code === 'no_live_call'
+          ? code
+          : 'focus_failed',
+        'warn',
+      );
+    } catch {
+      if (isCurrent(call) && !call.closing) notify('focus_failed', 'warn');
+    } finally {
+      if (isCurrent(call)) state.switching = false;
     }
   }
 
@@ -683,6 +722,7 @@ export function createLiveVoice({
 
   return {
     start,
+    focus,
     stop,
     mute,
     muteSpeaker,

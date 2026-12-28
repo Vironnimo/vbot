@@ -7,11 +7,20 @@ const LINK_KINDS = new Set(['session', 'terminal']);
 export const isText = (value) => typeof value === 'string' && value.length > 0;
 
 function sessionRef(value) {
-  return isPlainObject(value) &&
-    isText(value.agent_id) &&
-    isText(value.session_id)
-    ? { agent_id: value.agent_id, session_id: value.session_id }
-    : null;
+  if (
+    !isPlainObject(value) ||
+    !isText(value.agent_id) ||
+    !isText(value.session_id)
+  )
+    return null;
+  const ref = { agent_id: value.agent_id, session_id: value.session_id };
+  // A broken generation pin must never become an unpinned link.
+  if (Object.hasOwn(value, 'generation_id')) {
+    if (!isText(value.generation_id) || !value.generation_id.trim())
+      return null;
+    ref.generation_id = value.generation_id;
+  }
+  return ref;
 }
 
 function boundCaption(text) {
@@ -54,15 +63,17 @@ export function createCallActivity(state) {
     state.captions = next.slice(-CAPTION_LIMIT);
   }
 
-  // A link names one Session (agent_id, session_id) or Terminal (terminal_id).
+  // A link names one Session, optionally pinned, or Terminal (terminal_id).
   function actionLink(link) {
     if (!isPlainObject(link) || !LINK_KINDS.has(link.kind)) return null;
     if (!isText(link.ref)) return null;
     const ids =
       link.kind === 'session'
-        ? { agent_id: link.agent_id, session_id: link.session_id }
-        : { terminal_id: link.terminal_id };
-    if (!Object.values(ids).every(isText)) return null;
+        ? sessionRef(link)
+        : isText(link.terminal_id)
+          ? { terminal_id: link.terminal_id }
+          : null;
+    if (!ids) return null;
     return {
       ref: link.ref,
       kind: link.kind,
@@ -88,9 +99,16 @@ export function createCallActivity(state) {
   }
 
   function applySessions(frame) {
+    const work = sessionRef(frame.work);
+    if (work) {
+      for (const key of ['agent_name', 'title']) {
+        if (isText(frame.work[key])) work[key] = frame.work[key];
+      }
+    }
     state.sessions = {
       voice: sessionRef(frame.voice),
       backend: sessionRef(frame.backend),
+      work,
     };
   }
 

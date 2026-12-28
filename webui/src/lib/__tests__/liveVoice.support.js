@@ -89,6 +89,7 @@ export function liveFixture(overrides = {}) {
       media: { type: 'webrtc', sdp: 'answer-sdp' },
     }),
     stopLiveCall: vi.fn().mockResolvedValue({ stopping: true }),
+    focusLiveCall: vi.fn().mockResolvedValue({ ok: true }),
     sendLiveUiResult: vi.fn().mockResolvedValue({ accepted: true }),
     openLiveCallSocket: vi.fn((callId, handlers) => {
       const socket = {

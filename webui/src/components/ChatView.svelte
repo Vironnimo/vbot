@@ -20,6 +20,7 @@
   import { listConnections, listModels } from '$lib/api.js';
   import { provideSpeechOrigin } from '$lib/speechAudio.svelte.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
+  import { isChatAgent } from '$lib/agentPlacement.js';
   import { SESSION_WAITING } from '$lib/sessionActivity.js';
   import { createChatViewActivity } from './chat/view/activity.svelte.js';
   import { createChatViewLifecycle } from './chat/view/lifecycle.svelte.js';
@@ -46,6 +47,7 @@
     getUIContext = null,
     presentation,
     workspaceActions,
+    liveChatAction = null,
     onToast = () => {},
     onPreviewFile = null,
     // Open in split view: `{ label, open(target) }` shows a Session or Agent
@@ -659,6 +661,39 @@
   });
 
   const session = $derived(target.activeSessionState);
+  // Use this Chat area's displayed Session, including overrides. The App's
+  // selection can name the other half of a split or a different Agent.
+  const liveAction = $derived.by(() => {
+    if (
+      !liveChatAction ||
+      readOnly ||
+      boundSession ||
+      staleGeneration ||
+      !session?.historyLoaded ||
+      !session.sessionId ||
+      session.ownedInput ||
+      !sessionSettings.view?.isPersonalChat ||
+      sessionSettings.view.usesSsh
+    )
+      return null;
+    const agent = target.activeAgent;
+    const { projectId, bareAgentId } = target.activeAddressing();
+    if (projectId) {
+      const team = target.projectGroups.find(
+        (group) => group.projectId === projectId,
+      );
+      if (!team?.members.some((member) => member.agent_id === bareAgentId))
+        return null;
+    } else if (!agent || agent.__overrideAddress || !isChatAgent(agent))
+      return null;
+    return liveChatAction({
+      agent_id: session.agentId,
+      session_id: session.sessionId,
+      ...(session.historyGeneration
+        ? { generation_id: session.historyGeneration }
+        : {}),
+    });
+  });
   const displayedActivity = $derived(sessionActivity?.[session?.key ?? '']);
   $effect(() => {
     const agent = target.activeAgent;
@@ -754,6 +789,7 @@
           }
         : null}
       actions={workspaceActions}
+      {liveAction}
       {searchOpen}
       searchDisabled={staleGeneration || !session?.sessionId}
       onSearch={panels.toggleSearch}

@@ -171,7 +171,7 @@ export function createSessionSettings(context) {
   // `workingProjectId` is the Agent's default Project; `null` the Workspace.
   let drafts = $state({});
   let draftAccessRead = $state.raw(null);
-  // Session key -> { workingProjectId, projectKnown, overrides, goal, plan, fastMode,
+  // Session key -> { isPersonalChat, workingProjectId, projectKnown, overrides, goal, plan, fastMode,
   // execution? } as last read or written. Missing execution remains unknown
   // until a Session read succeeds; only a successfully read legacy row gets
   // the server default.
@@ -324,6 +324,10 @@ export function createSessionSettings(context) {
       };
     }
     const row = rows[shown.key];
+    const usesSsh = Boolean(
+      row?.sshDirectory ||
+      projectUsesSsh(teamProjectId || row?.workingProjectId),
+    );
     const changes = unsaved[shown.key]?.changes ?? {};
     const stored = row?.overrides ?? {};
     const override = (field) =>
@@ -333,6 +337,8 @@ export function createSessionSettings(context) {
           (field === 'model' ? defaults.model : defaults.thinkingEffort);
     return {
       ...base,
+      isPersonalChat: row?.isPersonalChat === true,
+      usesSsh,
       sshDirectory: row?.sshDirectory ?? null,
       project: teamProject ?? {
         editable: false,
@@ -346,10 +352,7 @@ export function createSessionSettings(context) {
       fastMode: changes.fast_mode ?? row?.fastMode ?? false,
       execution: changes.execution ?? row?.execution ?? null,
       executionLocked:
-        Boolean(
-          row?.sshDirectory ||
-          projectUsesSsh(teamProjectId || row?.workingProjectId),
-        ) ||
+        usesSsh ||
         !row?.execution ||
         isRunActive(context.target.activeSessionState) ||
         (context.target.activeSessionState?.queue?.length ?? 0) > 0,
@@ -523,6 +526,7 @@ export function createSessionSettings(context) {
       rows = {
         ...rows,
         [shown.key]: {
+          isPersonalChat: session.is_personal_chat === true,
           workingProjectId: text(session.working_project_id) || null,
           sshDirectory: session.ssh_directory ?? null,
           projectKnown: true,

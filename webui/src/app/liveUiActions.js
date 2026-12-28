@@ -8,7 +8,7 @@
  * @param {object} deps
  * @param {object} deps.selection App selection state (Agents, Projects, selections).
  * @param {object} deps.navigator The App navigator (`lib/navigation.svelte.js`).
- * @param {(agentId: string, sessionId: string) => any} deps.navigateToSession Opens a Chat Session.
+ * @param {(agentId: string, sessionId: string, subAgent?: boolean, generationId?: string) => any} deps.navigateToSession Opens a Chat Session.
  * @param {() => string} deps.activeView The current view id.
  * @param {(action: () => any) => any} deps.requestTransition Autosave-guarded transition.
  * @param {() => object | null} deps.chatSelection The Session Chat shows.
@@ -49,7 +49,12 @@ export function createLiveUiActions({
     const outcome = requestTransition(() => {
       if (abandoned || !isCurrent()) return false;
       if (view === 'chat' && target.session_id) {
-        return navigateToSession(target.agent_id, target.session_id);
+        return navigateToSession(
+          target.agent_id,
+          target.session_id,
+          false,
+          target.generation_id,
+        );
       }
       if (view === 'agents' && target.agent_id) {
         if (!selection.agents.some((agent) => agent.id === target.agent_id))
@@ -88,8 +93,15 @@ export function createLiveUiActions({
 
   return {
     context,
-    open: ({ view, agent_id, session_id, project_id }, { isCurrent }) =>
-      navigate(view, { agent_id, session_id, project_id }, isCurrent),
+    open: (
+      { view, agent_id, session_id, generation_id, project_id },
+      { isCurrent },
+    ) =>
+      navigate(
+        view,
+        { agent_id, session_id, generation_id, project_id },
+        isCurrent,
+      ),
     terminalView: ({ op, ...args }, { isCurrent }) =>
       terminalView(op, args, isCurrent),
   };

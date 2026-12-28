@@ -14,6 +14,10 @@ describe('Live voice startup', () => {
   it.each([
     [{ configured: false, usable: false, target: null }, 'not_configured'],
     [{ configured: true, usable: false, target: 'x' }, 'not_usable'],
+    [
+      { configured: true, usable: false, reason: 'conversation_unavailable' },
+      'conversation_unavailable',
+    ],
   ])(
     'checks the Live voice binding before asking for the microphone: %j',
     async (status, code) => {
@@ -72,20 +76,23 @@ describe('Live voice startup', () => {
     expect(f.onNotice).not.toHaveBeenCalled();
   });
 
-  it('reports a rejected start and releases media without a call to stop', async () => {
-    const f = liveFixture();
-    f.api.startLiveCall.mockResolvedValue({ error: 'access_denied' });
-    await f.controller.start();
-    expect(f.onNotice).toHaveBeenCalledExactlyOnceWith({
-      code: 'access_denied',
-      severity: 'error',
-    });
-    expect(f.track.stop).toHaveBeenCalledOnce();
-    expect(f.peer.close).toHaveBeenCalledOnce();
-    expect(f.api.openLiveCallSocket).not.toHaveBeenCalled();
-    expect(f.api.stopLiveCall).not.toHaveBeenCalled();
-    expect(f.state.phase).toBe('off');
-  });
+  it.each(['access_denied', 'conversation_unavailable'])(
+    'reports a rejected start (%s) and releases media without a call to stop',
+    async (code) => {
+      const f = liveFixture();
+      f.api.startLiveCall.mockResolvedValue({ error: code });
+      await f.controller.start();
+      expect(f.onNotice).toHaveBeenCalledExactlyOnceWith({
+        code,
+        severity: 'error',
+      });
+      expect(f.track.stop).toHaveBeenCalledOnce();
+      expect(f.peer.close).toHaveBeenCalledOnce();
+      expect(f.api.openLiveCallSocket).not.toHaveBeenCalled();
+      expect(f.api.stopLiveCall).not.toHaveBeenCalled();
+      expect(f.state.phase).toBe('off');
+    },
+  );
 
   it.each([
     [
@@ -442,11 +449,23 @@ describe('Live voice relay media', () => {
       f.peer.emit('connectionstatechange');
     });
 
-    await f.controller.start();
+    const conversation = {
+      agent_id: 'builder@vbot',
+      session_id: 's1',
+      generation_id: 'g1',
+    };
+    const selected = { ...conversation };
+    const starting = f.controller.start(selected);
+    selected.session_id = 's2';
+    await starting;
 
+    expect(f.api.getLiveVoiceStatus.mock.calls).toEqual([
+      [{ conversation }],
+      [{ conversation }],
+    ]);
     expect(f.api.startLiveCall.mock.calls).toEqual([
-      [{ media: 'webrtc', sdp: 'offer-sdp', wakePhrases: [] }],
-      [{ media: 'relay', wakePhrases: [] }],
+      [{ media: 'webrtc', sdp: 'offer-sdp', wakePhrases: [], conversation }],
+      [{ media: 'relay', wakePhrases: [], conversation }],
     ]);
     expect(f.peer.close).toHaveBeenCalledOnce();
     expect(f.track.stop).not.toHaveBeenCalled();
@@ -798,10 +817,25 @@ describe('Live call frames', () => {
       },
     ]);
     expect(f.state.captions[0].seq).toBe(1);
+    const work = {
+      ref: 'work',
+      kind: 'session',
+      agent_id: 'coder',
+      session_id: 'ses_1',
+      generation_id: 'first',
+      label: 'Release',
+    };
+    f.frame({
+      type: 'action',
+      tool: 'live_session',
+      arguments: { action: 'switch' },
+      links: [work, { ...work, ref: 'broken', generation_id: '' }],
+    });
+    expect(f.state.actions.at(-1).links).toEqual([work]);
 
     // The record outlasts the call and starts over with the next one.
     f.frame({ type: 'closed', reason: 'hung_up', usage: null });
-    expect(f.state.actions).toHaveLength(1);
+    expect(f.state.actions).toHaveLength(2);
     expect(f.state.captions).toHaveLength(1);
     await f.goLive();
     expect(f.state.actions).toEqual([]);
@@ -813,20 +847,85 @@ describe('Live call frames', () => {
     await f.goLive();
     const voice = { agent_id: 'live-voice', session_id: 'call-1' };
     f.frame({ type: 'sessions', voice, backend: null });
-    expect(f.state.sessions).toEqual({ voice, backend: null });
+    expect(f.state.sessions).toEqual({ voice, backend: null, work: null });
     // The backend Session follows once its first request created it.
     const backend = { agent_id: 'live-backend', session_id: 'call-2' };
     f.frame({ type: 'sessions', voice, backend });
-    expect(f.state.sessions).toEqual({ voice, backend });
+    expect(f.state.sessions).toEqual({ voice, backend, work: null });
     f.frame({ type: 'sessions', voice: { agent_id: 'live-voice' } });
-    expect(f.state.sessions).toEqual({ voice: null, backend: null });
+    expect(f.state.sessions).toEqual({
+      voice: null,
+      backend: null,
+      work: null,
+    });
 
     // They stay after the call and start over with the next one.
     f.frame({ type: 'sessions', voice, backend });
     f.frame({ type: 'closed', reason: 'hung_up', usage: null });
-    expect(f.state.sessions).toEqual({ voice, backend });
+    expect(f.state.sessions).toEqual({ voice, backend, work: null });
     await f.goLive();
-    expect(f.state.sessions).toEqual({ voice: null, backend: null });
+    expect(f.state.sessions).toEqual({
+      voice: null,
+      backend: null,
+      work: null,
+    });
+  });
+
+  it('pins work to the owner event, including voice switches and late focus responses', async () => {
+    const f = liveFixture();
+    const voice = { agent_id: 'live-voice', session_id: 'call-1' };
+    const work = {
+      agent_id: 'main',
+      session_id: 'one',
+      agent_name: 'Main',
+      title: 'First',
+    };
+    const other = {
+      agent_id: 'builder@vbot',
+      session_id: 'two',
+      generation_id: 'g2',
+    };
+    await f.controller.start();
+    f.frame({ type: 'sessions', voice, work });
+    await f.controller.focus(other);
+    expect(f.api.focusLiveCall).not.toHaveBeenCalled();
+    f.frame({ type: 'state', phase: 'live' });
+    f.frame({ type: 'sessions', voice, backend: null });
+    await f.controller.focus(other);
+    expect(f.api.focusLiveCall).not.toHaveBeenCalled();
+
+    f.frame({ type: 'sessions', voice, work });
+    f.controller.reportContext({ view: 'chat', chat_session: other });
+    expect(f.state.sessions.work).toEqual(work);
+    const pending = deferred();
+    f.api.focusLiveCall.mockReturnValueOnce(pending.promise);
+    const switching = f.controller.focus(other);
+    await f.controller.focus(other);
+    expect(f.api.focusLiveCall).toHaveBeenCalledExactlyOnceWith(
+      'call-1',
+      other,
+    );
+    expect(f.state.sessions.work).toEqual(work);
+    expect(f.state.switching).toBe(true);
+    f.frame({ type: 'sessions', voice, work: other });
+    expect(f.state.sessions.work).toEqual(other);
+    f.frame({ type: 'sessions', voice, work });
+    pending.resolve({ ok: true });
+    await switching;
+    expect(f.state.sessions.work).toEqual(work);
+    expect(f.state.switching).toBe(false);
+
+    f.api.focusLiveCall.mockResolvedValueOnce({
+      error: 'conversation_unavailable',
+    });
+    await f.controller.focus(other);
+    expect(f.onNotice).toHaveBeenCalledExactlyOnceWith({
+      code: 'conversation_unavailable',
+      severity: 'warn',
+    });
+    expect(f.state.sessions.work).toEqual(work);
+    expect(f.state.phase).toBe('live');
+    f.controller.destroy();
   });
 
   it('knows how long the call runs, when the provider ends it and when it idles out', async () => {
