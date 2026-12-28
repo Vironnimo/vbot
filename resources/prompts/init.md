@@ -3,6 +3,8 @@ Please analyze this codebase and create an AGENTS.md file, which will be given t
 What to add:
 1. Commands that will be commonly used, such as how to build, lint, and run tests. Include the necessary commands to develop in this codebase, such as how to run a single test.
 2. High-level code architecture and structure so that future Agents can be productive more quickly. Focus on the "big picture" architecture that requires reading multiple files to understand.
+3. What this project is, in one or two sentences at the top.
+4. How the user wants work done here, from the existing file and this conversation. Never drop such a rule when you rewrite the file.
 
 Usage notes:
 - If there's already an instruction file, improve it. vBot uses the first of these that exists in the Project's root: {main_files}.
