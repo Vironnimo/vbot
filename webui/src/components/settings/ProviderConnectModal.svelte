@@ -33,7 +33,7 @@
   // A Provider list longer than this gets a search field.
   const PROVIDER_SEARCH_THRESHOLD = 6;
   // The server announces how a browser sign-in ended. Asking as well finds the
-  // result when that event was missed, such as after a server restart.
+  // result when that event was missed, such as in a suspended phone tab.
   const OAUTH_CHECK_INTERVAL_MS = 10_000;
 
   let {
