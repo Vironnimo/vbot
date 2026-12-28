@@ -70,6 +70,10 @@ async def test_installations_queue_only_for_shared_resources_and_stop_on_cancel_
         await independent.install()
         await asyncio.wait_for(independent._task, 2)
         unrelated_install.assert_awaited_once()
+        # The second Model checks its own files before it can queue for the shared environment.
+        async with asyncio.timeout(2):
+            while not second._task.done() and second.status()["phase"] == "checking":
+                await asyncio.sleep(0)
         next_install.assert_not_called()
         activities = {activity["target"]: activity for activity in executor.activities()}
         assert activities["local/qwen3-tts-0.6b"]["state"] == "running"
