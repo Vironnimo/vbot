@@ -1,4 +1,4 @@
-"""``/handoff``, ``/learn`` and ``/reflect``: commands that work through internal Runs.
+"""``/handoff``, ``/init``, ``/learn`` and ``/reflect``: commands that work through internal Runs.
 
 The dispatcher runs against recorded collaborators: the Agent resolver, the Session
 and Agent stores, Run admission and the Trigger service. ``/reflect`` goes through
@@ -29,6 +29,7 @@ from core.chat import (
 )
 from core.chat.errors import ChatSessionError
 from core.projects import ResolutionAgentNotFoundError, format_agent_address
+from core.projects.instructions import MAIN_INSTRUCTION_FILES
 from core.prompts.briefs import learn_brief, reflection_brief
 from core.runs import RunKind
 from core.sessions import (
@@ -437,6 +438,62 @@ async def test_handoff_admission_failure_leaves_no_session_or_current_pointer() 
     assert handoff.sessions.created == []
     assert handoff.agents.updates == []
     assert handoff.changes == []
+
+
+# ---------------------------------------------------------------------------
+# /init
+# ---------------------------------------------------------------------------
+
+
+def _init_dispatcher(
+    trigger: _Trigger, *, working_project: str | None, active: bool = False
+) -> CommandDispatcher:
+    sessions = _NewSessions()
+    sessions.working_projects["s1"] = working_project
+    storage = SimpleNamespace(read_prompt_fragment=lambda name: f"[{name}] {{main_files}}\n")
+    return CommandDispatcher(
+        _runs(active=active),
+        sessions=cast(Any, sessions),
+        trigger_service=trigger,
+        storage=storage,
+    )
+
+
+@pytest.mark.parametrize("project_id", [None, "vbot"], ids=["identity-agent", "team-agent"])
+async def test_init_streams_a_visible_run_in_the_project(project_id: str | None) -> None:
+    trigger = _Trigger()
+    dispatcher = _init_dispatcher(trigger, working_project="vbot")
+
+    result = await _execute(
+        dispatcher, "/init we use pnpm", agent_id="builder", session_id="s1", project_id=project_id
+    )
+
+    [run] = trigger.runs
+    assert (run["agent_id"], run["session_id"], run["project_id"]) == ("builder", "s1", project_id)
+    assert run["message"] == "/init we use pnpm"
+    assert run["reply_surface"] == WEBUI
+    # The note names the files vBot loads, in the order it picks them.
+    assert run["context_note"] == f"[init.md] {', '.join(MAIN_INSTRUCTION_FILES)}"
+    assert result.feedback is None
+    assert [command_run.role for command_run in result.runs] == ["primary"]
+
+
+@pytest.mark.parametrize(
+    ("working_project", "active"),
+    [("vbot", True), (None, False)],
+    ids=["run-active", "no-project"],
+)
+async def test_init_is_refused_without_starting_a_run(
+    working_project: str | None, active: bool
+) -> None:
+    trigger = _Trigger()
+    dispatcher = _init_dispatcher(trigger, working_project=working_project, active=active)
+
+    result = await _execute(dispatcher, "/init", agent_id="builder", session_id="s1")
+
+    assert result.feedback is not None
+    assert result.feedback.text.strip()
+    assert trigger.runs == []
 
 
 # ---------------------------------------------------------------------------

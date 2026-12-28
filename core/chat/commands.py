@@ -280,6 +280,15 @@ class CommandDispatcher:
             execution_mode="immediate",
             new_session_mode="session_less",
         ),
+        "init": CommandSpec(
+            "init",
+            "Create or improve the instruction file every agent in this project gets.",
+            argument="optional",
+            argument_hint="optional: what agents here need to know",
+            catalog_result="state_change",
+            execution_mode="serialized",
+            new_session_mode="create_session",
+        ),
         "learn": CommandSpec(
             "learn",
             "Author a reusable skill into your own home from a source (folder, URL, or text).",
@@ -440,6 +449,13 @@ class CommandDispatcher:
             ),
             "goal": self._execute_goal,
             "help": self._execute_help,
+            "init": partial(
+                _command_builtin._execute_init,
+                chat_runs=chat_runs,
+                sessions=sessions,
+                storage=storage,
+                trigger_service=trigger_service,
+            ),
             "learn": partial(
                 _command_builtin._execute_learn,
                 agent_resolver=agent_resolver,

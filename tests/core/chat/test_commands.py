@@ -97,6 +97,7 @@ def test_built_in_commands_declare_their_argument_result_kind_and_new_session_mo
         "goal": ("optional", "state_change", "create_session"),
         "handoff": ("optional", "state_change", "needs_session"),
         "help": ("none", "detail", "session_less"),
+        "init": ("optional", "state_change", "create_session"),
         "learn": ("optional", "state_change", "create_session"),
         "model": ("optional", "state_change", "session_less"),
         "new": ("none", "state_change", "session_less"),

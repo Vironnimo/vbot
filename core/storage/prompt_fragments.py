@@ -37,6 +37,7 @@ PROMPT_FRAGMENT_NAMES = frozenset(
         "compaction-continuation.md",
         "compaction-continuation-manual.md",
         "handoff.md",
+        "init.md",
         # Learning-Run and Librarian brief fragments, composed by ``core/prompts/briefs.py``.
         "learn-intro.md",
         "learn-method.md",

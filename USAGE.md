@@ -901,6 +901,7 @@ Built-in Commands are owned by Chat and work in the WebUI; Channels support the 
 | `/agent` | Show available personal and Project Team Agents |
 | `/agent <address> [task]` | Move the whole Session to another Agent and optionally start a takeover task; unavailable through Channels |
 | `/handoff [agent:<address>] [instruction]` | Create a fresh target Session with an Agent-generated handoff and start the receiving Agent |
+| `/init [hint]` | Let the Agent create or improve the instruction file (`AGENTS.md`) of the Session's Project |
 | `/learn [request]` | Ask an Identity Agent to author or improve a Skill |
 | `/reflect [focus]` | Fork and review an Identity Agent Session through the Reflection policy |
 | `/compact [instruction]` | Manually create a Compaction checkpoint while no Run is active |

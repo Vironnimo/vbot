@@ -36,6 +36,7 @@ from core.projects import (
     format_agent_address,
     parse_agent_address,
 )
+from core.projects.instructions import MAIN_INSTRUCTION_FILES
 from core.prompts.briefs import learn_brief
 from core.runs import ActiveRunError, ChatRunManager, RunAdmissionBlockedError
 from core.sessions import (
@@ -67,6 +68,9 @@ HANDOFF_INSTRUCTION_NOTE = (
     "The user's /handoff message after this note adds an instruction for this handoff. "
     "Follow it while writing, without dropping anything else that genuinely matters."
 )
+
+INIT_FRAGMENT_NAME = "init.md"
+_INIT_MAIN_FILES = "{main_files}"
 
 CHANNEL_SOURCE_META_KEY = "source_channel_id"
 
@@ -293,6 +297,52 @@ async def _execute_handoff(
         runs=(CommandRun(role="follow_up", run=target_run),),
         resource_changes=(change,),
     )
+
+
+async def _execute_init(
+    context: CommandExecutionContext,
+    argument: str | None,
+    *,
+    chat_runs: ChatRunManager,
+    sessions: ChatSessionManager | None,
+    storage: Any | None,
+    trigger_service: Any | None,
+) -> CommandOutcome:
+    sessions = _require_dependency(sessions, "ChatSessionManager")
+    storage = _require_dependency(storage, "StorageManager")
+    trigger_service = _require_dependency(trigger_service, "TriggerService")
+    if (
+        chat_runs.active_run(
+            agent_id=context.agent_id,
+            session_id=context.session_id,
+            project_id=context.project_id,
+        )
+        is not None
+    ):
+        return _notice("init", "/init can start after the current run finishes.")
+    # Only a Project loads the file, so without one the Agent would write it for nobody.
+    binding = await _command_session_io(
+        sessions,
+        "working_project_async",
+        "working_project",
+        SessionAddress(context.project_id, context.agent_id, context.session_id),
+    )
+    if binding.project_id is None:
+        return _notice(
+            "init", "/init needs a project. Start a session in a project and send it there."
+        )
+    fragment = await _COMMAND_WORKERS.run(storage.read_prompt_fragment, INIT_FRAGMENT_NAME)
+    # The Agent looks for the file itself, so an SSH Project needs no remote read here.
+    run = await trigger_service.trigger_run(
+        context.agent_id,
+        context.command_text,
+        session_id=context.session_id,
+        project_id=context.project_id,
+        sender=context.sender,
+        reply_surface=context.reply_surface,
+        context_note=fragment.strip().replace(_INIT_MAIN_FILES, ", ".join(MAIN_INSTRUCTION_FILES)),
+    )
+    return CommandOutcome(command="init", runs=(CommandRun(role="primary", run=run),))
 
 
 async def _execute_learn(
