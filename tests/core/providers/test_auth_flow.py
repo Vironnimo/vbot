@@ -90,6 +90,14 @@ class Completion:
         return self.outcomes[0]
 
 
+async def _flow_result(engine: DeviceFlowEngine, account: Account) -> bool | None:
+    """The recorded result once the notified flow has settled."""
+    async with asyncio.timeout(5):
+        while engine.is_flow_active(account):
+            await asyncio.sleep(0)
+    return engine.flow_succeeded(account)
+
+
 @pytest.fixture
 def store(tmp_path) -> TokenStore:
     return TokenStore(SecretStore(tmp_path))
@@ -306,6 +314,7 @@ async def test_device_flow_polls_until_granted_and_stores_the_account_token(
         session = await engine.connect(Account("provider", "oauth", "work"), config, completion)
         assert await completion.wait() is True
 
+    assert await _flow_result(engine, Account("provider", "oauth", "work")) is True
     assert session == case["session"]
     assert request_body(authorization.calls.last.request) == case["authorization_body"]
     assert [request_body(call.request) for call in polling.calls] == [case["token_body"]] * 2
@@ -602,6 +611,7 @@ async def test_polling_ends_unsuccessfully_without_storing_a_token(
     await engine.connect(Account("provider", "oauth"), config, completion)
 
     assert await completion.wait() is False
+    assert await _flow_result(engine, Account("provider", "oauth")) is False
     assert polling.call_count == len(replies)
     assert poll_waits == []
     assert store.load(Account("provider", "oauth")) is None

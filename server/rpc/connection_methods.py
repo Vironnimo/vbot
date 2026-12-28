@@ -61,6 +61,7 @@ from server.rpc.provider_access import (
     _connection_response,
     _device_flow_active,
     _device_flow_engine,
+    _device_flow_succeeded,
     _oauth_connection,
     _oauth_device_connection,
     _provider_connection,
@@ -842,7 +843,9 @@ async def _oauth_status(
         connected = await _CONNECTION_WORKERS.run(
             token_store.has_valid_token, Account(provider_id, connection.id, account_id)
         )
-        flow_active = _device_flow_active(engine, Account(provider_id, connection.id, account_id))
+        account_key = Account(provider_id, connection.id, account_id)
+        flow_active = _device_flow_active(engine, account_key)
+        flow_succeeded = _device_flow_succeeded(engine, account_key)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
@@ -852,6 +855,7 @@ async def _oauth_status(
         "account": account_id,
         "connected": connected,
         "flow_active": flow_active,
+        "flow_succeeded": flow_succeeded,
     }
 
 

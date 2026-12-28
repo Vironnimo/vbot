@@ -42,6 +42,7 @@ def _public_connection(row: object) -> dict[str, Any]:
         "usable",
         "reachable",
         "flow_active",
+        "flow_succeeded",
         "account",
         "setup_command",
         "setup_url",

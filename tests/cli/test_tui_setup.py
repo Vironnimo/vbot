@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 from contextlib import nullcontext
@@ -10,6 +11,7 @@ from typing import Any, override
 from unittest.mock import AsyncMock
 
 import pytest
+from textual.pilot import Pilot
 from textual.widgets import (
     Button,
     Checkbox,
@@ -30,6 +32,20 @@ from cli.tui.transport import ClientError, TerminalClient
 type JsonObject = dict[str, Any]
 
 
+@pytest.fixture(autouse=True)
+def opened_pages(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Sign-in pages setup opens; no test may start a real browser."""
+    pages: list[str] = []
+
+    def open_page(url: str) -> bool:
+        pages.append(url)
+        return True
+
+    monkeypatch.setattr("cli.tui.setup._open_page", open_page)
+    monkeypatch.setattr("cli.tui.setup.LOGIN_POLL_SECONDS", 0.01)
+    return pages
+
+
 class SetupServer(TerminalClient):
     @override
     def __init__(self, step: str = "provider") -> None:
@@ -45,6 +61,10 @@ class SetupServer(TerminalClient):
         self.extra_providers: list[JsonObject] = []
         self.listed_connections: list[JsonObject] | None = None
         self.connection_type = "api_key"
+        self.held_method = ""
+        self.release = asyncio.Event()
+        # What the running browser sign-in reports: pending, succeeded or failed.
+        self.flow = "pending"
         self.models: list[JsonObject] | None = None
         self.extension_settings = {"disabled": ["kept-off"], "config": {"example": {"a": 1}}}
         self.service: JsonObject = {
@@ -64,6 +84,8 @@ class SetupServer(TerminalClient):
     async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
         params = params or {}
         self.calls.append((method, copy.deepcopy(params)))
+        if method == self.held_method:
+            await self.release.wait()
         if method == self.fail_method:
             raise ClientError("Test refusal", code="test_refusal")
         if method == "setup.get":
@@ -110,10 +132,21 @@ class SetupServer(TerminalClient):
         if method == "provider.connect":
             if self.connection_type == "external":
                 return {"connected": False, "setup_command": "test login"}
-            return {"verification_uri": "https://login.test", "user_code": "TEST"}
+            self.flow = "pending"
+            return {
+                "verification_uri": "https://login.test",
+                "user_code": "TEST",
+                "expires_in": 900,
+            }
         if method == "provider.connection_status":
-            self.connected = True
-            return {"connected": True}
+            if self.connection_type == "external":
+                return {"type": "external", "connected": self.connected, "status": "missing"}
+            self.connected = self.connected or self.flow == "succeeded"
+            return {
+                "connected": self.connected,
+                "flow_active": self.flow == "pending",
+                "flow_succeeded": {"pending": None}.get(self.flow, self.flow == "succeeded"),
+            }
         if method == "provider.set_key":
             return {"connection_id": params["connection_id"]}
         if method == "connection.set_enabled":
@@ -535,20 +568,126 @@ async def test_setup_connects_local_and_login_connections(connection_type: str) 
         await pilot.press("enter")
         app.screen.query_one("#setup-connect", Button).press()
         await pilot.pause()
-        if connection_type != "none":
-            app.screen.query_one("#setup-login-check", Button).press()
+        await _settled(app, pilot)
+        if connection_type == "external":
+            check = app.screen.query_one("#setup-login-check", Button)
+            check.press()
             await pilot.pause()
+            await _settled(app, pilot)
+            assert "Not signed in yet" in _text(app, "#setup-error")
+            server.connected = True
+            check.press()
+            await pilot.pause()
+            await _settled(app, pilot)
+        elif connection_type == "oauth":
+            server.flow = "succeeded"
+            await _settled(app, pilot, "setup-login")
         # The first connection mounts the Model step and moves the footer buttons.
-        await app.workers.wait_for_complete(w for w in app.workers if w.group == "setup-action")
-        await pilot.pause()
+        await _settled(app, pilot)
         assert server.state["step"] == "model"
+        assert _text(app, "#setup-status") == "✓ Test Provider is connected."
         assert not app.screen.query_one("#setup-finish", Button).disabled
         assert await pilot.click("#setup-skip")
         await pilot.pause()
-        await app.workers.wait_for_complete(w for w in app.workers if w.group == "setup-action")
+        await _settled(app, pilot)
     assert server.connected
     assert server.state["status"] == "skipped"
     assert not any(method == "provider.set_key" for method, _ in server.calls)
+
+
+def _text(app: SetupApp, selector: str) -> str:
+    """The text of a line as shown; empty while the line is hidden."""
+    line = app.screen.query_one(selector, Static)
+    return str(line.content) if line.display and line.size.height else ""
+
+
+async def _settled(app: SetupApp, pilot: Pilot[int], group: str = "setup-action") -> None:
+    """Let a pressed button start its worker, then wait for that worker."""
+    await pilot.pause()
+    await app.workers.wait_for_complete(w for w in app.workers if w.group == group)
+    await pilot.pause()
+
+
+async def _choose_provider(app: SetupApp, pilot: Pilot[int]) -> None:
+    choices = app.screen.query_one("#setup-choices", OptionList)
+    choices.focus()
+    choices.highlighted = 0
+    await pilot.press("enter")
+
+
+@pytest.mark.asyncio
+async def test_setup_shows_progress_and_locks_the_form_while_connecting() -> None:
+    server = SetupServer()
+    server.held_method = "provider.set_key"
+    app = SetupApp(server)
+    async with app.run_test(size=(110, 40)) as pilot:
+        await pilot.pause()
+        await _choose_provider(app, pilot)
+        app.screen.query_one("#setup-key", Input).value = "key"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert _text(app, "#setup-status").endswith("Connecting to Test Provider…")
+        assert app.screen.query_one("#setup-body").disabled
+        server.fail_method = "provider.set_key"
+        server.release.set()
+        await _settled(app, pilot)
+        # A failure ends the progress and returns to the key field.
+        assert _text(app, "#setup-status") == ""
+        assert _text(app, "#setup-error") == "Test refusal"
+        assert app.focused is app.screen.query_one("#setup-key", Input)
+    assert [name for name, _ in server.calls].count("provider.set_key") == 1
+
+
+@pytest.mark.asyncio
+async def test_setup_signs_in_again_and_tells_failure_from_success(
+    opened_pages: list[str],
+) -> None:
+    # The Provider still has its previous login, so "connected" says nothing here.
+    server = SetupServer()
+    server.connection_type = "oauth"
+    server.connected = True
+    app = SetupApp(server)
+    async with app.run_test(size=(110, 40)) as pilot:
+        await pilot.pause()
+        await _choose_provider(app, pilot)
+        await pilot.press("enter")
+        await _settled(app, pilot)
+        assert opened_pages == ["https://login.test"]
+        assert app.clipboard == _text(app, "#setup-login-code") == "TEST"
+        assert _text(app, "#setup-status").endswith("Waiting for you to sign in to Test Provider…")
+        assert not app.screen.query("#setup-connect")
+
+        server.flow = "failed"
+        await _settled(app, pilot, "setup-login")
+        assert "did not work" in _text(app, "#setup-error")
+        assert _text(app, "#setup-status") == ""
+
+        await pilot.click("#setup-login-again")
+        await _settled(app, pilot)
+        assert _text(app, "#setup-error") == ""
+        server.flow = "succeeded"
+        await _settled(app, pilot, "setup-login")
+        assert isinstance(app.screen, SetupScreen)
+        assert app.screen.step == "provider"
+        assert _text(app, "#setup-status") == "✓ Test Provider is connected."
+        assert str(app.screen.query_one("#setup-skip", Button).label) == "Done"
+
+
+@pytest.mark.asyncio
+async def test_setup_cancelled_sign_in_returns_to_the_providers() -> None:
+    server = SetupServer()
+    server.connection_type = "oauth"
+    app = SetupApp(server)
+    async with app.run_test(size=(110, 40)) as pilot:
+        await pilot.pause()
+        await _choose_provider(app, pilot)
+        await pilot.press("enter")
+        await _settled(app, pilot)
+        await pilot.press("escape")
+        await _settled(app, pilot)
+        await _settled(app, pilot, "setup-login")
+        assert app.screen.query("#setup-choices")
+        assert _text(app, "#setup-status") == ""
 
 
 @pytest.mark.asyncio
@@ -579,7 +718,7 @@ async def test_setup_loading_failure_remains_visible_and_allows_finish(retry: bo
         await pilot.pause()
         await pilot.click("#setup-next")
         await pilot.pause()
-        assert str(app.screen.query_one("#setup-error", Static).content) == "Test refusal"
+        assert _text(app, "#setup-error") == "Test refusal"
         if retry:
             server.fail_method = ""
             await pilot.click("#setup-retry")
@@ -609,7 +748,7 @@ async def test_setup_rpc_failure_can_retry_and_close_without_claiming_completion
                 "#setup-next" if method == "setup.update" else "#setup-skip", Button
             ).press()
             await pilot.pause()
-        assert str(app.screen.query_one("#setup-error", Static).content) == "Test refusal"
+        assert _text(app, "#setup-error") == "Test refusal"
         app.screen.query_one("#setup-retry", Button).press()
         await pilot.pause()
         assert len([name for name, _ in server.calls if name == method]) == 2

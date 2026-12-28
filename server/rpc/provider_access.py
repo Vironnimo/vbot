@@ -131,6 +131,10 @@ def _device_flow_active(engine: Any, account: Account) -> bool:
     return bool(engine.is_flow_active(account))
 
 
+def _device_flow_succeeded(engine: Any, account: Account) -> bool | None:
+    return None if engine is None else engine.flow_succeeded(account)
+
+
 def _connection_accounts_response(
     credentials: Any,
     provider_id: str,

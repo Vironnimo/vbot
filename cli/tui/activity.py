@@ -18,7 +18,7 @@ from time import monotonic
 from cli.formatting import duration_text
 from cli.tui.state import Conversation, JsonObject
 
-_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 # The picker draws working as a filled dot and waiting as its ring, as the WebUI
 # does; a result counts as unread only once its Session is idle.
 _MARKS = {"working": "● ", "waiting": "○ "}
@@ -103,7 +103,7 @@ class SessionActivity:
             return f"○ Waiting{reasons}{_elapsed(activity.work_started_at)} · F10 stops all"
         if activity is None and not active:
             return ""
-        spinner = _SPINNER[int(monotonic() * 10) % 10]
+        spinner = SPINNER[int(monotonic() * 10) % 10]
         status = str(active.get("status") or "working")
         label = "Working" if status in {"running", "working"} else status.capitalize()
         started = activity.work_started_at if activity is not None else None

@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
+import os
+import sys
+import webbrowser
 from collections.abc import Awaitable, Callable
-from typing import Any, override
+from time import monotonic
+from typing import Any, Literal, override
 
 from textual import on
 from textual.app import App, ComposeResult
@@ -18,6 +23,7 @@ from textual.widgets.option_list import Option
 
 from cli._server_target import ServerInstance
 from cli.provider_management import external_login_lines
+from cli.tui.activity import SPINNER
 from cli.tui.models import model_choices
 from cli.tui.rendering import terminal_text
 from cli.tui.setup_services import ServicePanel
@@ -30,6 +36,9 @@ CORE_STEPS = ("provider", "model")
 CORE_STEP_NAMES = ("Provider", "Model")
 STEPS = ("provider", "model", "components", "services")
 
+#: Seconds between checks whether the user has finished signing in.
+LOGIN_POLL_SECONDS = 2.0
+
 
 def _method_label(connection: JsonObject) -> str:
     kind = connection.get("type")
@@ -38,6 +47,27 @@ def _method_label(connection: JsonObject) -> str:
     if kind == "none":
         return "Local"
     return "Sign in"
+
+
+def _provider_name(connection: JsonObject) -> str:
+    return str(connection.get("provider_name") or connection.get("provider_id") or "Provider")
+
+
+def _open_page(url: str) -> bool:
+    """Open a sign-in page, unless the user sits at another computer than this process."""
+    if not url.startswith(("https://", "http://")):
+        return False
+    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
+        return False
+    # Without a display Python falls back to text browsers, which would take over this terminal.
+    if sys.platform == "linux" and not (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    ):
+        return False
+    try:
+        return webbrowser.open(url)
+    except OSError, webbrowser.Error:
+        return False
 
 
 def _connectable_connections(provider: JsonObject) -> list[JsonObject]:
@@ -115,8 +145,11 @@ class SetupScreen(ModalScreen[bool]):
     SetupScreen #setup-title { height: 1; text-style: bold; color: $accent; }
     SetupScreen #setup-hint { height: auto; margin-bottom: 1; color: $text-muted; }
     SetupScreen #setup-body { height: 1fr; }
-    SetupScreen #setup-error { height: auto; color: $error; }
-    SetupScreen #setup-error:empty { display: none; }
+    SetupScreen #setup-status { height: auto; margin-bottom: 1; text-style: bold; color: $accent; }
+    SetupScreen #setup-status.-success { color: $success; }
+    SetupScreen #setup-status.-warning { color: $warning; }
+    SetupScreen #setup-login-code { height: auto; margin: 0 3; text-style: bold; color: $accent; }
+    SetupScreen #setup-error { height: auto; margin-bottom: 1; color: $error; }
     SetupScreen #setup-actions, SetupScreen #setup-recovery { height: auto; margin-top: 1; }
     SetupScreen Button { margin-right: 1; min-width: 12; }
     SetupScreen Input { margin-bottom: 1; }
@@ -158,6 +191,7 @@ class SetupScreen(ModalScreen[bool]):
         self._finished = False
         self._loaded_step: str | None = None
         self._retry_action: Callable[[], Awaitable[None]] | None = None
+        self._working = ""
 
     @override
     def compose(self) -> ComposeResult:
@@ -169,8 +203,9 @@ class SetupScreen(ModalScreen[bool]):
                 id="setup-hint",
                 markup=False,
             )
-            yield VerticalScroll(id="setup-body")
+            yield Static("", id="setup-status", markup=False)
             yield Static("", id="setup-error", markup=False)
+            yield VerticalScroll(id="setup-body")
             with Horizontal(id="setup-recovery"):
                 yield Button("Retry", id="setup-retry")
                 yield Button("Finish saved choices", id="setup-finish-saved")
@@ -186,9 +221,14 @@ class SetupScreen(ModalScreen[bool]):
                 yield Button("Start chatting", id="setup-finish", variant="primary")
 
     def on_mount(self) -> None:
+        self._set_status("")
+        self._set_error("")
         self.query_one("#setup-recovery", Horizontal).display = False
         self.query_one("#setup-finish-saved", Button).display = False
-        self.run_worker(self._guard(self._initialize), exclusive=True, group="setup-load")
+        self.set_interval(0.1, self._draw_working)
+        self.run_worker(
+            self._guard(self._initialize, working="Loading…"), exclusive=True, group="setup-load"
+        )
 
     async def _initialize(self) -> None:
         if not self._state_loaded:
@@ -199,21 +239,59 @@ class SetupScreen(ModalScreen[bool]):
             self._state_loaded = True
         await self._load_step()
 
-    async def _guard(self, action: Callable[[], Awaitable[None]]) -> None:
+    def _set_status(
+        self, text: str, kind: Literal["working", "success", "warning"] = "working"
+    ) -> None:
+        """Say what setup is doing, or how the last connection attempt ended."""
+        self._working = text if kind == "working" else ""
+        # A worker cancelled while the screen closes still ends its status.
+        for status in self.query("#setup-status").results(Static):
+            status.set_class(kind == "success", "-success")
+            status.set_class(kind == "warning", "-warning")
+            status.update(terminal_text(text))
+            status.display = bool(text)
+        self._draw_working()
+
+    def _set_error(self, text: str) -> None:
+        for error in self.query("#setup-error").results(Static):
+            error.update(terminal_text(text))
+            error.display = bool(text)
+
+    def _draw_working(self) -> None:
+        if self._working:
+            spinner = SPINNER[int(monotonic() * 10) % len(SPINNER)]
+            for status in self.query("#setup-status").results(Static):
+                status.update(terminal_text(f"{spinner} {self._working}"))
+
+    async def _guard(self, action: Callable[[], Awaitable[None]], *, working: str = "") -> None:
+        """Run one operation at a time; ``working`` is shown and locks the form meanwhile."""
         async with self._operation_lock:
             if self._finished:
                 return
+            body = self.query_one("#setup-body", VerticalScroll)
+            focused = self.focused
+            body.disabled = bool(working)
+            self._set_status(working)
             try:
                 self._retry_action = action
-                self.query_one("#setup-error", Static).update("")
+                self._set_error("")
                 await action()
                 self._retry_action = None
                 if self.is_mounted:
                     self.query_one("#setup-recovery", Horizontal).display = False
             except (ClientError, OSError) as error:
                 if self.is_mounted:
-                    self.query_one("#setup-error", Static).update(terminal_text(str(error)))
+                    self._set_status("")
+                    self._set_error(str(error))
                     self.query_one("#setup-recovery", Horizontal).display = True
+            finally:
+                if self.is_mounted:
+                    if self._working == working:
+                        self._set_status("")
+                    if body.disabled:
+                        body.disabled = False
+                        if focused is not None and focused.is_attached and self.focused is None:
+                            focused.focus()
 
     def _update_title_and_actions(self) -> None:
         title = self.query_one("#setup-title", Static)
@@ -232,6 +310,11 @@ class SetupScreen(ModalScreen[bool]):
         next_button = self.query_one("#setup-next", Button)
         finish_button = self.query_one("#setup-finish", Button)
 
+        # Nothing is skipped once setup was finished before or a Provider is connected.
+        done = self.state.get("status") in {"completed", "skipped"} or (
+            self.step == "provider" and self.has_connected_provider
+        )
+        skip_button.label = "Done" if done else "Skip for now"
         if self.step == "provider":
             back_button.display = False
             skip_button.display = True
@@ -270,6 +353,9 @@ class SetupScreen(ModalScreen[bool]):
             finish_button.display = True
             finish_button.label = "Start chatting"
             finish_button.disabled = False
+        # A changed label alone does not resize a Button.
+        for button in (back_button, skip_button, next_button, finish_button):
+            button.refresh(layout=True)
 
     async def _load_step(self) -> None:
         self._loaded_step = None
@@ -341,16 +427,11 @@ class SetupScreen(ModalScreen[bool]):
             OptionList(id="setup-methods", markup=False),
             Static(summary, id="setup-detail", markup=False),
             Input(placeholder="API key (press Enter to connect)", password=True, id="setup-key"),
-            Horizontal(
-                Button("Connect", id="setup-connect"),
-                Button("Check sign-in", id="setup-login-check"),
-                classes="setup-inline",
-            ),
+            Horizontal(Button("Connect", id="setup-connect"), classes="setup-inline"),
         )
         self.query_one("#setup-methods", OptionList).display = False
         self.query_one("#setup-key", Input).display = False
-        self.query_one("#setup-connect", Button).disabled = True
-        self.query_one("#setup-login-check", Button).display = False
+        self.query_one("#setup-connect", Button).display = False
         self._filter("")
         self._update_title_and_actions()
 
@@ -619,18 +700,19 @@ class SetupScreen(ModalScreen[bool]):
 
     def _select_connection(self, value: JsonObject, *, focus_key: bool) -> None:
         self.selected_connection = value
-        self.login = None
+        self._set_status("")
         key = self.query_one("#setup-key", Input)
         key.value = ""
         key.display = value.get("type") == "api_key"
-        self.query_one("#setup-connect", Button).disabled = False
-        self.query_one("#setup-login-check", Button).display = False
+        self.query_one("#setup-connect", Button).display = True
         self.query_one("#setup-detail", Static).update(
             terminal_text(
-                f"{value.get('provider_name') or value.get('provider_id')} · "
+                f"{_provider_name(value)} · "
                 f"{value.get('label') or value['id']} · "
                 + (
-                    "Connected. You can continue or replace its credential."
+                    "Connected. You can continue or replace its API key."
+                    if key.display and _setup_connection_ready(value)
+                    else "Connected. You can continue, or press Connect to connect it again."
                     if _setup_connection_ready(value)
                     else "Connect using the saved API key, or enter a replacement."
                     if key.display and value.get("configured")
@@ -639,6 +721,8 @@ class SetupScreen(ModalScreen[bool]):
                     else "Press Connect to enable this local service."
                     if value.get("type") == "none"
                     else "Press Connect to see the sign-in instructions."
+                    if value.get("type") == "external"
+                    else "Press Connect to sign in with your browser."
                 )
             )
         )
@@ -649,22 +733,41 @@ class SetupScreen(ModalScreen[bool]):
                 self.query_one("#setup-connect", Button).focus()
 
     @on(Input.Submitted, "#setup-key")
-    def key_submitted(self) -> None:
-        self.run_worker(self._guard(self._connect), group="setup-action")
-
     @on(Button.Pressed, "#setup-connect")
-    def connect_pressed(self) -> None:
-        self.run_worker(self._guard(self._connect), group="setup-action")
+    @on(Button.Pressed, "#setup-login-again")
+    def connect_requested(self) -> None:
+        if self.selected_connection is not None:
+            self.run_worker(
+                self._guard(
+                    self._connect,
+                    working=f"Connecting to {_provider_name(self.selected_connection)}…",
+                ),
+                group="setup-action",
+            )
 
-    async def _after_provider_connected(self, provider_id: str, *, had_connected: bool) -> None:
-        self.preferred_provider_id = provider_id
-        with contextlib.suppress(ClientError, OSError):
-            await self.client.rpc("model.refresh_db", {})
+    async def _after_provider_connected(
+        self, connection: JsonObject, *, had_connected: bool, reachable: bool = True
+    ) -> None:
+        name = _provider_name(connection)
+        self.preferred_provider_id = connection["provider_id"]
+        if reachable or not had_connected:
+            self._set_status(
+                f"{name} is {'connected' if reachable else 'enabled'}. Loading its Models…"
+            )
+            with contextlib.suppress(ClientError, OSError):
+                await self.client.rpc("model.refresh_db", {})
         if not had_connected:
             self.state = await self.client.rpc("setup.update", {"step": "model"})
             self.step = "model"
             self._retry_action = self._load_step
         await self._load_step()
+        if reachable:
+            self._set_status(f"✓ {name} is connected.", "success")
+        else:
+            self._set_status(
+                f"{name} is enabled but not running. Start it so its Models can be discovered.",
+                "warning",
+            )
 
     async def _connect(self) -> None:
         row = self.selected_connection
@@ -684,70 +787,197 @@ class SetupScreen(ModalScreen[bool]):
             elif not row.get("configured"):
                 raise ClientError("Enter an API key, or skip setup to configure it later.")
             await self.client.rpc("connection.set_enabled", {**params, "enabled": True})
-            await self._after_provider_connected(row["provider_id"], had_connected=had_connected)
+            await self._after_provider_connected(row, had_connected=had_connected)
         elif kind == "none":
             response = await self.client.rpc("connection.set_enabled", {**params, "enabled": True})
-            if response.get("reachable") is False and had_connected:
-                await self._load_step()
-                if self.is_mounted:
-                    self.query_one("#setup-detail", Static).update(
-                        "Connection enabled. "
-                        "Start the local service so its Models can be discovered."
-                    )
-                return
-            await self._after_provider_connected(row["provider_id"], had_connected=had_connected)
+            await self._after_provider_connected(
+                row, had_connected=had_connected, reachable=response.get("reachable") is not False
+            )
         else:
             response = await self.client.rpc("provider.connect", params)
-            self.login = {
-                **params,
-                "_had_connected": had_connected,
-                "_status": response.get("status"),
-            }
             if response.get("connected"):
-                await self._after_provider_connected(
-                    row["provider_id"], had_connected=had_connected
-                )
+                await self._after_provider_connected(row, had_connected=had_connected)
                 return
-            if response.get("verification_uri"):
-                text = (
-                    f"Open {response['verification_uri']}\n"
-                    f"Code: {response.get('user_code', '')}\nThen check sign-in."
-                )
-            elif kind == "external":
-                text = "\n".join(external_login_lines({**row, **response}))
+            self.login = {
+                "connection": row,
+                "params": params,
+                "had_connected": had_connected,
+                "status": response.get("status"),
+                "url": str(response.get("verification_uri") or ""),
+                "code": str(response.get("user_code") or ""),
+            }
+            if kind == "external":
+                await self._show_external_login({**row, **response})
             else:
-                text = str(response.get("message") or "Check the Provider's sign-in status.")
-            self.query_one("#setup-detail", Static).update(terminal_text(text))
-            self.query_one("#setup-login-check", Button).display = True
+                await self._show_browser_login(self.login, response.get("expires_in"))
+            # The sign-in ends by itself or with Cancel; until then only leaving setup remains.
+            self.query_one("#setup-next", Button).display = False
+            skip = self.query_one("#setup-skip", Button)
+            skip.label = "Skip for now"
+            skip.refresh(layout=True)
+
+    async def _show_external_login(self, response: JsonObject) -> None:
+        body = self.query_one("#setup-body", VerticalScroll)
+        await body.remove_children()
+        await body.mount(
+            Static(
+                terminal_text("\n".join(external_login_lines(response))),
+                id="setup-detail",
+                markup=False,
+            ),
+            Horizontal(
+                Button("Check sign-in", id="setup-login-check", variant="primary"),
+                Button("Cancel", id="setup-login-cancel"),
+                classes="setup-inline",
+            ),
+        )
+
+    async def _show_browser_login(self, login: JsonObject, expires_in: Any) -> None:
+        """Replace the Provider list with the sign-in, which completes by itself."""
+        name = _provider_name(login["connection"])
+        self.app.copy_to_clipboard(login["code"])
+        opened = await self.run_worker(
+            functools.partial(_open_page, login["url"]), thread=True, group="setup-browser"
+        ).wait()
+        validity = (
+            f" The code is valid for {max(1, round(expires_in / 60))} minutes."
+            if isinstance(expires_in, (int, float)) and expires_in > 0
+            else ""
+        )
+        body = self.query_one("#setup-body", VerticalScroll)
+        await body.remove_children()
+        await body.mount(
+            Static(
+                terminal_text(
+                    f"Sign in to {name}\n\n"
+                    + (
+                        "1. Your browser opens this page:\n"
+                        if opened
+                        else "1. Open this page in a browser:\n"
+                    )
+                    + f"   {login['url']}\n"
+                    "2. Enter this code there. It is already copied:"
+                ),
+                markup=False,
+                classes="setup-login-open",
+            ),
+            Static(
+                terminal_text(login["code"]),
+                id="setup-login-code",
+                markup=False,
+                classes="setup-login-open",
+            ),
+            Static(
+                f"Setup continues by itself once you have signed in.{validity}",
+                markup=False,
+                classes="setup-detail setup-login-open",
+            ),
+            Horizontal(
+                Button("Try again", id="setup-login-again", variant="primary"),
+                Button("Open page again", id="setup-login-page", classes="setup-login-open"),
+                Button("Copy code", id="setup-login-copy", classes="setup-login-open"),
+                Button("Cancel", id="setup-login-cancel"),
+                classes="setup-inline",
+            ),
+        )
+        self.query_one("#setup-login-again", Button).display = False
+        self.query_one("#setup-login-page", Button).display = opened
+        self._set_status(f"Waiting for you to sign in to {name}…")
+        self.run_worker(self._await_login(login), group="setup-login", exclusive=True)
+
+    async def _await_login(self, login: JsonObject) -> None:
+        name = _provider_name(login["connection"])
+        while True:
+            await asyncio.sleep(LOGIN_POLL_SECONDS)
+            # Cancelling, moving on or another attempt replaces the login.
+            if self.login is not login:
+                return
+            waiting = f"Waiting for you to sign in to {name}…"
+            try:
+                result = await self.client.rpc("provider.connection_status", login["params"])
+            except ClientError as error:
+                if error.state == "responded":
+                    self._login_failed(login, str(error))
+                    return
+                result = {"flow_active": True}
+                waiting = "The server does not answer. Trying again…"
+            if not result.get("flow_active"):
+                break
+            if self.login is login and not self._operation_lock.locked():
+                self._set_status(waiting)
+        # A sign-in that replaces an earlier one leaves "connected" true even when it fails.
+        # A remote server of an older version does not report the flow's own result.
+        if result.get("connected") and (
+            result.get("flow_succeeded", True) or not _setup_connection_ready(login["connection"])
+        ):
+            await self._guard(
+                functools.partial(self._complete_login, login), working=f"{name} is connected…"
+            )
+        else:
+            self._login_failed(
+                login,
+                "The sign-in did not work: the code expired, was declined, or the Provider "
+                "refused it. Try again to get a new code.",
+            )
+
+    def _login_failed(self, login: JsonObject, message: str) -> None:
+        if self.login is not login or not self.is_mounted:
+            return
+        self.login = None
+        self._set_status("")
+        self._set_error(message)
+        for widget in self.query(".setup-login-open"):
+            widget.display = False
+        again = self.query_one("#setup-login-again", Button)
+        again.display = True
+        again.focus()
+
+    async def _complete_login(self, login: JsonObject) -> None:
+        if self.login is login:
+            await self._after_provider_connected(
+                login["connection"], had_connected=login["had_connected"]
+            )
+
+    @on(Button.Pressed, "#setup-login-page")
+    def login_page_pressed(self) -> None:
+        if self.login:
+            self.run_worker(
+                functools.partial(_open_page, self.login["url"]), thread=True, group="setup-browser"
+            )
+
+    @on(Button.Pressed, "#setup-login-copy")
+    def login_copy_pressed(self) -> None:
+        if self.login:
+            self.app.copy_to_clipboard(self.login["code"])
+            self.notify("Code copied")
+
+    @on(Button.Pressed, "#setup-login-cancel")
+    def cancel_login(self) -> None:
+        self.login = None
+        self.run_worker(self._guard(self._load_step), group="setup-action")
 
     @on(Button.Pressed, "#setup-login-check")
     def login_check_pressed(self) -> None:
-        self.run_worker(self._guard(self._check_login), group="setup-action")
+        self.run_worker(
+            self._guard(self._check_login, working="Checking the sign-in…"), group="setup-action"
+        )
 
     async def _check_login(self) -> None:
-        if self.login:
-            had_connected = bool(self.login.get("_had_connected", self.has_connected_provider))
-            rpc_params = {
-                "provider_id": self.login["provider_id"],
-                "connection_id": self.login["connection_id"],
-            }
-            if self.login.get("_status") == "auth_rejected":
-                rpc_params["recheck_rejected"] = True
-            result = await self.client.rpc("provider.connection_status", rpc_params)
-            self.login["_status"] = result.get("status")
-            if result.get("connected"):
-                self.query_one("#setup-login-check", Button).display = False
-                await self._after_provider_connected(
-                    rpc_params["provider_id"], had_connected=had_connected
-                )
-            elif result.get("type") == "external":
-                self.query_one("#setup-detail", Static).update(
-                    terminal_text("\n".join(external_login_lines(result)))
-                )
-            else:
-                self.query_one("#setup-error", Static).update(
-                    "Sign-in is not complete. Follow the instructions above, then check again."
-                )
+        login = self.login
+        if login is None:
+            return
+        params = dict(login["params"])
+        if login["status"] == "auth_rejected":
+            params["recheck_rejected"] = True
+        result = await self.client.rpc("provider.connection_status", params)
+        login["status"] = result.get("status")
+        if result.get("connected"):
+            await self._complete_login(login)
+            return
+        self.query_one("#setup-detail", Static).update(
+            terminal_text("\n".join(external_login_lines(result)))
+        )
+        self._set_error("Not signed in yet. Follow the instructions above, then check again.")
 
     async def _save_step(self, *, save_model: bool = True) -> None:
         if self._loaded_step != self.step:
@@ -804,6 +1034,9 @@ class SetupScreen(ModalScreen[bool]):
                 return
         except Exception:
             pass
+        if self.query("#setup-login-cancel"):
+            self.cancel_login()
+            return
         if self.step == "provider":
             try:
                 key = self.query_one("#setup-key", Input)

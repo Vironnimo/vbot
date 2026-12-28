@@ -33,6 +33,7 @@ _CONNECTION = {"provider_id": "github-copilot", "connection_id": "github-copilot
 class StubDeviceFlowEngine:
     def __init__(self) -> None:
         self.started: list[tuple[str, str, OAuthConfig, str]] = []
+        self.results: dict[Account, bool] = {}
         self.completions: list[Any] = []
         self.cancelled: list[tuple[str, str, str]] = []
         self.active: set[tuple[str, str, str]] = set()
@@ -61,6 +62,9 @@ class StubDeviceFlowEngine:
 
     def is_flow_active(self, account: Account) -> bool:
         return (account.provider_id, account.local_connection_id, account.account_id) in self.active
+
+    def flow_succeeded(self, account: Account) -> bool | None:
+        return None if self.is_flow_active(account) else self.results.get(account)
 
     async def cancel_flow_and_wait(self, account: Account) -> None:
         self.cancel_flow(account)
@@ -212,6 +216,7 @@ async def test_provider_connection_status_reports_per_account_state(tmp_path: Pa
         Account("github-copilot", "oauth", "work"), OAuthToken(access_token="work-token")
     )
     state.device_flow_engine.active.add(("github-copilot", "oauth", "work"))
+    state.device_flow_engine.results[Account("github-copilot", "oauth")] = False
 
     work = await rpc_result(state, "provider.connection_status", **_CONNECTION, account="work")
     default = await rpc_result(state, "provider.connection_status", **_CONNECTION)
@@ -222,6 +227,7 @@ async def test_provider_connection_status_reports_per_account_state(tmp_path: Pa
         "account": "work",
         "connected": True,
         "flow_active": True,
+        "flow_succeeded": None,
     }
     assert default == {
         "provider_id": "github-copilot",
@@ -229,6 +235,7 @@ async def test_provider_connection_status_reports_per_account_state(tmp_path: Pa
         "account": "default",
         "connected": False,
         "flow_active": False,
+        "flow_succeeded": False,
     }
 
 

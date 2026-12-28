@@ -98,6 +98,7 @@ class DeviceFlowEngine:
         self._closed = False
         self._flow_locks: dict[Account, asyncio.Lock] = {}
         self._flow_epochs: dict[Account, int] = {}
+        self._flow_results: dict[Account, bool] = {}
         self._minimax_code_verifiers: dict[tuple[Account, str], str] = {}
 
     async def connect(
@@ -184,6 +185,13 @@ class DeviceFlowEngine:
         authorization = self._active_authorizations.get(key)
         return (task is not None and not task.done()) or authorization is not None
 
+    def flow_succeeded(self, account: Account) -> bool | None:
+        """How this Account's latest flow ended; ``None`` while pending or after cancellation.
+
+        A stored token cannot answer this: signing in again starts with the previous one.
+        """
+        return None if self.is_flow_active(account) else self._flow_results.get(account)
+
     async def _request_device_session(
         self,
         account: Account,
@@ -235,10 +243,13 @@ class DeviceFlowEngine:
     ) -> None:
         """Poll for Device Flow completion, store the token, and notify the caller."""
 
+        epoch = self._flow_epochs.get(account)
+        succeeded = False
         try:
             await self._poll_until_complete(
                 account, oauth_config, device_code, interval, expires_in, user_code
             )
+            succeeded = True
         except asyncio.CancelledError:
             raise
         except DeviceFlowTerminalError as error:
@@ -273,6 +284,9 @@ class DeviceFlowEngine:
             )
             await self._notify_complete(on_complete, success=True)
         finally:
+            # A cancelled or replaced flow has no result of its own.
+            if self._flow_epochs.get(account) == epoch:
+                self._flow_results[account] = succeeded
             self._minimax_code_verifiers.pop(
                 (account, user_code),
                 None,
@@ -312,6 +326,7 @@ class DeviceFlowEngine:
         """Cancel authorization and polling for the provider connection account."""
         key = account
         self._flow_epochs[key] = self._flow_epochs.get(key, 0) + 1
+        self._flow_results.pop(key, None)
 
         authorization = self._active_authorizations.pop(account, None)
         if authorization is not None and not authorization.done():
