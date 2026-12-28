@@ -64,6 +64,7 @@ from core.settings._rules import (
     is_archive_retention_days,
     is_valid_agent_id,
     is_valid_project_id,
+    live_assistant_field_error,
     validate_temperature,
     validate_thinking_effort,
     validate_timezone_name,
@@ -157,6 +158,15 @@ def parse_settings_update(params: Mapping[str, Any]) -> JsonObject:
 
     if "local_models" in params:
         parsed_update["local_models"] = _parse_local_models_update(params["local_models"])
+
+    if "live_assistant" in params:
+        live_assistant = params["live_assistant"]
+        if not isinstance(live_assistant, dict):
+            raise SettingsValidationError("params.live_assistant must be an object")
+        for field, value in live_assistant.items():
+            if reason := live_assistant_field_error(field, value):
+                raise SettingsValidationError(f"params.live_assistant.{field} {reason}")
+        parsed_update["live_assistant"] = dict(live_assistant)
 
     if "session_titles" in params:
         parsed_update["session_titles"] = _parse_session_titles_update(params["session_titles"])

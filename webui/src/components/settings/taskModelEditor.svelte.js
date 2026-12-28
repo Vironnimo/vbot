@@ -49,6 +49,8 @@ const EMPTY_BINDING = Object.freeze({ target: '', options: {} });
  * @param {object} params
  * @param {string[] | null} params.taskTypes - The task types this placement
  *   owns; null owns every Task Model row.
+ * @param {() => string[]} [params.getHiddenOptions] - Options overridden by
+ *   this placement. Preserve them even when resetting the other options.
  * @param {() => object} params.getSettings - The current Settings prop.
  * @param {() => boolean} params.isActive - Whether the editor is visible.
  * @param {() => number} params.getModelsRefreshToken - Bumps when Models or
@@ -58,6 +60,7 @@ const EMPTY_BINDING = Object.freeze({ target: '', options: {} });
  */
 export function createTaskModelEditor({
   taskTypes,
+  getHiddenOptions = () => [],
   getSettings,
   isActive,
   getModelsRefreshToken,
@@ -531,7 +534,13 @@ export function createTaskModelEditor({
   }
 
   function resetOptions(taskType) {
-    writeBinding(taskType, { ...binding(taskType), options: {} });
+    const current = binding(taskType);
+    const options = Object.fromEntries(
+      Object.entries(current.options).filter(([name]) =>
+        getHiddenOptions().includes(name),
+      ),
+    );
+    writeBinding(taskType, { ...current, options });
     delete optionDrafts[taskType];
     onError('');
     markEdit();
@@ -679,7 +688,9 @@ export function createTaskModelEditor({
       ? fields.map(localFieldPresentation)
       : fields;
     return presented.filter(
-      (field) => !isOptionFieldHidden(field, fields, binding(taskType).options),
+      (field) =>
+        !getHiddenOptions().includes(field.name) &&
+        !isOptionFieldHidden(field, fields, binding(taskType).options),
     );
   }
 
@@ -708,7 +719,9 @@ export function createTaskModelEditor({
 
   function canReset(taskType) {
     return (
-      Object.keys(binding(taskType).options).length > 0 ||
+      Object.keys(binding(taskType).options).some(
+        (name) => !getHiddenOptions().includes(name),
+      ) ||
       Object.values(optionDrafts[taskType] ?? {}).some((draft) => draft.error)
     );
   }

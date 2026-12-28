@@ -30,6 +30,8 @@ from core.settings._path_types import (
 from core.settings._rules import (
     DEFAULT_APPEARANCE_CHAT_WIDTH,
     DEFAULT_APPEARANCE_CHAT_WORKING_MODE,
+    LIVE_ASSISTANT_DEFAULTS,
+    LIVE_SESSION_MODES,
     MAX_ARCHIVE_RETENTION_DAYS,
     MAX_LIBRARIAN_DAYS,
     MAX_TRACE_LIMIT,
@@ -459,6 +461,20 @@ _DEFINITIONS: tuple[SettingDefinition, ...] = (
         default=DEBUG_SETTING_DEFAULTS["speech_recording_limit"],
         minimum=1,
         maximum=MAX_TRACE_LIMIT,
+    ),
+    _static(
+        "live_assistant.agent_id",
+        "string",
+        "Agent for global Live calls. Leave empty to clear the selection.",
+        default=LIVE_ASSISTANT_DEFAULTS["agent_id"],
+    ),
+    _static(
+        "live_assistant.session_mode",
+        "string",
+        "Work Session for global Live calls. Reuse a dedicated Session, use the active "
+        "Session, or start a new one per call.",
+        default=LIVE_ASSISTANT_DEFAULTS["session_mode"],
+        allowed_values=LIVE_SESSION_MODES,
     ),
     _static(
         "session_titles.enabled",

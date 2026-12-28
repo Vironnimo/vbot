@@ -26,8 +26,9 @@
     modelsRefreshToken = 0,
     taskTypes = null,
     showTaskLabels = true,
+    hiddenOptions = [],
     active = true,
-    // More rows of the same topic after the task rows, inside the group.
+    // More rows in the group can follow the draft's targets and options.
     children,
     // Replaces the save state; receives `{saving, pending, save}` of this
     // editor so a panel that saves more can show one state for all of it.
@@ -62,6 +63,7 @@
 
   const editor = createTaskModelEditor({
     taskTypes: untrack(() => taskTypes),
+    getHiddenOptions: () => hiddenOptions,
     getSettings: () => settings,
     isActive: () => active,
     getModelsRefreshToken: () => modelsRefreshToken,
@@ -298,7 +300,7 @@
       </div>
     {/if}
   {/each}
-  {@render children?.()}
+  {@render children?.(editor)}
 </div>
 
 {#if showSpeechMemory}

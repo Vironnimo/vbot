@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Collection, Mapping
-from contextlib import suppress
+from collections.abc import AsyncIterator, Collection, Mapping
+from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -47,6 +47,7 @@ from server.events import (
     RESOURCE_KIND_SKILLS,
 )
 from server.rpc._mutations import serialized_mutation, serialized_read
+from server.rpc.agent_refs import _agent_reference_lock
 from server.rpc.connection_methods import custom_provider_items
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
@@ -148,6 +149,27 @@ async def _get_setting_path(state: Any, params: JsonObject) -> JsonObject:
         raise _map_expected_error(exc) from exc
 
 
+@asynccontextmanager
+async def _live_assistant_selection(state: Any, agent_id: str | None) -> AsyncIterator[None]:
+    """Keep selection and persistence together against an Agent rename or deletion."""
+    if not agent_id:
+        yield
+        return
+    async with _agent_reference_lock(state):
+        agent = await SETTINGS_RPC_WORKERS.run(state.runtime.agents.find, agent_id)
+        if (
+            agent is None
+            or agent.builtin is not None
+            or agent.placement is not None
+            or agent.extension_owner is not None
+        ):
+            raise RpcError(
+                RPC_ERROR_INVALID_REQUEST,
+                "live_assistant.agent_id must name an existing user-owned Chat Agent",
+            )
+        yield
+
+
 async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("settings.patch"), "settings.patch")
     try:
@@ -186,12 +208,23 @@ async def _patch_setting_paths(state: Any, params: JsonObject) -> JsonObject:
             operation.resolved.path.values == ("defaults", "agent", "permission_rules")
             for operation in operations
         )
-        previous, saved, changed_paths = await SETTINGS_RPC_WORKERS.run(
-            storage.patch_settings,
-            operations,
-            validate_candidate=validate_candidate,
-            before_write=partial(_preserve_shared_access, state.runtime) if edits_access else None,
+        agent_id = next(
+            (
+                op.value
+                for op in operations
+                if op.resolved.path.values == ("live_assistant", "agent_id")
+            ),
+            None,
         )
+        async with _live_assistant_selection(state, agent_id):
+            previous, saved, changed_paths = await SETTINGS_RPC_WORKERS.run(
+                storage.patch_settings,
+                operations,
+                validate_candidate=validate_candidate,
+                before_write=partial(_preserve_shared_access, state.runtime)
+                if edits_access
+                else None,
+            )
         operational = [path for path in changed_paths if not path.startswith("appearance.")]
         if operational:
             _LOGGER.info("Settings paths updated (paths=%s)", ",".join(operational))
@@ -277,12 +310,16 @@ async def _update_settings(state: Any, params: JsonObject) -> JsonObject:
 
     try:
         edits_access = "permission_rules" in settings_update.get("defaults", {}).get("agent", {})
-        await SETTINGS_RPC_WORKERS.run(
-            storage.update_settings_sections,
-            settings_update,
-            base=base,
-            before_write=partial(_preserve_shared_access, state.runtime) if edits_access else None,
-        )
+        agent_id = settings_update.get("live_assistant", {}).get("agent_id")
+        async with _live_assistant_selection(state, agent_id):
+            await SETTINGS_RPC_WORKERS.run(
+                storage.update_settings_sections,
+                settings_update,
+                base=base,
+                before_write=partial(_preserve_shared_access, state.runtime)
+                if edits_access
+                else None,
+            )
         saved_settings = await SETTINGS_RPC_WORKERS.run(storage.load_settings)
         changed_paths = await SETTINGS_RPC_WORKERS.run(
             _changed_section_paths, previous_settings, saved_settings, settings_update.keys()
@@ -807,6 +844,7 @@ def _settings_response_payload(state: Any, *, include_timezones: bool) -> JsonOb
             if key != "upload_max_size_bytes"
         },
         "model_tasks": effective["model_tasks"],
+        "live_assistant": effective["live_assistant"],
         "session_titles": effective["session_titles"],
         "notifications": effective["notifications"],
         "local_models": effective["local_models"],

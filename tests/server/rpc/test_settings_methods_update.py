@@ -69,6 +69,53 @@ def _stored_state(tmp_path: Path) -> SimpleNamespace:
 
 
 @pytest.mark.asyncio
+async def test_global_live_selection_uses_public_agent_and_session_settings(tmp_path: Path) -> None:
+    state = _stored_state(tmp_path)
+    storage = state.runtime.storage
+    initial = {"agent_id": "", "session_mode": "fixed"}
+    assert storage.load_live_assistant_settings() == initial
+    selected = await rpc_result(
+        state,
+        "settings.update",
+        live_assistant={"agent_id": "coder"},
+        base={"live_assistant": initial},
+    )
+    assert selected["live_assistant"] == {"agent_id": "coder", "session_mode": "fixed"}
+    saved = await rpc_result(
+        state,
+        "settings.update",
+        live_assistant={"session_mode": "active"},
+        base={"live_assistant": selected["live_assistant"]},
+    )
+    assert saved["live_assistant"] == {"agent_id": "coder", "session_mode": "active"}
+    await rpc_result(state, "settings.patch", **_patch(_set("live_assistant.session_mode", "new")))
+    assert storage.load_live_assistant_settings() == {"agent_id": "coder", "session_mode": "new"}
+    await rpc_result(state, "settings.patch", **_patch(_unset("live_assistant.agent_id")))
+    assert storage.load_live_assistant_settings() == {"agent_id": "", "session_mode": "new"}
+
+
+@pytest.mark.asyncio
+async def test_global_live_selection_refuses_invalid_settings_atomically(tmp_path: Path) -> None:
+    state = _stored_state(tmp_path)
+    state.runtime.agents.create("librarian", builtin="librarian")
+    state.runtime.agents.create("extension", extension_owner="example")
+    state.runtime.agents.create("assistant", placement=SimpleNamespace(kind="helper"))
+    for key, value in (
+        ("agent_id", "missing"),
+        ("agent_id", "librarian"),
+        ("agent_id", "extension"),
+        ("agent_id", "assistant"),
+        ("session_mode", "invalid"),
+    ):
+        section = await rpc_error(state, "settings.update", live_assistant={key: value})
+        patch = await rpc_error(
+            state, "settings.patch", **_patch(_set(f"live_assistant.{key}", value))
+        )
+        assert section["code"] == patch["code"] == "invalid_request"
+    assert "live_assistant" not in state.runtime.storage.load_settings()
+
+
+@pytest.mark.asyncio
 async def test_shared_layout_is_exposed_and_updated_through_public_settings(tmp_path: Path) -> None:
     state = _stored_state(tmp_path)
     layout = {"future.surface": {"hidden": ["future:item"], "future_field": {"keep": True}}}

@@ -76,6 +76,7 @@ from core.settings._raw_sections import (
     _validate_directory_list,
     _validate_extensions,
     _validate_librarian,
+    _validate_live_assistant,
     _validate_local_models,
     _validate_model_favorites,
     _validate_model_tasks,
@@ -587,6 +588,8 @@ def _raw_diagnostics(data: JsonObject) -> list[JsonDiagnostic]:
     _validate_librarian(diagnostics, data.get("librarian"))
     _validate_local_models(diagnostics, data.get("local_models"))
     _validate_providers(diagnostics, data.get("providers"))
+    if "live_assistant" in data:
+        _validate_live_assistant(diagnostics, data["live_assistant"])
     _validate_session_titles(diagnostics, data.get("session_titles"))
     _validate_notifications(diagnostics, data.get("notifications"))
     return diagnostics

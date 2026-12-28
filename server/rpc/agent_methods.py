@@ -52,6 +52,7 @@ from server.events import (
     RESOURCE_KIND_CRON,
     RESOURCE_KIND_NEW_TOOLS,
     RESOURCE_KIND_SESSIONS,
+    RESOURCE_KIND_SETTINGS,
 )
 from server.rpc._permission_profiles import (
     check_reviewed_rules,
@@ -572,6 +573,8 @@ async def _rename_agent(state: Any, params: JsonObject) -> JsonObject:
     rename_scope = {"old_agent_id": agent_id, "new_agent_id": new_agent_id}
     publish_resource_changed(state, RESOURCE_KIND_AGENTS, scope=rename_scope)
     publish_resource_changed(state, RESOURCE_KIND_SESSIONS, scope=rename_scope)
+    if result.live_assistant_updated:
+        publish_resource_changed(state, RESOURCE_KIND_SETTINGS)
     if result.channel_ids:
         publish_resource_changed(state, RESOURCE_KIND_CHANNELS)
     if result.automation_ids:

@@ -13,6 +13,7 @@ from core.model_tasks.constants import (
     SUPPORTED_TRANSCRIPTION_AUDIO_SAMPLE_RATES,
 )
 from core.search_config import FIRST_PARTY_WEB_SEARCH_PROVIDERS
+from core.settings._rules import LIVE_SESSION_MODES
 from core.settings.agent_defaults import AGENT_DEFAULT_FIELDS
 from core.settings.settings import NOTIFICATION_FIELDS, SUBAGENT_SETTING_FIELDS
 
@@ -232,6 +233,7 @@ SETTINGS_SECTIONS: JsonObject = {
     "local_models": obj(
         {"context_windows": obj(additional=nullable(integer(1)))}, ("context_windows",)
     ),
+    "live_assistant": obj({"agent_id": string(), "session_mode": enum(*LIVE_SESSION_MODES)}),
     "session_titles": obj({"enabled": boolean(), "model": string()}, ("enabled",)),
     "speech": obj(
         {

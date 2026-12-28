@@ -1,20 +1,33 @@
 <script>
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
 
   import AgentModelSettings from '../agents/AgentModelSettings.svelte';
   import DesktopLiveVoiceShortcut from './DesktopLiveVoiceShortcut.svelte';
+  import Dropdown from '../Dropdown.svelte';
   import { formatSkillTime } from '../skills/skillRecords.js';
   import ToolAccessEditor from '../tools/ToolAccessEditor.svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
   import SaveStatus from '../ui/SaveStatus.svelte';
+  import SegmentedControl from '../ui/SegmentedControl.svelte';
   import SettingsSpecializedModelsPanel from './SettingsSpecializedModelsPanel.svelte';
   import { createBuiltinAgentEditor } from './builtinAgentEditor.svelte.js';
-  import { listSessions, listTools } from '$lib/api.js';
+  import { isChatAgent } from '$lib/agentPlacement.js';
+  import {
+    getSettings,
+    listSessions,
+    listTools,
+    updateSettings,
+  } from '$lib/api.js';
+  import {
+    createAutosaveParticipant,
+    useAutosaveContext,
+  } from '$lib/autosave.js';
   import { t } from '$lib/i18n.js';
   import { createModelCatalog } from '$lib/modelCatalog.svelte.js';
   import { modelSelectionParts } from '$lib/modelSelection.js';
+  import { createSettingsEditorDraft } from '$lib/settingsEditorDraft.svelte.js';
   import {
     LIVE_BACKEND_AGENT_ID,
     LIVE_VOICE_AGENT_ID,
@@ -25,19 +38,12 @@
     toolCatalogForEditor,
   } from '$lib/toolAccess.js';
 
-  // Live voice as one group: the `live_voice` Task Model binding (the voice
-  // model and its options, among them who answers its requests), the
-  // Desktop's global shortcut where the Desktop offers it, the Tools of the
-  // built-in voice Agent, the Agent for requests (the Model and Tools of the
-  // built-in vBot backend Agent; both Agents save with `agent.update`), and
-  // the recent calls, each opening its voice recording and, when used, its
-  // backend Session.
-
   const noop = () => {};
   const CALL_LIMIT = 10;
 
   let {
     settings = null,
+    agents = [],
     active = true,
     onCommit = noop,
     onError = noop,
@@ -48,6 +54,89 @@
     agentsRefreshToken = 0,
     sessionsRefreshToken = 0,
   } = $props();
+
+  function assistantSettings(raw) {
+    return {
+      agent_id: raw?.live_assistant?.agent_id ?? '',
+      session_mode: raw?.live_assistant?.session_mode ?? 'fixed',
+    };
+  }
+
+  let assistant = $state.raw(untrack(() => assistantSettings(settings)));
+  let assistantSaving = $state(false);
+  let chatAgents = $derived(
+    agents.filter(
+      (agent) => !agent.builtin && !agent.extension_owner && isChatAgent(agent),
+    ),
+  );
+  let available = $derived(
+    chatAgents.some(({ id }) => id === assistant.agent_id),
+  );
+  let agentOptions = $derived([
+    { value: '', label: t('settings.liveVoice.noAssistant') },
+    ...chatAgents.map(({ id, name }) => ({
+      value: id,
+      label: name || id,
+      secondaryLabel: name && name !== id ? id : '',
+    })),
+    ...(assistant.agent_id && !available
+      ? [
+          {
+            value: assistant.agent_id,
+            label: t('settings.liveVoice.agentMissing', {
+              id: assistant.agent_id,
+            }),
+            disabled: true,
+          },
+        ]
+      : []),
+  ]);
+  const sessionModes = [
+    { value: 'fixed', label: t('settings.liveVoice.fixed') },
+    { value: 'active', label: t('settings.liveVoice.active') },
+    { value: 'new', label: t('settings.liveVoice.new') },
+  ];
+
+  // The assistant applies to every voice target, including fallbacks.
+  // Publish its changes independently of the Task Model's autosave.
+  const assistantDraft = createSettingsEditorDraft({
+    reload: getSettings,
+    submit: updateSettings,
+    getSettings: () => settings,
+    onError: (message) => onError(message),
+    fromSettings: assistantSettings,
+    read: () => assistant,
+    write: (next) => (assistant = next),
+    toPayload: (values, origin) => ({
+      live_assistant: Object.fromEntries(
+        Object.entries(values).filter(
+          ([key, value]) => value !== origin?.[key],
+        ),
+      ),
+    }),
+  });
+  const assistantSave = createAutosaveParticipant({
+    getSnapshot: () => assistant,
+    hasChanges: () => {
+      const saved = assistantSettings(settings);
+      return (
+        saved.agent_id !== assistant.agent_id ||
+        saved.session_mode !== assistant.session_mode
+      );
+    },
+    save: () =>
+      assistantDraft.save({
+        onCommit: (next) => onCommit(next, 'live_assistant'),
+        onError,
+        setSaving: (value) => (assistantSaving = value),
+      }),
+  });
+  onDestroy(useAutosaveContext().register(assistantSave));
+
+  function changeAssistant(change) {
+    assistant = { ...assistant, ...change };
+    void assistantSave.runSave();
+  }
 
   const voiceAgent = createBuiltinAgentEditor({
     agentId: LIVE_VOICE_AGENT_ID,
@@ -180,36 +269,150 @@
     return connection ? `${model} · ${connection}` : model;
   }
 
+  // Each target can use different Tools. Only hide an editor when no
+  // configured route uses it, including fallbacks and schema defaults.
+  function builtinControls(editor) {
+    if (assistant.agent_id) return { voice: false, backend: false };
+    const task = 'live_voice';
+    const keys = [
+      task,
+      ...(editor.binding(task).fallbacks ?? []).map(({ target }) =>
+        editor.fallbackKey(task, target),
+      ),
+    ];
+    const controls = { voice: false, backend: false };
+    for (const key of keys) {
+      const id = editor.binding(key).target;
+      const target = editor.targets(task).find((entry) => entry.id === id);
+      const field = editor
+        .visibleFields(key)
+        .find(({ name }) => name === 'backend');
+      // An unset target or a missing catalog must not take away either editor.
+      if (!target?.providerId || !field) return { voice: true, backend: true };
+      const backend = editor.optionValue(key, field);
+      if (!field.options.some(({ value }) => value === backend))
+        return { voice: true, backend: true };
+      // OpenAI with vBot delegates every request. Other wires can also
+      // use the voice Agent's Tools directly.
+      controls.voice ||= target.providerId !== 'openai' || backend !== 'vbot';
+      controls.backend ||= backend === 'vbot';
+    }
+    return controls;
+  }
+
   function saveNow() {
+    void assistantSave.runSave('manual');
     void voiceAgent.participant.runSave('manual');
     void backendAgent.participant.runSave('manual');
   }
 </script>
 
-<!-- One group for everything Live voice: the binding's row, the shortcut,
-     then the closed rows for the voice model's Tools, the Agent for requests
-     and the recent calls. One save state on the section heading covers the
-     binding and both Agents. -->
+<!-- The personal assistant replaces the Backend and built-in Agent settings.
+     Keep their drafts and saved choices intact when switching back. -->
 <SettingsSpecializedModelsPanel
   {active}
   taskTypes={['live_voice']}
+  hiddenOptions={assistant.agent_id ? ['backend', 'openai_backend_model'] : []}
   showTaskLabels={false}
   {settings}
-  {onCommit}
+  onCommit={(next) => onCommit(next, 'model_tasks.live_voice')}
   {onError}
   {modelsRefreshToken}
+  children={liveControls}
 >
+  {#snippet footer(binding)}
+    <div class="s-footer">
+      <SaveStatus
+        saving={binding.saving ||
+          assistantSaving ||
+          voiceAgent.saving ||
+          backendAgent.saving}
+        pending={binding.pending ||
+          assistantSave.hasChanges() ||
+          voiceAgent.participant.hasChanges() ||
+          backendAgent.participant.hasChanges()}
+        onClick={() => {
+          void binding.save();
+          saveNow();
+        }}
+      />
+    </div>
+  {/snippet}
+</SettingsSpecializedModelsPanel>
+
+{#snippet liveControls(editor)}
+  {@const controls = builtinControls(editor)}
   {#if shortcutAvailable}
     <DesktopLiveVoiceShortcut {onToast} />
   {/if}
+  <div class="s-row" data-setting-path="live_assistant.agent_id">
+    <div class="s-row-info">
+      <div class="s-row-label">
+        <label for="settings-live-assistant"
+          >{t('settings.liveVoice.assistant')}</label
+        >
+        <InfoHint
+          text={t('settings.liveVoice.assistantHelp')}
+          ariaLabel={t('settings.specializedModels.aboutAria', {
+            name: t('settings.liveVoice.assistant'),
+          })}
+        />
+      </div>
+      <div class="s-row-desc">
+        {assistant.agent_id
+          ? t('settings.liveVoice.assistantDescription')
+          : t('settings.liveVoice.noAssistantDescription')}
+      </div>
+    </div>
+    <div class="s-row-control">
+      <Dropdown
+        id="settings-live-assistant"
+        value={assistant.agent_id}
+        options={agentOptions}
+        ariaLabel={t('settings.liveVoice.assistant')}
+        onValueChange={(agent_id) => changeAssistant({ agent_id })}
+      />
+    </div>
+  </div>
+  <div
+    class="s-row"
+    data-setting-path="live_assistant.session_mode"
+    hidden={!assistant.agent_id}
+  >
+    <div class="s-row-info">
+      <div class="s-row-label">{t('settings.liveVoice.sessionMode')}</div>
+      <div class="s-row-desc">
+        {#if assistant.session_mode === 'active'}
+          {t('settings.liveVoice.activeDescription')}
+        {:else if assistant.session_mode === 'new'}
+          {t('settings.liveVoice.newDescription')}
+        {:else}
+          {t('settings.liveVoice.fixedDescription')}
+        {/if}
+      </div>
+    </div>
+    <div class="s-row-control">
+      <SegmentedControl
+        id="settings-live-session-mode"
+        fill
+        value={assistant.session_mode}
+        options={sessionModes}
+        disabled={!available}
+        ariaLabel={t('settings.liveVoice.sessionMode')}
+        onChange={(session_mode) => changeAssistant({ session_mode })}
+      />
+    </div>
+  </div>
   {@render toolsDisclosure(
     voiceAgent,
     'voice',
     t('settings.liveVoice.voiceTools'),
+    !controls.voice,
   )}
   <details
     class="s-disclosure"
     data-live-backend
+    hidden={!controls.backend}
     open={Boolean(
       backendAgent.loadError || (backendAgent.loaded && !backendAgent.agent),
     )}
@@ -263,22 +466,7 @@
     </summary>
     {@render recentCalls()}
   </details>
-
-  {#snippet footer(binding)}
-    <div class="s-footer">
-      <SaveStatus
-        saving={binding.saving || voiceAgent.saving || backendAgent.saving}
-        pending={binding.pending ||
-          voiceAgent.participant.hasChanges() ||
-          backendAgent.participant.hasChanges()}
-        onClick={() => {
-          void binding.save();
-          saveNow();
-        }}
-      />
-    </div>
-  {/snippet}
-</SettingsSpecializedModelsPanel>
+{/snippet}
 
 {#snippet recentCalls()}
   {#if callsError}
@@ -337,10 +525,11 @@
 <!-- One Live Agent's Tools behind a disclosure row whose head counts the
      allowed ones. The editor stays mounted while closed, so its filter
      survives closing it; a load problem opens the row to show it. -->
-{#snippet toolsDisclosure(editor, kind, label)}
+{#snippet toolsDisclosure(editor, kind, label, hidden = false)}
   <details
     class="s-disclosure"
     data-live-tools={kind}
+    {hidden}
     open={Boolean(
       editor.loadError || toolsError || (editor.loaded && !editor.agent),
     )}

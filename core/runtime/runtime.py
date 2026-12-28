@@ -844,10 +844,10 @@ class Runtime(RuntimeProviders):
         return outcome
 
     async def agent_references(self, agent_id: str) -> tuple[str, ...]:
-        """Name the Extension owner, Channels and live automations that keep an Agent from deletion.
+        """Name the references that keep an Agent from deletion.
 
-        Labels are ``channel:<id>`` and the ``<kind>:<id>`` labels of
-        :meth:`AutomationReferences.agent_references`, sorted; automation history
+        Labels include ``channel:<id>``, ``settings:live_assistant`` and the labels of
+        :meth:`AutomationReferences.agent_references`, sorted. Automation history
         that never starts another Run does not count, nor do delegation
         allow-lists, which the deletion itself removes the Agent from. The Channel
         configs are read off the Event Loop.
@@ -861,6 +861,9 @@ class Runtime(RuntimeProviders):
         references.extend(
             reference.label for reference in self.automation_references.agent_references(agent_id)
         )
+        live = await self.chat_sessions.run_async(self.storage.load_live_assistant_settings)
+        if live["agent_id"] == agent_id:
+            references.append("settings:live_assistant")
         agent = await self.chat_sessions.run_async(self.agents.find, agent_id)
         if agent is not None and agent.extension_owner is not None:
             installed = self._extensions.installed_names() if self._extensions is not None else None
@@ -874,10 +877,18 @@ class Runtime(RuntimeProviders):
         sessions = self._chat_sessions
         channels = self._channel_service
         cron = self._cron_service
-        if agents is None or sessions is None or channels is None or cron is None:
+        storage = self._storage
+        if (
+            agents is None
+            or sessions is None
+            or channels is None
+            or cron is None
+            or storage is None
+        ):
             raise RuntimeError("Agent rename services are not available")
         return AgentRenameServices(
             agents=agents,
+            storage=storage,
             sessions=sessions,
             channels=channels,
             cron=cron,

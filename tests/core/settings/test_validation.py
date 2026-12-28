@@ -457,6 +457,7 @@ def test_validate_settings_file_accepts_every_known_section(tmp_path: Path) -> N
                         "options": {"language": "auto", "nested": finite_values},
                     }
                 },
+                "live_assistant": {"agent_id": "coder", "session_mode": "active"},
                 "session_titles": {"enabled": False, "model": ""},
                 "notifications": {"run_completed": False, "server_stopped": True},
                 "local_models": {"context_windows": {"ollama/m": 16384}},
@@ -729,6 +730,19 @@ def test_validate_settings_file_accepts_every_known_section(tmp_path: Path) -> N
                 ),
             ],
             id="context-window-entries",
+        ),
+        pytest.param(
+            {"live_assistant": {"agent_id": "../other", "session_mode": "bad", "future": True}},
+            [
+                ("warning", "$.live_assistant.future", "unknown live_assistant field: future"),
+                (
+                    "error",
+                    "$.live_assistant.agent_id",
+                    "must be a valid Agent id or an empty string",
+                ),
+                ("error", "$.live_assistant.session_mode", "must be one of fixed, active, new"),
+            ],
+            id="live-assistant",
         ),
         pytest.param(
             {"session_titles": {"enabled": "yes", "model": 7, "extra": True}},

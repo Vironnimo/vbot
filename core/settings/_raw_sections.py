@@ -37,6 +37,7 @@ from core.settings._raw_schema import (
     DEFAULTS_SECTIONS,
     EXTENSIONS_FIELDS,
     LIBRARIAN_FIELDS,
+    LIVE_ASSISTANT_FIELDS,
     LOCAL_MODELS_FIELDS,
     MAX_TRACE_LIMIT,
     MODEL_TASK_BINDING_FIELDS,
@@ -54,6 +55,7 @@ from core.settings._raw_schema import (
     WEB_SEARCH_FIELDS,
     WEB_SEARCH_SEARXNG_FIELDS,
 )
+from core.settings._rules import live_assistant_field_error
 from core.settings._ui_layout import UiLayoutError, normalize_ui_layout
 from core.settings.agent_defaults import diagnose_agent_default_value
 from core.settings.normalizers import (
@@ -179,6 +181,18 @@ def _validate_speech(diagnostics: list[JsonDiagnostic], value: Any) -> None:
                 f"$.speech.transcription_audio.{field}",
                 f"must be {preset_value!r} for profile {profile!r}",
             )
+
+
+def _validate_live_assistant(diagnostics: list[JsonDiagnostic], value: Any) -> None:
+    if not isinstance(value, Mapping):
+        _error(diagnostics, "$.live_assistant", "must be an object")
+        return
+    _warn_unknown_keys(
+        diagnostics, "$.live_assistant", value, LIVE_ASSISTANT_FIELDS, "live_assistant field"
+    )
+    for field in sorted(LIVE_ASSISTANT_FIELDS):
+        if field in value and (error := live_assistant_field_error(field, value[field])):
+            _error(diagnostics, f"$.live_assistant.{field}", error)
 
 
 def _validate_session_titles(diagnostics: list[JsonDiagnostic], value: Any) -> None:

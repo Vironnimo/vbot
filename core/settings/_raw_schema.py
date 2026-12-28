@@ -27,6 +27,7 @@ from core.settings._rules import (
     DEFAULTS_SECTIONS,
     EXTENSIONS_FIELDS,
     LIBRARIAN_FIELDS,
+    LIVE_ASSISTANT_FIELDS,
     LOCAL_MODELS_FIELDS,
     MODEL_TASK_BINDING_FIELDS,
     NOTIFICATION_FIELDS,
@@ -88,6 +89,7 @@ KNOWN_RAW_SETTINGS_KEYS = frozenset(
         "reflection",
         "resume_interrupted_runs",
         "server_port",
+        "live_assistant",
         "session_titles",
         "skill_directories",
         "speech",
@@ -211,6 +213,7 @@ SETTINGS_SHAPE: JsonShape = json_document(
         "recall": json_object(RECALL_FIELDS),
         "reflection": json_object(REFLECTION_FIELDS),
         "librarian": json_object(LIBRARIAN_FIELDS, retired={"model"}),
+        "live_assistant": json_object(LIVE_ASSISTANT_FIELDS),
         "session_titles": json_object(SESSION_TITLE_FIELDS),
         "speech": json_object(
             SPEECH_FIELDS, {"transcription_audio": json_object(TRANSCRIPTION_AUDIO_FIELDS)}
