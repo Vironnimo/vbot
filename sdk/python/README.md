@@ -7,11 +7,11 @@ managed dependency environment. Python 3.14 is the supported interpreter.
 
 ## Author outside the application
 
-Copy `resources/sdk/vbot_extension_sdk-50.0.0-py3-none-any.whl` from any installed
+Copy `resources/sdk/vbot_extension_sdk-51.0.0-py3-none-any.whl` from any installed
 vBot package into your authoring environment:
 
 ```bash
-python -m pip install --no-deps ./vbot_extension_sdk-50.0.0-py3-none-any.whl
+python -m pip install --no-deps ./vbot_extension_sdk-51.0.0-py3-none-any.whl
 ```
 
 The wheel contains no application Runtime and requires no third-party packages.
@@ -51,12 +51,17 @@ yield while waiting for I/O.
 
 ## Version contract and migration from API 31
 
-The SDK version is `50.0.0`, and `API_VERSION` describes the SDK's server contract.
-Declare `"api_version": 50` in `extension.json` for Extensions using the new
+The SDK version is `51.0.0`, and `API_VERSION` describes the SDK's server contract.
+Declare `"api_version": 51` in `extension.json` for Extensions using the new
 contract. The host refuses newer requirements before registration. Existing API
 31 manifests and `core.extensions` imports remain supported. Change imports to
 the SDK without copying classes or adding adapter wrappers. The host and SDK
 must provide the same API generation when running separately installed SDK code.
+
+API 51 lets Channel adapters pass a declared character set to
+`content_blocks_for_attachment(record, text_encoding="iso-8859-1")` or
+`FileBlock`. The helper keeps this preview setting for `text/plain` and
+`application/octet-stream` files. The stored bytes and media type stay unchanged.
 
 API 50 supports live Tool catalogs through `api.operations.replace_tools`.
 An async `catalog_refresh(context)` on the parent makes it an access and

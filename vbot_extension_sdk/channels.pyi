@@ -118,7 +118,9 @@ class DeniedChatLog:
     ) -> bool: ...
     def entries(self) -> list[DeniedChatFacts]: ...
 
-def content_blocks_for_attachment(record: AttachmentRecord) -> list[ContentBlock]: ...
+def content_blocks_for_attachment(
+    record: AttachmentRecord, *, text_encoding: str | None = None
+) -> list[ContentBlock]: ...
 
 @dataclass(slots=True)
 class ChannelConfig:
@@ -312,6 +314,7 @@ class FileBlock:
     attachment_id: str
     filename: str
     media_type: str
+    text_encoding: str | None = None
 
 @dataclass(frozen=True)
 class FileMentionBlock:

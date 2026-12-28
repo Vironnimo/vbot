@@ -22,6 +22,7 @@ A missing `extension.json` is optional; an unavailable or unreadable manifest fa
 
 ## API versions
 
+- v51 adds the optional `text_encoding` argument to `FileBlock` and `content_blocks_for_attachment` for Channel attachment previews (`channels/adapter-io.md`).
 - v50 adds searchable live catalogs and access to saved results through `background_tasks` (Managed operations and live catalogs below). The Python SDK's new `Tool` and `ToolContext` constructor fields are keyword-only.
 - v49: `ProviderConfig.zdr` and optional `zdr: true` on Model entries in `host.catalog()` use the same Provider declaration as `model.list` (`providers/connections.md` -> Configuration model).
 - v48: asynchronous credential writes with an optional expected value through the owner-bound host (`extensions/host.md` -> Credentials). `api.register_provider` also rejects invalid OAuth Provider and Connection id pairs and collisions in the original hyphenated key space, such as `a-b:c` and `a:b-c` (`providers/connections.md`). `ToolContext.temporary_agent` identifies calls by a temporary Agent (`tools/registry-dispatch.md` -> ToolContext).
