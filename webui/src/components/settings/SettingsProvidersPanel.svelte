@@ -901,7 +901,6 @@
       scopedAccount={modalScope.account ?? null}
       providerAuthEvent={forwardedAuthEvent}
       {connectProvider}
-      {disconnectProvider}
       {onToast}
       onCompleted={reloadAfterConnect}
       onClose={closeModal}

@@ -40,6 +40,7 @@
 
   let disposed = false;
   let settingsRequest = 0;
+  let settingsRead = null;
   let setupRevision = 0;
   let lastModelsRefreshToken = null;
   let settings = $state(null);
@@ -287,7 +288,22 @@
     });
   }
 
-  async function loadSettings() {
+  function loadSettings() {
+    settingsRead = readSettings();
+    return settingsRead;
+  }
+
+  // A read that a newer one replaced returns nothing. Wait for the newest.
+  async function reloadSettings() {
+    void loadSettings();
+    let read;
+    do {
+      read = settingsRead;
+      await read;
+    } while (read !== settingsRead);
+  }
+
+  async function readSettings() {
     const request = ++settingsRequest;
     loadingSettings = true;
     settingsError = '';
@@ -348,7 +364,8 @@
     const hadConnectedBefore = hadProviderBeforeConnect;
     const scope = modalScope;
     const providerId = scope?.scopedProvider?.id ?? '';
-    await loadSettings();
+    // The server also announces the new credential, which reads Settings again.
+    await reloadSettings();
     if (disposed || modalScope !== scope) return;
     if (providerId) model.selectProvider(providerId);
     modalScope = null;

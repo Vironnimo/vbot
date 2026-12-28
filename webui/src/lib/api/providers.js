@@ -149,13 +149,14 @@ export async function disconnectProvider(
 export function getProviderConnectionStatus(
   providerId,
   connectionId,
-  { recheckRejected = false, ...options } = {},
+  { account = undefined, recheckRejected = false, ...options } = {},
 ) {
   return rpc(
     'provider.connection_status',
     {
       provider_id: providerId,
       connection_id: connectionId,
+      ...(account ? { account } : {}),
       ...(recheckRejected ? { recheck_rejected: true } : {}),
     },
     options,

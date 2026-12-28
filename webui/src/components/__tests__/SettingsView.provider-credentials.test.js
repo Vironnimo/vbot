@@ -122,6 +122,7 @@ describe('SettingsView provider credentials', () => {
   let currentSettings;
   let unsetKeyResult;
   let toastMock;
+  let flowStatus;
 
   beforeEach(() => {
     resetSettingsViewHarness();
@@ -130,6 +131,7 @@ describe('SettingsView provider credentials', () => {
     });
     toastMock = vi.fn();
     currentSettings = credentialSettings();
+    flowStatus = { flow_active: true, flow_succeeded: null };
     unsetKeyResult = {
       ...OPENROUTER_KEY,
       account: 'default',
@@ -149,6 +151,8 @@ describe('SettingsView provider credentials', () => {
             expires_in: 900,
             account: params.account,
           };
+        case 'provider.connection_status':
+          return { ...params, ...flowStatus };
         case 'provider.disconnect':
           return { ...params, status: 'disconnected' };
         case 'provider.set_key':
@@ -376,9 +380,6 @@ describe('SettingsView provider credentials', () => {
       Array.from(modalRoot().querySelectorAll('button'))
         .find((button) => button.textContent.includes('GitHub Copilot'))
         .click();
-      flushSync();
-      await waitForCondition(() => buttonByText('Connect'));
-      buttonByText('Connect').click();
       await waitForCondition(() =>
         document.body.textContent.includes(USER_CODE),
       );
@@ -446,9 +447,12 @@ describe('SettingsView provider credentials', () => {
           'https://github.com/login/device',
         );
 
-        buttonByText('Copy').click();
-        await waitForCondition(() => successToasts(toastMock).length > 0);
+        const opened = vi.fn((event) => event.preventDefault());
+        modalRoot().querySelector('a').addEventListener('click', opened);
+        buttonByText('Copy code and open page').click();
+        await waitForCondition(() => opened.mock.calls.length > 0);
         expect(writeText).toHaveBeenCalledWith(USER_CODE);
+        expect(buttonByText('Copied')).toBeTruthy();
       },
     );
 
@@ -466,7 +470,7 @@ describe('SettingsView provider credentials', () => {
       );
     });
 
-    it('keeps the modal open with an inline error after auth failure', async () => {
+    it('keeps the modal open after auth failure and retries with a new code', async () => {
       await startDeviceFlowFromAddModal();
 
       completeAuth('default', false);
@@ -474,7 +478,38 @@ describe('SettingsView provider credentials', () => {
         modalRoot()?.querySelector('[role="alert"]'),
       );
       expect(document.body.textContent).not.toContain(USER_CODE);
+      buttonByText('Try again').click();
+      await waitForCondition(() =>
+        document.body.textContent.includes(USER_CODE),
+      );
+      expect(modalRoot().querySelector('[role="alert"]')).toBeNull();
     });
+
+    it.each([true, null])(
+      'finds a result whose event was missed (flow_succeeded %s)',
+      async (succeeded) => {
+        await startDeviceFlowFromAddModal();
+        window.dispatchEvent(new Event('focus'));
+        await waitForCondition(() =>
+          rpcMock.mock.calls.some(
+            ([method]) => method === 'provider.connection_status',
+          ),
+        );
+        expect(document.body.textContent).toContain(USER_CODE);
+
+        flowStatus = { flow_active: false, flow_succeeded: succeeded };
+        window.dispatchEvent(new Event('focus'));
+        await waitForCondition(
+          () => !document.body.textContent.includes(USER_CODE),
+        );
+        expect(rpcMock).toHaveBeenLastCalledWith(
+          succeeded ? 'settings.get' : 'provider.connection_status',
+          ...(succeeded ? [] : [{ ...COPILOT, account: 'default' }]),
+        );
+        expect(successToasts(toastMock)).toHaveLength(succeeded ? 1 : 0);
+        expect(Boolean(buttonByText('Try again'))).toBe(!succeeded);
+      },
+    );
 
     it('keeps a newer connection dialog open when an earlier OAuth refresh finishes', async () => {
       await startDeviceFlowFromAddModal();
@@ -503,7 +538,7 @@ describe('SettingsView provider credentials', () => {
       );
     });
 
-    it('cancels an active device flow through provider.disconnect and closes the modal', async () => {
+    it('cancels an active device flow without disconnecting the account', async () => {
       await startDeviceFlowFromAddModal();
 
       Array.from(modalRoot().querySelectorAll('button'))
@@ -512,10 +547,10 @@ describe('SettingsView provider credentials', () => {
       await waitForCondition(
         () => !document.body.textContent.includes(USER_CODE),
       );
-      expect(rpcMock).toHaveBeenCalledWith('provider.disconnect', {
-        ...COPILOT,
-        account: 'default',
-      });
+      expect(rpcMock).not.toHaveBeenCalledWith(
+        'provider.disconnect',
+        expect.anything(),
+      );
       expect(modalRoot()).toBeUndefined();
     });
 
@@ -547,6 +582,8 @@ describe('SettingsView provider credentials', () => {
       flushSync();
       await waitForCondition(() => buttonByText('Connect'));
 
+      // An empty name means the Account that is already connected.
+      expect(modalRoot().textContent).toContain('will be replaced');
       setInputValue(ACCOUNT_INPUT, 'Not Valid');
       expect(
         document.querySelector(ACCOUNT_INPUT).getAttribute('aria-invalid'),
@@ -554,6 +591,7 @@ describe('SettingsView provider credentials', () => {
       expect(buttonByText('Connect').disabled).toBe(true);
 
       setInputValue(ACCOUNT_INPUT, 'work');
+      expect(modalRoot().textContent).not.toContain('will be replaced');
       buttonByText('Connect').click();
       await waitForCondition(() =>
         document.body.textContent.includes(USER_CODE),

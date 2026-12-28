@@ -541,7 +541,6 @@ describe('OnboardingView', () => {
     byText('.provider-pick-item', 'ChatGPT Plus/Pro').click();
     flushSync();
     expect(document.querySelector('#provider-account-name')).toBeNull();
-    byText('.modal-footer button', 'Connect').click();
     await waitFor(() =>
       expect(rpcMock).toHaveBeenCalledWith('provider.connect', {
         provider_id: 'openai',
@@ -556,7 +555,18 @@ describe('OnboardingView', () => {
       account: 'default',
       success: true,
     };
+    flushSync();
+    // The announced credential replaces the dialog's own Settings read, and
+    // its slower reply is the one that knows the new Provider.
+    const backend = rpcMock.getMockImplementation();
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'settings.get')
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      return backend(method, params);
+    });
     props.modelsRefreshToken += 1;
+    flushSync();
+    rpcMock.mockImplementation(backend);
     await waitFor(() => {
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       expect(document.querySelector('.onboarding-model-body')).toBeTruthy();

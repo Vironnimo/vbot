@@ -7,6 +7,14 @@ import {
   setDesktopClipboardText,
 } from './desktopBridge.js';
 
+/** Whether this accessor offers a clipboard at all. */
+export function canWriteClipboardText() {
+  return (
+    hasDesktopClipboardWrite() ||
+    typeof navigator.clipboard?.writeText === 'function'
+  );
+}
+
 /** Replace the clipboard content with `text`; rejects when it cannot. */
 export async function writeClipboardText(text) {
   if (hasDesktopClipboardWrite()) await setDesktopClipboardText(text);

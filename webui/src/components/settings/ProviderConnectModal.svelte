@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
   import FormField from '../ui/FormField.svelte';
@@ -9,14 +9,14 @@
   import ClaudeCodeLogin from '../ClaudeCodeLogin.svelte';
   import {
     connectProvider as connectProviderRequest,
-    disconnectProvider as disconnectProviderRequest,
     getProviderConnectionStatus,
     setConnectionEnabled,
     setProviderKey,
   } from '$lib/api.js';
-  import { t } from '$lib/i18n.js';
+  import { formatDateTimeInApplicationZone } from '$lib/dateTimePrefs.svelte.js';
+  import { activeLocaleTag, t } from '$lib/i18n.js';
   import { setupConnectionChoices } from '$lib/onboarding.js';
-  import { writeClipboardText } from '$lib/clipboard.js';
+  import { canWriteClipboardText, writeClipboardText } from '$lib/clipboard.js';
   import {
     DEFAULT_ACCOUNT_ID,
     isSharedOpenCodeConnection,
@@ -32,6 +32,9 @@
   const noop = () => {};
   // A Provider list longer than this gets a search field.
   const PROVIDER_SEARCH_THRESHOLD = 6;
+  // The server announces how a browser sign-in ended. Asking as well finds the
+  // result when that event was missed, such as after a server restart.
+  const OAUTH_CHECK_INTERVAL_MS = 10_000;
 
   let {
     providers = [],
@@ -43,7 +46,6 @@
     setupMode = false,
     providerAuthEvent = null,
     connectProvider = null,
-    disconnectProvider = null,
     onToast = noop,
     onCompleted = noop,
     onClose = noop,
@@ -82,6 +84,10 @@
   let oauthData = $state(null);
   let oauthActive = $state(false);
   let activeOAuthAccount = $state(DEFAULT_ACCOUNT_ID);
+  let oauthConnected = $state(false);
+  let oauthAttempt = 0;
+  let oauthValidUntil = $state('');
+  let oauthLink = $state();
   let copiedCode = $state(false);
   let providerQuery = $state('');
   let handledAuthEvent = null;
@@ -100,6 +106,17 @@
   let accountFixed = $derived(scopedAccount !== null);
   let accountInvalid = $derived(
     accountValue.trim().length > 0 && !isValidAccountId(accountValue.trim()),
+  );
+  // Only another Account of a connected Connection needs a name first.
+  let choosesAccount = $derived(
+    !setupMode && scopedConnection !== null && !accountFixed,
+  );
+  let replacesAccount = $derived(
+    !accountFixed &&
+      !accountInvalid &&
+      (selectedConnection?.accounts ?? []).some(
+        (account) => account.id === effectiveAccount(),
+      ),
   );
 
   let step = $derived(
@@ -173,6 +190,27 @@
     }
   });
 
+  onMount(() => {
+    startUnnamedOAuth();
+  });
+
+  $effect(() => {
+    if (!oauthData) return;
+    const check = () => {
+      if (document.visibilityState !== 'hidden') void checkOAuthFlow();
+    };
+    const timer = setInterval(check, OAUTH_CHECK_INTERVAL_MS);
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('focus', check);
+    window.addEventListener('online', check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('focus', check);
+      window.removeEventListener('online', check);
+    };
+  });
+
   function providerName(provider) {
     return provider?.name ?? provider?.id ?? 'Provider';
   }
@@ -218,15 +256,15 @@
         provider: providerName(selectedProvider),
       });
     }
-    return oauthActive
-      ? ''
-      : t('settings.providers.add.oauthIntro', {
+    return choosesAccount && !oauthActive
+      ? t('settings.providers.add.oauthIntro', {
           provider: providerName(selectedProvider),
-        });
+        })
+      : '';
   }
 
   function computeCanGoBack(currentStep) {
-    if (saving || oauthActive) {
+    if (saving || oauthConnected) {
       return false;
     }
     if (currentStep === 'method') {
@@ -253,12 +291,18 @@
     const addable = connectionChoices(provider);
     if (addable.length === 1) {
       selectedConnection = addable[0];
+      startUnnamedOAuth();
     }
   }
 
   function chooseConnection(connection) {
     selectedConnection = connection;
     errorMessage = '';
+    startUnnamedOAuth();
+  }
+
+  function startUnnamedOAuth() {
+    if (step === 'oauth' && !choosesAccount) void startOAuthFlow();
   }
 
   function effectiveAccount() {
@@ -266,6 +310,7 @@
   }
 
   function goBack() {
+    stopOAuthFlow();
     keyCheck = '';
     errorMessage = '';
     apiKeyValue = '';
@@ -290,9 +335,9 @@
       void completeKey();
       return;
     }
-    if (oauthActive) {
-      void cancelOAuthFlow();
-    }
+    // This only stops waiting: disconnecting would delete the Account's
+    // earlier sign-in. The server's flow ends when its code expires.
+    stopOAuthFlow();
     finishClose();
   }
 
@@ -391,10 +436,10 @@
     }
 
     errorMessage = '';
-    copiedCode = false;
+    stopOAuthFlow();
+    const attempt = oauthAttempt;
     oauthActive = true;
     activeOAuthAccount = effectiveAccount();
-    oauthData = null;
 
     try {
       const response = await callConnectProvider(
@@ -402,11 +447,45 @@
         getPublicConnectionId(selectedConnection),
         activeOAuthAccount,
       );
-      oauthData = response?.user_code ? response : null;
+      if (closed || attempt !== oauthAttempt) return;
+      if (!response?.user_code) {
+        failOAuthFlow(t('settings.providers.connectError'));
+        return;
+      }
+      oauthValidUntil =
+        response.expires_in > 0
+          ? formatDateTimeInApplicationZone(
+              Date.now() + response.expires_in * 1000,
+              activeLocaleTag(),
+              { timeStyle: 'short' },
+            )
+          : '';
+      oauthData = response;
+      void focusOAuthAction();
     } catch (error) {
-      oauthActive = false;
-      errorMessage = `${t('settings.providers.connectError')} ${error.message}`;
+      if (closed || attempt !== oauthAttempt) return;
+      failOAuthFlow(`${t('settings.providers.connectError')} ${error.message}`);
     }
+  }
+
+  function stopOAuthFlow() {
+    oauthAttempt += 1;
+    oauthActive = false;
+    oauthData = null;
+    copiedCode = false;
+  }
+
+  function failOAuthFlow(message) {
+    stopOAuthFlow();
+    errorMessage = message;
+    void focusOAuthAction();
+  }
+
+  // The control that had the focus disappears with each phase.
+  async function focusOAuthAction() {
+    await tick();
+    if (!closed && document.activeElement === document.body)
+      document.getElementById('provider-oauth-action')?.focus();
   }
 
   async function saveClaudeExecutable() {
@@ -479,19 +558,26 @@
     }
   }
 
-  async function cancelOAuthFlow() {
+  async function checkOAuthFlow() {
+    const attempt = oauthAttempt;
+    let status;
     try {
-      await callDisconnectProvider(
+      status = await getProviderConnectionStatus(
         selectedProvider.id,
         getPublicConnectionId(selectedConnection),
-        activeOAuthAccount,
+        { account: activeOAuthAccount },
       );
     } catch {
-      // Cancelling a pending flow is best-effort; the dialog closes anyway.
+      return; // The next check asks again.
     }
-    oauthActive = false;
-    oauthData = null;
-    copiedCode = false;
+    if (closed || attempt !== oauthAttempt || status?.flow_active !== false)
+      return;
+    settleOAuthFlow(status.flow_succeeded === true);
+  }
+
+  function settleOAuthFlow(succeeded) {
+    if (succeeded) void completeOAuthFlow();
+    else failOAuthFlow(t('settings.providers.device_flow.failed'));
   }
 
   function handleAuthEvent(event) {
@@ -507,19 +593,12 @@
       return;
     }
 
-    if (payload.success === true) {
-      completeOAuthFlow();
-      return;
-    }
-
-    oauthActive = false;
-    oauthData = null;
-    errorMessage = t('settings.providers.device_flow.error_toast');
+    settleOAuthFlow(payload.success === true);
   }
 
   async function completeOAuthFlow() {
-    oauthActive = false;
-    oauthData = null;
+    stopOAuthFlow();
+    oauthConnected = true;
     onToast({
       title: t('settings.providers.device_flow.success_toast', {
         provider: providerName(selectedProvider),
@@ -528,11 +607,21 @@
     });
     try {
       await onCompleted();
-      finishClose();
     } catch (error) {
-      if (!closed)
-        errorMessage = `${t('settings.providers.connectError')} ${error.message}`;
+      onToast({
+        title: t('settings.loadError'),
+        message: error.message,
+        variant: 'error',
+      });
+    } finally {
+      finishClose();
     }
+  }
+
+  // The new page takes the focus, which a clipboard write needs: copy first.
+  async function openSignInPage() {
+    if (canWriteClipboardText()) await copyUserCode();
+    oauthLink?.click();
   }
 
   async function copyUserCode() {
@@ -544,10 +633,6 @@
     try {
       await writeClipboardText(userCode);
       copiedCode = true;
-      onToast({
-        title: t('settings.providers.device_flow.copy_success'),
-        variant: 'success',
-      });
     } catch {
       onToast({
         title: t('settings.providers.device_flow.copy_error'),
@@ -562,14 +647,6 @@
     }
 
     return connectProviderRequest(providerId, connectionId, account);
-  }
-
-  async function callDisconnectProvider(providerId, connectionId, account) {
-    if (typeof disconnectProvider === 'function') {
-      return disconnectProvider(providerId, connectionId, account);
-    }
-
-    return disconnectProviderRequest(providerId, connectionId, account);
   }
 
   // A connection's own name ("Kimi Code API Key (Subscription)") tells
@@ -616,9 +693,15 @@
   <FormField
     controlId="provider-account-name"
     label={t('settings.providers.accounts.nameLabel')}
-    help={!accountInvalid && !accountFixed
-      ? t('settings.providers.accounts.nameHint')
-      : ''}
+    help={accountInvalid || accountFixed
+      ? ''
+      : replacesAccount
+        ? t('settings.providers.accounts.replaceHint', {
+            account: effectiveAccount(),
+          })
+        : selectedConnection?.accounts?.length
+          ? ''
+          : t('settings.providers.accounts.nameHint')}
     error={accountInvalid ? t('settings.providers.accounts.invalidId') : ''}
   >
     {#snippet children(field)}
@@ -834,26 +917,31 @@
           </a>
         {/if}
       {:else if step === 'oauth'}
-        {#if oauthActive && oauthData}
+        {#if oauthData}
           <p class="device-flow-instructions">
-            {t('settings.providers.device_flow.instructions')}
+            {t('settings.providers.device_flow.instructions', {
+              provider: providerName(selectedProvider),
+            })}
           </p>
           <div class="device-flow-code-row">
             <code class="device-flow-code">{oauthData.user_code}</code>
-            <Button
-              variant="secondary"
-              class="device-flow-copy"
-              ariaLabel={t('settings.providers.device_flow.copy_aria', {
-                code: oauthData.user_code,
-              })}
-              onClick={copyUserCode}
-            >
-              {copiedCode
-                ? t('settings.providers.device_flow.copied')
-                : t('common.copy')}
-            </Button>
+            {#if canWriteClipboardText()}
+              <Button
+                variant="secondary"
+                class="device-flow-copy"
+                ariaLabel={t('settings.providers.device_flow.copy_aria', {
+                  code: oauthData.user_code,
+                })}
+                onClick={copyUserCode}
+              >
+                {copiedCode
+                  ? t('settings.providers.device_flow.copied')
+                  : t('common.copy')}
+              </Button>
+            {/if}
           </div>
           <a
+            bind:this={oauthLink}
             class="device-flow-link"
             href={oauthData.verification_uri}
             target="_blank"
@@ -861,24 +949,30 @@
           >
             {oauthData.verification_uri}
           </a>
-          <div class="device-flow-waiting" aria-live="polite">
+        {/if}
+        {#if oauthActive || oauthConnected}
+          <div class="device-flow-waiting" role="status">
             <span class="s-inline-spinner" aria-hidden="true"></span>
             <span>
-              {t('settings.providers.device_flow.waiting', {
-                provider: providerName(selectedProvider),
-              })}
+              {#if oauthConnected}
+                {t('settings.providers.device_flow.connected', {
+                  provider: providerName(selectedProvider),
+                })}
+              {:else if !oauthData}
+                {t('settings.providers.device_flow.starting', {
+                  provider: providerName(selectedProvider),
+                })}
+              {:else}
+                {t('settings.providers.device_flow.waiting')}
+                {#if oauthValidUntil}
+                  {t('settings.providers.device_flow.valid_until', {
+                    time: oauthValidUntil,
+                  })}
+                {/if}
+              {/if}
             </span>
           </div>
-        {:else if oauthActive}
-          <div class="device-flow-waiting" aria-live="polite">
-            <span class="s-inline-spinner" aria-hidden="true"></span>
-            <span>
-              {t('settings.providers.device_flow.waiting', {
-                provider: providerName(selectedProvider),
-              })}
-            </span>
-          </div>
-        {:else if !setupMode}
+        {:else if choosesAccount}
           {@render accountField(false)}
         {/if}
       {/if}
@@ -952,13 +1046,26 @@
             ? t('common.loading')
             : t('settings.providers.external.checkLogin')}
         </Button>
-      {:else if step === 'oauth' && !oauthActive}
+      {:else if step === 'oauth' && oauthData}
         <Button
+          id="provider-oauth-action"
+          variant="primary"
+          onClick={openSignInPage}
+        >
+          {canWriteClipboardText()
+            ? t('settings.providers.device_flow.copy_and_open')
+            : t('settings.providers.device_flow.open')}
+        </Button>
+      {:else if step === 'oauth' && !oauthActive && !oauthConnected}
+        <Button
+          id="provider-oauth-action"
           variant="primary"
           disabled={accountInvalid}
           onClick={startOAuthFlow}
         >
-          {t('settings.providers.connect')}
+          {errorMessage
+            ? t('settings.providers.device_flow.again')
+            : t('settings.providers.connect')}
         </Button>
       {/if}
     {/if}

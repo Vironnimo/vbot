@@ -182,7 +182,7 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
     listConnections: () => call('connection.list'),
     getProviderConnectionStatus: (providerId, connectionId, options) =>
       call('provider.connection_status', {
-        ...providerParams(providerId, connectionId),
+        ...providerParams(providerId, connectionId, options?.account),
         ...(options?.recheckRejected ? { recheck_rejected: true } : {}),
       }),
     setConnectionEnabled: (params) => call('connection.set_enabled', params),

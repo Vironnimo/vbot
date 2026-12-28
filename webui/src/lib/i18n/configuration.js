@@ -1009,24 +1009,33 @@ export default Object.freeze({
     'OpenRouter routing settings could not be saved.',
   'settings.providers.device_flow.title': 'Connect {provider}',
   'settings.providers.device_flow.instructions':
-    'Enter this code at the link below:',
+    'Enter this code at {provider} to sign in.',
   'settings.providers.device_flow.copy_aria': 'Copy device code {code}',
   'settings.providers.device_flow.copied': 'Copied',
-  'settings.providers.device_flow.copy_success': 'Device code copied.',
   'settings.providers.device_flow.copy_error':
-    'Device code could not be copied.',
+    'The code could not be copied. Enter it by hand.',
+  'settings.providers.device_flow.copy_and_open': 'Copy code and open page',
+  'settings.providers.device_flow.open': 'Open sign-in page',
+  'settings.providers.device_flow.starting':
+    'Getting a sign-in code from {provider}…',
   'settings.providers.device_flow.waiting':
-    'Waiting for {provider} authorization…',
+    'Waiting for you to sign in. This window then continues by itself.',
+  'settings.providers.device_flow.valid_until':
+    'The code is valid until {time}.',
+  'settings.providers.device_flow.connected': '{provider} is connected…',
   'settings.providers.device_flow.success_toast':
     '{provider} connected successfully',
-  'settings.providers.device_flow.error_toast':
-    'Authorization failed or timed out',
+  'settings.providers.device_flow.failed':
+    'The sign-in did not work: the code expired, was declined, or the Provider refused it. Try again to get a new code.',
+  'settings.providers.device_flow.again': 'Try again',
   'settings.providers.replaceKey': 'Replace key…',
   'settings.providers.accounts.notUsable': 'Not usable',
   'settings.providers.accounts.addButton': 'Add account…',
   'settings.providers.accounts.nameLabel': 'Account',
   'settings.providers.accounts.nameHint':
     'Optional. Only needed when you add more than one account.',
+  'settings.providers.accounts.replaceHint':
+    'The account “{account}” is already connected and will be replaced. Enter another name to keep both.',
   'settings.providers.accounts.invalidId':
     'Account names use 1–32 lowercase letters, digits, or underscores and start with a letter or digit.',
   'settings.providers.accounts.removeEnvHint':
@@ -1072,7 +1081,7 @@ export default Object.freeze({
   'settings.providers.add.saveKey': 'Save key',
   'settings.providers.add.keyError': 'API key could not be saved.',
   'settings.providers.add.oauthIntro':
-    'Click Connect to begin. vBot then shows a code to enter at {provider} in your browser.',
+    'Name the new account, then sign in at {provider}.',
   'settings.providers.add.localUnreachable':
     '{provider} was added, but is not reachable.',
   'settings.providers.add.localSuccess': '{provider} added successfully.',
