@@ -82,6 +82,29 @@ _SUBMISSION_REJECTIONS = {
 }
 
 
+def _work_state(item: JsonObject) -> str:
+    """Describe unfinished work from Session activity, including gaps between Runs."""
+    if item.get("activity_state") == "waiting":
+        waiting = item.get("waiting_for") or {}
+        parts = [
+            f"{count} {name}{'s' if count != 1 else ''}"
+            for key, name in (
+                ("subagents", "Sub-Agent"),
+                ("commands", "command"),
+                ("results", "result"),
+            )
+            if (count := waiting.get(key))
+        ]
+        return f"waiting for {join_words(parts)}" if parts else "waiting"
+    if (
+        item.get("activity_state") == "working"
+        or item.get("has_active_run")
+        or item.get("active_run")
+    ):
+        return "working"
+    return ""
+
+
 class LiveSessions:
     """Run the Session Tools of one call on its context and ref table.
 
@@ -104,13 +127,12 @@ class LiveSessions:
     async def block(self, catalog: LiveCatalog) -> str:
         sessions = await catalog.sessions()
         touched = set(self._refs.touched())
-        running = [item for item in sessions if item.get("has_active_run") is True]
-        finished = [
-            item
-            for item in sessions
-            if item.get("has_active_run") is not True
-            and (session_key(item) in touched or self._recent(item))
-        ]
+        running, finished = [], []
+        for item in sessions:
+            if _work_state(item):
+                running.append(item)
+            elif session_key(item) in touched or self._recent(item):
+                finished.append(item)
         shown = (running + finished)[:LIST_CAP]
         if not shown:
             return (
@@ -158,8 +180,8 @@ class LiveSessions:
         head = f'- {ref} {name} "{title}"' if title else f"- {ref} {name}"
         if origin:
             head += f" ({origin})"
-        if item.get("has_active_run") is True:
-            return f"{head}: working"
+        if state := _work_state(item):
+            return f"{head}: {state}"
         status = _FAILED_COMPLETIONS.get(str(item.get("unread_run_status") or ""))
         if status is not None:
             return f"{head}: {status}"
@@ -355,7 +377,7 @@ class LiveSessions:
             "chat.history",
             {"agent_id": key.address, "session_id": key.session_id, "limit": _CHAT_READ_LIMIT},
         )
-        state = "working" if history.get("active_run") else "not working"
+        state = _work_state(history) or "not working"
         messages = _recent_messages(history.get("messages"))
         if not messages:
             if history.get("messages") or history.get("has_more"):
@@ -388,6 +410,8 @@ class LiveSessions:
         active = history.get("active_run")
         run_id = active.get("run_id") if isinstance(active, dict) else None
         if not isinstance(run_id, str) or not run_id:
+            if state := _work_state(history):
+                return live_success(f"{ref} ({name}) is {state} and has no active Run to stop.")
             return live_success(f"{ref} ({name}) has no active Run to stop.")
         self._ctx.ensure_active()
         result = await self._ctx.call("chat.cancel", {"run_id": run_id})
@@ -396,9 +420,7 @@ class LiveSessions:
                 f"The Run in {ref} ({name}) ended with status {result['status']}; "
                 "there was nothing left to stop."
             )
-        return live_success(
-            f"Stopped the current work of {ref} ({name}). It stays open for new messages."
-        )
+        return live_success(f"Stopped the active Run in {ref} ({name}). Other work can continue.")
 
     async def _conversation_target(
         self, arguments: JsonObject, tool: str, catalog: LiveCatalog
@@ -424,7 +446,7 @@ class LiveSessions:
         sessions, background = await self.agent_sessions(agent, catalog)
 
         def clear(item: JsonObject) -> bool:
-            return item.get("has_active_run") is True or (
+            return bool(_work_state(item)) or (
                 tool != TOOL_STOP
                 and (self._refs.is_touched(session_key(item)) or self._recent(item))
             )

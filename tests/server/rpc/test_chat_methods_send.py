@@ -303,6 +303,26 @@ async def test_submission_parses_content_blocks_and_forwards_the_input_origin(
         ("chat.send", {"session_id": "s1", "content_mode": "automatic"}, "content_mode"),
         (
             "chat.stream",
+            {"session_id": "s1", "steer": True, "input_origin": "live_voice"},
+            "steer",
+        ),
+        (
+            "chat.stream",
+            {"session_id": "s1", "steer": True, "expected_generation_id": "g1"},
+            "steer",
+        ),
+        (
+            "chat.stream",
+            {
+                "session_id": "s1",
+                "steer": "false",
+                "input_origin": "live_voice",
+                "expected_generation_id": "g1",
+            },
+            "steer",
+        ),
+        (
+            "chat.stream",
             {
                 "new_session": {},
                 "content": "/new",

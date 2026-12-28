@@ -135,6 +135,8 @@ Peer input retains the current reply surface and a Sub-Agent's reply target (`su
 
 ## User steering
 
+`ChatLoop.submit_accessor_input(..., steering=True)` selects eligible User input for an existing Session generation in both the durable receipt and the Queue item. Bound Live voice uses this for an explicit correction. Its synchronous `before_accept` check runs under the Queue lock immediately before receipt persistence, so withdrawal while waiting can still prevent acceptance. After acceptance Chat owns the work even if the call ends. See `tests/server/live/test_work_delivery.py`.
+
 `ChatLoop.queue_run(..., steering=True)` selects eligible input atomically with admission, rather than requiring a later Queue mutation. Live inputs (`run_kind=live`) can carry their conversation `context_note`: Chat persists it before that input in the same steering append. Ordinary inputs with a context note remain ineligible, and live input with another special execution policy or a context-note factory is still refused for steering. The active Run keeps its Model and Tool policy; this adds no second execution loop.
 
 Ordinary queued User inputs, Channel messages and a Parent Agent's `send` to its Sub-Agent support steering. Parent input persists with `PARENT_AGENT_STEERING_SYSTEM_REMINDER` instead of the user steering reminder. Channel messages preserve the sender and reply surface and intersect live Tool access at delivery (`channels/groups.md`). A guarded reply rechecks its origin immediately before append. Internal work, Extension deliveries and requests with other special Tool policies, iteration limits, hooks or ordinary context notes remain ineligible.

@@ -84,6 +84,23 @@ async def test_overview_shows_selection_agents_sessions_and_terminals(fx: Fixtur
     assert fx.app.effects() == []
     assert fx.ui.requests == []
 
+    # Work is unfinished across queued handoffs and while waiting without a Run.
+    fx.app.sessions = [
+        session_row(
+            "waiting",
+            "writer",
+            activity_state="waiting",
+            waiting_for={"subagents": 1, "commands": 2, "results": 1},
+            latest_completion_run_id="run_ask",
+        ),
+        session_row("queued", "coder", activity_state="working"),
+    ]
+    reads = fx.app.count("chat.run_result")
+    text = await fx.ok("overview")
+    assert "Writer: waiting for 1 Sub-Agent, 2 commands and 1 result" in text
+    assert "Coder: working" in text
+    assert fx.app.count("chat.run_result") == reads
+
 
 @pytest.mark.asyncio
 async def test_overview_keeps_refs_stable_and_caps_long_lists(fx: Fixture) -> None:
@@ -420,7 +437,7 @@ async def test_stops_the_active_run_of_a_session_or_says_nothing_changed(
     fx.app.sessions = [session_row("ses_1", "coder", has_active_run=True)]
     fx.app.histories["ses_1"] = {"messages": [], "active_run": {"run_id": "run_9"}}
     text = await fx.ok("stop", target="coder")
-    assert text == "Stopped the current work of s1 (Coder). It stays open for new messages."
+    assert text == "Stopped the active Run in s1 (Coder). Other work can continue."
     assert fx.app.params("chat.cancel") == [{"run_id": "run_9"}]
     monkeypatch.setattr(fx.app, "_chat_cancel", lambda _: {"status": "completed"})
     text = await fx.ok("stop", target="s1")
@@ -428,6 +445,10 @@ async def test_stops_the_active_run_of_a_session_or_says_nothing_changed(
     fx.app.histories["ses_1"] = {"messages": [], "active_run": None}
     text = await fx.ok("stop", target="s1")
     assert "no active Run" in text
+    fx.app.sessions = [session_row("ses_1", "coder", activity_state="waiting")]
+    fx.app.histories["ses_1"].update(activity_state="waiting", waiting_for={"subagents": 1})
+    text = await fx.ok("stop", target="coder")
+    assert "waiting for 1 Sub-Agent and has no active Run to stop" in text
     assert fx.app.count("chat.cancel") == 2
 
 

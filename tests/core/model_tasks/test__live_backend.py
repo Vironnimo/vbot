@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,9 +14,11 @@ from core.model_tasks._live_backend import (
     BackendRequest,
     LiveBackend,
 )
+from core.model_tasks._live_wire import LIVE_TOOL_WITHDRAWAL
 from core.runs import TOOL_CALL_RESULT_EVENT, RunCancelledError, RunKind
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.tools.live import LiveToolHosts
+from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 
 EFFECTS = "vBot action results:"
 
@@ -221,6 +224,85 @@ async def test_the_answer_ends_with_what_the_tools_changed() -> None:
     assert all("PRIVATE" not in text for text in progress)
     assert all(text.startswith(EFFECTS) for text in progress)
     assert "Started s2" in progress[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["waiting", "creating", "preparing"])
+async def test_withdrawn_backend_requests_do_not_advance_to_the_next_stage(
+    monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    backend, chat, sessions, *_ = _backend()
+    withdrawal = asyncio.Event()
+    prepared = False
+    create = sessions.create_async
+
+    async def create_session(*args: Any, **kwargs: Any) -> Any:
+        if stage == "creating":
+            withdrawal.set()
+        return await create(*args, **kwargs)
+
+    async def prepare() -> BackendRequest:
+        nonlocal prepared
+        prepared = True
+        if stage == "preparing":
+            withdrawal.set()
+        return BackendRequest(request="Do it")
+
+    monkeypatch.setattr(sessions, "create_async", create_session)
+    if stage == "waiting":
+        withdrawal.set()
+    with LIVE_TOOL_WITHDRAWAL.set(withdrawal):
+        answer = await backend.answer(prepare)
+    assert bool(sessions.created) is (stage != "waiting")
+    assert prepared is (stage == "preparing")
+    assert not chat.started
+    assert answer.startswith("The request was stopped")
+    await backend.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("early", [True, False], ids=["waiting-for-queue", "already-accepted"])
+async def test_voice_withdrawal_stops_only_unaccepted_backend_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, early: bool
+) -> None:
+    backend, chat, *_ = _backend()
+    adapter = StubAdapter([{"content": "Admitted", "tool_calls": None}])
+    runtime: Any = StubRuntime(
+        data_dir=tmp_path,
+        agent=StubAgent(id="live-backend", model="openai/gpt-5.2"),
+        adapter=adapter,
+    )
+    session = runtime.chat_sessions.create(
+        "live-backend", session_id="backend-1", run_kind=RunKind.LIVE
+    )
+    monkeypatch.setattr(chat, "queue_run", build_chat_loop(runtime).queue_run)
+    manager = runtime.chat_run_manager
+    enqueue = manager.enqueue
+    waiting, withdrawal = asyncio.Event(), asyncio.Event()
+
+    async def observe(*args: Any, **kwargs: Any) -> Any:
+        waiting.set()
+        item = await enqueue(*args, **kwargs)
+        withdrawal.set()
+        # Tools in the accepted Run must not inherit its caller's withdrawal.
+        assert LIVE_TOOL_WITHDRAWAL.get() is None
+        return item
+
+    monkeypatch.setattr(manager, "enqueue", observe)
+    try:
+        async with manager.queued_input_mutation(session.address):
+            with LIVE_TOOL_WITHDRAWAL.set(withdrawal):
+                task = asyncio.create_task(backend.answer(_prepared(BackendRequest("Go"))))
+            await asyncio.wait_for(waiting.wait(), 3)
+            if early:
+                withdrawal.set()
+        answer = await task
+        assert answer.startswith("The request was stopped" if early else "Admitted")
+        assert len(adapter.requests) == (0 if early else 1)
+    finally:
+        await backend.aclose()
+        await manager.aclose()
+        runtime.chat_sessions.close()
 
 
 @pytest.mark.asyncio

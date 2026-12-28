@@ -170,6 +170,12 @@ CREATE INDEX sessions_live_backend_voice_order
   WHERE state = 'live' AND project_id = '' AND agent_id = 'live-backend'
     AND json_extract(metadata_json, '$.live_voice_session_id') IS NOT NULL;
 
+-- Fixed work Session of a Live assistant, newest creation first after a restore.
+CREATE INDEX sessions_live_assistant_owner
+  ON sessions (agent_id, json_extract(metadata_json, '$.live_assistant_owner'), session_key DESC)
+  WHERE state = 'live' AND project_id = ''
+    AND json_extract(metadata_json, '$.live_assistant_owner') IS NOT NULL;
+
 -- Forks of one Session (reflection Runs, fork provenance, the SET NULL action).
 CREATE INDEX sessions_by_fork_parent
   ON sessions (fork_parent_key)

@@ -42,6 +42,7 @@ from core.settings.normalizers import (
     normalize_defaults_settings,
     normalize_extensions_settings,
     normalize_librarian_settings,
+    normalize_live_assistant_settings,
     normalize_local_models_settings,
     normalize_model_favorites,
     normalize_model_task_settings,
@@ -517,6 +518,25 @@ class StorageManager:
         """Return normalized persisted defaults settings."""
 
         return normalize_defaults_settings(self._settings_section("defaults"))
+
+    def load_live_assistant_settings(self) -> dict[str, str]:
+        """Return the Agent and work Session selection for the next global Live call."""
+        return normalize_live_assistant_settings(self._settings_section("live_assistant"))
+
+    def retarget_live_assistant(self, source: str, target: str) -> bool:
+        """Move a global Live selection with its Agent during rename or recovery."""
+        # Avoid a strict write transaction for unrelated renames and for
+        # rollback when invalid Settings blocked the forward write.
+        if self.load_live_assistant_settings()["agent_id"] != source:
+            return False
+        with document_change(self.settings_path), self._settings_lock:
+            settings, _ = self._settings.load_for_update()
+            choice = settings.get("live_assistant")
+            if not choice or choice.get("agent_id") != source:
+                return False
+            settings["live_assistant"] = {**choice, "agent_id": target}
+            self.save_settings(settings)
+            return True
 
     def load_session_title_settings(self) -> dict[str, Any]:
         """Return live automatic Session-title settings."""

@@ -42,8 +42,33 @@ const LIVE_SOCKET_CLOSE_OUTCOMES = new Map([
 
 export const LIVE_SOCKET_ERROR_RESPONSE = 'invalid_live_event';
 
-export function getLiveVoiceStatus(options = {}) {
-  return rpc('live.status', {}, options);
+function liveConversation(value, method) {
+  const { agent_id, session_id, generation_id } = value ?? {};
+  requireNonEmptyString(
+    agent_id,
+    'Live conversation requires an Agent',
+    method,
+  );
+  requireNonEmptyString(
+    session_id,
+    'Live conversation requires a Session',
+    method,
+  );
+  if (generation_id === undefined) return { agent_id, session_id };
+  requireNonEmptyString(
+    generation_id,
+    'Live conversation generation must be a non-empty string',
+    method,
+  );
+  return { agent_id, session_id, generation_id };
+}
+
+export function getLiveVoiceStatus({ conversation, ...options } = {}) {
+  const params =
+    conversation === undefined
+      ? {}
+      : { conversation: liveConversation(conversation, 'live.status') };
+  return rpc('live.status', params, options);
 }
 
 // `media` is the kind the page prepared: `webrtc` with its SDP offer, or
@@ -51,7 +76,7 @@ export function getLiveVoiceStatus(options = {}) {
 // Desktop wake phrases that address other Agents during the call; none are
 // sent when the list is empty.
 export function startLiveCall(
-  { media, sdp, wakePhrases = [] } = {},
+  { media, sdp, wakePhrases = [], conversation } = {},
   options = {},
 ) {
   if (!LIVE_MEDIA_KINDS.has(media)) {
@@ -73,6 +98,8 @@ export function startLiveCall(
     );
   }
   const params = { media };
+  if (conversation !== undefined)
+    params.conversation = liveConversation(conversation, 'live.start');
   if (media === 'webrtc') {
     requireNonEmptyString(
       sdp,
@@ -83,6 +110,22 @@ export function startLiveCall(
   }
   if (wakePhrases.length > 0) params.wake_phrases = [...wakePhrases];
   return rpc('live.start', params, options);
+}
+
+export function focusLiveCall(callId, conversation, options = {}) {
+  requireNonEmptyString(
+    callId,
+    'Live call id must be a non-empty string',
+    'live.focus',
+  );
+  return rpc(
+    'live.focus',
+    {
+      call_id: callId,
+      ...liveConversation(conversation, 'live.focus'),
+    },
+    options,
+  );
 }
 
 export function stopLiveCall(callId, options = {}) {

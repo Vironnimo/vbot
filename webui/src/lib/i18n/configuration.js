@@ -788,12 +788,31 @@ export default Object.freeze({
   'settings.specializedModels.liveVoiceDescription':
     'Live voice appears in the sidebar once a Model is chosen.',
   'settings.specializedModels.liveVoiceHelp':
-    'The realtime Model you talk with in Live voice.\n\nIts Backend option decides who answers the requests the voice model hands on: the Agent for requests set up below, the Provider’s own backend model, or the voice model itself. The choices depend on the voice Model.\n\nThe Provider bills voice time, including pauses; backend requests are billed separately.',
+    'The realtime Model you talk to. On a ChatGPT subscription, choose GPT-Live (ChatGPT default) to let OpenAI select the Model for each call. Auto also lets OpenAI pick the voice.\n\nYour personal assistant works with this Model and all fallbacks. Without one, each Model’s Backend option decides who handles requests.\n\nVoice time and work by another Model may incur separate charges.',
+  'settings.liveVoice.assistant': 'Personal assistant',
+  'settings.liveVoice.noAssistant': 'None',
+  'settings.liveVoice.agentMissing': '{id} (unavailable)',
+  'settings.liveVoice.assistantHelp':
+    'This choice applies to calls from the sidebar, a shortcut or a wake phrase. Calls started in Chat use that chat’s Agent and Session.\n\nThe Live Model receives context from the selected chat. The Agent works there with its own Model and Tools. The call has a separate Session, so checking progress doesn’t interrupt the Agent.\n\nWhen OpenAI Live hands off a request, vBot sends a short excerpt of the call transcript to the Agent’s Chat Model. This separate request identifies your intent and may go to a different Provider.',
+  'settings.liveVoice.assistantDescription':
+    'The voice Model passes tasks and changes to this Agent and answers progress questions itself.',
+  'settings.liveVoice.noAssistantDescription':
+    'Use each Model’s Backend settings, or choose a Chat Agent to handle tasks.',
+  'settings.liveVoice.sessionMode': 'Assistant Session',
+  'settings.liveVoice.fixed': 'Fixed',
+  'settings.liveVoice.active': 'Current',
+  'settings.liveVoice.new': 'New',
+  'settings.liveVoice.fixedDescription':
+    'Create a dedicated chat with this Agent and reuse it across calls.',
+  'settings.liveVoice.activeDescription':
+    'Continue the Agent’s current chat, or start one if there is none.',
+  'settings.liveVoice.newDescription':
+    'Start a new chat with this Agent for each call.',
   'settings.liveVoice.voiceTools': 'Voice model Tools',
   'settings.liveVoice.voiceToolsDescription':
     'What the voice model can do in vBot during a call. With the OpenAI backend, OpenAI’s backend model uses these Tools for it.',
   'settings.liveVoice.voiceToolsHint':
-    'With GPT-Live and the Backend option vBot, these Tools are not used: GPT-Live hands every request to the Agent for requests, which uses its own Tools.',
+    'GPT-Live with the vBot Backend hands every request to the Agent for requests, which uses its own Tools. These settings can still apply to a fallback Model.',
   'settings.liveVoice.backend': 'Agent for requests',
   'settings.liveVoice.backendDescription':
     'The Agent that answers the voice model’s requests when its Backend option is vBot. It works in a second Session of the call with the Model and Tools set here.',

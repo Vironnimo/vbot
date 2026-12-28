@@ -735,10 +735,13 @@ class StubRuntime:
         references.extend(
             reference.label for reference in self.automation_references.agent_references(agent_id)
         )
+        if self.storage.load_live_assistant_settings()["agent_id"] == agent_id:
+            references.append("settings:live_assistant")
         return tuple(sorted(references))
 
     def _rename_services(self) -> AgentRenameServices:
         return AgentRenameServices(
+            storage=self.storage,
             agents=cast(Any, self.agents),
             sessions=self.chat_sessions,
             channels=cast(Any, self.channel_service),

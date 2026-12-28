@@ -30,6 +30,9 @@ from .conversation import PERMISSION_RULES
 
 RPC_ONLY_FIELDS = {
     "files.list": {"ssh_directory": "Only the operator can select a draft SSH directory."},
+    "live.status": {
+        "conversation": "Only the Accessor can select a Chat Session for a Live call.",
+    },
     **providers.RPC_ONLY_FIELDS,
     **configuration.RPC_ONLY_FIELDS,
     "statistics.report": {
@@ -631,6 +634,7 @@ SERVICE_EXCLUSIONS = {
     "live.start": (
         "Starts an Accessor-owned media session whose stream requires a live owner socket."
     ),
+    "live.focus": "Changes the Chat Session addressed by an Accessor-owned Live call.",
     "live.stop": "Controls an Accessor-owned media session; use its owner transport.",
     "voice.wakeword_command": "Dispatches a spoken Desktop wakeword command on the user's behalf.",
     "voice.wakeword_routing": "Controls a Desktop's wakeword destinations for an Accessor.",

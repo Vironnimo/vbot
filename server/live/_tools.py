@@ -28,7 +28,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
-from core.model_tasks.live import live_failure, live_result_text, live_success
+from core.model_tasks.live import live_failure, live_result_text, live_success, live_tool_withdrawn
 from core.tools.live import (
     LIVE_READ_ONLY_TOOLS,
     TARGET_VIEWS,
@@ -194,6 +194,11 @@ class LiveToolExecutor:
             with LIVE_OUTPUT_MASKER.set(self._output_masker):
                 async with self._ctx.exclusive():
                     self._ctx.ensure_active()
+                    if live_tool_withdrawn():
+                        return live_failure(
+                            "tool_stopped",
+                            "The voice model withdrew this call before it ran. Nothing was done.",
+                        )
                     return await handler(dict(arguments), catalog)
         except LiveToolError as exc:
             return live_failure(exc.code, exc.message)

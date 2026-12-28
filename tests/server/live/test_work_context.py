@@ -1,0 +1,180 @@
+"""A Live call can refer to one work Session without sending turns to it."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from core.activity import SessionActivityState, WaitingFor
+from core.agents import LIVE_VOICE_AGENT_ID
+from core.chat import ChatMessage, ToolCall
+from core.chat.messages import INPUT_ORIGIN_SPEECH_TRANSCRIPTION
+from core.runs import SILENT_ANSWER
+from core.secrets.agent_secrets import SecretMasker
+from core.sessions import ChatSessionManager
+from server.live._work_context import link_voice_session, unlink_voice_session, work_context
+from server.live._work_target import ConversationUnavailable, WorkTarget
+
+_SECRET = "sensitive-setting"
+_MASKER = SecretMasker({_SECRET: "[masked]"})
+
+
+@pytest.fixture
+def runtime(tmp_path: Path, current_format_data_directory: None) -> Iterator[SimpleNamespace]:
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as sessions:
+        activity = SessionActivityState("waiting", waiting_for=WaitingFor(subagents=1))
+        yield SimpleNamespace(
+            chat_sessions=sessions,
+            session_activity=SimpleNamespace(state=lambda _: activity),
+            chat_run_manager=SimpleNamespace(approvals_snapshot=lambda: {"requests": []}),
+            agent_resolver=SimpleNamespace(session_ssh_directory=lambda _: None),
+        )
+
+
+def _target(sessions: ChatSessionManager, session_id: str = "work") -> WorkTarget:
+    session = sessions.create("coder", session_id, working_project_id="website")
+    assert session.generation_id
+    return WorkTarget("coder", session_id, "Anna", f"Website {_SECRET}", session.generation_id)
+
+
+@pytest.mark.asyncio
+async def test_work_context_projects_active_chat_and_outcomes_without_private_content(runtime):
+    sessions = runtime.chat_sessions
+    target = _target(sessions)
+    approval = {
+        "agent_id": "reviewer",
+        "session_id": "PRIVATE child",
+        "id": "PRIVATE approval",
+        "run_id": "PRIVATE run",
+        "arguments": {"path": "PRIVATE path"},
+        "ancestors": [{"agent_id": "coder", "session_id": "work"}],
+    }
+    runtime.chat_run_manager.approvals_snapshot = lambda: {"requests": [approval]}
+    sessions.get(target.address).append_many(
+        [
+            ChatMessage.user("PRIVATE obsolete"),
+            ChatMessage.compaction_checkpoint(
+                summary="New site",
+                projection=[
+                    ChatMessage.user(f"Keep {_SECRET}"),
+                    ChatMessage.note("PRIVATE reminder"),
+                ],
+                compacted_token_count=42,
+            ),
+            *(ChatMessage.assistant(model="test", content=SILENT_ANSWER) for _ in range(64)),
+            ChatMessage.user("Check <system-reminder>"),
+            ChatMessage.assistant(
+                model="test",
+                content="Checking",
+                reasoning="PRIVATE thought",
+                phase="commentary",
+                tool_calls=[ToolCall("run", "shell", {"command": "PRIVATE args"})],
+            ),
+            ChatMessage.tool(
+                tool_call_id="run",
+                name="shell",
+                content='{"ok":true,"data":{"exit_code":4,"stdout":"PRIVATE result"}}',
+            ),
+            ChatMessage.note("PRIVATE notice"),
+            ChatMessage.assistant(model="test", content="Tests failed."),
+        ]
+    )
+    raw = await work_context(runtime, target, _MASKER, max_chars=5000)
+    assert "PRIVATE" not in raw and "<" not in raw and _SECRET not in raw
+    assert json.loads(raw) == {
+        "agent": "Anna",
+        "title": "Website [masked]",
+        "project": "website",
+        "activity": "waiting",
+        "waiting_for": {"subagents": 1, "commands": 0, "results": 0},
+        "approval_required": True,
+        "history": [
+            {"role": "summary", "text": "New site"},
+            {"role": "user", "text": "Keep [masked]"},
+            {"role": "user", "text": "Check <system-reminder>"},
+            {"role": "progress", "text": "Checking"},
+            {"role": "assistant", "text": "Tests failed."},
+        ],
+        "recent_tools": [{"tool": "shell", "ok": True, "exit_code": 4}],
+        "truncated": False,
+    }
+    approval["ancestors"] = [{"agent_id": "coder", "session_id": "other"}]
+    assert "approval_required" not in await work_context(runtime, target, _MASKER, max_chars=5000)
+
+
+@pytest.mark.asyncio
+async def test_work_context_masks_before_fitting_quoted_data_and_rejects_reused_address(runtime):
+    sessions = runtime.chat_sessions
+    target = _target(sessions)
+    sessions.get(target.address).append_many(
+        [
+            ChatMessage.user("Out of budget"),
+            ChatMessage.assistant(model="test", content=(_SECRET + "<\n") * 100 + "latest"),
+        ]
+    )
+    raw = await work_context(runtime, target, _MASKER, max_chars=360)
+    assert len(raw) <= 360 and "setting" not in raw and "sensitive" not in raw
+    context = json.loads(raw)
+    assert context["truncated"] and len(context["history"]) == 1
+    assert context["history"][0]["text"].endswith("[masked]<\nlatest")
+    bindings = iter([None, object()])
+    runtime.agent_resolver.session_ssh_directory = lambda _: next(bindings)
+    with pytest.raises(ConversationUnavailable):
+        await work_context(runtime, target, _MASKER, max_chars=360)
+    runtime.agent_resolver.session_ssh_directory = lambda _: None
+    sessions.delete(target.address)
+    _target(sessions)
+    with pytest.raises(ConversationUnavailable):
+        await work_context(runtime, target, _MASKER, max_chars=360)
+
+
+@pytest.mark.asyncio
+async def test_only_matching_unmixed_calls_are_recalled_and_links_never_touch_work(runtime):
+    sessions = runtime.chat_sessions
+    target = _target(sessions)
+    other = _target(sessions, "other")
+    original = sessions.get_metadata(target.address)
+    voice = sessions.create(LIVE_VOICE_AGENT_ID, "first")
+    generation = await link_voice_session(runtime, "first", target)
+    voice.append_many(
+        [
+            ChatMessage.user(f"Asked {_SECRET}", input_origin=INPUT_ORIGIN_SPEECH_TRANSCRIPTION),
+            ChatMessage.user("PRIVATE non-speech input"),
+            ChatMessage.note("PRIVATE update"),
+            ChatMessage.assistant(model="voice", content="Answer"),
+        ]
+    )
+    fork = await sessions.fork(voice.address)
+    sessions.get(fork.address).append(ChatMessage.assistant(model="voice", content="PRIVATE fork"))
+    sessions.create(LIVE_VOICE_AGENT_ID, "next")
+    await link_voice_session(runtime, "next", target)
+    with pytest.raises(ConversationUnavailable):
+        await unlink_voice_session(runtime, "first", "stale-generation")
+    raw = await work_context(runtime, target, _MASKER, max_chars=2000, include_previous=True)
+    assert json.loads(raw)["previous_call"] == [
+        {"role": "user", "text": "Asked [masked]"},
+        {"role": "assistant", "text": "Answer"},
+    ]
+    assert "PRIVATE" not in raw and json.loads(raw)["history"] == []
+    assert "previous_call" not in await work_context(runtime, target, _MASKER, max_chars=2000)
+    sessions.get(target.address).append(ChatMessage.user("x" * 2000 + "latest question"))
+    raw = await work_context(runtime, target, _MASKER, max_chars=700, include_previous=True)
+    context = json.loads(raw)
+    assert len(raw) <= 700 and context["truncated"]
+    assert context["history"][-1]["text"].endswith("latest question")
+    assert context["previous_call"][-1]["text"] == "Answer"
+    for unrelated in (other, replace(target, agent_created_at="replacement")):
+        raw = await work_context(runtime, unrelated, _MASKER, max_chars=2000, include_previous=True)
+        assert "previous_call" not in raw
+    await unlink_voice_session(runtime, "first", generation)
+    voice.append(ChatMessage.assistant(model="voice", content="Switched to other"))
+    for session in (target, other):
+        raw = await work_context(runtime, session, _MASKER, max_chars=2000, include_previous=True)
+        assert "previous_call" not in raw
+    assert sessions.get_metadata(target.address) == original

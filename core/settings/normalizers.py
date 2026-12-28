@@ -58,6 +58,7 @@ from core.settings._rules import (
     LIBRARIAN_BOOLEAN_FIELDS,
     LIBRARIAN_DAY_FIELDS,
     LIBRARIAN_DAYS_RULE,
+    LIVE_ASSISTANT_DEFAULTS,
     MAX_LIBRARIAN_DAYS,
     MAX_TRACE_LIMIT,
     MODEL_TASK_BINDING_FIELDS,
@@ -72,6 +73,7 @@ from core.settings._rules import (
     WEB_SEARCH_FIELDS,
     WEB_SEARCH_SEARXNG_FIELDS,
     is_archive_retention_days,
+    live_assistant_field_error,
 )
 from core.settings._ui_layout import normalize_ui_layout
 from core.settings.agent_defaults import (
@@ -346,6 +348,18 @@ def normalize_defaults_settings(defaults: Any) -> dict[str, Any]:
     if not normalized_agent_defaults:
         return {}
     return {"agent": normalized_agent_defaults}
+
+
+def normalize_live_assistant_settings(value: Any) -> dict[str, str]:
+    """Resolve the global Live Agent and Session choice for the next call."""
+    if value is None:
+        return dict(LIVE_ASSISTANT_DEFAULTS)
+    if not isinstance(value, Mapping):
+        raise StorageError("Expected settings.live_assistant to be an object")
+    for field, item in value.items():
+        if error := live_assistant_field_error(field, item):
+            raise StorageError(f"settings.live_assistant.{field} {error}")
+    return {**LIVE_ASSISTANT_DEFAULTS, **value}
 
 
 def normalize_session_title_settings(session_titles: Any) -> dict[str, Any]:
@@ -822,6 +836,7 @@ __all__ = [
     "normalize_recall_settings",
     "normalize_reflection_settings",
     "normalize_librarian_settings",
+    "normalize_live_assistant_settings",
     "normalize_session_title_settings",
     "normalize_model_favorites",
     "normalize_skill_directories",

@@ -188,6 +188,9 @@ class StubAgents:
             return agent
         return StubAgent(**{**agent.__dict__, **changes})
 
+    def find(self, agent_id: str) -> StubAgent | None:
+        return self._agents.get(agent_id)
+
     def get(self, agent_id: str) -> StubAgent:
         return self._apply_defaults(self._get_raw(agent_id))
 

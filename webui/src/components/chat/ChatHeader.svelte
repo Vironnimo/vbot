@@ -64,6 +64,7 @@
     onNewSession = () => {},
     // Actions for this Chat area at the bar's end, such as Split.
     actions = undefined,
+    liveAction = null,
     // The Session information panel at the right: whether it is open, its id,
     // the toggle's id, how much work runs (marked on the toggle), and the
     // toggle itself. The toggle sits at the bar's very end.
@@ -548,6 +549,34 @@
 {/snippet}
 
 {#snippet areaContribution()}
+  {#if liveAction}
+    <Button
+      variant="secondary"
+      icon
+      class="chat-header__action"
+      ariaLabel={liveAction.label}
+      tooltip={liveAction.tooltip ?? liveAction.label}
+      disabled={liveAction.disabled}
+      onClick={liveAction.onClick}
+    >
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        {#if liveAction.kind === 'stop'}
+          <rect
+            class="chat-header__live-stop"
+            x="5"
+            y="5"
+            width="14"
+            height="14"
+            rx="2"
+          />
+        {:else if liveAction.kind === 'switch'}
+          <path d="M3 9v6m4-10v14m4-11v8m3-4h7m-3-3 3 3-3 3" />
+        {:else}
+          <path d="M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 9v6" />
+        {/if}
+      </svg>
+    </Button>
+  {/if}
   {@render actions?.()}
 {/snippet}
 
@@ -753,6 +782,11 @@
     height: 5px;
     border-radius: 50%;
     background: var(--amber);
+  }
+
+  .chat-header__live-stop {
+    color: var(--amber);
+    fill: currentColor;
   }
 
   .chat-header__session-actions {

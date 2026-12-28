@@ -25,6 +25,14 @@ export default Object.freeze({
   'live.agent.backend': 'Live backend',
   'live.startButton': 'Start Live',
   'live.stopButton': 'Stop Live',
+  'live.chat.start': 'Start Live in this Session',
+  'live.chat.startHint':
+    'Start Live with this Session as context. Only delegated work goes to the Agent. For OpenAI Live handoffs, the Agent’s Chat Model interprets a short call excerpt in a separate request, possibly through another Provider.',
+  'live.chat.switch': 'Switch Live to this Session',
+  'live.chat.switchHint':
+    'Switch Live to this Session. Work in the previous Session continues. OpenAI Live handoffs use this Agent’s Chat Model, which may use a different Provider.',
+  'live.chat.work': '{agent} · {session}',
+  'live.chat.open': 'Open {name} in Chat',
   'live.mute': 'Mute microphone',
   'live.unmute': 'Unmute microphone',
   'live.speakerMute': 'Mute Live voice',
@@ -51,6 +59,13 @@ export default Object.freeze({
   'live.tool.open': 'Showed in the app',
   'live.tool.manage_terminals': 'Arranged Terminals',
   'live.tool.end_call': 'Ended the call',
+  'live.tool.live_session_ask': 'Asked the Agent',
+  'live.tool.live_session_queue': 'Requested follow-up work',
+  'live.tool.live_session_steer': 'Requested a change',
+  'live.tool.live_session_stop': 'Requested a stop',
+  'live.tool.live_session_status': 'Checked progress',
+  'live.tool.live_session_switch': 'Switched Sessions',
+  'live.tool.live_session_end_call': 'Ended the call',
   'live.busy': 'Working…',
   'live.state.connecting': 'Connecting…',
   'live.state.listening': 'Listening…',
@@ -118,6 +133,11 @@ export default Object.freeze({
   'live.error.notification':
     'Live voice could not announce a finished Run. Check the chat for its result.',
   'live.error.link': 'vBot could not show it. It may no longer exist.',
+  'live.error.conversationUnavailable':
+    'Live voice cannot use this Session. Choose an available personal chat.',
+  'live.error.noCall': 'The Live call has already ended.',
+  'live.error.switch':
+    'Could not confirm the switch. Check the Session in Live activity.',
   'live.error.generic': 'Live voice reported a problem ({code}).',
   'app.title': 'vBot',
   'app.webuiOutdated':

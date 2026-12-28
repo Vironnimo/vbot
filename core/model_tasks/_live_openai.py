@@ -63,6 +63,7 @@ from core.utils.tls import shared_ssl_context
 DIALECT_CODEX = "codex"
 DIALECT_PUBLIC = "public"
 CODEX_CONNECTION_MODE = "codex_responses"
+_CHATGPT_DEFAULT = "chatgpt-live"
 
 CODEX_CALLS_ENDPOINT = "/codex/realtime/calls?intent=quicksilver&architecture=avas"
 CODEX_CONTROL_URL = "wss://api.openai.com/v1/live/{call_id}"
@@ -204,11 +205,15 @@ class _OpenAILiveClient(ProviderTaskClient):
         http_client: httpx.AsyncClient | None,
     ) -> tuple[str, str, str, dict[str, str]]:
         session: JsonObject = {
-            "model": self._model_id,
             "instructions": instructions,
             "delegation": _delegation(backend),
         }
-        if voice:
+        # ChatGPT selects its own Model and voice when the fields are absent.
+        # The selection id and the automatic voice are local catalog choices.
+        automatic = self.dialect == DIALECT_CODEX and self._model_id == _CHATGPT_DEFAULT
+        if not automatic:
+            session["model"] = self._model_id
+        if voice and not (automatic and voice == "auto"):
             session["audio"] = {"output": {"voice": voice}}
         if self.dialect == DIALECT_CODEX:
             call_id, answer_sdp = await self.post_and_parse(
@@ -474,6 +479,9 @@ class OpenAILiveWire:
         """WebRTC playback is managed by the Provider."""
         return []
 
+    def focus_changed(self) -> None:
+        """Fence outstanding relay events from the previously selected Session."""
+
     async def announce(self, text: str) -> None:
         if self._dialect == DIALECT_CODEX:
             for chunk in chunk_text(text, _CODEX_APPEND_MAX_BYTES):
@@ -696,7 +704,11 @@ class _PublicEvents:
                 and isinstance(delegation.get("id"), str)
                 and delegation.get("target", "client") == "client"
             ):
-                return [WireDelegation(delegation_id=delegation["id"], request=None)]
+                # Public transcripts have no turn-done event. A client handoff
+                # consumes the user text so far even if the Model stays silent
+                # while waiting for us. The next input starts a new turn.
+                captions = self._finish() if self._role == "user" else []
+                return [*captions, WireDelegation(delegation_id=delegation["id"], request=None)]
             return []
         if kind == "session.usage.updated":
             usage = _usage(event, self._token_counts)

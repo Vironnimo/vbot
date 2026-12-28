@@ -467,6 +467,7 @@
     return open();
   };
 
+  let liveChatAction = $state.raw(null);
   const liveUiActions = createLiveUiActions({
     selection,
     navigator,
@@ -807,6 +808,7 @@
     <LiveVoice
       configured={Boolean(setup.settings?.model_tasks?.live_voice?.target)}
       uiActions={liveUiActions}
+      onChatAction={(action) => (liveChatAction = action)}
       {serverUnavailable}
       voiceStatus={desktop.voiceStatus}
       onToast={desktop.showToast}
@@ -831,6 +833,7 @@
     {:else}
       <ChatWorkspace
         {...sessionViewEvents}
+        {liveChatAction}
         {modelsRefreshToken}
         onToast={desktop.showToast}
         active={activeViewId === 'chat'}

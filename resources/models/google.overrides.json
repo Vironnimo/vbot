@@ -2,6 +2,14 @@
   "provider_id": "google",
   "discovered_only": true,
   "models": {
+    "gemini-4-live-translate": {
+      "capabilities": {
+        "input_modalities": ["audio"],
+        "output_modalities": ["audio"],
+        "task_types": ["audio_generation"],
+        "task_options": {}
+      }
+    },
     "lyria-3-clip-preview": {
       "pricing": {"source": "google:lyria-3-clip-preview", "rates": {}}
     },

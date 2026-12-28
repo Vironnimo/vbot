@@ -280,7 +280,8 @@
     <Panel
       {active}
       {settings}
-      onCommit={(next) => snapshot.commit(next, ['model_tasks.live_voice'])}
+      {agents}
+      onCommit={(next, section) => snapshot.commit(next, [section])}
       onError={reportSettingsError}
       {onOpenSession}
       {onToast}

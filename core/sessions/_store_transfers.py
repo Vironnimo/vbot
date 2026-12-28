@@ -149,20 +149,22 @@ def move(
             state["generation_id"],
         ),
     )
-    if (
-        target.project_id is not None
-        and target.project_id != _store_metadata._working_project_from_state(state)
-    ):
+    if not _same_scope(source, target):
 
-        def clear_old_ssh(metadata: JsonObject) -> None:
-            if _ssh_execution(metadata):
+        def clear_scope_bindings(metadata: JsonObject) -> None:
+            metadata.pop("live_assistant_owner", None)
+            if (
+                target.project_id is not None
+                and target.project_id != _store_metadata._working_project_from_state(state)
+                and _ssh_execution(metadata)
+            ):
                 if metadata.get(SUBAGENT_PARENT_META_KEY) is not None:
                     raise ChatSessionError(
                         "A linked Sub-Agent cannot move its SSH grant into another Project."
                     )
                 del metadata["execution"]
 
-        _store_mutations.mutate_metadata(connection, target, clear_old_ssh)
+        _store_mutations.mutate_metadata(connection, target, clear_scope_bindings)
     if takeover is not None:
         _takeovers.record(connection, session_key, takeover, sealed_task)
     if finalize_metadata is not None:

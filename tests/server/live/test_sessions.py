@@ -95,7 +95,7 @@ async def _run_a_session(executor: LiveToolExecutor, adapter: StubAdapter, state
     assert read.startswith("s1 at Coder Agent, working. Latest messages, quoted:")
     assert "> Check the PDF export." in read
 
-    assert "Stopped the current work of s1" in await _ok(executor, "stop", target="coder")
+    assert "Stopped the active Run in s1" in await _ok(executor, "stop", target="coder")
     adapter.release.set()
     await _eventually(lambda: not state.chat_runs.active_runs())
     # The queued message ran after the stop and answered.

@@ -13,13 +13,11 @@
   let {
     // The Live voice state (`createLiveVoiceState`).
     voice,
+    workLabel = '',
+    showLink,
     // The button that opened the panel; the panel sits next to it.
     anchor = null,
-    // App UI actions: `open(target, guard)` and `terminalView(target, guard)`.
-    uiActions = {},
     onClose = () => {},
-    // Called when a link could not be shown.
-    onLinkFailed = () => {},
   } = $props();
 
   let panel = $state();
@@ -33,13 +31,25 @@
     ].sort((a, b) => a.seq - b.seq),
   );
 
-  // The values the Model passed, as one short line.
-  function argumentLine(args) {
-    const parts = Object.values(args ?? {}).filter(
-      (value) =>
-        (typeof value === 'string' && value.trim()) ||
-        (typeof value === 'number' && Number.isFinite(value)),
-    );
+  // The Live Session tool names a different action on every request.
+  function toolLabel(entry) {
+    const name =
+      entry.tool === 'live_session' &&
+      typeof entry.arguments?.action === 'string'
+        ? `live_session_${entry.arguments.action}`
+        : entry.tool;
+    return tOr(`live.tool.${name}`, name);
+  }
+
+  function argumentLine(entry) {
+    const parts = Object.entries(entry.arguments ?? {})
+      .filter(([key]) => entry.tool !== 'live_session' || key !== 'action')
+      .map(([, value]) => value)
+      .filter(
+        (value) =>
+          (typeof value === 'string' && value.trim()) ||
+          (typeof value === 'number' && Number.isFinite(value)),
+      );
     return parts.map(String).join(' · ');
   }
 
@@ -48,29 +58,6 @@
     return firstLine.length > RESULT_PREVIEW_CHARS
       ? `${firstLine.slice(0, RESULT_PREVIEW_CHARS - 1)}…`
       : firstLine;
-  }
-
-  async function show(link) {
-    const guard = { isCurrent: () => true };
-    try {
-      const outcome =
-        link.kind === 'session'
-          ? await uiActions.open?.(
-              {
-                view: 'chat',
-                agent_id: link.agent_id,
-                session_id: link.session_id,
-              },
-              guard,
-            )
-          : await uiActions.terminalView?.(
-              { op: 'show', terminal_id: link.terminal_id },
-              guard,
-            );
-      if (outcome === false) onLinkFailed();
-    } catch {
-      onLinkFailed();
-    }
   }
 
   // The button is near the bottom in the sidebar and at the top on phones.
@@ -160,14 +147,23 @@
       </svg>
     </button>
   </header>
-  {#if voice.sessions.voice || voice.sessions.backend}
+  {#if voice.sessions.voice || voice.sessions.backend || workLabel}
     <div class="live-activity__sessions">
+      {#if workLabel}
+        <button
+          type="button"
+          class="live-activity__link"
+          data-live-session="work"
+          onclick={() => showLink({ kind: 'session', ...voice.sessions.work })}
+          >{workLabel}</button
+        >
+      {/if}
       {#if voice.sessions.voice}
         <button
           type="button"
           class="live-activity__link"
           data-live-session="voice"
-          onclick={() => show({ kind: 'session', ...voice.sessions.voice })}
+          onclick={() => showLink({ kind: 'session', ...voice.sessions.voice })}
           >{t('live.activity.voiceSession')}</button
         >
       {/if}
@@ -176,7 +172,8 @@
           type="button"
           class="live-activity__link"
           data-live-session="backend"
-          onclick={() => show({ kind: 'session', ...voice.sessions.backend })}
+          onclick={() =>
+            showLink({ kind: 'session', ...voice.sessions.backend })}
           >{t('live.activity.backendSession')}</button
         >
       {/if}
@@ -200,18 +197,16 @@
       {:else}
         <li class="live-activity__action" data-ok={entry.ok}>
           <div class="live-activity__action-head">
-            <span class="live-activity__tool"
-              >{tOr(`live.tool.${entry.tool}`, entry.tool)}</span
-            >
+            <span class="live-activity__tool">{toolLabel(entry)}</span>
             {#if !entry.ok}
               <span class="live-activity__failed"
                 >{t('live.activity.failed')}</span
               >
             {/if}
           </div>
-          {#if argumentLine(entry.arguments)}
+          {#if argumentLine(entry)}
             <div class="live-activity__arguments">
-              {argumentLine(entry.arguments)}
+              {argumentLine(entry)}
             </div>
           {/if}
           {#if entry.result}
@@ -230,7 +225,7 @@
                 <button
                   type="button"
                   class="live-activity__link"
-                  onclick={() => show(link)}
+                  onclick={() => showLink(link)}
                 >
                   <span class="live-activity__ref">{link.ref}</span>
                   {link.label}
@@ -409,6 +404,9 @@
   .live-activity__link:hover {
     border-color: var(--accent-40);
     color: var(--text-hi);
+  }
+  .live-activity__link[data-live-session='work'] {
+    display: block;
   }
   .live-activity__ref {
     color: var(--accent);

@@ -339,6 +339,7 @@ export {
 
 export {
   LIVE_SOCKET_ERROR_RESPONSE,
+  focusLiveCall,
   getLiveVoiceStatus,
   startLiveCall,
   stopLiveCall,

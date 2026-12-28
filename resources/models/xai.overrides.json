@@ -131,6 +131,36 @@
       "max_output_tokens": 30000,
       "family": "grok"
     },
+    "grok-voice-3.0": {
+      "name": "Grok Voice 3.0",
+      "connections": ["api-key", "subscription"],
+      "capabilities": {
+        "vision": false,
+        "tools": false,
+        "json_mode": false,
+        "reasoning": { "supported": false },
+        "input_modalities": ["audio"],
+        "output_modalities": ["audio"],
+        "task_types": ["live_voice"],
+        "task_options": {
+          "live_voice": {
+            "parameters": {
+              "voice": {
+                "type": "enum",
+                "values": [
+                  "altair", "ara", "atlas", "aurora", "carina", "castor", "celeste", "cosmo", "eve",
+                  "helios", "helix", "iris", "kepler", "leo", "liora", "lumen", "luna", "lux",
+                  "naksh", "orion", "perseus", "rex", "rigel", "sal", "sirius", "ursa", "zagan",
+                  "zenith"
+                ],
+                "default": "eve"
+              },
+              "backend": { "type": "enum", "values": ["none", "vbot"], "default": "none" }
+            }
+          }
+        }
+      }
+    },
     "grok-voice-think-fast-2.0": {
       "name": "Grok Voice Think Fast 2.0",
       "connections": ["api-key", "subscription"],

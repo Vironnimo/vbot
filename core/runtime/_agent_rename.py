@@ -34,6 +34,7 @@ from core.database import SnapshotBarrier
 from core.secrets.agent_secrets import AgentSecrets
 from core.sessions import ChatSessionManager
 from core.skills.policy import SkillPolicyService
+from core.storage import StorageManager
 from core.tools.command_manager import CommandManager
 from core.tools.portal_registry import PortalRegistry
 from core.tools.terminal_manager import TerminalManager
@@ -49,6 +50,7 @@ class AgentRenameServices:
 
     agents: AgentStore
     sessions: ChatSessionManager
+    storage: StorageManager
     channels: ChannelService
     cron: CronService
     snapshot_barrier: SnapshotBarrier
@@ -74,6 +76,7 @@ class AgentRenameOutcome:
     session_link_count: int
     terminal_count: int
     command_count: int
+    live_assistant_updated: bool
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,7 @@ class _References:
     automation_ids: tuple[str, ...]
     terminal_count: int = 0
     command_count: int = 0
+    live_assistant_updated: bool = False
 
 
 async def rename_identity_agent(
@@ -108,9 +112,9 @@ async def identity_agent_references(
 
     This is the selection a rename retargets, sorted: Channels that answer as
     or grant Telegram chat access to the Identity Agent (``channel:<id>``), its
-    non-terminal identity Automations (``automation:<id>``), Secret grants and
-    stored Skill Policy entries. The Event Loop owns the jobs; Channel configs
-    and Skill Policy are read off it.
+    non-terminal identity Automations (``automation:<id>``), Secret grants,
+    stored Skill Policy entries and the global Live selection. The Event Loop
+    owns the jobs. Channel configs, Settings and Skill Policy are read off it.
     """
     references = [
         f"channel:{channel.id}"
@@ -129,6 +133,9 @@ async def identity_agent_references(
         services.skill_policy.references_agent, agent_id
     ):
         references.append(f"skill-policy:{agent_id}")
+    live = await services.sessions.run_async(services.storage.load_live_assistant_settings)
+    if live["agent_id"] == agent_id:
+        references.append("settings:live_assistant")
     return tuple(sorted(references))
 
 
@@ -220,6 +227,7 @@ async def _rename_and_retarget(
         session_link_count=result.session_link_count,
         terminal_count=references.terminal_count,
         command_count=references.command_count,
+        live_assistant_updated=references.live_assistant_updated,
     )
     _LOGGER.info(
         "Agent renamed (agent=%s new_agent=%s sessions=%s channels=%s automations=%s "
@@ -322,6 +330,7 @@ def _retarget_references(services: AgentRenameServices, rename: AgentRename) -> 
     return _References(
         channel_ids=channel_ids,
         automation_ids=automation_ids,
+        live_assistant_updated=services.storage.retarget_live_assistant(source, target),
     )
 
 
@@ -345,6 +354,9 @@ async def _retarget_on_loop(services: AgentRenameServices, rename: AgentRename) 
         await services.secrets.run_async(services.secrets.retarget_agent, source, target)
     if services.skill_policy is not None:
         await services.sessions.run_async(services.skill_policy.retarget_agent, source, target)
+    live_assistant_updated = await services.sessions.run_async(
+        services.storage.retarget_live_assistant, source, target
+    )
     terminals = services.terminals
     terminal_count = (
         0 if terminals is None else await terminals.transfer_agent_scope(source, target)
@@ -358,6 +370,7 @@ async def _retarget_on_loop(services: AgentRenameServices, rename: AgentRename) 
         automation_ids=automation_ids,
         terminal_count=terminal_count,
         command_count=command_count,
+        live_assistant_updated=live_assistant_updated,
     )
 
 

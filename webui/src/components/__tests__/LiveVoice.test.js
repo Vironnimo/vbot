@@ -66,6 +66,7 @@ function simulateController() {
         start: vi.fn(async () => {
           state.phase = 'connecting';
         }),
+        focus: vi.fn(),
         stop: vi.fn(() => {
           state.phase = 'off';
         }),
@@ -147,6 +148,7 @@ describe('sidebar Live control', () => {
     toggle().click();
     await settle();
     expect(fake.start).toHaveBeenCalledOnce();
+    expect(fake.start.mock.calls[0][0]).toBeUndefined();
     expect(toggle().getAttribute('aria-label')).toBe(t('live.stopButton'));
     expect(muteButton()).not.toBeNull();
     expect(caption().dataset.role).toBe('status');
@@ -155,6 +157,74 @@ describe('sidebar Live control', () => {
     expect(fake.stop).toHaveBeenCalledOnce();
     expect(toggle().getAttribute('aria-label')).toBe(t('live.startButton'));
     expect(caption()).toBeNull();
+  });
+
+  it('offers the current Chat without changing the work Session until the server switches it', async () => {
+    simulateController();
+    const uiActions = { open: vi.fn() };
+    let action;
+    render({ onChatAction: (resolve) => (action = resolve), uiActions });
+    const first = { agent_id: 'main', session_id: 's1', generation_id: 'old' };
+    const next = { ...first, generation_id: 'replacement' };
+    const start = action(first);
+    expect(start.label).toBe(t('live.chat.start'));
+    await start.onClick();
+    expect(fake.start).toHaveBeenCalledExactlyOnceWith(first);
+    fake.state.sessions.work = first;
+    flushSync();
+    expect(action(next).disabled).toBe(true);
+    expect(action(next).onClick).toBeUndefined();
+    fake.state.sessions.work = null;
+    fake.state.phase = 'live';
+    flushSync();
+    // An operator call has no work Session.
+    expect(action(next)).toBeNull();
+    fake.state.sessions.work = {
+      ...first,
+      agent_name: 'Main',
+      title: 'Release',
+    };
+    flushSync();
+    expect(action(first).label).toBe(t('live.stopButton'));
+    expect(action(next).label).toBe(t('live.chat.switch'));
+    expect(fake.focus).not.toHaveBeenCalled();
+    action(next).onClick();
+    expect(fake.focus).toHaveBeenCalledExactlyOnceWith(next);
+    const link = () => document.querySelector('.live-voice__work');
+    expect(link().textContent).toContain('Release');
+    link().click();
+    expect(uiActions.open).toHaveBeenCalledWith(
+      { view: 'chat', ...first },
+      expect.any(Object),
+    );
+    button(t('live.activity.show')).click();
+    fake.state.sessions.work = { ...next, title: 'Planning' };
+    fake.state.actions = [
+      {
+        seq: 1,
+        tool: 'live_session',
+        ok: true,
+        arguments: { action: 'switch' },
+        links: [{ kind: 'session', ref: 'work', label: 'Release', ...first }],
+      },
+    ];
+    flushSync();
+    expect(link().textContent).toContain('Planning');
+    const panelLink = panel().querySelector('[data-live-session="work"]');
+    expect(panelLink.textContent).toBe(link().textContent);
+    expect(panel().textContent).toContain(t('live.tool.live_session_switch'));
+    panelLink.click();
+    expect(uiActions.open).toHaveBeenLastCalledWith(
+      { view: 'chat', ...next },
+      expect.any(Object),
+    );
+    panel().querySelector('.live-activity__links button').click();
+    expect(uiActions.open).toHaveBeenLastCalledWith(
+      { view: 'chat', ...first },
+      expect.any(Object),
+    );
+    action(next).onClick();
+    expect(fake.stop).toHaveBeenCalledOnce();
   });
 
   it('shows the latest caption, busy activity and the mute state', () => {
@@ -419,6 +489,9 @@ describe('sidebar Live control', () => {
     const messageKeys = {
       not_configured: 'live.error.notConfigured',
       not_usable: 'live.error.notUsable',
+      conversation_unavailable: 'live.error.conversationUnavailable',
+      no_live_call: 'live.error.noCall',
+      focus_failed: 'live.error.switch',
       invalid_offer: 'live.error.invalidOffer',
       access_denied: 'live.error.access',
       model_unavailable: 'live.error.modelUnavailable',

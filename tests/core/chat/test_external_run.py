@@ -22,6 +22,7 @@ from core.secrets.agent_secrets import AgentSecrets
 from core.tools import ToolContext, ToolDefinitionProfile, ToolRegistry, tool_success
 from core.tools.call_tool import register_call_tool
 from core.tools.change_tracker import ChangeTracker
+from core.tools.live import LiveToolHosts, register_live_tools
 from core.tools.load_tools import register_load_tools_tool
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
@@ -177,6 +178,51 @@ async def test_external_run_records_the_conversation_and_runs_tool_calls(
     assert (await external.run_tool("call_3", "lookup", {}))["ok"] is False
     assert runtime.adapter.requests == []
     assert acknowledged == ["call_1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("offered", "hidden", "arguments"),
+    [
+        ("live_session", "vbot_request", {"action": "status"}),
+        ("vbot_request", "live_session", {"request": "What is running?"}),
+    ],
+)
+async def test_external_run_can_limit_both_offer_and_dispatch_to_voice_extras(
+    tmp_path: Path, offered: str, hidden: str, arguments: dict[str, Any]
+) -> None:
+    tools = _tools()
+    register_live_tools(tools, LiveToolHosts())
+    register_call_tool(tools)
+    register_load_tools_tool(tools)
+    loop = build_chat_loop(_runtime(tmp_path, tools))
+    external = await loop.start_external_run(
+        "coder",
+        model="voice-model",
+        title="Live call",
+        extra_tools=[offered],
+        extra_tools_only=True,
+    )
+    try:
+        assert [tool["name"] for tool in external.tool_definitions] == [offered]
+        assert external.app_catalog == ""
+        # The allowed alias reaches the real handler, with no call bound in this test.
+        result = await external.run_tool("valid", f"functions.{offered}", arguments)
+        assert result["error"]["code"] == "no_live_call"
+        for name, payload in (
+            ("lookup", {}),
+            ("functions.lookup", {}),
+            ("overview", {}),
+            (hidden, {}),
+            ("load_tools", {"query": "lookup"}),
+            ("call_tool", {"name": offered, "arguments": arguments}),
+            ("functions.call_tool", {"name": "lookup"}),
+        ):
+            result = await external.run_tool(name, name, payload)
+            assert result["error"]["code"] == "tool_not_allowed"
+    finally:
+        await external.finish()
+        await external.run.wait()
 
 
 @pytest.mark.asyncio

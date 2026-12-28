@@ -210,6 +210,7 @@ export function createCallMedia({
     await waitForIceGathering(call, peer);
     if (!isCurrent(call)) return null;
     return api.startLiveCall({
+      ...call.destination,
       media: MEDIA_WEBRTC,
       sdp: peer.localDescription.sdp,
       wakePhrases: currentWakePhrases(),
@@ -251,6 +252,7 @@ export function createCallMedia({
     call.relay = relay;
     applyOutput(call);
     return api.startLiveCall({
+      ...call.destination,
       media: MEDIA_RELAY,
       wakePhrases: currentWakePhrases(),
     });

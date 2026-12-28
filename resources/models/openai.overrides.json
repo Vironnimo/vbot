@@ -595,8 +595,108 @@
         }
       }
     },
+    "chatgpt-live": {
+      "name": "GPT-Live (ChatGPT default)",
+      "connections": ["subscription"],
+      "capabilities": {
+        "vision": false,
+        "tools": false,
+        "json_mode": false,
+        "reasoning": { "supported": false },
+        "input_modalities": ["audio"],
+        "output_modalities": ["audio"],
+        "task_types": ["live_voice"],
+        "task_options": {
+          "live_voice": {
+            "parameters": {
+              "voice": {
+                "type": "enum",
+                "values": [
+                  "auto", "cove", "juniper", "maple", "spruce", "ember", "vale", "breeze", "arbor",
+                  "sol"
+                ],
+                "default": "auto"
+              },
+              "backend": { "type": "enum", "values": ["vbot"], "default": "vbot" }
+            }
+          }
+        }
+      }
+    },
+    "gpt-live-1.2": {
+      "name": "GPT-Live 1.2",
+      "connections": ["api-key"],
+      "capabilities": {
+        "vision": false,
+        "tools": false,
+        "json_mode": false,
+        "reasoning": { "supported": false },
+        "input_modalities": ["audio"],
+        "output_modalities": ["audio"],
+        "task_types": ["live_voice"],
+        "task_options": {
+          "live_voice": {
+            "parameters": {
+              "voice": {
+                "type": "enum",
+                "values": [
+                  "aabha", "bailin", "beacon", "bossa", "brise", "calandria", "cinder", "compas",
+                  "delta", "destello", "flitz", "gleam", "halo", "harema", "hornero", "juni", "lino",
+                  "luciernaga", "marin", "meridian", "nader", "nira", "noeul", "nuri", "orkun",
+                  "pearl", "quartz", "ripple", "sandeul", "senda", "shida", "sillage", "stone",
+                  "tanyang", "tempo", "vesper", "willow", "yaz", "yomna"
+                ],
+                "default": "marin"
+              },
+              "backend": { "type": "enum", "values": ["vbot", "openai"], "default": "vbot" },
+              "openai_backend_model": {
+                "type": "enum",
+                "values": ["gpt-6-luna", "gpt-6-sol"],
+                "default": "gpt-6-luna"
+              }
+            }
+          }
+        }
+      }
+    },
+    "gpt-live-1.1": {
+      "name": "GPT-Live 1.1",
+      "connections": ["api-key"],
+      "capabilities": {
+        "vision": false,
+        "tools": false,
+        "json_mode": false,
+        "reasoning": { "supported": false },
+        "input_modalities": ["audio"],
+        "output_modalities": ["audio"],
+        "task_types": ["live_voice"],
+        "task_options": {
+          "live_voice": {
+            "parameters": {
+              "voice": {
+                "type": "enum",
+                "values": [
+                  "aabha", "bailin", "beacon", "bossa", "brise", "calandria", "cinder", "compas",
+                  "delta", "destello", "flitz", "gleam", "halo", "harema", "hornero", "juni", "lino",
+                  "luciernaga", "marin", "meridian", "nader", "nira", "noeul", "nuri", "orkun",
+                  "pearl", "quartz", "ripple", "sandeul", "senda", "shida", "sillage", "stone",
+                  "tanyang", "tempo", "vesper", "willow", "yaz", "yomna"
+                ],
+                "default": "marin"
+              },
+              "backend": { "type": "enum", "values": ["vbot", "openai"], "default": "vbot" },
+              "openai_backend_model": {
+                "type": "enum",
+                "values": ["gpt-6-luna", "gpt-6-sol"],
+                "default": "gpt-6-luna"
+              }
+            }
+          }
+        }
+      }
+    },
     "gpt-live-1": {
-      "name": "GPT-Live",
+      "name": "GPT-Live 1",
       "connections": ["api-key"],
       "capabilities": {
         "vision": false,
@@ -650,7 +750,7 @@
       "context_window": 128000
     },
     "gpt-live-1-codex": {
-      "name": "GPT-Live (ChatGPT)",
+      "name": "GPT-Live (ChatGPT, gpt-live-1-codex)",
       "connections": ["subscription"],
       "capabilities": {
         "vision": false,

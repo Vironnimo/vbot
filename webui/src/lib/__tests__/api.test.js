@@ -395,6 +395,11 @@ describe('RPC wrappers', () => {
     item_id: 'selected',
   };
   const wakePhrases = ['Okay Nabu', 'Hey Jarvis'];
+  const conversation = {
+    agent_id: 'builder@vbot',
+    session_id: 'session-1',
+    generation_id: 'gen-1',
+  };
 
   it.each([
     [
@@ -1015,6 +1020,23 @@ describe('RPC wrappers', () => {
     ],
     ['live.status', (o) => api.getLiveVoiceStatus(o), {}],
     [
+      'live.status (explicit Chat)',
+      (o) => api.getLiveVoiceStatus({ conversation, ...o }),
+      { conversation },
+    ],
+    [
+      'live.start (explicit Chat)',
+      (o) =>
+        api.startLiveCall({ media: 'relay', conversation, wakePhrases }, o),
+      { media: 'relay', conversation, wake_phrases: wakePhrases },
+    ],
+    [
+      'live.focus',
+      (o) =>
+        api.focusLiveCall('call-1', { ...conversation, title: 'ignored' }, o),
+      { call_id: 'call-1', ...conversation },
+    ],
+    [
       'live.start (WebRTC offer)',
       (o) => api.startLiveCall({ media: 'webrtc', sdp: 'offer' }, o),
       { media: 'webrtc', sdp: 'offer' },
@@ -1357,6 +1379,20 @@ describe('RPC wrappers', () => {
       'live.start',
     ],
     ['a Live start without request', () => api.startLiveCall(), 'live.start'],
+    [
+      'a Live conversation missing a Session',
+      () =>
+        api.startLiveCall({
+          media: 'relay',
+          conversation: { agent_id: 'main' },
+        }),
+      'live.start',
+    ],
+    [
+      'an empty generation on a Live Session switch',
+      () => api.focusLiveCall('call-1', { ...conversation, generation_id: '' }),
+      'live.focus',
+    ],
     [
       'a WebRTC Live start without SDP offer',
       () => api.startLiveCall({ media: 'webrtc', sdp: '' }),

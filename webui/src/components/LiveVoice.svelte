@@ -23,6 +23,7 @@
     configured = false,
     subscribeDesktopRequests = onDesktopLiveRequest,
     uiActions = {},
+    onChatAction = () => {},
     serverUnavailable = false,
     // The Desktop Voice status snapshot, or null without Desktop Voice.
     voiceStatus = null,
@@ -39,11 +40,22 @@
   let clock = $state(Date.now());
 
   const running = $derived(voice.phase !== 'off');
+  const work = $derived(voice.sessions.work);
+  const workLabel = $derived(
+    work
+      ? t('live.chat.work', {
+          agent: work.agent_name || work.agent_id,
+          session: work.title || work.session_id,
+        })
+      : '',
+  );
+  const openWorkLabel = $derived(t('live.chat.open', { name: workLabel }));
   const caption = $derived(voice.captions.at(-1) ?? null);
   const hasActivity = $derived(
     voice.captions.length > 0 ||
       voice.actions.length > 0 ||
-      voice.sessions.voice !== null,
+      voice.sessions.voice !== null ||
+      Boolean(work),
   );
   const callTime = $derived(
     voice.phase === 'live' && voice.liveSince
@@ -98,6 +110,9 @@
     not_configured: () => t('live.error.notConfigured'),
     provider_unavailable: () => t('live.error.providerUnavailable'),
     backend_unavailable: () => t('live.error.backendUnavailable'),
+    conversation_unavailable: () => t('live.error.conversationUnavailable'),
+    no_live_call: () => t('live.error.noCall'),
+    focus_failed: () => t('live.error.switch'),
     not_usable: () => t('live.error.notUsable'),
     invalid_offer: () => t('live.error.invalidOffer'),
     access_denied: () => t('live.error.access'),
@@ -161,6 +176,7 @@
       wakePhrases: () => liveWakePhrases(voiceStatus),
     });
     controller.reportContext(untrack(() => uiActions.context?.() ?? null));
+    onChatAction(actionForChat);
     const stopDesktopRequests = desktop
       ? subscribeDesktopRequests(handleDesktopRequest)
       : () => {};
@@ -168,6 +184,7 @@
       recording = inUse;
     });
     return () => {
+      onChatAction(null);
       stopDesktopRequests();
       stopMicrophoneUse();
       controller.destroy();
@@ -227,9 +244,83 @@
     });
   }
 
-  async function startVoice() {
+  async function startVoice(conversation) {
     if (!configured || serverUnavailable) return;
-    await controller.start();
+    await controller.start(conversation);
+  }
+
+  // Each Chat area asks for its own action. Navigating never moves work.
+  function actionForChat(conversation) {
+    if (!configured) return null;
+    if (!running)
+      return {
+        kind: 'start',
+        label: t('live.chat.start'),
+        tooltip: t('live.chat.startHint'),
+        disabled: serverUnavailable,
+        onClick: () => startVoice(conversation),
+      };
+    // Keep the row stable while the microphone permission prompt is open.
+    if (voice.phase === 'connecting')
+      return {
+        kind: 'start',
+        label: t('live.state.connecting'),
+        disabled: true,
+      };
+    if (!work) return null;
+    if (
+      work.agent_id === conversation.agent_id &&
+      work.session_id === conversation.session_id &&
+      (!work.generation_id ||
+        !conversation.generation_id ||
+        work.generation_id === conversation.generation_id)
+    )
+      return {
+        kind: 'stop',
+        label: t('live.stopButton'),
+        disabled: voice.phase === 'closing',
+        onClick: () => controller.stop(),
+      };
+    return {
+      kind: 'switch',
+      label: t('live.chat.switch'),
+      tooltip: t('live.chat.switchHint'),
+      disabled:
+        serverUnavailable ||
+        voice.phase !== 'live' ||
+        voice.reconnecting ||
+        voice.switching,
+      onClick: () => controller.focus(conversation),
+    };
+  }
+
+  // A user can still open a link from the last call. Each Session link
+  // carries its own generation, independently of later focus changes.
+  async function showLink(link) {
+    const guard = { isCurrent: () => true };
+    try {
+      const outcome =
+        link.kind === 'session'
+          ? await uiActions.open?.(
+              {
+                view: 'chat',
+                agent_id: link.agent_id,
+                session_id: link.session_id,
+                ...(link.generation_id
+                  ? { generation_id: link.generation_id }
+                  : {}),
+              },
+              guard,
+            )
+          : await uiActions.terminalView?.(
+              { op: 'show', terminal_id: link.terminal_id },
+              guard,
+            );
+      if (outcome !== false) return;
+    } catch {
+      // A navigation failure must not interrupt the call.
+    }
+    showNotice({ code: 'link_failed', severity: 'warn' });
   }
 
   const toggleLabel = $derived(
@@ -348,6 +439,21 @@
     {/if}
   </div>
   {#if running}
+    {#if work}
+      <div
+        class="sidebar-footer__row live-voice__caption-row"
+        aria-live="polite"
+      >
+        <button
+          type="button"
+          class="live-voice__work live-voice__caption"
+          aria-label={openWorkLabel}
+          use:tooltip={{ text: openWorkLabel, placement: 'right' }}
+          onclick={() => showLink({ kind: 'session', ...work })}
+          >{workLabel}</button
+        >
+      </div>
+    {/if}
     <div class="sidebar-footer__row live-voice__caption-row">
       <span
         class="live-voice__caption"
@@ -375,10 +481,10 @@
   {#if activityOpen && (running || hasActivity)}
     <LiveActivityPanel
       {voice}
+      {workLabel}
+      {showLink}
       anchor={activityButton}
-      {uiActions}
       onClose={() => (activityOpen = false)}
-      onLinkFailed={() => showNotice({ code: 'link_failed', severity: 'warn' })}
     />
   {/if}
 {/if}
@@ -419,6 +525,7 @@
     cursor: default;
   }
   .live-voice__toggle:focus-visible,
+  .live-voice__work:focus-visible,
   .live-voice__icon:focus-visible,
   .live-voice__stay:focus-visible {
     outline: 1px solid var(--accent);
@@ -479,6 +586,18 @@
   }
   .live-voice__caption[data-role='warning'] {
     color: var(--amber);
+  }
+  .live-voice__work {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .live-voice__work:hover {
+    color: var(--text-hi);
+    text-decoration: underline;
   }
   .live-voice__time {
     flex: 0 0 auto;

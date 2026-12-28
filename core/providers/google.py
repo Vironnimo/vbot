@@ -54,10 +54,10 @@ _VIDEO = re.compile(r"^gemini-omni-")
 # Bidi Live Models that hold a voice conversation; Live transcription,
 # speech-to-speech translation and robotics streaming are other jobs.
 _LIVE_VOICE = re.compile(r"(?:-live(?:-|$)|-native-audio-)")
-_LIVE_OTHER = re.compile(r"(?:-transcribe-|-translate-|^gemini-robotics-)")
-# Live thinking levels (aistudio.google.com/docs/live-api/thinking, 2026-11-17):
-# Extended Thinking requires one (a setup without it closes with 1007, live
-# 2026-11-17); 3.8 Live rejects any; 3.1 Flash Live offers minimal to high.
+_LIVE_OTHER = re.compile(r"(?:-(?:transcribe|translate|duplex)(?:-|$)|^gemini-robotics-)")
+# aistudio.google.com/docs/live-api/thinking: 4 Live and Live 1 support
+# asynchronous Tools at every level and require them above minimal.
+_LIVE_ASYNC = re.compile(r"^gemini-(?:4-live|live-1)(?:-|$)")
 _LIVE_EXTENDED_THINKING = re.compile(r"^gemini-3\.8-live-extended-thinking(?:-|$)")
 _LIVE_THINKING_LEVELS = re.compile(r"^gemini-3\.1-flash-live(?:-|$)")
 
@@ -169,7 +169,9 @@ def _family_capabilities(
         return _embedding_capabilities()
     if "createDecision" in methods:
         return _decision_capabilities()
-    if "bidiGenerateContent" in methods:
+    # The listing omits methods for Live 1 and Live Duplex 1. Only Live 1
+    # also serves BidiGenerateContent (aistudio.google.com/docs/models/gemini-live-1).
+    if "bidiGenerateContent" in methods or (model_id == "gemini-live-1" and not methods):
         if _LIVE_VOICE.search(model_id) and not _LIVE_OTHER.search(model_id):
             return _live_voice_capabilities(model_id)
         return None
@@ -261,10 +263,8 @@ def _decision_capabilities() -> Capabilities:
 def _live_voice_capabilities(model_id: str) -> Capabilities:
     """Gemini Live on ``BidiGenerateContent``: a prebuilt voice and function Tools.
 
-    The voice model calls the voice Agent's Tools itself (backend ``none``) or
-    hands requests to vBot's Live backend Agent (``vbot``). Extended Thinking
-    runs function calls only asynchronously, so its Tools are declared
-    ``NON_BLOCKING`` (``tool_calls``; aistudio.google.com/docs/live-api/tools).
+    Declare asynchronous Tools for Models that require them in some or
+    all thinking modes (aistudio.google.com/docs/live-api/tools).
     """
 
     parameters: dict[str, Any] = {
@@ -276,13 +276,15 @@ def _live_voice_capabilities(model_id: str) -> Capabilities:
         "backend": {"type": "enum", "values": ["none", "vbot"], "default": "none"},
     }
     facts: dict[str, Any] = {"parameters": parameters}
-    if _LIVE_EXTENDED_THINKING.search(model_id):
-        levels = ["low", "medium", "high"]
-        parameters["thinking_level"] = {"type": "enum", "values": levels, "default": "low"}
+    extended = bool(_LIVE_EXTENDED_THINKING.search(model_id))
+    asynchronous = extended or bool(_LIVE_ASYNC.search(model_id))
+    if asynchronous:
         facts["tool_calls"] = "non_blocking"
-    elif _LIVE_THINKING_LEVELS.search(model_id):
-        levels = ["minimal", "low", "medium", "high"]
-        parameters["thinking_level"] = {"type": "enum", "values": levels, "default": "minimal"}
+    if asynchronous or _LIVE_THINKING_LEVELS.search(model_id):
+        levels = ["low", "medium", "high"]
+        if not extended:
+            levels.insert(0, "minimal")
+        parameters["thinking_level"] = {"type": "enum", "values": levels, "default": levels[0]}
     return replace(
         _task_capabilities(("text", "audio"), ("text", "audio"), ("live_voice",)),
         task_options={"live_voice": facts},

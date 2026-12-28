@@ -20,6 +20,7 @@ from core.agents import LIVE_BACKEND_AGENT_ID
 from core.chat._secret_history import project_secret_result
 from core.chat.messages import INPUT_ORIGIN_LIVE_VOICE, ContentBlock, TextBlock
 from core.model_tasks._live_brief import EFFECTS_LABEL
+from core.model_tasks._live_wire import LIVE_TOOL_WITHDRAWAL, live_tool_withdrawn
 from core.runs import TOOL_CALL_RESULT_EVENT, Run, RunKind
 from core.secrets.agent_secrets import AgentSecrets, SecretMasker
 from core.sessions import SessionAddress
@@ -53,6 +54,10 @@ _TIMED_OUT = "The request took too long and was stopped. Nothing was retried."
 _FAILED = "vBot could not finish the request. Nothing was retried."
 _STOPPED = "The request was stopped before it finished. Nothing was retried."
 _NO_ANSWER = "vBot finished the request without an answer."
+
+
+class _RequestWithdrawnError(Exception):
+    """The request was withdrawn before Chat accepted it."""
 
 
 @dataclass(frozen=True)
@@ -140,26 +145,39 @@ class LiveBackend:
         Requests delivered to the same Run share its outcome and effects.
         """
         async with self._turn:
-            if self._closed:
+            if self._closed or live_tool_withdrawn():
                 return _STOPPED
             # The call owns its backend Session even when the first request is
             # cancelled while storage is assigning its id.
             session_id = self._session_id or await settle_before_cancelling(self._create_session())
-            if self._closed:
+            if self._closed or live_tool_withdrawn():
                 return _STOPPED
             request = await prepare()
-            if self._closed:
+            if self._closed or live_tool_withdrawn():
                 return _STOPPED
-            item = await self._chat.queue_run(
-                LIVE_BACKEND_AGENT_ID,
-                request.request or UNWORDED_REQUEST,
-                session_id=session_id,
-                input_origin=INPUT_ORIGIN_LIVE_VOICE,
-                run_kind=RunKind.LIVE,
-                contributes_to_agent_activity=False,
-                context_note=context_note(request),
-                steering=True,
-            )
+            withdrawal = LIVE_TOOL_WITHDRAWAL.get()
+
+            def before_accept() -> None:
+                if self._closed or (withdrawal is not None and withdrawal.is_set()):
+                    raise _RequestWithdrawnError
+
+            # Only the final Queue check needs this signal. A started Run can
+            # serve several requests and its Tools must outlive a withdrawal.
+            try:
+                with LIVE_TOOL_WITHDRAWAL.set(None):
+                    item = await self._chat.queue_run(
+                        LIVE_BACKEND_AGENT_ID,
+                        request.request or UNWORDED_REQUEST,
+                        session_id=session_id,
+                        input_origin=INPUT_ORIGIN_LIVE_VOICE,
+                        run_kind=RunKind.LIVE,
+                        contributes_to_agent_activity=False,
+                        context_note=context_note(request),
+                        steering=True,
+                        before_accept=before_accept,
+                    )
+            except _RequestWithdrawnError:
+                return _STOPPED
             if self._closed:
                 if item.future.done() and not item.future.cancelled():
                     run = item.future.result()
@@ -176,9 +194,10 @@ class LiveBackend:
             outcome = self._outcomes.get(run.id)
             if outcome is None:
                 self._run = run
-                outcome = asyncio.create_task(
-                    self._outcome(run, on_progress), name=f"live-backend-answer:{run.id}"
-                )
+                with LIVE_TOOL_WITHDRAWAL.set(None):
+                    outcome = asyncio.create_task(
+                        self._outcome(run, on_progress), name=f"live-backend-answer:{run.id}"
+                    )
                 self._outcomes[run.id] = outcome
                 # At most four delegations can still be attaching to a Run.
                 for old_id, old in list(self._outcomes.items())[:-16]:

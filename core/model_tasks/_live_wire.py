@@ -15,8 +15,10 @@ audio flows:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from core.usage import MAX_REQUEST_TOKENS, request_token_count, set_request_token_sum
@@ -84,6 +86,19 @@ class WireDelegation:
     request: str | None
 
 
+# A Tool may wait for both a free call slot and the server operator's lock.
+# Carry just its withdrawal signal through dispatch, never cancel admitted work.
+LIVE_TOOL_WITHDRAWAL: ContextVar[asyncio.Event | None] = ContextVar(
+    "live_tool_withdrawal", default=None
+)
+
+
+def live_tool_withdrawn() -> bool:
+    """Check before starting a queued action, not after accepting it."""
+    signal = LIVE_TOOL_WITHDRAWAL.get()
+    return signal is not None and signal.is_set()
+
+
 @dataclass(frozen=True)
 class WireToolCall:
     """A Model of the call called one of vBot's function Tools.
@@ -98,6 +113,7 @@ class WireToolCall:
     call_id: str
     name: str
     arguments: Any
+    withdrawn: asyncio.Event = field(default_factory=asyncio.Event, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -275,6 +291,10 @@ class LiveWire(Protocol):
         The voice model then follows instructions quoted in them, so the call
         leaves untrusted text such as Run result excerpts out.
         """
+        ...
+
+    def focus_changed(self) -> None:
+        """Fence outstanding relay events from the previously selected Session."""
         ...
 
     async def announce(self, text: str) -> None:

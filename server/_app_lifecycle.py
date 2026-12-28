@@ -57,9 +57,11 @@ from server.rpc.event_bridge import (
     publish_session_changed,
     session_activity_service,
     session_resource_scope,
+    waiting_for_payload,
 )
 from server.rpc.methods import METHODS
 from server.rpc.statistics_methods import statistics_service
+from server.rpc.validation import _required_session_address
 from server.update_availability import (
     UpdateAvailabilityWatch,
     continuation_prompt,
@@ -228,7 +230,16 @@ def _build_live_call_registry(state: Any) -> LiveCallRegistry:
                 output_masker if method in {"chat.run_result", "terminal.read"} else None
             ),
         ):
-            return await dispatch_method(state, method, params, METHODS)
+            result = await dispatch_method(state, method, params, METHODS)
+            # Live can read a Session by ref even when it is outside the list
+            # pages. Supply the same activity for that exact history read.
+            if method == "chat.history" and params.get("session_id"):
+                activity = session_activity_service(state)
+                if activity is not None:
+                    current = activity.state(_required_session_address(params))
+                    result["activity_state"] = current.state
+                    result["waiting_for"] = waiting_for_payload(current.waiting_for)
+            return result
 
     return LiveCallRegistry(events=state.event_bus, rpc=dispatch, output_masker=output_masker)
 

@@ -87,6 +87,7 @@ SETTINGS_UPDATE_SECTIONS = frozenset(
         "reflection",
         "librarian",
         "local_models",
+        "live_assistant",
         "session_titles",
         "speech",
         "notifications",
@@ -109,6 +110,9 @@ LOCAL_MODELS_FIELDS = frozenset({"context_windows"})
 MODEL_TASK_BINDING_FIELDS = frozenset({"target", "options", "fallbacks"})
 OPENROUTER_PROVIDER_FIELDS = frozenset({"routing"})
 RECALL_FIELDS = frozenset({"backend"})
+LIVE_ASSISTANT_DEFAULTS = {"agent_id": "", "session_mode": "fixed"}
+LIVE_ASSISTANT_FIELDS = frozenset(LIVE_ASSISTANT_DEFAULTS)
+LIVE_SESSION_MODES = ("fixed", "active", "new")
 SESSION_TITLE_FIELDS = frozenset({"enabled", "model"})
 SPEECH_FIELDS = frozenset({"transcription_audio"})
 TRANSCRIPTION_AUDIO_FIELDS = frozenset({"profile", "format", "sample_rate_hz"})
@@ -268,6 +272,16 @@ def _positive_integer(value: Any, label: str) -> int:
 def is_valid_agent_id(value: Any) -> bool:
     """Return whether ``value`` is a filesystem-safe agent id per the canonical rule."""
     return isinstance(value, str) and AGENT_ID_PATTERN.fullmatch(value) is not None
+
+
+def live_assistant_field_error(field: str, value: Any) -> str | None:
+    if field == "agent_id" and value != "" and not is_valid_agent_id(value):
+        return "must be a valid Agent id or an empty string"
+    if field == "session_mode" and value not in LIVE_SESSION_MODES:
+        return f"must be one of {', '.join(LIVE_SESSION_MODES)}"
+    if field not in LIVE_ASSISTANT_FIELDS:
+        return "unsupported field"
+    return None
 
 
 def is_valid_project_id(value: Any) -> bool:

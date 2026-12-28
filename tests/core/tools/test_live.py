@@ -59,7 +59,7 @@ async def _run(registry: ToolRegistry, name: str, session_id: str, arguments: An
 def test_live_tools_need_a_live_call_policy() -> None:
     registry, _hosts = _registry()
 
-    for name in (*LIVE_TOOL_NAMES, "vbot_request"):
+    for name in (*LIVE_TOOL_NAMES, "vbot_request", "live_session"):
         tool = registry.get(name)
         assert tool.constraints == ("live_call",)
         # An All-mode policy without the Live call flag never gets them.
@@ -67,8 +67,16 @@ def test_live_tools_need_a_live_call_policy() -> None:
             name
             not in resolve_tool_access(ToolAccess(), registry.list_tools(), "off").allowed_tools
         )
-    # Only the Live voice Agent's call adds vbot_request; Settings never lists it.
-    assert not registry.get("vbot_request").catalog_visible
+    # The call picks its own voice Tool. Settings never lists either.
+    for name in ("vbot_request", "live_session"):
+        assert not registry.get(name).catalog_visible
+        assert name not in LIVE_TOOL_NAMES
+    assert (
+        "live_session"
+        not in resolve_tool_access(
+            ToolAccess(live_call=True), registry.list_tools(), "off"
+        ).allowed_tools
+    )
 
 
 @pytest.mark.asyncio
@@ -118,13 +126,56 @@ async def test_voice_requests_keep_the_explicit_wording_or_refuse_before_handing
 
 
 @pytest.mark.asyncio
+async def test_live_session_keeps_status_and_focus_separate_from_messages() -> None:
+    registry, hosts = _registry()
+    call = FakeCall()
+    hosts.bind("voice-1", call)
+    context = make_context("live_session", session_id="voice-1")
+    valid = [
+        {"action": "ask", "text": '  Use "test.csv".\nKeep the header.  '},
+        {"action": "steer", "text": "Keep all rows."},
+        {"action": "queue", "text": "Then compare both files."},
+        {"action": "status"},
+        {"action": "switch", "target": "previous"},
+        {"action": "stop"},
+    ]
+    for arguments in valid:
+        assert (await dispatch_as_executor(registry, context, arguments))["ok"]
+    assert (await dispatch_as_executor(registry, context, '{"operation":"ASK","message":"yes"}'))[
+        "ok"
+    ]
+    for invalid in (
+        {},
+        {"text": "Do this."},
+        {"request": '{"action":"stop"}'},
+        {"action": "ask"},
+        {"action": "steer", "text": " \n\t"},
+        {"action": "queue", "text": "a" * (MAX_LIVE_TEXT_CHARS + 1)},
+        {"action": "ask", "text": "yes", "message": "no"},
+        {"action": "ask", "text": "yes", "target": "Coder"},
+        {"action": "switch", "target": "  "},
+        {"action": "switch", "target": "Coder", "text": "Start."},
+        {"action": "status", "text": "Do this."},
+        {"action": "stop", "target": "another Session"},
+        {"action": "stop", "dryRun": True},
+        {"action": "end_call", "text": "Cancel everything."},
+        '{"action":"status","action":"stop"}',
+    ):
+        result = await dispatch_as_executor(registry, context, invalid)
+        assert result["error"]["code"] == "invalid_arguments"
+    assert call.calls == [
+        ("live_session", arguments) for arguments in [*valid, {"action": "ask", "text": "yes"}]
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_session_without_a_running_call_gets_a_failure_instead_of_a_result() -> None:
     registry, hosts = _registry()
     call = FakeCall()
     hosts.bind("voice-1", call)
     hosts.unbind("voice-1", call)
 
-    for name in ("overview", "vbot_request"):
+    for name in ("overview", "vbot_request", "live_session"):
         result = await _run(registry, name, "voice-1", {})
         assert result["ok"] is False
         assert result["error"]["code"] == "no_live_call"
@@ -132,9 +183,17 @@ async def test_a_session_without_a_running_call_gets_a_failure_instead_of_a_resu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["end_call", "overview"])
+@pytest.mark.parametrize(
+    ("name", "arguments", "ends_turn"),
+    [
+        ("end_call", {}, True),
+        ("overview", {}, False),
+        ("live_session", {"action": "end_call"}, True),
+        ("live_session", {"action": "stop"}, False),
+    ],
+)
 async def test_only_a_successful_hangup_requests_turn_completion(
-    name: str, monkeypatch: pytest.MonkeyPatch
+    name: str, arguments: dict[str, Any], ends_turn: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     registry, hosts = _registry()
     hosts.bind("voice-1", FakeCall())
@@ -145,11 +204,11 @@ async def test_only_a_successful_hangup_requests_turn_completion(
     config = make_execution_config(
         agent_id="live-voice",
         session_id="voice-1",
-        allowed_tools=list(LIVE_TOOL_NAMES),
+        allowed_tools=[name],
         tool_turn_end_registrar=endings.append,
     )
     [result] = await ToolExecutor(registry).execute_many(
-        [ToolCall(id="call-1", name=name, arguments={})], config
+        [ToolCall(id="call-1", name=name, arguments=arguments)], config
     )
     assert result["ok"] is True
-    assert endings == (["call-1"] if name == "end_call" else [])
+    assert endings == (["call-1"] if ends_turn else [])

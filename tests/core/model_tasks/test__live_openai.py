@@ -142,8 +142,22 @@ async def _collect(wire: OpenAILiveWire) -> list[Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "voice", "selection"),
+    [
+        (
+            "gpt-live-1-codex",
+            "cove",
+            {"model": "gpt-live-1-codex", "audio": {"output": {"voice": "cove"}}},
+        ),
+        ("chatgpt-live", "auto", {}),
+        ("chatgpt-live", "juniper", {"audio": {"output": {"voice": "juniper"}}}),
+    ],
+)
 @respx.mock
-async def test_codex_call_uses_verified_route_and_joins_control_with_same_headers():
+async def test_codex_call_uses_verified_route_and_joins_control_with_same_headers(
+    model: str, voice: str, selection: dict[str, Any]
+) -> None:
     route = respx.post(CODEX_CALLS_URL).respond(
         201,
         text=ANSWER,
@@ -154,10 +168,10 @@ async def test_codex_call_uses_verified_route_and_joins_control_with_same_header
 
     wire = await open_openai_live_wire(
         _runtime(token),
-        parse_task_model_target_id("openai/gpt-live-1-codex::subscription"),
+        parse_task_model_target_id(f"openai/{model}::subscription"),
         offer_sdp=OFFER,
         instructions="be brief",
-        voice="cove",
+        voice=voice,
         connect=connect,
     )
 
@@ -165,10 +179,9 @@ async def test_codex_call_uses_verified_route_and_joins_control_with_same_header
     assert json.loads(request.content) == {
         "sdp": OFFER,
         "session": {
-            "model": "gpt-live-1-codex",
+            **selection,
             "instructions": "be brief",
             "delegation": {"type": "client"},
-            "audio": {"output": {"voice": "cove"}},
         },
     }
     assert request.headers["authorization"] == f"Bearer {token}"
@@ -491,8 +504,8 @@ async def test_public_events_split_captions_by_role_and_carry_no_request_text():
     assert await _collect(wire) == [
         WireCaption(role="user", text="Start two", final=False),
         WireCaption(role="user", text="Start two terminals", final=False),
-        WireDelegation(delegation_id="del_1", request=None),
         WireCaption(role="user", text="Start two terminals", final=True),
+        WireDelegation(delegation_id="del_1", request=None),
         WireCaption(role="assistant", text="session.output_audio.delta", final=False),
         WireCaption(role="assistant", text="session.output_audio.delta", final=True),
         WireCaption(role="user", text="session.input_audio.append", final=False),
@@ -628,7 +641,7 @@ async def test_confirmed_live_call_closure_retires_its_control_socket(dialect: s
     )
     wire = OpenAILiveWire(call_id="rtc_1", answer_sdp=ANSWER, socket=socket, dialect=dialect)
     updates: list[dict[str, Any]] = []
-    host: Any = SimpleNamespace(publish=updates.append)
+    host: Any = SimpleNamespace(publish=updates.append, conversation=None)
     voice: Any = SimpleNamespace(agent_id="live-voice", session_id="voice-1", finish=AsyncMock())
     call = LiveCallSession(
         wire=wire,

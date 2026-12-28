@@ -72,6 +72,7 @@ async def test_agent_rename_publishes_the_mapping_of_retargeted_references(
     monkeypatch.setattr(state.runtime.agent_resolver, "_agents", agents)
     agents.create("coder", tools={"subagent": {"allowed_agents": ["coder", "coder@vbot"]}})
     agents.create("manager", "Manager", tools={"subagent": {"allowed_agents": ["coder"]}})
+    state.runtime.storage.update_settings_sections({"live_assistant": {"agent_id": "coder"}})
     state.runtime.skill_policy.set_shared("coder", "deploy", shared=True, receivers=["manager"])
     assert state.runtime.skill_policy.load().shared == {"coder": {"deploy": frozenset({"manager"})}}
     child = SessionAddress(project_id=None, agent_id="manager", session_id="child")
@@ -146,6 +147,7 @@ async def test_agent_rename_publishes_the_mapping_of_retargeted_references(
             "kind": "sessions",
             "scope": {"old_agent_id": "coder", "new_agent_id": "researcher"},
         },
+        {"kind": "settings"},
         {"kind": "channels"},
         {"kind": "cron"},
     ]
@@ -282,6 +284,14 @@ async def test_a_refused_agent_rename_leaves_every_agent_in_place(
             "agent_in_use",
             "channel:tg-shared",
             id="telegram-grant",
+        ),
+        pytest.param(
+            lambda state: state.runtime.storage.update_settings_sections(
+                {"live_assistant": {"agent_id": "coder"}}
+            ),
+            "agent_in_use",
+            "settings:live_assistant",
+            id="live-assistant",
         ),
         # A bare cron job (no Project) targets the identity Agent.
         pytest.param(

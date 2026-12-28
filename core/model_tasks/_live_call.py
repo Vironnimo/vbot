@@ -28,6 +28,7 @@ import logging
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from core.agents import LIVE_BACKEND_AGENT_ID
@@ -39,6 +40,7 @@ from core.model_tasks._live_results import (
     live_success,
 )
 from core.model_tasks._live_wire import (
+    LIVE_TOOL_WITHDRAWAL,
     MEDIA_RELAY,
     RELAY_BYTES_PER_MS,
     JsonObject,
@@ -56,9 +58,16 @@ from core.model_tasks._live_wire import (
     WireStarted,
     WireToolCall,
     WireUsage,
+    live_tool_withdrawn,
 )
 from core.secrets.agent_secrets import SecretMasker
-from core.tools.live import TOOL_END_CALL, TOOL_VBOT_REQUEST, LiveToolHost, LiveToolHosts
+from core.tools.live import (
+    TOOL_END_CALL,
+    TOOL_LIVE_SESSION,
+    TOOL_VBOT_REQUEST,
+    LiveToolHost,
+    LiveToolHosts,
+)
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.workers import finish_despite_cancel, settle_before_cancelling
@@ -128,6 +137,16 @@ _AUDIO_BACKLOG_BYTES = 2000 * RELAY_BYTES_PER_MS
 _ROLE_LABELS = {"user": "User", "assistant": "Assistant"}
 
 
+@dataclass(frozen=True)
+class _WorkTurn:
+    """The destination, current Run and speech belong to the incoming event."""
+
+    epoch: int
+    run_id: str | None
+    speech: list[tuple[str, str]]
+    final_user: asyncio.Future[str] | None
+
+
 class LiveCallSession:
     """Implements :class:`core.model_tasks.live.LiveCall` for one joined wire.
 
@@ -164,6 +183,12 @@ class LiveCallSession:
         self._sessions_published = False
         self._backend_session_published: str | None = None
         self._host = host
+        self._conversation = host.conversation
+        self._focus_epoch = 0
+        self._work_lock = asyncio.Lock()
+        self._work_turn: _WorkTurn | None = None
+        self._reserved_user: asyncio.Future[str] | None = None
+        self._needs_status = False
         self._hosts = hosts
         self._target = target
         self._log_id = log_id or new_id("live")
@@ -334,10 +359,12 @@ class LiveCallSession:
         await self._send_command(send)
 
     def announce_run(self, notice: LiveRunNotice) -> None:
-        if notice.run_id in self._announced or self._done.is_set() or self._closing:
+        key = notice.approval_id or notice.run_id
+        if key in self._announced or self._done.is_set() or self._closing:
             return
-        self._announced.add(notice.run_id)
-        self._updates.append(notice)
+        self._announced.add(key)
+        if self._backend is not None:
+            self._updates.append(notice)
         self._record("note", _render_notice(notice, self._voice.secret_masker))
         if self._phase == "live":
             self._speak(notice)
@@ -347,7 +374,11 @@ class LiveCallSession:
     def _speak(self, notice: LiveRunNotice) -> None:
         # An excerpt is untrusted Agent output; where announcements count as
         # user input, the voice model would follow instructions quoted in it.
+        epoch = self._focus_epoch
+
         async def send() -> None:
+            if epoch != self._focus_epoch:
+                return
             text = _render_notice(
                 notice, self._voice.secret_masker, excerpt=not self._wire.announces_as_user_input
             )
@@ -412,10 +443,16 @@ class LiveCallSession:
             if not self._closing and event.delegation_id not in self._delegation_ids:
                 self._delegation_ids.add(event.delegation_id)
                 self._latest_delegation_id = event.delegation_id
-                self._spawn(self._delegate(event), name=f"live-call-delegation:{self._log_id}")
+                self._spawn(
+                    self._dispatch(event, self._capture_turn(native=True)),
+                    name=f"live-call-delegation:{self._log_id}",
+                )
         elif isinstance(event, WireToolCall):
             if not self._closing:
-                self._spawn(self._run_tool(event), name=f"live-call-tool:{self._log_id}")
+                self._spawn(
+                    self._dispatch(event, self._capture_turn(native=False)),
+                    name=f"live-call-tool:{self._log_id}",
+                )
         elif isinstance(event, WireUsage):
             self._usage = event.usage
             self._save_usage()
@@ -453,8 +490,14 @@ class LiveCallSession:
         if event.final:
             self._partial.pop(event.role, None)
             if event.text:
-                self._said.append((event.role, event.text))
                 self._record(event.role, event.text)
+            if event.role == "user" and self._reserved_user is not None:
+                self._reserved_user.set_result(event.text)
+                self._reserved_user = None
+            elif event.text:
+                self._said.append((event.role, event.text))
+                if self._conversation is not None:
+                    del self._said[:-3]
         else:
             self._partial[event.role] = event.text
         self._publish(
@@ -471,6 +514,10 @@ class LiveCallSession:
     async def run_live_tool(self, name: str, arguments: Any) -> JsonObject:
         """Run a Live Tool call of either Session through the server's host."""
         try:
+            if self._conversation is not None:
+                if name != TOOL_LIVE_SESSION:
+                    return live_failure("unavailable", "Nothing was done. Use live_session.")
+                return await self._work_request(arguments)
             result = await self._host.run_live_tool(name, arguments)
             if name == TOOL_END_CALL and result.get("ok") is True:
                 self._hangup_completed = True
@@ -485,6 +532,8 @@ class LiveCallSession:
 
     async def vbot_request(self, request: str | None) -> JsonObject:
         """Answer one request of the voice model with the backend Agent."""
+        if self._conversation is not None:
+            return await self._work_request(None, request)
         backend = self._backend
         if backend is None:
             return live_failure("no_backend", _NO_BACKEND)
@@ -503,6 +552,96 @@ class LiveCallSession:
         finally:
             self._set_busy(-1)
         return live_success(answer)
+
+    async def _work_request(
+        self, arguments: JsonObject | None, request: str | None = None
+    ) -> JsonObject:
+        """Bound calls bypass the operator and never write captions to the working Agent."""
+        conversation = self._conversation
+        assert conversation is not None
+        turn = self._work_turn
+        assert turn is not None
+        if self._needs_status and (arguments or {}).get("action") not in ("status", "end_call"):
+            return live_failure(
+                "focus_changed", "Nothing was done. Read the selected Session with status first."
+            )
+        masker = self._voice.secret_masker
+        recent = ""
+        if arguments is None:
+            speech = turn.speech.copy()
+            if turn.final_user is not None and not request:
+                try:
+                    async with asyncio.timeout(self._user_settle_timeout):
+                        final = await asyncio.shield(turn.final_user)
+                except TimeoutError:
+                    final = ""
+                if not final:
+                    return live_failure(
+                        "unclear_request", "Speech was incomplete. Ask the user to repeat it."
+                    )
+                speech.append(("user", final))
+            recent = _handoff_speech(speech, masker)
+        if self._closing or live_tool_withdrawn():
+            return live_failure("tool_stopped", "Nothing was done. The request was withdrawn.")
+        result = await conversation.handle(
+            arguments,
+            request=masker.mask(request) if request else None,
+            recent=recent,
+            expected_run_id=turn.run_id,
+            masker=masker,
+        )
+        if result is None:
+            result = await self._host.run_live_tool(TOOL_END_CALL, {})
+            if result.get("ok") is True:
+                self._hangup_completed = True
+        if result.get("ok") is True and (arguments or {}).get("action") == "switch":
+            self._wire.focus_changed()
+        if result.get("ok") is True and (arguments or {}).get("action") == "status":
+            self._needs_status = False
+        return result
+
+    async def focus(self, selection: JsonObject) -> bool:
+        """A UI switch and spoken commands share one ordered admission boundary."""
+        conversation = self._conversation
+        if conversation is None:
+            return False
+        async with self._work_lock:
+            if self._closing or self._phase != "live" or self._reconnecting:
+                return False
+            before = conversation.work
+            context = await conversation.focus(selection, self._voice.secret_masker)
+            if context is None:
+                return False
+            if conversation.work != before:
+                self._wire.focus_changed()
+                # A relay sees announcements as user input. It must fetch the
+                # quoted history through the ordinary Tool result instead.
+                update = LIVE_UPDATE_PREFIX + ': {"focus_changed":true}'
+                if not self._wire.announces_as_user_input:
+                    update += "\nSelected Session (quoted data): " + context
+                sent = False
+                try:
+                    sent = await self._send_command(lambda: self._wire.announce(update))
+                finally:
+                    if not sent:
+                        self.abort_soon("connection_lost")
+                if not sent:
+                    return False
+                self._needs_status = self._wire.announces_as_user_input
+                self._focus_changed()
+            return True
+
+    def _focus_changed(self) -> None:
+        self._focus_epoch += 1
+        self._said.clear()
+        if "user" in self._partial and self._reserved_user is None:
+            # The wire can finish an old partial even after a UI switch.
+            self._reserved_user = asyncio.get_running_loop().create_future()
+        self._partial.clear()
+        self._user_settled.set()
+        self._unspoken.clear()
+        self._sessions_published = False
+        self._publish_sessions()
 
     async def _backend_request(self, request: str | None) -> BackendRequest:
         """The request with what happened since the previous one; runs in the backend's turn."""
@@ -552,31 +691,92 @@ class LiveCallSession:
 
         await self._send_command(send)
 
-    async def _delegate(self, event: WireDelegation) -> None:
-        """Answer one native delegation; the voice model always gets an answer."""
-        arguments = {"request": event.request} if event.request else {}
-        result = await self._call_text(event.delegation_id, TOOL_VBOT_REQUEST, arguments)
+    def _capture_turn(self, *, native: bool) -> _WorkTurn | None:
+        """Reserve one transcript before another buffered event or a slow Tool can consume it."""
+        if self._conversation is None:
+            return None
+        speech: list[tuple[str, str]] = []
+        final_user: asyncio.Future[str] | None = None
+        if native:
+            speech, self._said = self._said, []
+            if "user" in self._partial and self._reserved_user is None:
+                final_user = self._reserved_user = asyncio.get_running_loop().create_future()
+        return _WorkTurn(self._focus_epoch, self._conversation.active_run_id(), speech, final_user)
 
-        async def send() -> None:
-            if self._latest_delegation_id == event.delegation_id:
-                answer = _answer_text(result) if result is not None else _DELEGATION_FAILED
-                await self._wire.deliver_result(
-                    event.delegation_id, self._voice.secret_masker.mask(answer)
+    async def _dispatch(self, event: WireToolCall | WireDelegation, turn: _WorkTurn | None) -> None:
+        if turn is None:
+            await self._respond(event)
+            return
+        conversation = self._conversation
+        assert conversation is not None
+        async with self._work_lock:
+            if self._closing:
+                return
+            if turn.epoch != self._focus_epoch:
+                await self._respond(
+                    event,
+                    live_failure(
+                        "focus_changed",
+                        "Nothing was sent. The Session changed. Ask which Session the user meant.",
+                    ),
                 )
+                return
+            before = conversation.work
+            needs_status = self._needs_status
+            self._work_turn = turn
+            sent = False
+            try:
+                sent = await self._respond(event)
+            finally:
+                self._work_turn = None
+                if before != conversation.work:
+                    # The Model can only address the new Session once it has
+                    # received the switch result. Abort after an ambiguous send.
+                    if sent:
+                        self._focus_changed()
+                    else:
+                        self.abort_soon("connection_lost")
+                elif not sent:
+                    self._needs_status = needs_status
+                elif needs_status and not self._needs_status:
+                    # Calls submitted alongside status cannot know its result.
+                    self._focus_epoch += 1
 
-        await self._send_command(send)
+    async def _respond(
+        self, event: WireToolCall | WireDelegation, result: JsonObject | None = None
+    ) -> bool:
+        """Return True only when a successful Tool result reached the wire."""
+        if isinstance(event, WireDelegation):
+            if result is None:
+                arguments = {"request": event.request} if event.request else {}
+                result = await self._call_text(event.delegation_id, TOOL_VBOT_REQUEST, arguments)
+            answer = _answer_text(result) if result is not None else _DELEGATION_FAILED
 
-    async def _run_tool(self, event: WireToolCall) -> None:
-        """Run one Tool call of a Model; it always gets a result."""
-        result = await self._call_text(event.call_id, event.name, event.arguments)
+            async def send_answer() -> None:
+                if (
+                    self._conversation is not None
+                    or self._latest_delegation_id == event.delegation_id
+                ):
+                    await self._wire.deliver_result(
+                        event.delegation_id, self._voice.secret_masker.mask(answer)
+                    )
+
+            sent = await self._send_command(send_answer)
+            return sent and result is not None and result.get("ok") is True
+
+        if result is None:
+            with LIVE_TOOL_WITHDRAWAL.set(event.withdrawn):
+                result = await self._call_text(event.call_id, event.name, event.arguments)
+        if event.withdrawn.is_set():
+            return False
         if result is None:
             result = live_failure("tool_failed", _TOOL_FAILED)
 
-        async def send() -> None:
+        async def send_result() -> None:
             projected = self._voice.model_tool_result(event.name, result)
             await self._wire.deliver_result(event.call_id, live_result_text(projected))
 
-        await self._send_command(send)
+        return await self._send_command(send_result) and result.get("ok") is True
 
     async def _call_text(self, call_id: str, name: str, arguments: Any) -> JsonObject | None:
         """Run one call in the voice Session; ``None`` after an internal error."""
@@ -588,7 +788,7 @@ class LiveCallSession:
         self._voice_calls[task] = self._voice.tool_name(name)
         try:
             async with self._delegation_slots:
-                if self._closing:
+                if self._closing or live_tool_withdrawn():
                     return None
                 self._set_busy(1)
                 try:
@@ -681,6 +881,7 @@ class LiveCallSession:
         self._publish(
             {
                 "type": "sessions",
+                **({"work": self._conversation.work} if self._conversation is not None else {}),
                 "voice": {"agent_id": self._voice.agent_id, "session_id": self._voice.session_id},
                 "backend": (
                     {"agent_id": LIVE_BACKEND_AGENT_ID, "session_id": backend}
@@ -865,6 +1066,7 @@ class LiveCallSession:
         """A successful hangup closes media now and stores its outcome before teardown."""
         return self._hangup_completed and self._voice_calls.get(task) in {
             TOOL_END_CALL,
+            TOOL_LIVE_SESSION,
             TOOL_VBOT_REQUEST,
         }
 
@@ -967,6 +1169,23 @@ class LiveCallSession:
                 self._log_id,
                 type(exc).__name__,
             )
+
+
+def _handoff_speech(said: list[tuple[str, str]], masker: SecretMasker) -> str:
+    """Keep speaker labels intact. A quoted newline cannot introduce a user turn."""
+    lines: list[str] = []
+    remaining = 1500
+    for role, text in reversed(said):
+        label = f"{_ROLE_LABELS[role]}: "
+        value = " ".join(masker.mask(text).splitlines())
+        if len(label) + len(value) > remaining:
+            # Never turn a fragment that may have lost a negation into an order.
+            if not lines:
+                return ""
+            break
+        lines.append(label + value)
+        remaining -= len(lines[-1]) + 1
+    return "\n".join(reversed(lines))
 
 
 def _conversation_text(

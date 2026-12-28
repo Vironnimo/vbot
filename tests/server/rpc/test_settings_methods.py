@@ -443,6 +443,7 @@ async def test_settings_get_returns_normalized_settings_payload_without_secrets(
             }
         },
         "model_tasks": {},
+        "live_assistant": {"agent_id": "", "session_mode": "fixed"},
         "session_titles": {"enabled": False, "model": ""},
         "notifications": {
             "approval_required": True,

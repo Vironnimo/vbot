@@ -193,6 +193,8 @@ class AccessorInputs:
         request_hash: str,
         fresh_input_id: bool = False,
         owned_operator: bool = False,
+        steering: bool = False,
+        before_accept: Callable[[], None] | None = None,
         session_id: str | None = None,
         new_session: bool = False,
         agent_overrides: AgentOverrides | None = None,
@@ -237,6 +239,8 @@ class AccessorInputs:
                     request_hash=request_hash,
                     fresh_input_id=fresh_input_id,
                     owned_operator=owned_operator,
+                    steering=steering,
+                    before_accept=before_accept,
                     session_id=session_id,
                     new_session=new_session,
                     agent_overrides=agent_overrides,
@@ -271,6 +275,8 @@ class AccessorInputs:
         request_hash: str,
         fresh_input_id: bool,
         owned_operator: bool,
+        steering: bool,
+        before_accept: Callable[[], None] | None,
         session_id: str | None,
         new_session: bool,
         agent_overrides: AgentOverrides | None,
@@ -303,6 +309,8 @@ class AccessorInputs:
 
         if reply_surface is not None and reply_surface.kind == "channel":
             raise ChatError("ordinary Accessor input requires a WebUI, TUI or CLI reply surface")
+        if steering and (new_session or expected_generation_id is None):
+            raise ChatError("Steering requires an existing Session generation.")
         if not fresh_input_id:
             prior = await self.lookup(input_id, request_hash, owned_operator=owned_operator)
             if prior is not None:
@@ -476,6 +484,10 @@ class AccessorInputs:
                 run_overrides=run_overrides,
             )
             payload = _payload(request, working)
+            if steering:
+                if not request.supports_steering:
+                    raise ChatError("This input cannot steer a Run.")
+                payload["steering"] = True
             if schedule_scope is not None:
                 payload["schedule_scope"] = schedule_scope
             if owner is not None:
@@ -495,6 +507,8 @@ class AccessorInputs:
                     assert binding is not None
                     if await self.chat_owner(binding) != owner:
                         raise ChatError("The Session owner changed during admission.")
+                if before_accept is not None:
+                    before_accept()
                 record, created = await sessions.accept_accessor_input_async(
                     session.address,
                     input_id,
@@ -519,7 +533,7 @@ class AccessorInputs:
                     display_content=_display_content_preview(content),
                     editable=not request.session_message and queue_content_is_editable(content),
                     steerable=request.supports_steering,
-                    steering=request.session_message,
+                    steering=payload["steering"],
                     admission=RunAdmission(
                         run_kind=run_kind,
                         schedule_id=automation_id,

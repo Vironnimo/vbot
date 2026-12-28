@@ -8,6 +8,7 @@ import {
   createChatRpcMock,
   findButtonByText,
   flushSync,
+  getSessionMock,
   handledCommand,
   historyReads,
   hoveredTooltipText,
@@ -109,18 +110,27 @@ describe('ChatView Projects', () => {
       });
       // The newest listed Session of the Project Agent is its landing.
       listedSessions(builderSession);
+      getSessionMock.mockResolvedValue({ session: { is_personal_chat: true } });
+      const liveChatAction = vi.fn();
       rpcMock.mockImplementation(
         createChatRpcMock({
           sessionMessages: builderReply,
           streamResponse: runningRun('run-proj'),
         }),
       );
-      await chat.mountChat(projectChatProps(), {
-        ready: 'Builder project reply',
-      });
+      await chat.mountChat(
+        { ...projectChatProps(), liveChatAction },
+        {
+          ready: 'Builder project reply',
+        },
+      );
 
       // The default Agent is active, not the first member.
       expect(selectedAgentName()).toBe(projectAgentName('Builder'));
+      expect(liveChatAction).toHaveBeenCalledWith({
+        agent_id: 'builder@vbot',
+        session_id: 'builder-session',
+      });
       // Session list, History, Queue and sends use the full address.
       expect(listSessionsMock).toHaveBeenCalledWith(
         'builder@vbot',

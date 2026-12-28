@@ -1881,6 +1881,44 @@ describe('App navigation', () => {
     expect(document.querySelector('.chat-view__state-banner')).toBeNull();
   });
 
+  it('only binds Live to the displayed Chat when started from that Chat', async () => {
+    const status = vi.fn(() => new Promise(() => {}));
+    rpcMock.mockImplementation(
+      createAppRpcMock({
+        agents: [{ id: 'alpha', name: 'Alpha', current_session_id: 'one' }],
+        history: () => ({
+          history_generation: 'gen',
+          ...assistantHistory('run', 'Hello'),
+        }),
+        methods: {
+          'settings.get': () => ({
+            appearance: { language: 'en', available_languages: ['en'] },
+            model_tasks: { live_voice: { target: 'openai/realtime' } },
+          }),
+          'session.get': () => ({ session: { is_personal_chat: true } }),
+          'live.status': status,
+        },
+      }),
+    );
+    mountApp();
+    await waitForCondition(() =>
+      expect(labelledButton('live.chat.start')).toBeTruthy(),
+    );
+    labelledButton('live.chat.start').click();
+    flushSync();
+    expect(status).toHaveBeenCalledExactlyOnceWith({
+      conversation: {
+        agent_id: 'alpha',
+        session_id: 'one',
+        generation_id: 'gen',
+      },
+    });
+    labelledButton('live.stopButton').click();
+    flushSync();
+    labelledButton('live.startButton').click();
+    expect(status).toHaveBeenLastCalledWith({});
+  });
+
   it('waits for the Terminals view before applying its first Live layout request', async () => {
     const createActions = vi.spyOn(liveUiActions, 'createLiveUiActions');
     rpcMock.mockImplementation(

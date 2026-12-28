@@ -42,6 +42,7 @@ from core.settings.normalizers import (
     normalize_extensions_settings,
     normalize_json_object,
     normalize_librarian_settings,
+    normalize_live_assistant_settings,
     normalize_local_models_settings,
     normalize_model_task_settings,
     normalize_notification_settings,
@@ -600,6 +601,15 @@ def apply_compaction_settings(
     return dict(normalized_compaction)
 
 
+def _apply_live_assistant(settings: dict[str, Any], value: Any) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        raise StorageError("Live assistant settings must be a mapping")
+    current = normalize_live_assistant_settings(settings.get("live_assistant"))
+    normalized = normalize_live_assistant_settings({**current, **value})
+    settings["live_assistant"] = normalized
+    return dict(normalized)
+
+
 def _apply_skills(settings: dict[str, Any], value: Any) -> dict[str, Any]:
     directories = coerce_skills_update(value)["directories"]
     return {"directories": apply_skill_directory_settings(settings, directories)}
@@ -629,6 +639,7 @@ _SECTION_APPLIERS: dict[str, Callable[[dict[str, Any], Any], Any]] = {
     "reflection": apply_reflection_settings,
     "librarian": apply_librarian_settings,
     "local_models": apply_local_models_settings,
+    "live_assistant": _apply_live_assistant,
     "session_titles": apply_session_title_settings,
     "notifications": apply_notification_settings,
 }

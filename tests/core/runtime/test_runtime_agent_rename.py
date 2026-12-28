@@ -44,6 +44,9 @@ def _started(config: Config) -> Runtime:
 async def _seed(runtime: Runtime, *, channel_enabled: bool = False) -> str:
     """Give ``coder`` a Session and one reference of every kind; return its current Session."""
     coder = runtime.agents.create("coder", "Coder")
+    runtime.storage.update_settings_sections(
+        {"live_assistant": {"agent_id": "coder", "session_mode": "active"}}
+    )
     runtime.chat_sessions.create("coder", session_id="kept")
     channel_dir = runtime.storage.data_dir / "channels" / "tg-coder"
     channel_dir.mkdir(parents=True)
@@ -132,6 +135,10 @@ def _assert_agent_is(runtime: Runtime, agent_id: str, current_session_id: str) -
     """The Agent and every reference to it name ``agent_id``, and the rename is finished."""
     assert sorted(agent.id for agent in runtime.agents.list()) == sorted(["main", agent_id])
     assert runtime.agents.get(agent_id).current_session_id == current_session_id
+    assert runtime.storage.load_live_assistant_settings() == {
+        "agent_id": agent_id,
+        "session_mode": "active",
+    }
     assert runtime.chat_sessions.exists(SessionAddress(None, agent_id, "kept"))
     assert {
         channel.id: channel.agent_id for channel in runtime.channel_service.list_channels()
@@ -317,6 +324,8 @@ async def test_a_live_rename_moves_every_reference_or_none(
         else:
             outcome = await runtime.rename_agent("coder", "researcher")
             assert outcome.agent.id == "researcher"
+            assert outcome.live_assistant_updated
+            assert "settings:live_assistant" in await runtime.agent_references("researcher")
             assert outcome.channel_ids == ("tg-coder", "tg-previous")
             assert len(outcome.automation_ids) == 3
 
