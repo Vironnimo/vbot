@@ -14,6 +14,7 @@ from core.chat.content_blocks import ContentBlock
 from core.chat.file_mentions import MentionRead
 from core.chat.messages import WidgetState
 from core.chat.widget_states import widget_state_note
+from core.model_tasks.live import live_tool_withdrawn
 from core.projects import format_agent_address
 from core.runs import Run, RunKind
 from core.sessions import (
@@ -108,6 +109,16 @@ from server.rpc.validation import (
 JsonObject = dict[str, Any]
 
 
+def _check_live_submission() -> None:
+    """A call withdrawn while awaiting the Queue lock must not become work."""
+    if live_tool_withdrawn():
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST,
+            "Live voice withdrew this message before admission.",
+            data={"reason": "tool_stopped"},
+        )
+
+
 async def _submit_chat(
     state: Any,
     params: JsonObject,
@@ -151,6 +162,18 @@ async def _submit_chat(
     if expected_generation is not None and isinstance(target, _NewSessionTarget):
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST, "params.expected_generation_id requires an existing Session"
+        )
+    bound_voice = input_origin == CHAT_INPUT_ORIGIN_LIVE_VOICE and expected_generation is not None
+    if "steer" in params and not (
+        bound_voice
+        and isinstance(params["steer"], bool)
+        and isinstance(content, str)
+        and not widget_states
+        and ui_context is None
+    ):
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST,
+            "params.steer requires a boolean and Live voice text for an exact Session generation.",
         )
 
     chat_loop: ChatLoop = state.chat_loop
@@ -318,6 +341,9 @@ async def _submit_chat(
                 run_options["ui_context"] = ui_context
             if input_origin is not None:
                 run_options["input_origin"] = input_origin
+            if bound_voice:
+                run_options["steering"] = params.get("steer", False)
+                run_options["before_accept"] = _check_live_submission
             if widget_states and (note := await _widget_state_note(state, address, widget_states)):
                 run_options["context_note"] = note
             file_reads: list[MentionRead] = []
@@ -347,7 +373,12 @@ async def _submit_chat(
             )
             if moved is not None:
                 return moved
-            if project_id is None and ui_context is None and submission.record.owned_chat is None:
+            if (
+                not bound_voice
+                and project_id is None
+                and ui_context is None
+                and submission.record.owned_chat is None
+            ):
                 await _mark_current_session(state, address)
     except Exception as exc:
         raise _map_expected_error(exc) from exc

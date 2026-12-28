@@ -94,7 +94,13 @@ COMPUTER_USE_TOOLS = ["computer", "computer_apps", "computer_batch"]
 FACTORY_TOOLS = ["factory"]
 
 # Built-in Tools that only a Session grant or a Live call offers; they stay out of the catalog.
-SESSION_GRANTED_BUILTIN_TOOLS = ["message_parent", "update_goal", "vbot", "vbot_request"]
+SESSION_GRANTED_BUILTIN_TOOLS = [
+    "live_session",
+    "message_parent",
+    "update_goal",
+    "vbot",
+    "vbot_request",
+]
 CANONICAL_REGISTERED_TOOLS = sorted(
     CANONICAL_BUILTIN_TOOLS
     + list(LIVE_TOOL_NAMES)

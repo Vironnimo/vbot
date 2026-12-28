@@ -19,7 +19,7 @@ from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.model_tasks.live import LiveCall, PlaybackReceipt
 from core.utils.ids import new_id
@@ -42,6 +42,9 @@ from server.live.owner import (
     LIVE_SOCKET_CLOSE_REPLACED,
     LiveOwnerStream,
 )
+
+if TYPE_CHECKING:
+    from server.live._conversation import WorkConversation
 
 JsonObject = dict[str, Any]
 
@@ -117,11 +120,13 @@ class LiveCallEntry:
         self._started_at = started_at
         self._after_sequence = after_sequence
         self.call: LiveCall | None = None
+        self.conversation: WorkConversation | None = None
         # Accepts further Tool effects and UI requests; false once stopping.
         self.active = True
         self.ended = False
         self._closing = False
         self._closed_update: JsonObject | None = None
+        self._work_sessions: JsonObject | None = None
         self._finalized = False
         self._buffer: deque[JsonObject] = deque()
         self._owner: LiveOwnerStream | None = None
@@ -208,6 +213,10 @@ class LiveCallEntry:
             if self._end_reason is not None and update.get("reason") != CLOSED_REASON_REPLACED:
                 update = {**update, "reason": self._end_reason}
             self._closed_update = update
+        elif kind == "sessions":
+            # Taking a frame from the owner queue does not confirm its send.
+            # Keep the authoritative work selection even after a successful send.
+            self._work_sessions = update if update.get("work") is not None else None
         elif kind == "state" and update.get("phase") == "live":
             self._start_idle_watch()
         elif kind == "activity":
@@ -240,6 +249,9 @@ class LiveCallEntry:
             report_failure=self._report_notification_failure,
             started_at=self._started_at,
             after_sequence=self._after_sequence,
+            focus=self.conversation.focus_key if self.conversation else None,
+            focus_generation=self.conversation.focus_generation if self.conversation else None,
+            validate_focus=self.conversation.validate_focus if self.conversation else None,
         )
         self._feed.start()
         self._watcher = self._spawn(self._watch(call), "watch")
@@ -391,6 +403,16 @@ class LiveCallEntry:
 
     # -- owner socket -----------------------------------------------------
 
+    def _replay_capacity(self) -> int:
+        """Room for buffered updates after the work snapshot and relay playback sync."""
+        available = self._limits.owner_queue_limit
+        if self.call is not None and self._closed_update is None:
+            if self.call.media["type"] == "relay":
+                available -= 1
+            if self.active and self._work_sessions is not None:
+                available -= 1
+        return min(available, self._limits.update_buffer_limit)
+
     def attach(self) -> LiveOwnerStream:
         """Make a new socket the owner; a previous owner socket is replaced."""
         previous = self._owner
@@ -403,11 +425,12 @@ class LiveCallEntry:
             self, self._limits.owner_queue_limit, self._limits.owner_audio_limit_bytes
         )
         call = self.call if self._closed_update is None else None
-        capacity = self._limits.update_buffer_limit
-        if call is not None and call.media["type"] == "relay":
-            # The new socket also needs the current playback generation.
-            capacity = min(capacity, self._limits.owner_queue_limit - 1)
-        self._compact_buffer(capacity)
+        if call is not None and self.active and self._work_sessions is not None:
+            # Restore the current target first. A lost socket can leave an
+            # older selection in the replay buffer, including on replacement.
+            owner.send(self._work_sessions)
+            self._buffer = deque(frame for frame in self._buffer if frame["type"] != "sessions")
+        self._compact_buffer(self._replay_capacity())
         while self._buffer:
             owner.send(self._buffer.popleft())
         self._owner = owner
@@ -569,7 +592,9 @@ class LiveCallEntry:
         """
         if self.ended or self._closed_update is not None or not self._owner_attached:
             raise LiveUiError(UI_UNAVAILABLE)
-        if len(self._ui_requests) >= self._limits.update_buffer_limit - 1:
+        if len(self._ui_requests) >= min(
+            self._limits.update_buffer_limit - 1, self._replay_capacity()
+        ):
             raise LiveUiError(UI_BUSY)
         request_id = new_id("ui", claim=lambda candidate: candidate not in self._ui_requests)
         future: asyncio.Future[JsonObject] = asyncio.get_running_loop().create_future()

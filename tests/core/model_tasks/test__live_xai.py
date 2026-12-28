@@ -433,6 +433,42 @@ def test_calls_of_an_interrupted_response_never_run_and_get_an_output(events, st
     assert session.deliver("c1", "late") == []
 
 
+@pytest.mark.parametrize("pending", ["buffered-call", "pending-response", "speech-ended"])
+def test_focus_change_interrupts_old_responses_without_losing_the_new_announcement(
+    pending: str,
+) -> None:
+    clock = Clock()
+    session = _session(clock=clock)
+    if pending == "pending-response":
+        assert _creates(session.announce("Old update"))
+    elif pending == "speech-ended":
+        session.receive(_SPEECH_STARTED)
+        session.receive({"type": "input_audio_buffer.speech_stopped"})
+    else:
+        session.receive(_created("old"))
+        session.receive(_call("old", "c1"))
+
+    session.focus_changed()
+    session.announce("New selection")
+    if pending == "pending-response":
+        # An acknowledgement after the timeout may still name the old response.
+        clock.now += 6
+        assert _creates(session.tick())
+    if pending != "buffered-call":
+        session.receive(_created("old"))
+        session.receive(_call("old", "c1"))
+    done = session.receive(_done("old"))
+
+    assert not done.events
+    assert set(_outputs(done.commands)) == {"c1"}
+    assert len(_creates(done.commands)) == 1
+    session.receive(_created("new"))
+    session.receive(_call("new", "c2", "live_session", {"action": "status"}))
+    assert session.receive(_done("new")).events == [
+        WireToolCall("c2", "live_session", {"action": "status"})
+    ]
+
+
 def test_every_call_goes_to_the_call_as_written_and_returns_its_text():
     session = _session()
     session.receive(_created("r1"))

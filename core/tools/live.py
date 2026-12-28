@@ -1,16 +1,14 @@
 """The Live Tools: how the Agents of a Live voice call operate vBot.
 
-A Live call has two built-in Agents (``core.agents``): the voice Agent, whose
-Model talks with the user, and the backend Agent, which answers the requests
-the voice Model hands on through ``vbot_request``. Both reach the app through
-these Tools. They only organize work: look at what runs, start and steer Agents
-and coding agents, and show things in the app.
+A voice Agent talking about one working Session uses ``live_session`` or
+``vbot_request``. In an operator call, the voice Agent and its backend Agent
+can look at what runs, start and steer Agents and coding agents, and show
+things in the app.
 
-The Tools work only while a call runs: the call binds the Sessions of both
-Agents to its :class:`LiveToolHost` in :class:`LiveToolHosts`, and a handler
-finds the host by the calling Session. The host (``server/live``) prepares the
-arguments as the Model wrote them, runs the call, and returns a Tool result
-envelope whose success data is one short plain-text ``content``.
+The call binds the voice Session and any backend Session to its
+:class:`LiveToolHost` in :class:`LiveToolHosts`. Handlers find the host by
+the calling Session. Operator Tools pass arguments through for the host to
+interpret. Voice Tools validate requests before handing them on.
 """
 
 from __future__ import annotations
@@ -20,7 +18,9 @@ from typing import Any, Protocol
 
 from core.tools._argument_repair import load_json_value
 from core.tools._tool_results import tool_failure
-from core.tools.availability import TOOL_CONSTRAINT_LIVE_CALL
+from core.tools.availability import TOOL_ACTIVATION_SESSION_GRANT, TOOL_CONSTRAINT_LIVE_CALL
+from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
+from core.tools.contracts import ToolContractError, compile_tool_contract
 from core.tools.tools import ToolContext, ToolDisplay, ToolDisplayField, ToolRegistry
 
 JsonObject = dict[str, Any]
@@ -49,6 +49,8 @@ LIVE_TOOL_NAMES = (
 LIVE_READ_ONLY_TOOLS = frozenset({TOOL_OVERVIEW, TOOL_READ_OUTPUT})
 # The voice Agent's line to the backend Agent; offered only while a call uses it.
 TOOL_VBOT_REQUEST = "vbot_request"
+# A call focused on an Agent's Session grants this Tool instead of the operator Tools.
+TOOL_LIVE_SESSION = "live_session"
 LIVE_TOOL_FAMILY = "live"
 
 # The coding programs start_coding_terminal starts (``server/live/_programs.py``).
@@ -82,8 +84,8 @@ _NO_CALL = (
 class LiveToolHost(Protocol):
     """The running call a Session's Live Tool calls reach.
 
-    ``run_live_tool`` runs one Live Tool by its name with the arguments as the
-    Model wrote them and never raises for operation failures: they come back
+    ``run_live_tool`` runs one Live Tool by its name with the validated
+    ``live_session`` action or the original operator arguments. Failures come back
     as a failure envelope naming the next valid call. ``vbot_request`` answers
     one request of the voice Agent; *request* is ``None`` when the Model sent
     none, and the answer is then taken from the conversation.
@@ -139,7 +141,7 @@ _LIVE_TOOL_DISPLAY = ToolDisplay(
 
 
 def register_live_tools(registry: ToolRegistry, hosts: LiveToolHosts) -> None:
-    """Register the Live Tools and ``vbot_request``; only the Live Agents can have them."""
+    """Register the Live Tools and the two call-specific voice Tools."""
     for definition in live_tool_definitions():
         registry.register(
             definition["name"],
@@ -171,6 +173,99 @@ def register_live_tools(registry: ToolRegistry, hosts: LiveToolHosts) -> None:
         handler_validates_arguments=True,
         coerce_arguments=False,
     )
+    _register_live_session(registry, hosts)
+
+
+def _register_live_session(registry: ToolRegistry, hosts: LiveToolHosts) -> None:
+    parameters = _object(
+        {
+            "action": _text(
+                "ask sends a task, a question for the Agent or the user's answer. "
+                "steer corrects work in progress. "
+                "queue adds a separate task after ongoing work, or starts it if idle. "
+                "status reads progress and recent messages without sending anything. "
+                "stop cancels current work only on explicit request. "
+                "switch changes the Session you are talking to. "
+                "end_call hangs up and leaves work running.",
+                enum=["ask", "steer", "queue", "status", "stop", "switch", "end_call"],
+            ),
+            "text": _text(
+                "For ask, steer or queue, send only the intended message in the user's words.",
+                minLength=1,
+                maxLength=MAX_LIVE_TEXT_CHARS,
+            ),
+            "target": _text(
+                "For switch, give the Agent name, Session title or previous to return.",
+                minLength=1,
+                maxLength=MAX_LIVE_TEXT_CHARS,
+            ),
+        },
+        required=["action"],
+    )
+    # Keep the Provider schema flat. Enforce the closed set locally before an
+    # unexpected target or instruction could be discarded by a voice action.
+    contract = compile_tool_contract(
+        name=TOOL_LIVE_SESSION, input_schema={**parameters, "additionalProperties": False}
+    )
+    aliases = SpellingAliases(
+        {
+            "text": ("message", "request", "task", "content"),
+            "target": ("agent", "session", "session_title"),
+        }
+    )
+
+    def normalize(arguments: Any) -> Any:
+        value = normalize_call_arguments(
+            contract,
+            arguments,
+            enum_fields=("action",),
+            field_aliases=aliases,
+            empty_as_omitted=("text", "target"),
+        )
+        contract.validate_arguments(value)
+        action = value["action"]
+        if action in ("ask", "steer", "queue"):
+            if "target" in value:
+                raise ToolContractError(
+                    "Nothing was sent. Switch to the intended Session first, "
+                    "then send the message without target."
+                )
+            if not value.get("text", "").strip():
+                raise ToolContractError(
+                    f"Nothing was sent. For {action}, put the message for the Agent in text."
+                )
+        elif action == "switch":
+            if "text" in value or not value.get("target", "").strip():
+                raise ToolContractError(
+                    "Nothing changed. For switch, give only target with the Agent name, "
+                    "Session title or previous. Send any message after switching."
+                )
+        elif "text" in value or "target" in value:
+            raise ToolContractError(f"Nothing was done. For {action}, send only action.")
+        return value
+
+    registry.register(
+        TOOL_LIVE_SESSION,
+        "Work with the Agent in the current Session or switch the conversation.",
+        parameters,
+        _live_tool_handler(hosts),
+        family=LIVE_TOOL_FAMILY,
+        display=ToolDisplay(
+            primary_candidates=(
+                ToolDisplayField("target"),
+                ToolDisplayField("text", quote=True),
+                ToolDisplayField("action"),
+            )
+        ),
+        result_schema={"type": "object", "required": ["content"]},
+        catalog_visible=False,
+        # Even a Live Agent with All access needs the call's explicit grant.
+        activation=TOOL_ACTIVATION_SESSION_GRANT,
+        constraints=(TOOL_CONSTRAINT_LIVE_CALL,),
+        open_input_schema=True,
+        argument_normalizer=normalize,
+        parallel_safe=False,
+    )
 
 
 def _live_tool_handler(hosts: LiveToolHosts) -> Callable[..., Any]:
@@ -180,7 +275,10 @@ def _live_tool_handler(hosts: LiveToolHosts) -> Callable[..., Any]:
             return tool_failure("no_live_call", _NO_CALL)
         result = await host.run_live_tool(context.tool_name, arguments)
         if (
-            context.tool_name == TOOL_END_CALL
+            (
+                context.tool_name == TOOL_END_CALL
+                or (context.tool_name == TOOL_LIVE_SESSION and arguments["action"] == TOOL_END_CALL)
+            )
             and result.get("ok") is True
             and context.request_turn_end_hook is not None
         ):

@@ -591,7 +591,10 @@ _CHAT_RPC_ONLY_FIELDS = {
 RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
     **agents.RPC_ONLY_FIELDS,
     "chat.send": dict(_CHAT_RPC_ONLY_FIELDS),
-    "chat.stream": dict(_CHAT_RPC_ONLY_FIELDS),
+    "chat.stream": {
+        **_CHAT_RPC_ONLY_FIELDS,
+        "steer": "Live voice can select a correction for steering at human input admission.",
+    },
     "chat.timeline": {
         "refresh_compaction_policy": "Accessors can refresh the Policy without new messages."
     },

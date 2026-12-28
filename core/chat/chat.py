@@ -157,6 +157,8 @@ class ChatLoop:
         request_hash: str,
         fresh_input_id: bool = False,
         owned_operator: bool = False,
+        steering: bool = False,
+        before_accept: Callable[[], None] | None = None,
         session_id: str | None = None,
         new_session: bool = False,
         agent_overrides: AgentOverrides | None = None,
@@ -185,6 +187,8 @@ class ChatLoop:
             request_hash=request_hash,
             fresh_input_id=fresh_input_id,
             owned_operator=owned_operator,
+            steering=steering,
+            before_accept=before_accept,
             session_id=session_id,
             new_session=new_session,
             agent_overrides=agent_overrides,
@@ -605,6 +609,7 @@ class ChatLoop:
         permission_ceiling: PermissionCeiling | None = None,
         steering: bool = False,
         expected_session_generation_id: str | None = None,
+        before_accept: Callable[[], None] | None = None,
         start_guard: Callable[[], None] | None = None,
         prepare_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> QueuedRunItem:
@@ -615,6 +620,8 @@ class ChatLoop:
         are as in :meth:`start_run`.
         ``steering`` selects eligible input at admission. Live input can carry
         its context note into the active Run with the same atomic append.
+        ``before_accept`` may refuse input under the Queue lock, before it is
+        accepted for either steering or a new Run. It never runs at drain.
         """
         async with self._dependencies.run_manager.prepare_admission(
             agent_id, project_id=project_id, session_id=session_id
@@ -693,6 +700,11 @@ class ChatLoop:
                 await self._dependencies.sessions.run_async(
                     resolver.join_session_ceiling, session.address, permission_ceiling
                 )
+
+            async def accept() -> None:
+                if before_accept is not None:
+                    before_accept()
+
             executor = _QueuedRunExecutor(self, request)
             item = await manager.enqueue(
                 SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session.id),
@@ -702,6 +714,7 @@ class ChatLoop:
                 steerable=steerable,
                 steering=steering,
                 internal=internal,
+                persist_input=accept if before_accept is not None else None,
                 waiting_work_admission=waiting_work_admission,
                 admission=RunAdmission(
                     working_project_id=working_project_id,
@@ -966,15 +979,16 @@ class ChatLoop:
         title: str,
         run_kind: RunKind = RunKind.LIVE,
         extra_tools: Sequence[str] = (),
+        extra_tools_only: bool = False,
         on_cancel: Callable[[], None] | None = None,
     ) -> ExternalRun:
         """Start a Run in a new Session whose turns a Model outside the loop produces.
 
         The Session is titled *title*; *model* is recorded on its Assistant
-        messages. The Model can call the Agent's Tools and *extra_tools*
-        (:attr:`ExternalRun.tool_definitions`). The Run does not count as Agent
-        activity. *on_cancel* is called when the user cancels the Run, so the
-        owner can end the conversation.
+        messages. The Model can call *extra_tools* and, unless *extra_tools_only*
+        is set, the Agent's Tools (:attr:`ExternalRun.tool_definitions`).
+        The Run does not count as Agent activity. *on_cancel* is called when
+        the user cancels the Run, so the owner can end the conversation.
         """
         return await start_external_run(
             self._dependencies,
@@ -984,5 +998,6 @@ class ChatLoop:
             title=title,
             run_kind=run_kind,
             extra_tools=extra_tools,
+            extra_tools_only=extra_tools_only,
             on_cancel=on_cancel,
         )

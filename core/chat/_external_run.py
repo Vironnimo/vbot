@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -39,6 +40,7 @@ from core.chat.messages import (
     ChatMessage,
     JsonObject,
     ToolCall,
+    ToolCallRejection,
     _new_message_id,
 )
 from core.chat.tool_dispatch import ToolDispatchContext, ToolRound
@@ -46,7 +48,7 @@ from core.computers.policy import working_directory_execution
 from core.permissions import PermissionBoundary
 from core.projects import AgentOverrides, resolve_skill_scope
 from core.prompts import format_app_catalog
-from core.providers.adapter import normalize_tool_call_candidate
+from core.providers.adapter import build_tool_call_rejection, normalize_tool_call_candidate
 from core.runs import (
     ASSISTANT_OUTPUT_EVENT,
     USER_MESSAGE_EVENT,
@@ -110,6 +112,7 @@ class ExternalRun:
         tool_contracts: Mapping[str, ToolContract],
         tool_groups: Mapping[str, str],
         allowed_tools: Sequence[str],
+        extra_tools_only: bool,
         session_tool_grants: tuple[str, ...],
         on_cancel: Callable[[], None] | None,
         project_cwd: Path | None,
@@ -125,6 +128,7 @@ class ExternalRun:
         self._tool_contracts = tool_contracts
         self._tool_groups = tool_groups
         self._allowed_tools = tuple(allowed_tools)
+        self._extra_tools_only = extra_tools_only
         self._session_tool_grants = session_tool_grants
         self._on_cancel = on_cancel
         self._project_cwd = project_cwd
@@ -263,6 +267,23 @@ class ExternalRun:
             self._dependencies.tools,
             shell_name=self._ssh_directory.shell_name if self._ssh_directory else None,
         )
+        # Internal transports bypass normal allowlists and denial resolvers.
+        # Reject after alias resolution, before dispatch or Extension hooks.
+        if self._extra_tools_only and call.name not in self._tool_contracts and not call.rejection:
+            call = replace(
+                call,
+                rejection=ToolCallRejection.from_dict(
+                    build_tool_call_rejection(
+                        code="tool_not_allowed",
+                        message=(
+                            "This Tool is unavailable here. "
+                            "Use only the Tools listed for this call."
+                        ),
+                        name=call.name,
+                        arguments=call.arguments,
+                    )
+                ),
+            )
         self._iteration += 1
         assistant_id = _new_message_id()
         execution = await self._current_execution()
@@ -525,6 +546,7 @@ async def start_external_run(
     title: str,
     run_kind: RunKind,
     extra_tools: Sequence[str],
+    extra_tools_only: bool = False,
     on_cancel: Callable[[], None] | None,
 ) -> ExternalRun:
     """Create the Session and start the Run of an external conversation at *agent_id*."""
@@ -554,13 +576,20 @@ async def start_external_run(
         skill_registry = await _CHAT_TRANSFORM_WORKERS.run(
             project_inputs.skills, skill_project_id, identity_agent_id
         )
-        grants = app_chat_tool_grants(agent, ())
-        listing, _ = await requests.tool_catalog.preview_prompt_inputs(
-            agent,
-            session_tool_grants=grants,
-            ssh_directory=prompt_project.ssh_directory if prompt_project else None,
-        )
-        definitions = list(listing.offered)
+        grants: tuple[str, ...] = ()
+        definitions: list[JsonObject] = []
+        groups: frozenset[str] = frozenset()
+        on_demand: Mapping[str, str] = {}
+        if not extra_tools_only:
+            grants = app_chat_tool_grants(agent, ())
+            listing, _ = await requests.tool_catalog.preview_prompt_inputs(
+                agent,
+                session_tool_grants=grants,
+                ssh_directory=prompt_project.ssh_directory if prompt_project else None,
+            )
+            definitions = list(listing.offered)
+            groups = listing.tool_groups
+            on_demand = listing.on_demand
         offered = {str(definition["name"]) for definition in definitions}
         extra = [name for name in dict.fromkeys(extra_tools) if name not in offered]
         if extra:
@@ -581,7 +610,6 @@ async def start_external_run(
                 ),
             ]
         allowed = [str(definition["name"]) for definition in definitions]
-        groups = listing.tool_groups
         if extra:
             groups = groups.union(
                 tool_group_names(dependencies.tools.list_tools(extra)).intersection(allowed)
@@ -610,8 +638,9 @@ async def start_external_run(
                 definitions, ssh_directory=prompt_project.ssh_directory if prompt_project else None
             ),
             tool_contracts=tool_contracts,
-            tool_groups={name: listing.on_demand.get(name, "") for name in groups},
+            tool_groups={name: on_demand.get(name, "") for name in groups},
             allowed_tools=allowed,
+            extra_tools_only=extra_tools_only,
             session_tool_grants=grants,
             on_cancel=on_cancel,
             project_cwd=project_cwd,

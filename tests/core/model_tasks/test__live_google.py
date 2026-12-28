@@ -253,9 +253,10 @@ def test_function_calls_run_once_and_results_return_as_tool_responses():
         }
     ]
     assert session.deliver("c1", "Again.") == []
-    # A call the model cancelled gets no late result.
-    session.receive(_call("c2"))
-    session.receive({"toolCallCancellation": {"ids": ["c2"]}})
+    # The cancellation reaches the outstanding call and suppresses any late result.
+    pending = session.receive(_call("c2")).events[0]
+    session.receive({"toolCallCancellation": {"ids": ["c2", "c2", "c3", None]}})
+    assert isinstance(pending, WireToolCall) and pending.withdrawn.is_set()
     assert session.deliver("c2", "Too late.") == []
     # A delayed replay after resuming still belongs to the same call.
     for index in range(300):
@@ -265,6 +266,7 @@ def test_function_calls_run_once_and_results_return_as_tool_responses():
     session.attach()
     assert session.receive(_call("c1")).events == []
     assert session.receive(_call("c2")).events == []
+    assert session.receive(_call("c3")).events == []
 
 
 @pytest.mark.parametrize(
@@ -299,6 +301,38 @@ def test_announcements_wait_for_an_idle_conversation_and_go_out_as_one_user_turn
             commands += session.receive(message).commands
     assert _announcements(commands) == [["First.", "Second."]]
     assert commands[-1]["clientContent"]["turnComplete"] is True
+
+
+@pytest.mark.parametrize("turn", ["user", "speech-ended", "model"])
+def test_focus_change_discards_old_announcements_and_refuses_the_previous_turns_calls(
+    turn: str,
+) -> None:
+    session = _session()
+    if turn == "model":
+        session.receive(_said("Checking"))
+    else:
+        session.receive({"voiceActivity": {"type": "ACTIVITY_START"}})
+        if turn == "user":
+            session.receive(_heard("Old request"))
+        else:
+            session.receive({"voiceActivity": {"type": "ACTIVITY_END"}})
+    if turn != "speech-ended":
+        assert not session.announce("Old update")
+    session.focus_changed()
+    assert not session.announce("New selection")
+    if turn == "user":
+        assert not session.receive({"voiceActivity": {"type": "ACTIVITY_END"}}).commands
+
+    stale = session.receive(_call("c1", "live_session", {"action": "stop"}))
+    assert not stale.events
+    response = stale.commands[0]["toolResponse"]["functionResponses"][0]
+    assert response["id"] == "c1" and "focus_changed" in response["response"]["output"]
+    assert not session.receive(_turn_complete(interactionStatus="IN_PROGRESS")).commands
+    assert _announcements(session.receive(_turn_complete()).commands) == [["New selection"]]
+    assert not session.receive(_call("c1")).events
+    assert session.receive(_call("c2", "live_session", {"action": "status"})).events == [
+        WireToolCall("c2", "live_session", {"action": "status"})
+    ]
 
 
 def test_a_stalled_turn_stops_blocking_and_extended_thinking_keeps_its_turn_open():

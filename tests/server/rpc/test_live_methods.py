@@ -9,11 +9,14 @@ from typing import Any
 import pytest
 
 from core.model_tasks.live import LiveStartRejected
+from server.live._conversation import WorkSelection
 from server.live.registry import LiveRegistryClosedError
+from server.rpc._contracts import SERVICE_EXCLUSIONS
 from server.rpc.dispatcher import dispatch_method
 from server.rpc.errors import RpcError
 from server.rpc.live_methods import _start, _stop, _ui_result
 from server.rpc.methods import build_method_handlers
+from server.rpc.validation import service_request_fields
 
 JsonObject = dict[str, Any]
 
@@ -21,6 +24,9 @@ JsonObject = dict[str, Any]
 class FakeRegistry:
     def __init__(self) -> None:
         self.starts: list[tuple[Any, str, str | None, tuple[str, ...]]] = []
+        self.selections: list[WorkSelection | None] = []
+        self.focuses: list[tuple[str, JsonObject]] = []
+        self.focus_result: JsonObject = {"ok": True}
         self.stops: list[str] = []
         self.answers: list[tuple[str, str, JsonObject | None, str | None]] = []
         self.start_error: Exception | None = None
@@ -32,13 +38,19 @@ class FakeRegistry:
         media: str,
         offer_sdp: str | None = None,
         wake_phrases: tuple[str, ...] = (),
+        selection: WorkSelection | None = None,
     ) -> Any:
         self.starts.append((service, media, offer_sdp, wake_phrases))
+        self.selections.append(selection)
         if self.start_error is not None:
             raise self.start_error
         if media == "relay":
             return SimpleNamespace(id="call-1", media={"type": "relay", "audio": {}})
         return SimpleNamespace(id="call-1", media={"type": "webrtc", "sdp": "answer"})
+
+    async def focus(self, call_id: str, selection: JsonObject) -> JsonObject:
+        self.focuses.append((call_id, selection))
+        return self.focus_result
 
     def stop(self, call_id: str) -> bool:
         self.stops.append(call_id)
@@ -56,14 +68,21 @@ class FakeRegistry:
         return True
 
 
-def state() -> Any:
-    def status() -> JsonObject:
+def state(*, agent_id: str = "", mode: str = "fixed") -> Any:
+    def load_settings() -> dict[str, str]:
         with pytest.raises(RuntimeError):
             asyncio.get_running_loop()
-        return {"configured": True, "usable": False, "target": "openai/x::api-key"}
+        return {"agent_id": agent_id, "session_mode": mode}
+
+    def status(*, bound: bool) -> JsonObject:
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return {"configured": True, "usable": bound, "target": "openai/x::api-key"}
 
     service = SimpleNamespace(status=status)
-    return SimpleNamespace(runtime=SimpleNamespace(live_voice=service), live_calls=FakeRegistry())
+    storage = SimpleNamespace(load_live_assistant_settings=load_settings)
+    runtime = SimpleNamespace(live_voice=service, storage=storage)
+    return SimpleNamespace(runtime=runtime, live_calls=FakeRegistry())
 
 
 @pytest.mark.asyncio
@@ -77,6 +96,101 @@ async def test_status_reports_the_live_voice_binding() -> None:
     }
     with pytest.raises(RpcError):
         await dispatch_method(current, "live.status", {"extra": True}, methods)
+
+
+_CONVERSATION = {"agent_id": "coder", "session_id": "chat", "generation_id": "generation"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("explicit", "available"),
+    [
+        pytest.param(False, True, id="global"),
+        pytest.param(True, True, id="chat-overrides-global"),
+        pytest.param(True, False, id="stale-chat"),
+    ],
+)
+async def test_status_checks_the_same_selection_that_start_passes_to_the_registry(
+    monkeypatch: pytest.MonkeyPatch, explicit: bool, available: bool
+) -> None:
+    current = state(agent_id="assistant", mode="new")
+    methods = build_method_handlers()
+    params = {"conversation": _CONVERSATION} if explicit else {}
+    expected = (
+        WorkSelection(current, **_CONVERSATION)
+        if explicit
+        else WorkSelection(current, "assistant", mode="new")
+    )
+    checked: list[WorkSelection] = []
+
+    async def check(selection: WorkSelection) -> bool:
+        checked.append(selection)
+        return available
+
+    monkeypatch.setattr(WorkSelection, "check", check)
+    status = await dispatch_method(current, "live.status", params, methods)
+    assert checked == [expected]
+    assert current.live_calls.starts == []
+    assert status == {
+        "configured": True,
+        "usable": available,
+        "target": "openai/x::api-key",
+        **({} if available else {"reason": "conversation_unavailable"}),
+    }
+    if not available:
+        current.live_calls.start_error = LiveStartRejected("conversation_unavailable", "detail")
+    result = await dispatch_method(current, "live.start", {"media": "relay", **params}, methods)
+    assert current.live_calls.selections == [expected]
+    if not available:
+        assert result == {"error": "conversation_unavailable"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "conversation",
+    [
+        pytest.param(None, id="null"),
+        pytest.param({"agent_id": "assistant"}, id="missing-session"),
+        pytest.param({**_CONVERSATION, "agent_id": " "}, id="blank-agent"),
+        pytest.param({**_CONVERSATION, "session_id": 1}, id="invalid-session"),
+        pytest.param({**_CONVERSATION, "generation_id": ""}, id="empty-generation"),
+        pytest.param({**_CONVERSATION, "mode": "new"}, id="unsupported-field"),
+    ],
+)
+async def test_invalid_explicit_selection_never_falls_back_to_the_global_assistant(
+    conversation: Any,
+) -> None:
+    current = state(agent_id="assistant")
+    methods = build_method_handlers()
+    requests = {
+        "live.status": {"conversation": conversation},
+        "live.start": {"media": "relay", "conversation": conversation},
+    }
+    if isinstance(conversation, dict):
+        requests["live.focus"] = {"call_id": "call-1", **conversation}
+    for method, params in requests.items():
+        with pytest.raises(RpcError) as error:
+            await dispatch_method(current, method, params, methods)
+        assert error.value.code == "invalid_request"
+    assert current.live_calls.starts == current.live_calls.focuses == []
+
+
+@pytest.mark.asyncio
+async def test_focus_requires_the_call_id_and_passes_the_chat_address_to_the_registry() -> None:
+    current = state()
+    methods = build_method_handlers()
+    for call_id in ("", " ", None):
+        with pytest.raises(RpcError):
+            await dispatch_method(
+                current, "live.focus", {"call_id": call_id, **_CONVERSATION}, methods
+            )
+    assert current.live_calls.focuses == []
+    for error in ("no_live_call", "conversation_unavailable"):
+        current.live_calls.focus_result = {"error": error}
+        assert await dispatch_method(
+            current, "live.focus", {"call_id": "call-1", **_CONVERSATION}, methods
+        ) == {"error": error}
+    assert current.live_calls.focuses == [("call-1", _CONVERSATION)] * 2
 
 
 @pytest.mark.asyncio
@@ -98,6 +212,7 @@ async def test_start_passes_the_media_request_to_the_registry_with_the_live_voic
     current = state()
     assert await _start(current, params) == {"call_id": "call-1", "media": media}
     assert current.live_calls.starts == [(current.runtime.live_voice, params["media"], offer, ())]
+    assert current.live_calls.selections == [None]
 
 
 @pytest.mark.asyncio
@@ -243,6 +358,13 @@ async def test_live_methods_are_registered() -> None:
         "media": {"type": "relay", "audio": {}},
     }
     assert current.live_calls.starts == [(current.runtime.live_voice, "relay", None, ())]
+    address = {"agent_id": "coder", "session_id": "chat"}
+    assert await dispatch_method(
+        current, "live.focus", {"call_id": "call-1", **address}, methods
+    ) == {"ok": True}
+    assert current.live_calls.focuses == [("call-1", address)]
+    assert "live.focus" in SERVICE_EXCLUSIONS
+    assert "conversation" not in service_request_fields("live.status")
     assert await dispatch_method(current, "live.stop", {"call_id": "call-1"}, methods) == {
         "stopping": True
     }

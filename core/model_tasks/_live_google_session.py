@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from email.message import Message
 from typing import Any
 
+from core.model_tasks._live_results import live_failure, live_result_text
 from core.model_tasks._live_wire import (
     RELAY_SAMPLE_RATE,
     JsonObject,
@@ -125,10 +126,12 @@ class GoogleSession:
         self._usage = TurnUsage()
         # Announcement gate.
         self._turn_active = False
+        self._previous_focus_turn = False
         self._turn_touched = 0.0
         self._user_speaking = False
+        self._speech_pending = False
         self._announcements: list[str] = []
-        self._awaiting: dict[str, str] = {}
+        self._awaiting: dict[str, WireToolCall] = {}
         self._handled_calls: set[str] = set()
         # Messages for the next connection, held while none is attached.
         self._held: list[JsonObject] = []
@@ -189,16 +192,26 @@ class GoogleSession:
     def deliver(self, call_id: str, text: str) -> list[JsonObject]:
         """Answer one function call; unknown, cancelled or answered calls are ignored."""
 
-        name = self._awaiting.pop(call_id, None)
-        if name is None:
+        call = self._awaiting.pop(call_id, None)
+        if call is None:
             return []
         self._touch_turn()
         response = {
             "toolResponse": {
-                "functionResponses": [{"id": call_id, "name": name, "response": {"output": text}}]
+                "functionResponses": [
+                    {"id": call_id, "name": call.name, "response": {"output": text}}
+                ]
             }
         }
         return [*self._send([response]), *self._flush()]
+
+    def focus_changed(self) -> None:
+        """Forget deferred updates and reject new calls from the interrupted turn."""
+        self._announcements.clear()
+        if self._user_speaking or self._speech_pending or self._user_text:
+            # Gemini can send the first function call before any model output.
+            self._touch_turn()
+        self._previous_focus_turn = self._turn_active
 
     def announce(self, text: str) -> list[JsonObject]:
         """Add application context the voice model should speak about.
@@ -250,8 +263,7 @@ class GoogleSession:
         step = _Step()
         now = self._clock()
         if self._turn_active and now >= self._turn_touched + _TURN_STALL_SECONDS:
-            self._turn_active = False
-            self._finish_captions(step)
+            self._end_turn(step)
         step.commands.extend(self._flush())
         step.resume = self._wants_resume()
         return step
@@ -352,16 +364,18 @@ class GoogleSession:
         content = message.get("serverContent")
         if isinstance(content, dict):
             self._on_content(step, content)
-        calls = message.get("toolCall")
-        if isinstance(calls, dict):
-            self._on_tool_call(step, calls)
         cancelled = message.get("toolCallCancellation")
         if isinstance(cancelled, dict):
             ids = cancelled.get("ids")
             for call_id in ids if isinstance(ids, list) else []:
-                # The model dropped the call; its late result is not sent.
-                if isinstance(call_id, str):
-                    self._awaiting.pop(call_id, None)
+                if isinstance(call_id, str) and call_id:
+                    # A cancelled id stays retired, including after resumption.
+                    self._handled_calls.add(call_id)
+                    if pending := self._awaiting.pop(call_id, None):
+                        pending.withdrawn.set()
+        calls = message.get("toolCall")
+        if isinstance(calls, dict):
+            self._on_tool_call(step, calls)
         activity = message.get("voiceActivity")
         if isinstance(activity, dict):
             self._on_voice_activity(step, activity)
@@ -467,12 +481,18 @@ class GoogleSession:
                 continue
             name = name if isinstance(name, str) else ""
             self._handled_calls.add(call_id)
-            self._awaiting[call_id] = name
             self._touch_turn()
             # The call prepares every name and argument spelling itself.
-            step.events.append(
-                WireToolCall(call_id=call_id, name=name, arguments=_arguments(call.get("args")))
-            )
+            event = WireToolCall(call_id=call_id, name=name, arguments=_arguments(call.get("args")))
+            self._awaiting[call_id] = event
+            if self._previous_focus_turn:
+                refusal = live_failure(
+                    "focus_changed",
+                    "Nothing was sent. The Session changed. Ask which Session the user meant.",
+                )
+                step.commands.extend(self.deliver(call_id, live_result_text(refusal)))
+            else:
+                step.events.append(event)
 
     def _on_voice_activity(self, step: _Step, activity: JsonObject) -> None:
         kind = activity.get("type")
@@ -481,6 +501,7 @@ class GoogleSession:
             self._finish_user(step)
         elif kind == "ACTIVITY_END":
             self._user_speaking = False
+            self._speech_pending = True
 
     # -- helpers ----------------------------------------------------------
 
@@ -525,6 +546,8 @@ class GoogleSession:
 
     def _end_turn(self, step: _Step) -> None:
         self._turn_active = False
+        self._previous_focus_turn = False
+        self._speech_pending = False
         self._finish_captions(step)
 
     def _clear_playback(self, step: _Step) -> None:

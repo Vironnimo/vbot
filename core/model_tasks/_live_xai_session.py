@@ -218,12 +218,14 @@ class XaiSession:
         # next response event, or the stall bound, opens the gate again.
         self._unseen_response_at: float | None = None
         self._user_speaking = False
+        self._speech_pending = False
         self._added = 0
         self._spoken = 0
         self._awaiting: dict[str, str] = {}
         self._last_completed_calls: frozenset[str] = frozenset()
         self._handled_calls: set[str] = set()
         self._fenced = _Recent()
+        self._fence_next_response = False
         # Only the accessor knows what its AudioWorklet actually rendered.
         self._playback_generation = 1
         self._playback_enabled = False
@@ -275,6 +277,19 @@ class XaiSession:
         self._added += 1
         commands.extend(self._flush())
         return commands
+
+    def focus_changed(self) -> None:
+        """Do not dispatch buffered calls of a response about the previous Session."""
+        for response_id in self._responses:
+            self._fence(response_id)
+        # An outstanding create or the VAD turn after speech_stopped has no
+        # response id until response.created arrives.
+        self._fence_next_response = (
+            self._create_event_id is not None
+            or self._unseen_response_at is not None
+            or self._speech_pending
+            or (bool(self._user_open) and self._active is None)
+        )
 
     def announce(self, text: str) -> list[JsonObject]:
         """Add application context the voice model should speak about.
@@ -344,8 +359,8 @@ class XaiSession:
             self._create_sent_at is not None
             and now >= self._create_sent_at + _CREATE_PENDING_SECONDS
         ):
-            self._create_sent_at = None
-            self._create_event_id = None
+            # A late response.created can still refer to a previous selection.
+            self._clear_create()
             if self._create_attempts >= _CREATE_ATTEMPTS:
                 # The provider ignores the request; the additions stay in context.
                 self._spoken = max(self._spoken, self._create_covers)
@@ -490,9 +505,11 @@ class XaiSession:
             self._spoken = max(self._spoken, self._create_covers)
             self._create_attempts = 0
             self._clear_create()
+            self._fence_next_response = False
 
     def _on_speech_started(self, step: _Step, event: JsonObject) -> None:
         self._user_speaking = True
+        self._speech_pending = True
         self._finish_user_items(step, keep=_text(event.get("item_id")))
         for item in self._audio_items.values():
             # The caption keeps the text received so far; the provider's
@@ -533,6 +550,10 @@ class XaiSession:
         # Our create can only cover items sent before it, even if a new
         # announcement crossed its acknowledgement. VAD can start its own turn.
         covers = self._create_covers if self._create_event_id is not None else self._added
+        self._speech_pending = False
+        if self._fence_next_response:
+            self._fence(response_id)
+            self._fence_next_response = False
         self._clear_create()
         self._create_attempts = 0
         self._active = response_id

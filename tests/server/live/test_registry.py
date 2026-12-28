@@ -20,6 +20,7 @@ import pytest_asyncio
 from fastapi.testclient import TestClient  # type: ignore[import-not-found]
 from starlette.websockets import WebSocketDisconnect  # type: ignore[import-not-found]
 
+from core.activity import SessionActivityState, WaitingFor
 from core.chat import ChatMessage
 from core.model_tasks.live import LiveCallHost, LiveRunNotice, LiveStartRejected, PlaybackReceipt
 from core.secrets.agent_secrets import SecretMasker
@@ -27,6 +28,7 @@ from server._app_lifecycle import _build_live_call_registry
 from server.app import create_app
 from server.events import ServerEventBus
 from server.live._call import LiveCallEntry
+from server.live._feed import LiveRunFeed
 from server.live.owner import (
     LIVE_AUDIO_FRAME_MAX_BYTES,
     LIVE_SOCKET_CLOSE_ENDED,
@@ -88,6 +90,9 @@ class FakeCall:
         self.close_mode = "finish"
         self.announce_error: Exception | None = None
         self._closed = asyncio.Event()
+
+    async def focus(self, selection: JsonObject) -> bool:
+        return self.host.conversation is not None
 
     async def close(self) -> None:
         self.close_calls += 1
@@ -413,6 +418,42 @@ async def test_a_lagging_owner_is_disconnected_and_its_updates_wait_for_the_next
 
 
 @pytest.mark.asyncio
+async def test_reattached_owner_always_receives_the_current_work_session() -> None:
+    harness = Harness(LiveCallLimits(update_buffer_limit=2, owner_queue_limit=2))
+    try:
+        call = await harness.start()
+        voice = {"agent_id": "voice", "session_id": "conversation"}
+        first = {
+            "type": "sessions",
+            "voice": voice,
+            "work": {"agent_id": "coder", "session_id": "A"},
+        }
+        second = {**first, "work": {"agent_id": "coder", "session_id": "B"}}
+        call.host.publish(first)
+        owner = harness.registry.attach(call.id)
+        assert owner is not None
+        async with aclosing(owner.frames()) as frames:
+            assert await anext(frames) == first
+            call.host.publish(second)
+            # The sender took the new focus, but its socket died before delivery.
+            assert await anext(frames) == second
+        owner.detach()
+        fresh = harness.registry.attach(call.id)
+        assert fresh is not None
+        assert fresh.take_undelivered() == [second]
+
+        # Replacing a socket with an older snapshot still in its queue must
+        # not restore that stale selection or repeat the current one.
+        call.host.publish(first)
+        call.host.publish(second)
+        replacement = harness.registry.attach(call.id)
+        assert replacement is not None
+        assert replacement.take_undelivered() == [second]
+    finally:
+        await harness.close()
+
+
+@pytest.mark.asyncio
 async def test_relay_replay_reserves_room_for_playback_sync(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -428,6 +469,16 @@ async def test_relay_replay_reserves_room_for_playback_sync(
         await settle(lambda: len(owner.frames) == 2)
         assert owner.frames == [phase, clear]
         assert owner.owner.close_code is None
+
+        sessions = {"type": "sessions", "work": {"agent_id": "coder", "session_id": "B"}}
+        call.host.publish(sessions)
+        await settle(lambda: owner.frames[-1] == sessions)
+        owner.owner.detach()
+        call.host.publish(phase)
+        replay = harness.attach(call)
+        await settle(lambda: len(replay.frames) == 2)
+        assert replay.frames == [sessions, clear]
+        assert replay.owner.close_code is None
     finally:
         await harness.close()
 
@@ -926,19 +977,34 @@ def finish_run(
     *,
     event_type: str = "run_completed",
     at: datetime | None = None,
+    settled: bool = True,
     **fields: Any,
 ) -> None:
+    address = {
+        "agent_id": fields.pop("agent_id", "joel"),
+        "project_id": fields.pop("project_id", "vbot"),
+        "session_id": fields.pop("session_id", "s1"),
+    }
+    finished = (at or STARTED_AT + timedelta(seconds=1)).isoformat()
     bus.publish(
         event_type,
         {
             "run_id": run_id,
-            "agent_id": "joel",
-            "project_id": "vbot",
-            "session_id": "s1",
-            "run_event_timestamp": (at or STARTED_AT + timedelta(seconds=1)).isoformat(),
+            **address,
+            "run_event_timestamp": finished,
+            "timing": {"work_started_at": STARTED_AT.isoformat()},
             **fields,
         },
     )
+    if settled:
+        bus.publish(
+            "session_activity_changed",
+            {
+                **address,
+                "state": "idle",
+                "finished_work": {"started_at": STARTED_AT.isoformat(), "finished_at": finished},
+            },
+        )
 
 
 @pytest.mark.asyncio
@@ -946,9 +1012,19 @@ async def test_hands_runs_finishing_during_the_call_to_it_with_their_outcome(
     live: Harness,
 ) -> None:
     call = await live.start()
-    finish_run(live.bus, "r1")
-    finish_run(live.bus, "r2", event_type="run_failed", project_id=None)
-    finish_run(live.bus, "r3", event_type="run_interrupted")
+    finish_run(live.bus, "intermediate", settled=False)
+    live.bus.publish(
+        "session_activity_changed",
+        {"agent_id": "joel", "project_id": "vbot", "session_id": "s1", "state": "waiting"},
+    )
+    await drain()
+    assert not live.rpc.calls
+    assert not call.notices
+    # An independently bridged earlier Run cannot replace the final answer.
+    finish_run(live.bus, "r1", settled=False, terminal_sequence=8)
+    finish_run(live.bus, "late-intermediate", terminal_sequence=4)
+    finish_run(live.bus, "r2", event_type="run_failed", project_id=None, settled=False)
+    finish_run(live.bus, "r3", event_type="run_interrupted", settled=False)
     await settle(lambda: len(call.notices) == 3)
     assert call.notices[0] == LiveRunNotice(
         kind="completed",
@@ -968,6 +1044,130 @@ async def test_hands_runs_finishing_during_the_call_to_it_with_their_outcome(
         "chat.run_result",
         {"agent_id": "joel@vbot", "session_id": "s1", "run_id": "r1"},
     )
+
+
+@pytest.mark.asyncio
+async def test_bound_call_only_reads_and_announces_work_in_its_current_session() -> None:
+    bus = ServerEventBus()
+    rpc = FakeRpc()
+    notices: list[LiveRunNotice] = []
+    focus: tuple[str, str] | None = None
+    generation = "original"
+    generation_matches = True
+
+    async def validate_focus() -> bool:
+        return generation_matches
+
+    feed = LiveRunFeed(
+        events=bus,
+        rpc=rpc,
+        announce=notices.append,
+        describe_session=lambda agent, session: "s1",
+        report_failure=lambda: pytest.fail("unexpected announcement failure"),
+        started_at=STARTED_AT,
+        after_sequence=0,
+        focus=lambda: focus,
+        focus_generation=lambda: generation,
+        validate_focus=validate_focus,
+    )
+    feed.start()
+    try:
+        finish_run(bus, "no-focus")
+        await drain()
+        focus = ("joel@vbot", "s1")
+        finish_run(bus, "other-project", project_id=None)
+        finish_run(bus, "other-agent", agent_id="writer", event_type="run_failed")
+        finish_run(bus, "other-session", session_id="s2")
+        finish_run(bus, "first", settled=False)
+        await drain()
+        assert rpc.calls == []
+
+        # A changed focus discards both the in-flight read and a queued notice.
+        rpc.gate = gate = asyncio.Event()
+        finish_run(bus, "last")
+        finish_run(bus, "queued")
+        await settle(lambda: bool(rpc.calls))
+        focus = ("joel", "s2")
+        gate.set()
+        finish_run(bus, "new-target", project_id=None, session_id="s2")
+        await settle(lambda: bool(notices))
+        assert [params["run_id"] for _, params in rpc.calls] == ["last", "new-target"]
+        assert [notice.run_id for notice in notices] == ["new-target"]
+
+        # A reset can invalidate the binding without changing either id.
+        rpc.gate = gate = asyncio.Event()
+        finish_run(bus, "during-reset", project_id=None, session_id="s2")
+        await settle(lambda: len(rpc.calls) == 3)
+        generation_matches = False
+        gate.set()
+        finish_run(bus, "after-reset", project_id=None, session_id="s2")
+        await drain()
+        assert len(rpc.calls) == 3
+        assert [notice.run_id for notice in notices] == ["new-target"]
+
+        # A switch to another valid generation at the same address must
+        # reject both an in-flight answer and any pending old-generation work.
+        generation_matches = True
+        rpc.gate = gate = asyncio.Event()
+        finish_run(bus, "before-switch", project_id=None, session_id="s2")
+        finish_run(bus, "queued-before-switch", project_id=None, session_id="s2")
+        await settle(lambda: len(rpc.calls) == 4)
+        generation = "replacement"
+        gate.set()
+        finish_run(bus, "after-switch", project_id=None, session_id="s2")
+        await settle(lambda: len(notices) == 2)
+        assert [params["run_id"] for _, params in rpc.calls[3:]] == [
+            "before-switch",
+            "after-switch",
+        ]
+        assert [notice.run_id for notice in notices] == ["new-target", "after-switch"]
+    finally:
+        await feed.aclose()
+
+
+@pytest.mark.asyncio
+async def test_bound_call_only_announces_its_own_approvals_and_result() -> None:
+    bus = ServerEventBus()
+    rpc = FakeRpc()
+    notices: list[LiveRunNotice] = []
+    feed = LiveRunFeed(
+        events=bus,
+        rpc=rpc,
+        announce=notices.append,
+        describe_session=lambda agent, session: "s1",
+        report_failure=lambda: pytest.fail("unexpected announcement failure"),
+        started_at=STARTED_AT,
+        after_sequence=0,
+        focus=lambda: ("joel@vbot", "s1"),
+    )
+    feed.start()
+    try:
+        target = {"project_id": "vbot", "agent_id": "joel", "session_id": "s1"}
+        child = {
+            "agent_id": "coder",
+            "session_id": "child",
+            "run_id": "r-child",
+            "arguments": {"content": "private"},
+        }
+        requests = [
+            {**child, "id": "other", "ancestors": [{**target, "project_id": "other"}]},
+            {**child, "id": "related", "ancestors": [target]},
+            {**target, "id": "direct", "run_id": "r1"},
+        ]
+        for revision in (1, 2):
+            bus.publish("permissions_approvals", {"revision": revision, "requests": requests})
+        bus.publish("permissions_approvals", {"revision": 1, "requests": []})
+        await drain()
+        assert [n.approval_id for n in notices] == ["related", "direct"]
+        assert all(n.kind == "approval_required" and n.excerpt == "" for n in notices)
+        assert all((n.agent_id, n.session_id) == ("joel@vbot", "s1") for n in notices)
+        assert rpc.calls == []
+        bus.publish("permissions_approvals", {"revision": 3, "requests": []})
+        finish_run(bus, "r1")
+        await settle(lambda: len(notices) == 3)
+        assert (notices[-1].kind, notices[-1].run_id) == ("completed", "r1")
+    finally:
+        await feed.aclose()
 
 
 @pytest.mark.asyncio
@@ -1024,8 +1224,14 @@ async def test_live_excerpts_keep_secrets_whole_for_each_reader(tmp_path: Path) 
         assert overview["ok"], overview
         assert 'finished: "...[redacted]x' in overview["data"]["content"]
         assert overview["data"]["content"].endswith(reference + '"')
+        state.runtime.session_activity = SimpleNamespace(
+            state=lambda address: SessionActivityState(
+                "waiting", waiting_for=WaitingFor(subagents=1)
+            )
+        )
         history = await run_tool(call, "read_output", {"target": notice.session_ref})
         assert history["ok"], history
+        assert "waiting for 1 Sub-Agent" in history["data"]["content"]
         assert "second-private" not in history["data"]["content"]
         assert reference in history["data"]["content"]
 
@@ -1046,7 +1252,16 @@ async def test_announces_each_run_of_the_call_once_and_skips_the_others(live: Ha
     # Published before the call started: not replayed, whatever its timestamp says.
     finish_run(live.bus, "before-start")
     call = await live.start()
-    finish_run(live.bus, "cancelled", event_type="run_cancelled")
+    finish_run(live.bus, "before-cancel", settled=False)
+    finish_run(
+        live.bus, "cancelled", event_type="run_cancelled", settled=False, terminal_sequence=6
+    )
+    finish_run(live.bus, "late-before-cancel", terminal_sequence=5)
+    finish_run(live.bus, "moved", settled=False)
+    live.bus.publish(
+        "session_activity_changed",
+        {"agent_id": "joel", "project_id": "vbot", "session_id": "s1", "state": "idle"},
+    )
     finish_run(live.bus, "background", contributes_to_agent_activity=False)
     finish_run(live.bus, "earlier", at=STARTED_AT - timedelta(seconds=1))
     finish_run(live.bus, "no-agent", agent_id="")

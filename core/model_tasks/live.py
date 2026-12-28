@@ -73,7 +73,13 @@ from core.model_tasks._live_results import (
     live_result_text,
     live_success,
 )
-from core.model_tasks._live_wire import MEDIA_RELAY, MEDIA_WEBRTC, LiveWire, PlaybackReceipt
+from core.model_tasks._live_wire import (
+    MEDIA_RELAY,
+    MEDIA_WEBRTC,
+    LiveWire,
+    PlaybackReceipt,
+    live_tool_withdrawn,
+)
 from core.model_tasks._live_xai import open_xai_live_wire
 from core.model_tasks.constants import TASK_LIVE_VOICE
 from core.model_tasks.model_tasks import (
@@ -94,7 +100,7 @@ from core.providers.errors import (
     ProviderOutcomeUnknownError,
     ProviderRateLimitError,
 )
-from core.tools.live import TOOL_VBOT_REQUEST, LiveToolHosts
+from core.tools.live import TOOL_LIVE_SESSION, TOOL_VBOT_REQUEST, LiveToolHosts
 from core.usage import UsageRecorder
 from core.utils.errors import ConfigError, TaskError, VBotError
 from core.utils.ids import new_id
@@ -110,6 +116,7 @@ __all__ = [
     "LIVE_UPDATE_PREFIX",
     "LiveCall",
     "LiveCallHost",
+    "LiveConversation",
     "LiveRunNotice",
     "LiveRuntime",
     "LiveStartRejected",
@@ -120,11 +127,12 @@ __all__ = [
     "live_failure",
     "live_result_text",
     "live_success",
+    "live_tool_withdrawn",
 ]
 
 if TYPE_CHECKING:
     from core.chat import ExternalRun
-    from core.secrets.agent_secrets import AgentSecrets
+    from core.secrets.agent_secrets import AgentSecrets, SecretMasker
 
 _LOGGER = get_logger(__name__)
 
@@ -135,6 +143,7 @@ LIVE_MEDIA_KINDS = frozenset({MEDIA_WEBRTC, MEDIA_RELAY})
 LIVE_START_REJECTION_CODES = frozenset(
     {
         "not_configured",
+        "conversation_unavailable",
         "provider_unavailable",
         "backend_unavailable",
         "invalid_offer",
@@ -162,6 +171,29 @@ class LiveStartRejected(LiveVoiceError):  # noqa: N818 - names the outcome
         self.code = code
 
 
+class LiveConversation(Protocol):
+    """A call with a working Chat Session. The host owns its selection and delivery."""
+
+    @property
+    def work(self) -> JsonObject: ...
+
+    def active_run_id(self) -> str | None: ...
+
+    async def prepare(self, voice_session_id: str, masker: SecretMasker) -> str: ...
+
+    async def handle(
+        self,
+        arguments: JsonObject | None,
+        *,
+        request: str | None,
+        recent: str,
+        expected_run_id: str | None,
+        masker: SecretMasker,
+    ) -> JsonObject | None: ...
+
+    async def focus(self, selection: JsonObject, masker: SecretMasker) -> str | None: ...
+
+
 class LiveCallHost(Protocol):
     """Server-side owner of one Live call's Live Tools and accessor.
 
@@ -176,6 +208,9 @@ class LiveCallHost(Protocol):
     update and ``publish_audio`` relayed assistant audio (PCM16 mono 24 kHz),
     both without blocking.
     """
+
+    @property
+    def conversation(self) -> LiveConversation | None: ...
 
     @property
     def wake_phrases(self) -> tuple[str, ...]: ...
@@ -208,6 +243,7 @@ class LiveRunNotice:
     excerpt: str
     truncated: bool
     session_ref: str = ""
+    approval_id: str = ""
 
 
 class LiveCall(Protocol):
@@ -230,6 +266,10 @@ class LiveCall(Protocol):
 
     @property
     def media(self) -> JsonObject: ...
+
+    async def focus(self, selection: JsonObject) -> bool:
+        """Switch an active conversation to an explicitly selected Chat Session."""
+        ...
 
     async def close(self) -> None:
         """Ask the provider to finish the call and wait briefly for final usage."""
@@ -428,7 +468,7 @@ class LiveVoiceService:
             throttled_error=lambda message: LiveStartRejected("rate_limited", message),
         )
 
-    def status(self) -> JsonObject:
+    def status(self, *, bound: bool = False) -> JsonObject:
         """Return ``{"configured", "usable", "target", "media"}``.
 
         ``usable`` checks credentials and the same local call-plan requirements
@@ -441,7 +481,7 @@ class LiveVoiceService:
             return {"configured": False, "usable": False, "target": None, "media": None}
         try:
             binding, _options, _target = self._resolver.resolve(
-                TASK_LIVE_VOICE, validate=self._resolve_target
+                TASK_LIVE_VOICE, validate=lambda candidate: self._resolve_target(candidate, bound)
             )
         except LiveVoiceError:
             return {"configured": True, "usable": False, "target": primary.target, "media": None}
@@ -471,7 +511,9 @@ class LiveVoiceService:
 
         async def execute(attempt: TaskAttempt) -> LiveCall:
             try:
-                plan = await TASK_BINDING_WORKERS.run(self._resolve_target, attempt)
+                plan = await TASK_BINDING_WORKERS.run(
+                    self._resolve_target, attempt, host.conversation is not None
+                )
             except LiveStartRejected as exc:
                 raise TaskCandidateMismatchError(exc) from exc
             target_ref = plan.target_ref
@@ -507,7 +549,14 @@ class LiveVoiceService:
                     LIVE_VOICE_AGENT_ID,
                     model=label,
                     title=title,
-                    extra_tools=[TOOL_VBOT_REQUEST] if plan.backend == LIVE_BACKEND_VBOT else [],
+                    extra_tools=(
+                        [TOOL_LIVE_SESSION if plan.wire.tools else TOOL_VBOT_REQUEST]
+                        if host.conversation is not None
+                        else [TOOL_VBOT_REQUEST]
+                        if plan.backend == LIVE_BACKEND_VBOT
+                        else []
+                    ),
+                    extra_tools_only=host.conversation is not None,
                     on_cancel=end_call,
                 )
             except VBotError as exc:
@@ -541,7 +590,7 @@ class LiveVoiceService:
                             on_session=on_session,
                         )
                     )
-                    if plan.backend == LIVE_BACKEND_VBOT
+                    if plan.backend == LIVE_BACKEND_VBOT and host.conversation is None
                     else None
                 ),
                 host=host,
@@ -569,7 +618,11 @@ class LiveVoiceService:
             raise LiveStartRejected("not_configured", str(exc)) from exc
 
     def _voice_setup(
-        self, plan: _CallPlan, voice: ExternalRun, wake_phrases: Sequence[str]
+        self,
+        plan: _CallPlan,
+        voice: ExternalRun,
+        wake_phrases: Sequence[str],
+        context: str | None = None,
     ) -> _VoiceSetup:
         tools = voice.tool_definitions
         app_catalog = voice.app_catalog
@@ -590,6 +643,7 @@ class LiveVoiceService:
             delegates=not plan.wire.tools,
             wake_phrases=wake_phrases,
             app_catalog=app_catalog,
+            work_context=context,
         )
         return _VoiceSetup(
             instructions=instructions, tools=wire_tools, openai_backend=openai_backend
@@ -611,8 +665,13 @@ class LiveVoiceService:
         failure: BaseException | None = None
         try:
             masker = voice.secret_masker
+            context = (
+                await host.conversation.prepare(voice.session_id, masker)
+                if host.conversation is not None
+                else None
+            )
             setup = self._voice_setup(
-                plan, voice, [masker.mask(phrase) for phrase in host.wake_phrases]
+                plan, voice, [masker.mask(phrase) for phrase in host.wake_phrases], context
             )
             wire = await plan.wire.open(
                 self._runtime,
@@ -629,6 +688,8 @@ class LiveVoiceService:
             )
         except asyncio.CancelledError:
             status = "cancelled"
+            raise
+        except LiveStartRejected:
             raise
         except ControlJoinError as exc:
             failure = exc
@@ -662,7 +723,7 @@ class LiveVoiceService:
                 await accounting.finish(usage_call_id, status=status, failure=failure)
         return _OpenedWire(wire=wire, accounting=accounting, usage_call_id=usage_call_id)
 
-    def _resolve_target(self, attempt: TaskAttempt) -> _CallPlan:
+    def _resolve_target(self, attempt: TaskAttempt, bound: bool = False) -> _CallPlan:
         options, target_ref = attempt.options, attempt.target
         provider_wire = _PROVIDER_WIRES.get(target_ref.provider_id)
         if provider_wire is None:
@@ -671,7 +732,7 @@ class LiveVoiceService:
             )
         voice = options.get("voice")
         model = self._model_tasks.model_for_target(target_ref)
-        backend = self._backend(model, options, provider_wire)
+        backend = LIVE_BACKEND_VBOT if bound else self._backend(model, options, provider_wire)
         backend_model = options.get("openai_backend_model")
         if backend == LIVE_BACKEND_OPENAI and not (
             isinstance(backend_model, str) and backend_model
@@ -680,7 +741,8 @@ class LiveVoiceService:
                 "backend_unavailable", "The OpenAI backend model of Live voice is not set"
             )
         if (
-            backend == LIVE_BACKEND_VBOT
+            not bound
+            and backend == LIVE_BACKEND_VBOT
             and not self._runtime.agents.get(LIVE_BACKEND_AGENT_ID).model
         ):
             # Every request would fail; the user picks the Model in Settings.

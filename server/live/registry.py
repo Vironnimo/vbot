@@ -16,10 +16,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from core.model_tasks.live import LiveCall, LiveCallHost
+from core.model_tasks.live import LiveCall, LiveCallHost, LiveStartRejected
 from server.events import ServerEventBus
 from server.live._call import LiveCallEntry, LiveCallLimits
 from server.live._context import LiveMasker, RpcInvoker
+from server.live._conversation import WorkConversation, WorkSelection
+from server.live._work_target import ConversationUnavailable, discard_unused_work_target
 from server.live.owner import LiveOwnerStream
 
 JsonObject = dict[str, Any]
@@ -95,6 +97,7 @@ class LiveCallRegistry:
         media: str,
         offer_sdp: str | None = None,
         wake_phrases: tuple[str, ...] = (),
+        selection: WorkSelection | None = None,
     ) -> LiveCall:
         """Start a call with *media* (WebRTC needs *offer_sdp*), ending the active call first.
 
@@ -104,9 +107,10 @@ class LiveCallRegistry:
         async with self._start_lock:
             if self._closed:
                 raise LiveRegistryClosedError
-            previous, self._active = self._active, None
-            if previous is not None:
-                await previous.replace()
+            try:
+                target = await selection.resolve(starting=True) if selection else None
+            except ConversationUnavailable as exc:
+                raise LiveStartRejected("conversation_unavailable") from exc
             entry = LiveCallEntry(
                 limits=self._limits,
                 rpc=self._rpc,
@@ -117,16 +121,45 @@ class LiveCallRegistry:
                 wake_phrases=wake_phrases,
                 output_masker=self._output_masker,
             )
-            call = await service.start_call(media=media, offer_sdp=offer_sdp, host=entry)
-            if self._closed:
-                # Shutdown began while the provider created the call.
-                entry.call = call
-                await entry.replace()
-                raise LiveRegistryClosedError
+            if selection and target:
+                entry.conversation = WorkConversation(
+                    selection.state,
+                    self._rpc,
+                    target,
+                    active=lambda: entry.active,
+                    report=entry.publish,
+                )
+            try:
+                previous, self._active = self._active, None
+                if previous is not None:
+                    await previous.replace()
+                if self._closed:
+                    raise LiveRegistryClosedError
+                call = await service.start_call(media=media, offer_sdp=offer_sdp, host=entry)
+                if self._closed:
+                    # Shutdown began while the provider created the call.
+                    entry.call = call
+                    await entry.replace()
+                    raise LiveRegistryClosedError
+            except BaseException:
+                if selection and target:
+                    await discard_unused_work_target(selection.state, target)
+                raise
             self._entries[call.id] = entry
             self._active = entry
             entry.bind(call)
             return call
+
+    async def focus(self, call_id: str, selection: JsonObject) -> JsonObject:
+        """Change only the selected Chat of the named active call."""
+        entry = self._active
+        if entry is None or entry.call_id != call_id or not entry.active or entry.call is None:
+            return {"error": "no_live_call"}
+        if entry.conversation is None or not await entry.call.focus(selection):
+            return {"error": "conversation_unavailable"}
+        if entry is not self._active or not entry.active:
+            return {"error": "no_live_call"}
+        return {"ok": True}
 
     def stop(self, call_id: str) -> bool:
         """Close the call gracefully in the background; ``False`` for unknown calls."""

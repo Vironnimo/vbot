@@ -1,4 +1,4 @@
-"""Live voice RPCs: status, call start/stop, and the owner's UI request answers."""
+"""Live voice RPCs: status, call start/stop, Chat selection and the owner's UI answers."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import unicodedata
 from typing import Any
 
 from core.model_tasks.live import LIVE_MEDIA_KINDS, LiveStartRejected
+from server.live._conversation import WorkSelection
 from server.live.registry import LiveCallRegistry, LiveRegistryClosedError
 from server.rpc._mutations import serialized_read
 from server.rpc.dispatcher import RpcMethodHandler
@@ -28,10 +29,45 @@ def _registry(state: Any) -> LiveCallRegistry:
     return registry
 
 
+def _required_id(params: JsonObject, key: str, path: str) -> str:
+    value = params.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"{path}.{key} must be a non-empty string")
+    return value
+
+
+def _conversation(value: Any, path: str) -> JsonObject:
+    """An explicit Chat address must never fall back to the global assistant."""
+    if not isinstance(value, dict):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"{path} must be an object")
+    _reject_unsupported(value, {"agent_id", "session_id", "generation_id"}, path)
+    address = {
+        "agent_id": _required_id(value, "agent_id", path),
+        "session_id": _required_id(value, "session_id", path),
+    }
+    if "generation_id" in value:
+        address["generation_id"] = _required_id(value, "generation_id", path)
+    return address
+
+
+async def _selection(state: Any, params: JsonObject) -> WorkSelection | None:
+    if "conversation" in params:
+        return WorkSelection(state, **_conversation(params["conversation"], "params.conversation"))
+    settings = await SETTINGS_RPC_WORKERS.run(state.runtime.storage.load_live_assistant_settings)
+    if not settings["agent_id"]:
+        return None
+    return WorkSelection(state, agent_id=settings["agent_id"], mode=settings["session_mode"])
+
+
 async def _status(state: Any, params: JsonObject) -> JsonObject:
     """Report whether a ``live_voice`` binding is configured and usable."""
     _reject_unsupported(params, rpc_request_fields("live.status"), "live.status")
-    status: JsonObject = await SETTINGS_RPC_WORKERS.run(state.runtime.live_voice.status)
+    selection = await _selection(state, params)
+    status: JsonObject = await SETTINGS_RPC_WORKERS.run(
+        state.runtime.live_voice.status, bound=selection is not None
+    )
+    if selection is not None and not await selection.check():
+        return {**status, "usable": False, "reason": "conversation_unavailable"}
     return status
 
 
@@ -43,7 +79,7 @@ async def _start(state: Any, params: JsonObject) -> JsonObject:
     ``wake_phrases`` name the phrases that address other vBot Agents during
     the call, so the voice model ignores speech starting with them.
     """
-    _reject_unsupported(params, {"media", "sdp", "wake_phrases"}, "live.start")
+    _reject_unsupported(params, {"media", "sdp", "wake_phrases", "conversation"}, "live.start")
     media = _required_string(params, "media")
     if media not in LIVE_MEDIA_KINDS:
         raise RpcError(
@@ -56,9 +92,14 @@ async def _start(state: Any, params: JsonObject) -> JsonObject:
     elif "sdp" in params:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, f"params.sdp is not used with media {media}")
     wake_phrases = _optional_wake_phrases(params)
+    selection = await _selection(state, params)
     try:
         call = await _registry(state).start(
-            state.runtime.live_voice, media=media, offer_sdp=offer_sdp, wake_phrases=wake_phrases
+            state.runtime.live_voice,
+            media=media,
+            offer_sdp=offer_sdp,
+            wake_phrases=wake_phrases,
+            selection=selection,
         )
     except LiveStartRejected as exc:
         return {"error": exc.code}
@@ -99,6 +140,13 @@ def _optional_wake_phrases(params: JsonObject) -> tuple[str, ...]:
     return tuple(phrases.values())
 
 
+async def _focus(state: Any, params: JsonObject) -> JsonObject:
+    """Change the addressed Chat Session of one active call."""
+    call_id = _required_id(params, "call_id", "params")
+    address = _conversation({k: v for k, v in params.items() if k != "call_id"}, "params")
+    return await _registry(state).focus(call_id, address)
+
+
 def _stop(state: Any, params: JsonObject) -> JsonObject:
     """Close a call gracefully in the background."""
     _reject_unsupported(params, {"call_id"}, "live.stop")
@@ -137,6 +185,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
     return {
         "live.status": serialized_read(_status, lock_attribute="_settings_mutation_lock"),
         "live.start": _start,
+        "live.focus": _focus,
         "live.stop": _stop,
         "live.ui_result": _ui_result,
     }

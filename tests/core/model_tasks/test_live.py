@@ -105,6 +105,9 @@ class FakeWire:
     async def deliver_result(self, delegation_id: str, text: str) -> None:
         self.sent.append(("result", delegation_id, text))
 
+    def focus_changed(self) -> None:
+        """Fence outstanding relay events from the previously selected Session."""
+
     async def announce(self, text: str) -> None:
         self.sent.append(("announce", text))
 
@@ -221,6 +224,8 @@ class FakeBackend:
 
 
 class FakeHost:
+    conversation: Any = None
+
     def __init__(self) -> None:
         self.updates: list[dict[str, Any]] = []
         self.audio: list[bytes] = []
@@ -1181,6 +1186,7 @@ class FakeChat:
         model: str,
         title: str,
         extra_tools: list[str],
+        extra_tools_only: bool = False,
         on_cancel: Callable[[], None],
     ) -> FakeVoice:
         if self.error is not None:
@@ -1188,7 +1194,7 @@ class FakeChat:
         self.started.append(
             {"agent_id": agent_id, "model": model, "title": title, "extra_tools": extra_tools}
         )
-        tools = [*VOICE_TOOLS, *({"name": n} for n in extra_tools)]
+        tools = [*([] if extra_tools_only else VOICE_TOOLS), *({"name": n} for n in extra_tools)]
         if self.app_catalog:
             tools.extend([{"name": "load_tools"}, {"name": "call_tool"}])
         voice = FakeVoice(self.hosts, tools=tools)
