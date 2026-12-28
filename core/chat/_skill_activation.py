@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from core.chat._tool_context import _dispatch_allowed_tools
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
+from core.chat.commands import CommandDispatcher
 from core.sessions import ChatSession
 from core.skills.requirements import SkillRequirements, environment_requirement_names
 from core.skills.skill_validator import SKILL_SLASH_TRIGGER_PATTERN, triggered_skill_names
@@ -46,9 +47,21 @@ def _active_skill_env_keys(
     return tuple(dict.fromkeys(names))
 
 
+def _without_built_in_command(content: str) -> str:
+    """Drop a leading Built-in Command: it takes ``/name`` before a Skill of that name.
+
+    A Run a command starts shows the user's typed command as its message.
+    """
+    match = SKILL_SLASH_TRIGGER_PATTERN.match(content)
+    if match is None or match.group(1).lower() not in CommandDispatcher.BUILT_IN_COMMANDS:
+        return content
+    return content[match.end() :]
+
+
 async def activate_input_skills(
     context: _RunExecutionContext, content: str, tools: ToolRegistry
 ) -> None:
+    content = _without_built_in_command(content)
     if not triggered_skill_names(content):
         return
     state = context.request_state

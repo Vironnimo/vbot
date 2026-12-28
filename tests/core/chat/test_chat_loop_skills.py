@@ -198,15 +198,23 @@ async def test_unmatched_skill_trigger_adds_one_reminder_instead_of_content(
 
 
 @pytest.mark.asyncio
-async def test_a_dollar_amount_or_variable_in_prose_triggers_no_reminder(tmp_path: Path) -> None:
-    runtime = _runtime(tmp_path, 1, allowed_skills=[], skills=StubSkills([]))
+@pytest.mark.parametrize(
+    "message",
+    [
+        "It costs $5 and lives in $HOME",
+        # A Built-in Command's Run shows the typed command; the command owns that name.
+        "/goal ship it",
+    ],
+)
+async def test_text_that_names_no_skill_triggers_nothing(tmp_path: Path, message: str) -> None:
+    _write_skill(tmp_path / "skills", "goal")
+    skills = SkillRegistry.load(tmp_path / "skills", environment={})
+    runtime = _runtime(tmp_path, 1, allowed_skills=["goal"], skills=skills)
 
-    await build_chat_loop(runtime).send(
-        "coder", "It costs $5 and lives in $HOME", session_id="session-one"
-    )
+    await build_chat_loop(runtime).send("coder", message, session_id="session-one")
 
     contents = _contents(runtime.adapter.requests[0]["messages"])
-    assert not any("Skill trigger" in content for content in contents)
+    assert not any("Skill trigger" in c or "<skill_content" in c for c in contents)
 
 
 def _activate(session: ChatSession, steps: str) -> ChatMessage:
