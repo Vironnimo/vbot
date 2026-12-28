@@ -8,6 +8,7 @@ import json
 import sys
 import threading
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -256,12 +257,18 @@ async def test_remote_terminal_replays_disconnected_output_and_never_restarts_un
     )
     assert refused["error"]["code"] == "computer_offline"
     assert factory.adapters[0].writes == []
-    await link.connect()
-
-    async def replayed() -> bool:
-        return "offline output" in (await manager.read_for_operator(terminal_id))["screen"]
-
-    await eventually(replayed)
+    async with aclosing(manager.watch_for_operator(terminal_id)) as stream:
+        assert (await anext(stream))["type"] == "terminal_ready"
+        await link.connect()
+        replay = ""
+        async for event in stream:
+            if event["type"] == "terminal_output":
+                replay += event["data"]
+                if "offline output" in replay:
+                    break
+        else:
+            pytest.fail("Terminal ended before replaying disconnected output")
+    assert "offline output" in (await manager.read_for_operator(terminal_id))["screen"]
     assert "\x1b[32moffline output\x1b[m" in (await manager.read(terminal_id))["screen"]
     assert len(factory.adapters) == 1
     assert not manager.list_for_operator()[0]["launch_pending"]
