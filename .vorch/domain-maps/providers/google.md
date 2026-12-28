@@ -26,6 +26,8 @@ Every Task Model wire selects Google by Adapter `google`, reuses the Connection'
 - Video (Gemini Omni): Interactions API, background interaction polled to completion; Veo 3.1 Preview was shut down on the Gemini API on 2026-10-22 -> `model_tasks/video.md` -> Google route.
 - Live voice (`*-live*`, `*-native-audio-*`): `BidiGenerateContent` WebSocket -> `model_tasks/live-wires.md` -> Google wire.
 
+The development Account's catalog on 2026-12-28 listed both Live 1 and Live Duplex 1 without methods. Only [Gemini Live 1](https://aistudio.google.com/docs/models/gemini-live-1) supports the existing WebSocket, so discovery accepts that exact id even when its methods are missing. Discovery skips [Live Translate](https://aistudio.google.com/docs/live-api/live-translate#live-agent-vs-live-translation), which lacks function calling. A discovered-only override removes the Live voice task from `gemini-4-live-translate` in older catalogs without adding it back to new ones.
+
 Image and Music generation match `inlineData.mimeType` case-insensitively. The shared Gemini codec normalizes only the MIME type and subtype, preserving parameter values.
 
 ## Errors and quota

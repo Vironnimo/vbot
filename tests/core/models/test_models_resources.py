@@ -138,6 +138,23 @@ def test_google_models_billed_per_song_have_no_token_price(registry: ModelRegist
         assert registry.pricing_for(f"google/{model_id}::api-key") is None
 
 
+def test_google_live_voice_excludes_translation_even_in_stale_catalogs(tmp_path: Path) -> None:
+    """Prior discovery labeled the translator as a conversational Live Model."""
+    models = tmp_path / "models"
+    models.mkdir()
+    overrides = "google.overrides.json"
+    (models / overrides).write_bytes((RESOURCES_DIR / "models" / overrides).read_bytes())
+    catalog = json.loads((RESOURCES_DIR / "models/google.json").read_text(encoding="utf-8"))
+    catalog["models"]["gemini-4-live-translate"] = catalog["models"]["gemini-4-live"]
+    (models / "google.json").write_text(json.dumps(catalog), encoding="utf-8")
+
+    registry = ModelRegistry.load(tmp_path, custom_providers={})
+    live = registry.query(ModelQuery(provider_id="google", tasks=("live_voice",)))
+    ids = {model.model_id for _, model in live}
+    assert {"gemini-4-live", "gemini-live-1"} <= ids
+    assert "gemini-4-live-translate" not in ids
+
+
 def test_the_bundled_root_loads_without_dropping_records(registry: ModelRegistry) -> None:
     """A refreshed catalog must not leave omitted records or partial overrides."""
 
@@ -750,7 +767,10 @@ def test_openai_task_model_overrides_are_limited_to_working_connections(
     ("model_id", "connection_id", "voice_count", "default_voice", "backends"),
     [
         ("gpt-live-1", "api-key", 22, "marin", ("vbot", "openai")),
+        ("gpt-live-1.1", "api-key", 39, "marin", ("vbot", "openai")),
+        ("gpt-live-1.2", "api-key", 39, "marin", ("vbot", "openai")),
         # OpenAI's hosted backend is unreachable on the subscription route.
+        ("chatgpt-live", "subscription", 10, "auto", ("vbot",)),
         ("gpt-live-1-codex", "subscription", 9, "cove", ("vbot",)),
     ],
 )
@@ -789,8 +809,10 @@ def test_openai_live_voice_models_are_task_only_per_connection(
         assert registry.get("openai", backend_id).allows_connection(connection_id)
 
 
+@pytest.mark.parametrize("model_id", ["grok-voice-think-fast-2.0", "grok-voice-3.0"])
 def test_xai_grok_voice_is_a_task_only_live_voice_model_that_uses_its_own_tools(
     registry: ModelRegistry,
+    model_id: str,
 ) -> None:
     """Grok Voice is a live voice Task Model on both xAI Connections.
 
@@ -798,14 +820,14 @@ def test_xai_grok_voice_is_a_task_only_live_voice_model_that_uses_its_own_tools(
     default; the vBot backend Agent is the alternative.
     """
 
-    model = registry.get("xai", "grok-voice-think-fast-2.0")
+    model = registry.get("xai", model_id)
     assert model.connections == ("api-key", "subscription")
     assert model.capabilities.task_types == ("live_voice",)
     assert model.capabilities.tools is False
     assert model.capabilities.input_modalities == ("audio",)
     assert model.capabilities.output_modalities == ("audio",)
     chat_models = registry.query(ModelQuery(provider_id="xai", tasks=("chat",)))
-    assert "grok-voice-think-fast-2.0" not in {chat.model_id for _, chat in chat_models}
+    assert model_id not in {chat.model_id for _, chat in chat_models}
     parameters = model.capabilities.task_options["live_voice"]["parameters"]
     voices = parameters["voice"]["values"]
     assert len(voices) == len(set(voices)) == 28

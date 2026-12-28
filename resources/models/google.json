@@ -1,5 +1,5 @@
 {
-  "fetched_at": "2026-12-24T22:35:17.703666+00:00",
+  "fetched_at": "2026-12-28T22:18:57.908648+00:00",
   "models": {
     "gemini-2.5-computer-use-preview-10-2025": {
       "canonical": "google/gemini-2.5-computer-use-preview-10-2025",
@@ -2198,83 +2198,14 @@
                   "vbot"
                 ]
               },
-              "voice": {
-                "default": "kore",
+              "thinking_level": {
+                "default": "minimal",
                 "type": "enum",
                 "values": [
-                  "zephyr",
-                  "puck",
-                  "charon",
-                  "kore",
-                  "fenrir",
-                  "leda",
-                  "orus",
-                  "aoede",
-                  "callirrhoe",
-                  "autonoe",
-                  "enceladus",
-                  "iapetus",
-                  "umbriel",
-                  "algieba",
-                  "despina",
-                  "erinome",
-                  "algenib",
-                  "rasalgethi",
-                  "laomedeia",
-                  "achernar",
-                  "alnilam",
-                  "schedar",
-                  "gacrux",
-                  "pulcherrima",
-                  "achird",
-                  "zubenelgenubi",
-                  "vindemiatrix",
-                  "sadachbia",
-                  "sadaltager",
-                  "sulafat"
-                ]
-              }
-            }
-          }
-        },
-        "task_types": [
-          "live_voice"
-        ],
-        "tools": false,
-        "vision": false
-      },
-      "connections": [
-        "api-key"
-      ],
-      "context_window": 131072,
-      "max_output_tokens": 65536,
-      "name": "Gemini 4 Live"
-    },
-    "gemini-4-live-translate": {
-      "capabilities": {
-        "input_modalities": [
-          "text",
-          "audio"
-        ],
-        "json_mode": false,
-        "output_modalities": [
-          "text",
-          "audio"
-        ],
-        "reasoning": {
-          "supported": false
-        },
-        "supported_parameters": [],
-        "supported_voices": [],
-        "task_options": {
-          "live_voice": {
-            "parameters": {
-              "backend": {
-                "default": "none",
-                "type": "enum",
-                "values": [
-                  "none",
-                  "vbot"
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high"
                 ]
               },
               "voice": {
@@ -2313,7 +2244,8 @@
                   "sulafat"
                 ]
               }
-            }
+            },
+            "tool_calls": "non_blocking"
           }
         },
         "task_types": [
@@ -2325,9 +2257,9 @@
       "connections": [
         "api-key"
       ],
-      "context_window": 16384,
-      "max_output_tokens": 32768,
-      "name": "Gemini 4 Live Translate"
+      "context_window": 131072,
+      "max_output_tokens": 65536,
+      "name": "Gemini 4 Live"
     },
     "gemini-4-neon": {
       "canonical": "google/gemini-4-neon",
@@ -2681,6 +2613,96 @@
         },
         "source": "models.dev:google/gemini-helium"
       }
+    },
+    "gemini-live-1": {
+      "capabilities": {
+        "input_modalities": [
+          "text",
+          "audio"
+        ],
+        "json_mode": false,
+        "output_modalities": [
+          "text",
+          "audio"
+        ],
+        "reasoning": {
+          "supported": false
+        },
+        "supported_parameters": [],
+        "supported_voices": [],
+        "task_options": {
+          "live_voice": {
+            "parameters": {
+              "backend": {
+                "default": "none",
+                "type": "enum",
+                "values": [
+                  "none",
+                  "vbot"
+                ]
+              },
+              "thinking_level": {
+                "default": "minimal",
+                "type": "enum",
+                "values": [
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "voice": {
+                "default": "kore",
+                "type": "enum",
+                "values": [
+                  "zephyr",
+                  "puck",
+                  "charon",
+                  "kore",
+                  "fenrir",
+                  "leda",
+                  "orus",
+                  "aoede",
+                  "callirrhoe",
+                  "autonoe",
+                  "enceladus",
+                  "iapetus",
+                  "umbriel",
+                  "algieba",
+                  "despina",
+                  "erinome",
+                  "algenib",
+                  "rasalgethi",
+                  "laomedeia",
+                  "achernar",
+                  "alnilam",
+                  "schedar",
+                  "gacrux",
+                  "pulcherrima",
+                  "achird",
+                  "zubenelgenubi",
+                  "vindemiatrix",
+                  "sadachbia",
+                  "sadaltager",
+                  "sulafat"
+                ]
+              }
+            },
+            "tool_calls": "non_blocking"
+          }
+        },
+        "task_types": [
+          "live_voice"
+        ],
+        "tools": false,
+        "vision": false
+      },
+      "connections": [
+        "api-key"
+      ],
+      "context_window": 131072,
+      "max_output_tokens": 65536,
+      "name": "Gemini Live 1"
     },
     "gemini-nano-banana-2.1": {
       "capabilities": {
