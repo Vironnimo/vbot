@@ -1,27 +1,23 @@
-The user's /init message after this note asks you to create or improve this Project's instruction file; text after /init adds to that request. By default, vBot loads the file into the System Prompt of every Agent and Sub-Agent working in this Project, so every line costs context in every Session.
+Please analyze this codebase and create an AGENTS.md file, which will be given to future Agents to operate in this repository.
 
-The instruction file is the first of these that exists in the Project's root: {main_files}. If none exists, create AGENTS.md there.
+What to add:
+1. Commands that will be commonly used, such as how to build, lint, and run tests. Include the necessary commands to develop in this codebase, such as how to run a single test.
+2. High-level code architecture and structure so that future Agents can be productive more quickly. Focus on the "big picture" architecture that requires reading multiple files to understand.
 
-Look first. Read the current file, the README and other docs, the build, test and CI configuration, and instruction files written for other coding tools. Read code where you need it to see how the parts work together. Include what the user has said in this conversation about how to work in this Project.
+Usage notes:
+- If there's already an instruction file, improve it. vBot uses the first of these that exists in the Project's root: {main_files}.
+- When you make the initial AGENTS.md, do not repeat yourself and do not include obvious instructions like "Provide helpful error messages to users", "Write unit tests for all new utilities", "Never include sensitive information (API keys, tokens) in code or commits".
+- Avoid listing every component or file structure that can be easily discovered.
+- Don't include generic development practices.
+- If there are Cursor rules (in .cursor/rules/ or .cursorrules) or Copilot rules (in .github/copilot-instructions.md), make sure to include the important parts.
+- If there is a README.md, make sure to include the important parts.
+- Do not make up information such as "Common Development Tasks", "Tips for Development", "Support and Documentation" unless this is expressly included in other files that you read.
+- Be sure to prefix the file with the following text:
 
-Write a line only when you can name a mistake an Agent would make here without it, and only when it matters across many tasks. Such lines cover:
-- commands an Agent would not guess or would run wrongly, including how to run a single test
-- what must not be changed, closed or deleted, and what breaks otherwise
-- decisions and conventions the code does not show
-- connections between parts that take a long search to find
-- how the user wants work done here, such as commits, language and checks
-- which doc to read before which kind of work
+```
+# AGENTS.md
 
-Leave out:
-- what a file listing, a manifest or a quick search shows, such as lists of modules or features
-- what the README or another doc already says; name the doc instead
-- general good practice
-- the current task, its progress and details that change often
-- what this file is and who receives it
-- rules for one area only; move them to that area's doc and name it
+This file provides guidance to Agents when working with code in this repository.
+```
 
-Judge existing lines the same way, but keep every rule that says how the user wants things done. If the Project has too little content for a useful file, write only what is already settled and say so.
-
-You decide what the file says; the user cannot judge its text, so do not ask for approval. Ask only when the file depends on a wish of the user that neither the repository nor this conversation answers: at most three questions in plain words, in one message, before you write. Otherwise write the file now.
-
-After writing, read the file as an Agent who knows nothing else about this Project. Delete each line whose absence would cause no mistake, and check every command and path against the repository. Then tell the user in at most five plain sentences what Agents will now do differently here, without quoting the file.
+The user's /init message follows this note. Text after /init is an additional instruction from the user.
