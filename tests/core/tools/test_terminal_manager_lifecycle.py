@@ -612,18 +612,28 @@ async def test_kill_closes_reader_even_without_tree_eof(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manager, _factory = terminal_manager
+    manager, factory = terminal_manager
+    loop = asyncio.get_running_loop()
+    reading, released = asyncio.Event(), asyncio.Event()
+    original_read = FakeTerminalAdapter.read
+
+    def read(adapter: FakeTerminalAdapter, size: int) -> str:
+        loop.call_soon_threadsafe(reading.set)
+        try:
+            return original_read(adapter, size)
+        finally:
+            loop.call_soon_threadsafe(released.set)
+
+    # An escaped child holds the PTY slave. Only closing the transport releases the read.
+    monkeypatch.setattr(FakeTerminalAdapter, "read", read)
     monkeypatch.setattr(terminal_backend, "terminate_process_tree", lambda adapter, **_kwargs: None)
-    # More kills than the reader pool has threads: a leaked blocked read would
-    # exhaust it, and the next kill would wait for its reader beyond the timeout.
-    for _ in range(terminal_module.TERMINAL_MAX_LIVE_GLOBAL + 3):
-        started = await manager.spawn(
-            owner(), ["fake"], cwd=tmp_path, env=None, origin_run_id="run"
-        )
-        # The fake's read is still blocked, as when an escaped child holds
-        # the PTY slave. Closing the transport must release it independently.
-        killed = await asyncio.wait_for(manager.kill_for_operator(started.terminal_id), 1)
-        assert killed["state"] == "exited"
+    started = await spawn(manager, tmp_path)
+    await reading.wait()
+    assert not released.is_set()
+    killed = await manager.kill_for_operator(started.terminal_id)
+    assert killed["state"] == "exited"
+    assert factory.adapters[0].closed
+    await released.wait()
 
 
 @pytest.mark.asyncio
