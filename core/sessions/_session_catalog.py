@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import builtins
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from core.sessions._metadata import _validate_session_id
 from core.sessions._search_request import SessionSearchRequest
@@ -123,6 +123,23 @@ class _SessionCatalog:
     def generation_address(self, generation_id: str) -> SessionAddress | None:
         """Find the live address of the same generation after a move or Agent rename."""
         return self._store.generation_address(generation_id)
+
+    def fixed_live_session(self, agent_id: str, incarnation: str) -> tuple[str, str] | None:
+        """Return the fixed Live work Session id and generation for this Identity Agent."""
+        return self._store.fixed_live_session(agent_id, incarnation)
+
+    def personal_chat_title_matches(
+        self,
+        matches: Callable[[str], bool],
+        *,
+        excluded_agent_ids: Sequence[str],
+    ) -> builtins.list[tuple[SessionAddress, str]]:
+        """Identify a personal chat by title, stopping at the second match.
+
+        The predicate must be a pure text comparison. Excluded Agent ids refer
+        to Identity Agents only, preserving Project Agents with the same id.
+        """
+        return self._store.personal_chat_title_matches(matches, excluded_agent_ids)
 
     def generation_scope(self, generation_id: str) -> tuple[SessionAddress, bool] | None:
         """Return the address and Sub-Agent status for this live generation."""

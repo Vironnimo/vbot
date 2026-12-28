@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 from core.sessions import (
@@ -13,6 +13,7 @@ from core.sessions import (
     _store_links,
     _store_queries,
     _store_values,
+    _store_visibility,
 )
 from core.sessions._store_transactions import _StoreTransactions
 from core.sessions._types import (
@@ -38,6 +39,49 @@ class _CatalogReads(_StoreTransactions):
 
     def exists(self, address: SessionAddress) -> bool:
         return self._read(lambda connection: _store_catalog.exists(connection, address))
+
+    def fixed_live_session(self, agent_id: str, incarnation: str) -> tuple[str, str] | None:
+        def read(connection: sqlite3.Connection) -> tuple[str, str] | None:
+            row = connection.execute(
+                """SELECT session_id, generation_id FROM sessions
+                   INDEXED BY sessions_live_assistant_owner
+                   WHERE state = 'live' AND project_id = '' AND agent_id = ?
+                     AND json_extract(metadata_json, '$.live_assistant_owner') IS NOT NULL
+                     AND json_extract(metadata_json, '$.live_assistant_owner') = ?
+                   ORDER BY session_key DESC LIMIT 1""",
+                (agent_id, incarnation),
+            ).fetchone()
+            return (str(row["session_id"]), str(row["generation_id"])) if row else None
+
+        return self._read(read)
+
+    def personal_chat_title_matches(
+        self, matches: Callable[[str], bool], excluded_agent_ids: Sequence[str]
+    ) -> list[tuple[SessionAddress, str]]:
+        def read(connection: sqlite3.Connection) -> list[tuple[SessionAddress, str]]:
+            # Unicode case folding is a caller concern. Stream just the titles
+            # and pins from one snapshot, without list summaries or History.
+            rows = connection.execute(
+                f"""SELECT s.project_id, s.agent_id, s.session_id, s.generation_id,
+                           COALESCE(NULLIF(s.title, ''), s.auto_title) AS display_title
+                    FROM sessions AS s
+                    WHERE s.state = 'live' AND (s.title IS NOT NULL OR s.auto_title IS NOT NULL)
+                      AND (s.project_id <> '' OR s.agent_id NOT IN (SELECT value FROM json_each(?)))
+                      AND s.ssh_directory_json IS NULL
+                      AND NOT {_store_catalog.ARCHIVED_WORKING_PROJECT}
+                      AND {_store_visibility._session_list_listable_sql()}
+                      AND {_store_visibility._PERSONAL_CHAT_SQL}""",
+                (_store_values._json_list(excluded_agent_ids),),
+            )
+            found = []
+            for row in rows:
+                if row["display_title"] and matches(row["display_title"]):
+                    found.append((_store_values._address(row), str(row["generation_id"])))
+                    if len(found) == 2:
+                        break
+            return found
+
+        return self._read(read)
 
     def generation_address(self, generation_id: str) -> SessionAddress | None:
         return self._read(

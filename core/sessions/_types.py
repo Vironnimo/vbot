@@ -234,6 +234,7 @@ SESSION_FORK_ALWAYS_STRIP_META_KEYS = frozenset(
         "input_source_id",
         "user_steered",
         "app_chat_launch_id",
+        "live_assistant_owner",
         "platform",
         "platform_conv_id",
         "last_reply_target",
