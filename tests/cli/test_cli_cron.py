@@ -302,6 +302,7 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
     rpc.reply(
         "automation.list",
         {
+            "system_timezone": "Europe/Berlin",
             "jobs": [
                 {
                     "id": "job-1",
@@ -314,6 +315,7 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
                     "status": "active",
                     "next_fire_at": "2026-06-12T07:00:00+00:00",
                     "delivery": {"kind": "app"},
+                    "notification_policy": "errors",
                     "watch": {"url": "https://example.com/news"},
                 },
                 {
@@ -355,7 +357,7 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
                     "next_fire_at": None,
                     "webhook": _webhook(),
                 },
-            ]
+            ],
         },
     )
 
@@ -363,11 +365,13 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
 
     assert code == 0
     assert rpc.calls == [("automation.list", {})]
+    assert "system_timezone=Europe/Berlin" in out.splitlines()[0]
     assert out.splitlines()[1:] == [
         "- name=Morning news id=job-1 agent=assistant status=active "
         "schedule=cron[0 9 * * *] remaining_runs=unlimited "
-        "next_fire_at=2026-06-12T07:00:00+00:00 session=new delivery=app "
-        "watch=url[https://example.com/news] last_outcome=- last_error=- prompt=Check the news",
+        "next_fire_at=2026-06-12T07:00:00+00:00 session=new notification_policy=errors "
+        "delivery=app watch=url[https://example.com/news] last_outcome=- "
+        "last_error=- prompt=Check the news",
         "- name=One-time audit id=job-2 agent=coder status=paused "
         "schedule=once[2026-07-01T09:00:00+00:00] remaining_runs=1 "
         "next_fire_at=- session_id=new delivery=chat[telegram -100123 7] watch=- "
@@ -381,6 +385,11 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
         "next_fire_at=- session=new delivery=none watch=- last_outcome=- last_error=- "
         "prompt=Triage the issue",
     ]
+    code, out, _err = run_cli("automation", "list", "--limit", "1", "--json")
+    assert code == 0
+    page = json.loads(out)["result"]
+    assert page["system_timezone"] == "Europe/Berlin"
+    assert [job["id"] for job in page["jobs"]] == ["job-1"]
 
 
 def test_cron_list_keeps_the_startup_budget_after_failure(rpc: FakeRpc, run_cli: RunCli) -> None:
@@ -425,13 +434,16 @@ def test_cron_list_reports_the_empty_state(rpc: FakeRpc, run_cli: RunCli) -> Non
 def test_cron_show_prints_exactly_the_complete_saved_job(
     rpc: FakeRpc, run_cli: RunCli, jobs: list[dict[str, Any]]
 ) -> None:
-    rpc.reply("automation.list", {"jobs": jobs})
+    rpc.reply("automation.list", {"jobs": jobs, "system_timezone": "America/New_York"})
 
     code, out, _err = run_cli("automation", "show", "wanted")
 
     assert rpc.calls == [("automation.list", {})]
     if jobs and jobs[0]["id"] == "wanted":
-        assert (code, json.loads(out)) == (0, jobs[0])
+        expected = {**jobs[0], "system_timezone": "America/New_York"}
+        assert (code, json.loads(out)) == (0, expected)
+        code, out, _err = run_cli("automation", "show", "wanted", "--json")
+        assert (code, json.loads(out)["result"]) == (0, expected)
     else:
         assert code == 1
 
@@ -517,15 +529,20 @@ def test_cron_update_sends_only_the_given_changes(
         (("--same-session",), {"session_rule": "same", "session_id": None}),
         (("--clear-session",), {"session_rule": "new", "session_id": None}),
         (("--session", "pinned"), {"session_id": "pinned"}),
+        (("--notification-policy", "muted"), {"notification_policy": "all"}),
     ],
 )
-def test_cron_update_reports_the_confirmed_session_target(
+def test_cron_update_reports_the_confirmed_settings(
     rpc: FakeRpc, run_cli: RunCli, options: tuple[str, ...], confirmed: dict[str, Any]
 ) -> None:
     rpc.reply("automation.update", {"id": "job", **confirmed})
     code, out, _ = run_cli("automation", "update", "job", *options, "--json")
     assert code == 0
     assert json.loads(out)["result"] == {"id": "job", **confirmed}
+    if "notification_policy" in confirmed:
+        code, out, _ = run_cli("automation", "update", "job", *options)
+        assert code == 0
+        assert "notification_policy=all" in out
 
 
 @pytest.mark.parametrize(

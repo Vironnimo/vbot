@@ -37,6 +37,7 @@ def _job_data(job: Mapping[str, Any]) -> dict[str, Any]:
         "event_id",
         "session_id",
         "session_rule",
+        "notification_policy",
     )
 
 
@@ -81,11 +82,11 @@ def _format_webhook_secret(job_id: str, data: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _format_job_rows(jobs: Sequence[object]) -> str:
-    if not jobs:
-        return "no automations configured"
-
-    lines = ["automations:"]
+def _format_job_rows(jobs: Sequence[object], system_timezone: str | None) -> str:
+    header = "automations:" if jobs else "no automations configured"
+    if system_timezone:
+        header += f" system_timezone={inline_text(system_timezone)}"
+    lines = [header]
     for job in jobs:
         lines.append(_format_job_row(job))
     return "\n".join(lines)
@@ -149,6 +150,8 @@ def _format_execution(job: Mapping[str, Any]) -> list[str]:
     rules = job.get("permission_rules")
     if isinstance(rules, dict):
         fields.append(f" permissions={json.dumps(rules, sort_keys=True)}")
+    if "notification_policy" in job:
+        fields.append(f" notification_policy={job['notification_policy']}")
     return fields
 
 
