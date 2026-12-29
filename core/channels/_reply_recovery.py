@@ -13,6 +13,7 @@ from core.channels.adapter import (
 )
 from core.database import DatabaseUnavailableError
 from core.utils.logging import get_logger
+from core.utils.retry import sleep_for_retry
 
 if TYPE_CHECKING:
     from core.extensions.interactions import InteractionButton
@@ -43,21 +44,32 @@ class ReplyRecovery:
         self._run_button_binding_registry = run_button_binding_registry
 
     async def take(self, owner: str, platform_target: str | None) -> list[PendingReply] | None:
-        try:
-            replies, dropped = await self._pending_replies.run_async(
-                self._pending_replies.take_pending_replies,
-                self._channel_id,
-                owner,
-                platform_target,
-            )
-        except Exception as error:
-            _LOGGER.error(
-                "Channel owed replies unavailable (channel=%s): %s",
-                self._channel_id,
-                error,
-                exc_info=(type(error), error, error.__traceback__),
-            )
-            return None
+        attempt = 0
+        while True:
+            try:
+                replies, dropped = await self._pending_replies.run_async(
+                    self._pending_replies.take_pending_replies,
+                    self._channel_id,
+                    owner,
+                    platform_target,
+                )
+                break
+            except DatabaseUnavailableError, OSError:
+                # A healthy transport may never reconnect to start another scan.
+                if attempt == 0:
+                    _LOGGER.warning("Channel reply recovery delayed (channel=%s)", self._channel_id)
+                await sleep_for_retry(min(attempt, 6))
+                attempt += 1
+            except Exception as error:
+                _LOGGER.error(
+                    "Channel owed replies unavailable (channel=%s): %s",
+                    self._channel_id,
+                    error,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+                return None
+        if attempt:
+            _LOGGER.info("Channel reply recovery resumed (channel=%s)", self._channel_id)
         if dropped:
             _LOGGER.warning(
                 "Channel replies dropped: a send was in flight when vBot stopped, or they "

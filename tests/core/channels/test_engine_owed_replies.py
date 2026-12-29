@@ -350,6 +350,17 @@ async def test_a_run_answer_an_ended_engine_owed_is_sent_once_from_session_histo
             raise DatabaseUnavailableError("temporarily locked")
         return await history(session, run_id)
 
+    take = state.take_pending_replies
+    locked = True
+
+    def take_when_available(*args: Any) -> tuple[list[PendingReply], int]:
+        nonlocal locked
+        if locked:
+            locked = False
+            raise DatabaseUnavailableError("Channel state temporarily locked")
+        return take(*args)
+
+    monkeypatch.setattr(state, "take_pending_replies", take_when_available)
     monkeypatch.setattr(ChatSession, "load_run_messages_async", load_when_available)
     monkeypatch.setattr(replies_module, "_retry_sleep", AsyncMock())
     _next, _sessions, transport = await _next_engine(tmp_path)
