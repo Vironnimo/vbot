@@ -8,7 +8,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Comment, Tag
 
-from core.utils.html_lists import ListSoup, OrderedListConverter
+from core.utils.html_markdown import ListSoup, StructuredMarkdown
 
 _NOISE = re.compile(
     r"^(?:cookie[-_]?(?:bar|banner|consent|notice|popup|overlay)"
@@ -55,13 +55,6 @@ _IMAGE_SIZE_PARAMETERS = frozenset(
     }
 )
 _IMAGE_SIZE_SUFFIX = re.compile(r"-[0-9]+x[0-9]+(?=\.\w+$)")
-# Superscript and subscript forms of the characters Unicode has them for.
-_SUPERSCRIPT = str.maketrans("0123456789+-−–=()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁻⁼⁽⁾")
-_SUBSCRIPT = str.maketrans("0123456789+-−–=()", "₀₁₂₃₄₅₆₇₈₉₊₋₋₋₌₍₎")
-_SCRIPT_CHARACTERS = frozenset("0123456789+-−–=()")
-# Raised ordinal suffixes, which read as plain text after their number (1st, 2ème).
-# A single raised letter after a number stays marked: it is often a footnote.
-_ORDINAL_SUFFIXES = frozenset({"st", "nd", "rd", "th", "er", "re", "ème", "eme"})
 _STRIP = {"script", "style", "template", "head", "object", "embed"}
 # Navigation is never the main content, also where a site puts it inside its
 # main landmark (Wikipedia's page toolbar, navboxes). Header, footer and aside
@@ -128,34 +121,7 @@ def _first_srcset_url(candidates: str) -> str:
     return token[0].rstrip(",") if token else ""
 
 
-def _script(node: Tag, text: str, translation: dict[int, str], mark: str) -> str:
-    """Render a superscript or subscript so ``10<sup>5</sup>`` does not read as 105.
-
-    Digits and signs take their Unicode forms (``10⁵``, ``²⁸⁹Fl``, ``H₂O``). Other
-    content is marked (``10^n``, ``T_c``), except references and footnote links,
-    footnote symbols, and an ordinal suffix after a number (``1<sup>st</sup>``).
-    """
-    plain = node.get_text()
-    stripped = plain.strip()
-    if not stripped or node.find("a") is not None:
-        return text
-    if all(character in _SCRIPT_CHARACTERS for character in stripped):
-        return plain.translate(translation)
-    if not any(character.isalnum() for character in stripped):
-        return text
-    before = node.previous_sibling
-    if (
-        mark == "^"
-        and stripped.lower() in _ORDINAL_SUFFIXES
-        and isinstance(before, str)
-        and before[-1:].isdigit()
-    ):
-        return text
-    body = text.strip()
-    return f"{mark}{body}" if len(body) == 1 else f"{mark}({body})"
-
-
-class _Converter(OrderedListConverter):
+class _Converter(StructuredMarkdown):
     """Keep code fences safe and spanning table cells unambiguous."""
 
     def __init__(
@@ -167,7 +133,6 @@ class _Converter(OrderedListConverter):
         self.main_text: str | None = None
         # The alt texts shown for each image of the view being converted.
         self._images: dict[str, set[str]] = {}
-        self._readings: dict[int, list[str]] = {}
 
     def process_tag(self, node, parent_tags=None):
         # In these containers the subtree has the same Markdown as a standalone
@@ -244,37 +209,6 @@ class _Converter(OrderedListConverter):
         if rendered.startswith("!["):
             self._images[key] = {alt}
         return rendered
-
-    def convert_sup(self, el, text, parent_tags):
-        if "_noformat" in parent_tags:
-            return text
-        return _script(el, text, _SUPERSCRIPT, "^")
-
-    def convert_sub(self, el, text, parent_tags):
-        if "_noformat" in parent_tags:
-            return text
-        return _script(el, text, _SUBSCRIPT, "_")
-
-    def convert_rp(self, el: Tag, text: str, parent_tags: set[str]) -> str:
-        # Fallback parentheses for clients without ruby layout.
-        return "" if el.parent and el.parent.name == "ruby" else text
-
-    def convert_rt(self, el: Tag, text: str, parent_tags: set[str]) -> str:
-        if not el.parent or el.parent.name != "ruby":
-            return text
-        self._readings.setdefault(id(el.parent), []).append(text.strip())
-        return ""
-
-    def convert_ruby(self, el: Tag, text: str, parent_tags: set[str]) -> str:
-        # Keep the base word intact, even when each character has its own
-        # adjacent ruby element. Show the readings once after the word.
-        readings = self._readings.pop(id(el), [])
-        sibling = el.next_sibling
-        if isinstance(sibling, Tag) and sibling.name == "ruby":
-            self._readings[id(sibling)] = readings
-            return text
-        reading = "".join(readings)
-        return f"{text}（{reading}）" if reading else text
 
 
 def _metadata(soup: BeautifulSoup) -> dict[str, str]:

@@ -92,7 +92,7 @@ Removed 2026-10-11: `Long pages arrive in parts; the result shows the call for t
 
 ## Extraction and ownership
 
-- `core/utils/html_lists.py` preserves ordered list numbers (`start`, `reversed`, `li value`) in both HTML views and in HTML mail. Its parser closes optional item end tags within their list before cleanup and depth checks; a long flat list stays flat.
+- `core/utils/html_markdown.py` preserves ordered list numbers (`start`, `reversed`, `li value`) in both HTML views and in HTML mail. Its parser closes optional item end tags within their list before cleanup and depth checks; a long flat list stays flat.
 - Without a single image source, `srcset` or `data-srcset` supplies the first URL, keeping internal commas and excluding descriptors after ASCII whitespace. Image deduplication keeps distinct fragments (e.g. SVG views).
 - Ruby base text stays contiguous across per-character annotations and adjacent `ruby` elements. Their readings follow together in parentheses so both forms remain searchable.
 - Saved pages must identify themselves by the file's exact ref and carry a finite fetch time. A mismatched ref or malformed view metadata makes the snapshot unreadable, including for continuation and typo suggestions.
