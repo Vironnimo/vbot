@@ -47,7 +47,9 @@ def normalize_responses_response(
         "reasoning_meta": _extract_reasoning_meta(response, output_items),
         "tool_calls": _extract_function_calls(output_items),
     }
-    phase = _assistant_phase_from_output(output_items)
+    phase, answer = _assistant_projection(output_items, normalized["terminal_outcome"])
+    if answer is not None:
+        normalized["content"] = answer
     if sections:
         normalized["reasoning_summary"] = [text for _, text in sections.values()]
     if phase is not None:
@@ -191,14 +193,32 @@ def _extract_reasoning_meta(
     return meta or None
 
 
-def _assistant_phase_from_output(output_items: list[Mapping[str, Any]]) -> str | None:
+def _assistant_projection(
+    output_items: list[Mapping[str, Any]], outcome: TerminalOutcome | None
+) -> tuple[str | None, str | None]:
+    """Select the semantic phase and, for mixed output, the answer alone.
+
+    Only a completed answer can supersede commentary. Keep every original
+    item for replay, even when a single Assistant turn has both phases.
+    """
+    first = None
+    commentary = False
+    finals = []
     for item in output_items:
         if item.get("type") != "message" or item.get("role", "assistant") != "assistant":
             continue
         phase = item.get("phase")
-        if isinstance(phase, str) and phase:
-            return phase
-    return None
+        if first is None and isinstance(phase, str) and phase:
+            first = phase
+        if phase == "commentary":
+            commentary = True
+        elif phase == "final_answer" and item.get("status", "completed") == "completed":
+            finals.append(item)
+    if commentary and finals and outcome == TERMINAL_OUTCOME_STOP:
+        answer = "".join(_extract_output_text_parts(finals))
+        if answer.strip():
+            return "final_answer", answer
+    return first, None
 
 
 def _extract_responses_usage(

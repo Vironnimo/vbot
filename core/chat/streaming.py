@@ -66,6 +66,7 @@ from core.chat._stream_timeout import _close_model_stream as _close_model_stream
 from core.chat._stream_timeout import _StreamReadTimer
 from core.chat.messages import USAGE_OUTPUT_TOKENS_ESTIMATED_FIELD
 from core.providers.adapter import (
+    TERMINAL_OUTCOME_STOP,
     TERMINAL_OUTCOME_TOOL_CALLS,
     TERMINAL_OUTCOME_UNKNOWN,
     TOOL_CALL_REJECTION_FIELD,
@@ -133,6 +134,7 @@ class StreamingAssistantFields:
     usage: JsonObject | None = None
     reasoning_timing: JsonObject | None = None
     reasoning_summary: list[str] | None = None
+    phase: str | None = None
 
     def to_response_dict(self) -> JsonObject:
         """Return fields in the same shape as adapter response normalization."""
@@ -144,6 +146,8 @@ class StreamingAssistantFields:
         }
         if self.reasoning_summary is not None:
             result["reasoning_summary"] = self.reasoning_summary
+        if self.phase is not None:
+            result["phase"] = self.phase
         if self.finish_reason is not None:
             result["terminal_outcome"] = self.finish_reason
         if self.usage is not None:
@@ -185,6 +189,7 @@ class StreamingAccumulator:
         self._taken_tool_calls: OrderedDict[str, list[JsonObject]] = OrderedDict()
         self._defer_tool_calls = False
         self._finish_reason: TerminalOutcome | None = None
+        self._final_answer: str | None = None
         self._usage: JsonObject | None = None
         self._output_timer = output_timer or OutputTimer()
         self._answer_content_span: tuple[int, int] | None = None
@@ -353,9 +358,11 @@ class StreamingAccumulator:
     def _assistant_fields(
         self, tool_calls: list[JsonObject], finish_reason: TerminalOutcome | None
     ) -> StreamingAssistantFields:
-        content, reasoning = self._finalize_text()
+        answer = self._final_answer if finish_reason == TERMINAL_OUTCOME_STOP else None
+        content, reasoning = self._finalize_text(answer)
         return StreamingAssistantFields(
             content=content,
+            phase="final_answer" if answer is not None else None,
             reasoning=reasoning,
             reasoning_meta=self._reasoning_snapshot(),
             tool_calls=tool_calls or None,
@@ -365,18 +372,20 @@ class StreamingAccumulator:
             reasoning_summary=["".join(section) for section in self._reasoning_summary] or None,
         )
 
-    def _finalize_text(self) -> tuple[str | None, str | None]:
+    def _finalize_text(self, answer: str | None) -> tuple[str | None, str | None]:
         raw_content = _joined_or_none(self._content_parts)
         content, reasoning = split_inline_reasoning(
-            raw_content, _joined_or_none(self._reasoning_parts)
+            answer or raw_content, _joined_or_none(self._reasoning_parts)
         )
-        # The shared parser only removes leading Reasoning/history and trims
-        # the remaining suffix. Keep its boundary, including a mid-delta one,
-        # for first-answer latency; native Reasoning and literal tags stay.
+        # Find the actual answer in the streamed text, after any commentary
+        # and inline Reasoning. A terminal snapshot can contain text for which
+        # no matching streamed timing was observed.
         self._answer_content_span = None
         if raw_content != content:
             start = raw_content.rfind(content) if raw_content and content else 0
-            self._answer_content_span = (start, start + len(content or ""))
+            self._answer_content_span = (
+                (start, start + len(content or "")) if start >= 0 else (0, 0)
+            )
         return content, reasoning
 
     def _add_content_delta(self, delta: JsonObject) -> StreamingVisibleDelta | None:
@@ -704,6 +713,7 @@ class StreamingAccumulator:
             self._finish_reason = TERMINAL_OUTCOME_UNKNOWN
             return
         self._finish_reason = terminal_outcome_from_response({"terminal_outcome": reason})
+        self._final_answer = _optional_delta_string(delta, "final_answer") or None
 
 
 def finalize_model_response(response: JsonObject) -> JsonObject:

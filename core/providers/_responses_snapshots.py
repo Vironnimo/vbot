@@ -14,6 +14,7 @@ from core.providers._responses_deltas import (
     _summary_delta,
 )
 from core.providers._responses_output import (
+    _assistant_projection,
     _extract_output_text_parts,
     _extract_reasoning_meta,
     _extract_responses_usage,
@@ -286,7 +287,12 @@ def _completed_event_deltas(
                     backfill=True,
                 )
             )
-    deltas.append({"type": "finish", "reason": _responses_finish_reason(response, state)})
+    outcome = _responses_finish_reason(response, state)
+    finish: dict[str, Any] = {"type": "finish", "reason": outcome}
+    _, answer = _assistant_projection(output_items, outcome)
+    if answer is not None:
+        finish["final_answer"] = answer
+    deltas.append(finish)
     return deltas
 
 

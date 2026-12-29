@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from core.chat.messages import final_answer_text
 from core.chat.streaming import StreamingAccumulator
 from core.providers._responses_wire import (
     ResponsesStreamState,
@@ -26,6 +27,7 @@ from core.providers.errors import (
     ProviderRateLimitError,
     ProviderTimeoutError,
 )
+from tests.core.chat.assistant_turn_test_support import assistant_turn_from_response
 from tests.core.providers.responses_test_support import decode_responses_sse, sse_event
 
 _FINISH_STOP = {"type": "finish", "reason": TERMINAL_OUTCOME_STOP}
@@ -165,6 +167,33 @@ def test_completed_text_parts_precede_later_deltas_even_when_their_text_repeats(
         item,
         {"type": "message", "role": "assistant", "content": [repeated]},
     ]
+
+
+@pytest.mark.parametrize("has_answer", [True, False])
+def test_commentary_stays_in_replay_and_only_a_final_answer_is_deliverable(
+    has_answer: bool,
+) -> None:
+    items = [
+        {"type": "message", "phase": "commentary", "content": "Draft"},
+        {"type": "message", "phase": "final_answer", "content": "Friday"},
+    ][: 2 if has_answer else 1]
+    response = {"status": "completed", "output": items}
+    lines = [
+        sse_event("response.output_text.delta", {"output_index": i, "delta": item["content"]})
+        for i, item in enumerate(items)
+    ]
+    state = ResponsesStreamState()
+    accumulator = StreamingAccumulator()
+    for delta in decode_responses_sse([*lines, _completed(response)], state):
+        accumulator.add_delta(delta)
+    for normalized in (
+        normalize_responses_response(response),
+        state.normalized_response(),
+        accumulator.finalize_assistant_fields().to_response_dict(),
+    ):
+        turn = assistant_turn_from_response("openai/gpt-4.1", normalized)
+        assert final_answer_text(turn) == ("Friday" if has_answer else None)
+        assert turn.reasoning_meta == {"response_output": items}
 
 
 def test_refusal_blocks_are_not_reasoning() -> None:

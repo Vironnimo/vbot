@@ -9,7 +9,7 @@ from io import StringIO
 from typing import Any
 
 from core.providers._responses_output import (
-    _assistant_phase_from_output,
+    _assistant_projection,
     _message_output_text_parts,
     responses_terminal_outcome,
 )
@@ -190,13 +190,10 @@ class ResponsesStreamState:
             ),
             "tool_calls": tool_calls or None,
         }
-        phase = _assistant_phase_from_output(_response_output_from_meta(self.reasoning_meta))
         if self.summary_sections:
             result["reasoning_summary"] = [
                 text.getvalue() for _, text in self.summary_sections.values()
             ]
-        if phase is not None:
-            result["phase"] = phase
         if self.usage is not None:
             result["usage"] = dict(self.usage)
         if self.completed_response is not None:
@@ -204,6 +201,13 @@ class ResponsesStreamState:
                 self.completed_response,
                 self,
             )
+        phase, answer = _assistant_projection(
+            _response_output_from_meta(self.reasoning_meta), result.get("terminal_outcome")
+        )
+        if phase is not None:
+            result["phase"] = phase
+        if answer is not None:
+            result["content"] = answer
         return result
 
 
