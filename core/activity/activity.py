@@ -154,8 +154,14 @@ class CompletionSource(Protocol):
     def pending_completion_wakes(self, address: SessionAddress) -> int: ...
 
 
+class _LiveGenerations(Protocol):
+    def lookup(self, addresses: Sequence[SessionAddress]) -> tuple[str | None, ...]: ...
+
+
 class SessionSource(Protocol):
-    """``ChatSessionManager``: committed moves also retarget live Parent links."""
+    """``ChatSessionManager``: live generations and committed moves of Parent links."""
+
+    def live_generations(self) -> _LiveGenerations: ...
 
     def add_moved_callback(
         self, callback: Callable[[SessionAddress, SessionAddress], None]
@@ -243,6 +249,7 @@ class SessionActivity:
         self._commands = commands
         self._completions = completions
         self._subagents = subagents
+        self._generations = sessions.live_generations()
         self._clock = clock
         self._monotonic = monotonic
         self._sleep = sleep
@@ -374,11 +381,11 @@ class SessionActivity:
         address = SessionAddress(run.project_id, run.agent_id, run.session_id)
         entry = self._entries.get(address)
         generation = run.session_generation_id
-        if (
-            entry is not None
-            and generation is not None
-            and entry.generation_id not in (None, generation)
-        ):
+        if generation is None:
+            # Terminal persistence is too late to choose the span start.
+            # Runtime already maintains these identities in memory.
+            (generation,) = self._generations.lookup((address,))
+        if entry is not None and entry.generation_id not in (None, generation):
             # A replacement can start before the previous generation's
             # idle confirmation. It owns neither that span nor its Parent.
             self._cancel_tasks(entry)
@@ -475,7 +482,8 @@ class SessionActivity:
             return
         entry = self._entries.get(address)
         if entry is None:
-            entry = self._entries[address] = _Entry()
+            (generation,) = self._generations.lookup((address,))
+            entry = self._entries[address] = _Entry(generation_id=generation)
         entry.dirty = True
         entry.revision += 1
         entry.tell_parent = entry.tell_parent or tell_parent

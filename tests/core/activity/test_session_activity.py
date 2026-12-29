@@ -125,8 +125,26 @@ class _SubAgents:
     callbacks: Callbacks = field(default_factory=list)
     moved_callbacks: Callbacks = field(default_factory=list)
 
-    def link(self, child: SessionAddress, parent: SessionAddress, reply_target: str) -> None:
-        self.links[child] = SubAgentLink(child.session_id, child, parent, "", reply_target)
+    def link(
+        self,
+        child: SessionAddress,
+        parent: SessionAddress,
+        reply_target: str,
+        *,
+        generation_id: str | None = None,
+    ) -> None:
+        self.links[child] = SubAgentLink(
+            child.session_id, child, parent, "", reply_target, generation_id=generation_id
+        )
+
+    def live_generations(self) -> _SubAgents:
+        return self
+
+    def lookup(self, addresses: Sequence[SessionAddress]) -> tuple[str | None, ...]:
+        return tuple(
+            link.generation_id if (link := self.links.get(address)) else None
+            for address in addresses
+        )
 
     def add_moved_callback(
         self, callback: Callable[[SessionAddress, SessionAddress], None]
@@ -386,9 +404,12 @@ def _work_started_at(run: Run) -> object:
     return run.events[-1].payload["timing"].get("work_started_at")
 
 
-@pytest.mark.parametrize("immediate", [False, True])
+@pytest.mark.parametrize(
+    ("immediate", "expected_generation"),
+    [(False, "replacement"), (True, "replacement"), (False, None)],
+)
 async def test_a_reused_address_starts_a_fresh_span_and_follows_its_new_parent(
-    world: _World, immediate: bool
+    world: _World, immediate: bool, expected_generation: str | None
 ) -> None:
     world.subagents.link(CHILD, PARENT, "parent")
     first = await world.start(CHILD, generation_id="old")
@@ -397,8 +418,8 @@ async def test_a_reused_address_starts_a_fresh_span_and_follows_its_new_parent(
 
     world.clock.seconds = 11
     new_start = world.clock.now()
-    world.subagents.link(CHILD, DIRECT, "parent")
-    second = await world.start(CHILD, generation_id="replacement", publish=not immediate)
+    world.subagents.link(CHILD, DIRECT, "parent", generation_id="replacement")
+    second = await world.start(CHILD, generation_id=expected_generation, publish=not immediate)
     if immediate:
         await world.finish(second)
     assert world.activity.state(CHILD) == SessionActivityState("working", new_start)
