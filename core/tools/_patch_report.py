@@ -799,6 +799,13 @@ def patch_result(
                 retryable=error.get("retryable"),
                 attempts_made=error.get("attempts_made"),
             )
+        # A failed write can block all later hunks. Skips are not independent
+        # failures or write attempts. Do not infer a retry policy for mixed errors.
+        cause = (
+            failed[0].error
+            if failed[0].status == "failed" and all(step.status == "skipped" for step in failed[1:])
+            else {}
+        )
         return tool_failure(
             "all_changes_failed",
             "\n".join(
@@ -808,6 +815,8 @@ def patch_result(
                     *(_entry_text(entry) for entry in failed),
                 ]
             ),
+            retryable=cause.get("retryable"),
+            attempts_made=cause.get("attempts_made"),
         )
     sections: list[str] = []
     if failed:

@@ -1446,10 +1446,19 @@ async def test_two_sessions_use_same_path_lock_during_retry(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    ("code", "other_file"), [(5, True), (5, False), (32, False), (28, True), (None, False)]
+    ("code", "following"),
+    [
+        (5, "added"),
+        (5, "skipped"),
+        (5, "mixed"),
+        (5, None),
+        (32, None),
+        (28, "added"),
+        (None, None),
+    ],
 )
 def test_replace_failure_is_bounded_and_keeps_other_operations(
-    tmp_path, monkeypatch, code, other_file
+    tmp_path, monkeypatch, code, following
 ):
     path = tmp_path / "file.txt"
     path.write_bytes(b"old\n")
@@ -1469,21 +1478,25 @@ def test_replace_failure_is_bounded_and_keeps_other_operations(
     monkeypatch.setattr(file_state_module.os, "replace", failing_replace)
     monkeypatch.setattr(file_state_module.time, "sleep", sleeps.append)
     patch = "*** Update File: file.txt\n@@\n-old\n+new"
-    if other_file:
+    if following == "added":
         patch += "\n*** Add File: other.txt\n+done"
+    elif following in {"skipped", "mixed"}:
+        patch += "\n@@\n-new\n+later"
+        if following == "mixed":
+            patch += "\n*** Update File: missing.txt\n@@\n-old\n+new"
     result = apply(tmp_path, patch)
     retried = code in {5, 32}
     assert 1 < len(attempts) <= 10 if retried else len(attempts) == 1
     tried = f"The write was attempted {len(attempts)} times."
-    if other_file:
+    if following == "added":
         assert edit_outcome(text(result)) == "partial"
         assert "Created other.txt (1 line).\nFailed: Could not change file.txt" in text(result)
         assert (tried in text(result)) is retried
         assert (tmp_path / "other.txt").read_bytes() == b"done\n"
     else:
         error = result["error"]
-        assert error["code"] == "file_write_error"
-        if retried:
+        assert error["code"] == ("all_changes_failed" if following else "file_write_error")
+        if retried and following != "mixed":
             assert error["retryable"] and error["attempts_made"] == len(attempts)
             assert tried in error["message"]
         else:
@@ -1498,7 +1511,7 @@ def test_replace_failure_is_bounded_and_keeps_other_operations(
     assert len(sleeps) == len(attempts) - 1 and sum(sleeps) < 6
     assert path.read_bytes() == b"old\n"
     assert sorted(p.name for p in tmp_path.iterdir()) == (
-        ["file.txt", "other.txt"] if other_file else ["file.txt"]
+        ["file.txt", "other.txt"] if following == "added" else ["file.txt"]
     )
 
 
