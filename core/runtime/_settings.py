@@ -25,6 +25,7 @@ from core.settings.normalizers import extra_extension_directories, normalize_deb
 from core.settings.settings import effective_timezone_name
 from core.skills._global_scanning import PreparedGlobalSkills
 from core.tools import register_skill_manage_tool, register_skill_tool
+from core.utils.errors import ConfigError
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool, SharedRefresh, settle_before_cancelling
 
@@ -506,7 +507,13 @@ class CredentialReloads:
         from core.providers.accounts import account_id_from_credential_key
 
         for provider_id in registry.list_ids():
-            for connection in registry.get(provider_id).connections:
+            try:
+                provider = registry.get(provider_id)
+            except KeyError, ConfigError:
+                # A Custom Provider or Extension can retire after a worker
+                # listed it. The remaining Accounts still need their updates.
+                continue
+            for connection in provider.connections:
                 for key in keys:
                     if account := account_id_from_credential_key(
                         connection.auth.credential_key, key
