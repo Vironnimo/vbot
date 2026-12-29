@@ -355,14 +355,23 @@ class ExpiringProcess(FakeProcess):
         return None
 
 
-@pytest.mark.parametrize("failure", ["exit-code", "timeout", "close-window"])
+@pytest.mark.parametrize("failure", ["thread-start", "exit-code", "timeout", "close-window"])
 def test_a_failed_handoff_keeps_the_window_and_retries_after_a_growing_delay(
-    harnesses: Callable[..., Harness], failure: str
+    harnesses: Callable[..., Harness], failure: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     harness = harnesses(close_error=failure == "close-window", page=FakePage(deferred=True))
     harness.activate("v2")
     harness.restart.check()
-    if failure == "exit-code":
+    if failure == "thread-start":
+        original_start = threading.Thread.start
+
+        def start(thread: threading.Thread) -> None:
+            if thread.name == "vbot-desktop-handoff":
+                raise RuntimeError("worker unavailable")
+            original_start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", start)
+    elif failure == "exit-code":
         harness.process = FakeProcess(1)
     elif failure == "timeout":
         harness.process = ExpiringProcess(harness)
@@ -377,7 +386,10 @@ def test_a_failed_handoff_keeps_the_window_and_retries_after_a_growing_delay(
             assert request is not None and harness.restart.accept_handoff(request["nonce"])
         harness.wait_for_status(restarting=False, failed=True)
 
-        assert harness.process.releases[-1] is False
+        if failure == "thread-start":
+            assert not harness.spawned
+        else:
+            assert harness.process.releases[-1] is False
         assert harness.released_fence.is_set()
         assert not harness.closed.is_set()
         assert not (harness.config / restart.RESTART_REQUEST_FILE_NAME).exists()

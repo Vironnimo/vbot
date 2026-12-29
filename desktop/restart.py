@@ -619,15 +619,19 @@ class DesktopRestart:
             self._restarting, self._failed = True, False
             self._nonce = secrets.token_hex(16)
             nonce = self._nonce
+            attempted_version = self._active_version
             self._handoff.clear()
             status = self._status_locked()
         self._page.publish_update(status)
-        threading.Thread(
-            target=self._hand_over,
-            args=(nonce, reason),
-            name="vbot-desktop-handoff",
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=self._hand_over,
+                args=(nonce, reason),
+                name="vbot-desktop-handoff",
+                daemon=True,
+            ).start()
+        except RuntimeError as exc:
+            self._fail(nonce, attempted_version, "the handoff worker could not start", error=exc)
 
     def _hand_over(self, nonce: str, reason: str) -> None:
         request = RestartRequest(
