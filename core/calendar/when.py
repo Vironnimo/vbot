@@ -136,7 +136,8 @@ def _parse_month(text: str) -> tuple[int, int]:
         raise CalendarValidationError(
             f"cannot parse when month {text!r}; use one of: {WHEN_GRAMMAR}"
         ) from error
-    if not 1 <= month <= 12:
+    # int accepts separators such as '20_6', silently selecting the year 206.
+    if not year_text.isdecimal() or not 1 <= month <= 12:
         raise CalendarValidationError(
             f"cannot parse when month {text!r}; use one of: {WHEN_GRAMMAR}"
         )

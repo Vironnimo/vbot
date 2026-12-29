@@ -52,7 +52,7 @@ def _utc(year: int, month: int, day: int, hour: int = 0) -> datetime:
         pytest.param(
             "2026-12", NOW, (_utc(2026, 11, 30, 23), _utc(2026, 12, 31, 23)), id="year-month"
         ),
-        # 2026-10-25 is the Berlin DST end; that day is 23 hours long.
+        # 2026-10-25 is the Berlin DST end; that day is 25 hours long.
         pytest.param(
             "2026-10-25", NOW, (_utc(2026, 10, 24, 22), _utc(2026, 10, 25, 23)), id="dst-end-day"
         ),
@@ -89,6 +89,7 @@ def test_when_resolves_to_a_utc_window(
         pytest.param("someday", "cannot parse when", id="unknown-expression"),
         pytest.param("2026-13", "cannot parse when", id="invalid-month"),
         pytest.param("0000-01", "cannot parse when", id="invalid-year"),
+        pytest.param("20_6-09", "cannot parse when", id="missing-year-digit"),
         pytest.param("9999-12", "cannot parse when", id="month-end-overflow"),
         pytest.param("9999-12-31", "cannot parse when", id="day-end-overflow"),
         pytest.param(
