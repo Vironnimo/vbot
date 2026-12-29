@@ -35,7 +35,7 @@ files, and shutdown cancels playback and joins file cleanup through `aclose`.
 
 OpenRouter and Google transcription label `audio/wav`, `audio/x-wav` and `audio/wave` as WAV independently of the filename.
 
-On the OpenAI-compatible multipart route, `auto` requests detection only in `language`. The vocabulary prompt is free text. Text media types return the transcript directly, regardless of type casing or parameters.
+On the OpenAI-compatible multipart route, `auto` requests detection only in `language`. The vocabulary prompt is free text. Use the response media type independently of the requested format, ignoring case and parameters. Plain text, SRT and WebVTT carry the transcript directly. JSON, missing and generic binary media types require a structured transcription result. Unsupported types such as HTML or CSV leave the outcome unknown without replay. Preserve literal markup in legitimate transcripts.
 
 `SpeechSynthesisResult` contains audio bytes, media type, response format, and optional generation id.
 

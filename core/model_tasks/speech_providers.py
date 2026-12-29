@@ -52,6 +52,21 @@ _INLINE_AUDIO_CHUNK_BYTES = 3 * 256 * 1024
 # Gemini answers TTS and transcription only once the whole result exists; a
 # transcript of up to an hour of audio or minutes of speech take longer.
 GOOGLE_SPEECH_TIMEOUT = 600.0
+# Compatible multipart endpoints can return a transcript or subtitles as the body.
+_TRANSCRIPT_TEXT_TYPES = frozenset(
+    {
+        "text/plain",
+        "text/vtt",
+        "text/srt",
+        "text/x-srt",
+        "text/subrip",
+        "text/x-subrip",
+        "application/x-subrip",
+        "application/srt",
+        "application/x-srt",
+        "application/vtt",
+    }
+)
 # Gemini Transcribe input media types (aistudio.google.com/docs/transcribe,
 # reviewed 2026-11-17), keyed by vBot's prepared audio formats.
 _GOOGLE_TRANSCRIPTION_MEDIA_TYPES = {
@@ -525,10 +540,22 @@ class ProviderSpeechClient(ProviderTaskClient):
         files = {"file": (normalized_filename, audio, media_type or "application/octet-stream")}
 
         def _parse(response: httpx.Response) -> SpeechTranscriptionResult:
-            content_type = response.headers.get("content-type", "")
-            if content_type.partition(";")[0].strip().lower().startswith("text/"):
+            content_type = (
+                response.headers.get("content-type", "").partition(";")[0].strip().lower()
+            )
+            if content_type in _TRANSCRIPT_TEXT_TYPES:
                 return SpeechTranscriptionResult(text=response.text)
-            return _transcription_result(response.json())
+            if content_type in {
+                "",
+                "application/json",
+                "text/json",
+                "application/octet-stream",
+                "binary/octet-stream",
+            } or content_type.endswith("+json"):
+                return _transcription_result(response.json())
+            raise ValueError(
+                "Unsupported transcription response type. Expected JSON, plain text, SRT or WebVTT."
+            )
 
         return await self.post_and_parse(
             OPENAI_TRANSCRIPTIONS_ENDPOINT,
