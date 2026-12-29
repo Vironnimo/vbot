@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import logging
+import weakref
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -533,7 +536,10 @@ async def test_timeout_retains_latest_invalidation_until_callback_settles(
 
 
 @pytest.mark.asyncio
-async def test_observer_can_retire_its_own_registration_without_cancelling_its_outcome() -> None:
+@pytest.mark.parametrize("fail_after_release", [False, True])
+async def test_observer_can_retire_its_own_registration_without_cancelling_its_outcome(
+    caplog: pytest.LogCaptureFixture, fail_after_release: bool
+) -> None:
     catalog = ExtensionServiceCatalog()
     identity = ExtensionRegistrationIdentity("self-retiring", "one")
     finished = asyncio.Event()
@@ -543,10 +549,25 @@ async def test_observer_can_retire_its_own_registration_without_cancelling_its_o
         await catalog.release_owner(identity)
         received.append(event)
         finished.set()
+        if fail_after_release:
+            raise RuntimeError("failed after releasing the owner")
 
+    callback = weakref.ref(retire)
     catalog.for_owner(identity, lambda: None).subscribe(["sessions"], retire)
-    catalog.publish("sessions")
-    await finished.wait()
+    del retire
+    # Keep the test logger from retaining the failed callback's traceback.
+    with caplog.at_level(logging.CRITICAL, logger="vbot.extensions.services"):
+        catalog.publish("sessions")
+        await finished.wait()
+        await asyncio.gather(
+            *(
+                task
+                for task in asyncio.all_tasks()
+                if task.get_name() == "extension-observer:self-retiring"
+            )
+        )
     catalog.publish("sessions")
     assert received == [{"kind": "sessions", "revision": 1}]
+    gc.collect()
+    assert callback() is None
     catalog.close()

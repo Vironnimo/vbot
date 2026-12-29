@@ -217,7 +217,6 @@ class ExtensionServiceCatalog:
         self._revision = 0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
-        self._conditions = LoggedConditions()
 
     def _capture_loop(self) -> None:
         """Bind observation delivery before callbacks enter a synchronous worker."""
@@ -625,6 +624,9 @@ class _Subscription:
         self.failures = 0
         self.consecutive_failures = 0
         self.last_error: JsonObject | None = None
+        # A callback can retire its own registration and then fail. Keep
+        # diagnostics local so that late failure cannot retain a closed owner.
+        self._conditions = LoggedConditions()
 
     def status(self) -> JsonObject:
         with self.catalog._lock:
@@ -738,7 +740,7 @@ class _Subscription:
             self.failures += 1
             self.consecutive_failures += 1
             self.last_error = diagnostic
-        if self.catalog._conditions.started(self, (diagnostic["code"], type(error))):
+        if self._conditions.started("observer", (diagnostic["code"], type(error))):
             if timeout:
                 _LOGGER.warning("Extension observer timed out (extension=%s)", self.owner.name)
             else:
@@ -753,7 +755,7 @@ class _Subscription:
         with self.catalog._lock:
             self.consecutive_failures = 0
             self.last_error = None
-        if self.catalog._conditions.ended(self):
+        if self._conditions.ended("observer"):
             _LOGGER.info("Extension observer recovered (extension=%s)", self.owner.name)
 
     async def report_failure(self, diagnostic: JsonObject) -> None:
@@ -767,14 +769,14 @@ class _Subscription:
                 timeout_seconds=_OBSERVER_DEADLINE_SECONDS,
             )
         except Exception as error:
-            if self.catalog._conditions.started((self, "error-handler"), type(error).__name__):
+            if self._conditions.started("error-handler", type(error).__name__):
                 _LOGGER.error(
                     "Extension observer error callback failed (extension=%s)",
                     self.owner.name,
                     exc_info=True,
                 )
         else:
-            self.catalog._conditions.ended((self, "error-handler"))
+            self._conditions.ended("error-handler")
 
     def close(self) -> None:
         with self.catalog._lock:
@@ -783,8 +785,6 @@ class _Subscription:
             self.closed = True
             self.pending.clear()
             self.catalog._subscriptions.discard(self)
-            self.catalog._conditions.ended(self)
-            self.catalog._conditions.ended((self, "error-handler"))
             task = self.task
         # A callback may disable its own Extension through a service action.
         # Retire it immediately, but do not cancel/await its own parent drain;
