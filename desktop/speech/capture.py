@@ -204,8 +204,10 @@ class EchoStagePool:
         with self._condition:
             if self._idle is not None or self._creating or self._unavailable:
                 return
+            # The factory publishes under this same condition. A failed start
+            # must leave the next listener free to try again.
+            threading.Thread(target=self._create, name="vbot-echo-init", daemon=True).start()
             self._creating = True
-        threading.Thread(target=self._create, name="vbot-echo-init", daemon=True).start()
 
     def acquire(self, timeout: float = 0.0) -> EchoStage | None:
         """Lend a closed stage, waiting up to ``timeout`` seconds for one being created.

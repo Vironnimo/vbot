@@ -154,8 +154,10 @@ class WebRtcEchoStage:
             self, loopback, self._poll_interval, self._retry_interval
         )
         with self._lock:
+            # Reference callbacks take this lock. Publish only a joinable
+            # monitor so close() can always release the processor after open().
+            monitor.start()
             self._monitor = monitor
-        monitor.start()
 
     def process(self, mic: np.ndarray, arrival: float) -> np.ndarray:
         """Feed one mono int16 block at the capture rate; return cleaned 48 kHz audio.
