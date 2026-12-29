@@ -209,15 +209,35 @@ def list_addresses(
     return [_store_values._address(row) for row in rows]
 
 
+# last_activity_at is the last append's timestamp, which may go backwards.
+# Check creation and entry timestamps before authorizing a permanent deletion.
+_EXPIRED_EPHEMERAL = (
+    "s.state = 'live' "
+    f"AND (s.list_visibility_mask & {_store_visibility._LIST_VISIBILITY_EPHEMERAL}) != 0 "
+    "AND s.last_activity_at < ?1 AND s.created_at < ?1 "
+    "AND NOT EXISTS (SELECT 1 FROM entries AS e "
+    "WHERE e.session_key = s.session_key AND e.created_at >= ?1)"
+)
+
+
+def is_expired_ephemeral(
+    connection: sqlite3.Connection, address: SessionAddress, before: str
+) -> bool:
+    row = connection.execute(
+        f"SELECT 1 FROM sessions AS s WHERE {_EXPIRED_EPHEMERAL} "
+        "AND s.project_id = ? AND s.agent_id = ? AND s.session_id = ?",
+        (before, *_store_values._scope(address)),
+    ).fetchone()
+    return row is not None
+
+
 def expired_ephemeral_addresses(
     connection: sqlite3.Connection, before: str, limit: int, offset: int = 0
 ) -> list[SessionAddress]:
     """Live Ephemeral Sessions last active before *before*, least recently active first."""
     rows = connection.execute(
         "SELECT s.project_id, s.agent_id, s.session_id FROM sessions AS s "
-        "WHERE s.state = 'live' "
-        f"AND (s.list_visibility_mask & {_store_visibility._LIST_VISIBILITY_EPHEMERAL}) != 0 "
-        "AND s.last_activity_at < ? ORDER BY s.last_activity_at, s.session_key LIMIT ? OFFSET ?",
+        f"WHERE {_EXPIRED_EPHEMERAL} ORDER BY s.last_activity_at, s.session_key LIMIT ? OFFSET ?",
         (before, limit, offset),
     ).fetchall()
     return [_store_values._address(row) for row in rows]

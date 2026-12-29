@@ -111,6 +111,10 @@ class _SessionCatalog:
             exclude_owner_managed=exclude_owner_managed,
         )
 
+    def is_expired_ephemeral(self, address: SessionAddress, before: str) -> bool:
+        """Recheck a live Ephemeral Session immediately before expiry cleanup."""
+        return self._store.is_expired_ephemeral(address, before)
+
     def expired_ephemeral_addresses(
         self, before: str, *, limit: int, offset: int = 0
     ) -> builtins.list[SessionAddress]:

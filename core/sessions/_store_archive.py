@@ -12,11 +12,7 @@ import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
-from core.sessions import (
-    _store_mutations,
-    _store_values,
-    _store_visibility,
-)
+from core.sessions import _store_catalog, _store_mutations, _store_values
 from core.sessions._archive_types import (
     ARCHIVE_KIND_OWNER_GROUP,
     ARCHIVE_KIND_SESSION,
@@ -275,9 +271,8 @@ def archive_session(
     """
     state = _store_values._require_live(connection, address)
     _store_values._reject_owner_managed_mutation(connection, state)
-    if ephemeral_idle_before is not None and (
-        not state["list_visibility_mask"] & _store_visibility._LIST_VISIBILITY_EPHEMERAL
-        or state["last_activity_at"] >= ephemeral_idle_before
+    if ephemeral_idle_before is not None and not _store_catalog.is_expired_ephemeral(
+        connection, address, ephemeral_idle_before
     ):
         raise EphemeralSessionNotExpiredError
     now = utc_now_timestamp()

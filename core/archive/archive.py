@@ -59,7 +59,6 @@ from core.sessions import (
     ARCHIVE_STATE_ARCHIVED,
     ARCHIVE_STATE_PURGING,
     EPHEMERAL_SESSION_LIFETIME,
-    SESSION_EPHEMERAL_META_KEY,
     ArchiveEntry,
     ArchiveEntryCursor,
     ArchiveEntryFilter,
@@ -543,14 +542,11 @@ class ArchiveService:
             if ephemeral_expiry:
                 # The candidate list can predate a completed Run. Check again
                 # while admission is blocked, before closing any retained work.
-                summary = await sessions.run_async(sessions.summary, address)
                 ephemeral_idle_before = format_canonical_timestamp(
                     services.clock() - EPHEMERAL_SESSION_LIFETIME
                 )
-                if (
-                    summary is None
-                    or summary["last_active_at"] >= ephemeral_idle_before
-                    or not await sessions.metadata_value_async(address, SESSION_EPHEMERAL_META_KEY)
+                if not await sessions.run_async(
+                    sessions.is_expired_ephemeral, address, ephemeral_idle_before
                 ):
                     raise EphemeralSessionNotExpiredError
 

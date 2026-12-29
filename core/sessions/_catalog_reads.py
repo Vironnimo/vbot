@@ -175,6 +175,11 @@ class _CatalogReads(_StoreTransactions):
             )
         )
 
+    def is_expired_ephemeral(self, address: SessionAddress, before: str) -> bool:
+        return self._read(
+            lambda connection: _store_catalog.is_expired_ephemeral(connection, address, before)
+        )
+
     def expired_ephemeral_addresses(
         self, before: str, limit: int, offset: int = 0
     ) -> list[SessionAddress]:
