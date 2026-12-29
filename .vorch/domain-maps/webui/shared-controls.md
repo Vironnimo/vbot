@@ -60,7 +60,7 @@ dnd-kit setup: the manager gets its plugins and sensors at construction, because
 - `ariaLabel` names the table and scroll region. `onRowClick` enables activation by click, Enter and Space. Interacting with controls inside the row or selecting text must not activate it.
 - Headers change the bindable `sort` (initially `initialSort`). A new column starts in its `defaultDirection`, descending for end-aligned columns and ascending otherwise. The active column reverses direction. Missing values sort last in both directions and ties keep incoming order. Text uses numeric, case- and accent-insensitive locale collation.
 - `sortValue(row)` overrides `row[id]` for sorting and default text. Numbers use the app locale, missing values show a dash and `format(row)` overrides the text. The `footer(column)` snippet supplies a totals row. `maxHeight` bounds the table with a sticky header.
-- Each query word must occur in `filter.text(row)`. Filter before sorting and apply the limit last. Sorting, filtering and expansion stay local and add no history steps.
+- Each query word must occur in `filter.text(row)`. The filter normalizes both sides to NFC and folds case while preserving accents. Filter before sorting and apply the limit last. Sorting, filtering and expansion stay local and add no history steps.
 
 ## DateField and TimeField
 

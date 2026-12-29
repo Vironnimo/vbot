@@ -124,6 +124,21 @@ describe('dataTable', () => {
       matched: 4,
       limited: true,
     });
+
+    const titles = [
+      'Café Parkstraße',
+      'Cafe\u0301 PARKSTRASSE',
+      'Cafe Parkstraße',
+    ];
+    const search = (query) =>
+      projectRows({
+        rows: titles,
+        filterText: (title) => title,
+        query,
+      }).rows;
+    expect(search(titles[0])).toEqual(titles.slice(0, 2));
+    expect(search(titles[1])).toEqual(titles.slice(0, 2));
+    expect(search('strasse cafe')).toEqual([titles[2]]);
   });
 
   it('renders default cell text with locale numbers and a dash for missing values', () => {
