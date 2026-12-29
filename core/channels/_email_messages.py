@@ -77,6 +77,7 @@ class ParsedMail:
     text_cut: bool
     command_text: str
     # Candidate readings used only to refuse an ambiguous HTML Command.
+    command_with_values: str
     interrupted_commands: tuple[str, ...]
     attachments: tuple[ParsedAttachment, ...]
     references: tuple[str, ...]
@@ -160,7 +161,9 @@ def parse_mail(
     message_id = header_message_id or fallback_message_id
     if not header_message_id and (legacy := _MESSAGE_ID.search(str(first_message_id or ""))):
         message_id = legacy[0]
-    text, cut, command_text, interrupted = _body_text(message)
+    body = _body_text(message)
+    text, cut = _bounded_text(body.text)
+    command_text = text if body.command_text is None else _bounded_text(body.command_text)[0]
     if not cut and (report := _delivery_report(message)):
         # A delivery report is sender data, never part of a Command.
         text, cut = _bounded_text(f"{text}\n\n{report}")
@@ -180,7 +183,8 @@ def parse_mail(
         text=text,
         text_cut=cut,
         command_text=command_text,
-        interrupted_commands=interrupted,
+        command_with_values=_bounded_text(body.command_with_values)[0],
+        interrupted_commands=body.interrupted_commands,
         attachments=tuple(_attachments(message)),
         references=_references(message),
         header_message_id=header_message_id,
@@ -474,14 +478,24 @@ def _sent_at(message: Message) -> str | None:
         return None
 
 
-def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str, tuple[str, ...]]:
+@dataclass(frozen=True, slots=True)
+class _BodyText:
+    """The mail content and separate readings for Command routing."""
+
+    text: str
+    command_text: str | None = None
+    command_with_values: str = ""
+    interrupted_commands: tuple[str, ...] = ()
+
+
+def _body_text(message: EmailMessage | Message) -> _BodyText:
     body = (
         message.get_body(preferencelist=("plain", "html"))
         if isinstance(message, EmailMessage)
         else None
     )
     if body is None:
-        return "", False, "", ()
+        return _BodyText("")
     text = _part_text(body)
     if (
         body.get_content_subtype() == "plain"
@@ -492,14 +506,11 @@ def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str, tuple[s
         if alternative is not None:
             body = alternative
             text = _part_text(body)
-    command_text = None
-    interrupted: tuple[str, ...] = ()
     if body.get_content_subtype() == "html":
-        text, command_text, interrupted = _html_text(text)
-    elif str(body.get_param("format")).lower() == "flowed":
+        return _html_text(text)
+    if str(body.get_param("format")).lower() == "flowed":
         text = _flowed_text(text, delsp=str(body.get_param("delsp")).lower() == "yes")
-    text, cut = _bounded_text(text)
-    return text, cut, text if command_text is None else _bounded_text(command_text)[0], interrupted
+    return _BodyText(text)
 
 
 def _bounded_text(text: str) -> tuple[str, bool]:
@@ -711,9 +722,9 @@ def _mail_link(value: object) -> str:
     return link
 
 
-def _html_text(html: str) -> tuple[str, str | None, tuple[str, ...]]:
+def _html_text(html: str) -> _BodyText:
     """Return content, eligible Command text and readings for refusal only."""
-    from bs4 import Comment, Tag
+    from bs4 import Comment, NavigableString, Tag
 
     from core.utils.html_markdown import ListSoup, StructuredMarkdown
 
@@ -807,8 +818,9 @@ def _html_text(html: str) -> tuple[str, str | None, tuple[str, ...]]:
         if fields or visible.strip() != separated.strip():
             interrupted = _interrupted_readings(visible, separated)
     images = [image for image in soup.find_all("img") if image.get("alt") or image.get("usemap")]
-    if not images and not fields and not soup.find(("audio", "time", "ruby", "sup", "sub")):
-        return visible, "" if interrupted else None, interrupted
+    annotated = soup.find(("audio", "time", "ruby", "sup", "sub"))
+    if not images and not fields and not annotated:
+        return _BodyText(visible, "" if interrupted else None, interrupted_commands=interrupted)
     for field, value in fields:
         if value:
             field.replace_with(value)
@@ -816,21 +828,33 @@ def _html_text(html: str) -> tuple[str, str | None, tuple[str, ...]]:
     for item in soup.find_all("map"):
         if isinstance(item, Tag) and item.get("name"):
             maps.setdefault(f"#{item['name']}", item)
+    linked = []
     for image in images:
+        alternative = NavigableString(str(image.get("alt", "")))
+        image.replace_with(alternative)
         # Emit each map once beside its first image. Repeated references to
         # one large map must not multiply its size before the mail text cap.
         mapping = maps.pop(str(image.get("usemap", "")), None)
         if mapping:
-            links = soup.new_tag("span")
-            for area in mapping.find_all("area"):
-                if isinstance(area, Tag) and (href := _mail_link(area.get("href"))):
-                    link = soup.new_tag("a", href=href)
-                    link.string = str(area.get("alt") or area.get("title") or href)
-                    links.append(" ")
-                    links.append(link)
-            image.insert_after(links)
-        image.replace_with(str(image.get("alt", "")))
-    return render(content=True), "" if interrupted else visible, interrupted
+            linked.append((alternative, mapping))
+    # Refuse a hidden Secret or a lost argument based on form values and alt
+    # text alone. A date, media source or map link cannot supply an argument.
+    with_values = render() if fields or images else visible
+    for alternative, mapping in linked:
+        links = soup.new_tag("span")
+        for area in mapping.find_all("area"):
+            if isinstance(area, Tag) and (href := _mail_link(area.get("href"))):
+                link = soup.new_tag("a", href=href)
+                link.string = str(area.get("alt") or area.get("title") or href)
+                links.append(" ")
+                links.append(link)
+        alternative.insert_after(links)
+    return _BodyText(
+        text=render(content=True) if annotated or linked else with_values,
+        command_text="" if interrupted else visible,
+        command_with_values=with_values,
+        interrupted_commands=interrupted,
+    )
 
 
 def _attachment_parts(message: MIMEPart) -> Iterable[MIMEPart]:

@@ -1101,6 +1101,9 @@ async def test_a_conversation_mail_the_queue_rejects_is_not_handed_over_again(
         ('<img alt="/stop all" src="a">', None, "Subject: Re: Plan\n\n/stop all"),
         ('/rename Me<img alt=" tracking">', None, "/rename Me"),
         ('/new<img alt=" tracking">', None, "/new"),
+        ('<time datetime="2027-01-01">/model</time>', None, "/model"),
+        ('<p>/model</p><audio src="song.ogg"></audio>', None, "/model"),
+        ('/model<img usemap="#g"><map name="g"><area alt="North" href="/a"></map>', None, "/model"),
         ('<span>/ne</span>w<input type="hidden" value="tracking">', None, "/new"),
         ('/report<input value="-4">.csv', None, "Subject: Re: Plan\n\n/report-4.csv"),
     ],
@@ -1138,6 +1141,7 @@ async def test_interrupted_html_commands_receive_only_one_refusal(
         "/secret<select><option>North</select>TOKEN private-value",
         "/se<img>cret<select><option>North</select>TOKEN private-value",
         '<input value="/secret TOKEN private-value">',
+        '<audio src="song.ogg"></audio><img alt="/secret TOKEN private-value">',
         "/ne<template><input value='private-value'></template>w",
         "/ne<!-- omitted -->w",
     ]
