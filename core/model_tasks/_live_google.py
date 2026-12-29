@@ -35,6 +35,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from websockets.exceptions import ConnectionClosed, InvalidStatus, InvalidURI, WebSocketException
+from websockets.protocol import State
 
 from core.model_tasks._live_google_session import Clock, GoogleSession
 from core.model_tasks._live_wire import (
@@ -258,8 +259,7 @@ class GoogleLiveWire:
                             if self._socket is not socket:
                                 break
                             step = self._session.receive(message)
-                            with contextlib.suppress(WireSendError):
-                                await self._send(step.commands)
+                            await self._send_deferred(step.commands)
                         self._state_changed.set()
                         if step.resume:
                             self._start_resume()
@@ -321,7 +321,7 @@ class GoogleLiveWire:
     async def update_playback(self, receipt: PlaybackReceipt) -> list[WireEvent]:
         async with self._lock:
             step = self._session.playback(receipt)
-            await self._send(step.commands)
+            await self._send_deferred(step.commands)
         self._state_changed.set()
         if step.resume:
             self._start_resume()
@@ -337,13 +337,32 @@ class GoogleLiveWire:
         with contextlib.suppress(Exception):
             await self._socket.close()
 
+    async def _send_deferred(self, commands: list[JsonObject]) -> None:
+        """These sends have no waiting caller to report a lost announcement."""
+        for index, command in enumerate(commands):
+            # Only a message we never passed to the socket can be retried.
+            if getattr(self._socket, "state", State.OPEN) != State.OPEN:
+                self._session.restore_unsent(commands[index:])
+                return
+            try:
+                await self._send_one(command, deferred=True)
+            except WireSendError:
+                self._session.restore_unsent(commands[index + 1 :])
+                return
+
     async def _send(self, commands: list[JsonObject]) -> None:
+        for command in commands:
+            await self._send_one(command)
+
+    async def _send_one(self, command: JsonObject, *, deferred: bool = False) -> None:
         try:
-            for command in commands:
-                await self._socket.send(
-                    json.dumps(command, ensure_ascii=False, separators=(",", ":"))
-                )
+            await self._socket.send(json.dumps(command, ensure_ascii=False, separators=(",", ":")))
         except ConnectionClosed as exc:
+            problem = self._session.send_problem(command)
+            if problem is not None and (deferred or problem.fatal):
+                self._pending.append(problem)
+                if problem.fatal:
+                    self._closing = True
             raise WireSendError("Gemini Live connection is closed") from exc
 
     def _take_pending(self) -> list[WireEvent]:
@@ -395,8 +414,7 @@ class GoogleLiveWire:
                 old, self._socket = self._socket, socket
                 step = self._session.attach()
                 self._pending.extend(step.events)
-                with contextlib.suppress(WireSendError):
-                    await self._send(step.commands)
+                await self._send_deferred(step.commands)
             return None
         finally:
             self._state_changed.set()
@@ -419,8 +437,7 @@ class GoogleLiveWire:
             async with self._lock:
                 step = self._session.tick()
                 self._pending.extend(step.events)
-                with contextlib.suppress(WireSendError):
-                    await self._send(step.commands)
+                await self._send_deferred(step.commands)
             if step.resume:
                 self._start_resume()
 

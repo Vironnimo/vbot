@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
@@ -160,11 +161,13 @@ class FakeVoice:
     def model_tool_result(self, name: str, result: dict[str, Any]) -> dict[str, Any]:
         return self.secret_masker.mask_value(result, include_keys=True)
 
-    async def record_user(self, text: str) -> None:
+    async def record_user(self, text: str) -> str:
         self.records.append(("user", text))
+        return f"msg_{len(self.records)}"
 
-    async def record_assistant(self, text: str) -> None:
+    async def record_assistant(self, text: str) -> str:
         self.records.append(("assistant", text))
+        return f"msg_{len(self.records)}"
 
     async def record_note(self, text: str) -> None:
         self.records.append(("note", text))
@@ -436,6 +439,43 @@ async def test_the_voice_session_records_the_call_in_order_and_releases_its_tool
     assert voice.records == [("user", "Hi there"), ("assistant", "Hello"), ("note", NOTICE_TEXT)]
     assert voice.finished == [None]
     assert voice.hosts.get(voice.session_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["empty", "pending", "recorded"])
+async def test_transcript_correction_updates_its_turn_without_consuming_the_next(first):
+    wire, host, backend = FakeWire(), FakeHost(), FakeBackend()
+    call, voice = _call(wire, host, backend)
+    late = first == "empty"
+    wire.push(WireStarted(None), WireCaption("user", "" if late else "Tuesday", final=True, turn=1))
+    if first == "recorded":
+        await _until(lambda: bool(voice.records))
+    wire.push(
+        WireCaption("user", "Next", final=False),
+        WireCaption("user", "Thursday", final=True, turn=1, correction=not late, late=late),
+        WireCaption("user", "Next request", final=True),
+        WireDelegation("d", "Check"),
+    )
+    await _until(lambda: "d" in wire.results())
+    await call.close()
+    assert backend.requests[0].conversation == "User: Thursday\nUser: Next request"
+    assert host.of_type("caption")[2] == {
+        "type": "caption",
+        "role": "user",
+        "text": "Thursday",
+        "final": True,
+        "turn": 1,
+        ("late" if late else "correction"): True,
+    }
+    if first == "recorded":
+        assert [role for role, _ in voice.records] == ["user", "note", "user"]
+        assert json.loads(voice.records[1][1].removeprefix(live_module.LIVE_CORRECTION_PREFIX)) == {
+            "role": "user",
+            "message_id": "msg_1",
+            "text": "Thursday",
+        }
+    else:
+        assert voice.records == [("user", "Thursday"), ("user", "Next request")]
 
 
 @pytest.mark.asyncio
@@ -721,8 +761,17 @@ async def test_provider_errors_are_visible_and_fatal_errors_end_the_call(
         assert host.of_type("state")[-1]["phase"] == "failed"
         assert voice.finished[0] is not None
     else:
-        wire.push(WireConnection(True), WireConnection(False))
+        wire.push(
+            WireProblem("notification_failed", "private notification"),
+            WireConnection(True),
+            WireConnection(False),
+        )
         await _until(lambda: len(host.of_type("connection")) == 2)
+        assert host.of_type("error")[-1] == {
+            "type": "error",
+            "code": "notification_failed",
+            "fatal": False,
+        }
         assert host.of_type("state")[-1]["phase"] == "live"
         await call.close()
 

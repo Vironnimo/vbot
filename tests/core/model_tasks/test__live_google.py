@@ -14,9 +14,11 @@ from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.frames import Close
 from websockets.http11 import Response
+from websockets.protocol import State
 
 from core.model_tasks._live_google import GoogleLiveWire, open_google_live_wire
 from core.model_tasks._live_google_session import GoogleSession
+from core.model_tasks._live_results import LIVE_FOCUS_UPDATE
 from core.model_tasks._live_wire import (
     PlaybackReceipt,
     WireAudio,
@@ -748,6 +750,65 @@ async def test_go_away_moves_the_idle_session_to_a_resumed_connection_unnoticed(
     assert _announcements(second.sent) == [["vBot update"]]
     assert not any(isinstance(event, WireConnection) for event in events)
     assert events[-1] == WireClosed(reason=None, usage=None, confirmed=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attempt", ["unsent", "playback", "unknown", "sent", "switch"])
+async def test_resumption_replays_only_announcement_batches_never_passed_to_the_socket(attempt):
+    class InterruptedSocket(FakeSocket):
+        state = State.OPEN
+
+        @override
+        async def send(self, message: str) -> None:
+            if "clientContent" in json.loads(message) and attempt in {"unknown", "switch"}:
+                raise _closed(1006, "unknown")
+            await super().send(message)
+
+    first = InterruptedSocket(_handle(), _said("Speaking"))
+    second = FakeSocket()
+    wire = await _open(FakeConnect(first, second))
+    events = wire.events()
+    assert await anext(events) == WireStarted(None)
+    if attempt == "playback":
+        await wire.update_playback(PlaybackReceipt(1, 0, enabled=True))
+        first.push(_audio())
+    assert await anext(events) == WireCaption("assistant", "Speaking", final=False)
+    await wire.announce(LIVE_FOCUS_UPDATE if attempt == "switch" else "First")
+    await wire.announce("Second")
+    if attempt in {"unsent", "playback"}:
+        first.state = State.CLOSED
+    first.push(_turn_complete())
+    if attempt == "playback":
+        assert isinstance(await anext(events), WireAudio)
+        assert await anext(events) == WireCaption("assistant", "Speaking", final=True)
+        cleared = await wire.update_playback(PlaybackReceipt(1, 0, enabled=False, cleared=True))
+        assert cleared == [WirePlaybackClear(2)]
+    first.push(_closed(1006, ""))
+    if attempt == "switch":
+        problem = await anext(events)
+        assert isinstance(problem, WireProblem) and problem.fatal
+        assert not any(
+            isinstance(event, WireConnection) for event in [event async for event in events]
+        )
+        assert not second.sent
+        await wire.aclose()
+        return
+    if attempt == "unknown":
+        problem = await anext(events)
+        assert isinstance(problem, WireProblem) and not problem.fatal
+        assert problem.code == "notification_failed"
+    if attempt != "playback":
+        assert await anext(events) == WireCaption("assistant", "Speaking", final=True)
+    assert await anext(events) == WireConnection(True)
+    assert await anext(events) == WireConnection(False)
+    assert _announcements(first.sent) == ([["First", "Second"]] if attempt == "sent" else [])
+    await wire.announce("Third")
+    second.push(_turn_complete())
+    second.push(_closed(1000, ""))
+    assert [event async for event in events] == [WireClosed(None, None, confirmed=False)]
+    await wire.aclose()
+    expected = [["First", "Second"]] if attempt in {"unsent", "playback"} else []
+    assert _announcements(second.sent) == [*expected, ["Third"]]
 
 
 @pytest.mark.asyncio

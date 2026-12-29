@@ -266,10 +266,11 @@ def test_user_snapshots_replace_each_other_and_finish_once_on_the_completed_stat
     ]
 
 
-def test_open_user_turns_finish_at_a_new_user_item_the_response_end_or_the_call_end():
+@pytest.mark.parametrize("partial", ["First", ""])
+def test_open_user_turns_finish_at_a_new_user_item_the_response_end_or_the_call_end(partial):
     session = _session()
     snapshot = "conversation.item.input_audio_transcription.updated"
-    session.receive({"type": snapshot, "item_id": "u1", "transcript": "First"})
+    session.receive({"type": snapshot, "item_id": "u1", "transcript": partial})
     added = session.receive(
         {"type": "conversation.item.added", "item": {"id": "u2", "type": "message", "role": "user"}}
     )
@@ -278,10 +279,20 @@ def test_open_user_turns_finish_at_a_new_user_item_the_response_end_or_the_call_
     done = session.receive(_done("r1"))
     session.receive({"type": snapshot, "item_id": "u3", "transcript": "Third"})
 
-    assert added.events == [WireCaption("user", "First", final=True)]
-    assert WireCaption("user", "Second", final=True) in done.events
+    final = {"type": "conversation.item.input_audio_transcription.completed", "status": "completed"}
+    late = {**final, "item_id": "u1", "transcript": "Corrected"}
+    assert session.receive(late).events == [
+        WireCaption(
+            "user", "Corrected", final=True, turn=1, correction=bool(partial), late=not partial
+        )
+    ]
+    assert not session.receive(late).events
+    assert not session.receive({"type": snapshot, "item_id": "u1", "transcript": "Old"}).events
+    assert not session.receive({**final, "item_id": "u2", "transcript": "Second"}).events
+    assert added.events == [WireCaption("user", partial, final=True, turn=1)]
+    assert WireCaption("user", "Second", final=True, turn=2) in done.events
     assert session.finish() == [
-        WireCaption("user", "Third", final=True),
+        WireCaption("user", "Third", final=True, turn=3),
         WireClosed(reason=None, usage=None, confirmed=False),
     ]
 
@@ -311,7 +322,7 @@ def test_an_announcement_item_does_not_finish_the_open_user_turn():
 
     assert added.events == []
     assert session.finish() == [
-        WireCaption("user", "Open the", final=True),
+        WireCaption("user", "Open the", final=True, turn=1),
         WireClosed(reason=None, usage=None, confirmed=False),
     ]
 
@@ -581,7 +592,8 @@ def test_an_unanswered_create_is_retried_once_then_dropped():
     assert session.next_deadline() is None
 
 
-def test_active_response_errors_wait_for_that_response_and_benign_errors_stay_silent():
+@pytest.mark.parametrize("late_update", [True, False])
+def test_active_response_errors_wait_for_that_response_and_benign_errors_stay_silent(late_update):
     clock = Clock()
     session = _session(clock=clock)
     session.announce("vBot update: {}")
@@ -616,12 +628,15 @@ def test_active_response_errors_wait_for_that_response_and_benign_errors_stay_si
     assert busy.events == [] and _creates(busy.commands) == []
     assert all(step.events == [] for step in benign)
     assert session.tick() == []
-    # The gate opens again with the events of the response vBot had not seen.
-    session.receive(_created("resp_unseen"))
-    session.receive(_done("resp_unseen"))
-    assert _creates(session.announce("vBot update: {}")) == [
-        {"type": "response.create", "event_id": "vbot_rc_2"}
-    ]
+    if late_update:
+        assert not _creates(session.announce("second"))
+    # The unseen response cannot have spoken an update sent after the error.
+    assert not _creates(session.receive(_created("resp_unseen")).commands)
+    commands = session.receive(_done("resp_unseen")).commands
+    if not late_update:
+        assert not _creates(commands)
+        commands = session.announce("second")
+    assert _creates(commands) == [{"type": "response.create", "event_id": "vbot_rc_2"}]
 
 
 @pytest.mark.parametrize(

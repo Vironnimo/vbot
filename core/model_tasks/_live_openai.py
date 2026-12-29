@@ -566,6 +566,10 @@ def _function_calls(event: JsonObject, depth: int = 0) -> list[WireToolCall]:
     call = item if isinstance(item, dict) else event
     if isinstance(item, dict) and item.get("type") != "function_call":
         return []
+    # A done event can end transmission of an unfinished item. Only a
+    # completed call may claim its id, including on the older statusless wire.
+    if call.get("status", "completed") != "completed":
+        return []
     call_id, name = call.get("call_id"), call.get("name")
     if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
         return []
@@ -615,6 +619,9 @@ class _CodexEvents:
 
     def __init__(self) -> None:
         self._turns: dict[str, tuple[str, str]] = {}
+        self._closed: dict[tuple[str, str], WireCaption] = {}
+        self._turn_numbers = {"user": 0, "assistant": 0}
+        self._done_events: set[str] = set()
         self._token_counts: dict[str, int] = {}
 
     def normalize(self, event: JsonObject) -> list[WireEvent]:
@@ -622,6 +629,11 @@ class _CodexEvents:
         if kind == "session.started":
             return [WireStarted(expires_at=_expires_at(event))]
         if kind in {"turn.created", "turn.done"}:
+            event_id = event.get("event_id")
+            if kind == "turn.done" and isinstance(event_id, str) and event_id:
+                if event_id in self._done_events:
+                    return []
+                self._done_events.add(event_id)
             return self._turn(event.get("turn"), final=kind == "turn.done")
         if kind == "turn.delta":
             return self._turn_delta(event)
@@ -649,14 +661,29 @@ class _CodexEvents:
         turn_id, role, text = turn.get("id"), turn.get("role"), turn.get("transcript")
         if not isinstance(turn_id, str) or role not in _CAPTION_ROLES:
             return []
-        if final:
-            previous = self._turns.pop(turn_id, None)
-            if not isinstance(text, str):
-                text = previous[1] if previous and previous[0] == role else ""
-        else:
+        key = role, turn_id
+        closed = self._closed.get(key)
+        if not final:
+            if closed is not None:
+                return []
             text = text if isinstance(text, str) else ""
             self._turns[turn_id] = (role, text)
-        return [WireCaption(role=role, text=text.strip(), final=final)]
+            return [WireCaption(role, text.strip(), final=False)]
+        previous = self._turns.pop(turn_id, None)
+        if not isinstance(text, str):
+            text = previous[1] if previous and previous[0] == role else ""
+        text = text.strip()
+        if closed is not None:
+            if not text or closed.text == text:
+                return []
+            caption = WireCaption(
+                role, text, True, closed.turn, correction=bool(closed.text), late=not closed.text
+            )
+        else:
+            self._turn_numbers[role] += 1
+            caption = WireCaption(role, text, True, self._turn_numbers[role])
+        self._closed[key] = caption
+        return [caption]
 
     def _turn_delta(self, event: JsonObject) -> list[WireEvent]:
         turn_id, delta = event.get("turn_id"), event.get("delta")

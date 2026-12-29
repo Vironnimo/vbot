@@ -72,6 +72,11 @@ class WireCaption:
     role: str
     text: str
     final: bool
+    # Local ordinal within this speaker's finished captions, never a Provider id.
+    turn: int | None = None
+    correction: bool = False
+    # First nonempty text for a turn the wire already closed without speech.
+    late: bool = False
 
 
 @dataclass(frozen=True)

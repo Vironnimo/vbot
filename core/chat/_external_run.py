@@ -204,8 +204,8 @@ class ExternalRun:
         """Whether the Run ended; recording and Tool calls then do nothing."""
         return self._done.is_set() or self._run is None or self._run.cancel_requested
 
-    async def record_user(self, text: str) -> None:
-        """Store what the user said."""
+    async def record_user(self, text: str) -> str | None:
+        """Store what the user said and return the saved Message id."""
         if text.strip():
             message = ChatMessage.user(
                 masked_content(
@@ -216,15 +216,19 @@ class ExternalRun:
             )
             if await self._append([message]):
                 _emit_message_event(self._require_run(), USER_MESSAGE_EVENT, message)
+                return message.id
+        return None
 
-    async def record_assistant(self, text: str) -> None:
-        """Store what the Model said."""
+    async def record_assistant(self, text: str) -> str | None:
+        """Store what the Model said and return the saved Message id."""
         if text.strip():
             message = ChatMessage.assistant(
                 model=self._model, content=replace_lone_surrogates(text)
             )
             if await self._append([message]):
                 _emit_message_event(self._require_run(), ASSISTANT_OUTPUT_EVENT, message)
+                return message.id
+        return None
 
     async def record_note(self, text: str) -> None:
         """Store something vBot told the Model, such as an update it should speak about."""

@@ -291,7 +291,18 @@ async def test_hosted_backend_function_calls_run_once_and_continue_after_every_o
     }
     socket = FakeSocket(
         [
-            {"type": "response.output_item.done", "item": call_item},
+            {
+                "type": "response.output_item.done",
+                "item": {**call_item, "status": "incomplete", "arguments": '{"draft": true}'},
+            },
+            {
+                "type": "delegation.event",
+                "event": {
+                    "type": "delegation.output_item.done",
+                    "item": {**call_item, "status": "incomplete", "call_id": "fc_abandoned"},
+                },
+            },
+            {"type": "response.output_item.done", "item": {**call_item, "status": "completed"}},
             # The same call again, flat and wrapped, is not run twice.
             {"type": "response.function_call_arguments.done", **call_item},
             {
@@ -469,7 +480,7 @@ async def test_codex_events_become_turn_captions_delegations_and_close(final, ex
         WireCaption(role="user", text="Please", final=False),
         WireCaption(role="user", text="Please check", final=False),
         WireDelegation(delegation_id="item_1", request="Check whether the build passed"),
-        WireCaption(role="user", text=expected, final=True),
+        WireCaption(role="user", text=expected, final=True, turn=1),
         WireUsage({"audio_duration_ms": 1200, "input_tokens": 32}),
         WireProblem(code="invalid_value", message="bad"),
         WireClosed(
@@ -525,15 +536,29 @@ async def test_lost_control_channel_ends_with_unconfirmed_close():
 
 @pytest.mark.asyncio
 async def test_control_reattachment_keeps_turn_state_and_does_not_replay_commands():
+    done = {
+        "type": "turn.done",
+        "event_id": "e1",
+        "turn": {"id": "t0", "role": "assistant", "transcript": "OK"},
+    }
     first = FakeSocket(
         [
+            done,
+            done,
+            {"type": "turn.done", "turn": {"id": "empty", "role": "user"}},
             {"type": "turn.created", "turn": {"id": "t1", "role": "user", "transcript": "Hello"}},
             None,
         ]
     )
     second = FakeSocket(
         [
+            {"type": "turn.done", "turn": {"id": "empty", "role": "user", "transcript": "Late"}},
             {"type": "turn.delta", "turn_id": "t1", "delta": " world"},
+            done,
+            {**done, "event_id": "e2"},
+            {**done, "event_id": "e3", "turn": {**done["turn"], "id": "t2"}},
+            {**done, "event_id": "e4", "turn": {**done["turn"], "transcript": "Revised"}},
+            done,
             {"type": "session.closed", "reason": "client_request"},
         ]
     )
@@ -543,10 +568,15 @@ async def test_control_reattachment_keeps_turn_state_and_does_not_replay_command
     )
     await wire.deliver_result("d1", "Already delivered")
     assert await _collect(wire) == [
+        WireCaption("assistant", "OK", final=True, turn=1),
+        WireCaption("user", "", final=True, turn=1),
         WireCaption("user", "Hello", final=False),
         WireConnection(True),
         WireConnection(False),
+        WireCaption("user", "Late", final=True, turn=1, late=True),
         WireCaption("user", "Hello world", final=False),
+        WireCaption("assistant", "OK", final=True, turn=2),
+        WireCaption("assistant", "Revised", final=True, turn=1, correction=True),
         WireClosed("client_request", None, confirmed=True),
     ]
     reconnect.assert_awaited_once()

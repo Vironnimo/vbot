@@ -7,7 +7,9 @@ while live. A call that switched chats permanently loses its link.
 
 from __future__ import annotations
 
-from dataclasses import asdict
+import json
+from collections import Counter
+from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, Any
 
 from core.activity import SessionActivityState
@@ -15,6 +17,7 @@ from core.agents import LIVE_VOICE_AGENT_ID
 from core.chat import ChatMessage, effective_compaction_messages, latest_compaction_checkpoint
 from core.chat.messages import INPUT_ORIGIN_SPEECH_TRANSCRIPTION
 from core.chat.wire_shaping import quote_external_value
+from core.model_tasks.live import LIVE_CORRECTION_PREFIX
 from core.runs import is_silent_answer
 from core.secrets.agent_secrets import SecretMasker
 from core.sessions import ChatSessionManager, SessionAddress, SessionWorkingProject
@@ -97,6 +100,39 @@ def _turn(message: ChatMessage, masker: SecretMasker, *, captions: bool) -> _Tur
     return {"role": role, "text": masker.mask_unbound(text)}
 
 
+def _correct_captions(messages: list[ChatMessage]) -> None:
+    """Project only recorded revisions onto their earlier speech, never expose notes."""
+    counts = Counter(message.id for message in messages)
+    positions: dict[str, int] = {}
+    for index, message in enumerate(messages):
+        if message.role in ("user", "assistant"):
+            positions[message.id] = index
+            continue
+        content = message.content
+        if (
+            message.role != "note"
+            or not isinstance(content, str)
+            or not content.startswith(LIVE_CORRECTION_PREFIX)
+        ):
+            continue
+        try:
+            revision = json.loads(content[len(LIVE_CORRECTION_PREFIX) :])
+        except ValueError, RecursionError:
+            continue
+        if not isinstance(revision, dict):
+            continue
+        key, text = revision.get("message_id"), revision.get("text")
+        if not isinstance(key, str) or key not in positions or not isinstance(text, str):
+            continue
+        if counts[key] != 1:
+            # Message ids can recur in a Session. Never guess which text belongs where.
+            raise ConversationUnavailable()
+        position = positions[key]
+        original = messages[position]
+        if original.role == revision.get("role") and text.strip():
+            messages[position] = replace(original, content=text)
+
+
 def _history(
     sessions: ChatSessionManager,
     address: SessionAddress,
@@ -115,13 +151,17 @@ def _history(
         snapshot = session.read_chat_history_snapshot(
             limit=64,
             before=before,
-            excluded_roles=_EXCLUDED,
+            excluded_roles=tuple(role for role in _EXCLUDED if role != "note")
+            if captions
+            else _EXCLUDED,
             include_summary_state=False,
             include_inherited=not captions,
         )
         if snapshot.generation_id != generation:
             raise ConversationUnavailable()
         messages = list(snapshot.page.messages)
+        if captions:
+            _correct_captions(messages)
         checkpoint = None if captions else latest_compaction_checkpoint(messages)
         if checkpoint:
             messages = effective_compaction_messages(messages)

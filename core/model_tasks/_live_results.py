@@ -17,6 +17,8 @@ from core.tools import tool_failure, tool_success
 JsonObject = dict[str, Any]
 
 LIVE_UPDATE_PREFIX = "vBot update"
+LIVE_CORRECTION_PREFIX = "Live transcript correction (quoted data): "
+LIVE_FOCUS_UPDATE = LIVE_UPDATE_PREFIX + ': {"focus_changed":true}'
 
 
 def live_success(content: str) -> JsonObject:

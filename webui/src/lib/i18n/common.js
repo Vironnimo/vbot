@@ -131,7 +131,7 @@ export default Object.freeze({
     'Restart the vBot Desktop app to use the microphone with this server.',
   'live.error.uiAction': 'Live voice could not change the view as requested.',
   'live.error.notification':
-    'Live voice could not announce a finished Run. Check the chat for its result.',
+    'Live voice could not confirm delivery of an announcement. Check the chat for updates.',
   'live.error.link': 'vBot could not show it. It may no longer exist.',
   'live.error.conversationUnavailable':
     'Live voice cannot use this Session. Choose an available personal chat.',

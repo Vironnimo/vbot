@@ -15,6 +15,7 @@ from core.activity import SessionActivityState, WaitingFor
 from core.agents import LIVE_VOICE_AGENT_ID
 from core.chat import ChatMessage, ToolCall
 from core.chat.messages import INPUT_ORIGIN_SPEECH_TRANSCRIPTION
+from core.model_tasks.live import LIVE_CORRECTION_PREFIX
 from core.runs import SILENT_ANSWER
 from core.secrets.agent_secrets import SecretMasker
 from core.sessions import ChatSessionManager
@@ -167,12 +168,33 @@ async def test_only_matching_unmixed_calls_are_recalled_and_links_never_touch_wo
     original = sessions.get_metadata(target.address)
     voice = sessions.create(LIVE_VOICE_AGENT_ID, "first")
     generation = await link_voice_session(runtime, "first", target)
+    user = ChatMessage.user("PRIVATE original", input_origin=INPUT_ORIGIN_SPEECH_TRANSCRIPTION)
     voice.append_many(
         [
-            ChatMessage.user(f"Asked {_SECRET}", input_origin=INPUT_ORIGIN_SPEECH_TRANSCRIPTION),
+            user,
             ChatMessage.user("PRIVATE non-speech input"),
             ChatMessage.note("PRIVATE update"),
             ChatMessage.assistant(model="voice", content="Answer"),
+            ChatMessage.note(
+                LIVE_CORRECTION_PREFIX
+                + json.dumps(
+                    {
+                        "message_id": user.id,
+                        "role": "user",
+                        "text": f"Asked {_SECRET}",
+                    }
+                )
+            ),
+            ChatMessage.note(
+                LIVE_CORRECTION_PREFIX
+                + json.dumps(
+                    {
+                        "message_id": user.id,
+                        "role": "assistant",
+                        "text": "PRIVATE mismatched",
+                    }
+                )
+            ),
         ]
     )
     fork = await sessions.fork(voice.address)
