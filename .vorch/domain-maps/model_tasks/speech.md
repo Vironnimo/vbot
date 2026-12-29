@@ -35,7 +35,7 @@ files, and shutdown cancels playback and joins file cleanup through `aclose`.
 
 OpenRouter and Google transcription label `audio/wav`, `audio/x-wav` and `audio/wave` as WAV independently of the filename.
 
-On the OpenAI-compatible multipart route, `auto` requests detection only in `language`. The vocabulary prompt is free text. Text media types return the transcript directly, regardless of type casing or parameters.
+On the OpenAI-compatible multipart route, `auto` requests detection only in `language`. The vocabulary prompt is free text. Use the response media type independently of the requested format, ignoring case and parameters. Plain text, SRT and WebVTT carry the transcript directly. JSON, missing and generic binary media types require a structured transcription result. Unsupported types such as HTML or CSV leave the outcome unknown without replay. Preserve literal markup in legitimate transcripts.
 
 `SpeechSynthesisResult` contains audio bytes, media type, response format, and optional generation id.
 
@@ -521,13 +521,14 @@ original encoded bytes for the service to level. Its input pipe is bounded to
 closes the pipe/callback and joins that decoder. Spool reads, writes and cleanup also share a worker only within their playback. A transport or decoding failure
 never creates an artifact or automatically repeats a billed synthesis.
 
-Raw `audio/pcm` responses are wrapped in WAV for both streaming and ordinary
-callers. Stereo PCM playback mixes both channels to mono while the WAV keeps both
-channels. An absent/generic content type uses the requested format. An explicit
-encoded audio content type remains authoritative. Rate/channel parameters come from `Content-Type`; OpenAI may omit them
-because its documented format is mono PCM16 at 24 kHz. Other Providers must
-identify the rate; vBot refuses an unknown rate rather than saving misleading
-audio. This follows the [OpenAI speech guide](https://developers.openai.com/api/docs/guides/text-to-speech)
+The OpenAI-compatible route wraps `audio/pcm` (little-endian) and `audio/L16`
+(big-endian per [RFC 2586](https://www.rfc-editor.org/rfc/rfc2586.html#section-3))
+in WAV for both streaming and ordinary callers. The native Gemini exception above
+stays little-endian. Stereo PCM playback mixes both channels to mono while the WAV
+keeps both channels. An absent/generic content type uses the requested format.
+An explicit audio content type takes precedence. `Content-Type` supplies the rate
+and channel count (default mono). Only OpenAI's `audio/pcm` may omit the rate,
+which defaults to 24 kHz. This follows the [OpenAI speech guide](https://developers.openai.com/api/docs/guides/text-to-speech)
 and [OpenRouter's PCM cookbook example](https://openrouter.ai/docs/cookbook/audio/two-voice-podcast)
 (`audio/pcm;rate=24000;channels=1`, reviewed 2026-10-09); no new Model/endpoint
 compatibility claim is inferred. Tests use real in-memory WAV/MP3 decoding and

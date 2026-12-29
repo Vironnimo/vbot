@@ -325,6 +325,47 @@ async def test_multipart_transcription_sends_every_field_as_a_string(
     assert result.text == "hallo"
 
 
+@pytest.mark.parametrize(
+    ("content_type", "body", "transcript"),
+    [
+        ("text/html; charset=utf-8", "<html>Maintenance</html>", None),
+        ("text/csv", "service,status", None),
+        ("text/plain", "<html>Maintenance</html>", "<html>Maintenance</html>"),
+        ("application/json", '{"text":"<html>Maintenance</html>"}', "<html>Maintenance</html>"),
+        ("Text/VTT; charset=utf-8", "WEBVTT\n", "WEBVTT\n"),
+        (
+            "application/x-subrip",
+            "1\n00:00:00,000 --> 00:00:01,000\nHi",
+            "1\n00:00:00,000 --> 00:00:01,000\nHi",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+@respx.mock
+async def test_multipart_transcription_requires_a_transcript_response_type(
+    content_type: str, body: str, transcript: str | None
+) -> None:
+    route = respx.post(f"{OPENAI_BASE}/audio/transcriptions").respond(
+        200, text=body, headers={"content-type": content_type}
+    )
+    observer = AsyncMock()
+    observer.start.return_value = "test-call"
+    request = _client("custom", "test-stt", usage_observer=observer).transcribe(
+        b"recording",
+        filename="clip.wav",
+        media_type="audio/wav",
+        options={"response_format": "json"},
+    )
+    if transcript is None:
+        with pytest.raises(ProviderOutcomeUnknownError) as caught:
+            await request
+        assert body not in str(caught.value)
+        assert observer.finish.await_args.kwargs["status"] == "failed"
+    else:
+        assert (await request).text == transcript
+    assert route.call_count == 1
+
+
 @pytest.mark.parametrize("diarize", [False, True])
 @pytest.mark.asyncio
 @respx.mock
@@ -536,6 +577,10 @@ async def test_openrouter_tts_sends_json_and_returns_audio_bytes(
             id="pcm-with-unknown-rate",
         ),
         pytest.param(
+            httpx.Response(200, content=b"\x00\x01", headers={"content-type": "audio/L16"}),
+            id="l16-with-unknown-rate",
+        ),
+        pytest.param(
             httpx.Response(
                 200,
                 content=b"\x00",
@@ -581,6 +626,8 @@ async def test_openrouter_tts_never_replays_an_unknown_outcome(
         ("openrouter", "audio/pcm;rate=22050;channels=1", 22050, 1),
         ("openrouter", "audio/pcm;rate=22050;channels=2", 22050, 2),
         ("openrouter", "application/octet-stream;rate=22050;channels=1", 22050, 1),
+        ("custom", "audio/L16; rate=24000", 24000, 1),
+        ("custom", "audio/l16;rate=8000;channels=2", 8000, 2),
         ("mistral", "application/json", 24000, 1),
     ],
     ids=[
@@ -589,6 +636,8 @@ async def test_openrouter_tts_never_replays_an_unknown_outcome(
         "openrouter-pcm",
         "openrouter-stereo",
         "openrouter-generic",
+        "custom-l16",
+        "custom-l16-stereo",
         "mistral-pcm",
     ],
 )
@@ -599,7 +648,7 @@ async def test_pcm_synthesis_returns_a_playable_wav_with_the_original_samples(
     provider_id: str, content_type: str, sample_rate: int, channels: int, streaming: bool
 ) -> None:
     pcm = b"\x01\x00\xff\xff" * 128
-    body = pcm
+    body = b"\x00\x01\xff\xff" * 128 if content_type.lower().startswith("audio/l16") else pcm
     if provider_id == "mistral":
         body = (
             (_speech_event(pcm) + _speech_done())
