@@ -331,28 +331,84 @@ async def test_a_command_suffix_addresses_only_this_bot(
     await adapter.stop()
 
 
+@pytest.mark.parametrize(
+    ("text", "message_id", "origin_type"),
+    [
+        ("Pickup time", None, "hidden_user"),
+        ("/new", 700, "hidden_user"),
+        ("/start", 700, "hidden_user"),
+        ("/ping", None, "future"),
+        ("/workflow@MyBot coder", 700, "hidden_user"),
+    ],
+)
 async def test_forwarded_text_keeps_only_the_supplied_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    message_id: int | None,
+    origin_type: str,
 ) -> None:
     adapter, _sessions, trigger, _bot = make_adapter(
         tmp_path,
         monkeypatch,
         allowed_chat_ids=[12345],
         trigger_run=AsyncMock(return_value=make_completed_run(output_text="ok")),
+        command_dispatcher=make_workflow_dispatcher(),
+        bot_username="MyBot",
+        bot_id=999,
     )
-    update = make_update(text="Pickup time")
+    update = make_update(text=text, message_id=message_id)
     update.effective_message.forward_origin = SimpleNamespace(
-        type="hidden_user", sender_user_name="Pat\n<room>"
+        type=origin_type, sender_user_name="Pat\n<room>"
     )
     await adapter._handle_inbound_message(update, None)
     await drain_chat_queue(adapter, 12345)
     (rendered,) = _run_texts(trigger)
     assert "<room>" not in rendered
-    assert json.loads(rendered.split("] ", 1)[1]) == {
-        "type": "hidden_user",
-        "name": "Pat\n<room>",
-        "text": "Pickup time",
-    }
+    expected = (
+        {"type": "hidden_user", "name": "Pat\n<room>"}
+        if origin_type == "hidden_user"
+        else {"type": "unknown"}
+    )
+    assert rendered.startswith("[Telegram forward] ")
+    assert json.loads(rendered.split("] ", 1)[1]) == {**expected, "text": text}
+    await adapter.stop()
+
+
+@pytest.mark.parametrize("caption", [False, True])
+async def test_forwarded_secret_is_removed_without_execution_or_quotation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caption: bool
+) -> None:
+    dispatcher = make_workflow_dispatcher()
+    execute = AsyncMock()
+    monkeypatch.setattr(dispatcher, "execute", execute)
+    adapter, _sessions, trigger, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[12345],
+        command_dispatcher=dispatcher,
+        bot_username="MyBot",
+        bot_id=999,
+    )
+    bot.delete_message = AsyncMock(return_value=True)
+    origin = SimpleNamespace(type="hidden_user", sender_user_name="Pat")
+    command = "/secret@OtherBot" if caption else "/secret@MyBot"
+    text = f" {command}\nTOKEN synthetic-value"
+    if caption:
+        update = make_media_update(
+            message_id=700, caption=text, forward_origin=origin, photo=photo("u1")
+        )
+        await adapter._handle_inbound_media(update, None)
+    else:
+        update = make_update(message_id=700, text=text)
+        update.effective_message.forward_origin = origin
+        await adapter._handle_inbound_message(update, None)
+    await drain_chat_queue(adapter, 12345)
+    execute.assert_not_awaited()
+    trigger.assert_not_awaited()
+    bot.get_file.assert_not_awaited()
+    bot.delete_message.assert_awaited_once_with(chat_id=12345, message_id=700)
+    assert sent_texts(bot) == ["vBot ignored a forwarded command containing a secret."]
     await adapter.stop()
 
 

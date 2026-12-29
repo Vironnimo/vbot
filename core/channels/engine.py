@@ -259,11 +259,27 @@ class ChannelConversationEngine:
         """Whether an adapter must protect this text as a key or secret argument."""
         return bool(detect_api_keys(text)) or self._commands.text_carries_secret_argument(text)
 
+    async def reject_forwarded_secret(
+        self, conversation: ConversationFacts, text: str, inbox_claim: InboundClaim | None
+    ) -> bool:
+        """Protect a forwarded Secret argument before quoting or joining it to media."""
+        command = self.prepare_command(text)
+        if command is None or not _carries_secret_argument(command):
+            return False
+        plan, removal = await self._commands._remove_secret_message(
+            command, conversation, self._routing._reply_plan_for(conversation)
+        )
+        if inbox_claim is None or await inbox_claim.settle():
+            notice = "vBot ignored a forwarded command containing a secret."
+            await self._replies.send_ingress(plan, f"{notice} {removal}" if removal else notice)
+        return True
+
     async def handle_inbound_text(
         self,
         conversation: ConversationFacts,
         message_text: str,
         *,
+        allow_commands: bool = True,
         rendered_text: str | None = None,
         raw_message: Any | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
@@ -271,7 +287,7 @@ class ChannelConversationEngine:
     ) -> bool:
         """Gate and admit text with optional bounded context; report admission."""
         conversation = await self._access._snapshot_group_sender(conversation)
-        prepared_command = self.prepare_command(message_text)
+        prepared_command = self.prepare_command(message_text) if allow_commands else None
         if await self._reject_group_keys(
             conversation,
             ((conversation, message_text), (conversation, rendered_text)),
@@ -325,6 +341,7 @@ class ChannelConversationEngine:
         companion_message_id: str | None = None,
         message_ids: tuple[str | None, ...] | None = None,
         observation_body: str | None = None,
+        render_observed_caption: Callable[[Any, str | None], str | None] | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
         inbox_claim: InboundClaim | None = None,
     ) -> bool:
@@ -374,8 +391,29 @@ class ChannelConversationEngine:
                         _format_observed_message(conversation, observation_body),
                         inbox_claim=inbox_claim,
                     )
+                # Preserve attribution without letting a quoted name wake the bot.
+                if render_observed_caption is not None:
+                    caption_texts = tuple(
+                        render_observed_caption(message, caption)
+                        for message, caption in zip(raw_messages, caption_texts, strict=True)
+                    )
+                    if await self._reject_group_keys(
+                        conversation,
+                        tuple(
+                            (replace(conversation, message_id=source), caption)
+                            for source, caption in zip(sources, caption_texts, strict=True)
+                        ),
+                        (),
+                    ):
+                        return False
                 notes = []
-                for caption in gating_texts:
+                if normalized_companion:
+                    notes.append(
+                        _format_observed_message(
+                            conversation, f"[media] {rendered_companion or normalized_companion}"
+                        )
+                    )
+                for caption in caption_texts:
                     body = (
                         f"[media] {caption}"
                         if caption is not None and caption != ""

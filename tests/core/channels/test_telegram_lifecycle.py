@@ -549,9 +549,17 @@ async def test_setup_updates_are_reserved_before_chat_access_or_agent_dispatch(
                 telegram.Update(
                     7, message=_message(50, managed_bot_created=telegram.ManagedBotCreated(child))
                 ),
+                telegram.Update(
+                    8,
+                    message=_message(
+                        50,
+                        text="/start vbot_forwarded",
+                        forward_origin=telegram.MessageOriginHiddenUser(datetime.now(UTC), "Pat"),
+                    ),
+                ),
             ]
         )
-        assert (await application.next_poll())["offset"] == 8
+        assert (await application.next_poll())["offset"] == 9
         assert [call.args[2:] for call in setup.receive_start.call_args_list] == [
             ("vbot_invite", TelegramContact("50", "Alice", "", "direct", "50")),
             ("vbot_group", TelegramContact("-200", "-200", "", "group", "50")),
@@ -868,12 +876,16 @@ async def test_a_failed_inbox_commit_cannot_confirm_the_poll(
 async def test_sensitive_updates_stay_unconfirmed_until_admission(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The rejected group key must not enter the journal even temporarily.
+    # Neither a group key nor a forwarded Secret may enter the journal.
 
     adapter, _, trigger, bot = make_adapter(
-        tmp_path, monkeypatch, allowed_chat_ids=[-12345], running=False
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[-12345],
+        running=False,
+        command_dispatcher=make_workflow_dispatcher(),
     )
-    bot.delete_message = AsyncMock(side_effect=[telegram.error.RetryAfter(3), True])
+    bot.delete_message = AsyncMock(side_effect=[telegram.error.RetryAfter(3), True, True])
     original = adapter._dispatch_update
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -893,6 +905,14 @@ async def test_sensitive_updates_stay_unconfirmed_until_admission(
             [
                 _text_update(38, key, chat_id=-12345),
                 _text_update(39, "/start@MyBot vbot_private", chat_id=-12345),
+                telegram.Update(
+                    40,
+                    message=_message(
+                        -12345,
+                        text="/secret@OtherBot TOKEN synthetic-value",
+                        forward_origin=telegram.MessageOriginHiddenUser(datetime.now(UTC), "Pat"),
+                    ),
+                ),
             ]
         )
         await asyncio.wait_for(entered.wait(), QUEUE_DRAIN_TIMEOUT_SECONDS)
@@ -901,13 +921,13 @@ async def test_sensitive_updates_stay_unconfirmed_until_admission(
             rows = connection.execute(
                 "SELECT payload, handled FROM channel_telegram_inbox"
             ).fetchall()
-        assert [tuple(row) for row in rows] == [(None, 0), (None, 0)]
+        assert [tuple(row) for row in rows] == [(None, 0)] * 3
         assert store.load_update_offset("tg-assistant", _BOT) == 0
         assert application.requests.empty()
         release.set()
-        assert (await application.next_poll())["offset"] == 40
+        assert (await application.next_poll())["offset"] == 41
         trigger.assert_not_awaited()
-        first, retry = bot.delete_message.await_args_list
+        first, retry, _forward = bot.delete_message.await_args_list
         assert first == retry
     finally:
         release.set()
