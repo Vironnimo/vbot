@@ -236,6 +236,68 @@ async def test_word_tables_show_current_rows(tmp_path: Path, programmatic: bool)
 
 
 @pytest.mark.parametrize("programmatic", [False, True])
+async def test_word_dropdowns_show_only_the_saved_selection(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "dispatch.docx"
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+
+    def field(index: str | None, *choices: str, cache: str = "") -> str:
+        result = f'<w:result w:val="{index}"/>' if index is not None else ""
+        entries = "".join(f'<w:listEntry w:val="{value}"/>' for value in choices)
+        cached = f"<w:r><w:t>{cache}</w:t></w:r>" if cache else ""
+        return (
+            '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList>'
+            f'{result}<w:default w:val="0"/>{entries}</w:ddList></w:ffData></w:fldChar></w:r>'
+            "<w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r>"
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            f'{cached}<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+
+    choices = ("North", "West", "East", "Closed")
+    body = (
+        "<w:p><w:r><w:t>Route: </w:t></w:r>"
+        + field("0", *choices)
+        + "<w:r><w:t> to </w:t></w:r>"
+        + field("1", *choices, cache="West")
+        + "<w:r><w:t> via </w:t></w:r>"
+        + field("2", *choices)
+        + "<w:r><w:t>.</w:t></w:r></w:p>"
+        + "<w:p>"
+        + field("0", "East", "Closed")
+        + "</w:p>"
+    )
+    path.write_bytes(docx_bytes(body))
+    full = (await read(tmp_path, {"path": path.name}, context=ctx))["data"]
+    assert "note" not in full and full["content"].endswith("Route: North to West via East.\nEast")
+    hits = await read(tmp_path, {"path": path.name, "pattern": "North"}, context=ctx)
+    assert "Route: North to West via East." in content(hits)
+    assert "Closed" not in full["content"]
+    miss = await read(tmp_path, {"path": path.name, "pattern": "Closed"}, context=ctx)
+    assert "Route:" not in content(miss)
+
+    for previous, current in (("del", "ins"), ("moveFrom", "moveTo")):
+        revisions = (
+            f'<w:p><w:{previous} w:id="1" w:author="Editor">{field("0", *choices)}'
+            f"<w:r><w:txbxContent><w:p>{field('2', *choices)}</w:p></w:txbxContent></w:r>"
+            f'</w:{previous}><w:{current} w:id="2" w:author="Editor">'
+            f"{field('1', *choices)}</w:{current}></w:p>"
+        )
+        path.write_bytes(docx_bytes(revisions))
+        full = (await read(tmp_path, {"path": path.name}, context=ctx))["data"]
+        assert "note" not in full and full["content"].splitlines()[-1] == "West"
+        assert "North" not in full["content"] and "East" not in full["content"]
+
+    for index in (None, "4", "-1", "0_1"):
+        path.write_bytes(docx_bytes("<w:p>" + field(index, *choices) + "</w:p>", strict=True))
+        full = (await read(tmp_path, {"path": path.name}, context=ctx))["data"]
+        assert "note" in full and "[dropdown selection omitted]" in full["content"]
+        assert "North" not in full["content"] and "West" not in full["content"]
+        miss = await read(tmp_path, {"path": path.name, "pattern": "North"}, context=ctx)
+        assert miss["data"]["search_complete"] is False
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
 async def test_word_drawing_description_stays_with_its_position(
     tmp_path: Path, programmatic: bool
 ) -> None:
