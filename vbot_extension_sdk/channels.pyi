@@ -227,11 +227,15 @@ class ChannelConversationEngine:
         self, conversation: ConversationFacts, gating_texts: Sequence[str | None] = ()
     ) -> bool: ...
     def is_command(self, message_text: str) -> bool: ...
+    async def reject_forwarded_secret(
+        self, conversation: ConversationFacts, text: str, inbox_claim: Any | None = None
+    ) -> bool: ...
     async def handle_inbound_text(
         self,
         conversation: ConversationFacts,
         message_text: str,
         *,
+        allow_commands: bool = True,
         rendered_text: str | None = None,
         raw_message: Any | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
@@ -248,6 +252,7 @@ class ChannelConversationEngine:
         companion_message_id: str | None = None,
         message_ids: tuple[str | None, ...] | None = None,
         observation_body: str | None = None,
+        render_observed_caption: Callable[[Any, str | None], str | None] | None = None,
         observed_context: Sequence[tuple[ConversationFacts, str]] = (),
         inbox_claim: Any | None = None,
     ) -> bool: ...

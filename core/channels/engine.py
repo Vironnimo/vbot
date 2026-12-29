@@ -260,7 +260,7 @@ class ChannelConversationEngine:
         return bool(detect_api_keys(text)) or self._commands.text_carries_secret_argument(text)
 
     async def reject_forwarded_secret(
-        self, conversation: ConversationFacts, text: str, inbox_claim: InboundClaim | None
+        self, conversation: ConversationFacts, text: str, inbox_claim: InboundClaim | None = None
     ) -> bool:
         """Protect a forwarded Secret argument before quoting or joining it to media."""
         command = self.prepare_command(text)

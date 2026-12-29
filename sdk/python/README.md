@@ -7,11 +7,11 @@ managed dependency environment. Python 3.14 is the supported interpreter.
 
 ## Author outside the application
 
-Copy `resources/sdk/vbot_extension_sdk-51.0.0-py3-none-any.whl` from any installed
+Copy `resources/sdk/vbot_extension_sdk-52.0.0-py3-none-any.whl` from any installed
 vBot package into your authoring environment:
 
 ```bash
-python -m pip install --no-deps ./vbot_extension_sdk-51.0.0-py3-none-any.whl
+python -m pip install --no-deps ./vbot_extension_sdk-52.0.0-py3-none-any.whl
 ```
 
 The wheel contains no application Runtime and requires no third-party packages.
@@ -51,12 +51,25 @@ yield while waiting for I/O.
 
 ## Version contract and migration from API 31
 
-The SDK version is `51.0.0`, and `API_VERSION` describes the SDK's server contract.
-Declare `"api_version": 51` in `extension.json` for Extensions using the new
+The SDK version is `52.0.0`, and `API_VERSION` describes the SDK's server contract.
+Declare `"api_version": 52` in `extension.json` for Extensions using the new
 contract. The host refuses newer requirements before registration. Existing API
 31 manifests and `core.extensions` imports remain supported. Change imports to
 the SDK without copying classes or adding adapter wrappers. The host and SDK
 must provide the same API generation when running separately installed SDK code.
+
+API 52 supports quoted forwards on Channels. Before buffering forwarded text
+or a caption, call `await engine.reject_forwarded_secret(conversation, text)`
+with the visible text stripped of any platform-specific Command address.
+Stop processing that message if it returns true. For other forwarded text,
+pass `allow_commands=False` and the quote as `rendered_text` to
+`handle_inbound_text`. For media, `render_observed_caption(message, caption)`
+can supply the quoted caption for passive group observation. The engine still
+uses the visible text and captions to decide whether to respond.
+
+API 52 also declares `Database.read(admission_patience_s=...)`. A worker
+can wait up to that many seconds for an available connection before starting
+the read. The default remains zero. The transaction itself runs once.
 
 API 51 lets Channel adapters pass a declared character set to
 `content_blocks_for_attachment(record, text_encoding="iso-8859-1")` or

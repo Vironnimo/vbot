@@ -5,8 +5,8 @@ from typing import Any
 from ._exports import HostUnavailableError as HostUnavailableError
 from ._exports import exports_for, resolve
 
-SDK_VERSION = "51.0.0"
-API_VERSION = 51
+SDK_VERSION = "52.0.0"
+API_VERSION = 52
 
 _EXPORTS = exports_for(
     **{
