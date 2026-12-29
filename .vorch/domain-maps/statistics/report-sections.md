@@ -134,7 +134,9 @@ Report-wide rules:
 
 `LimitHistory.svelte` and `RunTable.svelte` share Run status labels and badge variants from `lib/statisticsView.js`. The `running` status is informational and unknown statuses keep their raw label on a neutral badge. Limit history overrides only `cancelled` to show a warning.
 
-Limit history names each interval from its ending snapshot and each trace from its latest point. Each successful visible history refresh rechecks overlapping Runs even for unchanged bounds. Only those bounds can retain the prior activity and expanded list while reloading. Activity errors have a separate Retry. Deletion covers all stored snapshots, so an empty filtered range does not establish an empty history.
+The Run filter searches every Model in each loaded Run. Limit history names each interval from its ending snapshot and each trace from its latest point. Window roles (`providers/usage.md`) distinguish traces with the same label and duration. Measurements sharing a trace and timestamp have no reliable comparison. Explicit selections stay visible outside the ranked changes. The Unavailable count opens the stored Account errors.
+
+History refreshes skip an outstanding read of the same range. Each successful visible refresh rechecks overlapping Runs, coalescing requests for unchanged bounds. Only those bounds can retain the prior activity and expanded list while reloading. The Run count covers the entire interval and the token subtotal covers only the loaded page. Activity errors have a separate Retry. Deletion covers all stored snapshots, so an empty filtered range does not establish an empty history.
 
 The activity calendar ends on the report's `generated_at` date in the Settings time zone, the same date used for streaks. A listed day can have a charge without Runs or tokens. An absent day has no activity.
 

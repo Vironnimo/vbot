@@ -1,6 +1,6 @@
 <script>
   import './limitHistory.css';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
 
   import Badge from '../ui/Badge.svelte';
   import Banner from '../ui/Banner.svelte';
@@ -20,6 +20,7 @@
     formatDateTime,
     formatDurationMs,
     formatInteger,
+    formatPercent,
     formatTokensExact,
     runStatusLabel,
     runStatusVariant,
@@ -62,13 +63,13 @@
   let clearing = $state(false);
   let clearError = $state('');
   let showAllRuns = $state(false);
+  let showFailures = $state(false);
   // Per trace, the snapshot slot that takes the Tab stop (the latest by
   // default); arrow keys move between the snapshots of one trace.
   let activeSlots = $state({});
   let pageVisible = $state(true);
   let destroyed = false;
   let historyGeneration = 0;
-  let activityGeneration = 0;
   let activityWindow = null;
 
   const locale = $derived(activeLocaleTag());
@@ -82,12 +83,17 @@
   );
   const seriesList = $derived(buildUsageHistorySeries(samples));
   const intervals = $derived(usageHistoryIntervals(seriesList));
-  const intervalRows = $derived(intervals.slice(0, MAX_INTERVAL_ROWS));
   const selectedInterval = $derived(
     intervals.find((interval) => interval.id === selectedIntervalId) ??
       intervals[0] ??
       null,
   );
+  const intervalRows = $derived.by(() => {
+    const rows = intervals.slice(0, MAX_INTERVAL_ROWS);
+    if (selectedInterval && !rows.includes(selectedInterval))
+      rows.push(selectedInterval);
+    return rows;
+  });
   const activityTotals = $derived(
     runActivityTotals(activityReport?.runs ?? []),
   );
@@ -113,7 +119,7 @@
     if (!pageVisible) {
       return;
     }
-    loadHistory(selectedRange);
+    untrack(() => loadHistory(selectedRange));
     const timer = setInterval(
       () => loadHistory(selectedRange),
       HISTORY_REFRESH_INTERVAL_MS,
@@ -122,7 +128,6 @@
   });
 
   function resetActivity() {
-    ++activityGeneration;
     activityWindow = null;
     showAllRuns = false;
     activityLoading = false;
@@ -131,6 +136,7 @@
   }
 
   async function loadHistory(selectedRange) {
+    if (historyLoading) return;
     const generation = ++historyGeneration;
     historyLoading = true;
     historyError = '';
@@ -143,6 +149,7 @@
         return;
       }
       historyReport = result;
+      if (!historySummary.failures.length) showFailures = false;
       if (samples.length) deletedSamples = null;
       if (
         selectedIntervalId &&
@@ -171,21 +178,27 @@
     const since = selectedInterval?.from.sampledAt;
     const until = selectedInterval?.to.sampledAt;
     if (!since || !until) return resetActivity();
-    if (activityWindow?.since !== since || activityWindow.until !== until)
+    if (activityWindow?.since !== since || activityWindow.until !== until) {
       resetActivity();
+    }
     if (!pageVisible) return;
-    activityWindow = { since, until };
-    const generation = ++activityGeneration;
+    if (activityWindow?.pending) {
+      // Several successful history refreshes can overlap one slow activity read.
+      activityWindow.refresh = true;
+      return;
+    }
+    const request = { since, until, pending: true, refresh: false };
+    activityWindow = request;
     activityLoading = !activityReport;
     activityError = '';
     try {
       const result = await getStatisticsRunActivity({ since, until });
-      if (destroyed || generation !== activityGeneration) {
+      if (destroyed || activityWindow !== request) {
         return;
       }
       activityReport = result;
     } catch (error) {
-      if (destroyed || generation !== activityGeneration) {
+      if (destroyed || activityWindow !== request) {
         return;
       }
       activityReport = null;
@@ -194,8 +207,11 @@
         t('statistics.limits.activityLoadError'),
       );
     } finally {
-      if (!destroyed && generation === activityGeneration) {
+      if (!destroyed && activityWindow === request) {
+        request.pending = false;
         activityLoading = false;
+        // Keep failures visible for Retry or the next scheduled refresh.
+        if (request.refresh && !activityError) loadRunActivity();
       }
     }
   }
@@ -215,6 +231,7 @@
       resetActivity();
       historyLoading = false;
       historyError = '';
+      showFailures = false;
       historyReport = {
         generated_at: new Date().toISOString(),
         samples: [],
@@ -331,8 +348,10 @@
             if (range === value) return;
             // Only a refresh of the same range can retain its snapshots.
             ++historyGeneration;
+            historyLoading = false;
             resetActivity();
             historyReport = null;
+            showFailures = false;
             deletedSamples = null;
             selectedIntervalId = null;
             range = value;
@@ -393,13 +412,41 @@
       </div>
       <div>
         <dt>{t('statistics.limits.unavailableSamples')}</dt>
-        <dd>{formatInteger(historySummary.unavailable, locale)}</dd>
+        <dd>
+          {#if historySummary.failures.length}
+            <button
+              type="button"
+              aria-expanded={showFailures}
+              onclick={() => (showFailures = !showFailures)}
+            >
+              {t('statistics.limits.failureDetails', {
+                count: formatInteger(historySummary.failures.length, locale),
+              })}
+            </button>
+          {:else}
+            {formatInteger(0, locale)}
+          {/if}
+        </dd>
       </div>
       <div>
         <dt>{t('statistics.limits.since')}</dt>
         <dd>{formatDateTime(historySummary.firstSample, locale)}</dd>
       </div>
     </dl>
+
+    {#if showFailures}
+      <ol class="limit-history__failures">
+        {#each historySummary.failures as failure (failure)}
+          <li>
+            <time datetime={failure.sampledAt}
+              >{formatDateTime(failure.sampledAt, locale)}</time
+            >
+            · {failure.connection} · {failure.account}
+            {#if failure.error}<strong>{failure.error}</strong>{/if}
+          </li>
+        {/each}
+      </ol>
+    {/if}
 
     {#if seriesList.length === 0}
       <EmptyState
@@ -410,6 +457,14 @@
       <div class="limit-history__traces">
         {#each seriesList as series (series.key)}
           {@const latest = series.points.at(-1)}
+          {@const readings = latest.ambiguous
+            ? series.points.filter(
+                (point) => point.timestamp === latest.timestamp,
+              )
+            : [latest]}
+          {@const latestUsage = readings
+            .map((point) => formatPercent(point.usedPercent / 100, locale, 0))
+            .join(' · ')}
           {@const segments = usageHistoryPolylineSegments(
             series.points,
             CHART_WIDTH,
@@ -434,7 +489,7 @@
               </div>
               <div class="limit-trace__meta">
                 <Badge variant="neutral">{series.account}</Badge>
-                <strong>{Math.round(latest.usedPercent)}%</strong>
+                <strong>{latestUsage}</strong>
               </div>
             </header>
             <div class="limit-trace__plot">
@@ -445,7 +500,7 @@
                 aria-label={t('statistics.limits.traceAria', {
                   provider: series.displayName,
                   window: series.label,
-                  percent: Math.round(latest.usedPercent),
+                  usage: latestUsage,
                 })}
               >
                 {#each CHART_TICKS as tick (tick)}
@@ -457,7 +512,7 @@
                     y2={CHART_HEIGHT - (tick / 100) * CHART_HEIGHT}
                   ></line>
                 {/each}
-                {#each segments as points (points)}
+                {#each segments as points, index (`${index}:${points}`)}
                   <polyline class="limit-trace__line" {points}></polyline>
                 {/each}
                 {#each markers as marker, index (`${marker.x}:${marker.y}:${index}`)}
@@ -540,10 +595,18 @@
               </div>
             </div>
             <div class="limit-intervals__list">
-              {#each intervalRows as interval (interval.id)}
+              {#each intervalRows as interval, index (interval.id)}
+                {#if index === MAX_INTERVAL_ROWS}
+                  <p>
+                    {t('statistics.limits.outsideRanking', {
+                      count: formatInteger(MAX_INTERVAL_ROWS, locale),
+                    })}
+                  </p>
+                {/if}
                 <button
                   type="button"
                   class:active={selectedInterval?.id === interval.id}
+                  aria-pressed={selectedInterval?.id === interval.id}
                   onclick={() => {
                     selectedIntervalId = interval.id;
                     loadRunActivity();
@@ -579,6 +642,10 @@
                 </h4>
                 {#if selectedInterval}
                   <p>
+                    {selectedInterval.displayName} · {selectedInterval.account} ·
+                    {selectedInterval.label}
+                  </p>
+                  <p>
                     {formatDateTime(selectedInterval.from.sampledAt, locale)}
                     →
                     {formatDateTime(selectedInterval.to.sampledAt, locale)}
@@ -611,17 +678,29 @@
               <dl class="limit-activity__summary">
                 <div>
                   <dt>{t('statistics.limits.runs')}</dt>
-                  <dd>{formatInteger(activityTotals.runs, locale)}</dd>
+                  <dd>
+                    {formatInteger(
+                      activityReport.total_runs ?? activityTotals.runs,
+                      locale,
+                    )}
+                  </dd>
                 </div>
                 <div>
-                  <dt>{t('statistics.limits.tokens')}</dt>
+                  <dt>
+                    {activityReport.truncated
+                      ? t('statistics.limits.loadedTokens')
+                      : t('statistics.limits.tokens')}
+                  </dt>
                   <dd>{formatTokensExact(activityTotals.tokens, locale)}</dd>
                 </div>
               </dl>
 
               {#if activityReport.truncated}
                 <Banner variant="warn">
-                  {t('statistics.limits.activityTruncated')}
+                  {t('statistics.limits.activityTruncated', {
+                    count: formatInteger(activityTotals.runs, locale),
+                    total: formatInteger(activityReport.total_runs, locale),
+                  })}
                 </Banner>
               {/if}
 
@@ -688,9 +767,13 @@
                   >
                     {showAllRuns
                       ? t('statistics.limits.showFewerRuns')
-                      : t('statistics.limits.showAllRuns', {
-                          count: formatInteger(activityRuns.length, locale),
-                        })}
+                      : activityReport.truncated
+                        ? t('statistics.limits.showLoadedRuns', {
+                            count: formatInteger(activityRuns.length, locale),
+                          })
+                        : t('statistics.limits.showAllRuns', {
+                            count: formatInteger(activityRuns.length, locale),
+                          })}
                   </Button>
                 {/if}
               {/if}

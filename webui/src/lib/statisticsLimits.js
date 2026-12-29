@@ -120,6 +120,15 @@ export function usageHistorySince(range, now = Date.now()) {
   return new Date(timestamp - duration).toISOString();
 }
 
+function historyWindowLabel(window) {
+  const label = window.label;
+  if (window.role === 'primary')
+    return t('statistics.limits.primaryWindow', { label });
+  if (window.role === 'secondary')
+    return t('statistics.limits.secondaryWindow', { label });
+  return label;
+}
+
 export function buildUsageHistorySeries(samples) {
   const byKey = new Map();
   for (const sample of Array.isArray(samples) ? samples : []) {
@@ -140,7 +149,12 @@ export function buildUsageHistorySeries(samples) {
           const duration = Number.isFinite(window.window_seconds)
             ? window.window_seconds
             : null;
-          const key = `${targetKey}::${window.label}::${duration ?? ''}`;
+          const key = JSON.stringify([
+            targetKey,
+            window.label,
+            duration,
+            window.role,
+          ]);
           let series = byKey.get(key);
           if (!series) {
             series = {
@@ -149,7 +163,7 @@ export function buildUsageHistorySeries(samples) {
               connection: snapshot.connection,
               account: snapshot.account || 'default',
               plan: snapshot.plan ?? null,
-              label: window.label,
+              label: historyWindowLabel(window),
               windowSeconds: duration,
               points: [],
             };
@@ -171,6 +185,16 @@ export function buildUsageHistorySeries(samples) {
   return [...byKey.values()]
     .map((series) => {
       series.points.sort((left, right) => left.timestamp - right.timestamp);
+      // Older samples can contain multiple identical window labels and
+      // durations without a role. Keep their values, never compare by order.
+      for (let i = 1; i < series.points.length; i++) {
+        const previous = series.points[i - 1];
+        const current = series.points[i];
+        if (previous.timestamp === current.timestamp) {
+          previous.ambiguous = true;
+          current.ambiguous = true;
+        }
+      }
       return { ...series, displayName: series.points.at(-1).displayName };
     })
     .sort(
@@ -185,6 +209,7 @@ export function buildUsageHistorySeries(samples) {
 // (no snapshot for too long), a reset (the window restarted or the reported
 // reset time moved, so the values are not comparable), or a comparable change.
 function usageHistoryStepKind(previous, current) {
+  if (previous.ambiguous || current.ambiguous) return 'ambiguous';
   if (current.timestamp - previous.timestamp > USAGE_HISTORY_GAP_MS) {
     return 'gap';
   }
@@ -208,6 +233,7 @@ export function usageHistoryIntervals(seriesList) {
         continue;
       }
       const kind = usageHistoryStepKind(previous, current);
+      if (kind === 'ambiguous') continue;
       intervals.push({
         id: `${series.key}::${current.sampledAt}`,
         kind,
@@ -284,7 +310,7 @@ export function usageHistoryPointCoordinates(
 export function usageHistorySummary(samples) {
   const safeSamples = Array.isArray(samples) ? samples : [];
   const targets = new Set();
-  let unavailable = 0;
+  const failures = [];
   for (const sample of safeSamples) {
     for (const snapshot of Array.isArray(sample?.providers)
       ? sample.providers
@@ -295,14 +321,19 @@ export function usageHistorySummary(samples) {
         (!snapshot?.credits?.enabled &&
           (!Array.isArray(snapshot?.windows) || snapshot.windows.length === 0))
       ) {
-        unavailable += 1;
+        failures.push({
+          sampledAt: sample.sampled_at,
+          connection: snapshot?.connection,
+          account: snapshot?.account || 'default',
+          error: snapshot?.error,
+        });
       }
     }
   }
   return {
     samples: safeSamples.length,
     targets: targets.size,
-    unavailable,
+    failures: failures.reverse(),
     firstSample: safeSamples[0]?.sampled_at ?? null,
     lastSample: safeSamples.at(-1)?.sampled_at ?? null,
   };
@@ -534,7 +565,7 @@ export function usageHistoryPointTooltip(
       value: formatUsedPercent(point.usedPercent, locale),
     },
   ];
-  if (index > 0) {
+  if (index > 0 && !point.ambiguous && !points[index - 1].ambiguous) {
     rows.push(usageStepRow(points[index - 1], point, locale));
   }
   if (point.resetAt) {

@@ -186,6 +186,31 @@ describe('LimitHistory', () => {
     expect(slots().map((slot) => slot.tabIndex)).toEqual([0, -1]);
   });
 
+  it('exposes unavailable measurements even if no window was recorded', async () => {
+    const history = historyReport();
+    history.samples.forEach(({ providers }, index) => {
+      providers[0].windows = [];
+      providers[0].account = `account-${index}`;
+      providers[0].error = `failure-${index}`;
+    });
+    rpcMock.mockResolvedValue(history);
+    mountedComponent = mount(LimitHistory, { target: document.body });
+    await waitForCondition(() =>
+      document.querySelector('.limit-history__summary button'),
+    );
+    document.querySelector('.limit-history__summary button').click();
+    flushSync();
+    const rows = document.querySelectorAll('.limit-history__failures li');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].querySelector('time').dateTime).toBe(
+      history.samples[1].sampled_at,
+    );
+    expect(rows[0].textContent).toContain('openai:subscription');
+    expect(rows[0].textContent).toContain('account-1');
+    expect(rows[0].textContent).toContain('failure-1');
+    expect(rpcMock).toHaveBeenCalledTimes(1);
+  });
+
   it('lists ten overlapping Runs until all are asked for', async () => {
     vi.useFakeTimers();
     const initial = Array.from({ length: 12 }, (_, index) => ({
@@ -251,6 +276,65 @@ describe('LimitHistory', () => {
     expect(runs()[0].querySelector('.limit-run__tokens').textContent).toContain(
       '50',
     );
+
+    rpcMock.mockResolvedValueOnce(historyReport()).mockResolvedValueOnce({
+      ...runActivityReport(initial),
+      truncated: true,
+      total_runs: 237,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    toggle.click();
+    flushSync();
+    expect(
+      document.querySelector('.limit-activity__summary dd').textContent.trim(),
+    ).toBe('237');
+    expect(toggle.textContent.trim()).toBe(
+      t('statistics.limits.showLoadedRuns', { count: '12' }),
+    );
+    expect(document.querySelector('.limit-activity').textContent).toContain(
+      t('statistics.limits.activityTruncated', { count: '12', total: '237' }),
+    );
+  });
+
+  it('keeps a selected interval identifiable when refreshed changes outrank it', async () => {
+    vi.useFakeTimers();
+    rpcMock.mockImplementation(routeHistory([]));
+    mountedComponent = mount(LimitHistory, { target: document.body });
+    const selected = () =>
+      document.querySelector('.limit-intervals__list [aria-pressed="true"]');
+    await waitForCondition(selected);
+    selected().click();
+    flushSync();
+    const history = historyReport();
+    history.samples.forEach(({ providers }, index) => {
+      for (let n = 0; n < 12; n++) {
+        providers.push({
+          ...providers[0],
+          account: `other-${n}`,
+          windows: [{ ...providers[0].windows[0], used_percent: index * 50 }],
+        });
+      }
+    });
+    rpcMock.mockImplementation((method) =>
+      Promise.resolve(
+        method === 'provider.usage_history' ? history : runActivityReport(),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    flushSync();
+    const buttons = document.querySelectorAll('.limit-intervals__list button');
+    expect(buttons).toHaveLength(13);
+    expect(selected()).toBe(buttons[12]);
+    expect(selected().textContent).toContain('default');
+    expect(document.querySelector('.limit-activity').textContent).toContain(
+      'default',
+    );
+    buttons[0].click();
+    flushSync();
+    expect(
+      document.querySelectorAll('.limit-intervals__list button'),
+    ).toHaveLength(12);
+    expect(selected()).toBe(buttons[0]);
   });
 
   it('retries activity alone and ignores late replies after selecting another interval', async () => {
@@ -293,6 +377,44 @@ describe('LimitHistory', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(document.querySelector('.limit-activity .empty-state')).toBeTruthy();
     expect(document.body.textContent).not.toContain('late-error-sentinel');
+  });
+
+  it('lets slow history and activity reads settle across refreshes of the same window', async () => {
+    vi.useFakeTimers();
+    const history = Promise.withResolvers();
+    const activity = Promise.withResolvers();
+    const nextActivity = Promise.withResolvers();
+    const readActivity = vi
+      .fn()
+      .mockReturnValueOnce(activity.promise)
+      .mockReturnValueOnce(nextActivity.promise);
+    rpcMock
+      .mockReturnValueOnce(history.promise)
+      .mockImplementation((method) =>
+        method === 'provider.usage_history'
+          ? Promise.resolve(historyReport())
+          : readActivity(),
+      );
+    mountedComponent = mount(LimitHistory, { target: document.body });
+    flushSync();
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(rpcMock).toHaveBeenCalledTimes(1);
+    history.resolve(historyReport());
+    await waitForCondition(() => document.querySelector('.limit-trace'));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(readActivity).toHaveBeenCalledTimes(1);
+    activity.resolve(runActivityReport());
+    await waitForCondition(() =>
+      document.querySelector('.limit-activity .empty-state'),
+    );
+    expect(readActivity).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    nextActivity.reject(new Error('slow-activity-sentinel'));
+    await waitForCondition(() =>
+      document.body.textContent.includes('slow-activity-sentinel'),
+    );
+    expect(readActivity).toHaveBeenCalledTimes(2);
+    expect(buttonsLabelled(t('common.retry'))).toHaveLength(1);
   });
 
   it('does not start activity reads for history arriving while hidden', async () => {

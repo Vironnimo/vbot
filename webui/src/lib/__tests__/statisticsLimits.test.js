@@ -187,6 +187,40 @@ describe('statisticsLimits usage history', () => {
     ).toEqual([intervals[1]]);
   });
 
+  it('matches equally labelled windows by role even when one is missing', () => {
+    const history = structuredClone(samples.slice(0, 2));
+    history.forEach(({ providers }, i) => {
+      const window = providers[0].windows[0];
+      providers[0].windows = [
+        { ...window, role: 'primary', used_percent: 10 + i * 10 },
+        { ...window, role: 'secondary', used_percent: 60 + i * 10 },
+      ];
+    });
+    const series = buildUsageHistorySeries(history);
+    expect(series).toHaveLength(2);
+    expect(series[0].label).not.toBe(series[1].label);
+    expect(usageHistoryIntervals(series).map(({ delta }) => delta)).toEqual([
+      10, 10,
+    ]);
+    const windows = history[1].providers[0].windows;
+    const primary = windows.shift();
+    expect(
+      usageHistoryIntervals(buildUsageHistorySeries(history)),
+    ).toMatchObject([{ from: { usedPercent: 60 }, to: { usedPercent: 70 } }]);
+    windows[0] = primary;
+    expect(
+      usageHistoryIntervals(buildUsageHistorySeries(history)),
+    ).toMatchObject([{ from: { usedPercent: 10 }, to: { usedPercent: 20 } }]);
+    for (const { providers } of history) {
+      for (const window of providers[0].windows) delete window.role;
+    }
+    const old = buildUsageHistorySeries(history);
+    expect(old[0].points).toHaveLength(3);
+    expect(usageHistoryIntervals(old)).toEqual([]);
+    expect(usageHistoryPolylineSegments(old[0].points)).toHaveLength(3);
+    expect(usageHistoryPointTooltip(old[0].points, 2).rows).toHaveLength(2);
+  });
+
   it('breaks chart lines at reset boundaries instead of implying continuity', () => {
     const [series] = buildUsageHistorySeries(samples);
 
@@ -223,7 +257,14 @@ describe('statisticsLimits usage history', () => {
     expect(usageHistorySummary(withError)).toMatchObject({
       samples: 4,
       targets: 2,
-      unavailable: 1,
+      failures: [
+        {
+          sampledAt: '2026-07-25T13:00:00Z',
+          connection: 'openai:subscription',
+          account: 'default',
+          error: 'Timeout',
+        },
+      ],
     });
     expect(usageHistorySince('24h', Date.parse('2026-07-25T13:00:00Z'))).toBe(
       '2026-07-24T13:00:00.000Z',
