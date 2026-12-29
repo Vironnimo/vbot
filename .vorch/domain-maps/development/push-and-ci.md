@@ -30,7 +30,7 @@ The WSL suite runs alongside WebUI in four sequential CI-style shards with up to
 
 ## CI provisioning
 
-Worktrees, push checks, CI and package builds provision the pinned ripgrep and Himalaya executables through `cli.search_runtime` and `cli.himalaya_runtime`. Before pytest, CI also provisions the token estimation encodings. Linux x64 installs the PDF Skill's pinned Playwright Chromium headless shell, with an absolute runner-temp `PLAYWRIGHT_BROWSERS_PATH` visible from isolated test homes. Runners with `pwsh` warm the command parser before the parallel suite to keep cold starts and requests within their deadlines. Windows primes `clang-cl` because the first native host build takes 20-30 s. CI reports isolated diagnostic retries and keeps the original failure blocking publication even when a retry passes.
+Worktrees, push checks, CI and package builds provision the pinned ripgrep and Himalaya executables through `cli.search_runtime` and `cli.himalaya_runtime`. Before pytest, CI also provisions the token estimation encodings. Linux x64 installs the PDF Skill's pinned Playwright Chromium headless shell, with an absolute runner-temp `PLAYWRIGHT_BROWSERS_PATH` visible from isolated test homes. Runners with `pwsh` warm the command parser before the parallel suite to keep cold starts and requests within their deadlines. Windows primes `clang-cl` and builds the native host tests' private standard library archive once per job (`VBOT_TEST_NATIVE_STDLIB`). Either cold setup can take the entire test timeout. CI reports isolated diagnostic retries and keeps the original failure blocking publication even when a retry passes.
 
 ## Pages publication
 

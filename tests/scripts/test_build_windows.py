@@ -5,6 +5,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -768,7 +769,13 @@ def test_compile_host_constructs_msvc_abi_commands(
 
 @pytest.fixture(scope="module")
 def native_stdlib() -> bytes:
-    """One uncompressed python.zip per worker instead of copying Lib for each host."""
+    """CI prepares the archive before workers start reading a cold standard library."""
+    prepared = os.environ.get("VBOT_TEST_NATIVE_STDLIB")
+    return Path(prepared).read_bytes() if prepared else build_native_stdlib()
+
+
+def build_native_stdlib() -> bytes:
+    """Build the private python.zip from the interpreter that runs the tests."""
     import sysconfig
 
     lib = Path(sysconfig.get_path("stdlib"))
