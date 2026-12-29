@@ -24,7 +24,7 @@ How the stall watchdog and the Heap Census capture their data and what that cost
 
 ## Garbage collection
 
-The `core/performance/_gc.py` callback runs inside the collector on the allocating thread, which might already hold the metric registry's lock. Keep it lock-free. It updates timestamps, a running total and a bounded deque. The monitor drains the deque on the Event Loop and records histograms and spans there.
+The `core/performance/_gc.py` callback runs inside the collector on the allocating thread, which might already hold the metric registry's lock. Keep it lock-free. Finalizers can release the GIL while collection is still in progress. Each monitor tick includes elapsed time in the current collection so consecutive stalls share its duration. The monitor drains finished collections from a bounded deque on the Event Loop and records each once in histograms and spans.
 
 The ready server freezes its startup heap and raises the old generation collection threshold (`server/process-lifecycle.md` -> `create_app` hooks). A full `gc.gen2` collection traverses tracked objects outside that freeze. Retaining large dict and list graphs lengthens pauses, and promotion of surviving containers can drive more full collections. Bound retained per-Run and per-step data. Finished Runs keep a bounded settled ending (`runs.md`). Model requests share the live message dicts read-only (`chat.md`).
 
