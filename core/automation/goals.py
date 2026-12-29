@@ -501,6 +501,18 @@ class GoalService:
         status = run.status
         generation_id = run.session_generation_id
         expected_pending = run if pending_required else None
+        # An old failure can reserve this address through a storage outage.
+        # Once the latest Run's generation is known it owns its own decision.
+        pending = self._pending_decisions.get(address)
+        if (
+            pending is not None
+            and generation_id is not None
+            and pending.session_generation_id not in (None, generation_id)
+            and self._latest_runs.get(address) is run
+        ):
+            self._cancel_deferred(address)
+            if pending_required:
+                self._pending_decisions[address] = run
         try:
             await self._restarts.finish(address)
             async with self._lock(address):
@@ -510,7 +522,8 @@ class GoalService:
                 if pending_required and generation_id is not None:
                     session = await self._sessions.get_async(address)
                     if session.generation_id != generation_id:
-                        self._cancel_deferred(address)
+                        if self._pending_decisions.get(address) is run:
+                            self._cancel_deferred(address)
                         return
                 goal = await self.goal(address)
                 if self._pending_decisions.get(address) is not expected_pending:
@@ -557,9 +570,20 @@ class GoalService:
                 await self._pause(address, "stop", expected=goal, generation_id=generation_id)
             return
         if status != RunStatus.COMPLETED:
-            await self._pause(address, "run_failed", expected=goal, generation_id=generation_id)
-            return
-        if self._latest_runs.get(address) is not run:
+            if goal["status"] != "blocked":
+                await self._pause(address, "run_failed", expected=goal, generation_id=generation_id)
+                return
+            # A failure cannot pause an already blocked goal. A reply can
+            # have finished while this failure reserved the decision.
+            successor = self._latest_runs.get(address)
+            if (
+                successor is None
+                or successor.status != RunStatus.COMPLETED
+                or successor.session_generation_id != generation_id
+            ):
+                return
+            run = successor
+        elif self._latest_runs.get(address) is not run:
             return
         reply_id = self._take_reply(run)
         if goal["status"] == "blocked":
