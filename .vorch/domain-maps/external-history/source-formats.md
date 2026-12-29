@@ -30,7 +30,7 @@ In JSON transcript headers, a missing, null or empty working directory means unk
 
 An invalid Codex response item or damaged Claude Code or OpenClaw message envelope invalidates the transcript even when other turns are readable. JSON and JSONL exports require a consistent Session id across the header, messages and OpenCode parts. A file without a declared Session id uses its stem. OpenClaw's public `session_id` takes precedence over an internal row id. OpenClaw JSON arrays and objects with `messages` require the same linear path as JSONL, including the Session header's inheritance marker.
 
-Both OpenCode database layouts require their corresponding message and part tables. Parts match the exact Message and Session ids. When a part has no Session key, its Message id must be unique across the database. Conflicting part references require a complete export of the selected conversation.
+OpenCode JSON and SQLite parts must match the exact Message and Session ids. Check both `messageID` and `message_id` when present. Conflicting part references require a complete export of the selected conversation. Both database layouts require their corresponding message and part tables. When a part has no Session key, its Message id must be unique across the database.
 
 OpenClaw SQLite requires a unique event sequence within the selected path. Each active position must resolve to exactly one event.
 

@@ -356,8 +356,8 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
             continue
         if result.source == "claude-code":
             declared_id = _session_id(declared_id, row.get("sessionId"))
-            if row.get("cwd") is not None:
-                result.cwd = _working_directory(row["cwd"])
+            if cwd := _working_directory(row.get("cwd")):
+                result.cwd = cwd
             if kind == "custom-title":
                 result.title = str(row.get("customTitle") or "")
             if kind in {"user", "assistant"} and not isinstance(row.get("message"), dict):
@@ -463,8 +463,9 @@ def _opencode(result: ExternalSession, data: Any) -> None:
                 declared_id = _session_id(
                     declared_id, part.get("sessionID"), part.get("session_id")
                 )
-                owner = part.get("messageID", part.get("message_id"))
-                if owner is not None:
+                for owner in (part.get("messageID"), part.get("message_id")):
+                    if owner is None:
+                        continue
                     if message_id is not None and str(message_id) != str(owner):
                         raise _opencode_message_error()
                     message_id = owner
