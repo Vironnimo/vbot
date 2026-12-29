@@ -526,6 +526,16 @@ class ChatRunManager(_RunQueue):
                 try:
                     settlement = await item.admission.reserve_start(owner)
                 except (Exception, asyncio.CancelledError) as error:
+                    if self._closed:
+                        # The owner's shutdown can interrupt this reservation.
+                        # Leave its unstarted receipt for revalidation at restart.
+                        if not isinstance(
+                            error, (asyncio.CancelledError, RunAdmissionBlockedError)
+                        ):
+                            _LOGGER.exception(
+                                "Queue reservation failed during shutdown (item=%s)", item.item_id
+                            )
+                        return
                     reservation_error = error
                 else:
                     if settlement is None:
