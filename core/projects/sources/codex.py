@@ -271,7 +271,7 @@ def _sandbox_rules(agent: AgentProfile, fields: dict[str, Any]) -> AgentProfile:
 def _permission_profile(draft: RuleDraft, name: object, profiles: object) -> None:
     if not isinstance(name, str) or not isinstance(profiles, dict):
         raise reading.SourceError("default_permissions must name a permission profile.")
-    chain: list[dict[str, Any]] = []
+    chain: list[tuple[str, dict[str, Any]]] = []
     seen: set[str] = set()
     current: str | None = name
     builtins = {":read-only", ":workspace", "read-only", ":danger-full-access"}
@@ -280,7 +280,7 @@ def _permission_profile(draft: RuleDraft, name: object, profiles: object) -> Non
         if current in seen or not isinstance(profile, dict):
             raise reading.SourceError(f"Unknown or cyclic permission profile {current}.")
         seen.add(current)
-        chain.insert(0, profile)
+        chain.append((current, profile))
         parent = profile.get("extends")
         if parent is not None and not isinstance(parent, str):
             raise reading.SourceError("extends must name a permission profile.")
@@ -299,11 +299,11 @@ def _permission_profile(draft: RuleDraft, name: object, profiles: object) -> Non
             "default_permissions",
             f"Writes are limited to the {area} and the profile's write entries (write: {base}).",
         )
-    for profile in chain:
+    for profile_name, profile in reversed(chain):
         for key in profile:
             if key not in {"description", "extends", "filesystem"}:
                 draft.report(
-                    f"permissions.{name}.{key}",
+                    f"permissions.{profile_name}.{key}",
                     "not_supported",
                     _NETWORK_DETAIL if key == "network" else "This setting has no vBot equivalent.",
                 )
@@ -314,20 +314,24 @@ def _permission_profile(draft: RuleDraft, name: object, profiles: object) -> Non
             if path == ":workspace_roots" and isinstance(access, dict):
                 for sub, nested in access.items():
                     target = "{workdir}" if sub == "." else "{workdir}/" + sub.removeprefix("./")
-                    _filesystem_entry(draft, f"{name}.filesystem.{path}.{sub}", target, nested)
+                    _filesystem_entry(
+                        draft, f"{profile_name}.filesystem.{path}.{sub}", target, nested
+                    )
             elif path.startswith(":") or path == "glob_scan_max_depth":
                 if path != "glob_scan_max_depth":
                     draft.report(
-                        f"permissions.{name}.filesystem.{path}",
+                        f"permissions.{profile_name}.filesystem.{path}",
                         "not_supported",
                         "Not translated: vBot has no such folder set.",
                     )
             elif isinstance(access, dict):
                 for sub, nested in access.items():
                     target = path.rstrip("/") + ("" if sub == "." else "/" + sub)
-                    _filesystem_entry(draft, f"{name}.filesystem.{path}.{sub}", target, nested)
+                    _filesystem_entry(
+                        draft, f"{profile_name}.filesystem.{path}.{sub}", target, nested
+                    )
             else:
-                _filesystem_entry(draft, f"{name}.filesystem.{path}", path, access)
+                _filesystem_entry(draft, f"{profile_name}.filesystem.{path}", path, access)
 
 
 def _filesystem_entry(draft: RuleDraft, setting: str, path: str, access: object) -> None:
