@@ -918,7 +918,7 @@ export function createChatController({
     getSessionChangeStats: (...args) =>
       operations.getSessionChangeStats(...args),
     getSessionUsage: (...args) => operations.getSessionUsage(...args),
-    getSubAgentTree: (...args) => operations.getSubAgentTree(...args),
+    getSubAgentTree: childTasks.getSubAgentTree,
     listSessions: (...args) => operations.listSessions(...args),
     loadAdoptedSelectionHistory,
     prepareLinkedHistory: history.prepareLinkedHistory,
