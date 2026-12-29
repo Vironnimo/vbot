@@ -16,6 +16,7 @@
   } from '$lib/tokenUsageTooltip.js';
   import Button from '../ui/Button.svelte';
   import DataTable from '../ui/DataTable.svelte';
+  import ContextOutputSpeed from './ContextOutputSpeed.svelte';
   import ContextProviderUsage from './ContextProviderUsage.svelte';
 
   let {
@@ -28,6 +29,8 @@
     // The Session's effective Compaction Policy (null while unknown).
     compactionPolicy = null,
     showFigures = false,
+    outputSpeed = null,
+    outputLatency = null,
     // The Compaction action; without one the card has no footer.
     onForceCompaction = null,
     compactionState = 'unavailable',
@@ -183,6 +186,7 @@
       {#if providerLimits}
         <ContextProviderUsage provider={providerLimits} {open} />
       {/if}
+      <ContextOutputSpeed speed={outputSpeed} latency={outputLatency} />
       {#if card.rows.length}
         <div class="context-card__breakdown">
           <DataTable
@@ -212,8 +216,8 @@
 {/if}
 
 <style>
-  /* The host places the ring (the composer: bottom-right of the input box,
-     composer.css); the ring itself only lines up its trigger. */
+  /* The host places the ring (the composer: at the end of its footer row, or
+     in the input box without one, composer.css); the ring itself only lines up its trigger. */
   .context-ring {
     display: inline-flex;
     flex-shrink: 0;

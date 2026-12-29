@@ -7,8 +7,6 @@
   import Banner from './ui/Banner.svelte';
   import Button from './ui/Button.svelte';
   import CopyButton from './ui/CopyButton.svelte';
-  import ContextMenu from './ui/ContextMenu.svelte';
-  import { contextMenuAnchor } from './ui/contextMenu.js';
   import { t } from '$lib/i18n.js';
   import { getContext, onDestroy, tick, untrack } from 'svelte';
   import { flushComposerMemory } from '$lib/composerMemory.js';
@@ -43,10 +41,12 @@
     usage = null,
     sessionUsage = null,
     runUsage = null,
+    // The Session's last measured streaming rate and first-token latency.
+    outputSpeed = null,
+    outputLatency = null,
     draftKey: sharedDraftKey = '',
-    placeholder = captures
-      ? t('chat.ownedMessagePlaceholder')
-      : t('chat.composerPlaceholder'),
+    // The text of an empty field; by default it names the pickers.
+    placeholder = captures ? t('chat.ownedMessagePlaceholder') : '',
     widgetSessionKey = null,
     historyKey: sharedHistoryKey = '',
     focusRequest = 0,
@@ -70,7 +70,8 @@
     // Opens the Secret form; a bare `/secret` calls it instead of sending.
     onOpenSecretForm = null,
     uiContext = {},
-    // A row under the input box (the Session settings pickers).
+    // A row under the input box (the Session settings pickers). It places
+    // the context ring; without a footer the ring sits in the box.
     footer,
   } = $props();
   // An Ephemeral Session keeps using the popup's private draft after the
@@ -202,38 +203,15 @@
     refreshMovedDraft: input.refreshMovedDraft,
   });
 
-  // While a Run is active, Stop cancels it and its menu offers Stop all; once
-  // only background work runs, Stop all stands alone. The menu closes with
-  // the Run, since it renders inside the Run's Stop control.
-  let stopMenu = $state(null);
-
-  function openStopMenu(event) {
-    stopMenu = {
-      ...contextMenuAnchor(event),
-      label: t('chat.stopOptions'),
-      items: [
-        {
-          id: 'stop-run',
-          label: t('chat.cancelRun'),
-          group: 'run',
-          disabled: cancelling,
-          hint: cancelling ? t('cancel.cancelling') : '',
-          onSelect: onCancelRun,
-        },
-        {
-          id: 'stop-all',
-          label: t('chat.stopAll'),
-          group: 'all',
-          danger: true,
-          disabled: stoppingAll,
-          onSelect: onStopAll,
-        },
-      ],
-    };
-  }
-
+  // A phone's field is too narrow for the full sentence.
+  const pickerPlaceholder = $derived(
+    input.width > 0 && input.width < 220
+      ? t('chat.composerPlaceholderShort')
+      : t('chat.composerPlaceholder'),
+  );
   // Why Send is unavailable right now. A disabled composer (no Agent, History
   // loading) explains itself, so it gives no reason here.
+  const hasContent = $derived(Boolean(input.content.trim()) || hasAttachments);
   let sendDisabledReason = $derived(
     disabled
       ? ''
@@ -243,7 +221,7 @@
           ? t('chat.sendUnavailableUploading')
           : media.voiceBusy || media.isRecording || media.retryRecording
             ? t('chat.sendUnavailableVoice')
-            : !input.content.trim() && !hasAttachments
+            : !hasContent
               ? t('chat.sendUnavailableEmpty')
               : '',
   );
@@ -402,6 +380,8 @@
     {onForceCompaction}
     {compactionState}
     {compactionSubmitting}
+    {outputSpeed}
+    {outputLatency}
     {disabled}
   />
 {/snippet}
@@ -444,58 +424,35 @@
 
 {#snippet stopContribution()}
   {#if isRunning}
-    <!-- Run-level cancel lives next to Send: while a run is active both
-             actions coexist — Send queues, the stop button cancels. It is
-             deliberately independent of the composer `disabled` state so a
-             run stays cancellable even while the input is locked. Its menu
-             button offers Stop all, which also ends the Session's background
-             commands, terminals and Sub-Agents. -->
-    <span class="composer-stop composer-stop-group">
-      <Button
-        variant="danger"
-        icon
-        class="composer-stop-run"
-        disabled={cancelling}
-        disabledReason={cancelling ? t('cancel.cancelling') : ''}
-        ariaLabel={cancelling ? t('cancel.cancelling') : t('chat.cancelRun')}
-        tooltip={{
-          title: t('chat.cancelRun'),
-          text: t('chat.cancelRunHint'),
-        }}
-        onClick={onCancelRun}
-      >
-        <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
-          <rect
-            x="3.5"
-            y="3.5"
-            width="7"
-            height="7"
-            rx="1"
-            fill="currentColor"
-            stroke="none"
-          />
-        </svg>
-      </Button>
-      <Button
-        variant="danger"
-        icon
-        class="composer-stop-menu"
-        loading={stoppingAll}
-        ariaLabel={t('chat.stopOptions')}
-        tooltip={{
-          title: t('chat.stopOptions'),
-          text: t('chat.stopOptionsHint'),
-        }}
-        aria-haspopup="menu"
-        aria-expanded={stopMenu !== null}
-        onClick={openStopMenu}
-      >
-        <svg viewBox="0 0 10 14" width="9" height="13" aria-hidden="true">
-          <path d="M2 5.5 5 8.5l3-3" />
-        </svg>
-      </Button>
-    </span>
-    <ContextMenu menu={stopMenu} onClose={() => (stopMenu = null)} />
+    <!-- Run-level cancel stays offered for the whole Run, also beside Send,
+         which queues. It is deliberately independent of the composer
+         `disabled` state so a Run stays cancellable even while the input is
+         locked. Once the Run ended, work it left behind offers Stop all. -->
+    <Button
+      variant="danger"
+      icon
+      class="composer-stop composer-stop-run"
+      disabled={cancelling}
+      disabledReason={cancelling ? t('cancel.cancelling') : ''}
+      ariaLabel={cancelling ? t('cancel.cancelling') : t('chat.cancelRun')}
+      tooltip={{
+        title: t('chat.cancelRun'),
+        text: t('chat.cancelRunHint'),
+      }}
+      onClick={onCancelRun}
+    >
+      <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
+        <rect
+          x="3.5"
+          y="3.5"
+          width="7"
+          height="7"
+          rx="1"
+          fill="currentColor"
+          stroke="none"
+        />
+      </svg>
+    </Button>
   {:else if backgroundWorkRunning}
     <Button
       variant="danger"
@@ -532,21 +489,25 @@
 {/snippet}
 
 {#snippet sendContribution()}
-  <Button
-    type="submit"
-    variant="primary"
-    icon
-    disabled={disabled || Boolean(sendDisabledReason)}
-    disabledReason={sendDisabledReason}
-    ariaLabel={queuesMessage ? t('chat.queueMessage') : t('chat.sendMessage')}
-    tooltip={queuesMessage
-      ? { title: t('chat.queueMessage'), text: t('chat.queueMessageHint') }
-      : { title: t('chat.sendMessage'), text: t('chat.sendMessageHint') }}
-  >
-    <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
-      <path d="M12 7L2 2l2 5-2 5 10-5z" fill="currentColor" stroke="none" />
-    </svg>
-  </Button>
+  <!-- While a stop control is offered, Send joins it only with something to
+       send; otherwise its idle place stays, so the row does not shift. -->
+  {#if hasContent || !(isRunning || backgroundWorkRunning)}
+    <Button
+      type="submit"
+      variant="primary"
+      icon
+      disabled={disabled || Boolean(sendDisabledReason)}
+      disabledReason={sendDisabledReason}
+      ariaLabel={queuesMessage ? t('chat.queueMessage') : t('chat.sendMessage')}
+      tooltip={queuesMessage
+        ? { title: t('chat.queueMessage'), text: t('chat.queueMessageHint') }
+        : { title: t('chat.sendMessage'), text: t('chat.sendMessageHint') }}
+    >
+      <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
+        <path d="M12 7L2 2l2 5-2 5 10-5z" fill="currentColor" stroke="none" />
+      </svg>
+    </Button>
+  {/if}
 {/snippet}
 
 {#if submission.displacedFailure}
@@ -681,21 +642,25 @@
         onpaste={media.handlePaste}
         onclick={input.handleSelection}
         onkeyup={input.handleSelection}
-        placeholder={media.voiceBusy ? media.voiceStatus : placeholder}
+        placeholder={media.voiceBusy
+          ? media.voiceStatus
+          : placeholder || pickerPlaceholder}
         rows="1"></textarea>
     </div>
     <ContributionSurface
       surface="chat.composer.context"
       context={contributionContext}
       commands={contributionCommands}
-      builtins={[
-        {
-          id: 'core:composer.usage',
-          title: t('chat.contextRingLabel'),
-          order: 10,
-          render: usageContribution,
-        },
-      ]}
+      builtins={footer
+        ? []
+        : [
+            {
+              id: 'core:composer.usage',
+              title: t('chat.contextRingLabel'),
+              order: 10,
+              render: usageContribution,
+            },
+          ]}
     />
     <div class="input-btns">
       <ContributionSurface
@@ -839,6 +804,7 @@
   {#if footer}
     <div class="composer-footer">
       {@render footer({
+        usage: usageContribution,
         context: contributionContext,
         commands: contributionCommands,
       })}

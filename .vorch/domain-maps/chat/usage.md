@@ -40,7 +40,7 @@ A completed Chat step measures received streaming output in `core/chat/_output_s
 
 A native decode measurement belongs to `speed.provider`. It carries the Provider's rate and, when the Provider supplies its decode duration, the corresponding `window_ms` and token count derived from rate times seconds. A native rate alone can be displayed. Statistics needs the native window to aggregate it. Wire evidence and units are in `providers/request-policy.md` under Usage normalization.
 
-`core.chat.output_measurements` projects a step's valid measurements with its Model and Assistant message id. The Session footer keeps the latest streaming rate until another step supplies one, including across requests, cancellations and reloads. Before the first measured rate, the footer shows the latest available TTFT. The tooltip describes the displayed sample. Historical full-request throughput stays separately available in Statistics (`statistics/report-sections.md` under Output measurements).
+`core.chat.output_measurements` projects a step's valid measurements with its Model and Assistant message id. The WebUI's context card keeps the latest streaming rate until another step supplies one, including across requests, cancellations and reloads. Before the first measured rate, it shows the latest available TTFT. Historical full-request throughput stays separately available in Statistics (`statistics/report-sections.md` under Output measurements).
 
 ## Per-call costs
 

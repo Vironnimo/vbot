@@ -196,12 +196,14 @@ describe('SessionPermissionsBadge', () => {
     const choice = (value) =>
       document.querySelector(`[data-access-choice="${value}"]`);
     const lockText = () =>
-      document.querySelector('[data-session-access-label]').textContent.trim();
+      document
+        .querySelector('[data-session-permissions]')
+        .getAttribute('aria-label');
     // The default names the profile the Agent uses, and so does the lock.
     expect(choice('profile:Reviewer').getAttribute('aria-checked')).toBe(
       'true',
     );
-    expect(lockText()).toBe('Reviewer');
+    expect(lockText()).toContain('Reviewer');
 
     choice('profile:restricted').click();
     await settle();
@@ -209,7 +211,7 @@ describe('SessionPermissionsBadge', () => {
     expect(choice('profile:restricted').getAttribute('aria-checked')).toBe(
       'true',
     );
-    expect(lockText()).toBe(t('permissions.profile.restricted'));
+    expect(lockText()).toContain(t('permissions.profile.restricted'));
 
     // Full access also removes the stored inherited limits: it asks first.
     choice('profile:full_access').click();
@@ -284,7 +286,9 @@ describe('SessionPermissionsBadge', () => {
 
     const lock = document.querySelector('[data-session-permissions]');
     expect(lock.getAttribute('data-session-permissions')).toBe('full');
-    expect(lock.textContent.trim()).toBe(t('permissions.preset.full_access'));
+    expect(lock.getAttribute('aria-label')).toContain(
+      t('permissions.preset.full_access'),
+    );
     const choice = document.querySelector(
       '[data-access-choice="profile:restricted"]',
     );
@@ -406,7 +410,8 @@ describe('SessionPermissionsBadge', () => {
     expect(lock.getAttribute('aria-label')).toContain(
       t('permissions.session.badge'),
     );
-    expect(lock.textContent.trim()).toBe(t('permissions.session.badge'));
+    // The row shows the lock alone; its name is in the label and the card.
+    expect(lock.textContent.trim()).toBe('');
     expect(clearButton()).toBeUndefined();
   });
 });

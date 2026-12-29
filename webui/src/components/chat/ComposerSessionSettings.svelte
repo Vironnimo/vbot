@@ -13,11 +13,9 @@
   //   the row names the Model by its catalog name, the tooltip by its id.
   // - Thinking effort: a level the effective Model offers, the Agent's own
   //   marked; hidden for a Model without reasoning.
-  // - Output speed: keep the last measured rate across requests. Until the
-  //   first rate, show the latest first-token latency. The tooltip describes
-  //   the same sample as the row.
-  // - More menu: rarely needed Session settings, so they do not crowd the
-  //   row; its dot says one of them differs from the default.
+  // - Computer: only where another computer can be chosen or already is; it
+  //   names a default other than the server, its dot says more are allowed.
+  // - Context ring: placed at the row's end for the composer.
   import { createComposerProject } from './composerProject.svelte.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
   import ContributionSurface from '../extensions/ContributionSurface.svelte';
@@ -27,14 +25,14 @@
     inheritedEffortForReasoning,
     reasoningForModelValue,
   } from '$lib/agentForm.js';
-  import { activeLocaleTag, t } from '$lib/i18n.js';
+  import { t } from '$lib/i18n.js';
   import {
     modelEffortMap,
     modelSupportsFastMode,
     modelSelectionParts,
   } from '$lib/modelSelection.js';
-  import { formatDurationMs } from '$lib/chatTimelinePresentation/time.js';
   import {
+    computersWithSelection,
     executionLabel,
     executionLeavesServer,
     useComputers,
@@ -46,8 +44,6 @@
   import Banner from '../ui/Banner.svelte';
   import Modal from '../ui/Modal.svelte';
   import SshDirectoryFields from '../ui/SshDirectoryFields.svelte';
-  import ContextMenu from '../ui/ContextMenu.svelte';
-  import { contextMenuAnchor } from '../ui/contextMenu.js';
   import SaveStatus from '../ui/SaveStatus.svelte';
   import SessionPermissionsBadge from '../permissions/SessionPermissionsBadge.svelte';
   import SessionComputerSettings from './SessionComputerSettings.svelte';
@@ -59,8 +55,8 @@
     active = true,
     uiContext = {},
     commands = {},
-    outputSpeed = null,
-    outputLatency = null,
+    // Renders the composer's context ring.
+    usage = null,
     projects = [],
     // Until the Project list is read, a Project missing from it is unknown.
     projectsLoaded = false,
@@ -165,102 +161,6 @@
     placement: 'top',
   });
 
-  // --- Output speed ----------------------------------------------------
-
-  let speedLabel = $derived.by(() => {
-    const rate = outputSpeed?.output_tokens_per_second;
-    if (
-      outputSpeed?.basis !== 'streaming' ||
-      !Number.isFinite(rate) ||
-      rate <= 0
-    )
-      return '';
-    const label = t('chat.sessionSettings.speedValue', {
-      rate: new Intl.NumberFormat(activeLocaleTag(), {
-        maximumFractionDigits: rate < 10 ? 1 : 0,
-        minimumFractionDigits: rate < 10 ? 1 : 0,
-      }).format(rate),
-    });
-    return outputSpeed.estimated
-      ? t('chat.sessionSettings.approximateValue', { value: label })
-      : label;
-  });
-  let latencyLabel = $derived(
-    Number.isFinite(outputLatency?.first_token_ms)
-      ? t('chat.sessionSettings.latencyValue', {
-          duration: formatDurationMs(outputLatency.first_token_ms),
-        })
-      : '',
-  );
-  let measureLabel = $derived(speedLabel || latencyLabel);
-
-  let measureTooltip = $derived.by(() => {
-    if (!measureLabel) return null;
-    const rows = [];
-    const speed = speedLabel ? outputSpeed : null;
-    const sample = speed ?? outputLatency;
-    if (sample.model) {
-      rows.push({
-        label: t('chat.sessionSettings.model'),
-        value: sample.model,
-      });
-    }
-    if (speed) {
-      const rate = speed.output_tokens_per_second.toLocaleString(
-        activeLocaleTag(),
-        {
-          minimumFractionDigits: 1,
-          maximumFractionDigits: 1,
-        },
-      );
-      rows.push({
-        label: t('chat.sessionSettings.speedRate'),
-        value: speed.estimated
-          ? t('chat.sessionSettings.approximateValue', { value: rate })
-          : rate,
-      });
-    }
-    const provider = sample.provider;
-    if (Number.isFinite(provider?.output_tokens_per_second)) {
-      rows.push({
-        label: t('chat.sessionSettings.providerSpeed'),
-        value: t('chat.sessionSettings.speedValue', {
-          rate: provider.output_tokens_per_second.toLocaleString(
-            activeLocaleTag(),
-            { maximumFractionDigits: 1 },
-          ),
-        }),
-      });
-    }
-    if (Number.isFinite(sample.first_token_ms)) {
-      rows.push({
-        label: t('chat.sessionSettings.firstToken'),
-        value: formatDurationMs(sample.first_token_ms),
-      });
-    }
-    if (Number.isFinite(speed?.tokens) && Number.isFinite(speed.window_ms)) {
-      const count = speed.tokens.toLocaleString(activeLocaleTag());
-      const tokens = speed.estimated
-        ? t('chat.sessionSettings.approximateValue', { value: count })
-        : count;
-      const seconds = (speed.window_ms / 1000).toLocaleString(
-        activeLocaleTag(),
-        {
-          maximumFractionDigits: speed.window_ms >= 10000 ? 0 : 3,
-        },
-      );
-      rows.push({
-        label: t('chat.sessionSettings.speedSample'),
-        value: t('chat.sessionSettings.speedSampleValue', { tokens, seconds }),
-      });
-    }
-    return {
-      title: t('chat.sessionSettings.lastMeasurement'),
-      rows,
-      placement: 'top',
-    };
-  });
-
   // --- Thinking effort -------------------------------------------------
 
   let effectiveModel = $derived(view.model || view.defaultModel);
@@ -313,49 +213,36 @@
       : level;
   }
 
-  // --- More menu -------------------------------------------------------
+  // --- Computer --------------------------------------------------------
 
   const computers = useComputers();
-  let moreMenu = $state.raw(null);
   let computersOpen = $state(false);
-  let computerLabel = $derived(
-    executionLabel(view.execution, computers?.computers ?? []),
-  );
   const sshSelected = $derived(
     project.remote || view.execution?.computer_id?.startsWith('ssh_'),
   );
-  let moreChanged = $derived(
-    !sshSelected && executionLeavesServer(view.execution),
+  const leavesServer = $derived(executionLeavesServer(view.execution));
+  // With only the server there is nothing to choose. A remote directory
+  // already names its host in the Project picker.
+  const computerVisible = $derived(
+    !sshSelected &&
+      (leavesServer ||
+        computersWithSelection(computers?.computers ?? []).length > 1),
   );
-  let moreTooltip = $derived({
-    title: t('chat.sessionSettings.more'),
-    text: sshSelected
-      ? project.remoteLabel || t('computers.sshDirectory')
-      : moreChanged
-        ? computerLabel
-        : '',
+  const computerLabel = $derived(
+    executionLabel(view.execution, computers?.computers ?? []),
+  );
+  const computerNamed = $derived(
+    leavesServer && view.execution.computer_id !== 'server',
+  );
+  const computerTooltip = $derived({
+    title: t('computers.sessionTitle'),
+    text: computerLabel,
     placement: 'top',
   });
 
-  function openMoreMenu(event) {
-    moreMenu = {
-      ...contextMenuAnchor(event),
-      label: t('chat.sessionSettings.more'),
-      items: [
-        {
-          id: 'computers',
-          label: t('computers.label'),
-          hint: sshSelected
-            ? project.remoteLabel || t('computers.sshDirectory')
-            : computerLabel,
-          disabled: sshSelected,
-          onSelect: () => {
-            computersOpen = true;
-            void computers?.refresh();
-          },
-        },
-      ],
-    };
+  function openComputers() {
+    computersOpen = true;
+    void computers?.refresh();
   }
   const contributionContext = $derived({
     ...uiContext,
@@ -453,60 +340,28 @@
   {/key}
 {/snippet}
 
-{#snippet moreContribution()}
-  <Button
-    variant="tertiary"
-    icon
-    class="session-settings__more"
-    ariaLabel={t('chat.sessionSettings.more')}
-    tooltip={moreTooltip}
-    aria-haspopup="menu"
-    aria-expanded={moreMenu !== null}
-    onClick={openMoreMenu}
-  >
-    <svg
-      viewBox="0 0 16 16"
-      width="14"
-      height="14"
-      fill="currentColor"
-      aria-hidden="true"
+{#snippet computersContribution()}
+  {#if computerVisible}
+    <button
+      type="button"
+      class="session-settings__computer"
+      class:session-settings__computer--named={computerNamed}
+      aria-label={`${t('computers.sessionTitle')}: ${computerLabel}`}
+      aria-haspopup="dialog"
+      use:tooltip={computerTooltip}
+      onclick={openComputers}
     >
-      <circle cx="3.5" cy="8" r="1.25" />
-      <circle cx="8" cy="8" r="1.25" />
-      <circle cx="12.5" cy="8" r="1.25" />
-    </svg>
-    {#if moreChanged}
-      <span class="session-settings__more-dot" data-more-changed></span>
-    {/if}
-  </Button>
-{/snippet}
-
-{#snippet performanceContribution()}
-  {#if measureLabel}
-    <span class="session-settings__field session-settings__field--icon">
-      <svg
-        class="session-settings__icon"
-        viewBox="0 0 16 16"
-        width="13"
-        height="13"
-        aria-hidden="true"
-      >
-        <path d="M2.5 11.5a5.5 5.5 0 1 1 11 0" />
-        <path d="M8 11.5l2.5-3.5" />
+      <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+        <rect x="2" y="3" width="12" height="8" rx="1" />
+        <path d="M6 13.5h4M8 11v2.5" />
       </svg>
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex (The measurement details are keyboard-accessible.) -->
-      <span
-        class="session-settings__value session-settings__value--speed"
-        role="group"
-        tabindex="0"
-        aria-label={speedLabel
-          ? t('chat.sessionSettings.speed')
-          : t('chat.sessionSettings.latency')}
-        use:tooltip={measureTooltip}
-      >
-        <span class="session-settings__value-label">{measureLabel}</span>
-      </span>
-    </span>
+      {#if computerNamed}
+        <span class="session-settings__value-label">{computerLabel}</span>
+      {:else if leavesServer}
+        <span class="session-settings__computer-dot" data-computers-changed
+        ></span>
+      {/if}
+    </button>
   {/if}
 {/snippet}
 
@@ -615,16 +470,10 @@
           render: permissionsContribution,
         },
         {
-          id: 'core:session-settings.more',
-          title: t('chat.sessionSettings.more'),
+          id: 'core:session-settings.computers',
+          title: t('computers.label'),
           order: 40,
-          render: moreContribution,
-        },
-        {
-          id: 'core:session-settings.performance',
-          title: t('chat.sessionSettings.speed'),
-          order: 50,
-          render: performanceContribution,
+          render: computersContribution,
         },
       ]}
     />
@@ -659,6 +508,16 @@
           order: 40,
           render: effortContribution,
         },
+        ...(usage
+          ? [
+              {
+                id: 'core:composer.usage',
+                title: t('chat.contextRingLabel'),
+                order: 50,
+                render: usage,
+              },
+            ]
+          : []),
       ]}
     />
   </div>
@@ -668,8 +527,6 @@
     {commands}
   />
 </div>
-
-<ContextMenu menu={moreMenu} onClose={() => (moreMenu = null)} />
 
 {#if project.editor}
   {@const editor = project.editor}
@@ -752,18 +609,44 @@
     margin-left: auto;
   }
 
-  .session-settings__start
-    :global(.btn-tertiary.btn-icon.session-settings__more) {
+  .session-settings__computer {
     position: relative;
-    flex-shrink: 0;
-    width: 26px;
-    height: 26px;
+    display: inline-flex;
     min-width: 26px;
-    min-height: 26px;
-    padding: 0;
+    height: 26px;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 0 6px;
+    border: 1px solid transparent;
+    border-radius: var(--r-md);
+    color: var(--text-lo);
+    background: transparent;
+    font-size: var(--fs-label-sm);
+    cursor: pointer;
+  }
+  .session-settings__computer--named {
+    max-width: 180px;
+    color: var(--text-hi);
+  }
+  .session-settings__computer svg {
+    flex-shrink: 0;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.3;
+  }
+  .session-settings__computer:hover {
+    color: var(--text-hi);
+    background: var(--surface-3);
+  }
+  .session-settings__computer:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
-  .session-settings__more-dot {
+  .session-settings__computer-dot {
     position: absolute;
     top: 3px;
     right: 3px;
@@ -914,10 +797,6 @@
     max-width: 240px;
     align-items: center;
     cursor: default;
-  }
-
-  .session-settings__value--speed {
-    font-variant-numeric: tabular-nums;
   }
 
   .session-settings__value-label {

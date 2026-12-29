@@ -1172,33 +1172,36 @@ describe('ChatView Runs', () => {
       [0, 'chat.stopAllNothing'],
       [3, 'chat.stopAllDone'],
     ])(
-      'stops all work of the Session from the Stop menu and reports %i stopped',
+      'offers only Stop during a Run, then Stop all for work left behind, and reports %i stopped',
       async (stopped, notice) => {
         const fallback = createChatRpcMock({
           streamResponse: runningRun('run-parent'),
         });
-        rpcMock.mockImplementation(async (method, params) =>
-          method === 'chat.stop_all'
-            ? { ok: true, stopped }
-            : fallback(method, params),
-        );
+        rpcMock.mockImplementation(async (method, params) => {
+          if (method === 'chat.stop_all') return { ok: true, stopped };
+          if (method === 'chat.work')
+            return { run_active: false, background_work_running: true };
+          return fallback(method, params);
+        });
         await chat.mountChat(alphaProps(), { ready: null });
-        await startRun('run-parent', 'Start a long run');
-        await waitForCondition(() =>
-          Boolean(labelledButton(t('chat.stopOptions'))),
-        );
+        const source = await startRun('run-parent', 'Start a long run');
+        await waitForCondition(() => Boolean(findCancelRunButton()));
+        expect(labelledButton(t('chat.stopAll'))).toBeNull();
+        // The empty field has nothing to send, so only Stop is offered.
+        expect(document.querySelector('button[type="submit"]')).toBeNull();
 
-        labelledButton(t('chat.stopOptions')).click();
-        flushSync();
-        Array.from(document.querySelectorAll('[role="menuitem"]'))
-          .find((item) => item.textContent.includes(t('chat.stopAll')))
-          .click();
+        findCancelRunButton().click();
+        await waitForCondition(() => cancelRunMock.mock.calls.length === 1);
+        source.emit('run_cancelled', { run_id: 'run-parent' });
+        await waitForCondition(() =>
+          Boolean(labelledButton(t('chat.stopAll'))),
+        );
+        labelledButton(t('chat.stopAll')).click();
 
         await waitForCondition(() => toastText() === t(notice));
         expect(rpcCalls('chat.stop_all')).toEqual([
           { agent_id: 'alpha', session_id: 'session-1' },
         ]);
-        expect(cancelRunMock).not.toHaveBeenCalled();
       },
     );
 

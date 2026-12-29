@@ -130,6 +130,29 @@
   </svg>
 {/snippet}
 
+{#snippet settingsFooter(composerParts)}
+  {#if sessionSettings.view}
+    <ComposerSessionSettings
+      bind:this={input.settingsControl}
+      {active}
+      uiContext={composerParts.context}
+      commands={composerParts.commands}
+      usage={composerParts.usage}
+      view={sessionSettings.view}
+      {projects}
+      {projectsLoaded}
+      onSelectProject={sessionSettings.selectProject}
+      onSelectSshDirectory={sessionSettings.selectSshDirectory}
+      onSelectAgent={moveDraftToAgent}
+      onSelectModel={sessionSettings.selectModel}
+      onSelectFastMode={sessionSettings.selectFastMode}
+      onSelectThinkingEffort={sessionSettings.selectThinkingEffort}
+      onSelectExecution={sessionSettings.selectExecution}
+      onModelPickerOpenChange={sessionSettings.setModelPickerOpen}
+    />
+  {/if}
+{/snippet}
+
 <div class="chat-view__footer-stack">
   {#if chatState.historyError || chatState.actionError || chatState.commandsError || session?.actionError || session?.queueSyncError || session?.streamError}
     <div class="chat-view__composer-feedback" aria-live="polite">
@@ -348,6 +371,8 @@
           usage={session?.usage}
           sessionUsage={session?.sessionUsage}
           runUsage={session?.runUsage}
+          outputSpeed={session?.outputSpeed}
+          outputLatency={session?.outputLatency}
           {getUIContext}
           onPreviewMessage={actions.previewMessage}
           onSendMessage={input.sendMessage}
@@ -361,31 +386,10 @@
           onOpenSecretForm={input.sendMessage && !input.ownedInput
             ? input.openSecretForm
             : null}
-        >
-          {#snippet footer(contributions)}
-            {#if !boundSession && !input.ownedInput && sessionSettings.view}
-              <ComposerSessionSettings
-                bind:this={input.settingsControl}
-                {active}
-                uiContext={contributions.context}
-                commands={contributions.commands}
-                view={sessionSettings.view}
-                outputSpeed={session?.outputSpeed}
-                outputLatency={session?.outputLatency}
-                {projects}
-                {projectsLoaded}
-                onSelectProject={sessionSettings.selectProject}
-                onSelectSshDirectory={sessionSettings.selectSshDirectory}
-                onSelectAgent={moveDraftToAgent}
-                onSelectModel={sessionSettings.selectModel}
-                onSelectFastMode={sessionSettings.selectFastMode}
-                onSelectThinkingEffort={sessionSettings.selectThinkingEffort}
-                onSelectExecution={sessionSettings.selectExecution}
-                onModelPickerOpenChange={sessionSettings.setModelPickerOpen}
-              />
-            {/if}
-          {/snippet}
-        </ChatComposer>
+          footer={!boundSession && !input.ownedInput
+            ? settingsFooter
+            : undefined}
+        />
       {:else}
         <Banner appearance="compact" class="chat-view__footer-banner">
           <p>
