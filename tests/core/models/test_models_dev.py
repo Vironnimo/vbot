@@ -374,6 +374,13 @@ async def test_fetch_catalog_reads_the_public_endpoint() -> None:
     "response",
     [
         pytest.param(httpx.Response(200, content=b"<html>Outage</html>"), id="html"),
+        pytest.param(httpx.Response(307, json=_raw_catalog()), id="redirect"),
+        pytest.param(
+            httpx.Response(
+                200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(b"broken")
+            ),
+            id="corrupt-compression",
+        ),
         pytest.param(httpx.Response(200, json={"models": {"x/y": {}}}), id="missing-providers"),
         pytest.param(
             httpx.Response(

@@ -203,6 +203,10 @@ def _settle_task_types(
     if not isinstance(capabilities, dict) or "task_types" not in capabilities:
         return
     stored = _string_tuple(capabilities, "task_types")
+    if not stored:
+        # Let Capabilities derive the complete set. Adding just the input tasks
+        # here would suppress Chat and every output task for multimodal Models.
+        return
     final_modalities = _record_modalities(capabilities)
     tasks = (set(stored) - INPUT_TASK_TYPES) | (
         set(derive_model_task_types(*final_modalities)) & INPUT_TASK_TYPES

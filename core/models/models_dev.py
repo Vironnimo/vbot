@@ -471,6 +471,8 @@ async def fetch_catalog(
                 response = await active.get(url)
             except httpx.TransportError as exc:
                 raise wrap_network_error(exc) from transport_error_cause(exc)
+            except httpx.DecodingError as exc:
+                raise ModelsDevError("Could not decode the models.dev catalog response") from exc
             if response.status_code >= 400:
                 body = response.text
                 detail = (
@@ -482,6 +484,8 @@ async def fetch_catalog(
                     detail=detail,
                     response_headers=response.headers,
                 )
+            elif not response.is_success:
+                raise ModelsDevError(f"Unexpected models.dev HTTP status {response.status_code}")
             try:
                 payload = response.json()
             except (RecursionError, ValueError) as exc:

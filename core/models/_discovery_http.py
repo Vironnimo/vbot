@@ -171,6 +171,8 @@ async def _request_json_payload(
                     idempotent=idempotent,
                     response_headers=response.headers,
                 )
+            elif not response.is_success:
+                raise ValueError(f"Unexpected catalog HTTP status {response.status_code}")
             try:
                 return response.json()
             except RecursionError as exc:

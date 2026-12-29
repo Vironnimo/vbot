@@ -14,6 +14,7 @@ from core.models.database import read_provider_catalog
 from core.models.models import (
     Model,
     ReasoningCapabilities,
+    derive_model_task_types,
     narrow_chat_input_tasks,
 )
 from core.models.models_dev import (
@@ -190,6 +191,13 @@ def _settle_sparse_capabilities(
         for key, value in prior.items():
             if key not in explicit and caps.get(key) == defaults.get(key):
                 caps[key] = copy.deepcopy(value)
+        if "task_types" in reported:
+            # A compatible listing can report just one direction. Keep routes
+            # confirmed by either listing when the settled modalities still
+            # support them. Public enrichment alone cannot add a task endpoint.
+            offered = set(caps["task_types"]).union(prior.get("task_types", ()))
+            tasks = derive_model_task_types(*_record_modalities(caps))
+            caps["task_types"] = [task for task in tasks if task in offered]
 
 
 def _carry_forward_enrichment(

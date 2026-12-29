@@ -202,6 +202,7 @@ async def test_partial_compatible_refresh_updates_only_reported_facts(
         supports_json_mode=True,
         supports_tools=False,
         input_modalities=["text", "image"],
+        output_modalities=["text", "image"],
     )
     model = await refresh(description="Chat", display_hint="new", context_length=8192)
     assert model.context_window == 8192
@@ -209,6 +210,11 @@ async def test_partial_compatible_refresh_updates_only_reported_facts(
     assert model.capabilities.json_mode is True
     assert model.capabilities.tools is False
     assert model.capabilities.vision is True
+
+    model = await refresh(input_modalities=["text", "image", "video"])
+    assert model.capabilities.output_modalities == ("text", "image")
+    assert "image_generation" in model.capabilities.task_types
+    assert "video_understanding" in model.capabilities.task_types
 
     public = {
         "reasoning": False,
@@ -231,6 +237,8 @@ async def test_partial_compatible_refresh_updates_only_reported_facts(
     assert model.capabilities.input_modalities == ("text",)
     assert model.capabilities.output_modalities == ("text",)
     assert model.capabilities.vision is False
+    assert "image_generation" not in model.capabilities.task_types
+    assert "video_understanding" not in model.capabilities.task_types
 
 
 _STUB_MODELS = {
@@ -368,6 +376,7 @@ async def test_normalized_models_round_trip_through_the_written_catalog(
             id="json-depth",
         ),
         pytest.param("openai_compatible", httpx.Response(200, json={"items": []}), 1, id="no-list"),
+        pytest.param("openai_compatible", httpx.Response(307, json={"data": []}), 1, id="redirect"),
         pytest.param("openai_compatible", httpx.Response(404), 1, id="fatal-status"),
         pytest.param(
             "openai_compatible",
@@ -403,7 +412,7 @@ async def test_failed_refresh_raises_and_writes_no_projection(
         await refresh_models(simple_compatible_config(adapter=adapter), API_KEY, resources_dir)
 
     # The error names the Provider; callers log what they catch, discovery does not.
-    if response.is_error:
+    if not response.is_success and expected_calls:
         assert str(response.status_code) in str(caught.value)
         assert "echoed-credential" not in str(caught.value)
         assert "echoed-credential" not in caplog.text

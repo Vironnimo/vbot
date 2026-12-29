@@ -721,6 +721,12 @@ def test_override_files_apply_at_load_without_becoming_providers(
     ("catalog_capabilities", "override_capabilities", "task_types"),
     [
         pytest.param(
+            {"input_modalities": ["text", "image"], "task_types": []},
+            None,
+            ("chat", "text_output", "image_input", "image_understanding"),
+            id="empty-catalog-list",
+        ),
+        pytest.param(
             {"input_modalities": ["text", "image"], "task_types": ["chat", "text_output"]},
             None,
             ("chat", "text_output", "image_input", "image_understanding"),
