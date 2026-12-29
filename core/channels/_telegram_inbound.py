@@ -15,7 +15,12 @@ from core.channels.adapter import (
 from core.utils.logging import get_logger
 
 from ._telegram_inbox import TelegramInboxClaim
-from ._telegram_messages import _linked_text, _parse_message_id, _telegram_message_id
+from ._telegram_messages import (
+    _forwarded_content,
+    _linked_text,
+    _parse_message_id,
+    _telegram_message_id,
+)
 
 _LOGGER = get_logger("channels.telegram")
 _ALBUM_FLUSH_SECONDS = 0.5
@@ -220,6 +225,8 @@ class TelegramInboundBuffer:
             if message_text == getattr(raw_message, "text", None)
             else None
         )
+        if getattr(raw_message, "forward_origin", None):
+            rendered = _forwarded_content(raw_message, rendered or message_text)
         if excerpt:
             rendered = f"{rendered or message_text}\n{excerpt}"
         if message_id is None:

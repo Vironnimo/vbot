@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
 import zipfile
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -92,7 +94,7 @@ def _run_contents(trigger: AsyncMock) -> list[Any]:
             "telegram-voice-vu-1.ogg",
         ),
         (
-            {"audio": _media()},
+            {"audio": _media(title='City "North"', performer="Team\nA")},
             b"\xff\xfa\x90\x00\xc0\x5c" + bytes(411),
             "media-1",
             MediaBlock,
@@ -100,7 +102,15 @@ def _run_contents(trigger: AsyncMock) -> list[Any]:
             "telegram-audio-vu-1.mp3",
         ),
         (
-            {"video": _media()},
+            {"video": _media(start_timestamp=timedelta(seconds=3))},
+            _MP4_BYTES,
+            "media-1",
+            MediaBlock,
+            "video/mp4",
+            "telegram-video-vu-1.mp4",
+        ),
+        (
+            {"video": _media(start_timestamp=0)},
             _MP4_BYTES,
             "media-1",
             MediaBlock,
@@ -168,6 +178,7 @@ def _run_contents(trigger: AsyncMock) -> list[Any]:
         "voice",
         "audio",
         "video",
+        "video-explicit-start",
         "video-note",
         "animation",
         "pdf-document",
@@ -194,9 +205,10 @@ async def test_inbound_media_reaches_the_agent_as_a_stored_attachment(
     bot.get_file.return_value = telegram_file(payload)
 
     update = make_media_update(
-        caption=" \U0001f4d8 check this ",
+        caption=" \U0001f4d8 check this Alex ",
         caption_entities=[
-            SimpleNamespace(type="text_link", offset=4, length=10, url="https://east.test")
+            SimpleNamespace(type="text_link", offset=4, length=10, url="https://east.test"),
+            SimpleNamespace(type="text_mention", offset=15, length=4, user=SimpleNamespace(id=701)),
         ],
         **media,
     )
@@ -207,8 +219,22 @@ async def test_inbound_media_reaches_the_agent_as_a_stored_attachment(
     # more than PTB's 5 s default read timeout.
     bot.get_file.assert_awaited_once_with(file_id, read_timeout=_INBOUND_FILE_READ_TIMEOUT_SECONDS)
     assert _INBOUND_FILE_READ_TIMEOUT_SECONDS > 5
-    [[caption, block]] = _run_contents(trigger)
-    assert caption == TextBlock(type="text", text="\U0001f4d8 [check this](https://east.test)")
+    [[caption, *metadata, block]] = _run_contents(trigger)
+    assert caption == TextBlock(
+        type="text", text="\U0001f4d8 [check this](https://east.test) [Alex](tg://user?id=701)"
+    )
+    if "audio" in media and hasattr(media["audio"], "title"):
+        (details,) = metadata
+        assert json.loads(details.text.split("] ", 1)[1]) == {
+            "title": 'City "North"',
+            "performer": "Team\nA",
+        }
+    elif "video" in media:
+        (details,) = metadata
+        expected = 0 if media["video"].start_timestamp == 0 else 3
+        assert json.loads(details.text.split("] ", 1)[1]) == {"start_seconds": expected}
+    else:
+        assert not metadata
     assert isinstance(block, block_type)
     assert (block.media_type, block.filename) == (media_type, filename)
     record = store.get(block.attachment_id)
@@ -449,20 +475,11 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
     await adapter.stop()
 
 
-@pytest.mark.parametrize(
-    ("forward_origin", "contents"),
-    [
-        (SimpleNamespace(type="user"), [["Please edit this image", "telegram-photo-uniq-1.jpg"]]),
-        # A photo the sender took themselves is not the forward the comment announced.
-        (None, ["Please edit this image", ["telegram-photo-uniq-1.jpg"]]),
-    ],
-    ids=["forwarded-photo", "own-photo"],
-)
+@pytest.mark.parametrize("forwarded", [True, False], ids=["forwarded-photo", "own-photo"])
 async def test_a_forwarding_comment_joins_the_forwarded_media_in_one_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    forward_origin: object | None,
-    contents: list[Any],
+    forwarded: bool,
 ) -> None:
     clock = ManualClock()
     trigger = AsyncMock(side_effect=lambda *_args, **_kwargs: make_completed_run(output_text="ok"))
@@ -482,18 +499,28 @@ async def test_a_forwarding_comment_joins_the_forwarded_media_in_one_run(
     # The photo follows inside the settle window and decides the comment's fate;
     # the window itself never elapses.
     await clock.advance(_SETTLE_WINDOW * 0.9)
+    origin = SimpleNamespace(type="user", sender_user=SimpleNamespace(id=77, full_name="Pat"))
     await adapter._handle_inbound_media(
-        make_media_update(message_id=701, forward_origin=forward_origin, photo=photo("uniq-1")),
+        make_media_update(
+            message_id=701, forward_origin=origin if forwarded else None, photo=photo("uniq-1")
+        ),
         None,
     )
     await drain_chat_queue(adapter, 12345)
 
-    def describe(content: Any) -> Any:
-        if isinstance(content, str):
-            return content
-        return [block.text if isinstance(block, TextBlock) else block.filename for block in content]
-
-    assert [describe(content) for content in _run_contents(trigger)] == contents
+    if forwarded:
+        [[comment, source, image]] = _run_contents(trigger)
+        assert comment == TextBlock(type="text", text="Please edit this image")
+        assert json.loads(source.text.split("] ", 1)[1]) == {
+            "type": "user",
+            "id": 77,
+            "name": "Pat",
+        }
+    else:
+        # A photo the sender took themselves is not the forward the comment announced.
+        text, [image] = _run_contents(trigger)
+        assert text == "Please edit this image"
+    assert image.filename == "telegram-photo-uniq-1.jpg"
     await adapter.stop()
 
 

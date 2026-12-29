@@ -30,6 +30,14 @@ The Run note of a reserved Run-button tap (`_format_interaction_note` in `_conve
 |---|---|
 | `[Unavailable attachments by position: 1, 3]` | Names missing items without exposing unchecked filenames. The Agent can distinguish the surviving files from the original set even when only a caption remains. |
 
+## Telegram content
+
+| Text | Reason |
+|---|---|
+| `[name](tg://user?id=...)` | Associates the mentioned Telegram account with its exact visible name even when several people have the same name. |
+| `[Telegram forward]` with a JSON record | Distinguishes the supplied origin and quoted content from the forwarding sender's own words and authority. |
+| `[Telegram media]` with a JSON record | Carries the title and performer separately from the sender and filename, or the chosen video position separately from the full clip. |
+
 ## Header-only mail
 
 | Text | Reason |
