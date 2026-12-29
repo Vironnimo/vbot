@@ -119,7 +119,22 @@ class _UnavailablePath:
         return "<verified file handle>"
 
 
-class _HandleFileResponse(FileResponse):  # type: ignore[misc]
+class RangedFileResponse(FileResponse):  # type: ignore[misc]
+    """Normalize suffix and mixed ranges for every file download."""
+
+    @classmethod
+    @override
+    def _parse_ranges(cls, range_: str, file_size: int) -> list[tuple[int, int]]:
+        ranges: list[tuple[int, int]] = super()._parse_ranges(range_, file_size)
+        # Starlette represents ends as exclusive and overlong suffixes with
+        # a negative start. Keep satisfiable members of a mixed request and
+        # let its usual 416 handling run if there are none.
+        if any(start == end and start < file_size for start, end in ranges):
+            return []
+        return [(max(0, start), end) for start, end in ranges if start < file_size] or ranges
+
+
+class _HandleFileResponse(RangedFileResponse):
     """Reuse FileResponse's HTTP semantics while replacing its pathname reads."""
 
     def __init__(
@@ -164,17 +179,6 @@ class _HandleFileResponse(FileResponse):  # type: ignore[misc]
     def _should_use_range(self, http_if_range: str) -> bool:
         # Neither a weak tag nor a date can distinguish saves in one second.
         return http_if_range.startswith('"') and http_if_range == self.headers["etag"]
-
-    @classmethod
-    @override
-    def _parse_ranges(cls, range_: str, file_size: int) -> list[tuple[int, int]]:
-        ranges: list[tuple[int, int]] = super()._parse_ranges(range_, file_size)
-        # Starlette represents ends as exclusive and overlong suffixes with
-        # a negative start. Keep satisfiable members of a mixed request and
-        # let its usual 416 handling run if there are none.
-        if any(start == end and start < file_size for start, end in ranges):
-            return []
-        return [(max(0, start), end) for start, end in ranges if start < file_size] or ranges
 
     @override
     async def _handle_simple(self, send: Send, send_header_only: bool, send_pathsend: bool) -> None:

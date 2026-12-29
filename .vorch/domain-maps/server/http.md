@@ -13,6 +13,10 @@
 - Supply `RpcError(..., data=...)` only for a refusal with structured facts an Accessor can present, such as `session_in_use`, archive conflicts (`archive/rpcs.md`) or a picker failure's `data.reason` (`server/path-pickers.md`).
 - Negotiate gzip or zstd before dispatch. When every representation is refused, return an empty 406 without running the method. Use `Vary: Accept-Encoding`. Compression starts at 2 KiB unless the caller excludes identity. `app.py::_rpc_response` binds capabilities to the caller, encodes JSON as FastAPI would and applies compression in one bounded `rpc-response` worker hop. Lone surrogates become U+FFFD instead of losing the response. Other buffered responses through `_response_encoding.py::encoded_response` offload compression from 16 KiB (`tests/server/test_app_http.py`).
 
+## File responses
+
+Use `_file_routes.py::RangedFileResponse` for path-based file responses. It shares byte-range handling with verified file transfers. An overlong suffix returns the entire nonempty file as 206. A mixed request retains its satisfiable ranges. WebUI assets apply cache preconditions before range selection.
+
 ## Projection and publication
 
 Use bounded workers for history, prompts, catalogs and statistics. Prompt editor reads, writes and projections share a single worker (`rpc/operations_methods.py`) to preserve serialization. Skill scans and persistence run off the Event Loop, with registry invalidation and publication back on the loop. For management reads that race writes, see `server/mutation-locks.md`.

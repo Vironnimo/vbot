@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, override
 
 from core.utils.version import is_packaged_app
+from server._file_routes import RangedFileResponse
 from server._http_dependencies import (
     FastAPIType,
-    FileResponse,
     HTTPException,
     Request,
     Response,
@@ -55,17 +55,17 @@ def mount_webui(app: FastAPIType, webui_dist_dir: Path) -> None:
         app.mount("/assets", _WebUIAssetFiles(directory=webui_assets_dir), name="webui-assets")
 
     @app.get("/", include_in_schema=False)
-    async def webui_index() -> FileResponse:
-        return FileResponse(webui_index_file, headers=WEBUI_DOCUMENT_CACHE_HEADERS)
+    async def webui_index() -> RangedFileResponse:
+        return RangedFileResponse(webui_index_file, headers=WEBUI_DOCUMENT_CACHE_HEADERS)
 
     @app.get("/{path:path}", include_in_schema=False)
-    async def webui_fallback(path: str) -> FileResponse:
+    async def webui_fallback(path: str) -> RangedFileResponse:
         if is_server_path(f"/{path}"):
             raise HTTPException(status_code=404, detail="Not Found")
         requested_file = _safe_webui_file_path(webui_dist_dir, path)
         if requested_file is not None:
-            return FileResponse(requested_file)
-        return FileResponse(webui_index_file, headers=WEBUI_DOCUMENT_CACHE_HEADERS)
+            return RangedFileResponse(requested_file)
+        return RangedFileResponse(webui_index_file, headers=WEBUI_DOCUMENT_CACHE_HEADERS)
 
 
 class _WebUIAssetFiles(StaticFiles):
@@ -104,6 +104,21 @@ class _WebUIAssetFiles(StaticFiles):
             response.headers["Access-Control-Allow-Origin"] = "*"
         if media_type:
             response.headers.add_vary_header("Accept-Encoding")
+        return response
+
+    @override
+    def file_response(
+        self,
+        full_path: str | os.PathLike[str],
+        stat_result: os.stat_result,
+        scope: Scope,
+        status_code: int = 200,
+    ) -> Response:
+        from starlette.staticfiles import NotModifiedResponse
+
+        response = RangedFileResponse(full_path, status_code=status_code, stat_result=stat_result)
+        if self.is_not_modified(response.headers, Request(scope).headers):
+            return NotModifiedResponse(response.headers)
         return response
 
     @override

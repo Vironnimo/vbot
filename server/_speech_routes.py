@@ -20,9 +20,9 @@ from core.model_tasks.speech_input import SpeechInputError
 from core.model_tasks.speech_playback import PLAYBACK_MEDIA_TYPE, SpeechPlayback
 from core.model_tasks.speech_types import SpeechAudioChunk, SpeechBusyError, SpeechProgress
 from core.utils.workers import finish_despite_cancel
+from server._file_routes import RangedFileResponse
 from server._http_dependencies import (
     FastAPIType,
-    FileResponse,
     HTTPException,
     Request,
     Response,
@@ -186,13 +186,13 @@ def register_speech_routes(app: FastAPIType) -> None:
         )
 
     @app.get("/api/speech/artifacts/{artifact_id}")
-    async def get_speech_artifact(request: Request, artifact_id: str) -> FileResponse:
+    async def get_speech_artifact(request: Request, artifact_id: str) -> RangedFileResponse:
         speech_service = request.app.state.runtime.speech
         try:
             artifact = await speech_service.get_artifact_async(artifact_id)
         except SpeechError as exc:
             raise _speech_http_exception(exc) from exc
-        return FileResponse(
+        return RangedFileResponse(
             artifact.file_path,
             media_type=artifact.media_type,
             filename=artifact.filename,
