@@ -966,6 +966,13 @@ _STOPPED = "Your previous turn stopped before it was complete because "
         ("failed", None, [_PARTIAL, _HIDDEN_ERROR], _STOPPED + "of an error."),
         # The request already carries the failed Run's error.
         ("failed", None, [_VISIBLE_ERROR], None),
+        # A Steer delivered after an answer still needs an answer of its own.
+        (
+            "interrupted",
+            "timeout",
+            [_ANSWER, ChatMessage.user("And this?")],
+            _STOPPED + "the Model provider stopped responding.",
+        ),
         # A Run stopped after its final answer left nothing unfinished.
         ("cancelled", "user", [_ANSWER], None),
         ("failed", None, [_ANSWER, _HIDDEN_ERROR], None),
