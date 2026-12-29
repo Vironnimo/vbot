@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from concurrent.futures import Future
 from typing import Any
 
 from core.tools.terminal_backend import TerminalWriteClosedError
@@ -40,7 +41,26 @@ class TerminalWorkers:
         return await self._call(self._reader, function, args)
 
     async def write[T](self, function: Callable[..., T], *args: Any) -> T:
-        return await self._call(self._input, function, args)
+        # The reader can close the terminal after the adapter returns but
+        # before asyncio delivers its result. Record it on the writer thread.
+        outcome = Future[T]()
+
+        def write_and_record() -> T:
+            try:
+                result = function(*args)
+            except BaseException as error:
+                outcome.set_exception(error)
+                raise
+            outcome.set_result(result)
+            return result
+
+        try:
+            return await self._call(self._input, write_and_record, ())
+        except EOFError:
+            if outcome.done():
+                return outcome.result()
+            # Never wait for an unconfirmed native write during shutdown.
+            raise
 
     async def query[T](self, function: Callable[..., T], *args: Any) -> T:
         return await self._call(self._queries, function, args)

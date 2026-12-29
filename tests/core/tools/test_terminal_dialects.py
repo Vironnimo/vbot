@@ -412,10 +412,22 @@ async def test_text_typed_before_a_key_that_was_not_sent_is_reported_as_typed(
             assert cause == "remote_offline"
             raise ComputerError("computer_offline", "Nothing was sent: computer is offline.")
         write(text)
-        if cause == "ended":
-            adapter.finish(0)
 
     monkeypatch.setattr(adapter, "write", typing)
+    if cause == "ended":
+        # The program exits after the native write returns but before the
+        # Event Loop hands its confirmation to the input caller.
+        lane = terminal.manager._sessions[terminal_id]._workers._input
+        submit = lane.submit_guarded
+
+        async def exit_after_write(*args: Any, **kwargs: Any) -> asyncio.Future[Any]:
+            done = await submit(*args, **kwargs)
+            await asyncio.shield(done)
+            adapter.finish(0)
+            await eventually(lambda: adapter.closed)
+            return done
+
+        monkeypatch.setattr(lane, "submit_guarded", exit_after_write)
 
     sending = terminal({"action": "input", "terminal_id": terminal_id, "text": "q", "key": "enter"})
     if cause == "closed_before_key":
