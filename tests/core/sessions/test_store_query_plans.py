@@ -677,7 +677,10 @@ def test_session_list_reads_follow_the_declared_order_indexes(history) -> None:
         assert index in scoped_count and index in scoped_page
     assert "run_notifications_session_chat_eligible" in scoped_page
     assert "run_notifications_session_chat_eligible" not in scoped_count
-    assert not [plan for plan in (scoped, scoped_page, global_page) if "USE TEMP B-TREE" in plan]
+    # COUNT(DISTINCT) may use a temporary tree for unread work spans within
+    # one Session. The list order must still come entirely from the indexes.
+    for plan in (scoped, scoped_page, global_page):
+        assert not re.search(r"USE TEMP B-TREE FOR .*ORDER BY", plan), plan
     # The page's change totals read only the listed Sessions' Runs and their paths.
     assert scoped_changes and all(
         "SEARCH r USING INDEX runs_by_session" in plan
