@@ -354,12 +354,18 @@ def _read_reminder_minutes(
             item = []
         offsets: list[int] = []
         items = contract.normalize_arguments({"reminder_minutes": item})["reminder_minutes"]
-        for offset in items if isinstance(items, list) else [items]:
-            if (
-                isinstance(offset, dict)
-                and set(offset) <= {"method", "minutes"}
-                and offset.get("method", "popup") == "popup"
-            ):
+        if not isinstance(items, list):
+            items = [items]
+        # A minutes-only retry would silently switch the requested delivery.
+        for offset in items:
+            if isinstance(offset, dict) and offset.get("method", "popup") != "popup":
+                method = json.dumps(offset["method"], ensure_ascii=False)
+                raise ToolContractError(
+                    REFUSAL_PREFIX + f"reminder delivery method {method} is unavailable. "
+                    "Use reminder_minutes only if the user accepts the default delivery instead."
+                )
+        for offset in items:
+            if isinstance(offset, dict) and set(offset) <= {"method", "minutes"}:
                 repaired = contract.normalize_arguments(
                     {"reminder_minutes": [offset.get("minutes")]}
                 )
