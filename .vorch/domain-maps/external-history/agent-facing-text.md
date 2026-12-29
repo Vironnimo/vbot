@@ -64,6 +64,7 @@ The user requested the first-continuation notice because numerous foreign Tool c
 | Complete-history, inert-Tool, Compaction and media description | States what is transferred and which source capabilities are not activated. |
 | Snapshot repetition, changed snapshot and no-Run rules | Makes retry effects and the continuation boundary clear. |
 | Session import outcome and continuation command | A repeated import can return an existing Session with subsequent conversation. Report the entries present and point to that Session with its owner, since ids can repeat across owners. Archiving it would also remove work after import. |
+| `kind=...` on non-message rows in `external show` | Distinguishes source records and summaries from authored messages even when the role and text match. |
 | List result `working_directory` | Identifies the original project folder when conversations share a title or an export location. |
 | Reviewed Memory file, scopes, omission and budget rules | Only blank lines separate explicitly reviewed facts. Applying raw document list detection to a reviewed file would detach items from their qualifying sentence. The scope and budget rules prevent unintended writes and silent shortening. |
 | `Use the digest printed for the reviewed file as --expected-digest.` / `The source Memory changed after preview. Read it again and review the facts.` | Links the CLI mutation to the file version whose contents the Agent reviewed. A retry after a change needs review of the new source, rather than submitting the old selection again. |

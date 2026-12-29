@@ -579,6 +579,8 @@ def _format_entry_row(entry: object) -> str:
         fields.append(f"owner={entry['owner_name']}")
     fields.append(f"label={json.dumps(entry.get('label'), ensure_ascii=False)}")
     fields.append(f"sessions={entry.get('session_count')}")
+    if entry.get("review_fork_count"):
+        fields.append(f"review_forks={entry['review_fork_count']}")
     if entry.get("state") != "archived":
         fields.append(f"state={entry.get('state')}")
     fields.append(f"archived_at={entry.get('archived_at')}")
@@ -624,8 +626,12 @@ def _format_detail(data: Mapping[str, Any], instance: ServerInstance) -> str:
         )
     sessions = [session for session in data.get("sessions") or () if isinstance(session, dict)]
     lines.append(f"sessions: {data.get('session_count')} (showing {len(sessions)})")
+    if entry.get("review_fork_count"):
+        lines.append(f"review_forks: {entry['review_fork_count']} (included in sessions)")
     for session in sessions:
         fields = [f"- id={session.get('session_id')}"]
+        if session.get("review_fork"):
+            fields.append("review_fork=yes")
         if kind not in {"agent", "session"}:
             fields.append(
                 f"agent={_agent_address(session.get('agent_id'), session.get('project_id'))}"

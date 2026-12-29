@@ -130,6 +130,8 @@ def dispatch_external(args: argparse.Namespace, instance: ServerInstance) -> Com
         else:
             for item in items:
                 label = f"[{item['ordinal']}] {item['role']}" if action == "show" else item["path"]
+                if action == "show" and item.get("kind", "message") != "message":
+                    label += f" kind={item['kind']}"
                 lines.append("  " + inline_text(label))
                 if action == "memories" and item.get("digest"):
                     lines.append("    digest: " + inline_text(item["digest"]))
