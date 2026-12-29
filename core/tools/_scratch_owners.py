@@ -38,12 +38,14 @@ class LegacyScratchOwners:
         self._indexed: WeakValueDictionary[str, Future[str | None]] = WeakValueDictionary()
         self._all: dict[str, list[str]] | None = None
         self._snapshot: Future[dict[Future[str | None], str]] | None = None
+        self._prefetched = False
 
     def prefetch(self, names: list[str]) -> None:
         """Use the startup sweep's inventory before the first unindexed lookup."""
         with self._lock:
             if self._all is None and self._snapshot is None:
                 self._snapshot = self._readers.submit(self._schedule, names)
+                self._prefetched = True
 
     def matching(self, root_id: str) -> list[str]:
         deadline = time.monotonic() + _LOOKUP_SECONDS
@@ -52,7 +54,9 @@ class LegacyScratchOwners:
                 return self._all.get(root_id, [])
             if self._snapshot is None:
                 self._snapshot = self._readers.submit(self._schedule)
+                self._prefetched = False
             snapshot = self._snapshot
+            prefetched = self._prefetched
         try:
             probes = _ready_result(snapshot, max(0, deadline - time.monotonic()))
         except TimeoutError:
@@ -63,6 +67,15 @@ class LegacyScratchOwners:
                 if self._snapshot is snapshot:
                     self._snapshot = None
             raise
+        if prefetched:
+            # A startup failure may already have cleared. Never allocate a second
+            # folder from a negative probe made before this lookup began.
+            probes = {
+                self._probe(name)
+                if probe.done() and (probe.exception() is not None or probe.result() is None)
+                else probe: name
+                for probe, name in probes.items()
+            }
         done, pending = wait(probes, timeout=max(0, deadline - time.monotonic()))
         owners: dict[str, list[str]] = {}
         unreadable = False

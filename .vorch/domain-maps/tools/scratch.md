@@ -53,6 +53,7 @@ Existing generation-named directories still resolve directly. Unindexed short
 names share a read-only discovery pass with up to four workers. The startup
 sweep supplies its directory listing to start discovery early. Each lookup
 has half a second to wait for that inventory, including one already in progress.
+Missing or unreadable owners from the sweep are probed again on demand.
 Later unindexed lookups retry an unreadable inventory. Confirmed matches retain their exact
 paths and acquire a reverse pointer. When an old owner cannot be identified
 after its unindexed record was attempted, the Session receives a fresh area. An
