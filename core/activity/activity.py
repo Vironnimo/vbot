@@ -202,6 +202,7 @@ class _Computed:
 class _Entry:
     """What this process follows of one Session while it is not settled idle."""
 
+    generation_id: str | None = None
     dirty: bool = False
     revision: int = 0
     # Tell the Parent after the next recompute, also without a change.
@@ -372,8 +373,23 @@ class SessionActivity:
             return
         address = SessionAddress(run.project_id, run.agent_id, run.session_id)
         entry = self._entries.get(address)
+        generation = run.session_generation_id
+        if (
+            entry is not None
+            and generation is not None
+            and entry.generation_id not in (None, generation)
+        ):
+            # A replacement can start before the previous generation's
+            # idle confirmation. It owns neither that span nor its Parent.
+            self._cancel_tasks(entry)
+            entry = None
         if entry is None:
-            entry = self._entries[address] = _Entry()
+            previous = self._parents.pop(address, None)
+            if previous is not None:
+                self._mark(previous)
+            entry = self._entries[address] = _Entry(tell_parent=True)
+        if generation is not None:
+            entry.generation_id = generation
         # An immediate Run may finish before the activity worker sees it.
         # Its end must start a fresh idle confirmation for this span.
         self._end_settle(entry)
@@ -385,7 +401,12 @@ class SessionActivity:
         self._mark(address)
 
     def _on_run(self, run: Run) -> None:
-        self._mark(SessionAddress(run.project_id, run.agent_id, run.session_id))
+        address = SessionAddress(run.project_id, run.agent_id, run.session_id)
+        entry = self._entries.get(address)
+        if entry is not None and entry.generation_id is None:
+            # An automatic Run may learn its generation only at completion.
+            entry.generation_id = run.session_generation_id
+        self._mark(address)
 
     def _on_command(self, command_id: str) -> None:
         previous = self._command_owners.pop(command_id, None)
@@ -421,19 +442,24 @@ class SessionActivity:
             if child != source:
                 self._mark(child, tell_parent=True)
 
+    @staticmethod
+    def _cancel_tasks(entry: _Entry) -> None:
+        for task in (entry.worker, entry.read_retry, entry.settle):
+            if task is not None:
+                task.cancel()
+
     def _move_span(self, source: SessionAddress, target: SessionAddress) -> None:
         old = self._entries.pop(source, None)
         if old is None:
             return
-        # These tasks captured the previous address. Only the span itself
+        # The old tasks captured the previous address. Only the span itself
         # follows the Session, and the destination rechecks its wake sources.
-        for task in (old.worker, old.read_retry, old.settle):
-            if task is not None:
-                task.cancel()
+        self._cancel_tasks(old)
         if old.span is None:
             return
         entry = self._entries.setdefault(target, _Entry())
         self._end_settle(entry)
+        entry.generation_id = old.generation_id
         entry.span = old.span
         entry.unpublished_run_contributes = old.unpublished_run_contributes
         if old.idle_since is not None:
@@ -702,9 +728,7 @@ class SessionActivity:
         if computed.state == "idle":
             observed_run = entry.unpublished_run_contributes
             entry.unpublished_run_contributes = None
-            if published.state == "idle":
-                if observed_run is None:
-                    return False
+            if observed_run is not None:
                 assert entry.span is not None
                 self._publish(
                     address,
@@ -713,6 +737,8 @@ class SessionActivity:
                     ),
                     None,
                 )
+            elif published.state == "idle":
+                return False
             if entry.idle_since is None:
                 self._begin_settle(address, entry)
                 return observed_run is not None

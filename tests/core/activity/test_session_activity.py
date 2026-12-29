@@ -191,7 +191,12 @@ class _World:
     gates: dict[str, asyncio.Event] = field(default_factory=dict)
 
     async def start(
-        self, address: SessionAddress, *, contributes: bool = True, publish: bool = True
+        self,
+        address: SessionAddress,
+        *,
+        contributes: bool = True,
+        publish: bool = True,
+        generation_id: str | None = None,
     ) -> Run:
         gate = asyncio.Event()
 
@@ -200,7 +205,12 @@ class _World:
             return "done"
 
         run = await self.runs.start(
-            address, execute, admission=RunAdmission(contributes_to_agent_activity=contributes)
+            address,
+            execute,
+            admission=RunAdmission(
+                contributes_to_agent_activity=contributes,
+                expected_session_generation_id=generation_id,
+            ),
         )
         self.gates[run.id] = gate
         if publish:
@@ -374,6 +384,31 @@ async def test_a_run_inside_the_settle_period_continues_the_span(
 
 def _work_started_at(run: Run) -> object:
     return run.events[-1].payload["timing"].get("work_started_at")
+
+
+@pytest.mark.parametrize("immediate", [False, True])
+async def test_a_reused_address_starts_a_fresh_span_and_follows_its_new_parent(
+    world: _World, immediate: bool
+) -> None:
+    world.subagents.link(CHILD, PARENT, "parent")
+    first = await world.start(CHILD, generation_id="old")
+    world.clock.seconds = 10
+    await world.finish(first)
+
+    world.clock.seconds = 11
+    new_start = world.clock.now()
+    world.subagents.link(CHILD, DIRECT, "parent")
+    second = await world.start(CHILD, generation_id="replacement", publish=not immediate)
+    if immediate:
+        await world.finish(second)
+    assert world.activity.state(CHILD) == SessionActivityState("working", new_start)
+    assert world.activity.state(DIRECT).waiting_for == WaitingFor(subagents=1)
+    assert world.states(CHILD) == ["working", "working"]
+    await world.clock.settle()
+    assert world.activity.state(PARENT) == IDLE
+    if not immediate:
+        await world.finish(second)
+    assert _work_started_at(second) == format_canonical_timestamp(new_start)
 
 
 @pytest.mark.parametrize("removal", ["remove", "clear", "steer", "abandon"])
