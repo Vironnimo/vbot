@@ -83,11 +83,11 @@ class CronProgress:
         return CronRunOutcome(succeeded=saved or not latest.notifications, admitted=True)
 
     async def _save_terminal(self, job: CronJob) -> bool:
-        saved = await self._save_jobs_after_fire(job.id)
-        if not saved and job.schedule_type == "startup":
-            # Startup Runs cannot re-fire to retry their terminal checkpoint.
-            return await self._save_jobs_after_fire(job.id)
-        return saved
+        # Preserve the Run or watch outcome across a transient write error.
+        # Retry only the catalog write, never the Run or the check.
+        if await self._save_jobs_after_fire(job.id):
+            return True
+        return await self._save_jobs_after_fire(job.id)
 
     async def record_failure(
         self,
@@ -119,7 +119,7 @@ class CronProgress:
 
     async def _record_run_failure(self, job_id: str, error: BaseException) -> None:
         if self._note_run_failure(job_id, error):
-            await self._save_jobs_after_fire(job_id)
+            await self._save_terminal(self._owner._jobs[job_id])
 
     def _masked_error(self, message: str) -> str:
         return _truncate_error(self._owner._secret_masker().mask(message))

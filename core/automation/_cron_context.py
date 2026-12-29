@@ -29,6 +29,7 @@ def run_context(
     job: CronJob,
     timezone: tzinfo,
     *,
+    previous_attempt: str | None,
     late: LateFire | None = None,
     event_due: _events.EventDue | None = None,
     change: _watch.WatchChange | None = None,
@@ -60,6 +61,8 @@ def run_context(
         "message after this note is the job's saved instruction, not a new message from the user."
     )
     parts.append(_delivery.delivery_note(job.delivery))
+    if status := _delivery.previous_run_note(job, previous_attempt, timezone):
+        parts.append(status)
     if job.last_result is not None:
         parts.append(_delivery.previous_result_note(job.last_result, timezone))
     return "\n\n".join(parts)

@@ -265,6 +265,7 @@ class CronExecution(CronProgress):
                 ):
                     return CronRunOutcome(succeeded=False, admitted=admitted)
 
+                previous_attempt = latest.last_attempt_at
                 attempt_at = _timing._utc_now()
                 if owed is not None and change is None:
                     # The clock can step back while capacity is full. Recording
@@ -359,6 +360,7 @@ class CronExecution(CronProgress):
                 context = _context.run_context(
                     latest,
                     self._owner._timezone,
+                    previous_attempt=previous_attempt,
                     late=late,
                     event_due=event_due,
                     change=change,
@@ -384,6 +386,7 @@ class CronExecution(CronProgress):
                             note = _context.run_context(
                                 firing_job,
                                 zone,
+                                previous_attempt=previous_attempt,
                                 late=_context.late_fire(scheduled_fire, zone),
                                 change=change,
                             )
@@ -400,6 +403,7 @@ class CronExecution(CronProgress):
                         return _context.run_context(
                             email_job,
                             self._owner._timezone,
+                            previous_attempt=previous_attempt,
                             email=email_batch,
                             email_account=self._owner._emails.mailbox_account(email_job),
                         )
@@ -647,7 +651,13 @@ class CronExecution(CronProgress):
             raise _EventFireInvalidatedError("The calendar occurrence no longer permits this Run")
         latest, current = ready
         late = _context.late_fire(_schedule.OwedFire(due_at=current.due_at), self._owner._timezone)
-        return _context.run_context(latest, self._owner._timezone, late=late, event_due=current)
+        return _context.run_context(
+            latest,
+            self._owner._timezone,
+            previous_attempt=before.last_attempt_at,
+            late=late,
+            event_due=current,
+        )
 
     async def _persist_after_fire(self, job_id: str) -> bool:
         """Persist job state after a fire, giving up after bounded retries.

@@ -480,8 +480,10 @@ async def test_a_run_answer_reaches_the_jobs_chat_unless_it_is_silent(
 
 @pytest.mark.asyncio
 async def test_the_next_run_gets_the_latest_answer_that_was_not_silent_as_data(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    now = datetime(2026, 12, 21, 8, tzinfo=UTC)
+    monkeypatch.setattr(cron_timing, "_utc_now", lambda: now)
     service, trigger_service = make_service(tmp_path, tz="Europe/Berlin")
     job = await service.create_job(
         agent_id="agent-one",
@@ -495,25 +497,30 @@ async def test_the_next_run_gets_the_latest_answer_that_was_not_silent_as_data(
         trigger_service,
         (RunStatus.COMPLETED, long_answer),
         (RunStatus.COMPLETED, "[SILENT]"),
+        (RunStatus.FAILED, ""),
         (RunStatus.COMPLETED, "Two new posts."),
     )
 
-    for _ in range(3):
-        assert (await service._execution._trigger_job_run(job)).succeeded is True
+    for succeeded in (True, True, False, True):
+        assert (await service._execution._trigger_job_run(job)).succeeded is succeeded
+        now += timedelta(days=1)
 
     notes = [call.kwargs["context_note"] for call in trigger_service.trigger_run.await_args_list]
     # Every Run learns where its answer goes and how to deliver nothing.
     assert all("in vBot" in note and "[SILENT]" in note for note in notes)
-    assert "previous run" not in notes[0]
-    # A silent Run keeps the earlier answer, cut to its limit and marked as data.
+    assert "2026-12-21" not in notes[0]
+    # The earlier report survives both intervening Runs, with their outcomes separate.
+    assert "2026-12-22" not in notes[1]
+    assert "2026-12-22T09:00:00+01:00" in notes[2] and "without a report" in notes[2]
+    assert "2026-12-23T09:00:00+01:00" in notes[3] and "failed" in notes[3]
     for note in notes[1:]:
-        assert "previous run" in note and "cut after 2000 characters" in note
+        assert "2026-12-21T09:00:00+01:00" in note and "cut after 2000 characters" in note
         assert "</system-reminder>" not in note
         record = json.loads(note.splitlines()[-1])
         assert record == {"answer": long_answer[:1999] + "\u2026"}
     stored = make_service(tmp_path)[0].get_job(job.id)
     assert stored.last_result is not None
-    assert (stored.last_result.text, stored.last_result.run_id) == ("Two new posts.", "run-3")
+    assert (stored.last_result.text, stored.last_result.run_id) == ("Two new posts.", "run-4")
 
 
 @pytest.mark.asyncio
@@ -618,6 +625,38 @@ async def test_the_user_learns_when_a_once_job_fails_for_good(
     assert (channel_id, platform_target, thread_id) == ("tg-main", "chat-42", "7")
     assert "will not run again" in message
     assert in_app == []
+
+
+@pytest.mark.asyncio
+async def test_interval_retries_a_lost_terminal_checkpoint_without_refiring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, trigger = make_service(tmp_path)
+    job = await service.create_job(
+        agent_id="agent-one", prompt="Check", schedule_type="interval", interval_seconds=60
+    )
+    scripted_runs(trigger, (RunStatus.COMPLETED, "Earlier"), (RunStatus.COMPLETED, "Latest"))
+    await service._execution._trigger_job_run(job)
+    write = service._write_jobs
+    failed = False
+
+    def fail_once(rows: list[Any]) -> None:
+        nonlocal failed
+        if not failed and rows[0]["last_result"]["run_id"] == "run-2":
+            failed = True
+            raise CronStorageError("temporary failure")
+        write(rows)
+
+    monkeypatch.setattr(service, "_write_jobs", fail_once)
+    assert (await service._execution._trigger_job_run(job)).succeeded
+    assert failed and trigger.trigger_run.await_count == 2
+    await service.aclose()
+
+    saved = make_service(tmp_path)[0].get_job(job.id)
+    assert saved.last_result is not None
+    assert saved.last_result.text == "Latest"
+    assert saved.last_result.at == saved.last_completed_at
+    assert saved.last_result.run_id == saved.last_run_id == "run-2"
 
 
 @pytest.mark.asyncio
