@@ -113,22 +113,31 @@ def test_create_persists_explicit_fields(data_dir: Path, repo: Path) -> None:
     assert project.skills_project_disabled == ["debugging"]
 
 
-def test_failed_create_removes_anchor_so_retry_succeeds(
-    data_dir: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("concurrent_file", [None, "other.txt", "project.json"])
+def test_failed_create_removes_only_an_empty_anchor(
+    data_dir: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, concurrent_file: str | None
 ) -> None:
     store = ProjectStore(data_dir)
+    anchor = data_dir / "projects" / "vbot"
     original = store._write_project
 
-    def fail_write(_project):
-        raise OSError("config unavailable")
+    def write(project, **kwargs):
+        if concurrent_file:
+            (anchor / concurrent_file).write_bytes(b"outside")
+        if concurrent_file != "project.json":
+            raise OSError("config unavailable")
+        original(project, **kwargs)
 
-    monkeypatch.setattr(store, "_write_project", fail_write)
-    with pytest.raises(OSError, match="config unavailable"):
+    monkeypatch.setattr(store, "_write_project", write)
+    with pytest.raises(ProjectAlreadyExistsError if concurrent_file == "project.json" else OSError):
         store.create("vbot", "vBot", repo)
-
-    assert not (data_dir / "projects" / "vbot").exists()
-    monkeypatch.setattr(store, "_write_project", original)
-    assert store.create("vbot", "vBot", repo).project_id == "vbot"
+    if concurrent_file:
+        assert (anchor / concurrent_file).read_bytes() == b"outside"
+        assert list(anchor.iterdir()) == [anchor / concurrent_file]
+    else:
+        assert not anchor.exists()
+        monkeypatch.setattr(store, "_write_project", original)
+        assert store.create("vbot", "vBot", repo).project_id == "vbot"
 
 
 @pytest.mark.parametrize("claim_cwd", [False, True])
@@ -144,13 +153,13 @@ def test_concurrent_project_mutations_preserve_config_and_unique_cwd(
     second_write = Event()
     original = store._write_project
 
-    def write(project):
+    def write(project, **kwargs):
         if not first_write.is_set():
             first_write.set()
             assert release_first.wait(5)
         else:
             second_write.set()
-        original(project)
+        original(project, **kwargs)
 
     def second():
         second_started.set()
