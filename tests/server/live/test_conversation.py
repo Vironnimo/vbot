@@ -31,6 +31,7 @@ from core.secrets.agent_secrets import EMPTY_MASKER
 from core.sessions import ChatSession
 from core.tools.live import LiveToolHosts, register_live_tools
 from server.live._context import RpcInvoker
+from server.live._conversation import WorkConversation
 from server.live.owner import LiveOwnerStream
 from server.live.registry import LiveCallRegistry
 from server.rpc.dispatcher import dispatch_method
@@ -42,6 +43,7 @@ from tests.core.model_tasks.test_live import (
     FakeModelTasks,
     FakeWire,
     _opening,
+    _until,
 )
 from tests.server.rpc_test_support import JsonObject, StubAdapter, make_state
 
@@ -87,7 +89,12 @@ class _Call:
 
 @asynccontextmanager
 async def _call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, adapter: StubAdapter, *, native: bool = False
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    adapter: StubAdapter,
+    *,
+    native: bool = False,
+    pending: bool = False,
 ) -> AsyncIterator[_Call]:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.setattr(adapter, "aclose", AsyncMock(), raising=False)
@@ -100,6 +107,15 @@ async def _call(
     selected.append(ChatMessage.user("Original request"))
     other = runtime.chat_sessions.create("coder", metadata={"title": "Networking"})
     other.append(ChatMessage.user("Other request"))
+    if pending:
+        snapshot = {
+            "revision": 3,
+            "requests": [
+                {**_pin(chat), "id": f"private-{chat.id}", "run_id": f"run-{chat.id}"}
+                for chat in (selected, other)
+            ],
+        }
+        monkeypatch.setattr(runtime.chat_run_manager, "approvals_snapshot", lambda: snapshot)
     hosts = LiveToolHosts()
     register_live_tools(runtime.tools, hosts)
     model_tasks = FakeModelTasks(OPENAI_TARGET if native else XAI_TARGET)
@@ -126,6 +142,54 @@ async def _call(
         adapter.release.set()
         await state.live_calls.aclose()
         await state.chat_runs.aclose()
+
+
+async def test_approvals_already_open_on_start_and_switch_reach_the_wire_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Make the second approval arrive while the first status after the
+    # switch holds the wire. Its reply fences older calls, not this notice.
+    status_sending = asyncio.Event()
+    approval_checked = asyncio.Event()
+    hold_for: str | None = None
+    validate = WorkConversation.validate_focus
+
+    async def validate_during_status(conversation: WorkConversation) -> bool:
+        if conversation.focus_key()[1] != hold_for:
+            return await validate(conversation)
+        await status_sending.wait()
+        valid = await validate(conversation)
+        approval_checked.set()
+        return valid
+
+    monkeypatch.setattr(WorkConversation, "validate_focus", validate_during_status)
+    async with _call(tmp_path, monkeypatch, StubAdapter(), pending=True) as call:
+
+        def notices() -> list[str]:
+            return [
+                text
+                for kind, text in call.wire.sent
+                if kind == "announce" and "approval_required" in text
+            ]
+
+        await _until(lambda: len(notices()) == 1)
+        hold_for = call.other.id
+        deliver = call.wire.deliver_result
+
+        async def hold_status(call_id: str, text: str) -> None:
+            status_sending.set()
+            await approval_checked.wait()
+            await deliver(call_id, text)
+
+        monkeypatch.setattr(call.wire, "deliver_result", hold_status)
+        assert await call.rpc("live.focus", {"call_id": call.wire.call_id, **_pin(call.other)}) == {
+            "ok": True
+        }
+        status = await call.wire.answer(WireToolCall("a", "live_session", {"action": "status"}))
+        assert "Other request" in status
+        await _until(lambda: len(notices()) == 2)
+        assert len(set(notices())) == 2 and all("private-" not in text for text in notices())
+        assert not call.state.chat_runs.all_queued()
 
 
 async def test_only_the_intended_task_enters_chat_and_outlives_hangup(
@@ -165,7 +229,16 @@ async def test_only_the_intended_task_enters_chat_and_outlives_hangup(
         status = await call.wire.answer(WireToolCall("c", "live_session", {"action": "status"}))
         assert "Check Windows." in status
         call.wire.push(WireToolCall("d", "live_session", {"action": "end_call"}))
-        assert (await call.frame("closed"))["reason"] == "hung_up"
+        actions = []
+        async for frame in call.owner.frames():
+            if isinstance(frame, dict) and frame["type"] == "action":
+                actions.append(frame["tool"])
+            if isinstance(frame, dict) and frame["type"] == "closed":
+                assert frame["reason"] == "hung_up"
+                break
+        else:
+            pytest.fail("Call ended without a close frame")
+        assert actions == ["live_session", "live_session", "live_session", "end_call"]
         await voice_run.wait()
         (run,) = call.state.chat_runs.active_runs()
         assert run.session_id == call.selected.id and not run.cancel_requested
@@ -270,6 +343,28 @@ async def test_lost_switch_announcement_closes_before_waiting_actions_can_run(
         assert not adapter.requests
         assert [m.content for m in call.selected.load_active()] == ["Original request"]
         assert [m.content for m in call.other.load_active()] == ["Other request"]
+
+
+async def test_native_clarification_reports_bounded_activity_without_starting_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    question = "Which " + "name " * 500 + "?"
+    adapter = StubAdapter(
+        stream_deltas=[
+            {"type": "content_delta", "text": json.dumps({"action": "clarify", "text": question})},
+            {"type": "finish", "reason": "stop"},
+        ]
+    )
+    async with _call(tmp_path, monkeypatch, adapter, native=True) as call:
+        assert await call.wire.answer(WireDelegation("a", "Ask him.")) == question
+        action = await call.frame("action")
+        assert action["tool"] == "live_session" and action["ok"]
+        assert action["arguments"]["action"] == "clarify"
+        for value, limit in ((action["arguments"]["text"], 200), (action["result"], 2000)):
+            assert 3 < len(value) <= limit and value.endswith("...")
+            assert question.startswith(value[:-3])
+        assert action["links"][0]["generation_id"] == call.selected.generation_id
+        assert [m.content for m in call.selected.load_active()] == ["Original request"]
 
 
 async def test_native_delegation_keeps_status_and_side_conversation_out_of_the_worker_run(

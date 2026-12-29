@@ -184,7 +184,10 @@ class LiveCallSession:
         self._backend_session_published: str | None = None
         self._host = host
         self._conversation = host.conversation
+        # Reading status fences parallel Tool calls, but notices for the
+        # selected Chat stay valid until the selection itself changes.
         self._focus_epoch = 0
+        self._selection_epoch = 0
         self._work_lock = asyncio.Lock()
         self._work_turn: _WorkTurn | None = None
         self._reserved_user: asyncio.Future[str] | None = None
@@ -374,10 +377,10 @@ class LiveCallSession:
     def _speak(self, notice: LiveRunNotice) -> None:
         # An excerpt is untrusted Agent output; where announcements count as
         # user input, the voice model would follow instructions quoted in it.
-        epoch = self._focus_epoch
+        epoch = self._selection_epoch
 
         async def send() -> None:
-            if epoch != self._focus_epoch:
+            if epoch != self._selection_epoch:
                 return
             text = _render_notice(
                 notice, self._voice.secret_masker, excerpt=not self._wire.announces_as_user_input
@@ -641,6 +644,7 @@ class LiveCallSession:
 
     def _focus_changed(self) -> None:
         self._focus_epoch += 1
+        self._selection_epoch += 1
         self._said.clear()
         if "user" in self._partial and self._reserved_user is None:
             # The wire can finish an old partial even after a UI switch.

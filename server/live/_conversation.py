@@ -16,6 +16,7 @@ from core.model_tasks.live_intent import LiveIntent, LiveIntentError, interpret_
 from core.secrets.agent_secrets import SecretMasker
 from core.tools.live import TOOL_LIVE_SESSION
 from server.live._context import LiveToolError, RpcInvoker
+from server.live._tools import action_update
 from server.live._work_context import link_voice_session, unlink_voice_session, work_context
 from server.live._work_delivery import active_work_id, stop_work, submit_work
 from server.live._work_target import (
@@ -79,6 +80,9 @@ class WorkConversation:
     ) -> None:
         self._state = state
         self._runtime = state.runtime
+        self.approvals_snapshot: Callable[[], JsonObject] = (
+            self._runtime.chat_run_manager.approvals_snapshot
+        )
         self._rpc = rpc
         self._target = target
         self._previous: WorkTarget | None = None
@@ -217,9 +221,8 @@ class WorkConversation:
                 intent = LiveIntent(**safe)
             self._check_active()
             if intent.action == "end_call":
+                # The call owner executes and reports the actual end_call Tool.
                 return None
-            if intent.action == "clarify":
-                return live_success(intent.text or "No action needed. Continue the conversation.")
             content = await self._execute(intent, masker, expected_run_id)
             receipt = {"status": "Read the current chat.", "switch": "Selected the chat."}.get(
                 intent.action, content
@@ -241,6 +244,8 @@ class WorkConversation:
         self, intent: LiveIntent, masker: SecretMasker, expected_run_id: str | None
     ) -> str:
         target = self._target
+        if intent.action == "clarify":
+            return intent.text or "No action needed. Continue the conversation."
         if intent.action == "switch":
             return await self._switch(await self._spoken_target(intent.target), masker)
         if intent.action == "status":
@@ -263,23 +268,24 @@ class WorkConversation:
         arguments = {"action": intent.action}
         for key, value in (("text", intent.text), ("target", intent.target)):
             if value:
-                arguments[key] = masker.mask_unbound(value)[:240]
+                arguments[key] = masker.mask_unbound(value)
+        label = masker.mask_unbound(target.title or target.agent_name)
         self._report(
-            {
-                "type": "action",
-                "tool": TOOL_LIVE_SESSION,
-                "arguments": arguments,
-                "ok": ok,
-                "result": receipt,
-                "links": [
+            action_update(
+                TOOL_LIVE_SESSION,
+                arguments,
+                ok=ok,
+                text=masker.mask_unbound(receipt),
+                masker=masker,
+                links=[
                     {
                         "ref": "work",
                         "kind": "session",
                         "agent_id": target.agent_id,
                         "session_id": target.session_id,
                         "generation_id": target.generation_id,
-                        "label": masker.mask_unbound(target.title or target.agent_name)[:160],
+                        "label": masker.guard_slice(label, 0, 160),
                     }
                 ],
-            }
+            )
         )

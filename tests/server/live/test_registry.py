@@ -1405,6 +1405,7 @@ async def test_shutdown_during_a_start_ends_the_new_call() -> None:
 
 def live_app(tmp_path: Path) -> tuple[Any, FakeService]:
     runtime = StubRuntime(tmp_path, StubAdapter())
+    cast(Any, runtime).agent_secrets = SimpleNamespace(masker=SecretMasker({}))
     service = FakeService()
     cast(Any, runtime).live_voice = service
     return create_app(runtime=cast(Any, runtime)), service

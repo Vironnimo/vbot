@@ -25,14 +25,15 @@ When Live prepares excerpts of Run results, messages, Terminal output and ref la
 - `send_message`, `read_output`, `stop`, and `manage_terminals` `key` work only on coding Terminals: messages are typed like tasks, screens return the last 8,000 chars, `stop` presses the program's interrupt key (Escape). Operator reads preserve Agent bindings.
 - `open` navigates through the owner (`open` UI request): a Session in the chat, an Agent's latest Session or with `view: agents` its page, a Project's page (a team Agent has no Agent page, so its Project page opens), or a view (also `calendar`, `cron`, `skills`, `settings`, `statistics`, `logs`, which show no single thing and take no target: `invalid_view`); Terminals and groups show through `terminal_view`. `manage_terminals` actions (`_terminal_layout.py` except `key`): maximize, restore, key, close (stop then forget like the UI close action; failures report confirmed or uncertain state and never replay), reorder (any view), create/rename/delete group (only `user` groups are editable; delete stops no Terminal, its members return to their views). close refuses a Terminal in state `working` as `terminal_working` (naming the call with `confirm: true` to repeat once the user agreed), since closing breaks off its work (the 2026-10-01 call closed a Terminal mid Codex update). Targets match a Terminal by its call name; overview lines show it after the coding program (`- t1 Codex Anna in <folder>: idle`), and `start_coding_terminal` takes no name; views are named by `group_label` (a conversation without a title reads "Untitled conversation", the manual view "Your terminals"). A completed change stays reported when the following layout refresh fails.
 - UI requests (shapes in the `server/live/_tools.py` docstring; the page validates them in `lib/liveUiRequests.js`): `open` (any of the views above with no target, or `chat` | `agents` | `projects` with exactly one of `agent_id` + `session_id` (chat), `agent_id` (agents, identity Agents only), `project_id` (projects); `false` / `{applied: false}` when the app did not switch, reported as `navigation_not_applied`), `terminal_view` ops `show` / `maximize` / `show_group` / `restore` / `refresh`. Other actions answer `unsupported_action`. The owner answers through `live.ui_result` with exactly one of `result` or `error`. The call must still be active immediately before a UI request is sent, including after resolving a target.
-- Activity: each executed Live Tool call (not calls rejected before running) reaches the owner as `{type: "action", tool, arguments (string values <= 200 chars), ok, result (the text the Model read, <= 2000 chars), links}`; `links` name what the known refs in the result point to, in order of first mention (<= 12): `{ref, kind: "session", agent_id, session_id, label}` or `{ref, kind: "terminal", terminal_id, label}` (`action_update` in `_tools.py`, `LiveRefs.link`). `action` updates are disposable when the buffer is full.
+- Activity: each executed Live Tool call (excluding calls rejected before running) reaches the owner as `{type: "action", tool, arguments (string values <= 200 chars), ok, result (<= 2000 chars), links}` through `action_update` in `_tools.py`. For operator calls the result is the Model's result text and `links` name the known refs in order of first mention (<= 12, `LiveRefs.link`): `{ref, kind: "session", agent_id, session_id, label}` or `{ref, kind: "terminal", terminal_id, label}`. Bound actions, including a native clarification, link only to the selected Chat (`ref: "work"`, with `generation_id`). Status and switch report receipts in place of quoted history. Hangup uses the operator's `end_call` update once. Updates are disposable when the buffer is full.
 - Execution: operations dispatch the registered RPC handlers in-process, so validation and `/ws` publication match other accessors. The executor runs one call's Tool executions one at a time (`LiveContext.exclusive`). Only `start_coding_terminal` lets others run once its Terminals are started (`let_others_run`), while it waits for the programs and types (<= 25 s per Terminal); until the program is ready and any task typed, `send_message`, `stop`, and `manage_terminals` `key` on those Terminals fail as `terminal_busy` without writing (`read_output`, `overview`, layout, and `close` still work). After stop or replacement, multi-step operations stop before further effects (`voice_stopped`) and report confirmed partial results.
 
 ## Run announcements
 
 - `LiveRunFeed` follows the server event bus from call start. An unbound operator follows all Sessions. A bound call filters on its current Agent address and Session id and captures the Session generation with each outcome or approval. It validates that pin before loading a result and again after the read, including switches to another generation under the same id. No focus means no notice. `chat.run_result` supplies only the exact Run's excerpt (`chat.md`). After a bus lag the feed resubscribes and discards unconfirmed outcomes across gaps in retention.
 - Runs finished before the call or excluded from Agent activity stay silent. Failed and interrupted Runs are announced immediately. Cancelled Runs stay silent. The Session's `terminal_sequence` orders outcomes from independent Run bridges. Only the latest outcome can announce success, once `session_activity_changed` confirms `idle` with `finished_work` for that work span (`server/events-and-reconnect.md`). Clearing a moved Session has no `finished_work`.
-- A bound call also announces `approval_required` for pending `permissions_approvals` requests from the focused Session or its Sub-Agents (by `ancestors`). The work context and the feed share `pending_approvals` so this also covers requests open at call start. The Model gets only the blocker and focused Session, with no request text, arguments or grant. The user decides in the app. Deduplication uses the approval id separately from the final Run id.
+- A bound call also announces `approval_required` for pending `permissions_approvals` requests from the focused Session or its Sub-Agents (by `ancestors`). The feed reads the Run manager's current snapshot at start, after each switch confirmed to the wire and after a bus gap. Older revisions cannot revive a settled request. The work context and feed share the `pending_approvals` filter. The Model gets only the blocker and focused Session, with no request text, arguments or grant. The user decides in the app. Deduplication uses the approval id separately from the final Run id.
+- A Session switch invalidates queued announcements for the previous selection. The first relay status after a switch invalidates concurrent Tool calls but preserves any announcements waiting behind its reply.
 - The call deduplicates announcements, ignores them once closing, stores each as a note in the voice Session and speaks them once `live` (up to 5 that arrived while connecting). Unbound calls with a backend also pass them on in the next backend request's context note (`model_tasks/live.md` -> Handed-on requests). Text: `vBot update: {"run", "agent", "session" (the Session's ref), "result_excerpt" (<= 600 chars), "excerpt_truncated"}`. Finished work is announced briefly. Agent questions are relayed, summaries only on request. Terminal quietness never proves a coding task finished. Wires that announce like user input get no excerpt (`model_tasks/live.md` -> Instructions and trust).
 
 ## Verification
@@ -47,8 +48,37 @@ Reasons for the Tool-level texts of `core/tools/live.py` and the recovery instru
 
 | Text | Reason |
 |---|---|
+| `Work with the Agent in the current Session` | The relay needs to know that a call already has a Chat and can change that selection. |
+| `ask sends a task` | A user's answer or a question for the Agent can also be valid Chat input. |
+| `steer corrects work in progress.` | A correction sent as ordinary work could arrive too late. |
+| `queue adds a separate task` | An idle Agent can start the task at once, so Queue placement cannot schedule work for a future time. |
+| `status reads progress` | A progress check should read the Session without starting or steering work. |
+| `stop cancels current work` | An interruption of speech alone gives no authority to cancel a Run. |
+| `switch changes the Session` | The selected destination persists for later calls. |
+| `end_call hangs up` | Hanging up must not be confused with a request to cancel work. |
 | `For ask, steer or queue, send only the intended message in the user's words.` | Chat receives real user input. Side conversation, synthesized permissions and routing instructions have no place in it. |
-| `Nothing was sent. Switch to the intended Session first, then send the message without target.` | Selecting and sending together would act before the Model has seen the new target. |
+| `For switch, give the Agent name` | A spoken name or title selects a Chat. The caller can also return to the previous one without guessing its id. |
+| `Nothing was sent.` | The user needs to know whether a refused attempt left a pending message. |
+| `Switch to the intended Session first, then send the message without target.` | Selecting and sending together would act before the Model has seen the new target. |
+| `For ... put the message for the Agent in text.` | A missing message cannot be inferred from nearby speech or an earlier task. |
+| `Nothing changed.` | A failed switch leaves the previous Chat selected. |
+| `For switch, give only target` | A missing or mixed target cannot identify one safe selection. |
+| `Send any message after switching.` | Retrying the message alone before a switch would send it to the wrong Session. |
+| `Nothing was done.` | A rejected call must not be counted as a confirmed effect. |
+| `For ... send only action.` | A message or a target on a status, stop or hangup call may signal a different intended operation. |
+| `Use live_session.` | A bound relay cannot route through the unbound operator's Tools. |
+| `Read the selected Session with status first.` | A relay's focus marker carries no Chat details. A task decided before reading status could reach the wrong Agent. |
+| `Speech was incomplete.` | A native handoff with neither wording nor a final transcript lacks a reliable request. |
+| `Ask the user to repeat it.` | Taking an older turn instead could duplicate an earlier task. |
+| `The request was withdrawn.` | A withdrawn request cannot be reported as accepted or retried as a delivery failure. |
+| `The Session changed.` | A request already waiting when focus changes still belongs to the earlier selection. |
+| `Ask which Session the user meant.` | An automatic retry could send old input to the newly selected Agent. |
+| `Ask the user to clarify.` | An invalid native decision cannot safely select an action. |
+| `No action needed.` | An empty handoff or small talk should not trigger an invented task. |
+| `Continue the conversation.` | A no-op should not leave the user waiting on a non-existent Run. |
+| `The requested chat is unavailable or ambiguous.` | A missing or ambiguous selection cannot identify a safe destination. |
+| `Select the chat in the app.` | The user can disambiguate two identical Chat titles there. |
+| `Choose a listed action.` | An unknown action cannot default to sending a message. |
 | xAI `This Tool call did not run.` | An unresolvable call must not be mistaken for a confirmed effect. |
 | `Its name or arguments were missing or inconsistent.` | A partial call or conflicting copies cannot identify one action safely. |
 | `If still needed, send one complete call with the intended arguments.` | A correction must supply the entire intended action, not another fragment or a guessed target. |
@@ -83,6 +113,13 @@ Reasons for the Tool-level texts of `core/tools/live.py` and the recovery instru
 
 | Model-facing result | Reason |
 | --- | --- |
+| `Chat refused the message.` | A rejection before acceptance cannot leave the task running. The Agent should not wait for an outcome. |
+| `The selected chat is unavailable.` | A missing or replaced Session cannot receive the message, even if its former address resolves again. |
+| `Nothing was changed.` | A validation failure leaves work and Queue untouched. |
+| `The voice model withdrew this action.` | A withdrawn action needs no automatic retry. |
+| `The voice model withdrew this message before Chat accepted it.` | Withdrawal before admission leaves no work to cancel. |
+| `Send a nonempty message of at most` | Blank or oversized input cannot be sent intact. |
+| `That Run ended before it could be stopped.` | Completion can win the race against cancellation. A later Run must be left alone. |
 | `Chat accepted the message and started a Run.` / `Queued the message for a later Run.` | Confirm only the disposition that Chat returned. Neither implies that work finished. |
 | `Queued for steering. It can start a new Run if the current Run ends first.` | A selected correction reaches the next eligible Model request, which may belong to a successor Run. |
 | `Stopped the active Run. Queued work can still start.` | Stopping one Run leaves the Queue intact. |

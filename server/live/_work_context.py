@@ -173,24 +173,27 @@ def _previous(
 
 def _recent_tools(
     sessions: ChatSessionManager, target: WorkTarget, masker: SecretMasker
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], bool]:
     page = sessions.inspection_page(target.address, summary=True, limit=6)
     if page["generation_id"] != target.generation_id:
         raise ConversationUnavailable()
     tools = []
+    truncated = False
     for entry in page["entries"]:
         if entry["role"] != "tool" or not entry.get("tool") or entry.get("ok") not in (0, 1):
             continue
         # Neither the action preview nor the result/error text is safe to
         # copy: they can contain arbitrary payloads, already cut inside a Secret.
-        outcome = {"tool": masker.mask_unbound(entry["tool"])[:80], "ok": bool(entry["ok"])}
+        name = masker.mask_unbound(entry["tool"])
+        truncated |= len(name) > 80
+        outcome = {"tool": masker.guard_slice(name, 0, 80), "ok": bool(entry["ok"])}
         if isinstance(entry.get("exit_code"), int):
             outcome["exit_code"] = entry["exit_code"]
         tools.append(outcome)
-    return tools
+    return tools, truncated
 
 
-def _fit(turns: list[_Turn], budget: int) -> tuple[list[_Turn], bool]:
+def _fit(turns: list[_Turn], budget: int, masker: SecretMasker) -> tuple[list[_Turn], bool]:
     """Fill an existing JSON array from the end, counting escapes and separators."""
     kept: list[_Turn] = []
     for turn in reversed(turns):
@@ -209,7 +212,10 @@ def _fit(turns: list[_Turn], budget: int) -> tuple[list[_Turn], bool]:
                 else:
                     high = size - 1
             if low:
-                kept.append({**turn, "text": "…" + text[-low:]})
+                # A granted reference can survive masking. Guard the final cut
+                # once, after the search. This can only shorten the JSON tail.
+                tail = masker.guard_slice(text, -low, len(text))
+                kept.append({**turn, "text": "…" + tail})
             return kept[::-1], True
         kept.append(turn)
         budget -= cost
@@ -247,8 +253,8 @@ def _snapshot(
     title = masker.mask_unbound(target.title)
     more |= len(agent) > 160 or len(title) > 160
     data: dict[str, Any] = {
-        "agent": agent[:160],
-        "title": title[:160],
+        "agent": masker.guard_slice(agent, 0, 160),
+        "title": masker.guard_slice(title, 0, 160),
         "project": masker.mask_unbound(project.project_id) if project.project_id else None,
         "activity": activity.state,
         "history": [],
@@ -258,8 +264,10 @@ def _snapshot(
         data["waiting_for"] = asdict(activity.waiting_for)
     if approval_required:
         data["approval_required"] = True
-    if tools := _recent_tools(sessions, target, masker):
+    tools, shortened = _recent_tools(sessions, target, masker)
+    if tools:
         data["recent_tools"] = tools
+        more |= shortened
     previous, older = (
         _previous(sessions, target, masker, max_chars) if include_previous else ([], False)
     )
@@ -280,10 +288,10 @@ def _snapshot(
         reserve = remaining // 4
         if sum(len(turn["text"]) for turn in history) < remaining - reserve:
             reserve = max(reserve, remaining - len(quote_external_value(history)) + 2)
-        data["previous_call"], shortened = _fit(previous, reserve)
+        data["previous_call"], shortened = _fit(previous, reserve, masker)
         more |= older or shortened
         remaining = max_chars - len(quote_external_value(data))
-    data["history"], cut = _fit(history, remaining)
+    data["history"], cut = _fit(history, remaining, masker)
     data["truncated"] = more or cut
     if _local_project(runtime, target) != project:
         raise ConversationUnavailable()

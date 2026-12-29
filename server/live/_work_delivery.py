@@ -67,7 +67,7 @@ async def submit_work(
             raise WorkDeliveryError(
                 "tool_stopped", "The voice model withdrew this message before Chat accepted it."
             ) from exc
-        if exc.code in {
+        if (exc.data and exc.data.get("accepted") is False) or exc.code in {
             RPC_ERROR_INVALID_REQUEST,
             RPC_ERROR_AGENT_NOT_FOUND,
             RPC_ERROR_PROJECT_NOT_FOUND,
