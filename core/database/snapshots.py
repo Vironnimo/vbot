@@ -282,6 +282,8 @@ def read_retained_snapshot_members[Result](
                 path = member_path(child, member)
                 if path is None:
                     raise DatabaseCorruptError(f"retained snapshot member {name} is missing")
+                if path.stat().st_size != member.file_size:
+                    raise DatabaseCorruptError(f"retained snapshot member {name} has changed")
                 with closing(sqlite3.connect(readonly_sqlite_uri(path), uri=True)) as connection:
                     connection.row_factory = sqlite3.Row
                     identity = dict(connection.execute("SELECT key, value FROM kernel_meta"))
@@ -294,6 +296,7 @@ def read_retained_snapshot_members[Result](
                     if (
                         identity.get("database_name") != name
                         or identity.get("database_id") != member.database_id
+                        or identity.get("format_generation") != str(member.format_generation)
                         or int(connection.execute("PRAGMA application_id").fetchone()[0])
                         != member.application_id
                         or int(connection.execute("PRAGMA user_version").fetchone()[0])

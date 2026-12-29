@@ -66,6 +66,7 @@ from tests.core.database.database_test_support import (
     stored_bodies,
     write_document,
 )
+from tests.directory_links import link_directory
 
 
 def _specs(data_dir: Path) -> dict[str, Any]:
@@ -886,12 +887,19 @@ def test_named_retention_survives_count_and_disk_pressure_until_released(
 
 @pytest.mark.parametrize(
     "payload",
-    ["{broken", "[" * 20000 + "0" + "]" * 20000, '{"format_version":true,"owners":{}}'],
-    ids=["syntax", "depth", "boolean-version"],
+    ["{broken", "[" * 20000 + "0" + "]" * 20000, '{"format_version":true,"owners":{}}', None],
+    ids=["syntax", "depth", "boolean-version", "missing-link-target"],
 )
-def test_unreadable_retention_refuses_snapshot_cleanup(data_dir: Path, payload: str) -> None:
+def test_unreadable_retention_refuses_snapshot_cleanup(data_dir: Path, payload: str | None) -> None:
     retained = snapshot_with_notes(data_dir, "kept")
-    (snapshot_root(data_dir) / "retention.json").write_text(payload, encoding="utf-8")
+    path = snapshot_root(data_dir) / "retention.json"
+    if payload is None:
+        target = data_dir / "removed"
+        target.mkdir()
+        link_directory(path, target)
+        target.rmdir()
+    else:
+        path.write_text(payload, encoding="utf-8")
     assert create_data_snapshot(data_dir, reason="cannot prove retention") is None
     assert retained.is_dir()
     assert read_snapshot_health(data_dir)["state"] == "degraded"
@@ -1144,12 +1152,24 @@ def test_an_older_member_is_verified_only_against_the_facts_it_recorded(data_dir
     assert incident["restored_snapshot_id"] == snapshot.name
 
 
-def test_a_recorded_fact_this_vbot_cannot_compute_is_a_schema_mismatch(data_dir: Path) -> None:
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT COUNT(*) FROM missing",
+        "SELECT -1",
+        "SELECT 'invalid'",
+        "SELECT 1 UNION ALL SELECT 2",
+    ],
+)
+def test_a_recorded_fact_this_vbot_cannot_compute_is_a_schema_mismatch(
+    data_dir: Path, query: str
+) -> None:
     snapshot = snapshot_with_notes(data_dir, "saved")
-    changed = notes_spec(
-        data_dir, snapshot_facts=SnapshotFacts({"note_count": "SELECT COUNT(*) FROM missing"})
-    )
+    changed = notes_spec(data_dir, snapshot_facts=SnapshotFacts({"note_count": query}))
 
+    assert create_data_snapshot(data_dir, reason="test", specs=(changed,)) is None
+    assert read_snapshot_health(data_dir)["state"] == "degraded"
+    assert list_data_snapshots(data_dir) == [snapshot]
     with pytest.raises(DatabaseSchemaMismatchError, match="snapshot fact note_count"):
         restore_data_snapshot(data_dir, snapshot, specs=(changed,), check_only=True)
     assert list_data_snapshots(data_dir, specs={"notes": changed}) == []

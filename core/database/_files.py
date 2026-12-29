@@ -9,6 +9,21 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+from core.utils.atomic import read_replaced_bytes, read_replaced_text
+from core.utils.file_status import exists_strict
+
+
+def read_optional_record(path: Path, *, limit: int | None = None) -> str | None:
+    """Return None only for an absent record. An unreadable link still owns its name."""
+    try:
+        if limit is None:
+            return read_replaced_text(path)
+        return read_replaced_bytes(path, limit=limit).decode("utf-8")
+    except FileNotFoundError:
+        if exists_strict(path, follow_symlinks=False):
+            raise
+        return None
+
 
 class RestorePathNames:
     """Actual directory entry names, listed once per parent during restore planning."""

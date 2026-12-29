@@ -74,7 +74,7 @@ class Migration:
 class SnapshotFacts:
     """Owner facts a data snapshot records per member and re-verifies on its copy.
 
-    Each query returns one integer from the snapshot copy, such as an entry
+    Each query returns one nonnegative integer from the snapshot copy, such as an entry
     count or a revision watermark. The manifest stores the values; verification
     recomputes every recorded fact the verifier also declares.
     """
