@@ -288,6 +288,22 @@ def test_start_server_never_spawns_a_duplicate_next_to_a_busy_listener(
     assert result.health.unresponsive is (not ok)
 
 
+def test_start_server_leaves_a_concurrently_created_data_directory_untouched(
+    instance: ServerInstance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    initialize = server_management.initialize_data_directory
+
+    def create_first(root: Path, **kwargs: Any) -> object:
+        root.mkdir()
+        return initialize(root, **kwargs)
+
+    monkeypatch.setattr(server_management, "initialize_data_directory", create_first)
+    answer_health(monkeypatch)  # No probe or spawn after losing root creation.
+    with pytest.raises(FileExistsError):
+        start_server(instance)
+    assert list(instance.data_dir.iterdir()) == []
+
+
 @pytest.mark.parametrize("data_dir_exists", [False, True], ids=["missing-root", "existing-root"])
 @pytest.mark.parametrize("launcher", [False, True], ids=["direct-interpreter", "venv-launcher"])
 def test_start_server_waits_for_health_and_logs_its_lifecycle(

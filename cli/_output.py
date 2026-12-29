@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING
 
 from cli._progress import ProgressPrinter, Status, current_progress, status_line
 from cli._recovery import format_command, recovery_guidance
-from cli._server_target import NON_VBOT_LISTENER_MESSAGE, UNRECORDED_SERVER_MESSAGE
+from cli._server_target import (
+    NON_VBOT_LISTENER_MESSAGE,
+    UNRECORDED_SERVER_MESSAGE,
+    UNRESPONSIVE_LISTENER_MESSAGE,
+    UNRESPONSIVE_SERVER_MESSAGE,
+)
 from cli.formatting import inline_text, output_mode
 from cli.parser import parse_args
 from core.utils.errors import ConfigError
@@ -528,6 +533,8 @@ def exit_code_for(command: str, result: CommandResult) -> int:
 
 
 def _running_text(result: CommandResult) -> str:
+    if result.message in {UNRESPONSIVE_LISTENER_MESSAGE, UNRESPONSIVE_SERVER_MESSAGE}:
+        return "unknown"
     if result.message == UNRECORDED_SERVER_MESSAGE:
         return "no"
     if result.health and result.health.is_vbot:

@@ -30,6 +30,8 @@ from cli._server_target import (
     NON_VBOT_LISTENER_MESSAGE,
     PATIENT_PROBE_TIMEOUT_SECONDS,
     UNRECORDED_SERVER_MESSAGE,
+    UNRESPONSIVE_LISTENER_MESSAGE,
+    UNRESPONSIVE_SERVER_MESSAGE,
     WEBUI_PATH,
     WILDCARD_HOSTS,
     CommandResult,
@@ -48,6 +50,7 @@ from cli._server_target import (
 )
 from core.access.config import AccessConfigError
 from core.storage.layout import initialize_data_directory
+from core.utils.file_status import exists_strict
 from core.utils.logging import LogManager
 from core.utils.outside_job import start_outside_foreign_job
 from core.utils.processes import kill_process_tree
@@ -83,15 +86,6 @@ _LISTENER_POLL_SECONDS = 0.5
 
 # Stop deadlines; tests replace it with a controlled clock.
 _monotonic = time.monotonic
-
-
-# A local listener holds the target port but never answered `/health`, so it is
-# neither confirmed as vBot nor known to be foreign.
-UNRESPONSIVE_LISTENER_MESSAGE = "port occupied by unresponsive process"
-
-# The control record names a live server process for the target, but the target does
-# not answer `/health`: the server is busy, still starting or already stopping.
-UNRESPONSIVE_SERVER_MESSAGE = "the server process is running but does not answer its health check"
 
 
 PROCESS_CREATE_TIME_TOLERANCE_SECONDS = 0.001
@@ -255,8 +249,9 @@ def _create_cli_log_manager(instance: ServerInstance) -> LogManager:
     through the canonical layout first.
     """
 
-    if not instance.data_dir.exists():
-        initialize_data_directory(instance.data_dir)
+    if not exists_strict(instance.data_dir):
+        # A concurrent creator owns its settings and directories.
+        initialize_data_directory(instance.data_dir, require_new=True)
     return LogManager(data_dir=instance.data_dir, enable_console=False)
 
 
