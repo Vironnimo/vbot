@@ -279,7 +279,7 @@ describe('debugView trace list projections', () => {
       value: '429 Too Many Requests',
       tone: 'danger',
     });
-    expect(rows.Started.value).toMatch(/3:04:05 PM · 12 minutes ago$/);
+    expect(rows.Finished.value).toMatch(/3:04:05 PM · 12 minutes ago$/);
     expect(rows.Duration.value).toBe('1,234 ms');
     expect(rows.Type).toMatchObject({ value: 'provider_request', mono: true });
     expect(rows['Trace ID'].value).toBe('tr_1');

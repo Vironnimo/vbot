@@ -109,7 +109,7 @@ export default Object.freeze({
   'debug.traceList': 'Traces',
   'debug.modelProbe': 'Model Probe',
   'debug.providerRequest': 'Provider request',
-  'debug.started': 'Started',
+  'debug.finished': 'Finished',
   'debug.duration': 'Duration',
   'debug.traceType': 'Type',
   'debug.traceId': 'Trace ID',
