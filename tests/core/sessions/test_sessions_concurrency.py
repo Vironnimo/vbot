@@ -6,18 +6,17 @@ import asyncio
 import contextvars
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import closing
 from weakref import ref
 
 import pytest
 
 from core.chat import ChatMessage, ChatSessionError
 from core.database import DatabaseUnavailableError
-from core.database._runtime import READ_CONNECTION_LIMIT
 from core.runs import RunKind
-from core.sessions import SESSION_RUN_KINDS_META_KEY, ChatSessionManager
+from core.sessions import SESSION_RUN_KINDS_META_KEY, ChatSessionManager, _store_fts
 from tests.core.sessions.history_fixtures import admit_run
-from tests.core.sessions.sessions_test_support import _address
+from tests.core.sessions.sessions_test_support import _address, contended_session_read
 
 
 @pytest.mark.asyncio
@@ -33,22 +32,31 @@ async def test_session_worker_waits_for_read_admission_without_replaying_the_job
         attempts += 1
         return manager.get(address).id
 
-    with ExitStack() as readers:
-        for _ in range(READ_CONNECTION_LIMIT):
-            readers.enter_context(database.read())
-
-        def release_readers(deadline: float, patience_s: float) -> bool:
-            assert patience_s > 0
-            readers.close()
-            return True
-
-        monkeypatch.setattr(database._runtime, "_sleep_before_retry", release_readers)
-        # Hold the fallback writer on a different thread from both lookups.
-        with database._runtime._lock:
-            with pytest.raises(DatabaseUnavailableError):
-                await database.run_async(manager.get, address)
-            assert await manager.run_async(read_once) == address.session_id
+    with contended_session_read(manager, monkeypatch):
+        with pytest.raises(DatabaseUnavailableError):
+            await database.run_async(manager.get, address)
+        assert await manager.run_async(read_once) == address.session_id
     assert attempts == 1
+
+
+def test_search_worker_waits_for_canonical_reader_on_first_catch_up(
+    manager: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with closing(_store_fts.SearchIndex(manager.database, maintain=True)) as index:
+        finished = threading.Event()
+        reconcile = index.reconcile
+
+        def first_pass(*, wait: bool) -> None:
+            try:
+                reconcile(wait=wait)
+            finally:
+                finished.set()
+
+        monkeypatch.setattr(index, "reconcile", first_pass)
+        with contended_session_read(manager, monkeypatch):
+            index.kick()
+            assert finished.wait(5)
+        assert manager.is_fts_available()
 
 
 @pytest.mark.asyncio

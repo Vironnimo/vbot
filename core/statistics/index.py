@@ -54,6 +54,7 @@ from core.sessions import (
     SessionAddress,
     SessionNotFoundError,
     SessionRunRecord,
+    session_worker_job,
 )
 from core.statistics._accounting import UsageSourceError, reconcile_usage
 from core.statistics._costs import PricingLookup, prune_pricing, refresh_retrospective_costs
@@ -236,7 +237,9 @@ class StatisticsIndex:
 
         After :meth:`close` it raises :class:`~core.database.DatabaseUnavailableError`.
         """
-        return await self._database.run_async(function, *arguments, **keyword_arguments)
+        return await self._database.run_async(
+            session_worker_job(function, *arguments, **keyword_arguments)
+        )
 
     def close(self) -> None:
         """Release the index database and its worker pool; later work is unavailable."""

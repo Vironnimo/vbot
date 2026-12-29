@@ -22,6 +22,7 @@ from core.database._connections import connect_tracked
 from core.database.disposable import DisposableDatabase, projection_failure
 from core.database.errors import DatabaseUnavailableError
 from core.database.spec import APPLICATION_IDS
+from core.sessions._io import _read_patience, session_worker_job
 from core.sessions._search_events import SearchSource, release_changes, source_state
 from core.sessions._search_postings import (
     INDEX_TOKENIZERS,
@@ -442,7 +443,7 @@ def _write_batch(
 @contextmanager
 def _read_source(canonical: Database) -> Iterator[sqlite3.Connection]:
     try:
-        with canonical.read() as connection:
+        with canonical.read(admission_patience_s=_read_patience()) as connection:
             yield connection
     except SessionStoreCorruptError:
         raise
@@ -759,6 +760,7 @@ class SearchIndex:
         return state.view() if self.trusts(state.generation) else None
 
     def _follow(self) -> None:
+        catch_up = session_worker_job(self.reconcile, wait=False)
         retry = 0.0
         while not self._stop.is_set():
             if retry:
@@ -769,9 +771,11 @@ class SearchIndex:
             if self._stop.is_set():
                 return
             try:
-                self.reconcile(wait=False)
+                catch_up()
                 retry = 0.0
             except (OSError, DatabaseError, sqlite3.Error) as exc:
+                if self._stop.is_set():
+                    return
                 if not retry:
                     _LOGGER.warning(
                         "Session search index could not catch up (%s)", type(exc).__name__

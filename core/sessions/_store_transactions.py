@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -16,12 +15,12 @@ from core.sessions import (
     _store_metadata,
     _store_usage,
 )
+from core.sessions._io import _read_patience, session_worker_job
 from core.sessions._live_generations import LiveSessionGenerations
 from core.sessions._search_events import source_state
 from core.sessions._store_compression import session_payload_sql_errors
 from core.sessions._store_health import SessionHealth
 from core.sessions._store_schema import session_database_spec
-from core.utils.workers import worker_call_name
 
 WRITE_PATIENCE_S = 20.0
 
@@ -34,7 +33,6 @@ class _StoreTransactions:
         self._secrets = secrets if secrets is not None else SecretStore(self.path.parent)
         self._health = SessionHealth(self.path)
         self._database = open_database(session_database_spec(self.path, health=self._health))
-        self._read_job = threading.local()
         self._index = _store_fts.SearchIndex(self._database, maintain=maintain_search)
         self._health.history_id = self._index.history_id
         self._maintain_search = maintain_search
@@ -74,18 +72,9 @@ class _StoreTransactions:
     ) -> Decoded:
         """Run blocking Session work on the database's bounded worker pool."""
 
-        # A job may contain several reads, mutations or publication callbacks.
-        # Share one admission budget across its reads without replaying the job.
-        def run() -> Decoded:
-            self._read_job.deadline = time.monotonic() + WRITE_PATIENCE_S
-            try:
-                return function(*arguments, **keyword_arguments)
-            finally:
-                del self._read_job.deadline
-
-        # Keep the operation identifiable in worker spans and late failures.
-        run.__qualname__ = worker_call_name(function)
-        return await self._database.run_async(run)
+        return await self._database.run_async(
+            session_worker_job(function, *arguments, **keyword_arguments)
+        )
 
     async def write_async[Decoded](
         self,
@@ -100,10 +89,8 @@ class _StoreTransactions:
         )
 
     def _read[Decoded](self, select: Callable[[sqlite3.Connection], Decoded]) -> Decoded:
-        deadline = getattr(self._read_job, "deadline", None)
-        remaining = max(0.0, deadline - time.monotonic()) if deadline is not None else 0.0
         with (
-            self._database.read(admission_patience_s=remaining) as connection,
+            self._database.read(admission_patience_s=_read_patience()) as connection,
             session_payload_sql_errors(connection),
         ):
             return select(connection)

@@ -29,7 +29,7 @@ The public `core.sessions` package routes stable imports to the Session service 
 - `attachments` - retained-entry blob reachability across live, archived and superseded history; startup attachment collection reads it through the manager (`attachments.md`).
 - `schema` declares the canonical kernel spec, including snapshot facts and owner status. `health` keeps cheap index status separate from the last explicit coverage check (`sessions/search.md`).
 
-Reads within a Session store `run_async` job share a 20-second connection admission budget from worker start. Only checkout retries. Replaying the whole job could repeat mutations. Direct synchronous reads still fail immediately on contention.
+Canonical Session reads within a `session_worker_job` share a 20-second connection admission budget from worker start. The Session store's `run_async`, the Statistics index pool and each background Session search catch-up pass use this wrapper on their own workers. Only checkout retries. Replaying the whole job could repeat mutations. Direct synchronous reads outside those jobs still fail immediately on contention. The deadline is local to the worker thread and never travels with the Event Loop context.
 
 Read helpers that reconstruct Messages or decode JSON columns (summaries, temporary bindings) select rows inside the read transaction and return a decoder. `_store_transactions.py` (`_read_decoded`) runs it after the transaction ends.
 

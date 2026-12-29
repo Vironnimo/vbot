@@ -10,6 +10,7 @@ import pytest
 
 from core.sessions import ChatSessionManager, SessionAddress
 from tests.core.sessions.history_fixtures import complete_run
+from tests.core.sessions.sessions_test_support import contended_session_read
 from tests.core.statistics.statistics_test_support import (
     BASE,
     StatisticsFactory,
@@ -33,7 +34,10 @@ def _ran(manager: ChatSessionManager, address: SessionAddress, input_tokens: int
 
 
 async def test_session_tree_usage_splits_own_and_subagent_runs_without_pruning(
-    tmp_path: Path, manager: ChatSessionManager, statistics: StatisticsFactory
+    tmp_path: Path,
+    manager: ChatSessionManager,
+    statistics: StatisticsFactory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     unrelated = manager.create("outside")
     unrelated.append(_assistant(model="unrelated", at=BASE, usage={"input_tokens": 1000}))
@@ -52,15 +56,17 @@ async def test_session_tree_usage_splits_own_and_subagent_runs_without_pruning(
     for address, tokens in ((root, 10), (child, 5), (owned, 7)):
         _ran(manager, address, tokens)
 
-    usage = await service.session_tree_usage_async(
-        root, [child, owned, SessionAddress(None, "helper", "gone")]
-    )
+    with contended_session_read(manager, monkeypatch):
+        usage = await service.session_tree_usage_async(
+            root, [child, owned, SessionAddress(None, "helper", "gone")]
+        )
 
     assert usage["session"]["input_tokens"] == 10
     assert usage["subagents"]["input_tokens"] == 12
     assert usage["total"]["input_tokens"] == 22
     assert usage["total"]["calls"] == 3
-    single = await service.session_usages_async([(root, [child, owned])])
+    with contended_session_read(manager, monkeypatch):
+        single = await service.session_usages_async([(root, [child, owned])])
     assert single["sessions"] == [usage]
     assert single["total"] == usage["total"]
     batch = await service.session_usages_async([(root, [child, owned]), (child, [])])
