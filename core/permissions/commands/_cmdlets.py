@@ -426,6 +426,19 @@ def cmdlet(
     if lowered in LISTING_CMDLETS:
         _register_listing(analysis, context, raw, lowered, binding)
     elif (
+        lowered == "foreach-object"
+        and raw.passes_item
+        and raw.pipeline is not None
+        and not binding.errors
+        and not binding.unbound
+        and not context.values_unknown
+        and not context.assigned.intersection(("_", "psitem"))
+    ):
+        # Preserve proven searchable text only. A string does not establish a path.
+        previous = analysis.listing_before(context, raw.pipeline)
+        if previous is not None and previous.text:
+            analysis.text_output(context, raw)
+    elif (
         lowered == "select-object"
         and raw.pipeline is not None
         and set(binding.bound) == {"ExpandProperty"}

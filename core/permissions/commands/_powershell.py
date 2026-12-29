@@ -498,6 +498,7 @@ def _command(entry: dict[str, Any], pipeline: Pipeline | None) -> RawCommand:
         redirects,
         pipeline,
         invocation=str(entry.get("invocation") or ""),
+        passes_item=bool(entry.get("passes_item")),
         has_redirections=bool(entry.get("has_redirections")),
         resolved=entry.get("resolved") or None,
         binding=binding,

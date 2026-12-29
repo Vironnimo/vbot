@@ -181,6 +181,7 @@ class RawCommand:
     output_text: bool = False
     output_variable: str | None = None
     output_from: int | None = None
+    passes_item: bool = False  # An identity ForEach-Object block.
     has_redirections: bool = False
     projected: CallTarget | None = None
     # Here-document, here-string or inherited input from a group or parent shell.

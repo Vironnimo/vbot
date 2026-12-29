@@ -321,6 +321,26 @@ function Get-TextVariable($Node) {
     return $null
 }
 
+function Test-ItemPassThrough($Command) {
+    # Only the pipeline item itself, with no other input, output, or code.
+    if ($Command -isnot [System.Management.Automation.Language.CommandAst] -or
+        $Command.GetCommandName() -notin 'ForEach-Object', '%', 'foreach' -or
+        $functions.Contains($Command.GetCommandName()) -or $Command.Redirections.Count -or
+        $Command.Parent -isnot [System.Management.Automation.Language.PipelineAst] -or
+        $Command.Parent.PipelineElements[0].Redirections.Count) { return $false }
+    $elements = $Command.CommandElements
+    if ($elements.Count -eq 3) {
+        if ($elements[1] -isnot [System.Management.Automation.Language.CommandParameterAst] -or
+            $elements[1].ParameterName -ne 'Process' -or $elements[1].Argument) { return $false }
+    } elseif ($elements.Count -ne 2) { return $false }
+    if ($elements[-1] -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]) { return $false }
+    $block = $elements[-1].ScriptBlock
+    if ($block.ParamBlock -or -not $block.EndBlock.Unnamed) { return $false }
+    $expression = Get-OnlyOutputExpression $block.EndBlock
+    return $expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+        -not $expression.Splatted -and (Get-ReferenceName $expression) -in '_', 'psitem'
+}
+
 function Get-AssignedProducer($Use, $Name) {
     $assignment = $commandAssignments[$Name]
     if (-not (Test-OrdinaryVariable $Name) -or -not $assignment -or $assignmentCounts[$Name] -ne 1 -or $listUses[$Name] -ne 2 -or
@@ -334,9 +354,11 @@ function Get-AssignedProducer($Use, $Name) {
     if ($Use.Extent.StartOffset -lt $consumer.Extent.StartOffset -or $Use.Extent.EndOffset -gt $consumer.Extent.EndOffset -or
         $consumer.Extent.Text.Substring(0, $Use.Extent.StartOffset - $consumer.Extent.StartOffset) -notmatch '^\s*(?:\$[a-z_]\w*\s*=\s*)?[\s(]*$') { return $null }
     $elements = $Use.Parent.PipelineElements
-    if ($elements.Count -lt 2 -or $elements[1] -isnot [System.Management.Automation.Language.CommandAst] -or
-        $elements[1].GetCommandName() -ne 'Select-String' -or $functions.Contains('Select-String')) { return $null }
-    foreach ($element in $elements[1..($elements.Count - 1)]) {
+    $search = 1
+    while ($search -lt $elements.Count -and (Test-ItemPassThrough $elements[$search])) { $search++ }
+    if ($search -ge $elements.Count -or $elements[$search] -isnot [System.Management.Automation.Language.CommandAst] -or
+        $elements[$search].GetCommandName() -ne 'Select-String' -or $functions.Contains('Select-String')) { return $null }
+    foreach ($element in $elements[$search..($elements.Count - 1)]) {
         if ($element -isnot [System.Management.Automation.Language.CommandAst] -or $element.Redirections.Count -or
             $element.GetCommandName() -notin 'Select-String', 'Select-Object', 'Sort-Object', 'ForEach-Object' -or
             $functions.Contains($element.GetCommandName())) { return $null }
@@ -1180,6 +1202,7 @@ function Get-Analysis([string]$Text) {
                 if ($info -and ([string]$info.CommandType -eq 'Cmdlet' -or [string]$info.CommandType -eq 'Function')) {
                     $entry.resolved = $info.Name
                     $entry.type = [string]$info.CommandType
+                    if ($info.Name -eq 'ForEach-Object') { $entry.passes_item = Test-ItemPassThrough $node }
                     try { $entry.binding = (Get-Binding $node) } catch { $entry.binding = @{ bound = @{}; unbound = (New-List); errors = (New-List) }; $entry.binding.errors.Add('binder') }
                 }
             }
