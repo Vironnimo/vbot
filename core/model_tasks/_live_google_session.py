@@ -85,6 +85,15 @@ class _Playback:
     played: int = 0
 
 
+class _AnnouncementBatch(dict[str, Any]):
+    """One Gemini user turn. Local notice ids stay outside the serialized mapping."""
+
+    def __init__(self, notices: list[tuple[str, str]]) -> None:
+        self.notices = notices
+        turn = {"role": "user", "parts": [{"text": text} for text, _ in notices]}
+        super().__init__(clientContent={"turns": [turn], "turnComplete": True})
+
+
 class GoogleSession:
     """Sans-IO state of one Gemini Live session across its connections.
 
@@ -130,7 +139,7 @@ class GoogleSession:
         self._turn_touched = 0.0
         self._user_speaking = False
         self._speech_pending = False
-        self._announcements: list[str] = []
+        self._announcements: list[tuple[str, str]] = []
         self._awaiting: dict[str, WireToolCall] = {}
         self._handled_calls: set[str] = set()
         # Messages for the next connection, held while none is attached.
@@ -213,7 +222,7 @@ class GoogleSession:
             self._touch_turn()
         self._previous_focus_turn = self._turn_active
 
-    def announce(self, text: str) -> list[JsonObject]:
+    def announce(self, text: str, *, notice_id: str = "") -> list[JsonObject]:
         """Add application context the voice model should speak about.
 
         Gemini Live takes no system message during the conversation, so the
@@ -222,22 +231,34 @@ class GoogleSession:
 
         if not self._started or self._close_reason is not None or not text:
             return []
-        self._announcements.append(text)
+        self._announcements.append((text, notice_id))
         return self._flush()
 
     def restore_unsent(self, commands: list[JsonObject]) -> None:
         """Keep an unattempted announcement in the same queue across resumption."""
-        self._announcements[:0] = [text for command in commands for text in _announcements(command)]
+        for command in reversed(commands):
+            if isinstance(command, _AnnouncementBatch):
+                self._announcements[:0] = command.notices
 
     @staticmethod
-    def send_problem(command: JsonObject) -> WireProblem | None:
-        """An attempted announcement cannot be replayed safely."""
-        texts = _announcements(command)
-        if LIVE_FOCUS_UPDATE in texts:
-            return WireProblem("provider_error", "Session switch delivery unconfirmed.", fatal=True)
-        if texts:
-            return WireProblem("notification_failed", "Announcement delivery unconfirmed.")
-        return None
+    def send_problems(command: JsonObject) -> list[WireProblem]:
+        """Report affected notices before ending a call with an uncertain selection."""
+        if not isinstance(command, _AnnouncementBatch):
+            return []
+        problems = []
+        if any(text != LIVE_FOCUS_UPDATE for text, _ in command.notices):
+            problems.append(
+                WireProblem(
+                    "notification_failed",
+                    "Announcement delivery unconfirmed.",
+                    notice_ids=tuple(key for _, key in command.notices if key),
+                )
+            )
+        if any(text == LIVE_FOCUS_UPDATE for text, _ in command.notices):
+            problems.append(
+                WireProblem("provider_error", "Session switch delivery unconfirmed.", fatal=True)
+            )
+        return problems
 
     def audio(self, pcm: bytes) -> list[JsonObject]:
         """Forward microphone audio; dropped while no connection is set up."""
@@ -541,11 +562,9 @@ class GoogleSession:
             )
         ):
             return []
-        parts = [{"text": text} for text in self._announcements]
-        self._announcements = []
+        notices, self._announcements = self._announcements, []
         self._touch_turn()
-        turn = {"role": "user", "parts": parts}
-        return [{"clientContent": {"turns": [turn], "turnComplete": True}}]
+        return [_AnnouncementBatch(notices)]
 
     def _wants_resume(self) -> bool:
         """Resume after goAway once the model is idle, or when time runs out."""
@@ -612,12 +631,6 @@ _SETUP_CLOSE_CODES = frozenset({1007, 1008})
 # Ends worth a resume: a dropped transport, going away, and the transient
 # internal error the server sends now and then (live 2026-11-17).
 _RESUMABLE_CLOSE_CODES = frozenset({None, 1001, 1006, 1011, 1012, 1013})
-
-
-def _announcements(command: JsonObject) -> list[str]:
-    if "clientContent" not in command:
-        return []
-    return [part["text"] for part in command["clientContent"]["turns"][0]["parts"]]
 
 
 def _declaration(tool: JsonObject, *, non_blocking: bool) -> JsonObject:

@@ -25,8 +25,9 @@ Server to accessor:
   ``playback_clear`` removes every queued binary frame before being enqueued.
 
 Updates waiting for an owner share a bounded buffer. Replay keeps the latest
-snapshot of each state and coalesces repeated nonfatal errors by code. Under
-pressure, caption, action and heartbeat frames go first, then nonfatal errors
+snapshot of each state and coalesces repeated nonfatal errors by code, except
+for warnings identifying specific announcements. Under pressure, caption,
+action and heartbeat frames go first, then nonfatal errors
 and older state. Pending UI requests and the final ``closed`` frame have
 reserved space. Updates a lost socket had not yet taken return to that buffer.
 

@@ -482,7 +482,7 @@ class OpenAILiveWire:
     async def focus_changed(self) -> None:
         """WebRTC has no buffered relay events to retire."""
 
-    async def announce(self, text: str) -> None:
+    async def announce(self, text: str, *, notice_id: str = "") -> None:
         if self._dialect == DIALECT_CODEX:
             for chunk in chunk_text(text, _CODEX_APPEND_MAX_BYTES):
                 await self._send(

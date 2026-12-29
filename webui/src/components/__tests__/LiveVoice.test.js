@@ -524,6 +524,11 @@ describe('sidebar Live control', () => {
     for (const code of Object.keys(messageKeys))
       fake.onNotice({ code, severity: 'error' });
     fake.onNotice({ code: 'announcement_failed', severity: 'warn' });
+    fake.onNotice({
+      code: 'notification_failed',
+      severity: 'warn',
+      announcements: ['coder (run-1)', 'reviewer (run-2)'],
+    });
     fake.onNotice({ code: 'replaced', severity: 'info' });
     fake.onNotice({ code: 'rate_limited', severity: 'error', retryAfter: 7 });
 
@@ -536,6 +541,12 @@ describe('sidebar Live control', () => {
       ...Object.values(messageKeys).map((key) => toast(t(key), 'error')),
       // Codes without a dedicated message still identify the problem.
       toast(t('live.error.generic', { code: 'announcement_failed' }), 'warn'),
+      toast(
+        t('live.error.notificationRuns', {
+          runs: 'coder (run-1), reviewer (run-2)',
+        }),
+        'warn',
+      ),
       toast(t('live.notice.replaced'), 'info'),
       toast(t('live.error.rateLimitedWait', { seconds: '7' }), 'error'),
     ]);

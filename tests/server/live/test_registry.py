@@ -282,15 +282,29 @@ async def test_start_buffers_updates_until_the_owner_attaches(live: Harness) -> 
 
 
 @pytest.mark.asyncio
-async def test_keeps_only_the_newest_updates_while_no_owner_is_attached() -> None:
+@pytest.mark.parametrize("kind", ["action", "error"])
+async def test_keeps_only_the_newest_updates_while_no_owner_is_attached(kind: str) -> None:
     harness = Harness(LiveCallLimits(update_buffer_limit=3, owner_queue_limit=3))
     try:
         call = await harness.start()
         for index in range(5):
-            call.host.publish({"type": "action", "label": str(index)})
+            if kind == "action":
+                call.host.publish({"type": "action", "label": str(index)})
+            else:
+                call.host.publish(
+                    {
+                        "type": "error",
+                        "code": "notification_failed",
+                        "fatal": False,
+                        "announcements": [str(index)],
+                    }
+                )
         reader = harness.attach(call)
         await settle(lambda: len(reader.frames) == 3)
-        assert [frame["label"] for frame in reader.frames] == ["2", "3", "4"]
+        if kind == "action":
+            assert [frame["label"] for frame in reader.frames] == ["2", "3", "4"]
+        else:
+            assert [frame["announcements"] for frame in reader.frames] == [["2"], ["3"], ["4"]]
     finally:
         await harness.close()
 

@@ -539,7 +539,8 @@ class LiveCallEntry:
                 key = (kind, "")
             elif kind == "error" and update.get("fatal") is not True:
                 priority = 1
-                key = (kind, str(update.get("code")))
+                if not update.get("announcements"):
+                    key = (kind, str(update.get("code")))
             else:
                 priority = 0 if kind in _DISPOSABLE_UPDATES else 2
             if key is not None:

@@ -309,9 +309,9 @@ class GoogleLiveWire:
             await self._send(self._session.deliver(delegation_id, text))
         self._state_changed.set()
 
-    async def announce(self, text: str) -> None:
+    async def announce(self, text: str, *, notice_id: str = "") -> None:
         async with self._lock:
-            await self._send(self._session.announce(text))
+            await self._send(self._session.announce(text, notice_id=notice_id))
         self._state_changed.set()
 
     async def send_audio(self, pcm: bytes) -> None:
@@ -358,9 +358,9 @@ class GoogleLiveWire:
         try:
             await self._socket.send(json.dumps(command, ensure_ascii=False, separators=(",", ":")))
         except ConnectionClosed as exc:
-            problem = self._session.send_problem(command)
-            if problem is not None and (deferred or problem.fatal):
-                self._pending.append(problem)
+            for problem in self._session.send_problems(command):
+                if deferred or problem.fatal:
+                    self._pending.append(problem)
                 if problem.fatal:
                     self._closing = True
             raise WireSendError("Gemini Live connection is closed") from exc
