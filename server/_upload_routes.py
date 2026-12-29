@@ -14,9 +14,9 @@ from core.attachments.attachments import (
 )
 from core.skills import SKILL_ARCHIVE_MAX_BYTES
 from core.utils.file_status import file_revision
+from server._file_routes import attachment_response
 from server._http_dependencies import (
     FastAPIType,
-    FileResponse,
     HTTPException,
     RedirectResponse,
     Request,
@@ -173,16 +173,7 @@ def register_upload_routes(app: FastAPIType) -> None:
             raise HTTPException(
                 status_code=404, detail="Attachment is unavailable", headers=_NO_STORE
             ) from exc
-        return FileResponse(
-            record.file_path,
-            media_type=record.media_type,
-            filename=record.filename,
-            stat_result=status,
-            headers=headers,
-            content_disposition_type=(
-                "attachment" if record.media_type == "application/octet-stream" else "inline"
-            ),
-        )
+        return attachment_response(record, status, headers)
 
 
 def _attachment_original_redirect(request: Request, attachment_id: str) -> Response:

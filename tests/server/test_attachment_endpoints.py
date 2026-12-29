@@ -104,6 +104,44 @@ def test_upload_returns_sniffed_metadata_and_serves_original_bytes(
     assert store.reads_on_event_loop == [False, False, False]
 
 
+def test_attachment_ranges_are_served_from_the_validated_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AttachmentStore(tmp_path / "data")
+    record = store.store("sample.txt", b"abcdefgh")
+    url = f"/api/attachments/{record.id}"
+    with _client(tmp_path, store) as client:
+        full = client.get(url)
+        suffix = client.get(url, headers={"Range": "bytes=-10"})
+        assert suffix.status_code == 206 and suffix.content == full.content
+        assert suffix.headers["content-range"] == "bytes 0-7/8"
+        mixed = client.get(url, headers={"Range": "bytes=0-1,8-"})
+        assert mixed.status_code == 206 and mixed.content == b"ab"
+        assert client.get(url, headers={"Range": "bytes=8-"}).status_code == 416
+        assert client.get(url, headers={"Range": "bytes=4-3"}).status_code == 400
+        parts = client.get(url, headers={"Range": "bytes=0-1,4-5"})
+        assert parts.status_code == 206
+        assert int(parts.headers["content-length"]) == len(parts.content)
+        assert b"Content-Range: bytes 0-1/8\r\n\r\nab\r\n" in parts.content
+        assert b"Content-Range: bytes 4-5/8\r\n\r\nef\r\n" in parts.content
+        resume = {"Range": "bytes=4-", "If-Range": full.headers["etag"]}
+        assert client.get(url, headers=resume).content == b"efgh"
+
+        # Replace the blob after lookup, before the response opens it.
+        lookup = store.get_for_download
+
+        async def replaced(attachment_id: str) -> tuple[AttachmentRecord, stat_result]:
+            result = await lookup(attachment_id)
+            replacement = tmp_path / "replacement.txt"
+            replacement.write_bytes(b"12345678")
+            replacement.replace(record.file_path)
+            return result
+
+        monkeypatch.setattr(store, "get_for_download", replaced)
+        stale = client.get(url, headers=resume)
+        assert stale.status_code == 404 and stale.headers["cache-control"] == "no-store"
+
+
 @pytest.mark.parametrize("media_type", ["image/png", "image/jpeg"])
 def test_attachment_previews_preserve_shape_orientation_and_original(
     tmp_path: Path, media_type: str
@@ -130,9 +168,6 @@ def test_attachment_previews_preserve_shape_orientation_and_original(
         assert full.content == original
         assert full.headers["content-type"] == media_type
         assert full.headers["content-disposition"].startswith("inline;")
-        # Original downloads still support partial retrieval.
-        partial = client.get(url, headers={"Range": "bytes=0-15"})
-        assert partial.status_code == 206 and partial.content == original[:16]
         bounded_range = client.get(f"{url}?w=320&fallback=false", headers={"Range": "bytes=0-15"})
         assert bounded_range.status_code == 206 and bounded_range.content == original[:16]
         assert bounded_range.history[0].headers["location"] == url

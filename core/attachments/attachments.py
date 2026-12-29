@@ -358,9 +358,9 @@ class AttachmentStore:
         )
 
     async def get_for_download(self, attachment_id: str) -> tuple[AttachmentRecord, stat_result]:
-        """Return the record and the blob status already checked during lookup."""
+        """Return a canonical path and the blob status to verify against the opened file."""
         record, status = await _STORE_WORKERS.for_owner((self._attachments_dir, attachment_id)).run(
-            self._get_record, attachment_id, require_blob=True
+            self._get_record, attachment_id, require_blob=True, canonical_path=True
         )
         assert status is not None
         return record, status

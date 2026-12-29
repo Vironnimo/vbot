@@ -7,13 +7,15 @@ import json
 from asyncio import Semaphore
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping
 from contextlib import nullcontext
+from os import stat_result
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, override
 
+from core.attachments import AttachmentError, AttachmentRecord
 from core.utils.canonical_file import VerifiedFile
 from core.utils.file_status import file_revision, is_file_strict
-from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
+from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools, settle_before_cancelling
 from server._http_dependencies import (
     FastAPIType,
     FileResponse,
@@ -38,9 +40,11 @@ from server.file_delivery import (
     EXTENSION_ASSET_URL_PREFIX,
     FILE_URL_PREFIX,
     PREVIEW_URL_PREFIX,
+    DeliveredFile,
     FileDelivery,
     OpenedFile,
     document_csp,
+    open_attachment_blob,
 )
 
 type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
@@ -48,6 +52,7 @@ type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 _COMPRESSIBLE_TYPES = {"application/javascript", "application/json", "image/svg+xml"}
 _COMPRESSION_CHUNK_SIZE = 256 * 1024
 _BUILT_ASSET_CACHE = "private, max-age=31536000, immutable"
+_ATTACHMENT_READERS = OwnerWorkerPools[Path](name="attachment-download", max_workers=1)
 
 
 def _file_actor(scope: Mapping[str, Any]) -> str | None:
@@ -245,6 +250,42 @@ class _HandleFileResponse(FileResponse):  # type: ignore[misc]
     @staticmethod
     async def _send_body(send: Send, content: bytes, *, more: bool = False) -> None:
         await send({"type": "http.response.body", "body": content, "more_body": more})
+
+
+def attachment_response(
+    record: AttachmentRecord, status: stat_result, headers: dict[str, str]
+) -> Response:
+    """Stream the original attachment using the same verified handle for every range."""
+    path = Path(record.file_path)
+    inline = record.media_type != "application/octet-stream"
+
+    def open_original() -> OpenedFile:
+        return OpenedFile(
+            DeliveredFile(path, record.media_type, inline),
+            open_attachment_blob(path, file_revision(status)),
+        )
+
+    async def prepare(resource: _CapabilityResponse) -> Response:
+        try:
+            opened = await resource.open_file(open_original)
+        except AttachmentError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail="Attachment is unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from exc
+        response = _HandleFileResponse(
+            opened,
+            resource.workers,
+            headers=headers,
+            filename=record.filename,
+            disposition="inline" if inline else "attachment",
+        )
+        # Attachment validators also include sidecar metadata and the representation.
+        response.headers["ETag"] = headers["ETag"]
+        return response
+
+    return _CapabilityResponse(_ATTACHMENT_READERS.for_owner(path), prepare)
 
 
 def _negotiated_file_response(

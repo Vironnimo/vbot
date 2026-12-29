@@ -71,6 +71,20 @@ _WIDGET_FONT_CSS = "https://fonts.googleapis.com"
 _WIDGET_FONT_FILES = "https://fonts.gstatic.com"
 
 
+def open_attachment_blob(path: Path, revision: tuple[int, int, int, int, int]) -> VerifiedFile:
+    """Open the exact attachment revision used for a preview or download validator."""
+    try:
+        handle = open_canonical_file(path)
+    except (OSError, ValueError) as exc:
+        raise AttachmentError("Cannot open the attachment for delivery") from exc
+    # Windows fstat may report mtime as ctime. Compare device, inode, size
+    # and mtime, while still using the checked path's ctime for cache keys.
+    if file_revision(handle.status)[:4] != revision[:4]:
+        handle.close()
+        raise AttachmentError("Attachment changed before delivery")
+    return handle
+
+
 @dataclass(frozen=True)
 class DeliveredFile:
     """Validated current presentation facts for one original file."""
