@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from core.extensions._callbacks import (
     ExtensionHandlerTimeoutError,
+    _guard_current_handler,
     invoke_isolated_handler,
     wait_for_extension_callbacks,
 )
@@ -668,6 +669,16 @@ class _Subscription:
                 self.drain(), name=f"extension-observer:{self.owner.name}", context=Context()
             )
 
+    def current(self) -> bool:
+        if self.closed:
+            return False
+        try:
+            self.require_current()
+        except ValueError:
+            self.close()
+            return False
+        return True
+
     async def drain(self) -> None:
         try:
             while True:
@@ -683,16 +694,15 @@ class _Subscription:
                         return
                     resource = next(iter(self.pending))
                     event = self.pending.pop(resource)
-                try:
-                    self.require_current()
-                except ValueError:
-                    self.close()
+                if not self.current():
                     return
                 token = _CURRENT_SUBSCRIPTION.set(self)
                 try:
                     await invoke_isolated_handler(
-                        self.handler,
-                        event,
+                        _guard_current_handler(self.handler, self.current),
+                        # Keep the original kind and revision for diagnostics
+                        # even if the observer edits its event and then fails.
+                        dict(event),
                         extension_name=self.owner.name,
                         description="resource observer",
                         timeout_seconds=_OBSERVER_DEADLINE_SECONDS,
@@ -704,7 +714,8 @@ class _Subscription:
                         if not self.closed:
                             await self.report_failure(diagnostic)
                 else:
-                    self.record_success()
+                    if not self.closed:
+                        self.record_success()
                 finally:
                     _CURRENT_SUBSCRIPTION.reset(token)
         except asyncio.CancelledError:
@@ -749,7 +760,7 @@ class _Subscription:
         assert self.on_error is not None
         try:
             await invoke_isolated_handler(
-                self.on_error,
+                _guard_current_handler(self.on_error, self.current),
                 diagnostic,
                 extension_name=self.owner.name,
                 description="resource observer error callback",
