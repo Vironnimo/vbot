@@ -503,13 +503,9 @@ async def test_a_run_button_tap_wakes_the_agent_instead_of_an_extension(
     )
     caplog.set_level(logging.ERROR, logger="vbot.channels.telegram")
 
+    keyboard = [[SimpleNamespace(text="Fertig ✅", callback_data=data)]]
     await adapter._handle_callback_query(
-        make_callback_update(
-            chat_id=chat_id,
-            data=data,
-            inline_keyboard=[[SimpleNamespace(text="Fertig ✅", callback_data=data)]],
-        ),
-        None,
+        make_callback_update(chat_id=chat_id, data=data, inline_keyboard=keyboard), None
     )
     await drain_chat_queue(adapter, chat_id)
 
@@ -517,6 +513,17 @@ async def test_a_run_button_tap_wakes_the_agent_instead_of_an_extension(
     bot.answer_callback_query.assert_awaited_once_with(
         callback_query_id="cb1", text=text, show_alert=alert
     )
+    if runs:
+        # An unbound Run button has no durable binding to reject a second
+        # callback captured before Telegram applied the keyboard removal.
+        await adapter._handle_callback_query(
+            make_callback_update(
+                chat_id=chat_id, data=data, inline_keyboard=keyboard, callback_id="cb2"
+            ),
+            None,
+        )
+        await drain_chat_queue(adapter, chat_id)
+        assert bot.answer_callback_query.await_args.kwargs["show_alert"]
     edits: list[Any] = [edit.kwargs for edit in bot.edit_message_reply_markup.await_args_list]
     assert edits == (
         [{"chat_id": chat_id, "message_id": 777, "reply_markup": None}] if keyboard_closed else []
