@@ -250,14 +250,17 @@ async def _switch_route(
     )
     direct_inputs = target.direct_inputs
     suffix = direct_inputs if direct_inputs != previous_inputs else ""
-    # A Provider failure (e.g. an account limit) can end a stream with
-    # a saved partial without raising RunInterruptedError. Check the tail
-    # before adding the switch note: a prior retry or switch already
-    # left its reminder after any earlier partial.
-    needs_continuation = isinstance(failure, RunInterruptedError) and failure.result is not None
-    if isinstance(failure, ProviderError) and context.interruption_chain:
+    # A Provider failure can leave a fresh partial, while an exhausted
+    # retry can carry an older one that already received a reminder.
+    # Only the history tail identifies a partial still awaiting its note.
+    needs_continuation = False
+    if context.interruption_chain:
         history = context.session_snapshot.active_messages
-        needs_continuation = bool(history) and history[-1].id == context.interruption_chain[-1].id
+        needs_continuation = (
+            bool(history)
+            and history[-1].role == "assistant"
+            and history[-1].id == context.interruption_chain[-1].id
+        )
     await session.add_note_async(
         f"Model {from_model} unavailable. Switched to {to_route.binding} for this run{suffix}.",
         model_fallback=ModelFallback(
