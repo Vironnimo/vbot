@@ -9,6 +9,8 @@
 // (null, undefined, NaN, invalid dates) always sort last, whatever the
 // direction, and ties keep the incoming row order.
 
+import { foldText } from './caseFold.js';
+
 const MISSING_TEXT = '—';
 
 const collators = new Map();
@@ -126,16 +128,19 @@ function sortRows(rows, column, direction, locale) {
   return entries.map((entry) => entry.row);
 }
 
+function filterKey(value, locale) {
+  const lower = String(value ?? '')
+    .normalize('NFC')
+    .toLocaleLowerCase(locale);
+  return foldText(lower).normalize('NFC');
+}
+
 // Every whitespace-separated word of the query must occur in the row's text.
 function filterRows(rows, query, text, locale) {
-  const words = String(query ?? '')
-    .trim()
-    .toLocaleLowerCase(locale)
-    .split(/\s+/)
-    .filter(Boolean);
+  const words = filterKey(query, locale).trim().split(/\s+/).filter(Boolean);
   if (words.length === 0 || typeof text !== 'function') return rows;
   return rows.filter((row) => {
-    const haystack = String(text(row) ?? '').toLocaleLowerCase(locale);
+    const haystack = filterKey(text(row), locale);
     return words.every((word) => haystack.includes(word));
   });
 }
