@@ -428,14 +428,20 @@ def test_a_failed_reader_open_falls_back_to_the_writer_and_retries_later(
 ) -> None:
     prepared = 0
 
-    def fail_first_reader(_connection: sqlite3.Connection) -> None:
+    def fail_early_readers(_connection: sqlite3.Connection) -> None:
         nonlocal prepared
         prepared += 1
         if prepared == 2:
+            raise asyncio.CancelledError
+        if prepared == 3:
             raise sqlite3.OperationalError("unable to open database file")
 
-    database = _open_in_wal(data_dir, connection_setup=fail_first_reader)
+    database = _open_in_wal(data_dir, connection_setup=fail_early_readers)
     try:
+        # Cancellation releases the connection without a fallback or a retry delay.
+        with pytest.raises(asyncio.CancelledError), database.read():
+            pytest.fail("a cancelled reader must not run its callback")
+        assert database.live_connection_count() == 1
         for _ in range(2):
             with database.read() as connection:
                 assert connection is database.writer
@@ -445,7 +451,7 @@ def test_a_failed_reader_open_falls_back_to_the_writer_and_retries_later(
         add_note(database, "real write")
         assert note_bodies(database) == ["real write"]
         # The failed open released its permit and backs off before the next attempt.
-        assert prepared == 2
+        assert prepared == 3
         assert database.reader_stats()[0] == 0
         assert database.live_connection_count() == 1
 
@@ -459,7 +465,7 @@ def test_a_failed_reader_open_falls_back_to_the_writer_and_retries_later(
 
         with database.read() as pooled:
             assert pooled is not database.writer
-            assert prepared == 3
+            assert prepared == 4
             # A reader that cannot even connect falls back the same way.
             with monkeypatch.context() as patched:
                 patched.setattr(sqlite3, "connect", refuse_readers)

@@ -433,7 +433,7 @@ class ConnectionRuntime:
                 generation = int(connection.execute("PRAGMA user_version").fetchone()[0])
                 if generation != self._format_generation:
                     raise DatabaseCorruptError(f"{self.label}: reader format generation mismatch")
-            except BaseException as exc:
+            except Exception as exc:
                 if not classify_unavailable(exc):
                     with self._reader_lock:
                         self._reader_open_failed_at = time.monotonic()
