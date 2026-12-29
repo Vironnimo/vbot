@@ -169,8 +169,10 @@ def _transcripts(source: str, root: Path, problems: list[str]) -> list[Path]:
             if (
                 source != "openclaw"
                 or file.name.lower() == _OPENCLAW_DATABASE
-                or "sessions" in file.parts
-                or "transcripts" in file.parts
+                or any(
+                    os.path.normcase(name) in {"sessions", "transcripts"}
+                    for name in file.parent.relative_to(tree).parts
+                )
             ):
                 selected.append(file)
     # App homes contain plugins, credentials and caches. Never recursively scan

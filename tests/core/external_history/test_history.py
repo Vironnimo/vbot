@@ -341,29 +341,42 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
             with closing(sqlite3.connect(path)) as db, db:
                 db.execute("ALTER TABLE part ADD COLUMN session_id TEXT")
             assert reader.read(source, "s", path=str(path)).entries[0].content == "hello"
+            # Once the stray part belongs to this Session, its case-mismatched
+            # Message id must not silently remove it from the import.
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE part SET session_id = 's' WHERE id = 'q'")
+            with pytest.raises(ExternalHistoryError):
+                reader.read(source, "s", path=str(path), for_import=True)
             # No Session key on parts: a repeated Message id has no unique owner.
             with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE part SET session_id = NULL WHERE id = 'q'")
                 db.execute("INSERT INTO message VALUES ('m','S',1700000000001,'{}')")
             with pytest.raises(ExternalHistoryError):
                 reader.read(source, "s", path=str(path))
+        else:
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("INSERT INTO session_part VALUES ('missing', 's', 1, '{}')")
+            with pytest.raises(ExternalHistoryError):
+                reader.read(source, "s", path=str(path), for_import=True)
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("DROP TABLE session_part" if variant == "v2" else "DROP TABLE part")
         with pytest.raises(ExternalHistoryError, match="Unsupported opencode database schema"):
             reader.read(source, "s", path=str(path))
 
 
-def test_sqlite_sessions_require_exact_unique_ids(tmp_path: Path) -> None:
+@pytest.mark.parametrize("session_type", ["INTEGER", ""])
+def test_sqlite_sessions_require_exact_unique_ids(tmp_path: Path, session_type: str) -> None:
     path = tmp_path / "state.db"
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript(
             "CREATE TABLE sessions (id COLLATE NOCASE, title TEXT); "
-            "CREATE TABLE messages (id INTEGER, session_id INTEGER COLLATE NOCASE, role TEXT, "
-            "content TEXT); "
+            f"CREATE TABLE messages (id INTEGER, session_id {session_type} COLLATE NOCASE, "
+            "role TEXT, content TEXT); "
             "INSERT INTO sessions VALUES ('S','first'), ('s','second'), (1,'numeric'), "
             "('','empty'), ('d','duplicate'), ('d','duplicate'); "
             "INSERT INTO messages VALUES (1,'S','user','first turn'), "
             "(2,'s','user','second turn'), (3,1,'user','numeric turn'), "
-            "(4,'d','user','ambiguous turn');"
+            "(4,'d','user','ambiguous turn'), (5,'1','assistant','numeric reply');"
         )
     reader = ExternalHistory()
     page = reader.list("hermes", path=str(path))
@@ -372,7 +385,11 @@ def test_sqlite_sessions_require_exact_unique_ids(tmp_path: Path) -> None:
     for item in page["items"]:
         session = reader.read("hermes", item["id"], path=str(path))
         assert session.title == item["title"]
-        assert [entry.content for entry in session.entries] == [item["title"] + " turn"]
+        expected = [item["title"] + " turn"]
+        if item["id"] == "1":
+            # A typeless Session column can hold the same public id as text and integer.
+            expected.append("numeric reply")
+        assert [entry.content for entry in session.entries] == expected
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("INSERT INTO sessions VALUES ('01','no messages')")
     for invalid in ("d", "01", ""):
@@ -695,12 +712,25 @@ def test_claude_user_follow_up_sharing_a_row_with_a_tool_result_stays_user_input
     assert question.external_history and question.external_history["source_message_id"] == result.id
 
 
-def test_discovery_does_not_read_plugin_caches(tmp_path: Path, deny_access) -> None:
-    (tmp_path / "sessions").mkdir()
-    (tmp_path / "plugins").mkdir()
-    deny_access(tmp_path / "plugins")
-    result = ExternalHistory().list("codex", path=str(tmp_path))
-    assert result["items"] == []
+@pytest.mark.parametrize("source", ["codex", "openclaw"])
+def test_discovery_does_not_read_plugin_caches(tmp_path: Path, deny_access, source: str) -> None:
+    # A parent named "sessions" does not identify an OpenClaw transcript folder.
+    root = tmp_path / "sessions" / "application"
+    root.mkdir(parents=True)
+    (root / "plugins").mkdir()
+    deny_access(root / "plugins")
+    if source == "openclaw":
+        agent = root / "agents" / "main"
+        (agent / "transcripts").mkdir(parents=True)
+        (agent / "plugins").mkdir()
+        (agent / "plugins" / "cache.jsonl").write_text("not a transcript", encoding="utf-8")
+        (agent / "transcripts" / "real.jsonl").write_text(
+            '{"type":"message","message":{"role":"user","content":"ok"}}', encoding="utf-8"
+        )
+    else:
+        (root / "sessions").mkdir()
+    result = ExternalHistory().list(source, path=str(root))
+    assert [item["id"] for item in result["items"]] == (["real"] if source == "openclaw" else [])
     assert result["warnings"] == []
 
 
