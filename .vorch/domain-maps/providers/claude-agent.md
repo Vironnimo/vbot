@@ -4,7 +4,7 @@ The `claude-agent` Provider runs the user's unmodified Claude Code program throu
 
 ## Login and enrollment
 
-SDK login readiness is independent of an unreadable `models` value. In that case the probe omits the catalog rather than publishing an empty list. An authenticated Run can still start; a full catalog refresh reports a discovery failure and preserves the last catalog.
+SDK login readiness is independent of the Model catalog. A missing or unreadable `models` field makes the probe omit the catalog. An authenticated Run can still start. A full catalog refresh reports a discovery failure and preserves the last catalog. An explicit empty list is a valid catalog.
 
 The `subscription` Connection has type `external`, is disabled until explicitly added/enabled, and stores no key, access token, refresh token, or copy of Claude Code's login. The user installs native Claude Code and runs `claude auth login` under the same OS account as the vBot server. A Desktop client's or Session-selected Computer's login does not authenticate a different server process. Executable precedence is process `VBOT_CLAUDE_PATH`, the cataloged `providers.claude_agent.executable_path` Setting, `PATH`, then `~/.local/bin/claude[.exe]`. The SDK receives an absolute path, since its private working directory differs from the server's. Invalid explicit paths fail without choosing a different program. Claude Desktop's private bundled executables are never auto-discovered. The Adapter always supplies the selected executable rather than using the SDK's bundled copy. Both Settings write surfaces apply path changes on the Event Loop and await old-process retirement; readiness reads never close processes from a worker.
 

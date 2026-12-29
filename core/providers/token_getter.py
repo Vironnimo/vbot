@@ -268,20 +268,15 @@ class OAuthTokenGetter:
                 token_exchange_url,
                 github_oauth_token,
             )
+            expires_at = _parse_token_expiry(data.get("expires_at"))
+            exchanged = _decode_copilot_token(
+                data,
+                github_oauth_token,
+                expires_at=expires_at or now + timedelta(minutes=TOKEN_EXCHANGE_FALLBACK_MINUTES),
+            )
         except ProviderError as exc:
             self._log_refresh_failure(exc)
             raise
-        try:
-            expires_at = _parse_token_expiry(data.get("expires_at"))
-        except OverflowError:
-            # A valid ISO value can overflow during UTC conversion. A refresh
-            # still publishes the replacement token using its fallback lifetime.
-            expires_at = None
-        exchanged = _decode_copilot_token(
-            data,
-            github_oauth_token,
-            expires_at=expires_at or now + timedelta(minutes=TOKEN_EXCHANGE_FALLBACK_MINUTES),
-        )
         refreshed_token = replace(
             exchanged,
             refresh_token=token.refresh_token,
@@ -461,21 +456,18 @@ def _parse_token_expiry(value: object) -> datetime | None:
 def _iso_expiry(value: str) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+    except ValueError, OverflowError:
+        # A valid offset timestamp can fall outside the UTC datetime range.
         return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(UTC)
 
 
 def _parse_oauth_expiry(data: dict[str, object], now: datetime) -> datetime:
     expires_at = data.get("expires_at")
-    if isinstance(expires_at, str) and expires_at:
-        try:
-            if parsed := _iso_expiry(expires_at):
-                return parsed
-        except OverflowError:
-            pass
+    if isinstance(expires_at, str) and (parsed := _iso_expiry(expires_at)):
+        return parsed
 
     expires_in = data.get("expires_in")
     if isinstance(expires_in, bool):

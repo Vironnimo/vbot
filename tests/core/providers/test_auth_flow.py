@@ -32,6 +32,7 @@ from core.providers.auth_flow import (
 )
 from core.providers.errors import ProviderAuthError
 from core.providers.providers import OAuthConfig
+from core.providers.token_getter import TOKEN_EXCHANGE_FALLBACK_MINUTES
 from core.providers.token_store import TokenStore
 from core.secrets import SecretStore
 
@@ -216,7 +217,12 @@ DEVICE_FLOWS = {
             "device-code", "ABCD-EFGH", "https://github.com/login/device", 900, 3
         ),
         "pending": PENDING,
-        "granted": {"access_token": "access", "refresh_token": "refresh", "expires_in": 600},
+        "granted": {
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "expires_at": "0001-01-01T00:00:00+01:00",
+            "expires_in": 600,
+        },
         "token_body": {
             "client_id": "client-id",
             "device_code": "device-code",
@@ -353,7 +359,7 @@ async def test_openai_flow_polls_usercode_then_exchanges_the_authorization_code(
     exchange = respx.post(OPENAI_TOKEN_URL).mock(
         return_value=httpx.Response(
             200,
-            json={"access_token": access_token, "refresh_token": "refresh", "expires_in": 3600},
+            json={"access_token": access_token, "refresh_token": "refresh", "expires_in": 10**100},
         )
     )
     completion = Completion(awaitable=True)
@@ -379,6 +385,9 @@ async def test_openai_flow_polls_usercode_then_exchanges_the_authorization_code(
     token = store.load(Account("openai", "subscription"))
     assert token is not None
     assert (token.access_token, token.refresh_token) == (access_token, "refresh")
+    assert seconds_until(token.expires_at) == pytest.approx(
+        TOKEN_EXCHANGE_FALLBACK_MINUTES * 60, abs=5
+    )
     assert token.extra == {"chatgpt_account_id": "acct_openai"}
 
 
@@ -485,8 +494,14 @@ async def test_minimax_authorization_with_foreign_state_is_rejected(
 @respx.mock
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("status", "api_token"),
-    [(200, "copilot-api-secret"), (403, None), (200, None), (200, "")],
+    ("status", "api_token", "expiry"),
+    [
+        (200, "copilot-api-secret", 2_000_000_000),
+        (200, "copilot-api-secret", "9999-12-31T23:59:59-01:00"),
+        (403, None, None),
+        (200, None, 2_000_000_000),
+        (200, "", 2_000_000_000),
+    ],
 )
 async def test_copilot_flow_exchanges_the_github_token_before_storing(
     engine: DeviceFlowEngine,
@@ -494,8 +509,8 @@ async def test_copilot_flow_exchanges_the_github_token_before_storing(
     poll_waits: list[float],
     status: int,
     api_token: str | None,
+    expiry: int | str | None,
 ) -> None:
-    expires_at = datetime(2026, 5, 12, 12, 0, tzinfo=UTC)
     respx.post(GITHUB_DEVICE_AUTH_URL).mock(
         return_value=httpx.Response(200, json=GITHUB_AUTHORIZATION)
     )
@@ -507,7 +522,7 @@ async def test_copilot_flow_exchanges_the_github_token_before_storing(
             200,
             json={
                 "token": api_token,
-                "expires_at": expires_at.timestamp(),
+                "expires_at": expiry,
                 "endpoints": {"api": "https://api.business.githubcopilot.com"},
             },
         )
@@ -533,7 +548,12 @@ async def test_copilot_flow_exchanges_the_github_token_before_storing(
         return
     assert token is not None
     assert (token.access_token, token.refresh_token) == ("copilot-api-secret", None)
-    assert token.expires_at == expires_at
+    if isinstance(expiry, int):
+        assert token.expires_at == datetime.fromtimestamp(expiry, UTC)
+    else:
+        assert seconds_until(token.expires_at) == pytest.approx(
+            auth_flow.DEFAULT_COPILOT_TOKEN_LIFETIME_MINUTES * 60, abs=5
+        )
     assert token.extra == {
         "github_oauth_token": "github-oauth-secret",
         "copilot_api_endpoint": "https://api.business.githubcopilot.com",

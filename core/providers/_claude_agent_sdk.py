@@ -164,7 +164,7 @@ def login_info(info: Any) -> JsonObject:
         "status": "ready" if connected else "logged_out",
         "subscription": subscription,
     }
-    models = info.get("models", [])
+    models = info.get("models")
     if isinstance(models, list):
         result["models"] = _catalog_models(models)
     elif connected:

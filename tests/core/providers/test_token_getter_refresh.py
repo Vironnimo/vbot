@@ -582,12 +582,6 @@ async def test_delayed_refresh_cannot_revive_or_remove_replaced_credentials(
             id="copilot-exchange-missing-token",
         ),
         pytest.param(
-            github_oauth_config(token_exchange=True),
-            COPILOT_TOKEN,
-            httpx.Response(200, json={"token": None, "expires_at": 2000000000}),
-            id="copilot-exchange-null-token",
-        ),
-        pytest.param(
             minimax_oauth_config(),
             expired_token(),
             httpx.Response(200, json={"status": "success"}),
@@ -615,6 +609,7 @@ async def test_delayed_refresh_cannot_revive_or_remove_replaced_credentials(
 )
 async def test_malformed_token_endpoint_json_is_fatal_provider_error_and_keeps_token(
     store: TokenStore,
+    caplog: pytest.LogCaptureFixture,
     config: OAuthConfig,
     stored: OAuthToken,
     reply: httpx.Response,
@@ -625,11 +620,16 @@ async def test_malformed_token_endpoint_json_is_fatal_provider_error_and_keeps_t
     route = respx.route(url=config.token_exchange_url or config.token_url).mock(return_value=reply)
     getter = OAuthTokenGetter(store, Account("provider", "oauth"), config)
 
-    with pytest.raises(ProviderError) as caught:
+    with (
+        caplog.at_level(logging.WARNING, logger="vbot.providers.token_getter"),
+        pytest.raises(ProviderError) as caught,
+    ):
         await getter()
 
     assert not isinstance(caught.value, ProviderAuthError)
     assert caught.value.retryable is False
+    [warning] = _getter_logs(caplog, logging.WARNING)
+    assert "provider=provider connection=oauth" in warning
     assert route.call_count == 1
     assert store.load(Account("provider", "oauth")) == stored
 

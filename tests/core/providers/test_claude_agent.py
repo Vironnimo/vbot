@@ -892,12 +892,13 @@ def test_every_native_login_is_ready_and_only_subscriptions_are_marked(
     )
     assert result["connected"] and result["status"] == "ready"
     assert result["subscription"] is expected
+    assert result["models"] == []
     assert "private" not in str(result)
 
 
-@pytest.mark.parametrize("models", [None, False, 0, "bad", {}])
-def test_unreadable_native_catalog_does_not_change_sign_in(models: object) -> None:
-    info = {"claude_code_version": "2.1.357", "models": models}
+@pytest.mark.parametrize("catalog", [{}, {"models": None}, {"models": "bad"}])
+def test_unreadable_native_catalog_does_not_change_sign_in(catalog: dict) -> None:
+    info = {"claude_code_version": "2.1.357", **catalog}
     signed_in = login_info({**info, "account": {"subscriptionType": "pro"}})
     assert signed_in["connected"] and signed_in["status"] == "ready"
     assert "models" not in signed_in and signed_in["message"]
