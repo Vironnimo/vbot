@@ -13,6 +13,7 @@ from typing import Any, TextIO
 
 from cli._chat_submission import JsonObject, _object_or_none, _text
 from cli._progress import Status, status_line
+from cli.formatting import inline_text
 from core.runs import (
     ASSISTANT_OUTPUT_DELTA_EVENT,
     ASSISTANT_OUTPUT_EVENT,
@@ -363,7 +364,7 @@ def _preview(value: Any) -> str | None:
 
 
 def _one_line(text: str, limit: int) -> str:
-    return _shorten(" ".join(text.split()), limit)
+    return _shorten(inline_text(" ".join(text.split())), limit)
 
 
 def _shorten(text: str, limit: int) -> str:

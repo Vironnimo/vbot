@@ -275,12 +275,13 @@ def _wait_for_events(
         else:
             timeline.finish_text()
         raise
-    if timeline.events_truncated and not request.json_output:
-        print(
-            "Note: Some Run events are missing. Tool details and Usage can be incomplete.",
-            file=sys.stderr,
-            flush=True,
-        )
+    finally:
+        if timeline.events_truncated and not request.json_output:
+            print(
+                "Note: Some Run events are missing. Tool details and Usage can be incomplete.",
+                file=sys.stderr,
+                flush=True,
+            )
     if timeline.status == "completed" and timeline.answer_missing:
         result = _recover_answer(instance, request, report, run_id, timeline)
         if result is not None:

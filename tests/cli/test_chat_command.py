@@ -897,7 +897,7 @@ def test_chat_reports_tool_calls_errors_and_retries_as_progress_on_stderr(
         "delay_seconds": 1.5,
         "error_kind": "rate_limit",
     }
-    failure = {"code": "not_found", "message": "No such file"}
+    failure = {"code": "not_found", "message": "No such file\x1b[32m\u202e"}
     run_stream.connection(
         event(3, "provider_request_status", retry),
         event(
@@ -923,7 +923,7 @@ def test_chat_reports_tool_calls_errors_and_retries_as_progress_on_stderr(
     assert out == "The file is missing.\n"
     assert f"Model request of {MODEL} retrying (rate_limit, attempt 2/4, in 1.5s)" in err
     assert 'Tool read_file: {"path":"x.md"}' in err
-    assert "Tool read_file failed: not_found: No such file" in err
+    assert r"Tool read_file failed: not_found: No such file\x1b[32m\u202e" in err
 
 
 @pytest.mark.parametrize(
@@ -1270,7 +1270,7 @@ def test_session_wait_reports_current_state_without_sending_or_cancelling(
 ) -> None:
     args = ["session", "wait", "s-new", "--run", RUN_ID]
     live = {"run_id": RUN_ID, "sse_url": SSE_URL, "events": STARTED}
-    rpc.reply("chat.run_result", live)
+    rpc.reply("chat.run_result", {**live, "events": STARTED[1:]})
     terminal = completed(27)
     terminal["payload"]["run_usage"] = {"output_tokens": 1800}
     rpc.reply(
@@ -1285,9 +1285,10 @@ def test_session_wait_reports_current_state_without_sending_or_cancelling(
     rpc.reply(
         "chat.run_result", {"run_id": RUN_ID, "found": True, "status": "failed", "content": ""}
     )
-    code, out, _err = run_cli(*args, "--wait", "0", "--output", "plain")
+    code, out, err = run_cli(*args, "--wait", "0", "--output", "plain")
     assert code == 0 and "Not finished: Run run-1" in out and "Next: vbot session wait" in out
     assert float(out.split("--wait ")[1].split()[0]) == 0
+    assert "Some Run events are missing" in err
     # A terminal snapshot wins even with no wait budget.
     code, out, _err = run_cli(*args, "--wait", "0", "--json")
     report = json.loads(out)
