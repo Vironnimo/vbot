@@ -271,7 +271,7 @@ def test_a_section_write_preserves_a_malformed_document(
         (
             lambda path: desktop_settings.write_window_size(1360, 880, path),
             "window",
-            {"width": 1360, "height": 880},
+            {"width": 1360, "height": 880, "future": {"keep": True}},
         ),
         (
             lambda path: desktop_settings.update_section(
@@ -290,7 +290,7 @@ def test_each_section_writer_preserves_the_other_sections(
         # These malformed numbers compare equal to the valid values in Python.
         "servers": [{"host": "b.lan", "port": True}],
         "last_used": {"host": "b.lan", "port": 1.0},
-        "window": {"width": 1360.0, "height": 880},
+        "window": {"width": 1360.0, "height": 880, "future": {"keep": True}},
         "live_voice": {"future": {"kept": True}},
         "wakeword": {"enabled": True, "model_sensitivities": {"builtin/okay_nabu": 0.7}},
     }

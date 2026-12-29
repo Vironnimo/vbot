@@ -139,6 +139,14 @@ def read_settings(path: Path | None = None) -> dict[str, Any]:
             return {}
 
 
+def finite_json_float(token: str) -> float:
+    """Reject non-finite JSON numbers, including exponents that overflow a float."""
+    number = float(token)
+    if not math.isfinite(number):
+        raise ValueError("Desktop JSON numbers must be finite")
+    return number
+
+
 def _read_settings_unlocked(resolved_path: Path, *, for_update: bool = True) -> dict[str, Any]:
     """Read under the file lock, retaining read failures for mutation callers."""
 
@@ -155,12 +163,6 @@ def _read_settings_unlocked(resolved_path: Path, *, for_update: bool = True) -> 
     def signature(status: os.stat_result) -> tuple[int, ...]:
         return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
 
-    def finite_float(token: str) -> float:
-        number = float(token)
-        if not math.isfinite(number):
-            raise ValueError("Desktop settings require finite JSON numbers")
-        return number
-
     # A cached read contains only the last value for each key.
     cached = None if for_update else _SETTINGS_CACHE.get(resolved_path)
     for attempt in range(_IO_RETRY_ATTEMPTS):
@@ -173,8 +175,8 @@ def _read_settings_unlocked(resolved_path: Path, *, for_update: bool = True) -> 
                 data: dict[str, Any] = json.load(
                     stream,
                     object_pairs_hook=unique_fields if for_update else None,
-                    parse_constant=finite_float,
-                    parse_float=finite_float,
+                    parse_constant=finite_json_float,
+                    parse_float=finite_json_float,
                 )
                 if not isinstance(data, dict):
                     raise ValueError("Desktop settings must be a JSON object")
@@ -262,7 +264,7 @@ def read_server_selection(
     return _normalized_servers(full), _normalize_target_reference(full.get(LAST_USED_KEY))
 
 
-def _normalized_servers(full: dict[str, Any]) -> list[dict[str, Any]]:
+def _normalized_servers(full: dict[str, Any], *, for_update: bool = False) -> list[dict[str, Any]]:
     raw_servers = full.get(SERVERS_KEY)
     if not isinstance(raw_servers, list):
         return []
@@ -270,8 +272,19 @@ def _normalized_servers(full: dict[str, Any]) -> list[dict[str, Any]]:
     for entry in raw_servers:
         server = _normalize_server_entry(entry)
         if server is not None:
+            if for_update:
+                server.update(_server_extras(entry))
             servers.append(server)
     return servers
+
+
+def _server_extras(entry: dict[str, Any]) -> dict[str, Any]:
+    """Keep later Desktop fields in editable copies, out of the public read result."""
+    return {
+        key: copy.deepcopy(value)
+        for key, value in entry.items()
+        if key not in {"host", "port", "label", SCHEME_KEY}
+    }
 
 
 def update_servers(
@@ -288,7 +301,7 @@ def update_servers(
     resolved_path = _resolve_settings_path(path)
     with _settings_lock(resolved_path):
         full = _read_settings_unlocked(resolved_path)
-        current = _normalized_servers(full)
+        current = _normalized_servers(full, for_update=True)
         last_used = _normalize_target_reference(full.get(LAST_USED_KEY))
         was_listed = last_used is not None and any(
             _normalize_target_reference(item) == last_used for item in current
@@ -329,7 +342,14 @@ def write_last_used(
     reference: dict[str, Any] = {"host": host, "port": port}
     if scheme == HTTPS_SCHEME:
         reference[SCHEME_KEY] = HTTPS_SCHEME
-    _write_section(LAST_USED_KEY, reference, path)
+
+    def select(saved: dict[str, Any]) -> dict[str, Any]:
+        # Extra fields belong to this target. Never carry them to another one.
+        if _normalize_target_reference(saved) == reference:
+            return {**_server_extras(saved), **reference}
+        return reference
+
+    update_section(LAST_USED_KEY, select, path)
 
 
 def read_window_size(path: Path | None = None) -> tuple[int, int] | None:
@@ -351,7 +371,7 @@ def write_window_size(width: int, height: int, path: Path | None = None) -> None
 
     if not _valid_window_dimension(width) or not _valid_window_dimension(height):
         raise ValueError("window width and height must be positive integers")
-    _write_section(WINDOW_KEY, {"width": width, "height": height}, path)
+    update_section(WINDOW_KEY, lambda saved: {**saved, "width": width, "height": height}, path)
 
 
 def read_section(key: str, path: Path | None = None) -> dict[str, Any]:
@@ -429,17 +449,6 @@ def update_sections(
 def _same_json(stored: Any, updated: Any) -> bool:
     """Compare the values as persisted, including integer, float and boolean types."""
     return json.dumps(stored, sort_keys=True) == json.dumps(updated, sort_keys=True)
-
-
-def _write_section(key: str, value: Any, path: Path | None) -> None:
-    """Update one top-level section as a serialized read-modify-write transaction."""
-
-    resolved_path = _resolve_settings_path(path)
-    with _settings_lock(resolved_path):
-        full = _read_settings_unlocked(resolved_path)
-        if not _same_json(full.get(key), value):
-            full[key] = value
-            _write_settings_unlocked(full, resolved_path)
 
 
 def _resolve_settings_path(path: Path | None) -> Path:

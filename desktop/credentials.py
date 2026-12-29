@@ -41,6 +41,7 @@ from typing import Any
 from core.utils import dpapi
 from core.utils.file_status import exists_strict
 from core.utils.ids import is_safe_id, new_id
+from desktop.settings import finite_json_float
 
 logger = logging.getLogger("vbot.desktop.credentials")
 
@@ -235,7 +236,7 @@ class DeviceTokenStore:
             return self._document
         try:
             document = _read_document(self._path)
-        except (OSError, UnicodeDecodeError, RecursionError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             # Possibly transient (a lock held by a scanner): read as signed out,
             # but never replace a file that could not be read.
             logger.warning(
@@ -286,8 +287,10 @@ def _read_document(path: Path) -> dict[str, Any]:
             raise  # A dangling link must not be replaced with an empty store.
         return _empty_document()
     try:
-        data = json.loads(text)
-    except ValueError:
+        data = json.loads(text, parse_constant=finite_json_float, parse_float=finite_json_float)
+    except json.JSONDecodeError:
+        # A decoder limit (for example, an oversized integer) can hide a
+        # valid registration. Only a syntax error starts a new document.
         data = None
     if not isinstance(data, dict):
         logger.warning("Desktop sign-ins are damaged and start empty (path=%s)", path)

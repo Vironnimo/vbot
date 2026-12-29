@@ -99,8 +99,18 @@ def test_transient_read_failure_cannot_replace_the_registered_computer(tmp_path:
 
 @pytest.mark.parametrize(
     "content",
-    [b"\xff", b'{"future":' + b"[" * 1500 + b"1" + b"]" * 1500 + b"}"],
-    ids=["invalid-encoding", "excessive-nesting"],
+    [
+        b"\xff",
+        b'{"future":' + b"[" * 1500 + b"1" + b"]" * 1500 + b"}",
+        b'{"future":1e1000}',
+        pytest.param(
+            b'{"future":' + b"9" * (sys.get_int_max_str_digits() + 1) + b"}",
+            marks=pytest.mark.skipif(
+                sys.get_int_max_str_digits() == 0, reason="integer decoder limit disabled"
+            ),
+        ),
+    ],
+    ids=["invalid-encoding", "excessive-nesting", "float-overflow", "integer-limit"],
 )
 def test_unreadable_sign_ins_cannot_be_modified(tmp_path: Path, content: bytes) -> None:
     store = _store(tmp_path)
