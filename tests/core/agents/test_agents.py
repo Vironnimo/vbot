@@ -993,7 +993,10 @@ def test_reorder_rejects_a_conflict_without_changing_order(
     assert [agent.id for agent in store.list()] == expected
 
 
-def test_agent_update_keeps_unknown_fields_of_every_modeled_level(store: AgentStore) -> None:
+@pytest.mark.parametrize("loading", [{"on_demand": True}, {}])
+def test_agent_update_keeps_unknown_fields_of_every_modeled_level(
+    store: AgentStore, loading: dict[str, bool]
+) -> None:
     store.create("coder", "Coder")
     rewrite(
         store,
@@ -1012,7 +1015,7 @@ def test_agent_update_keeps_unknown_fields_of_every_modeled_level(store: AgentSt
             "strategy": {"type": "continuation"},
             "future_policy": 6,
         },
-        tool_loading={"on_demand": True, "future_loading": 7},
+        tool_loading={**loading, "future_loading": 7},
     )
 
     loaded = store.get("coder")
@@ -1021,7 +1024,7 @@ def test_agent_update_keeps_unknown_fields_of_every_modeled_level(store: AgentSt
     assert loaded.tools["bash"] == {"allowed_env": ["HOME"]}
     assert loaded.compaction_policy is not None
     assert "future_policy" not in loaded.compaction_policy
-    assert loaded.tool_loading == {"on_demand": True}
+    assert loaded.tool_loading == (loading or None)
     rewritten = persisted(store, "coder")
     assert rewritten["format_version"] == 1
     assert rewritten["name"] == "Renamed"
@@ -1033,7 +1036,9 @@ def test_agent_update_keeps_unknown_fields_of_every_modeled_level(store: AgentSt
     assert rewritten["tools"]["custom"] == {"anything": 4}
     assert rewritten["compaction_policy"]["future_policy"] == 6
     assert rewritten["compaction_policy"]["trigger"]["future_trigger"] == 5
-    assert rewritten["tool_loading"] == {"on_demand": True, "future_loading": 7}
+    assert rewritten["tool_loading"] == {**loading, "future_loading": 7}
+    store.update("coder", tool_loading={})
+    assert "tool_loading" not in persisted(store, "coder")
 
 
 @pytest.mark.parametrize(
