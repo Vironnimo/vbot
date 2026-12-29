@@ -34,13 +34,17 @@ export function scheduleAutosave(run, delay = DEFAULT_AUTOSAVE_DEBOUNCE_MS) {
   const cancel = () => {
     cancelled = true;
     clearTimeout(timer);
-    input?.removeEventListener('blur', finish);
+    input?.removeEventListener('blur', blur);
     input?.removeEventListener('compositionend', resume);
   };
   const finish = () => {
     if (cancelled) return;
     cancel();
     void run();
+  };
+  const blur = () => {
+    if (composingInputs.has(input)) resume();
+    else finish();
   };
   const attempt = () => {
     const focused = input && input.ownerDocument.activeElement === input;
@@ -50,16 +54,19 @@ export function scheduleAutosave(run, delay = DEFAULT_AUTOSAVE_DEBOUNCE_MS) {
         input.inputMode === 'decimal' ||
         composingInputs.has(input))
     ) {
-      input.addEventListener('blur', finish, { once: true });
-      input.addEventListener('compositionend', resume, { once: true });
+      input.addEventListener('blur', blur, { once: true });
       return;
     }
     finish();
   };
   const resume = () => {
+    input.removeEventListener('blur', blur);
     clearTimeout(timer);
     timer = setTimeout(attempt, delay);
   };
+  // Composition can finish before the first idle timer expires, without a
+  // further input event. Start a full idle interval at confirmation.
+  input?.addEventListener('compositionend', resume);
   timer = setTimeout(attempt, delay);
   return cancel;
 }
