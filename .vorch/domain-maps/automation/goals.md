@@ -77,9 +77,11 @@ If Session metadata is temporarily unavailable, the deferred check retries that
 Run's decision with its original outcome and Session generation. A later message
 can take over continuation but cannot cancel a pending failure pause. A queued
 successor owns continuation even when it started before the earlier successful
-Run could read the goal or arrange a retry. An explicit change to the goal
-supersedes a pending decision even before its first read. Recording a pause in
-History cannot cancel a later resume's fallback.
+Run could read the goal or arrange a retry. A successful user or Channel reply
+still reactivates a blocked goal if an internal Run in the same Session generation
+takes over that decision. A new block or a failed Run cancels that pending reply.
+An explicit change to the goal supersedes a pending decision even before its
+first read. Recording a pause in History cannot cancel a later resume's fallback.
 
 1. No goal: nothing. `cancelled` with a reason other than `shutdown`: pause
    `stop`. `failed` or `interrupted`: pause `run_failed`.

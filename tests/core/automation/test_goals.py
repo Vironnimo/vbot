@@ -340,8 +340,10 @@ async def test_goal_status_only_shows_the_current_blocker(
             assert "None" not in text
 
 
+@pytest.mark.parametrize("queued_result", ["none", "same_generation", "new_generation"])
 async def test_a_user_reply_reactivates_a_blocked_goal_but_background_results_do_not(
     harness: _Harness,
+    queued_result: str,
 ) -> None:
     harness.loop.turns = [_marks(harness.goals, "blocked")]
     await harness.command("Deploy the service")
@@ -363,9 +365,27 @@ async def test_a_user_reply_reactivates_a_blocked_goal_but_background_results_do
     assert harness.goal()["status"] == "blocked"
     assert len(harness.loop.started) == 2
 
+    generation = harness.sessions.get(_ADDRESS).generation_id
+
+    async def background(run: Run) -> None:
+        run.terminal_payload_extras["history_generation_id"] = generation
+
+    async def reply(run: Run) -> None:
+        if queued_result != "none":
+            run.terminal_payload_extras["history_generation_id"] = (
+                "previous-session" if queued_result == "new_generation" else generation
+            )
+            await harness.runs.enqueue(
+                _ADDRESS, background, internal=True, admission=RunAdmission(run_kind=RunKind.SYSTEM)
+            )
+
     harness.loop.turns = [_marks(harness.goals, "complete")]
-    await harness.user_run()
+    await harness.user_run(reply)
     await harness.settle()
+    if queued_result == "new_generation":
+        assert harness.goal()["status"] == "blocked"
+        assert [row["event"] for row in harness.rows()] == ["set", "blocked"]
+        return
 
     assert harness.loop.started[-1] == (
         goal_continuation_text({"objective": "Deploy the service", "turns": 1}),
