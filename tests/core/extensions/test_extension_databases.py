@@ -126,6 +126,42 @@ def test_close_closes_every_handle_and_refuses_later_opens(databases) -> None:
 
 
 @pytest.mark.asyncio
+async def test_cancelled_open_releases_only_the_unclaimed_handle(
+    databases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = _identity()
+    existing = await databases.open(owner, "current", SCHEMA)
+    opening = asyncio.Event()
+    resume = threading.Event()
+    opened: list[Database] = []
+    loop = asyncio.get_running_loop()
+    real_open = databases_module.open_database
+
+    def delayed_open(spec):
+        database = real_open(spec)
+        opened.append(database)
+        loop.call_soon_threadsafe(opening.set)
+        assert resume.wait(5)
+        return database
+
+    with monkeypatch.context() as patch:
+        patch.setattr(databases_module, "open_database", delayed_open)
+        attempt = asyncio.create_task(databases.open(owner, "notes", SCHEMA))
+        try:
+            await asyncio.wait_for(opening.wait(), 2)
+            attempt.cancel()
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await attempt
+
+    assert opened[0].is_closed()
+    assert databases.open_databases() == (existing,)
+    retry = await databases.open(owner, "notes", SCHEMA)
+    assert retry.database_id == opened[0].database_id
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("retire", ["release", "close", "aclose"])
 async def test_cold_opens_cannot_hold_other_owners_or_shutdown(
     databases, data_dir: Path, monkeypatch: pytest.MonkeyPatch, retire: str

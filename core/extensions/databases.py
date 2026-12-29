@@ -250,7 +250,22 @@ class ExtensionDatabases:
                             del self._open_waiters[owner]
                 retired.cancel()
 
-        return await settle_before_cancelling(finish())
+        opening = asyncio.create_task(finish())
+        try:
+            return await settle_before_cancelling(opening)
+        except asyncio.CancelledError:
+            # A completed open may have published a handle that the cancelled
+            # caller never received. Release only that handle, so it can retry.
+            if not opening.cancelled() and opening.exception() is None:
+                database = opening.result()
+                with self._changed:
+                    entry = self._open.get(spec.name)
+                    if entry is None or entry.database is not database:
+                        raise  # release or shutdown took ownership
+                    del self._open[spec.name]
+                    self._closing.add(spec.name)
+                await self._close_released([database])
+            raise
 
     def _open_blocking(self, owner: Any, spec: DatabaseSpec) -> Database:
         with self._changed:
@@ -303,12 +318,15 @@ class ExtensionDatabases:
             self._closing.update(names)
             self._changed.notify_all()
         if databases:
-            try:
-                await settle_before_cancelling(self._close_async(databases))
-            finally:
-                with self._changed:
-                    self._closing.difference_update(names)
-                    self._changed.notify_all()
+            await self._close_released(databases)
+
+    async def _close_released(self, databases: Sequence[Database]) -> None:
+        try:
+            await settle_before_cancelling(self._close_async(databases))
+        finally:
+            with self._changed:
+                self._closing.difference_update(database.name for database in databases)
+                self._changed.notify_all()
 
     async def unregister(self, name: str) -> UnregisteredDatabase:
         """Release registered Extension database ``name`` whose Extension was removed.
