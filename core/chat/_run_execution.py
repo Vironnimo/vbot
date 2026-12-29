@@ -55,7 +55,7 @@ from core.chat._tool_context import _agent_workspace
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.content_blocks import masked_content
 from core.chat.errors import ChatError
-from core.chat.events import _emit_display_records, _emit_message_event
+from core.chat.events import _emit_message_event, emit_display_records
 from core.chat.imported_history import import_transition_note
 from core.chat.messages import (
     PARENT_AGENT_INPUT_SYSTEM_REMINDER,
@@ -460,7 +460,7 @@ class RunExecution:
                         )
                     if request.session_message and request.sender is not None:
                         report_peer_message(self._dependencies, run, request.sender)
-                    _emit_display_records(run, persisted_messages)
+                    emit_display_records(run, persisted_messages)
                     if not internal and not request.input_already_persisted:
                         context.admit_quick_chat(user_message)
                         # A Stop during speech-to-text still persisted the input.

@@ -666,6 +666,24 @@ def test_goal_rows_stay_in_order_without_splitting_a_run() -> None:
     }
 
 
+@pytest.mark.parametrize("owner", [None, "run"])
+def test_goal_clear_between_run_records_stays_at_its_history_position(owner: str | None) -> None:
+    items = history_timeline(
+        [
+            message("before", "assistant", content="Working"),
+            message("during", "goal_event", history_run_id=owner, event="cleared"),
+            message("after", "assistant", content="Done"),
+            message("summary", "run_summary", status="completed"),
+        ]
+    )
+    assert len(items) == 1
+    assert [child.get("event", child.get("content")) for child in run_block(items)["items"]] == [
+        "Working",
+        "cleared",
+        "Done",
+    ]
+
+
 def test_widget_values_show_in_the_run_they_were_sent_with() -> None:
     # The note is stored before the user's message, which stays the Run's input.
     widgets = [{"widget_id": "res_a", "title": "Spacing", "state": {"line_height": 1.6}}]
