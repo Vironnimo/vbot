@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 # or tildes. A backtick fence's info string cannot itself contain a backtick.
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 _BREAK_SPACE = re.compile(r"[^\S\u00a0\u2007\u202f]")
-_ORDERED_ITEM = re.compile(r"^( {0,3})([0-9]{1,9})([.)])(?=[ \t]|$)")
+_ORDERED_ITEM = re.compile(r"^((?: {0,3}>[ \t]?)*+)([ \t]*)([0-9]{1,9})([.)])(?=[ \t]|$)")
 # A quote can start inside a list item, including nested bullet/number pairs.
 _QUOTE_MARKER = re.compile(r" {0,3}(?:(?:[0-9]{1,9}[.)]|[-+*])[ \t]{1,4}+)*>[ \t]?")
 
@@ -44,6 +44,8 @@ class _Fence:
 @dataclass(frozen=True)
 class _ListItem:
     remaining: int
+    list_end: int
+    quote: str
     indent: str
     number: str
     delimiter: str
@@ -51,9 +53,15 @@ class _ListItem:
     parent: _ListItem | None
 
     @property
+    def dedent(self) -> bool:
+        # Without its enclosing list, four columns start a code block.
+        return len(self.indent.expandtabs(4)) >= 4
+
+    @property
     def marker(self) -> str:
         label = self.number if int(self.number) == self.ordinal else str(self.ordinal)
-        return f"{self.indent}{label}{self.delimiter}"
+        indent = "" if self.dedent else self.indent
+        return f"{self.quote}{indent}{label}{self.delimiter}"
 
     def starts_inside(self, rest: str) -> bool:
         # A wider ordinal on the first line can also make rest longer than
@@ -73,20 +81,24 @@ def _list_lines(message: str, tokens: list[Token]) -> dict[int, _ListItem]:
     source = re.split(r"\r\n?|\n", message)
     suffixes = [len(message), *(len(message) - m.end() for m in re.finditer(r"\r\n?|\n", message))]
     lines: dict[int, _ListItem] = {}
-    ordinals: dict[int, int] = {}
+    ordinals: dict[int, tuple[int, int]] = {}
     for token in tokens:
-        if token.type == "ordered_list_open":
-            ordinals[token.level + 1] = int(token.attrs.get("start", 1))
+        if token.type == "ordered_list_open" and token.map:
+            end = token.map[1]
+            list_end = suffixes[end] if end < len(suffixes) else 0
+            ordinals[token.level + 1] = int(token.attrs.get("start", 1)), list_end
         elif token.type == "list_item_open" and token.info and token.map:
             start, end = token.map
-            ordinal = ordinals[token.level]
-            ordinals[token.level] += 1
+            ordinal, list_end = ordinals[token.level]
+            ordinals[token.level] = ordinal + 1, list_end
             marker = _ORDERED_ITEM.match(source[start])
             if marker is None:
                 continue
             remaining = suffixes[start]
-            indent, number, delimiter = marker.groups()
-            item = _ListItem(remaining, indent, number, delimiter, ordinal, lines.get(remaining))
+            quote, indent, number, delimiter = marker.groups()
+            item = _ListItem(
+                remaining, list_end, quote, indent, number, delimiter, ordinal, lines.get(remaining)
+            )
             for line in range(start, end):
                 if source[line].strip():
                     lines[suffixes[line]] = item
@@ -229,6 +241,13 @@ def split_message(
                 # separator. The next post budgets its own definitions afresh.
                 if chunk.strip() == rest[len(rest) + ref.start : len(rest) + ref.end].strip():
                     chunk = ""
+        first = lines.get(-source_position)
+        if first and first.remaining == -source_position and first.dedent:
+            # The new marker has already lost the parent indent. Align its
+            # siblings and content without touching code beyond this list.
+            end = len(rest) - first.list_end
+            line_start = "\n" + first.quote
+            chunk = chunk[:end].replace(line_start + first.indent, line_start) + chunk[end:]
         if definitions:
             chunk = "".join(definitions) + "\n" + chunk
         # The regenerated ordinal may be wider than the source (9 -> 10).

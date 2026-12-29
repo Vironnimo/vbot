@@ -65,6 +65,14 @@ def test_ordered_lists_restart_after_paragraphs_and_do_not_renumber_code() -> No
         "100. parent\n   1. first",
         "   2. second",
     ]
+    # A deeply nested list loses the parent indentation on a fresh post,
+    # including later siblings. Quotes and separate code blocks stay intact.
+    for quote in ("", "> > "):
+        parent = f"{quote}99. parent\n{quote}\n{quote}    9. " + "x" * 50
+        rest = f"{quote}    1. next\n{quote}    1. last\n\nDone\n\n    1. code"
+        assert split_message(
+            parent + "\n" + rest, len(parent), ordered_lists=True, block_quotes=True
+        ) == [parent, f"{quote}10. next\n{quote}1. last\n\nDone\n\n    1. code"]
     # With a tiny limit even the corrected ordinal might not fit in the post.
     assert split_message("9. a\n1. b", 1, ordered_lists=True) == ["9", ".", "a", "1", ".", "b"]
 
