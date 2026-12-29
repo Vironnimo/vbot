@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, override
+from unittest.mock import Mock
 
 import psutil  # type: ignore[import-untyped]
 import pytest
@@ -261,7 +262,7 @@ def harnesses(tmp_path: Path) -> Iterator[Callable[..., Harness]]:
 
 
 def test_a_newer_active_version_makes_the_desktop_pending(
-    harnesses: Callable[..., Harness],
+    harnesses: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     harness = harnesses()
 
@@ -272,7 +273,13 @@ def test_a_newer_active_version_makes_the_desktop_pending(
     assert raised.value.error_code == "no_update_pending"
 
     harness.activate("v2")
-    harness.restart.check()
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError()))
+        harness.restart.start()
+    requested = threading.Event()
+    harness.page.then = requested.set
+    harness.restart.start()
+    assert requested.wait(2)
 
     assert harness.restart.status()["pending"] is True
     assert harness.page.updates == [{"pending": True, "restarting": False, "failed": False}]

@@ -9,7 +9,7 @@ Read when changing how a packaged Desktop notices a newly activated version, res
 
 ## Pending detection and status
 
-- A daemon watcher (`vbot-desktop-restart`, started after the window is shown, stopped first on shutdown) checks the version file right away and then every `VERSION_POLL_SECONDS` (5 s), every `DUE_POLL_SECONDS` (1 s) while an automatic restart is due; an unchanged mtime/size is not re-read. The Desktop is *pending* while the active id differs from the running one. Each change publishes the status and resets `failed` and the retry delay (a failure belongs to the version it tried to start), so a newly active version is due at once.
+- A daemon watcher (`vbot-desktop-restart`, started after the window is shown, stopped first on shutdown) checks the version file right away and then every `VERSION_POLL_SECONDS` (5 s), every `DUE_POLL_SECONDS` (1 s) while an automatic restart is due; an unchanged mtime/size is not re-read. A failed worker start is logged and leaves `start()` available for retry. The Desktop is *pending* while the active id differs from the running one. Each change publishes the status and resets `failed` and the retry delay (a failure belongs to the version it tried to start), so a newly active version is due at once.
 - Status `{pending, restarting, failed}` reaches the page as `getDesktopUpdate()` and the push `vbot-desktop-update` (one waiting snapshot, replaced by a newer one).
 
 ## Restart triggers

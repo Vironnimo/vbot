@@ -67,7 +67,10 @@ def retry_after_seconds(headers: Mapping[str, str]) -> float | None:
 
 def prewarm_outbound_http() -> None:
     """Prepare lazy transports once the window is visible, ahead of the first dictation."""
-    threading.Thread(target=_prewarm, name="vbot-desktop-http-prewarm", daemon=True).start()
+    try:
+        threading.Thread(target=_prewarm, name="vbot-desktop-http-prewarm", daemon=True).start()
+    except RuntimeError:
+        _logger.warning("Desktop HTTP preparation could not start", exc_info=True)
 
 
 def _prewarm() -> None:

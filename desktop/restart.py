@@ -443,10 +443,13 @@ class DesktopRestart:
         with self._lock:
             if self._thread is not None or self._stop.is_set():
                 return
-            self._thread = threading.Thread(
-                target=self._watch, name="vbot-desktop-restart", daemon=True
-            )
-            self._thread.start()
+            thread = threading.Thread(target=self._watch, name="vbot-desktop-restart", daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:
+                logger.exception("Desktop update watcher could not start")
+                return
+            self._thread = thread
 
     def window_closing(self) -> bool:
         """Called on the GUI thread once the window has accepted a close."""
