@@ -8,6 +8,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from core.providers._opencode_usage import apply_opencode_tokens, opencode_usage
+from core.providers._tool_calls import defer_tool_calls
 from core.providers.adapter import (
     TERMINAL_OUTCOME_CONTENT_FILTERED,
     TERMINAL_OUTCOME_ERROR,
@@ -426,6 +427,8 @@ class GeminiStreamDecoder:
                 else:
                     deltas.append(snapshot)
         if chunk_finished:
+            if self.has_tool_calls:
+                defer_tool_calls(deltas)
             deltas.append(
                 {
                     "type": "finish",

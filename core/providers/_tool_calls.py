@@ -43,6 +43,13 @@ INVALID_TOOL_CALL_NAME = "invalid_tool_call"
 MALFORMED_TOOL_ARGUMENT_PREVIEW_CHARS = 200
 
 
+def defer_tool_calls(deltas: Sequence[JsonObject]) -> None:
+    """Prevent fragments from releasing pending Calls before their terminal outcome."""
+    for delta in deltas:
+        if delta["type"] in {"tool_call_delta", "content_delta", "reasoning_delta"}:
+            delta["defer_tool_calls"] = True
+
+
 def normalize_tool_call_candidates(
     *,
     tool_call_id: Any,
