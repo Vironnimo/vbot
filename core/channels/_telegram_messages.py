@@ -270,16 +270,35 @@ def _metadata_text(value: object) -> str | None:
     return value if len(value) <= 512 else value[:512] + "..."
 
 
-def _forwarded_content(message: Any, text: str | None) -> str | None:
-    """Quote the original Telegram message separately from the person forwarding it."""
+def _url_buttons(message: Any) -> list[dict[str, str]]:
+    """Read passive link targets in display order, independently of tap handling."""
+    markup = getattr(message, "reply_markup", None)
+    links = []
+    for row in getattr(markup, "inline_keyboard", None) or ():
+        for button in row:
+            label = getattr(button, "text", None)
+            url = getattr(button, "url", None)
+            if isinstance(label, str) and label.strip() and isinstance(url, str) and url.strip():
+                links.append({"label": label, "url": url})
+    return links
+
+
+def _message_content(message: Any, text: str | None) -> str | None:
+    """Quote URL buttons and keep a forwarded message together with its origin."""
     origin = getattr(message, "forward_origin", None)
-    if origin is None:
+    links = _url_buttons(message)
+    if origin is None and not links:
         return text
+
+    from core.chat.wire_shaping import quote_external_value
+
+    if origin is None:
+        buttons = f"[Telegram URL buttons] {quote_external_value(links)}"
+        return f"{text}\n{buttons}" if text else buttons
+
     kind = getattr(origin, "type", None)
     if kind not in ("user", "hidden_user", "chat", "channel"):
         kind = "unknown"
-
-    from core.chat.wire_shaping import quote_external_value
 
     details: dict[str, object] = {"type": kind}
     name = None
@@ -309,6 +328,8 @@ def _forwarded_content(message: Any, text: str | None) -> str | None:
         details["date"] = date.astimezone(UTC).isoformat()
     if text:
         details["text"] = text
+    if links:
+        details["url_buttons"] = links
     return f"[Telegram forward] {quote_external_value(details)}"
 
 

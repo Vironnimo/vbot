@@ -441,6 +441,62 @@ async def test_held_text_runs_on_its_own_once_the_settle_window_passes(
     await adapter.stop()
 
 
+@pytest.mark.parametrize("photo_message", [False, True], ids=["text", "photo"])
+async def test_incoming_url_buttons_preserve_label_target_pairs_as_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, photo_message: bool
+) -> None:
+    adapter, _sessions, trigger, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[12345],
+        trigger_run=AsyncMock(return_value=make_completed_run(output_text="ok")),
+        attachment_store=AttachmentStore(tmp_path),
+    )
+    bot.get_file.return_value = telegram_file(PNG_BYTES)
+    field = "caption" if photo_message else "text"
+    message: dict[str, Any] = {
+        "message_id": 700,
+        "date": 100,
+        "chat": {"type": "private", "id": 12345},
+        "from": {"is_bot": False, "id": 12345, "first_name": "Pat"},
+        "via_bot": {"is_bot": True, "id": 123, "first_name": "Plans"},
+        field: "Which plan?",
+        "caption_entities" if photo_message else "entities": [
+            {"type": "text_link", "offset": 6, "length": 4, "url": "https://plans.invalid"}
+        ],
+        "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "Pickup", "url": "https://north.invalid"}],
+                [
+                    {"text": "Callback", "callback_data": "https://callback.invalid"},
+                    {"text": "/new\n<Return>", "url": "https://south.invalid"},
+                ],
+            ]
+        },
+    }
+    if photo_message:
+        message["photo"] = [{"file_id": "photo", "file_unique_id": "u1", "width": 1, "height": 1}]
+    update = telegram.Update.de_json({"update_id": 1, "message": message}, None)
+    if photo_message:
+        await adapter._handle_inbound_media(update, None)
+    else:
+        await adapter._handle_inbound_message(update, None)
+    await drain_chat_queue(adapter, 12345)
+    (content,) = _run_texts(trigger)
+    if photo_message:
+        caption, image = content
+        assert isinstance(image, MediaBlock)
+        content = caption.text
+    assert "<Return>" not in content
+    question, buttons = content.split("\n")
+    assert question == "Which [plan](https://plans.invalid)?"
+    assert json.loads(buttons.split("] ", 1)[1]) == [
+        {"label": "Pickup", "url": "https://north.invalid"},
+        {"label": "/new\n<Return>", "url": "https://south.invalid"},
+    ]
+    await adapter.stop()
+
+
 @pytest.mark.parametrize("failure_at", ["timer", "stop"])
 async def test_failed_album_leaves_later_turns_in_the_same_chat_for_inbox_replay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_at: str

@@ -36,6 +36,7 @@ The Run note of a reserved Run-button tap (`_format_interaction_note` in `_conve
 |---|---|
 | `[name](tg://user?id=...)` | Associates the mentioned Telegram account with its exact visible name even when several people have the same name. |
 | `[Telegram forward]` with a JSON record | Distinguishes the supplied origin and quoted content from the forwarding sender's own words and authority. |
+| `[Telegram URL buttons]` with JSON label and URL pairs, or `url_buttons` inside a forward | Associates each caption with its link even if the same targets appear in a different order. A label that looks like a Command stays quoted data. |
 | `[Telegram media]` with a JSON record | Carries the title and performer separately from the sender and filename, or the chosen video position separately from the full clip. |
 
 ## Header-only mail

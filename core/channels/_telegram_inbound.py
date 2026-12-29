@@ -16,8 +16,8 @@ from core.utils.logging import get_logger
 
 from ._telegram_inbox import TelegramInboxClaim
 from ._telegram_messages import (
-    _forwarded_content,
     _linked_text,
+    _message_content,
     _parse_message_id,
     _telegram_message_id,
 )
@@ -182,7 +182,7 @@ class TelegramInboundBuffer:
             message_ids=tuple(_telegram_message_id(message) for message in turn.messages),
             companion_text=comment.text if comment else None,
             rendered_companion=comment.rendered if comment else None,
-            render_observed_caption=_forwarded_content,
+            render_observed_caption=_message_content,
             companion_message_id=comment.conversation.message_id if comment else None,
             inbox_claim=claim,
         )
@@ -227,8 +227,8 @@ class TelegramInboundBuffer:
             else None
         )
         forwarded = getattr(raw_message, "forward_origin", None) is not None
-        if forwarded:
-            rendered = _forwarded_content(raw_message, rendered or message_text)
+        if forwarded or getattr(raw_message, "reply_markup", None):
+            rendered = _message_content(raw_message, rendered or message_text)
         if excerpt:
             rendered = f"{rendered or message_text}\n{excerpt}"
         if message_id is None:

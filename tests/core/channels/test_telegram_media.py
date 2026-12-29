@@ -245,7 +245,7 @@ async def test_inbound_media_reaches_the_agent_as_a_stored_attachment(
 
 
 @pytest.mark.parametrize("quoted", [False, True])
-@pytest.mark.parametrize("source", ["command", "addressed-command", "url"])
+@pytest.mark.parametrize("source", ["command", "addressed-command", "url", "button"])
 async def test_group_caption_checks_both_visible_text_and_link_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quoted: bool, source: str
 ) -> None:
@@ -262,7 +262,7 @@ async def test_group_caption_checks_both_visible_text_and_link_targets(
     bot.delete_message = AsyncMock(return_value=True)
     bot.get_file.return_value = telegram_file(PNG_BYTES)
     url = "https://example.test/"
-    if source == "url":
+    if source in ("url", "button"):
         caption = "details"
         url += "ghp_" + ("AbCdEf0123456789" * 3)[:36]
     else:
@@ -276,6 +276,11 @@ async def test_group_caption_checks_both_visible_text_and_link_targets(
         photo=photo("u1"),
         from_user=SimpleNamespace(id=71),
     )
+    if source == "button":
+        media.effective_message.caption_entities = []
+        media.effective_message.reply_markup = SimpleNamespace(
+            inline_keyboard=[[SimpleNamespace(text="details", url=url)]]
+        )
     if quoted:
         reply = make_update(
             chat_id=-10001,
@@ -539,12 +544,21 @@ async def test_observed_group_forwards_keep_commands_quoted_without_downloading(
     )
     adapter._config.observe_unaddressed = True
     origin = SimpleNamespace(type="hidden_user", sender_user_name="@MyBot")
+    markup = SimpleNamespace(
+        inline_keyboard=[[SimpleNamespace(text="@MyBot", url="https://plan.invalid")]]
+    )
     update = make_update(chat_id=-10001, message_id=700, text="/start")
     update.effective_message.forward_origin = origin
+    update.effective_message.reply_markup = markup
     await adapter._handle_inbound_message(update, None)
     await adapter._handle_inbound_media(
         make_media_update(
-            chat_id=-10001, message_id=701, caption="/new", forward_origin=origin, photo=photo("u1")
+            chat_id=-10001,
+            message_id=701,
+            caption="/new",
+            forward_origin=origin,
+            reply_markup=markup,
+            photo=photo("u1"),
         ),
         None,
     )
@@ -552,7 +566,13 @@ async def test_observed_group_forwards_keep_commands_quoted_without_downloading(
     address = SessionAddress(project_id=None, agent_id="assistant", session_id=_GROUP_SESSION)
     notes = [m.content for m in sessions.get(address).load() if m.role == "note"]
     assert [json.loads(str(note).split("[Telegram forward] ", 1)[1]) for note in notes[-2:]] == [
-        {"type": "hidden_user", "name": "@MyBot", "text": text} for text in ("/start", "/new")
+        {
+            "type": "hidden_user",
+            "name": "@MyBot",
+            "text": text,
+            "url_buttons": [{"label": "@MyBot", "url": "https://plan.invalid"}],
+        }
+        for text in ("/start", "/new")
     ]
     trigger.assert_not_awaited()
     bot.get_file.assert_not_awaited()

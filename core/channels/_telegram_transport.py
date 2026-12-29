@@ -46,9 +46,9 @@ from ._telegram_api import (
 from ._telegram_messages import (
     TELEGRAM_MESSAGE_LIMIT,
     _extract_caption,
-    _forwarded_content,
     _is_image_media_type,
     _media_details,
+    _message_content,
     _normalize_optional_message,
     _parse_platform_target,
     _parse_thread_id,
@@ -446,7 +446,7 @@ class TelegramTransport:
         blocks: list[ContentBlock] = []
 
         caption = _extract_caption(raw_message, include_links=True)
-        rendered = _forwarded_content(raw_message, caption)
+        rendered = _message_content(raw_message, caption)
         attachment = _telegram_attachment(raw_message)
         details = _media_details(raw_message, attachment[0]) if attachment else None
         if rendered or details:
