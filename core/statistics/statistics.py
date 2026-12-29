@@ -14,7 +14,6 @@ from core.sessions import (
     OwnedRunRecord,
     OwnedSessionSummary,
     SessionAddress,
-    SessionNotFoundError,
 )
 from core.statistics._extensions import ExtensionSliceKey, extension_actor_key
 from core.statistics._group_usage import OwnedRun, group_usage
@@ -34,7 +33,6 @@ from core.statistics._sources import (
     ProjectDirectory,
     SessionSource,
     _owner_scopes,
-    _session_scopes,
     extension_session_summary,
 )
 from core.statistics.index import (
@@ -82,8 +80,8 @@ def _utc_now() -> datetime:
 class StatisticsService:
     """Compute Statistics reports from the disposable Session index.
 
-    Every read reconciles canonical Sessions into the shared
-    :class:`StatisticsIndex` and aggregates there in SQL; unchanged
+    Reads reconcile their selected Sessions into the shared
+    :class:`StatisticsIndex` and aggregate there in SQL; unchanged
     transcripts are never loaded and no projection is kept in memory between
     reads. Pass the runtime's shared ``index`` so every Statistics reader uses
     one owner of the index file; without it the service owns a private one.
@@ -353,7 +351,17 @@ class StatisticsService:
         A route is a Model and the Connection that served it; the count starts
         at the whole UTC hour containing ``since`` (`model_routes.py`).
         """
-        return self._read_all(lambda view: load_model_route_use(view.connection, since=since))
+        # The ledger records the request's origin and Connection, including
+        # those recovered by the import. No Session facts feed this ranking.
+        self._import_session_usage()
+        return self._index.read(
+            self._sessions,
+            (),
+            lambda view: load_model_route_use(view.connection, since=since),
+            prune=False,
+            usage_recorder=self._usage_recorder,
+            pricing_lookup=self._pricing_lookup,
+        )
 
     async def model_route_usage_async(self, *, since: datetime) -> tuple[ModelRouteUse, ...]:
         """``model_route_usage`` on the index database's worker pool."""
@@ -494,7 +502,20 @@ class StatisticsService:
         addresses = tuple(
             dict.fromkeys(address for root, children in trees for address in (root, *children))
         )
-        owned = self._owned_sessions(addresses)
+
+        def discover() -> tuple[StatisticsScope, ...]:
+            # An exact tree selection includes live Sessions regardless of
+            # directory registration. Keep the same ownership as a full read.
+            ordinary, owned = self._sessions.list_statistics_sessions(addresses=addresses)
+            grouped: dict[tuple[str | None, str], list[JsonObject]] = {}
+            for row in ordinary:
+                grouped.setdefault((row["project_id"], row["agent_id"]), []).append(row)
+            scopes = [
+                StatisticsScope(project, agent, format_agent_address(agent, project), tuple(rows))
+                for (project, agent), rows in grouped.items()
+            ]
+            scopes.extend(_extension_scope(session) for session in owned)
+            return tuple(scopes)
 
         def consume(view: IndexView) -> JsonObject:
             keys = {
@@ -523,36 +544,12 @@ class StatisticsService:
 
         return self._index.read(
             self._sessions,
-            _session_scopes(addresses, owned, self._session_summary),
+            discover,
             consume,
             prune=False,
             usage_recorder=self._usage_recorder,
             pricing_lookup=self._pricing_lookup,
         )
-
-    def _owned_sessions(
-        self, addresses: Sequence[SessionAddress]
-    ) -> dict[SessionAddress, OwnedSessionSummary]:
-        """The Extension-owned Sessions among ``addresses``, listed per owner group.
-
-        Listing only the groups that bind one of ``addresses`` keeps a
-        single-Session read independent of how many owned Sessions exist.
-        """
-        groups: set[tuple[str, str]] = set()
-        for address in addresses:
-            try:
-                binding = self._sessions.temporary_binding(address)
-            except SessionNotFoundError:
-                continue
-            if binding is not None:
-                groups.add((binding.owner_name, binding.group_id))
-        return {
-            owner.address: owner
-            for owner_name, group_id in groups
-            for owner in self._sessions.list_owned_session_summaries(
-                owner_name=owner_name, group_id=group_id, metadata_keys=_SUMMARY_FIELDS
-            )
-        }
 
     def _session_summary(self, address: SessionAddress) -> JsonObject | None:
         return self._sessions.summary(address, metadata_keys=_SUMMARY_FIELDS)

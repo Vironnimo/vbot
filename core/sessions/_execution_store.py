@@ -458,11 +458,11 @@ class SessionExecutionStore:
         )
 
     def statistics_sessions(
-        self, *, include_skills: bool
+        self, *, include_skills: bool, addresses: Sequence[SessionAddress] | None
     ) -> tuple[list[JsonObject], list[OwnedSessionSummary]]:
         return self._store._read_decoded(
             lambda connection: _store_owned.statistics_sessions(
-                connection, include_skills=include_skills
+                connection, include_skills=include_skills, addresses=addresses
             )
         )
 

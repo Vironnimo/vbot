@@ -44,7 +44,10 @@ async def test_session_tree_usage_splits_own_and_subagent_runs_without_pruning(
     service = statistics(["outside"])
     service.report()
     root = manager.create("coder").address
-    child = manager.create("helper").address
+    child = manager.create("helper", project_id="project").address
+    # Neither the same Session id at another address nor another member of
+    # a selected Session's owner group belongs in this projection.
+    manager.create("helper", session_id=child.session_id)
     # An Extension-owned Sub-Agent Session keeps its owner in the shared index.
     owned = manager.create_bound_temporary_session(
         SessionAddress(None, "temporary", "participant"),
@@ -53,6 +56,13 @@ async def test_session_tree_usage_splits_own_and_subagent_runs_without_pruning(
         participant_id="peer",
         config={},
     ).address
+    manager.create_bound_temporary_session(
+        SessionAddress(None, "other", "unselected"),
+        owner_name="swarm",
+        group_id="group",
+        participant_id="other",
+        config={},
+    )
     for address, tokens in ((root, 10), (child, 5), (owned, 7)):
         _ran(manager, address, tokens)
 
@@ -76,6 +86,12 @@ async def test_session_tree_usage_splits_own_and_subagent_runs_without_pruning(
     assert batch["session_count"] == 3
 
     with closing(sqlite3.connect(_index_path(tmp_path))) as connection:
-        indexed = dict(connection.execute("SELECT session_id, owner_name FROM stat_sessions"))
-    assert indexed[unrelated.id] == ""
-    assert indexed[owned.session_id] == "swarm"
+        indexed = set(
+            connection.execute("SELECT project_id, session_id, owner_name FROM stat_sessions")
+        )
+    assert indexed == {
+        ("", unrelated.id, ""),
+        ("", root.session_id, ""),
+        ("project", child.session_id, ""),
+        ("", owned.session_id, "swarm"),
+    }

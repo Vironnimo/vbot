@@ -358,10 +358,12 @@ class _SessionCatalog:
         return self._store.latest_finished_run_records(generation_ids) if generation_ids else {}
 
     def list_statistics_sessions(
-        self, *, include_skills: bool = False
+        self, *, include_skills: bool = False, addresses: Sequence[SessionAddress] | None = None
     ) -> tuple[builtins.list[JsonObject], builtins.list[OwnedSessionSummary]]:
-        """Return ordinary and owner-labelled live Sessions with their exact history versions."""
-        return self._store.execution.statistics_sessions(include_skills=include_skills)
+        """Return live Sessions with labels and history versions, optionally by exact address."""
+        return self._store.execution.statistics_sessions(
+            include_skills=include_skills, addresses=addresses
+        )
 
     def is_fts_available(self) -> bool:
         return self._store.is_fts_available()
