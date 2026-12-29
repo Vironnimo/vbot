@@ -674,7 +674,7 @@ def run(install: Installation, operation_id: str) -> None:
                 operation.data_snapshot,
                 exc_info=True,
             )
-    # Deleting takes a while and needs no lock: nothing can use a retired tree.
+    # Deletion can take a while. Keep it outside the lifecycle locks.
     remove_retired(install, retired)
 
 
