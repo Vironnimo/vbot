@@ -650,7 +650,9 @@ class CronScheduler:
             return None
         return latest, current
 
-    async def _withdraw_event_fire(self, before: CronJob, claimed: CronJob) -> None:
+    async def _withdraw_event_fire(
+        self, before: CronJob, claimed: CronJob, *, admission_error: str | None = None
+    ) -> None:
         """Take back only this unadmitted claim, preserving any newer scheduling edit."""
         latest = self._owner._jobs.get(before.id)
         if latest is None or (latest.covered_until, latest.event_progress) != (
@@ -662,7 +664,10 @@ class CronScheduler:
         latest.event_progress = before.event_progress
         if latest.last_attempt_at == claimed.last_attempt_at:
             latest.last_attempt_at = before.last_attempt_at
-            latest.last_error = before.last_error
+            # Keep the Queue error visible without changing the previous Run's outcome.
+            latest.last_error = (
+                admission_error if admission_error is not None else before.last_error
+            )
         await self._owner._execution._persist_after_fire(latest.id)
 
     def _track_crash_save(self, save: Awaitable[bool]) -> None:

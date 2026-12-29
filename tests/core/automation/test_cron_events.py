@@ -38,9 +38,9 @@ from core.calendar import (
 from core.calendar import _document as calendar_document
 from core.calendar import service as calendar_module
 from core.projects import ResolutionAgentNotFoundError, ResolutionProjectNotFoundError
-from core.runs import RunKind, WaitingWorkLimitError
+from core.runs import RunKind, RunStatus, WaitingWorkLimitError
 from core.sessions import SessionAddress
-from tests.core.automation.cron_test_support import make_service
+from tests.core.automation.cron_test_support import make_service, scripted_runs
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 
 _ZONE = "Europe/Berlin"
@@ -587,9 +587,19 @@ async def test_saved_coverage_reopens_only_occurrences_with_matching_progress(
 async def test_an_unadmitted_event_stays_owed_and_retries_only_inside_its_window(
     services: _Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    event = services.calendar.create_event(**(_DAILY | {"rrule": "FREQ=DAILY;COUNT=2"}))
+    event = services.calendar.create_event(
+        title="Sync", start="2030-01-09T09:00", end="2030-01-09T10:00", rrule="FREQ=DAILY;COUNT=3"
+    )
     job = await _event_job(services, event.id)
     await services.calendar.update_occurrence(f"{event.id}_20300111T0900", start="2030-01-10T09:00")
+    services.clock.now = _local("2030-01-09T09:00")
+    silent = failure == "queue-until-expired"
+    scripted_runs(services.trigger, (RunStatus.COMPLETED, "[SILENT]" if silent else "Prior report"))
+    due = services.cron._scheduler._owed_event_now(job)
+    assert due is not None
+    await services.cron._execution._trigger_job_run(job, event_due=due)
+    previous = services.cron.get_job(job.id)
+    services.trigger.trigger_run.reset_mock()
     write = services.cron._write_jobs
     failed = False
     admitted: list[str] = []
@@ -616,7 +626,13 @@ async def test_an_unadmitted_event_stays_owed_and_retries_only_inside_its_window
         delays.append(delay)
         assert admitted == []
         stored = make_service(tmp_path, tz=_ZONE, calendar=services.calendar)[0].get_job(job.id)
-        assert (stored.covered_until, stored.event_progress) == (None, None)
+        assert (stored.covered_until, stored.event_progress) == (
+            previous.covered_until,
+            previous.event_progress,
+        )
+        assert stored.last_attempt_at == previous.last_attempt_at
+        assert (stored.last_outcome, stored.last_run_silent) == ("success", silent)
+        assert stored.last_error == (None if failure == "claim" else "Queue is full")
         assert services.cron.can_fire(stored)
         if failure == "queue-until-expired":
             services.clock.now = _local("2030-01-10T10:00")
@@ -633,6 +649,9 @@ async def test_an_unadmitted_event_stays_owed_and_retries_only_inside_its_window
         assert len(delays) == 1
         assert len(admitted) == (0 if failure == "queue-until-expired" else 2)
         assert services.trigger.trigger_run.await_count == len(admitted) + (failure != "claim")
+        if failure == "queue":
+            # The rejected attempt did not change the previous report or invent a failed Run.
+            assert _notes(services)[0] == _notes(services)[1]
         assert services.cron.can_fire(services.cron.get_job(job.id)) is False
     finally:
         await services.cron.aclose()

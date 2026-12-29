@@ -534,9 +534,15 @@ class CronExecution(CronProgress):
                             # The Queue refused the work: no Run can have acted on
                             # this occurrence. Keep it owed within its existing window.
                             await settle_before_cancelling(
-                                self._owner._scheduler._withdraw_event_fire(*event_claim)
+                                self._owner._scheduler._withdraw_event_fire(
+                                    *event_claim,
+                                    admission_error=self._masked_error(
+                                        str(error) or type(error).__name__
+                                    ),
+                                )
                             )
-                        await self._record_trigger_failure(job.id, error)
+                        else:
+                            await self._record_trigger_failure(job.id, error)
                         _LOGGER.error(
                             "Cron job trigger failed before admission for job=%s: %s",
                             job.id,
