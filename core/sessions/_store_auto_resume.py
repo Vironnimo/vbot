@@ -6,7 +6,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from core.chat.errors import ChatSessionError
-from core.sessions import _store_continuation
+from core.sessions import _store_continuation, _store_values
 from core.sessions._types import (
     BOOTSTRAP_WORK_ID_PREFIX,
     AutoResumeCandidate,
@@ -358,7 +358,7 @@ def claim_auto_resume_candidates(
         " WHERE ai.session_key = r.session_key AND ai.state = 'queued' LIMIT 1) "
         "AS has_queued_input, "
         "s.project_id, s.agent_id, s.session_id, s.generation_id, s.title, s.auto_title, "
-        "s.is_subagent, s.subagent_parent_id, s.subagent_parent_project_id, "
+        "s.is_subagent, s.subagent_parent_id, s.subagent_parent_project_id, s.metadata_json, "
         "s.subagent_parent_agent_id, "
         "s.subagent_parent_session_id, s.subagent_parent_generation_id, "
         "json_extract(s.metadata_json, '$.goal.status') AS goal_status "
@@ -482,6 +482,7 @@ def claim_auto_resume_candidates(
                     ),
                     contributes_to_activity=bool(row["contributes_to_activity"]),
                     subagent_parent_id=subagent_id,
+                    subagent_reply_target=_store_values.subagent_reply_target(row),
                     subagent_title=subagent_title,
                     parent_address=parent_address,
                     parent_generation_id=(
