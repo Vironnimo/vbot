@@ -3,6 +3,7 @@ import { assistantRun } from './timelineItems.support.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { t } from '../../lib/i18n.js';
+import { loadHistory } from '../../lib/chatState.js';
 import {
   contextCompactionButton,
   createAgent,
@@ -573,6 +574,26 @@ describe('ChatView slash commands', () => {
 
   describe('Compaction from the context card', () => {
     const usage = { input_tokens: 3886, output_tokens: 92 };
+
+    it('keeps a pending Compaction and its refusal with the original Session', async () => {
+      const pending = Promise.withResolvers();
+      rpcMock.mockImplementation(
+        createChatRpcMock({ usage, streamHandler: () => pending.promise }),
+      );
+      await chat.mountChat();
+      const session = testChatStateRefs[0].sessions['alpha::session-1'];
+      session.historyGeneration = 'original';
+      const action = contextCompactionButton();
+      action.click();
+      await waitForCondition(() => rpcCalls('chat.stream').length === 1);
+      expect(action.disabled).toBe(true);
+      loadHistory(session, [], { generation: 'replacement', items: [] });
+      flushSync();
+      expect(contextCompactionButton().disabled).toBe(false);
+      pending.reject(new Error('old-compaction-error'));
+      await settle();
+      expect(session.actionError).toBe('');
+    });
 
     it('starts a manual Compaction Run that renders the live checkpoint lifecycle', async () => {
       const sessionItems = {};

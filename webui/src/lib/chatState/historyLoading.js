@@ -370,6 +370,19 @@ export function createChatHistory({
     }
   }
 
+  function applyReflections(session, request, rows, changedGeneration) {
+    if (changedGeneration) {
+      // Supersede any read for the former Session. A replacement returned
+      // for an incremental cursor has no Reflection rows of its own.
+      if (!Array.isArray(rows)) {
+        void reflections.refresh(session);
+        return;
+      }
+      request = reflections.beginRequest(session);
+    }
+    request?.apply(rows);
+  }
+
   async function loadHistoryForSession(
     agentId,
     sessionId,
@@ -436,7 +449,12 @@ export function createChatHistory({
         void syncSessionQueue(sessionState);
       read.applied = true;
       retainHistory(sessionState);
-      reflectionRequest?.apply(history?.reflection_runs);
+      applyReflections(
+        sessionState,
+        reflectionRequest,
+        history.reflection_runs,
+        sessionState.generationEpoch !== epoch,
+      );
       sessionState.markReadFailedRunId = '';
       if (
         !history?.active_run &&
@@ -547,7 +565,12 @@ export function createChatHistory({
         clearDisplayedHistoryLoad();
       }
       retainHistory(sessionState);
-      reflectionRequest?.apply(history?.reflection_runs);
+      applyReflections(
+        sessionState,
+        reflectionRequest,
+        history.reflection_runs,
+        changedGeneration,
+      );
       sessionState.markReadFailedRunId = '';
       if (keepSuccessor) {
         await syncSessionQueue(sessionState);

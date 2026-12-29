@@ -24,6 +24,9 @@ export function loadHistory(sessionState, messages, options = {}) {
     if (sessionState.notificationGeneration === sessionState.historyGeneration)
       resetSessionCompletionActivity(sessionState, options.generation);
     sessionState.workProjection = null;
+    sessionState.compactionSubmitting = false;
+    sessionState.reflectionTasks = {};
+    sessionState.reflectionDetails = {};
     sessionState.queue = [];
     sessionState.queueSyncError = '';
     sessionState.steeringRequests = [];

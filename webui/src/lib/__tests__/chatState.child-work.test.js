@@ -1074,6 +1074,53 @@ describe('Reflection reviews', () => {
     await Promise.resolve();
     expect(source.reflectionTasks).toEqual({});
   });
+
+  it.each(['load', 'recovery'])(
+    'refreshes Reflections on a replacement Session during incremental %s',
+    async (mode) => {
+      const stale = deferred();
+      const changes = deferred();
+      const undo = deferred();
+      const { chatState, controller } = setupController({
+        operationOverrides: {
+          loadChatHistory: vi.fn().mockResolvedValue({
+            history_generation: 'next',
+            history_reset: true,
+            messages: [],
+            items: [],
+          }),
+          loadReflectionRuns: vi
+            .fn()
+            .mockReturnValueOnce(stale.promise)
+            .mockResolvedValue({
+              reflection_runs: [reflectionRun('completed', 'new-review')],
+            }),
+          loadLearningChanges: vi.fn().mockReturnValue(changes.promise),
+          undoLearningChanges: vi.fn().mockReturnValue(undo.promise),
+        },
+      });
+      const source = reviewedSource(chatState);
+      loadHistory(source, [], { generation: 'old', nextAfter: 'cursor' });
+      const pending = [
+        controller.refreshReflections(source),
+        controller.loadReflectionChanges(source, 'review-one'),
+        controller.undoReflection(source, 'review-one'),
+      ];
+      if (mode === 'load')
+        await controller.loadHistoryForSession(
+          source.agentId,
+          source.sessionId,
+        );
+      else await controller.reconcileRunSession(source, 'former-run');
+      expect(Object.keys(source.reflectionTasks)).toEqual(['new-review']);
+      stale.resolve({ reflection_runs: [reflectionRun()] });
+      changes.resolve(runChanges(false));
+      undo.resolve(runChanges(true));
+      await Promise.all(pending);
+      expect(source.reflectionDetails).toEqual({});
+      expect(Object.keys(source.reflectionTasks)).toEqual(['new-review']);
+    },
+  );
 });
 
 describe('Review changes', () => {

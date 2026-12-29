@@ -360,10 +360,12 @@ export function createChatViewActions(context) {
   };
 
   async function sendActionCommand(agent, sessionState, command) {
+    const epoch = sessionState.generationEpoch;
     try {
       await sendStream(agent, sessionState, command);
     } catch (error) {
-      setSessionActionError(error.message, sessionState);
+      if (sessionState.generationEpoch === epoch)
+        setSessionActionError(error.message, sessionState);
     }
   }
 
@@ -375,9 +377,6 @@ export function createChatViewActions(context) {
       await sendActionCommand(agent, sessionState, `/goal ${argument}`);
     }
   };
-
-  // Sessions whose manual `/compact` submission is still being admitted.
-  let compactionSubmissions = $state([]);
 
   // The context card's Compaction action. An active Run takes the request at
   // its next safe step; otherwise the server-owned manual `/compact` command
@@ -392,12 +391,9 @@ export function createChatViewActions(context) {
       await context.chatController.controlRun(sessionState, 'compact');
       return;
     }
-    const key = sessionState.key ?? '';
-    if (compactionSubmissions.includes(key)) {
-      return;
-    }
-    const generation = sessionState.historyGeneration;
-    compactionSubmissions = [...compactionSubmissions, key];
+    if (sessionState.compactionSubmitting) return;
+    const { key, historyGeneration, generationEpoch } = sessionState;
+    sessionState.compactionSubmitting = true;
     try {
       if (
         context.sessionSettings.hasPending(key) &&
@@ -407,20 +403,21 @@ export function createChatViewActions(context) {
       // Autosave can outlive the Session that showed the context card.
       if (
         context.chatState.sessions[sessionState.key] !== sessionState ||
-        sessionState.historyGeneration !== generation
+        sessionState.historyGeneration !== historyGeneration
       )
         return;
       await sendActionCommand(agent, sessionState, '/compact');
     } finally {
-      compactionSubmissions = compactionSubmissions.filter(
-        (pendingKey) => pendingKey !== key,
-      );
+      if (sessionState.generationEpoch === generationEpoch)
+        sessionState.compactionSubmitting = false;
     }
   };
 
   const isCompactionSubmitting = (sessionState) =>
-    Boolean(sessionState?.pendingRunControls?.compact) ||
-    compactionSubmissions.includes(sessionState?.key ?? '');
+    Boolean(
+      sessionState?.pendingRunControls?.compact ||
+      sessionState?.compactionSubmitting,
+    );
 
   function messageEditingDisabledReason(session) {
     if (session?.ownedInput) return t('chat.editUnavailableOwned');
