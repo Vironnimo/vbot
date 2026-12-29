@@ -28,6 +28,7 @@ from core.sessions._types import (
     SessionToolResultText,
     ToolResultFacts,
 )
+from core.sessions.errors import SessionNotFoundError
 from core.sessions.history import (
     _skill_context_note_content,
     current_skill_activation_contents,
@@ -126,6 +127,10 @@ class ChatSession:
         expected_generation_id: str | None = None,
     ) -> SessionReadBatch | None:
         """Append *messages*; see ``SessionStore.append_messages`` for the options."""
+        if self.generation_id is not None:
+            if expected_generation_id is not None and expected_generation_id != self.generation_id:
+                raise SessionNotFoundError("The target Session was replaced")
+            expected_generation_id = self.generation_id
         delta = self._store.append_messages(
             self.address,
             messages,
@@ -157,6 +162,8 @@ class ChatSession:
         affinity stays. Returns the entries after *since*, or ``None`` (nothing
         written) when another writer advanced the Session first.
         """
+        if self.generation_id is not None and since.generation_id != self.generation_id:
+            return None
         committed = self._store.commit_compaction(
             self.address, checkpoint, since=since, epoch=epoch, run_id=self.run_id
         )
@@ -179,7 +186,9 @@ class ChatSession:
     async def start_prompt_epoch_async(self, epoch: PromptEpoch) -> None:
         """Start a prompt epoch without a checkpoint; see ``SessionStore.start_prompt_epoch``."""
         await self._store.write_async(
-            lambda: self._store.start_prompt_epoch(self.address, epoch),
+            lambda: self._store.start_prompt_epoch(
+                self.address, epoch, expected_generation_id=self.generation_id
+            ),
             patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
@@ -197,6 +206,7 @@ class ChatSession:
         """
         result = self._store.apply_edit(
             self.address,
+            expected_generation_id=self.generation_id,
             target_message_id=target_message_id,
             messages=messages,
             run_id=self.run_id,
@@ -454,13 +464,29 @@ class ChatSession:
         content = data.get("activation_content")
         if not isinstance(content, str) or not content:
             raise ChatSessionError("skill activation context must be a non-empty string")
-        if not self.register_skill_activation(name, content, package):
-            return False
-        self.append(
-            replace(
-                ChatMessage.note(_skill_context_note_content(name, content)), skill_package=package
-            )
+        note = replace(
+            ChatMessage.note(_skill_context_note_content(name, content)), skill_package=package
         )
+        with self._buffers.lock:
+            self._ensure_skill_cache_locked()
+            contents = self._buffers.activated_skill_contents
+            packages = self._buffers.activated_skill_packages
+            old_content, old_package = contents.get(name), packages.get(name)
+            if not self.register_skill_activation(name, content, package):
+                return False
+        try:
+            self.append(note)
+        except Exception:
+            # Undo only this reservation, never another registration or a
+            # checkpoint's replacement dictionaries. Keep I/O outside the lock.
+            with self._buffers.lock:
+                if contents.get(name) == content and packages.get(name) == package:
+                    if old_content is None:
+                        contents.pop(name, None)
+                        packages.pop(name, None)
+                    else:
+                        contents[name], packages[name] = old_content, old_package
+            raise
         return True
 
     def activated_skill_contents(self, messages: list[ChatMessage] | None = None) -> dict[str, str]:
@@ -694,4 +720,4 @@ class ChatSession:
         )
 
     def delete(self) -> None:
-        self._store.delete(self.address)
+        self._store.delete(self.address, expected_generation_id=self.generation_id)

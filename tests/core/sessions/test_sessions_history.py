@@ -233,7 +233,12 @@ def test_skill_activation_cache_follows_checkpoints_and_history_edits(
     # activation, and both identity and deduplication survive a reload.
     package = SkillPackageRef("agent", "alpha", "owner")
     data = {"activation_content": "ALPHA"}
-    session.activate_skill_context("alpha", data, package=package)
+    # An unsuccessful write cannot activate a package or suppress its retry.
+    with pytest.raises(ChatSessionError):
+        session.for_run("missing").activate_skill_context("alpha", data, package=package)
+    assert session.activated_skill_contents() == expected
+    assert session.activated_skill_packages()["alpha"] is None
+    assert session.activate_skill_context("alpha", data, package=package)
     reloaded = manager.get(session.address)
     assert not reloaded.register_skill_activation("alpha", "ALPHA", package)
     assert reloaded.register_skill_activation("alpha", "ALPHA", replace(package, location="other"))

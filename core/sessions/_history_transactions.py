@@ -87,7 +87,7 @@ class _HistoryTransactions(_StoreTransactions):
 
         def _fn(connection: sqlite3.Connection) -> _store_history.HistoryDelta | None:
             if expected_generation_id is not None:
-                state = _store_values._require_live(connection, address)
+                state = _store_values._require_live(connection, address, columns="s.generation_id")
                 if state["generation_id"] != expected_generation_id:
                     raise SessionNotFoundError("The target Session was replaced")
             steering = None
@@ -160,14 +160,22 @@ class _HistoryTransactions(_StoreTransactions):
             patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
-    def start_prompt_epoch(self, address: SessionAddress, epoch: PromptEpoch) -> None:
+    def start_prompt_epoch(
+        self,
+        address: SessionAddress,
+        epoch: PromptEpoch,
+        *,
+        expected_generation_id: str | None = None,
+    ) -> None:
         """Start a prompt epoch without a checkpoint: replace pins and seen Skills.
 
         Soft compaction uses it (``compaction/soft-compaction.md``); history and
         the prompt-cache affinity id stay unchanged.
         """
         self._execute_write(
-            lambda connection: _store_operations.start_prompt_epoch(connection, address, epoch),
+            lambda connection: _store_operations.start_prompt_epoch(
+                connection, address, epoch, expected_generation_id=expected_generation_id
+            ),
             patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
@@ -178,6 +186,7 @@ class _HistoryTransactions(_StoreTransactions):
         target_message_id: str,
         messages: Sequence[ChatMessage],
         run_id: str | None,
+        expected_generation_id: str | None = None,
         seen_skills: SeenSkillsUpdate | None = None,
         subagent_reply_target: str | None = None,
     ) -> SessionReadBatch:
@@ -196,6 +205,7 @@ class _HistoryTransactions(_StoreTransactions):
             delta = _store_operations.apply_edit(
                 connection,
                 address,
+                expected_generation_id=expected_generation_id,
                 target_message_id=target_message_id,
                 messages=messages,
                 run_id=run_id,

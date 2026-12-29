@@ -308,8 +308,12 @@ class SessionStore(_HistoryTransactions, _CatalogReads, _SearchReads):
             )
         )
 
-    def delete(self, address: SessionAddress) -> None:
-        return self._execute_write(lambda connection: _store_mutations.delete(connection, address))
+    def delete(self, address: SessionAddress, *, expected_generation_id: str | None = None) -> None:
+        return self._execute_write(
+            lambda connection: _store_mutations.delete(
+                connection, address, expected_generation_id=expected_generation_id
+            )
+        )
 
     def discard_unused(self, address: SessionAddress, generation_id: str) -> bool:
         return self._execute_write(

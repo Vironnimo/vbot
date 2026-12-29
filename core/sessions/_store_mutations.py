@@ -567,9 +567,16 @@ def discard_unused(
     return True
 
 
-def delete(connection: sqlite3.Connection, address: SessionAddress) -> None:
+def delete(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    *,
+    expected_generation_id: str | None = None,
+) -> None:
     """Delete one live Session after its idle live review forks, newest first."""
-    state = _store_values._require_live(connection, address)
+    state = _store_values._require_live(
+        connection, address, expected_generation_id=expected_generation_id
+    )
     _store_values._reject_owner_managed_mutation(connection, state)
     session_key = int(state["session_key"])
     for row in reversed(review_forks(connection, session_key, idle=True)):

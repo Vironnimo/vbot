@@ -32,7 +32,9 @@ from core.sessions import (
     SESSION_WORKING_PROJECT_META_KEY,
     ArchiveScope,
     ChatSessionManager,
+    PromptEpoch,
     SessionAddress,
+    SessionNotFoundError,
     SessionTakeover,
 )
 from tests.core.sessions.history_fixtures import admit_run, settle_run
@@ -593,7 +595,18 @@ def test_archived_address_can_start_a_fresh_generation(manager, pending: bool) -
         manager.archive_ledger.update_facts(ref.entry_key, {"session_secrets_pending": False})
 
     replacement = manager.get_or_create(address)
-    replacement.append(ChatMessage.user("new"))
+    new = ChatMessage.user("new")
+    replacement.append(new)
+
+    # The old handle cannot alter a replacement at its former address.
+    with pytest.raises(SessionNotFoundError):
+        original.append(ChatMessage.user("late"))
+    with pytest.raises(SessionNotFoundError):
+        original.apply_edit(new.id, [ChatMessage.user("late edit")])
+    with pytest.raises(SessionNotFoundError):
+        asyncio.run(original.start_prompt_epoch_async(PromptEpoch(pins={}, seen_skills=("late",))))
+    with pytest.raises(SessionNotFoundError):
+        original.delete()
 
     assert [message.content for message in replacement.load()] == ["new"]
     assert replacement.load_since(original_cursor) is None

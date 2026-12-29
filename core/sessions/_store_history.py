@@ -33,7 +33,6 @@ from core.sessions._types import (
     SessionReadCursor,
     SessionToolResultText,
 )
-from core.sessions.errors import SessionNotFoundError
 from core.usage import MAX_REQUEST_TOKENS
 
 if TYPE_CHECKING:
@@ -59,9 +58,9 @@ def current_view(
     expected_generation_id: str | None = None,
 ) -> tuple[sqlite3.Row, tuple[ViewRange, ...]]:
     """Return one live Session's row and its current view."""
-    state = _store_values._require_live(connection, address)
-    if expected_generation_id is not None and str(state["generation_id"]) != expected_generation_id:
-        raise SessionNotFoundError(f"session generation changed: {address.session_id}")
+    state = _store_values._require_live(
+        connection, address, expected_generation_id=expected_generation_id
+    )
     return state, _store_lineage.view_ranges(connection, int(state["session_key"]))
 
 

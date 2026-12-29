@@ -270,10 +270,13 @@ def _require_live(
     address: SessionAddress,
     *,
     columns: str = _SESSION_STATE_COLUMNS,
+    expected_generation_id: str | None = None,
 ) -> sqlite3.Row:
     row = _find_live(connection, address, columns=columns)
     if row is None:
         raise SessionNotFoundError(f"session does not exist: {address.session_id}")
+    if expected_generation_id is not None and row["generation_id"] != expected_generation_id:
+        raise SessionNotFoundError(f"session generation changed: {address.session_id}")
     return row
 
 
