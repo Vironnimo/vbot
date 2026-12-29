@@ -72,7 +72,7 @@ async def channel_case(
     with TemporaryDirectory(prefix="vbot-channel-tolerance-") as temporary:
         root = Path(temporary).resolve()
         write_bootstrap_marker(root)
-        sessions = ChatSessionManager(root)
+        sessions = ChatSessionManager(root, maintain_search=False)
         sessions.create("probe-agent", session_id="source")
         target = sessions.create("probe-agent", session_id="target")
         for name in ("provider-tool-probe.txt", "provider-tool-probe.png"):
