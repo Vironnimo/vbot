@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import replace
 from datetime import UTC, datetime
 from math import isfinite
 from typing import Any
@@ -333,7 +332,7 @@ def _parse_minimax_usage(
         if total is None or total <= 0 or remaining is None or not 0 <= remaining <= total:
             continue
         window = UsageWindow(
-            label=_minimax_window_label(entry),
+            label=_minimax_window_label(name, entry),
             used_percent=clamp_percent((total - remaining) / total * 100.0),
             reset_at=_minimax_reset_at(entry),
             window_seconds=_minimax_window_seconds(entry),
@@ -347,30 +346,23 @@ def _parse_minimax_usage(
     if not by_model:
         raise UsageFetchError("Unsupported response shape")
 
-    # Equal measurements need no speculative split into separate quota pools.
-    # Distinct readings belong to their Models, never to the first row's plan.
-    windows = list(dict.fromkeys(by_model.values()))
-    if len(windows) > 1:
-        windows = [
-            replace(window, label=f"{name} ({window.label})" if window.label != name else name)
-            for name, window in sorted(by_model.items())
-        ]
+    # Equal readings do not establish a shared pool. Keep one measurement
+    # per Model even when its siblings report the same value or disappear.
     return ProviderUsageSnapshot(
         connection=connection_id,
         account=account,
         display_name=display_name,
         plan=_first_string(body, _MINIMAX_PLAN_KEYS) if isinstance(body, Mapping) else None,
-        windows=windows,
+        windows=[by_model[name] for name in sorted(by_model)],
     )
 
 
-def _minimax_window_label(entry: Mapping[str, Any]) -> str:
+def _minimax_window_label(name: str, entry: Mapping[str, Any]) -> str:
     minutes = _as_number(entry.get("current_interval_minutes"))
     if minutes is not None and minutes > 0:
-        if minutes >= 60:
-            return f"{minutes / 60:g}h"
-        return f"{round(minutes)}m"
-    return str(entry["model_name"])
+        duration = f"{minutes / 60:g}h" if minutes >= 60 else f"{round(minutes)}m"
+        return f"{name} ({duration})"
+    return name
 
 
 def _minimax_window_seconds(entry: Mapping[str, Any]) -> int | None:
