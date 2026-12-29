@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ class _StoreTransactions:
         self._secrets = secrets if secrets is not None else SecretStore(self.path.parent)
         self._health = SessionHealth(self.path)
         self._database = open_database(session_database_spec(self.path, health=self._health))
+        self._read_job = threading.local()
         self._index = _store_fts.SearchIndex(self._database, maintain=maintain_search)
         self._health.history_id = self._index.history_id
         self._maintain_search = maintain_search
@@ -70,7 +72,17 @@ class _StoreTransactions:
         self, function: Callable[..., Decoded], *arguments: Any, **keyword_arguments: Any
     ) -> Decoded:
         """Run blocking Session work on the database's bounded worker pool."""
-        return await self._database.run_async(function, *arguments, **keyword_arguments)
+
+        # A job may contain several reads, mutations or publication callbacks.
+        # Share one admission budget across its reads without replaying the job.
+        def run() -> Decoded:
+            self._read_job.deadline = time.monotonic() + WRITE_PATIENCE_S
+            try:
+                return function(*arguments, **keyword_arguments)
+            finally:
+                del self._read_job.deadline
+
+        return await self._database.run_async(run)
 
     async def write_async[Decoded](
         self,
@@ -85,7 +97,12 @@ class _StoreTransactions:
         )
 
     def _read[Decoded](self, select: Callable[[sqlite3.Connection], Decoded]) -> Decoded:
-        with self._database.read() as connection, session_payload_sql_errors(connection):
+        deadline = getattr(self._read_job, "deadline", None)
+        remaining = max(0.0, deadline - time.monotonic()) if deadline is not None else 0.0
+        with (
+            self._database.read(admission_patience_s=remaining) as connection,
+            session_payload_sql_errors(connection),
+        ):
             return select(connection)
 
     def _read_decoded[Decoded](
@@ -96,8 +113,7 @@ class _StoreTransactions:
         A rollback-journal store serves reads under its runtime lock, so Message
         reconstruction outside the transaction never delays a writer.
         """
-        with self._database.read() as connection, session_payload_sql_errors(connection):
-            decode = select(connection)
+        decode = self._read(select)
         return decode()
 
     def _execute_write[WriteResult](
