@@ -514,7 +514,7 @@ def _oversized_component(value: Any) -> bool:
     return isinstance(value, int | float) and value > MAX_REQUEST_TOKENS
 
 
-def _normalize_gemini_usage(raw: Any, *, prior_cache_read: int = 0) -> dict[str, Any] | None:
+def _normalize_gemini_usage(raw: Any, *, prior_cache_read: int | None = 0) -> dict[str, Any] | None:
     if not isinstance(raw, Mapping):
         return None
     input_tokens = request_token_count(raw.get("promptTokenCount"))
@@ -554,9 +554,14 @@ def _normalize_gemini_usage(raw: Any, *, prior_cache_read: int = 0) -> dict[str,
             usage["output_tokens"] = (visible_output or 0) + (reasoning_tokens or 0)
         if reasoning_tokens is not None:
             usage["reasoning_tokens"] = reasoning_tokens
-    if "cachedContentTokenCount" not in raw and input_tokens is not None:
+    if (
+        prior_cache_read is not None
+        and "cachedContentTokenCount" not in raw
+        and input_tokens is not None
+    ):
         # A prompt with no cache count implies a miss unless this same
         # physical request already reported the cached share in an earlier chunk.
+        # None leaves the share unset for callers merging separate measurements.
         usage.setdefault("cache_read_tokens", prior_cache_read)
     return normalize_request_usage(usage) or None
 

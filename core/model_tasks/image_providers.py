@@ -484,8 +484,8 @@ def _parse_unified_image_response(
 
     The response shape is ``{"created": <int>, "data": [<entry>, ...],
     "usage": {...}}`` where each entry carries ``b64_json`` and optionally a
-    ``media_type`` (vector outputs). The media type falls back to the
-    requested ``output_format`` because raster entries do not echo it.
+    ``media_type`` (vector outputs). Raster images are identified by signature.
+    A requested SVG can omit its type when the root element confirms the format.
     """
 
     if not isinstance(payload, dict):

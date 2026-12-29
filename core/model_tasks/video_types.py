@@ -18,3 +18,10 @@ class VideoGenerationResult:
     job_id: str
     usage: JsonObject | None = None
     raw: JsonObject | None = None
+    index: int = 0
+
+
+def video_selection_note(index: int) -> str:
+    """Explain a later selection using one-based video positions."""
+    skipped = "Video 1 was" if index == 1 else f"Videos 1-{index} were"
+    return f"Saved video {index + 1}. {skipped} unreadable."

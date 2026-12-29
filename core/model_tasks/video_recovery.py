@@ -30,7 +30,7 @@ from core.model_tasks.video_providers import (
     VideoJobEndedError,
     VideoJobUncollectableError,
 )
-from core.model_tasks.video_types import VideoGenerationResult
+from core.model_tasks.video_types import VideoGenerationResult, video_selection_note
 from core.providers.errors import ProviderContentRefusedError, ProviderError
 from core.runs import RunAdmissionBlockedError, RunNotFoundError
 from core.sessions.video_jobs import VideoJob
@@ -162,7 +162,7 @@ class VideoRecovery:
         sessions = self.runtime.chat_sessions
         try:
             await sessions.run_async(
-                sessions.video_jobs.ready, identifier, result.media_type, digest
+                sessions.video_jobs.ready, identifier, result.media_type, digest, result.index
             )
         except DatabaseUnavailableError, sqlite3.Error, OSError:
             _LOGGER.exception("Could not record video checksum (receipt=%s)", identifier)
@@ -173,7 +173,7 @@ class VideoRecovery:
         except (OSError, VBotError, ValueError) as error:
             raise OutputWriteError(directory, str(error)) from error
         return GeneratedMediaArtifact(
-            identifier, path.name, result.media_type, len(result.data), path
+            identifier, path.name, result.media_type, len(result.data), path, index=result.index
         )
 
     async def _watch(self) -> None:
@@ -245,6 +245,7 @@ class VideoRecovery:
             and job.media_type is not None
             and await persist_artifacts(_existing_video, path, job.digest, resource=path.absolute())
         )
+        index = job.video_index
         if not already_saved:
             target = parse_task_model_target_id(job.target)
             client = await ProviderVideoClient.from_runtime_async(self.runtime, target)
@@ -283,10 +284,12 @@ class VideoRecovery:
                 return
             artifact = await self.save(job.id, directory, result, guard)
             path = artifact.file_path
+            index = artifact.index
         await guard(path)
-        await self._deliver(
-            job, f"Video saved to {quote_external_value(path.as_posix())}", path=path
-        )
+        message = f"Video saved to {quote_external_value(path.as_posix())}"
+        if index:
+            message += f". {video_selection_note(index)}"
+        await self._deliver(job, message, path=path)
 
     async def _enrich_usage(self, job: VideoJob, report: Mapping[str, Any]) -> None:
         assert self._usage_recorder is not None and job.usage_call_id is not None

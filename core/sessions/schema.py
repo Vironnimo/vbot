@@ -937,7 +937,8 @@ CREATE TABLE session_video_jobs (
   delivered INTEGER NOT NULL DEFAULT 0 CHECK (delivered IN (0,1)),
   media_type TEXT,
   digest TEXT,
-  usage_call_id TEXT
+  usage_call_id TEXT,
+  video_index INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 CREATE TABLE extension_tool_receipts (

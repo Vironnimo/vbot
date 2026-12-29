@@ -113,6 +113,7 @@ def test_video_profile_only_exposes_configured_model_capabilities(
 @pytest.mark.asyncio
 async def test_video_tool_resolves_frames_and_caller_owned_default(tmp_path: Path) -> None:
     service = _VideoService(tmp_path / "video.mp4", _profile("duration", "first_frame"))
+    service.index = 2
     registry = ToolRegistry()
     register_generate_video_tool(registry, service)
     context = make_context(tmp_path, GENERATE_VIDEO_TOOL_NAME)
@@ -129,6 +130,7 @@ async def test_video_tool_resolves_frames_and_caller_owned_default(tmp_path: Pat
         "size_bytes": 5,
     }
     assert service.call_options == {"duration": 8}
+    assert "video 3" in result["data"]["note"] and "1-2" in result["data"]["note"]
     assert service.frame_paths == {"first_frame": (tmp_path / "start.png").resolve()}
     assert service.output_dir == tmp_path / "video-gen"
 
@@ -536,6 +538,7 @@ async def test_video_failures_say_what_happened_and_what_to_do(
 class _VideoService:
     def __init__(self, file_path: Path, profile: VideoProfile) -> None:
         self.file_path = file_path
+        self.index = 0
         self.profile = profile
         self.call_options: dict[str, object] | None = None
         self.frame_paths: dict[str, Path] | None = None
@@ -568,6 +571,7 @@ class _VideoService:
             file_path=self.file_path,
             media_type="video/mp4",
             size_bytes=5,
+            index=self.index,
         )
 
 

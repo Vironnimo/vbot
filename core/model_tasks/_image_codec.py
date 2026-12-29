@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 from collections.abc import Mapping
 from typing import Any
 
+from core.attachments import sniff_media_type
 from core.model_tasks.image_types import (
     GeneratedImage,
     ImageGenerationFailure,
@@ -27,12 +29,35 @@ def _image_usage(payload: Mapping[str, Any]) -> JsonObject | None:
     usage = {**raw, **opencode_usage(raw)} if isinstance(raw, Mapping) else {}
     # Native measurements win per field, even when the gateway reports zero
     # or another count for the same request. Never sum the two snapshots.
-    # An omitted native cache count is only an inferred miss.
+    # Keep gateway reads separate from native counts until reconciliation.
     gateway_cache = request_token_count(usage.get("cache_read_tokens"))
-    usage.update(
-        _normalize_gemini_usage(payload.get("usageMetadata"), prior_cache_read=gateway_cache or 0)
+    native = (
+        _normalize_gemini_usage(
+            payload.get("usageMetadata"), prior_cache_read=0 if gateway_cache is None else None
+        )
         or {}
     )
+    usage.update(native)
+    # A gateway subset can exceed the total after a native replacement.
+    # Keep the measured total and leave the incompatible subset unknown.
+    for subset, total in (
+        ("cache_read_tokens", "input_tokens"),
+        ("cache_write_tokens", "input_tokens"),
+        ("reasoning_tokens", "output_tokens"),
+    ):
+        count = request_token_count(usage.get(subset))
+        limit = request_token_count(usage.get(total))
+        if count is not None and limit is not None and count > limit:
+            del usage[subset]
+    # Reads and writes are disjoint input shares. If each fits alone but
+    # not together, neither gateway count outranks its sibling.
+    inputs = request_token_count(usage.get("input_tokens"))
+    read = request_token_count(usage.get("cache_read_tokens"))
+    write = request_token_count(usage.get("cache_write_tokens"))
+    if inputs is not None and read is not None and write is not None and read + write > inputs:
+        for subset in ("cache_read_tokens", "cache_write_tokens"):
+            if subset not in native:
+                del usage[subset]
     usage.update(opencode_usage(payload))
     return usage or None
 
@@ -59,11 +84,19 @@ def _decode_image_entries(
                 ImageGenerationFailure(index, "The returned image data could not be decoded.")
             )
             continue
-        media_type = entry.get("media_type") or entry.get("mime_type")
-        if not isinstance(media_type, str) or not media_type.strip():
-            media_type = _media_type_from_output_format(
-                entry.get("output_format") or requested_output_format
-            )
+        media_type = sniff_media_type(decoded, "image")
+        if not media_type.startswith("image/"):
+            declared = entry.get("media_type") or entry.get("mime_type")
+            if isinstance(declared, str) and declared.strip():
+                svg = declared.partition(";")[0].strip().lower() == "image/svg+xml"
+            else:
+                svg = (entry.get("output_format") or requested_output_format) == "svg"
+            if not svg or not _has_svg_root(decoded):
+                failures.append(
+                    ImageGenerationFailure(index, "The returned data was not a recognizable image.")
+                )
+                continue
+            media_type = "image/svg+xml"
         revised = entry.get("revised_prompt")
         images.append(
             GeneratedImage(
@@ -78,12 +111,15 @@ def _decode_image_entries(
     return tuple(images), tuple(failures)
 
 
-def _media_type_from_output_format(requested_output_format: Any) -> str:
-    if requested_output_format == "svg":
-        return "image/svg+xml"
-    if isinstance(requested_output_format, str) and requested_output_format:
-        return "image/" + requested_output_format
-    return "image/png"
+def _has_svg_root(data: bytes) -> bool:
+    """Attachments treats SVG as text. Only accept a declared SVG with an SVG root."""
+    from xml.etree import ElementTree
+
+    try:
+        _, root = next(ElementTree.iterparse(io.BytesIO(data), events=("start",)))
+    except ElementTree.ParseError, LookupError, ValueError, StopIteration:
+        return False
+    return root.tag in ("svg", "{http://www.w3.org/2000/svg}svg")
 
 
 def _carrier_reply(texts: list[str]) -> str | None:

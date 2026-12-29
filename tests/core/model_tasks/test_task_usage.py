@@ -43,6 +43,7 @@ from core.providers.token_getter import StaticTokenGetter
 from core.providers.wire_profile import DecisionWire
 from core.sessions import ChatSessionManager
 from core.usage import UsageRecorder
+from tests.core.model_tasks.image_providers_test_support import PNG
 from tests.core.model_tasks.model_tasks_test_support import (
     MP4,
     configured_task_target,
@@ -167,7 +168,7 @@ async def test_task_services_record_consumption_before_artifacts_or_experiment_h
         respx.post(BASE + "/images").respond(
             200,
             json={
-                "data": [{"b64_json": base64.b64encode(b"image").decode()}],
+                "data": [{"b64_json": base64.b64encode(PNG).decode()}],
                 "usage": usage,
             },
         )

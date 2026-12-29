@@ -28,6 +28,7 @@ from core.providers.openai import CODEX_EXTRA_HEADERS, CODEX_RESPONSES_MODE
 from core.providers.openai_subscription_auth import OPENAI_AUTH_CLAIM
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 from core.usage import UsageRecorder
+from tests.core.model_tasks.image_providers_test_support import JPEG, PNG, WEBP
 from tests.core.usage.usage_test_support import read_ledger
 
 OPENAI_CODEX_RESPONSES_URL = "https://chatgpt.com/backend-api/codex/responses"
@@ -51,7 +52,7 @@ def _sse_event(payload: dict) -> str:
 
 
 def _openai_codex_image_sse(
-    image_bytes: bytes = b"codex-image",
+    image_bytes: bytes = PNG,
     *,
     output_format: str = "png",
     terminal: str = "completed",
@@ -165,11 +166,11 @@ async def test_subscription_image_records_independent_carrier_even_for_unusable_
     )
     body = _openai_codex_image_sse(terminal=terminal, reason=reason)
     if not valid_image:
-        body = body.replace(base64.b64encode(b"codex-image").decode("ascii"), "invalid-base64")
+        body = body.replace(base64.b64encode(PNG).decode("ascii"), "invalid-base64")
     route = respx.post(OPENAI_CODEX_RESPONSES_URL).respond(200, content=body.encode())
     if valid_image:
         result = await client.generate("image", options={})
-        assert result.images[0].data == b"codex-image"
+        assert result.images[0].data == PNG
         assert result.carrier_issue == issue
     else:
         with pytest.raises(ProviderError):
@@ -197,7 +198,7 @@ _RED = {
     "id": "red",
     "type": "image_generation_call",
     "status": "completed",
-    "result": base64.b64encode(b"red").decode(),
+    "result": base64.b64encode(PNG).decode(),
     "output_format": "png",
     "revised_prompt": "red \ufeffhorse",
 }
@@ -205,7 +206,7 @@ _BLUE = {
     "id": "blue",
     "type": "image_generation_call",
     "status": "completed",
-    "result": base64.b64encode(b"blue").decode(),
+    "result": base64.b64encode(WEBP).decode(),
     "output_format": "webp",
     "revised_prompt": "blue horse",
 }
@@ -286,7 +287,7 @@ async def test_subscription_image_preserves_each_returned_entry(
         [] if failed_index is None else [failed_index]
     )
     for image in result.images:
-        assert image.data == (b"red", b"blue")[image.index]
+        assert image.data == (PNG, WEBP)[image.index]
         assert image.media_type == ("image/png", "image/webp")[image.index]
         assert image.revised_prompt == (_RED, _BLUE)[image.index]["revised_prompt"]
 
@@ -361,7 +362,7 @@ async def test_subscription_image_asks_a_codex_carrier_to_call_the_image_tool(
     route = respx.post(OPENAI_CODEX_RESPONSES_URL).mock(
         return_value=httpx.Response(
             200,
-            text=_openai_codex_image_sse(b"codex-image", output_format="jpeg"),
+            text=_openai_codex_image_sse(JPEG, output_format="jpeg"),
             headers={"content-type": "text/event-stream"},
         )
     )
@@ -392,7 +393,7 @@ async def test_subscription_image_asks_a_codex_carrier_to_call_the_image_tool(
         result.images[0].media_type,
         result.model,
     ) == (
-        (b"codex-image",),
+        (JPEG,),
         media_type,
         "chatgpt-images",
     )

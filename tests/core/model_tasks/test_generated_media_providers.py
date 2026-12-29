@@ -756,7 +756,28 @@ async def test_google_video_runs_a_background_interaction_and_reads_its_inline_v
         "int-1", GOOGLE_BASE, on_usage=recovered_usage
     )
     assert recovered is not None and recovered.data == result.data
+    assert recovered.index == result.index == 0
     recovered_usage.assert_awaited_once_with(canonical)
+    assert (create.call_count, poll.call_count) == (1, 2)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_google_video_collects_first_readable_clip_across_steps() -> None:
+    create = respx.post(GOOGLE_INTERACTIONS_URL).respond(
+        200, json={"id": "int-1", "status": "in_progress"}
+    )
+    response = _interaction(
+        {"type": "video", "uri": "https://example.invalid/video"},
+        {"type": "video", "data": "!"},
+    )
+    response["steps"].extend(_interaction(b"not video", MP4, MP4 + b"later")["steps"])
+    poll = respx.get(f"{GOOGLE_INTERACTIONS_URL}/int-1").respond(200, json=response)
+    client = _google_video_client()
+    result = await client.generate("A river", options={}, poll_interval=0)
+    recovered = await client.collect_existing("int-1", GOOGLE_BASE)
+    assert recovered == result
+    assert (result.index, result.data, result.media_type) == (3, MP4, "video/mp4")
     assert (create.call_count, poll.call_count) == (1, 2)
 
 

@@ -236,7 +236,7 @@ class ProviderVideoClient(ProviderTaskClient):
         self, job_id: str, status_payload: JsonObject
     ) -> VideoGenerationResult:
         if self._provider.adapter == "google":
-            content, media_type = _google_video_content(job_id, status_payload)
+            content, media_type, index = _google_video_content(job_id, status_payload)
             return VideoGenerationResult(
                 data=content,
                 media_type=media_type,
@@ -244,6 +244,7 @@ class ProviderVideoClient(ProviderTaskClient):
                 job_id=job_id,
                 usage=_interactions_usage(status_payload.get("usage")),
                 raw=_without_video_data(status_payload),
+                index=index,
             )
         safe_job_id = quote(job_id, safe="")
         try:
@@ -620,8 +621,8 @@ def _google_job_failure(payload: Mapping[str, Any]) -> ProviderError | None:
     return ProviderError(f"Google video generation {status} ({reason})", retryable=False)
 
 
-def _google_video_content(job_id: str, payload: Mapping[str, Any]) -> tuple[bytes, str]:
-    """Return the first video of a finished interaction's model output.
+def _google_video_content(job_id: str, payload: Mapping[str, Any]) -> tuple[bytes, str, int]:
+    """Return the first readable inline video and its zero-based position.
 
     A finished interaction with text but no video is the Model declining;
     with neither it is an ordinary failure. A video vBot cannot decode, or one
@@ -653,20 +654,18 @@ def _google_video_content(job_id: str, payload: Mapping[str, Any]) -> tuple[byte
             f"Google ended the video job ({payload.get('status')}) without a video.",
             retryable=False,
         )
-    video = videos[0]
-    data = video.get("data")
-    if not isinstance(data, str) or not data:
-        raise VideoJobUncollectableError(job_id, "Google returned the video without inline data")
-    try:
-        content_bytes = base64.b64decode(data, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise VideoJobUncollectableError(job_id, "Google returned undecodable video data") from exc
-    if not content_bytes:
-        raise VideoJobUncollectableError(job_id, "Google returned empty video data")
-    media_type = sniff_media_type(content_bytes, "video")
-    if not media_type.startswith("video/"):
-        raise VideoJobUncollectableError(job_id, "Google did not return recognizable video data")
-    return content_bytes, media_type
+    for index, video in enumerate(videos):
+        data = video.get("data")
+        if not isinstance(data, str) or not data:
+            continue
+        try:
+            content_bytes = base64.b64decode(data, validate=True)
+        except binascii.Error, ValueError:
+            continue
+        media_type = sniff_media_type(content_bytes, "video")
+        if media_type.startswith("video/"):
+            return content_bytes, media_type, index
+    raise VideoJobUncollectableError(job_id, "Google returned no readable inline video")
 
 
 def _without_video_data(payload: Mapping[str, Any]) -> JsonObject:

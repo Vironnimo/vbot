@@ -30,6 +30,7 @@ class VideoJob:
     digest: str | None
     owner: RunExecutionOwner | None
     usage_call_id: str | None = None
+    video_index: int = 0
 
 
 class SessionVideoJobs:
@@ -83,7 +84,7 @@ class SessionVideoJobs:
         def read(connection: sqlite3.Connection) -> list[VideoJob]:
             rows = connection.execute(
                 """SELECT j.id,j.job_id,j.target,j.origin,j.directory,j.original_root,j.media_type,
-                      j.digest,j.usage_call_id,s.generation_id,s.project_id,s.agent_id,
+                      j.digest,j.usage_call_id,j.video_index,s.generation_id,s.project_id,s.agent_id,
                       s.session_id,r.run_id,
                       o.owner_name, o.group_id, o.participant_id,
                       o.participant_generation_id, o.epoch,
@@ -138,18 +139,19 @@ class SessionVideoJobs:
                     if row["owner_name"]
                     else None,
                     row["usage_call_id"],
+                    row["video_index"],
                 )
                 for row in rows
             ]
 
         return self._store._read(read)
 
-    def ready(self, identifier: str, media_type: str, digest: str) -> None:
+    def ready(self, identifier: str, media_type: str, digest: str, video_index: int = 0) -> None:
         self._store._execute_write(
             lambda c: (
                 c.execute(
-                    "UPDATE session_video_jobs SET media_type=?,digest=? WHERE id=?",
-                    (media_type, digest, identifier),
+                    "UPDATE session_video_jobs SET media_type=?,digest=?,video_index=? WHERE id=?",
+                    (media_type, digest, video_index, identifier),
                 ).rowcount
             )
         )

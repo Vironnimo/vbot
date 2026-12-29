@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import base64
+import io
+
+from PIL import Image
 
 from core.model_tasks.image_providers import (
     ProviderImageClient,
@@ -12,6 +15,17 @@ from core.providers.task_client import TaskRequestObserver
 
 OPENROUTER_IMAGES_URL = "https://openrouter.ai/api/v1/images"
 GOOGLE_BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+
+def _raster(format: str, color: str = "blue") -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (3, 2), color).save(output, format=format)
+    return output.getvalue()
+
+
+PNG = _raster("PNG")
+JPEG = _raster("JPEG")
+WEBP = _raster("WEBP")
 
 
 def _unified_image_response(*image_bytes: bytes, usage: dict | None = None) -> dict:

@@ -438,6 +438,7 @@ class VideoService:
                     extension=extension,
                     media_type=result.media_type,
                     file_path=path,
+                    index=result.index,
                 ),
             )
         return await persist_artifacts(
@@ -446,6 +447,7 @@ class VideoService:
             output_dir=directory,
             extension=video_extension(result.media_type),
             media_type=result.media_type,
+            index=result.index,
         )
 
     def _validated_model(self, target_ref: TaskModelTargetRef) -> Any:
