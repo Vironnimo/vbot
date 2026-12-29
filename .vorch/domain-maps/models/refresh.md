@@ -16,7 +16,7 @@ For an identity-only listing, refresh retains the known display name when the no
 
 OpenCode chat Models retain their published input MIME types in Provider metadata. The Model DB advertises the input modalities at least one admitted Connection can transport and derives chat tasks from those inputs. On a selected Connection the wire profile narrows the inputs to its codec's supported types, which also govern Attachment conversion and delivery.
 
-When a compatible listing changes only input or only output modalities, refresh retains previously reported task routes that still fit the assembled modalities. Widening a modality through public enrichment alone cannot establish a new generation endpoint.
+When a compatible listing changes only input or only output modalities, refresh retains previously reported task routes that still fit the assembled modalities. An empty earlier task list uses the routes implied by its earlier modalities. Explicit lists still win when a Model loses Chat support. A public correction can remove an incompatible derived route. Widening a modality through public enrichment alone cannot establish a new generation endpoint.
 
 ## Roots, manifest and selection
 

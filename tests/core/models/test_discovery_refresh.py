@@ -211,6 +211,10 @@ async def test_partial_compatible_refresh_updates_only_reported_facts(
     assert model.capabilities.tools is False
     assert model.capabilities.vision is True
 
+    # An empty stored task list derives all routes from the earlier modalities.
+    projection = read_models_file(tmp_path, "simple.json")
+    projection["models"]["m"]["capabilities"]["task_types"] = []
+    (tmp_path / "models" / "simple.json").write_text(json.dumps(projection), encoding="utf-8")
     model = await refresh(input_modalities=["text", "image", "video"])
     assert model.capabilities.output_modalities == ("text", "image")
     assert "image_generation" in model.capabilities.task_types
@@ -220,13 +224,26 @@ async def test_partial_compatible_refresh_updates_only_reported_facts(
         "reasoning": False,
         "modalities": {"input": ["text", "image"], "output": ["text", "audio"]},
     }
+    catalog = ModelsDevCatalog(
+        {
+            "models": {"lab/unrelated": public},
+            "providers": {config.id: {"models": {"m": public}}},
+        }
+    )
+    if catalog_available:
+        model = await refresh(catalog=catalog)
+        assert model.capabilities.output_modalities == ("text", "audio")
+        assert "image_generation" not in model.capabilities.task_types
+        assert "audio_generation" not in model.capabilities.task_types
+
+    model = await refresh(catalog=catalog, input_modalities=["text"], output_modalities=["image"])
+    assert model.name == "Named"
+    assert model.capabilities.input_modalities == ("text",)
+    assert model.capabilities.output_modalities == ("image",)
+    assert model.capabilities.task_types == ("image_generation",)
+
     model = await refresh(
-        catalog=ModelsDevCatalog(
-            {
-                "models": {"lab/unrelated": public},
-                "providers": {config.id: {"models": {"m": public}}},
-            }
-        ),
+        catalog=catalog,
         name="Renamed",
         architecture={"json_mode": False, "input_modalities": ["text"]},
         output_modalities=["text"],

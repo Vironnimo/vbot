@@ -349,14 +349,18 @@ async def fetch_model_catalog(
                 continue
             if model_filter.accepts(model):
                 normalized_models[model.model_id] = model
-                if "chat" in model.capabilities.task_types:
-                    if provider_config.adapter == "openai_compatible":
-                        sparse_models[model.model_id] = (
-                            model,
-                            reported_chat_fields(raw_model, model),
-                        )
-                    elif set(raw_model) <= _CATALOG_IDENTITY_FIELDS:
-                        sparse_models[model.model_id] = (model, frozenset())
+                if provider_config.adapter == "openai_compatible":
+                    # A listing can also narrow a Chat Model to a dedicated
+                    # task. Its explicit modalities still override earlier facts.
+                    sparse_models[model.model_id] = (
+                        model,
+                        reported_chat_fields(raw_model, model),
+                    )
+                elif (
+                    "chat" in model.capabilities.task_types
+                    and set(raw_model) <= _CATALOG_IDENTITY_FIELDS
+                ):
+                    sparse_models[model.model_id] = (model, frozenset())
 
         # A provider may need per-model detail calls to fill capabilities the
         # listing endpoint omits (e.g. Ollama's POST /api/show for tool/vision/
