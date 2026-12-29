@@ -288,7 +288,7 @@ class ChannelConversationEngine:
         """Gate and admit text with optional bounded context; report admission."""
         conversation = await self._access._snapshot_group_sender(conversation)
         prepared_command = self.prepare_command(message_text) if allow_commands else None
-        if await self._reject_group_keys(
+        if await self.reject_group_keys(
             conversation,
             ((conversation, message_text), (conversation, rendered_text)),
             observed_context,
@@ -364,7 +364,7 @@ class ChannelConversationEngine:
         companion = replace(
             conversation, message_id=companion_message_id or conversation.message_id
         )
-        if await self._reject_group_keys(
+        if await self.reject_group_keys(
             conversation,
             (
                 (companion, normalized_companion),
@@ -382,7 +382,7 @@ class ChannelConversationEngine:
                 if observation_body is not None:
                     # An adapter can supply the same one-post summary as its history.
                     # Check this additional text without treating it as a wake word.
-                    if await self._reject_group_keys(
+                    if await self.reject_group_keys(
                         conversation, (), ((conversation, observation_body),)
                     ):
                         return False
@@ -397,7 +397,7 @@ class ChannelConversationEngine:
                         render_observed_caption(message, caption)
                         for message, caption in zip(raw_messages, caption_texts, strict=True)
                     )
-                    if await self._reject_group_keys(
+                    if await self.reject_group_keys(
                         conversation,
                         tuple(
                             (replace(conversation, message_id=source), caption)
@@ -448,11 +448,11 @@ class ChannelConversationEngine:
             return False
         return True
 
-    async def _reject_group_keys(
+    async def reject_group_keys(
         self,
         conversation: ConversationFacts,
         sources: Sequence[tuple[ConversationFacts, str | None]],
-        context: Sequence[tuple[ConversationFacts, str]],
+        context: Sequence[tuple[ConversationFacts, str]] = (),
         *,
         command: PreparedCommand | None = None,
     ) -> bool:

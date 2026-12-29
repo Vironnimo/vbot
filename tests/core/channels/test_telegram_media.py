@@ -245,7 +245,7 @@ async def test_inbound_media_reaches_the_agent_as_a_stored_attachment(
 
 
 @pytest.mark.parametrize("quoted", [False, True])
-@pytest.mark.parametrize("source", ["command", "addressed-command", "url", "button"])
+@pytest.mark.parametrize("source", ["command", "addressed-command", "url", "button", "title"])
 async def test_group_caption_checks_both_visible_text_and_link_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quoted: bool, source: str
 ) -> None:
@@ -262,9 +262,10 @@ async def test_group_caption_checks_both_visible_text_and_link_targets(
     bot.delete_message = AsyncMock(return_value=True)
     bot.get_file.return_value = telegram_file(PNG_BYTES)
     url = "https://example.test/"
-    if source in ("url", "button"):
+    if source in ("url", "button", "title"):
         caption = "details"
-        url += "ghp_" + ("AbCdEf0123456789" * 3)[:36]
+        key = "ghp_" + ("AbCdEf0123456789" * 3)[:36]
+        url += key
     else:
         command = "/secret@MyBot" if source == "addressed-command" else "/secret"
         caption = f"{command} TOKEN synthetic-value"
@@ -279,8 +280,12 @@ async def test_group_caption_checks_both_visible_text_and_link_targets(
     if source == "button":
         media.effective_message.caption_entities = []
         media.effective_message.reply_markup = SimpleNamespace(
-            inline_keyboard=[[SimpleNamespace(text="details", url=url)]]
+            inline_keyboard=[[SimpleNamespace(text=f"Plan <{key}>", url="https://example.test")]]
         )
+    if source == "title":
+        media.effective_message.caption_entities = []
+        media.effective_message.photo = []
+        media.effective_message.audio = _media(title=f"Plan\n{key}")
     if quoted:
         reply = make_update(
             chat_id=-10001,

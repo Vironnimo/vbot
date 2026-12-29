@@ -49,6 +49,7 @@ from ._telegram_messages import (
     _is_image_media_type,
     _media_details,
     _message_content,
+    _metadata_values,
     _normalize_optional_message,
     _parse_platform_target,
     _parse_thread_id,
@@ -459,7 +460,7 @@ class TelegramTransport:
                 plain = _extract_caption(raw_message)
                 if any(
                     value and self._is_sensitive_input_text(value)
-                    for value in {plain, caption, rendered, details}
+                    for value in {plain, caption, rendered, details, *_metadata_values(raw_message)}
                 ):
                     raise GroupAttachmentKeyError(_telegram_message_id(raw_message))
             if rendered:

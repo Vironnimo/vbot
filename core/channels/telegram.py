@@ -54,6 +54,7 @@ from ._telegram_messages import (
     _extract_message_text,
     _is_integer,
     _message_content,
+    _metadata_values,
     _parse_message_id,
     _parse_platform_target,
     _parse_start_command,
@@ -478,18 +479,29 @@ class TelegramChannelAdapter(ChannelAdapter):
 
     # -- Inbound handlers -----------------------------------------------------------------
 
+    async def _incoming_conversation(self, update: Any) -> ConversationFacts | None:
+        conversation = self._addressing.conversation_facts(update)
+        if conversation is None:
+            return None
+        if not self._is_chat_allowed(conversation.chat_id):
+            self._record_denied_inbound(conversation, update)
+            return None
+        if conversation.kind == "group":
+            sources = tuple(
+                (conversation, value) for value in _metadata_values(update.effective_message)
+            )
+            if sources and await self._engine.reject_group_keys(conversation, sources):
+                return None
+        return conversation
+
     async def _handle_inbound_message(
         self,
         update: Any,
         claim: TelegramInboxClaim | None,
     ) -> bool:
 
-        conversation = self._addressing.conversation_facts(update)
+        conversation = await self._incoming_conversation(update)
         if conversation is None:
-            return False
-
-        if not self._is_chat_allowed(conversation.chat_id):
-            self._record_denied_inbound(conversation, update)
             return False
 
         message_text = _extract_message_text(update)
@@ -561,12 +573,8 @@ class TelegramChannelAdapter(ChannelAdapter):
 
     async def _handle_inbound_media(self, update: Any, claim: TelegramInboxClaim | None) -> bool:
 
-        conversation = self._addressing.conversation_facts(update)
+        conversation = await self._incoming_conversation(update)
         if conversation is None:
-            return False
-
-        if not self._is_chat_allowed(conversation.chat_id):
-            self._record_denied_inbound(conversation, update)
             return False
 
         message = getattr(update, "effective_message", None)
@@ -587,12 +595,8 @@ class TelegramChannelAdapter(ChannelAdapter):
     ) -> None:
         """Route a location/contact/poll message as rendered text into the engine."""
 
-        conversation = self._addressing.conversation_facts(update)
+        conversation = await self._incoming_conversation(update)
         if conversation is None:
-            return
-
-        if not self._is_chat_allowed(conversation.chat_id):
-            self._record_denied_inbound(conversation, update)
             return
 
         message = getattr(update, "effective_message", None)

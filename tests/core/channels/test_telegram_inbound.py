@@ -497,6 +497,44 @@ async def test_incoming_url_buttons_preserve_label_target_pairs_as_data(
     await adapter.stop()
 
 
+@pytest.mark.parametrize("source", ["button-label", "button-url", "inline-link"])
+async def test_group_checks_link_metadata_before_quoting_or_observation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    adapter, sessions, trigger, bot = make_adapter(
+        tmp_path, monkeypatch, allowed_chat_ids=[-10001], bot_username="MyBot", bot_id=999
+    )
+    adapter._config.observe_unaddressed = True
+    bot.delete_message = AsyncMock(return_value=True)
+    key = "ghp_" + ("AbCdEf0123456789" * 3)[:36]
+    url = f"https://plan.invalid/<{key}>"
+    if source == "button-url":
+        update = make_media_update(chat_id=-10001, message_id=700, photo=photo("u1"))
+        button = SimpleNamespace(text="Plan", url=url)
+    else:
+        update = make_update(chat_id=-10001, message_id=700, text="@MyBot check this")
+        button = SimpleNamespace(text=f"Plan\n{key}", url="https://plan.invalid/")
+    update.effective_message.forward_origin = SimpleNamespace(
+        type="hidden_user", sender_user_name="Pat"
+    )
+    if source == "inline-link":
+        update.effective_message.entities = [
+            SimpleNamespace(type="text_link", offset=7, length=5, url=url)
+        ]
+    else:
+        update.effective_message.reply_markup = SimpleNamespace(inline_keyboard=[[button]])
+    handler = (
+        adapter._handle_inbound_media if source == "button-url" else adapter._handle_inbound_message
+    )
+    await handler(update, None)
+    await drain_chat_queue(adapter, -10001)
+    trigger.assert_not_awaited()
+    bot.get_file.assert_not_awaited()
+    bot.delete_message.assert_awaited_once_with(chat_id=-10001, message_id=700)
+    assert not sessions.exists(_address(_GROUP_SESSION))
+    await adapter.stop()
+
+
 @pytest.mark.parametrize("failure_at", ["timer", "stop"])
 async def test_failed_album_leaves_later_turns_in_the_same_chat_for_inbox_replay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_at: str

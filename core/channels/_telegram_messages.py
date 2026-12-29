@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeGuard
 
@@ -283,19 +284,7 @@ def _url_buttons(message: Any) -> list[dict[str, str]]:
     return links
 
 
-def _message_content(message: Any, text: str | None) -> str | None:
-    """Quote URL buttons and keep a forwarded message together with its origin."""
-    origin = getattr(message, "forward_origin", None)
-    links = _url_buttons(message)
-    if origin is None and not links:
-        return text
-
-    from core.chat.wire_shaping import quote_external_value
-
-    if origin is None:
-        buttons = f"[Telegram URL buttons] {quote_external_value(links)}"
-        return f"{text}\n{buttons}" if text else buttons
-
+def _forward_details(origin: Any) -> dict[str, object]:
     kind = getattr(origin, "type", None)
     if kind not in ("user", "hidden_user", "chat", "channel"):
         kind = "unknown"
@@ -326,6 +315,44 @@ def _message_content(message: Any, text: str | None) -> str | None:
     date = getattr(origin, "date", None)
     if isinstance(date, datetime) and date.tzinfo is not None:
         details["date"] = date.astimezone(UTC).isoformat()
+    return details
+
+
+def _metadata_values(message: Any) -> Iterator[str]:
+    """Check raw fields as JSON escape sequences can obscure a key's boundary."""
+    for button in _url_buttons(message):
+        yield from button.values()
+    for field in ("entities", "caption_entities"):
+        for entity in getattr(message, field, None) or ():
+            url = getattr(entity, "url", None)
+            if getattr(entity, "type", None) == "text_link" and isinstance(url, str):
+                yield url
+    origin = getattr(message, "forward_origin", None)
+    if origin is not None:
+        for value in _forward_details(origin).values():
+            if isinstance(value, str):
+                yield value
+    audio = getattr(message, "audio", None)
+    for field in ("title", "performer"):
+        value = getattr(audio, field, None)
+        if isinstance(value, str):
+            yield value
+
+
+def _message_content(message: Any, text: str | None) -> str | None:
+    """Quote URL buttons and keep a forwarded message together with its origin."""
+    origin = getattr(message, "forward_origin", None)
+    links = _url_buttons(message)
+    if origin is None and not links:
+        return text
+
+    from core.chat.wire_shaping import quote_external_value
+
+    if origin is None:
+        buttons = f"[Telegram URL buttons] {quote_external_value(links)}"
+        return f"{text}\n{buttons}" if text else buttons
+
+    details = _forward_details(origin)
     if text:
         details["text"] = text
     if links:
