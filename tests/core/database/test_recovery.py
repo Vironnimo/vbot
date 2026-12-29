@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -1237,4 +1238,29 @@ def test_restoring_an_unregistered_member_registers_it_again(data_dir: Path) -> 
     assert restored.registered == (_EXTENSION,)
     assert _database_id(data_dir, _EXTENSION) == database_id
     assert stored_bodies(notes_spec(data_dir, name=_EXTENSION)) == ["extension"]
+    assert read_maintenance(data_dir) is None
+
+
+def test_restoring_an_unregistered_member_cannot_publish_an_invalid_marker(data_dir: Path) -> None:
+    snapshot = snapshot_with_notes(data_dir, "extension", name=_EXTENSION)
+    unregister_database(data_dir, _EXTENSION)
+    # A consistent copy and manifest still need a generation the marker accepts.
+    member = snapshot / f"{_EXTENSION}.db"
+    raw_execute(
+        member,
+        "PRAGMA user_version=0",
+        "UPDATE kernel_meta SET value='0' WHERE key='format_generation'",
+    )
+
+    def invalid_generation(payload: dict[str, Any]) -> None:
+        payload["members"][_EXTENSION].update(
+            format_generation=0, sha256=hashlib.sha256(member.read_bytes()).hexdigest()
+        )
+
+    rewrite_manifest(snapshot, invalid_generation)
+    for check_only in (True, False):
+        with pytest.raises(DatabaseCorruptError):
+            restore_data_snapshot(data_dir, snapshot, check_only=check_only)
+    assert _registered(data_dir) == set()
+    assert not notes_spec(data_dir, name=_EXTENSION).path.exists()
     assert read_maintenance(data_dir) is None

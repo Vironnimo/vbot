@@ -142,7 +142,7 @@ def _parse_member(name: str, payload: object) -> SnapshotMember:
     if not isinstance(payload, dict) or not set(payload) >= _MEMBER_KEYS:
         raise DatabaseCorruptError(f"snapshot manifest member {name} has an unexpected shape")
     for field in ("application_id", "format_generation", "file_size"):
-        if not _is_count(payload[field]):
+        if not _is_count(payload[field]) or (field == "format_generation" and payload[field] == 0):
             raise DatabaseCorruptError(f"snapshot manifest member {name} has an invalid {field}")
     if payload["file"] != member_file_name(name):
         raise DatabaseCorruptError(f"snapshot manifest member {name} names an unexpected file")
