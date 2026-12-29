@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from math import isfinite
-from typing import Any
+from typing import Any, Literal
 
 from core.providers._usage_types import (
     _DAY_SECONDS,
@@ -40,10 +40,10 @@ def _parse_openai_usage(
     rate_limit = body.get("rate_limit") if isinstance(body, Mapping) else None
     windows: list[UsageWindow] = []
     if isinstance(rate_limit, Mapping):
-        primary = _openai_window(rate_limit.get("primary_window"), _primary_window_label)
+        primary = _openai_window(rate_limit.get("primary_window"), "primary")
         if primary is not None:
             windows.append(primary)
-        secondary = _openai_window(rate_limit.get("secondary_window"), _secondary_window_label)
+        secondary = _openai_window(rate_limit.get("secondary_window"), "secondary")
         if secondary is not None:
             windows.append(secondary)
     return ProviderUsageSnapshot(
@@ -56,15 +56,17 @@ def _parse_openai_usage(
     )
 
 
-def _openai_window(raw: Any, label_for: Callable[[Any], str]) -> UsageWindow | None:
+def _openai_window(raw: Any, role: Literal["primary", "secondary"]) -> UsageWindow | None:
     if not isinstance(raw, Mapping):
         return None
     used_percent = _as_number(raw.get("used_percent"))
     if used_percent is None:
         return None
     window_seconds = _positive_int(raw.get("limit_window_seconds"))
+    label_for = _primary_window_label if role == "primary" else _secondary_window_label
     return UsageWindow(
         label=label_for(window_seconds),
+        role=role,
         used_percent=clamp_percent(used_percent),
         reset_at=_epoch_to_iso(raw.get("reset_at")),
         window_seconds=window_seconds,

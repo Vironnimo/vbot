@@ -404,6 +404,7 @@ async def test_collect_history_sample_reuses_live_cache_and_persists_structured_
     assert sample.sampled_at == "2026-07-25T12:00:00.000000Z"
     assert sample.providers[0]["account"] == "default"
     assert sample.providers[0]["windows"][0]["window_seconds"] == 18_000
+    assert [window["role"] for window in sample.providers[0]["windows"]] == ["primary", "secondary"]
     assert sample.providers[0]["plan"] == live.providers[0].plan
     assert service.history_database is not None
     assert service.history_database.is_closed()
