@@ -132,6 +132,15 @@ def test_attachment_ranges_are_served_from_the_validated_blob(
         resume = {"Range": "bytes=4-", "If-Range": full.headers["etag"]}
         assert client.get(url, headers=resume).content == b"efgh"
 
+        # An in-place restore can preserve file id, size and modification time.
+        path = Path(record.file_path)
+        status = path.stat()
+        path.write_bytes(b"ABCDEFGH")
+        os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns))
+        restored = client.get(url, headers=resume)
+        assert restored.status_code == 200 and restored.content == b"ABCDEFGH"
+        assert restored.headers["etag"] != full.headers["etag"]
+
         # Replace the blob after lookup, before the response opens it.
         lookup = store.get_for_download
 

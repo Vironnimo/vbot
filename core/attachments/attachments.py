@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import io
 import stat
+import sys
 import zlib
 from codecs import utf_8_decode
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import cached_property, partial
@@ -38,8 +39,9 @@ from core.json_documents import (
 )
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_text, write_new_bytes
+from core.utils.canonical_file import open_canonical_file
 from core.utils.errors import VBotError
-from core.utils.file_status import is_link_status, stat_or_none
+from core.utils.file_status import file_revision, is_link_status, stat_or_none
 from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
@@ -359,11 +361,23 @@ class AttachmentStore:
 
     async def get_for_download(self, attachment_id: str) -> tuple[AttachmentRecord, stat_result]:
         """Return a canonical path and the blob status to verify against the opened file."""
-        record, status = await _STORE_WORKERS.for_owner((self._attachments_dir, attachment_id)).run(
-            self._get_record, attachment_id, require_blob=True, canonical_path=True
-        )
-        assert status is not None
-        return record, status
+
+        def lookup() -> tuple[AttachmentRecord, stat_result]:
+            record, status = self._get_record(attachment_id, require_blob=True, canonical_path=True)
+            assert status is not None
+            if sys.platform == "win32":
+                # Path stat can report creation time for ctime. Use the same
+                # handle-based change time as delivery, even for cache hits.
+                try:
+                    with closing(open_canonical_file(Path(record.file_path))) as blob:
+                        if file_revision(blob.status)[:4] != file_revision(status)[:4]:
+                            raise AttachmentError("Attachment changed during lookup")
+                        status = blob.status
+                except (OSError, ValueError) as exc:
+                    raise AttachmentError("Cannot verify the attachment for delivery") from exc
+            return record, status
+
+        return await _STORE_WORKERS.for_owner((self._attachments_dir, attachment_id)).run(lookup)
 
     def _get_record(
         self, attachment_id: str, *, require_blob: bool, canonical_path: bool = False
