@@ -141,6 +141,7 @@ def test_key_error_is_not_an_expected_domain_error() -> None:
         _map_expected_error(KeyError("missing internal setting"))
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
     [
@@ -161,11 +162,21 @@ def test_key_error_is_not_an_expected_domain_error() -> None:
         "statistics-busy",
     ],
 )
-def test_every_database_failure_maps_to_one_domain_error(error: Exception) -> None:
-    mapped = _map_expected_error(error)
+async def test_every_database_failure_maps_to_one_domain_error(
+    error: Exception, caplog: pytest.LogCaptureFixture
+) -> None:
+    def reject(_state: Any, _params: dict[str, Any]) -> dict[str, Any]:
+        raise _map_expected_error(error) from error
 
-    assert mapped.code == RPC_ERROR_DOMAIN
-    assert mapped.message == str(error)
+    with caplog.at_level(logging.WARNING, logger="vbot.server.rpc.dispatcher"):
+        response = await dispatch_rpc(
+            object(), {"method": "example.read"}, {"example.read": reject}
+        )
+
+    assert response == {"ok": False, "error": {"code": RPC_ERROR_DOMAIN, "message": str(error)}}
+    assert len(caplog.messages) == 1
+    assert f"error_type={type(error).__name__}" in caplog.messages[0]
+    assert str(error) not in caplog.text
 
 
 def test_a_superseded_incident_acknowledgement_is_an_invalid_request() -> None:
