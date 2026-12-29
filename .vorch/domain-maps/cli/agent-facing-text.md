@@ -621,6 +621,8 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 
 | Text | Reason |
 |---|---|
+| `Cannot confirm Extension ...` / `Extension discovery is incomplete.` | An unreadable directory can hide an installed Extension. A partial list cannot establish absence. |
+| `Check access to the Extension directories on the server, then run vbot extensions reload on the same server.` | Listing alone reuses the earlier scan. A fresh scan needs a reload after access is restored. |
 | `The running server fills this reference...` / `This source copy has no instance-specific catalog.` | A source checkout is not evidence of the server's installed Extensions; explains why the fallback has no guide list. |
 | `Use vbot extensions list to inspect...` | Provides an actionable discovery route when reading an uncomposed source Skill. |
 | `For a loaded Extension, ... operations ... --help ...; replace the placeholders with the returned names.` | Names the existing discovery and argument-help paths while avoiding the false claim that disabled or failed Extensions can execute operations. |

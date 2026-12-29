@@ -34,26 +34,35 @@ _RELOAD_STATUSES = ("loaded", "failed", "disabled", "overridden")
 # burst of concurrent edits without retrying indefinitely.
 _SETTINGS_WRITE_ATTEMPTS = 3
 _SETTINGS_CONFLICT = "settings_conflict"
+_INCOMPLETE = (
+    "Extension discovery is incomplete. Check access to the Extension directories on the server, "
+    "then run vbot extensions reload on the same server."
+)
 
 
 def extensions_list(instance: ServerInstance) -> CommandResult:
     """Return formatted extension catalog output from `extensions.list` RPC."""
 
-    extensions = _load_extensions(instance)
-    if isinstance(extensions, CommandResult):
-        return extensions
+    catalog = _load_extensions(instance)
+    if isinstance(catalog, CommandResult):
+        return catalog
+    extensions, incomplete = catalog
     result = list_result(
         instance,
         extensions,
-        _format_extension_rows,
-        project=lambda page: {"extensions": [_public_extension(row) for row in page]},
+        lambda page: _format_extension_rows(page) if page or not incomplete else "",
+        incomplete_notice=_INCOMPLETE if incomplete else None,
+        project=lambda page: {
+            "extensions": [_public_extension(row) for row in page],
+            **({"incomplete": True} if incomplete else {}),
+        },
     )
-    return replace(
-        result,
-        attention=("Some Extensions failed to load; see their diagnostics",)
-        if any(isinstance(item, dict) and item.get("status") == "failed" for item in extensions)
-        else (),
-    )
+    if any(isinstance(item, dict) and item.get("status") == "failed" for item in extensions):
+        return replace(
+            result,
+            attention=(*result.attention, "Some Extensions failed to load; see their diagnostics"),
+        )
+    return result
 
 
 def extensions_reload(instance: ServerInstance) -> CommandResult:
@@ -63,18 +72,18 @@ def extensions_reload(instance: ServerInstance) -> CommandResult:
     extension, and a pointer at `vbot extensions list` when anything failed.
     """
 
-    result = _rpc_call(instance, "extensions.reload", {})
-    if not result.ok:
-        return result.to_command_result()
-    extensions = result.data.get("extensions")
-    if not isinstance(extensions, list):
-        return CommandResult(
-            ok=False, message="RPC result missing extensions list", instance=instance
-        )
+    catalog = _load_extensions(instance, reload=True)
+    if isinstance(catalog, CommandResult):
+        return catalog
+    extensions, incomplete = catalog
     return CommandResult(
-        data={"extensions": [_public_extension(ext) for ext in extensions]},
-        ok=not any(isinstance(ext, dict) and ext.get("status") == "failed" for ext in extensions),
-        message=_format_reload_summary(extensions),
+        data={
+            "extensions": [_public_extension(ext) for ext in extensions],
+            **({"incomplete": True} if incomplete else {}),
+        },
+        ok=not incomplete
+        and not any(isinstance(ext, dict) and ext.get("status") == "failed" for ext in extensions),
+        message=_format_reload_summary(extensions) + (f"\n{_INCOMPLETE}" if incomplete else ""),
         instance=instance,
     )
 
@@ -111,15 +120,9 @@ def extensions_disable(instance: ServerInstance, name: str) -> CommandResult:
 
 
 def _set_disabled(instance: ServerInstance, name: str, *, disable: bool) -> CommandResult:
-    extensions = _load_extensions(instance)
-    if isinstance(extensions, CommandResult):
-        return extensions
-
-    known_names = _known_names(extensions)
-    if name not in known_names:
-        return CommandResult(
-            ok=False, message=_format_unknown_extension(name, known_names), instance=instance
-        )
+    record = _load_extension(instance, name)
+    if isinstance(record, CommandResult):
+        return record
 
     for _attempt in range(_SETTINGS_WRITE_ATTEMPTS):
         section = _load_extension_settings(instance)
@@ -189,32 +192,34 @@ def _load_extension_settings(instance: ServerInstance) -> dict[str, Any] | Comma
 def _enabled_result(instance: ServerInstance, name: str) -> CommandResult:
     """Report the saved switch separately from observed activation."""
     lines = [f"extension '{name}' enabled (saved)"]
-    extensions = _load_extensions(instance)
-    if isinstance(extensions, CommandResult):
-        lines.append(f"activation check failed: {extensions.message}")
+    record = _load_extension(instance, name)
+    if isinstance(record, CommandResult):
+        lines.append(f"activation check failed: {record.message}")
         lines.append(
             "Inspect vbot extensions list with the same target; the enabled "
             "setting is already saved."
         )
-        return CommandResult(
-            data={"name": name, "enabled": True, "saved": True},
-            ok=False,
+        return replace(
+            record,
+            data={
+                **(record.data if isinstance(record.data, dict) else {}),
+                "name": name,
+                "enabled": True,
+                "saved": True,
+            },
             message="\n".join(lines),
-            instance=instance,
-            failure=extensions.failure,
         )
-    record = _find_extension(extensions, name)
-    loaded = record is not None and record.get("status") == "loaded"
-    lines.append(f"status: {record.get('status', 'unknown') if record else 'missing'}")
-    if record and record.get("error"):
+    loaded = record.get("status") == "loaded"
+    lines.append(f"status: {record.get('status', 'unknown')}")
+    if record.get("error"):
         lines.append(f"error: {record['error']}")
     return CommandResult(
         data={
             "name": name,
             "enabled": True,
             "saved": True,
-            "status": record.get("status", "unknown") if record else "missing",
-            **(public_fields(record, "error") if record else {}),
+            "status": record.get("status", "unknown"),
+            **public_fields(record, "error"),
         },
         ok=loaded,
         message="\n".join(lines),
@@ -231,17 +236,9 @@ def extensions_show(instance: ServerInstance, name: str) -> CommandResult:
     its raw persisted config.
     """
 
-    extensions = _load_extensions(instance)
-    if isinstance(extensions, CommandResult):
-        return extensions
-
-    record = _find_extension(extensions, name)
-    if record is None:
-        return CommandResult(
-            ok=False,
-            message=_format_unknown_extension(name, _known_names(extensions)),
-            instance=instance,
-        )
+    record = _load_extension(instance, name)
+    if isinstance(record, CommandResult):
+        return record
     return CommandResult(
         data=_public_settings(record),
         ok=True,
@@ -259,17 +256,9 @@ def extensions_set(instance: ServerInstance, name: str, field: str, value: str) 
     field via ``settings.patch``. Both take effect without a restart.
     """
 
-    extensions = _load_extensions(instance)
-    if isinstance(extensions, CommandResult):
-        return extensions
-
-    record = _find_extension(extensions, name)
-    if record is None:
-        return CommandResult(
-            ok=False,
-            message=_format_unknown_extension(name, _known_names(extensions)),
-            instance=instance,
-        )
+    record = _load_extension(instance, name)
+    if isinstance(record, CommandResult):
+        return record
     if record.get("status") != "loaded":
         return CommandResult(
             ok=False,
@@ -359,11 +348,27 @@ def _coerce_value(field_type: str, value: str) -> tuple[Any, str | None]:
     return value, None
 
 
-def _find_extension(extensions: Sequence[Any], name: str) -> dict[str, Any] | None:
+def _load_extension(instance: ServerInstance, name: str) -> dict[str, Any] | CommandResult:
+    catalog = _load_extensions(instance)
+    if isinstance(catalog, CommandResult):
+        return catalog
+    extensions, incomplete = catalog
     for extension in extensions:
         if isinstance(extension, dict) and extension.get("name") == name:
             return extension
-    return None
+    if incomplete:
+        return CommandResult(
+            False,
+            f"Cannot confirm Extension '{inline_text(name)}'. {_INCOMPLETE}",
+            instance,
+            data={"name": name, "incomplete": True},
+        )
+    return CommandResult(
+        False,
+        _format_unknown_extension(name, _known_names(extensions)),
+        instance,
+        data={"name": name, "status": "missing"},
+    )
 
 
 def _find_field(schema: Sequence[Any], field: str) -> dict[str, Any] | None:
@@ -504,8 +509,10 @@ def _format_unknown_field(name: str, field: str, schema: Sequence[Any]) -> str:
     return "\n".join(lines)
 
 
-def _load_extensions(instance: ServerInstance) -> list[Any] | CommandResult:
-    payload = _rpc_call(instance, "extensions.list", {})
+def _load_extensions(
+    instance: ServerInstance, *, reload: bool = False
+) -> tuple[list[Any], bool] | CommandResult:
+    payload = _rpc_call(instance, "extensions.reload" if reload else "extensions.list", {})
     if not payload.ok:
         return payload.to_command_result()
     extensions = payload.data.get("extensions")
@@ -513,7 +520,7 @@ def _load_extensions(instance: ServerInstance) -> list[Any] | CommandResult:
         return CommandResult(
             ok=False, message="RPC result missing extensions list", instance=instance
         )
-    return extensions
+    return extensions, payload.data.get("incomplete") is True
 
 
 def _format_extension_rows(extensions: Sequence[object]) -> str:

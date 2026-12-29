@@ -61,6 +61,10 @@ class _Registry:
 
     def __init__(self, records: list[ExtensionRecord]) -> None:
         self._records = records
+        self.complete = True
+
+    def installed_names(self) -> frozenset[str] | None:
+        return frozenset(item.name for item in self._records) if self.complete else None
 
     def records(self) -> list[ExtensionRecord]:
         return list(self._records)
@@ -252,6 +256,9 @@ async def test_extensions_list_projects_every_record_state() -> None:
 
     result = await rpc_result(state, "extensions.list")
 
+    assert "incomplete" not in result
+    state.runtime.extensions.complete = False
+    assert await rpc_result(state, "extensions.list") == {**result, "incomplete": True}
     loaded, failed_item, disabled_item, overridden_item = result["extensions"]
     assert loaded == {
         "name": "guard_bash",
