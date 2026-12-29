@@ -57,6 +57,7 @@ from tests.core.tools.read_test_support import (
     pdf_bytes,
     read,
     read_registry,
+    unreadable_docx,
     xlsx_bytes,
 )
 from tests.core.tools.tools_test_support import make_execution_config
@@ -1758,9 +1759,11 @@ async def test_plain_text_with_a_document_extension_is_read_as_text(
         ("broken.pdf", b"%PDF-1.4 not really a pdf body", "end-of-file marker"),
         ("broken.docx", b"PK\x03\x04 not really a zip \x00 body", "ZIP package"),
         ("missing.docx", docx_bytes(_DOCX_BODY, target="missing.xml"), "document body"),
+        ("locked.docx", unreadable_docx(encrypted=True), "password"),
+        ("unsupported.docx", unreadable_docx(encrypted=False), "ZIP"),
         ("locked.pdf", _locked_pdf(), "protected by a password"),
     ],
-    ids=["pdf", "docx", "missing_docx_target", "password_pdf"],
+    ids=["pdf", "docx", "missing_docx_target", "password_docx", "compression_docx", "password_pdf"],
 )
 async def test_documents_whose_text_cannot_be_extracted_fail(
     tmp_path: Path, name: str, raw: bytes, problem: str

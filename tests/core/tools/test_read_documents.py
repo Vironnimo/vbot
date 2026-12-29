@@ -25,7 +25,7 @@ pytestmark = pytest.mark.asyncio
 async def test_excel_notes_keep_their_sheet_and_cell(tmp_path: Path, programmatic: bool) -> None:
     path = tmp_path / "notes.xlsx"
     ctx = replace(make_context(tmp_path), programmatic=programmatic)
-    data = BytesIO(xlsx_bytes())
+    data = BytesIO(xlsx_bytes(sheet_state="veryHidden"))
     with ZipFile(data, "a") as archive:
         archive.writestr(
             "xl/worksheets/_rels/sheet1.xml.rels",
@@ -59,7 +59,8 @@ async def test_excel_notes_keep_their_sheet_and_cell(tmp_path: Path, programmati
     assert "note" not in full and "[Cell note: People!B2] Done" in full["content"]
     assert full["content"].count("Call first") == 1 and "Bob\t42" in full["content"]
     hits = content(await read(tmp_path, query, context=ctx))
-    assert r"[Cell note: People!A7] Call first\nthen go" in hits and "Done" not in hits
+    assert r"[veryHidden sheet] [Cell note: People!A7] Call first\nthen go" in hits
+    assert "Done" not in hits
 
 
 @pytest.mark.parametrize("programmatic", [False, True])

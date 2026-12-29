@@ -10,14 +10,14 @@ import threading
 from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_LZMA, ZIP_ZSTANDARD, ZipFile
 
 import pytest
 
 import core.tools.read_extract as read_extract_module
 from core.attachments import AttachmentTooLargeError
 from core.tools._public_http import PublicResponse
-from tests.core.tools.read_test_support import docx_bytes, pdf_bytes, xlsx_bytes
+from tests.core.tools.read_test_support import docx_bytes, pdf_bytes, unreadable_docx, xlsx_bytes
 from tests.core.tools.web_fetch_test_support import (
     assert_failure_envelope,
     assert_success_envelope,
@@ -298,6 +298,13 @@ async def test_math_annotations_do_not_change_quantities(
             '<annotation encoding="application/x-tex">12</annotation>'
             "<annotation-xml><mn>12</mn></annotation-xml>"
             "</semantics></math> units.</p><p>Lot: 1212 units.</p>"
+            "<p>Loose: <math><semantics>23<annotation>tex</annotation></semantics></math>.</p>"
+            "<p>Split: <math><semantics>1<!--format-->2<annotation>12</annotation>"
+            "</semantics></math>.</p>"
+            "<p>Signed: <math><semantics>-<mn>12</mn><annotation>-12</annotation>"
+            "</semantics></math>.</p>"
+            "<p>Nested: <math><semantics> <semantics>34<annotation>tex</annotation></semantics>"
+            "<annotation>other</annotation></semantics></math>.</p>"
             "<math><semantics><mrow/><annotation>45</annotation>"
             "<annotation>45</annotation></semantics></math></main>"
         ),
@@ -311,6 +318,8 @@ async def test_math_annotations_do_not_change_quantities(
     )
     for view in (main, page):
         assert "Pack: 12 units." in view["content"] and "Lot: 1212 units." in view["content"]
+        assert "Loose: 23." in view["content"] and "Nested: 34." in view["content"]
+        assert "Split: 12." in view["content"] and "Signed: -12." in view["content"]
         assert "[Math annotation: 45]" in view["content"] and "4545" not in view["content"]
     for term, found in [("Pack: 12 units", True), ("Pack: 121212 units", False)]:
         result = await registry.dispatch(context, {"ref": main["ref"], "find": [term]})
@@ -664,8 +673,23 @@ async def test_notebook_is_recognized_by_the_final_url_after_a_redirect(
             b"%PDF-1.4 not really a pdf \x00 body",
             "document_unreadable",
         ),
+        (
+            "https://example.com/locked.docx",
+            "application/octet-stream",
+            unreadable_docx(encrypted=True),
+            "document_unreadable",
+        ),
+        *[
+            (
+                "https://example.com/broken.docx",
+                "application/octet-stream",
+                unreadable_docx(compression=codec),
+                "document_unreadable",
+            )
+            for codec in (ZIP_LZMA, ZIP_ZSTANDARD)
+        ],
     ],
-    ids=["over_limit", "damaged"],
+    ids=["over_limit", "damaged", "encrypted", "lzma", "zstd"],
 )
 async def test_documents_whose_text_cannot_be_extracted_fail(
     tmp_path: Path,
