@@ -345,8 +345,8 @@ class _EmulatorStream(pyte.Stream):
             "\x0b": listener.linefeed,
             "\x0c": listener.linefeed,
             "\r": listener.carriage_return,
-            "\x0e": listener.shift_out,
-            "\x0f": listener.shift_in,
+            "\x0e": lambda: listener.select_charset(1),
+            "\x0f": lambda: listener.select_charset(0),
         }
         c1_controls: dict[str, Callable[[], Any]] = {
             "\x84": listener.index,
@@ -361,6 +361,11 @@ class _EmulatorStream(pyte.Stream):
             "H": listener.set_tab_stop,
             "7": listener.save_cursor,
             "8": listener.restore_cursor,
+            "n": lambda: listener.select_charset(2),
+            "o": lambda: listener.select_charset(3),
+            "|": lambda: listener.select_charset(3),
+            "}": lambda: listener.select_charset(2),
+            "~": lambda: listener.select_charset(1),
         }
         csi_dispatch = {final: getattr(listener, name) for final, name in self.csi.items()}
         private_dispatch = {
@@ -399,10 +404,13 @@ class _EmulatorStream(pyte.Stream):
                         if " " <= char <= "/":
                             intermediates = (intermediates + char)[:4]
                         elif "0" <= char <= "~":
-                            if intermediates in ("(", ")"):
-                                listener.define_charset(char, intermediates)
-                            elif intermediates == "#" and char == "8":
+                            if intermediates == "#" and char == "8":
                                 listener.alignment_display()
+                            elif intermediates == "%" and char in "@G":
+                                listener.define_charset("B", "(")
+                                listener.select_charset(0)
+                            else:
+                                listener.define_charset(char, intermediates)
                             break
                         elif char in controls:
                             controls[char]()

@@ -29,6 +29,35 @@ from ._terminal_vt_types import (
     _Cell,
 )
 
+# The WebUI's xterm.js 6 national replacement sets use these twelve ASCII
+# positions. The Dutch ligature in xterm's table renders as a single 'i'.
+_NATIONAL_SETS = {
+    "A": "£@[\\]^_`{|}~",  # British
+    "4": "£¾i½|^_`¨f¼´",  # Dutch
+    "C5": "#@ÄÖÅÜ_éäöåü",  # Finnish
+    "R": "£à°ç§^_`éùè¨",  # French
+    "Q": "#àâçêî_ôéùèû",  # French Canadian
+    "K": "#§ÄÖÜ^_`äöüß",  # German
+    "Y": "£§°çé^_ùàòèì",  # Italian
+    "E6": "#ÄÆØÅÜ_äæøåü",  # Norwegian/Danish
+    "Z": "£§¡Ñ¿^_`°ñç~",  # Spanish
+    "H7": "#ÉÄÖÅÜ_éäöåü",  # Swedish
+    "=": "ùàéçêîèôäöüû",  # Swiss
+}
+_CHARSETS = {
+    code: charsets.LAT1_MAP.translate(str.maketrans("#@[\\]^_`{|}~", replacements))
+    for codes, replacements in _NATIONAL_SETS.items()
+    for code in codes
+}
+_CHARSETS["B"] = charsets.LAT1_MAP
+# DEC Special Graphics in xterm replaces only ASCII 0x60..0x7e. pyte also
+# replaces punctuation and digits, and maps 'h' to a different symbol.
+_CHARSETS["0"] = (
+    charsets.LAT1_MAP[:0x60] + "◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·" + charsets.LAT1_MAP[0x7F:]
+)
+_CHARSET_CODES = {table: code for code, table in _CHARSETS.items()}
+_CHARSET_LEVELS = {"(": 0, ")": 1, "*": 2, "+": 3, "-": 1, ".": 2}
+
 
 def _x_color(spec: str) -> str | None:
     """Parse xterm's two XParseColor forms into an 8-bit RGB color."""
@@ -124,7 +153,8 @@ class _EmulatorScreen(pyte.Screen):
         super().reset()
         self.cursor_style = 0
         self.cursor.attrs = self.default_char
-        self.g1_charset = charsets.LAT1_MAP
+        self._designations = ["B"] * 4
+        self.select_charset(0)
         self.savepoints = []
         self._private_modes.clear()
         self.bracketed_paste_enabled = False
@@ -144,8 +174,8 @@ class _EmulatorScreen(pyte.Screen):
         self.mode.update({screen_modes.DECAWM, screen_modes.DECTCEM})
         self._private_modes.difference_update(_SOFT_RESET_MODES)
         self.bracketed_paste_enabled = False
-        self.charset = 0
-        self.g0_charset = self.g1_charset = charsets.LAT1_MAP
+        self._designations = ["B"] * 4
+        self.select_charset(0)
         self.savepoints = [
             Savepoint(
                 Cursor(0, 0, self.default_char),
@@ -203,12 +233,52 @@ class _EmulatorScreen(pyte.Screen):
 
     @override
     def define_charset(self, code: str, mode: str) -> None:
-        # Like xterm.js, DEC Special Graphics (``0``) and US ASCII for every other set.
-        chosen = charsets.VT100_MAP if code == "0" else charsets.LAT1_MAP
-        if mode == "(":
-            self.g0_charset = chosen
-        elif mode == ")":
-            self.g1_charset = chosen
+        # Unknown designations leave the previous mapping intact.
+        level = _CHARSET_LEVELS.get(mode)
+        if level is not None and code in _CHARSETS:
+            self._designations[level] = code
+            if self.charset == level:
+                self.select_charset(level)
+
+    def select_charset(self, level: int) -> None:
+        # pyte draws from one of two tables depending on whether charset
+        # is zero. Mirror the active table so all four levels work alike.
+        self.charset = level
+        self.g0_charset = self.g1_charset = _CHARSETS[self._designations[level]]
+
+    @property
+    def saved_charset(self) -> str:
+        return _CHARSET_CODES[self.savepoints[-1].g0_charset] if self.savepoints else "B"
+
+    def charset_snapshot(self) -> str:
+        """Designate each non-default set and make the current level active."""
+        sets = "".join(
+            f"\x1b{flag}{code}"
+            for flag, code in zip("()*+", self._designations, strict=True)
+            if code != "B"
+        )
+        return sets + ("", "\x0e", "\x1bn", "\x1bo")[self.charset]
+
+    @property
+    def charset_overridden(self) -> bool:
+        return self.g0_charset != _CHARSETS[self._designations[self.charset]]
+
+    def inherited_charset(self) -> str:
+        """Replay a cursor restore from the other buffer, before switching back."""
+        if not self.charset_overridden or self.g0_charset == _CHARSETS[self.saved_charset]:
+            return ""
+        code = _CHARSET_CODES[self.g0_charset]
+        return f"\x1b({code}\x1b7\x1b(B{self.charset_snapshot()}\x1b8"
+
+    def encode_restored_glyph(self, text: str) -> str:
+        # Only Dutch maps to an ASCII character which would itself be
+        # translated again on replay (']' -> '|' -> 'f').
+        return text.replace("|", "]") if self.g0_charset == _CHARSETS["4"] else text
+
+    def _restore_charset(self) -> None:
+        # DECRC restores just the active table. The next locking shift
+        # selects from the current designations again, even at the same level.
+        self.g0_charset = self.g1_charset = _CHARSETS[self.saved_charset]
 
     @override
     def save_cursor(self) -> None:
@@ -223,12 +293,9 @@ class _EmulatorScreen(pyte.Screen):
         if self.savepoints:
             saved = self.savepoints[-1]
             self.cursor = copy.copy(saved.cursor)
-            self.charset = saved.charset
-            self.g0_charset, self.g1_charset = saved.g0_charset, saved.g1_charset
         else:
             self.cursor = Cursor(0, 0, self.default_char)
-            self.charset = 0
-            self.g0_charset = self.g1_charset = charsets.LAT1_MAP
+        self._restore_charset()
         self.cursor.hidden = screen_modes.DECTCEM not in self.mode
         self.ensure_hbounds()
         self.ensure_vbounds()
@@ -653,6 +720,11 @@ class _EmulatorScreen(pyte.Screen):
             self.savepoints = []
             self.margins = None
         if private:
+            if 2 in modes:
+                self._designations = ["B"] * 4
+                self.select_charset(self.charset)
+                # DECANM is a one-time charset reset in xterm.js.
+                modes = tuple(mode for mode in modes if mode != 2)
             self._private_modes.update(modes)
             if _BRACKETED_PASTE_MODE in modes:
                 self.bracketed_paste_enabled = True
@@ -686,6 +758,8 @@ class _EmulatorScreen(pyte.Screen):
             primary_state = self._primary_state
             self._primary_state = None
             self._restore_state(primary_state)
+            if 1049 in alternate:
+                self._restore_charset()
             self.alternate_exit_revision += 1
             super().reset_mode(*modes, **kwargs)
             self.cursor.hidden = screen_modes.DECTCEM not in self.mode
