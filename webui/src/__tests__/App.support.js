@@ -29,7 +29,7 @@ export const debugStatusMock = vi.fn().mockResolvedValue({ enabled: false });
 export const getServedWebuiBuildMock = vi.fn();
 const listClientsMock = vi.fn();
 const listQueueMock = vi.fn();
-const listSessionsMock = vi.fn();
+export const listSessionsMock = vi.fn();
 const listLogsMock = vi.fn();
 const readLogFileMock = vi.fn();
 const subscribeLogEventsMock = vi.fn(() => ({ close: vi.fn(), socket: null }));

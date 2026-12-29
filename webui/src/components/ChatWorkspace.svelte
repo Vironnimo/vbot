@@ -23,8 +23,8 @@
     active = true,
     onToast = () => {},
     sessionDeletion = null,
-    // A request from another view to show an Agent beside the area shown now
-    // (`{ target: { agentAddress }, requestId }`), applied once Chat shows.
+    // An Agent or Recent Session chosen outside the workspace for the other
+    // area (`{ target, requestId }`), applied once Chat shows.
     splitRequest = null,
     // The Main menu's request (`{ requestId }`) to close the shown areas'
     // Session lists, after it was expanded by hand.
@@ -313,7 +313,7 @@
     openRequests[index] = { target, requestId: openSequence };
   }
 
-  // Another view's request opens beside the area shown now, or in the second
+  // An external request opens beside the area shown now, or in the second
   // area when both are shown.
   let handledSplitRequest = untrack(() => splitRequest);
   $effect(() => {

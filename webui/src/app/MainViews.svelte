@@ -154,7 +154,8 @@
         onAgentsChanged={selection.refreshAgents}
         onAgentSelected={selectAgentFromView}
         onOpenChat={openAgentChat}
-        onOpenInSplit={chatNavigation.openAgentInSplit}
+        onOpenInSplit={(agentAddress) =>
+          chatNavigation.openInSplit({ agentAddress })}
         onToast={desktop.showToast}
         onNavigateToSettingsPanel={navigateToSettingsPanel}
         onNavigateToAgentPrompt={navigateToAgentPromptScope}

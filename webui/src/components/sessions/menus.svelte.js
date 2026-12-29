@@ -1,5 +1,95 @@
 import { tick } from 'svelte';
 import { computePanelPosition } from '$lib/dropdownPanel.js';
+import { t } from '$lib/i18n.js';
+import { sessionActivityKey } from '$lib/sessionActivity.js';
+import { contextMenuAnchor } from '../ui/contextMenu.js';
+import { createSessionActions } from './actions.svelte.js';
+import { asText } from './presentation.js';
+
+// The drawer and Recent Sessions share the menu and action lifecycles. Each
+// list supplies its own refresh and the Chat area to notify after a change.
+export function createSessionRowMenu(context) {
+  const actions = createSessionActions(context);
+  let current = $state.raw(null);
+  const addressOf = (session) =>
+    session.agent_address || asText(context.agentId);
+  const keyFor = (session) =>
+    sessionActivityKey(addressOf(session), session.id);
+
+  // Project group menus in the drawer use the same ContextMenu.
+  function open(menu) {
+    context.closeFilterMenu?.();
+    current = menu;
+  }
+
+  function openRow(session, event) {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    const { otherArea } = context;
+    const openElsewhere = otherArea
+      ? [
+          {
+            id: 'open-in-other-area',
+            label: otherArea.label,
+            group: 'open',
+            onSelect: () =>
+              otherArea.open({
+                agentAddress: addressOf(session),
+                sessionId: session.id,
+                subAgent: session.is_subagent_session === true,
+              }),
+          },
+        ]
+      : [];
+
+    open({
+      rowKey: keyFor(session),
+      ...contextMenuAnchor(event),
+      label: t('sessions.actions'),
+      items: [
+        ...openElsewhere,
+        {
+          id: 'pin',
+          label: session.pinned_at ? t('sessions.unpin') : t('sessions.pin'),
+          onSelect: () => actions.togglePin(session),
+        },
+        {
+          id: 'rename',
+          label: t('sessions.rename'),
+          onSelect: () => actions.startRename(session),
+        },
+        {
+          id: 'compaction-policy',
+          label: t('sessions.compactionPolicy'),
+          onSelect: () => actions.startPolicyEdit(session),
+        },
+        {
+          id: 'delete',
+          label: t('sessions.delete'),
+          danger: true,
+          group: 'delete',
+          onSelect: () => actions.requestDelete(session),
+        },
+      ],
+    });
+  }
+
+  return {
+    actions,
+    keyFor,
+    isEditing: (session) =>
+      actions.editingSessionId === session.id &&
+      actions.editingAgentAddress === addressOf(session),
+    get current() {
+      return current;
+    },
+    open,
+    openRow,
+    close() {
+      current = null;
+    },
+  };
+}
 
 // The filter dropdown of the drawer header: a portaled panel of toggles,
 // positioned below its trigger. Row actions use the shared ContextMenu.

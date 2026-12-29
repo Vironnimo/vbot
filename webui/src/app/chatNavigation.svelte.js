@@ -142,14 +142,14 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
     });
   };
 
-  // Open in split view on an Agent row: Chat shows that Agent beside the area
-  // it shows now. A request whose switch to Chat did not happen (an autosave
+  // Open an Agent or a Recent Session beside the current Chat area.
+  // A request whose switch to Chat did not happen (an autosave
   // prompt, then another view) is dropped instead of applying later.
   let chatSplitRequest = $state(null);
-  const openAgentInSplit = (agentId) => {
-    if (!agentId) return false;
+  const openInSplit = (target) => {
+    if (!target?.agentAddress) return false;
     chatSplitRequest = {
-      target: { agentAddress: agentId },
+      target,
       requestId: (chatSplitRequest?.requestId ?? 0) + 1,
       revision: navigator.location.revision,
     };
@@ -258,7 +258,7 @@ export function createAppChatNavigation({ navigator, selection, openChat }) {
     navigateToSession,
     navigateToSubAgent,
     openSessionLink,
-    openAgentInSplit,
+    openInSplit,
     remapIdentityAgentId,
   };
 }

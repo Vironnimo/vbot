@@ -532,38 +532,6 @@
   }
 }
 
-.session-row__edit {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 8px 10px;
-}
-
-.session-row__edit-input {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 7px 9px;
-  border: 1px solid var(--accent);
-  border-radius: var(--r-sm);
-  background: var(--surface);
-  color: var(--text-hi);
-  font-family: var(--font-ui);
-  font-size: var(--fs-label-md);
-}
-
-.session-row__edit-input:focus-visible {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: var(--field-focus-ring);
-}
-
-.session-row__edit-error {
-  margin: 0;
-  color: var(--red);
-  font-size: 11.5px;
-  line-height: 1.35;
-}
-
 .session-row__heading {
   position: relative;
   display: flex;

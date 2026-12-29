@@ -66,7 +66,6 @@ export function createSessionActions(context) {
   // shows, so the user edits it; a Session without any name yet (listed as
   // "New Session") starts empty.
   const startRename = (session) => {
-    context.closeMenu();
     renameEditorVersion += 1;
     editingSessionId = session.id;
     editingAgentAddress = session.agent_address || asText(context.agentId);
@@ -122,7 +121,6 @@ export function createSessionActions(context) {
   };
 
   const togglePin = async (session) => {
-    context.closeMenu();
     actionError = null;
     try {
       await setSessionPinned(
@@ -143,8 +141,7 @@ export function createSessionActions(context) {
   // where to land, which ChatView uses to navigate if it was viewing the
   // removed session.
   const requestDelete = (session) => {
-    context.closeMenu();
-    const targetAgentId = asText(context.agentId);
+    const targetAgentId = session.agent_address || asText(context.agentId);
     if (!targetAgentId || deleting) {
       return;
     }
@@ -153,7 +150,6 @@ export function createSessionActions(context) {
   };
 
   const startPolicyEdit = (session) => {
-    context.closeMenu();
     policySession = session;
     policyUsesOverride = Boolean(session.compaction_policy_override);
     policyDraft = normalizeCompactionPolicy(

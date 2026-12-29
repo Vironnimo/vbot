@@ -774,6 +774,10 @@
       );
       dismiss();
     }}
+    onOpenInSplit={(target) => {
+      chatNavigation.openInSplit(target);
+      dismiss();
+    }}
     onNewSession={() => {
       menuSessions.newSession();
       openView('chat');
