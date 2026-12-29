@@ -68,6 +68,7 @@ class KnnMatches:
     truncated: bool = False
     generation: str = ""
     pending: int = 0
+    missing_snapshot: str = ""
 
 
 def nearest_passages(
@@ -88,8 +89,9 @@ def nearest_passages(
             "the pinned embedding space is missing or differs from the requested one"
         )
     refs = candidate_refs(connection, candidates)
+    missing = candidates.missing_snapshot(refs)
     if not refs:
-        return KnnMatches((), generation=pinned.generation)
+        return KnnMatches((), generation=pinned.generation, missing_snapshot=missing)
     clauses = [
         "embedding MATCH ?",
         "k = ?",
@@ -155,6 +157,7 @@ def nearest_passages(
         truncated=limit > max_k and len(rows) >= max_k,
         generation=pinned.generation,
         pending=_count_pending(connection, refs, since, until, excluded_times),
+        missing_snapshot=missing,
     )
 
 

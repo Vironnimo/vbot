@@ -51,6 +51,7 @@ from core.recall._embedding_space import (
     _use_space,
     space_change_reason,
 )
+from core.recall._index_failures import _RestartError
 from core.recall._index_spend import (
     IndexSpent,
     SpentMeasure,
@@ -70,6 +71,7 @@ from core.recall._literal_passages import (
 from core.recall._passage_catalog import (
     CATALOG_SCHEMA,
     Candidates,
+    CatalogSelection,
     PassageCatalog,
     StoredPassage,
     candidate_refs,
@@ -366,7 +368,7 @@ def passage_index_database_spec(path: Path) -> DatabaseSpec:
 
 
 def _masked_embedding_texts(
-    connection: sqlite3.Connection, rows: list[sqlite3.Row], masker: SecretMasker, deferred: str
+    connection: sqlite3.Connection, rows: list[sqlite3.Row], masker: SecretMasker
 ) -> list[tuple[str, str]]:
     """Mask before cutting a Message into passages, retaining its original vector keys."""
     result: dict[str, str] = {}
@@ -376,16 +378,13 @@ def _masked_embedding_texts(
         if row["start_offset"] == 0 and len(text) == row["source_length"]:
             result[row["text_hash"]] = masker.mask(text)
             continue
-        # A fork can share a Passage. One actual view of it gives all the windows
-        # from this version of the Message, including windows already embedded.
-        view = connection.execute(
-            "SELECT session_ref FROM passage_views WHERE passage_ref = ? "
-            "AND session_ref NOT IN (SELECT value FROM json_each(?)) LIMIT 1",
-            (row["passage_ref"], deferred),
-        ).fetchone()
-        if view is None:
-            raise DatabaseCorruptError("recall_index: pending Passage has no Session view")
-        key = (view[0], row["message_index"], row["start_message_id"], row["source_length"])
+        # Reconstruct the Message from the same authorized view as the queued window.
+        key = (
+            row["session_ref"],
+            row["message_index"],
+            row["start_message_id"],
+            row["source_length"],
+        )
         split.setdefault(key, []).append(row)
 
     for key, windows in split.items():
@@ -501,7 +500,7 @@ class PassageIndex(PassageCatalog):
     # -- The embedding queue -------------------------------------------------------
 
     async def pending_texts(
-        self, *, limit: int, deferred_refs: tuple[int, ...] = ()
+        self, *, limit: int, selection: CatalogSelection | None = None
     ) -> list[tuple[str, str]]:
         """Return up to *limit* distinct ``(text_hash, text)`` still waiting for a vector.
 
@@ -510,6 +509,11 @@ class PassageIndex(PassageCatalog):
         """
 
         def select(connection: sqlite3.Connection) -> list[tuple[str, str]]:
+            # A new unreadable Session has no ref to exclude. A NULL in
+            # NOT IN would also suppress every healthy Session.
+            deferred_refs = (
+                [ref for ref in selection.deferred_refs if ref is not None] if selection else []
+            )
             deferred = json.dumps(deferred_refs)
             visible = ""
             if deferred_refs:
@@ -538,16 +542,33 @@ class PassageIndex(PassageCatalog):
                     LIMIT :limit
                 )
                 SELECT n.text_hash, p.text, p.start_offset, p.source_length, p.message_index,
-                       p.start_message_id, p.passage_ref FROM next_texts AS n
+                       p.start_message_id, s.session_ref, s.project_id, s.agent_id, s.session_id,
+                       s.generation_id, s.history_revision FROM next_texts AS n
                 JOIN passages AS p ON p.passage_ref = n.passage_ref
+                LEFT JOIN indexed_sessions AS s ON s.session_ref = (
+                    SELECT session_ref FROM passage_views WHERE passage_ref = n.passage_ref
+                    AND session_ref NOT IN (SELECT value FROM json_each(:deferred)) LIMIT 1
+                )
                 ORDER BY n.newest DESC, n.text_hash
                 """,
                 {"limit": limit, "deferred": deferred},
             ).fetchall()
+            for row in rows:
+                if row["session_ref"] is None:
+                    raise DatabaseCorruptError("recall_index: pending Passage has no Session view")
+                # A concurrent search can queue a Session after the initial
+                # stamp read. Refresh again before sending unselected text.
+                if selection is not None and not selection.includes(
+                    row["project_id"],
+                    row["agent_id"],
+                    row["session_id"],
+                    (row["generation_id"], row["history_revision"]),
+                ):
+                    raise _RestartError()
             masker = self._secret_masker()
             if not masker:
                 return [(row["text_hash"], row["text"]) for row in rows]
-            return _masked_embedding_texts(connection, rows, masker, deferred)
+            return _masked_embedding_texts(connection, rows, masker)
 
         return await self.read(select)
 
@@ -744,15 +765,20 @@ class PassageIndex(PassageCatalog):
         candidates: Candidates,
         query: LiteralQuery,
         wanted: int,
-    ) -> tuple[list[tuple[StoredPassage, str, float]], str]:
-        """Read the literal matches and their BM25 corpus in one transaction."""
+    ) -> tuple[list[tuple[StoredPassage, str, float]], str, str]:
+        """Read matches, BM25 revision and missing candidates in one transaction."""
 
         def search(
             connection: sqlite3.Connection,
-        ) -> tuple[list[tuple[StoredPassage, str, float]], str]:
+        ) -> tuple[list[tuple[StoredPassage, str, float]], str, str]:
             revision = connection.execute("SELECT revision FROM passage_rank_revision").fetchone()
-            matches = _matching_passages(connection, request, candidates, query, wanted)
-            return matches, str(revision[0]) if revision else "initial"
+            refs = candidate_refs(connection, candidates)
+            matches = _matching_passages(connection, request, refs, query, wanted)
+            return (
+                matches,
+                str(revision[0]) if revision else "initial",
+                candidates.missing_snapshot(refs),
+            )
 
         return await self.read(search)
 

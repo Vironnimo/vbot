@@ -75,7 +75,7 @@ class _HaltError(Exception):
 
 
 class _RestartError(Exception):
-    """The binding or requested index generation changed during the pass."""
+    """The binding, index generation or Session selection changed during the pass."""
 
 
 def _classify(error: BaseException, *, local: bool = False) -> _Classified:

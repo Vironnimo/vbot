@@ -269,11 +269,25 @@ class CatalogPlan:
     project: str
     pruned: tuple[tuple[str, SessionVersion], ...]
     changes: tuple[SessionPassages, ...]
-    deferred_refs: tuple[int, ...] = ()
+    # A newly discovered Session has no catalog reference yet. It still
+    # prevents a pass from recording completion until the read succeeds.
+    deferred_refs: tuple[int | None, ...] = ()
 
     @property
     def is_empty(self) -> bool:
         return not self.pruned and not self.changes
+
+
+@dataclass(frozen=True)
+class CatalogSelection:
+    """Canonical versions selected for one indexing pass and any deferred reads."""
+
+    scopes: Mapping[tuple[str | None, str], RecallScope]
+    deferred_refs: tuple[int | None, ...]
+
+    def includes(self, project: str, agent: str, session: str, version: SessionVersion) -> bool:
+        scope = self.scopes.get((project or None, agent))
+        return scope is not None and scope.candidates.get(session) == version
 
 
 class SourceReadError(Exception):
@@ -377,7 +391,7 @@ def plan_refresh(
     """
     pruned = {session_id for session_id in stamps if session_id not in scope.live_session_ids}
     changes: list[SessionPassages] = []
-    deferred: list[int] = []
+    deferred: list[int | None] = []
     for session_id, version in sorted(scope.candidates.items()):
         stamp = stamps.get(session_id)
         previous = None if stamp is None else stamp.version
@@ -401,8 +415,7 @@ def plan_refresh(
         except SessionStoreCorruptError:
             # This Session's stored rows failed to decode. Keep its old stamp
             # for a later repair. Its old texts cannot supply new embeddings.
-            if stamp is not None:
-                deferred.append(stamp.session_ref)
+            deferred.append(stamp.session_ref if stamp is not None else None)
             if unreadable.started(address):
                 _LOGGER.warning(
                     "Skipped unreadable Session during Recall indexing (agent=%s session=%s)",
@@ -422,8 +435,8 @@ def plan_refresh(
             and (batch.cursor.generation_id, batch.cursor.history_revision) == version
         ):
             changes.append(_session_passages(session_id, previous, batch, incremental=incremental))
-        elif stamp is not None:
-            deferred.append(stamp.session_ref)
+        else:
+            deferred.append(stamp.session_ref if stamp is not None else None)
         # Don't hold two Sessions' full histories while loading the next batch.
         del batch
     if recheck_live and pruned:
@@ -721,6 +734,17 @@ class Candidates:
     creation_orders: Mapping[str, int]
     versions: Mapping[str, SessionVersion]
 
+    def missing_snapshot(self, refs: Mapping[int, tuple[str, int]]) -> str:
+        """Bind a partial ranking to the exact Sessions it could not search.
+
+        A later repair can make a Session searchable without changing its
+        canonical revision, the vector pin, queue size or shared FTS corpus.
+        """
+        if len(refs) == len(self.versions):
+            return ""
+        missing = self.versions.keys() - {session_id for session_id, _ in refs.values()}
+        return text_hash(json.dumps(sorted(missing)))
+
     @classmethod
     def of(cls, agent_id: str, project_id: str | None, scope: RecallScope) -> Candidates:
         return cls(
@@ -879,7 +903,7 @@ class PassageCatalog:
         select_scopes: Callable[[], Mapping[tuple[str | None, str], RecallScope]],
         *,
         proceed: Callable[[], bool] | None = None,
-    ) -> tuple[int, ...]:
+    ) -> CatalogSelection:
         """Bring the whole catalog in line with *scopes*, keyed ``(project_id, agent_id)``.
 
         *select_scopes* reads every scope whose Sessions the catalog keeps,
@@ -887,8 +911,8 @@ class PassageCatalog:
         further read; each other scope is refreshed as by
         :meth:`refresh`. Indexed scopes missing from *scopes* are then evicted
         in one transaction. Between scopes, a false *proceed* stops the
-        refresh before the eviction. Return stale Session references to exclude
-        from the embedding queue for this pass.
+        refresh before the eviction. Keep the selected versions for checking
+        queued texts and the references of Sessions deferred during refresh.
         """
         stamps = await self._stamps(sessions.history_id, read_all_stamps)
         # Stamps added after selection must never be used to prune against it.
@@ -896,16 +920,16 @@ class PassageCatalog:
             scopes = await sessions.run_async(select_scopes)
         except Exception as error:
             raise SourceReadError(error) from error
-        deferred: list[int] = []
+        deferred: list[int | None] = []
         for (project_id, agent_id), scope in scopes.items():
             if proceed is not None and not proceed():
-                return tuple(deferred)
+                return CatalogSelection(scopes, tuple(deferred))
             indexed = stamps.pop((stored_scope(project_id), agent_id), {})
             deferred.extend(
                 await self._refresh_scope(sessions, agent_id, project_id, scope, indexed)
             )
         if not stamps or (proceed is not None and not proceed()):
-            return tuple(deferred)
+            return CatalogSelection(scopes, tuple(deferred))
         evicted = [
             CatalogPlan(
                 agent_id,
@@ -916,7 +940,7 @@ class PassageCatalog:
             for (project, agent_id), indexed in sorted(stamps.items())
         ]
         await self.write(lambda connection: [apply_plan(connection, plan) for plan in evicted])
-        return tuple(deferred)
+        return CatalogSelection(scopes, tuple(deferred))
 
     async def _stamps[T](self, history_id: str, select: Callable[[sqlite3.Connection], T]) -> T:
         """Read stamps with *select* once they follow the Session history *history_id*.
@@ -942,7 +966,7 @@ class PassageCatalog:
         stamps: Mapping[str, SessionStamp],
         *,
         recheck_live: bool = False,
-    ) -> tuple[int, ...]:
+    ) -> tuple[int | None, ...]:
         """Reread the changed candidates of one scope and write the plan."""
         if is_current(scope, stamps):
             return ()

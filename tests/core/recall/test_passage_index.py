@@ -1152,7 +1152,7 @@ async def test_literal_index_repair_keeps_existing_vectors(tmp_path: Path, repai
     query = request("STRASSE AI")
     literal = passage_index_module.literal_query(query)
     assert literal is not None
-    _, before = await index.literal_search(query, _candidates("one"), literal, 5)
+    _, before, _ = await index.literal_search(query, _candidates("one"), literal, 5)
     path = index.path
     index.close()
     with closing(connect_store(path)) as connection, connection:
@@ -1175,16 +1175,16 @@ async def test_literal_index_repair_keeps_existing_vectors(tmp_path: Path, repai
             connection.execute("ALTER TABLE passages DROP COLUMN ends_inside_word")
     reopened = PassageIndex(tmp_path)
     try:
-        rows, after = await reopened.literal_search(query, _candidates("one"), literal, 5)
+        rows, after, _ = await reopened.literal_search(query, _candidates("one"), literal, 5)
         assert after not in {before, "initial"}
         assert [(item.text, session) for item, session, _ in rows] == [(text, "one")]
         assert await _nearest(reopened, VECTORS["alpha"], _candidates("one")) == [("one", text)]
         assert await reopened.pending_texts(limit=1) == []
         # Both triggers must advance the corpus revision again on future writes.
         await _apply(reopened, _change("other", [_passage("beta")]))
-        _, inserted = await reopened.literal_search(query, _candidates("one"), literal, 5)
+        _, inserted, _ = await reopened.literal_search(query, _candidates("one"), literal, 5)
         await _apply(reopened, pruned=["other"])
-        _, deleted = await reopened.literal_search(query, _candidates("one"), literal, 5)
+        _, deleted, _ = await reopened.literal_search(query, _candidates("one"), literal, 5)
         assert len({after, inserted, deleted}) == 3
     finally:
         reopened.close()

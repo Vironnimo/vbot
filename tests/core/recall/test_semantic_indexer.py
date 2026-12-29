@@ -642,24 +642,43 @@ async def test_pass_indexes_recall_visible_sessions_rereads_changed_ones_and_evi
     assert (await indexer.status()).indexed == 2
 
 
-async def test_pass_preserves_scopes_indexed_while_it_reads_catalog_stamps(
-    index: PassageIndex, sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("withdrawn", [False, True])
+async def test_pass_checks_scopes_indexed_while_it_reads_catalog_stamps(
+    index: PassageIndex,
+    sessions: ChatSessionManager,
+    monkeypatch: pytest.MonkeyPatch,
+    withdrawn: bool,
 ) -> None:
-    indexer = _indexer(index, sessions, _Embeddings())
+    embeddings = _Embeddings()
+    indexer = _indexer(index, sessions, embeddings)
     read_stamps = index._stamps
 
-    async def add_scope_before_stamps(*args: Any) -> Any:
+    async def concurrent_search(*args: Any) -> Any:
         monkeypatch.setattr(index, "_stamps", read_stamps)
+        if withdrawn:
+            before = await read_stamps(*args)
         recent = sessions.create("writer", session_id="recent")
         recent.append(ChatMessage.user("recent document"))
         scope = (await sessions.run_async(_index_scopes, sessions))[(None, "writer")]
         await index.refresh(sessions, "writer", None, scope)
+        if withdrawn:
+            # The search inserted a stamp the pass never saw. Its Session is
+            # gone before the pass selects which documents it may embed.
+            sessions.delete(recent.address)
+            return before
         return await read_stamps(*args)
 
-    monkeypatch.setattr(index, "_stamps", add_scope_before_stamps)
+    monkeypatch.setattr(index, "_stamps", concurrent_search)
 
     await indexer.run_pass()
 
+    if withdrawn:
+        assert not embeddings.document_inputs
+        assert (await indexer.status()).last_completed_at is None
+        await indexer.run_pass()
+        assert not embeddings.document_inputs
+        assert await index.indexed_scopes() == set()
+        return
     assert await index.indexed_scopes() == {(None, "writer")}
     assert (await indexer.status()).indexed == 1
 

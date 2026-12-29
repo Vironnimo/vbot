@@ -55,7 +55,7 @@ from core.recall._index_failures import (
     _RestartError,
 )
 from core.recall._index_status import RATE_MIN_SECONDS, IndexState, IndexStatus, index_status
-from core.recall._passage_catalog import SourceReadError
+from core.recall._passage_catalog import CatalogSelection, SourceReadError
 from core.recall.canonical import RecallScope
 from core.recall.passage_index import (
     IndexCounts,
@@ -411,10 +411,10 @@ class SemanticIndexer:
             raise _HaltError(_classify(error or EmbeddingConfigurationError("unusable binding")))
         binding = VectorHeader.for_space(identity)
         batch_size = await TASK_BINDING_WORKERS.run(self._document_batch_size)
-        deferred_refs = await self._refresh_catalog(revision)
+        selection = await self._refresh_catalog(revision)
         try:
             await self._drain(
-                binding, batch_size, _PassTotals(revision, local=identity.local), deferred_refs
+                binding, batch_size, _PassTotals(revision, local=identity.local), selection
             )
         finally:
             self._pace_started = None
@@ -425,7 +425,7 @@ class SemanticIndexer:
         preferred = self._embeddings.document_batch_size() if self._embeddings else None
         return min(self._batch_size, preferred) if preferred else self._batch_size
 
-    async def _refresh_catalog(self, revision: int) -> tuple[int, ...]:
+    async def _refresh_catalog(self, revision: int) -> CatalogSelection:
         """Bring every live scope's Recall-visible Sessions into the catalog.
 
         One Session read lists them all and one stamp read compares them with
@@ -433,7 +433,7 @@ class SemanticIndexer:
         """
         sessions = self._sessions
 
-        async def refresh() -> tuple[int, ...]:
+        async def refresh() -> CatalogSelection:
             try:
                 return await self._index.refresh_scopes(
                     sessions,
@@ -456,7 +456,7 @@ class SemanticIndexer:
         binding: VectorHeader,
         batch_size: int,
         totals: _PassTotals,
-        deferred_refs: tuple[int, ...],
+        selection: CatalogSelection,
     ) -> None:
         started_at = self._monotonic()
         started = False
@@ -476,7 +476,7 @@ class SemanticIndexer:
                     limit = min(limit, hint.limit)
                 else:
                     self._batch_hint = None
-            batch = await self._index.pending_texts(limit=limit, deferred_refs=deferred_refs)
+            batch = await self._index.pending_texts(limit=limit, selection=selection)
             self._require_current_pass(totals.revision)
             if not batch:
                 break
@@ -521,7 +521,10 @@ class SemanticIndexer:
         self._state = "idle"
         if not self._enabled or self._closed:
             return
-        if not deferred_refs and (started or not self._completed_once):
+        if selection.deferred_refs:
+            # Recovery can reuse all vectors, leaving no new batch to start.
+            self._completed_once = False
+        elif started or not self._completed_once:
             async with self._rebuild_lock:
                 self._require_current_pass(totals.revision)
                 await self._index.mark_completed(self._clock())

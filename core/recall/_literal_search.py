@@ -44,7 +44,7 @@ class PreparedLiteralSearch:
         request = self._request
         candidates = Candidates.of(request.agent_id, request.project_id, self._scope)
         try:
-            matches, revision = await self._index.literal_search(
+            matches, revision, missing = await self._index.literal_search(
                 request, candidates, query, offset + limit + 1
             )
         except Exception as error:
@@ -54,13 +54,15 @@ class PreparedLiteralSearch:
             _literal_hit(passage, session_id, candidates.versions[session_id][0], rank)
             for passage, session_id, rank in matches[offset : offset + limit]
         )
+        snapshot_id = f"{self._scope.snapshot_id}.{revision}"
         return RecallSearchPage(
             hits=hits,
             result_type="passage",
             ranking=query.ranking,
-            snapshot_id=f"{self._scope.snapshot_id}.{revision}",
+            snapshot_id=f"{snapshot_id}.{missing}" if missing else snapshot_id,
             has_more=len(matches) > offset + limit,
             total_candidate_sessions=len(self._scope.candidates),
+            degraded=bool(missing),
         )
 
 

@@ -24,6 +24,10 @@ The continuation includes the search method and any ranking revision in
 addition to the generation-aware selection. A switch between FTS and a
 scan requires a fresh search.
 
+## Passage coverage
+
+Vector, Hybrid and keyword fallback rankings check each candidate's generation and history revision in the same read as the hits. If any candidate is missing or stale, return the usable hits with the Tool's general reduced-coverage warning. Include the missing Session ids as a digest in the continuation. Repair can change attribution for an already indexed fork without changing the canonical revisions, FTS corpus or vector queue.
+
 ## `vector`
 
 Semantic top-K Passages by cosine distance over the Passage index, without literal revalidation, per-session collapsing or universal cutoffs. When preparation or ranking returns `semantic_unavailable`, public `search_page` instead refreshes and searches the literal Passage catalog, retaining the existing vector space. The page is degraded with `LITERAL_ONLY_REASON`; `literal:`-prefixed snapshots bind keyword continuations to their source snapshot and keep them on keyword ranking after recovery. Switching from a semantic cursor to keyword ranking is refused as stale. `prepare_search` itself remains semantic-only so Hybrid never fuses keyword results twice. Both use `PreparedLiteralSearch` in `_literal_search.py`. The scope partition, the candidate filter (`rowid IN` the Passages the request's candidates show) and time filters execute inside the vec0 KNN before top-K, so ineligible Passages cannot starve eligible ones; each hit is then attributed to one Session (`recall/passage-index.md` -> Passage Catalog). A ranking cut at `KNN_MAX_K` still reports `has_more` on a page that reaches its end.
