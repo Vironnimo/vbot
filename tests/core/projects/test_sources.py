@@ -425,6 +425,17 @@ _DRIVE_DATA = "C:/data/**" if sys.platform == "win32" else "/c/data/**"
         ),
         pytest.param(
             {
+                ".codex/agents/reviewer.toml": 'name = "reviewer"\ndefault_permissions = "team"\n'
+                '[permissions.team]\nextends = ":danger-full-access"\n'
+                '[permissions.team.filesystem]\n"/private" = "deny"\n'
+            },
+            "codex",
+            {"deny": ["Read(/private)"]},
+            set(),
+            id="codex-full-access-parent-with-deny",
+        ),
+        pytest.param(
+            {
                 ".codex/agents/reviewer.toml": 'name = "reviewer"\n'
                 'sandbox_mode = "danger-full-access"\n'
             },

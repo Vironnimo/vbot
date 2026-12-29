@@ -274,10 +274,8 @@ def _permission_profile(draft: RuleDraft, name: object, profiles: object) -> Non
     chain: list[dict[str, Any]] = []
     seen: set[str] = set()
     current: str | None = name
-    while current is not None and current not in {":read-only", ":workspace", "read-only"}:
-        if current == ":danger-full-access":
-            draft.report("default_permissions", "translated", "Full access: no Permission Rules.")
-            return
+    builtins = {":read-only", ":workspace", "read-only", ":danger-full-access"}
+    while current is not None and current not in builtins:
         profile = profiles.get(current)
         if current in seen or not isinstance(profile, dict):
             raise reading.SourceError(f"Unknown or cyclic permission profile {current}.")
@@ -287,15 +285,20 @@ def _permission_profile(draft: RuleDraft, name: object, profiles: object) -> Non
         if parent is not None and not isinstance(parent, str):
             raise reading.SourceError("extends must name a permission profile.")
         current = parent
-    # A profile without a built-in parent writes only where its entries say.
-    base = "work_area" if current == ":workspace" else "scratch"
-    draft.narrow(
-        "write",
-        base,
-        "default_permissions",
-        f"Writes are limited to {'the Work Area' if base == 'work_area' else 'the Scratch Area'} "
-        f"and the profile's write entries (write: {base}).",
-    )
+    if current == ":danger-full-access":
+        draft.report(
+            "default_permissions", "translated", "The base profile adds no Permission Rules."
+        )
+    else:
+        # A profile without a built-in parent writes only where its entries say.
+        base = "work_area" if current == ":workspace" else "scratch"
+        area = "Work Area" if base == "work_area" else "Scratch Area"
+        draft.narrow(
+            "write",
+            base,
+            "default_permissions",
+            f"Writes are limited to the {area} and the profile's write entries (write: {base}).",
+        )
     for profile in chain:
         for key in profile:
             if key not in {"description", "extends", "filesystem"}:
