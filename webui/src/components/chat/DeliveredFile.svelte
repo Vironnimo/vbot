@@ -2,7 +2,7 @@
   import { getContext } from 'svelte';
   import { showInExplorer } from '$lib/desktopBridge.js';
   import { t } from '$lib/i18n.js';
-  import { imagePreviewUrl } from '$lib/mediaUrls.js';
+  import { imagePreviewUrl, fileLocationSuffix } from '$lib/mediaUrls.js';
   import { mountHold } from '$lib/mountHold.js';
   import { tooltip } from '$lib/tooltip.js';
   import AudioPlayer from '../ui/AudioPlayer.svelte';
@@ -39,7 +39,7 @@
       /^[a-z]:\\/i.test(path) &&
       desktopCapabilities?.()?.showInExplorer === true,
   );
-  const suffix = $derived(file.line ? '#L' + file.line : '');
+  const suffix = $derived(fileLocationSuffix(file));
   const name = $derived(file.filename + suffix);
   const status = $derived(
     file.attachment
@@ -149,8 +149,10 @@
     copy('name', t('chat.fileLink.copyName'), file.filename);
     if (path) {
       copy('path', t('files.copyPath'), path, true);
-      if (suffix)
+      if (file.line)
         copy('line', t('chat.fileLink.copyLine'), path + suffix, true);
+      if (file.heading)
+        copy('heading', t('chat.fileLink.copyHeading'), path + suffix, true);
     }
     menu = {
       ...contextMenuAnchor(event),
@@ -232,7 +234,8 @@
         rel="noopener noreferrer"
         data-delivered-file
         use:tooltip={hint}
-        onclick={activate}>{label && label !== file.filename ? label : name}</a
+        onclick={activate}
+        >{label && (file.heading || label !== file.filename) ? label : name}</a
       >
       {#if card || player}
         <span class="detail">
@@ -266,7 +269,11 @@
       onClick={showMenu}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="4" />
+        {#if card || player}
+          <path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="4" />
+        {:else}
+          <path d="m6 9 6 6 6-6" stroke-width="2.2" />
+        {/if}
       </svg>
     </Button>
   </span>
@@ -377,9 +384,14 @@
     margin-left: 0.15em;
   }
   @media (hover: hover) and (pointer: fine) {
-    .file-link:not(.card):not(:hover):not(:focus-within)
-      :global(.file-menu[aria-expanded='false']) {
-      opacity: 0;
+    .file-link:not(.card) :global(.file-menu) {
+      margin-left: 0;
+      width: 1em;
+      min-width: 0;
+      vertical-align: -0.3em;
+    }
+    .file-link:not(.card) svg {
+      width: 1em;
     }
   }
   svg {

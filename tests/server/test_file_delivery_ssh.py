@@ -81,15 +81,13 @@ def test_ssh_markers_require_full_access_and_the_admitted_directory(
             )
         assert refs and [ref.error for ref in refs] == ["unavailable", "unavailable"]
     assert not remote.connections
-    assert (
-        resolve_assistant_file_references(
-            "file:report.txt",
-            cwd=tmp_path,
-            permissions=PermissionBoundary.UNRESTRICTED,
-            ssh_directory=_DIRECTORY,
-        )
-        is None
+    refs = resolve_assistant_file_references(
+        "file:report.txt",
+        cwd=tmp_path,
+        permissions=PermissionBoundary.UNRESTRICTED,
+        ssh_directory=_DIRECTORY,
     )
+    assert refs and refs[0].path == "report.txt" and refs[0].error == "unavailable"
 
 
 @pytest.mark.parametrize("failure", ["connect", "read", "copy", "close"])
@@ -144,12 +142,13 @@ def test_remote_copy_is_bounded_and_only_live_references_retain_the_ssh_target(
             "archive": b"too large",
             "out/report.txt:hidden": b"other",
             "main.rs": b"test",
+            "results.md": b"# Overview",
         }
     )
     store = AttachmentStore(tmp_path, max_size_bytes=5)
     content = (
         r"file:C:\repo\out\report.txt. attach:out/report.txt attach:archive "
-        "file:out/report.txt:hidden file:main.rs#L42"
+        "file:out/report.txt:hidden file:main.rs#L42 file:results.md#overview"
     )
     refs = resolve_assistant_file_references(
         content,
@@ -159,7 +158,9 @@ def test_remote_copy_is_bounded_and_only_live_references_retain_the_ssh_target(
         ssh_directory=directory,
     )
     assert refs
-    live, saved, oversized, code = refs
+    live, saved, oversized, blocked, code, section = refs
+    assert blocked.error == "unavailable" and blocked.ssh_directory is None
+    assert section.path == "/C:/repo/results.md" and section.heading == "overview"
     assert live.path == "/C:/repo/out/report.txt" and live.ssh_directory == directory.to_dict()
     assert saved.ssh_directory is None and saved.attachment_id
     assert oversized.path == "/C:/repo/archive" and oversized.ssh_directory == directory.to_dict()
@@ -169,7 +170,8 @@ def test_remote_copy_is_bounded_and_only_live_references_retain_the_ssh_target(
     projected = delivery.project_message(
         {"role": "assistant", "content": content, "output_files": [ref.to_dict() for ref in refs]}
     )
-    original, copy, archive, code_link = projected["file_links"]
+    original, copy, archive, code_link, section_link = projected["file_links"]
+    assert section_link["remote"] and section_link["heading"] == section.heading
     assert code_link["kind"] == "text" and code_link["line"] == code.line == 42
     assert original["remote"] and original["path"] == live.path
     assert archive["remote"] and archive["path"] == oversized.path

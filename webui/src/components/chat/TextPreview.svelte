@@ -1,6 +1,8 @@
 <script>
   import { readTextPreview } from '$lib/api.js';
   import { t } from '$lib/i18n.js';
+  import { markdownHeadingLine } from '$lib/markdown.js';
+  import { fileLocationSuffix } from '$lib/mediaUrls.js';
   import { tooltip } from '$lib/tooltip.js';
   import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
@@ -14,19 +16,23 @@
 
   // Keep the number of DOM nodes bounded even in a file of blank lines.
   const MAX_LINES = 2000;
-  function pageFor({ text, truncated }, line) {
+  function pageFor({ text, truncated }, line, heading) {
+    const target = heading
+      ? markdownHeadingLine(text, heading, truncated)
+      : line;
     const lines = text.split(/\r\n?|\n/);
     if (lines.at(-1) === '') lines.pop();
-    const missing = line > lines.length;
+    const missing = heading ? !target : target > lines.length;
     const start =
-      line && !missing
+      target && !missing
         ? Math.max(
             0,
-            Math.min(line - 1 - MAX_LINES / 2, lines.length - MAX_LINES),
+            Math.min(target - 1 - MAX_LINES / 2, lines.length - MAX_LINES),
           )
         : 0;
     return {
       start,
+      target,
       lines: lines.slice(start, start + MAX_LINES),
       missing,
       truncated: truncated || lines.length > MAX_LINES,
@@ -35,13 +41,13 @@
 
   $effect(() => {
     reload;
-    const { url, line } = file;
+    const { url, line, heading } = file;
     const controller = new AbortController();
     page = null;
     failed = false;
     readTextPreview(url, { signal: controller.signal }).then(
       (data) => {
-        if (!controller.signal.aborted) page = pageFor(data, line);
+        if (!controller.signal.aborted) page = pageFor(data, line, heading);
       },
       () => {
         if (!controller.signal.aborted) failed = true;
@@ -71,7 +77,7 @@
         selectable: true,
       }}
     >
-      {file.filename}{file.line ? '#L' + file.line : ''}
+      {file.filename}{fileLocationSuffix(file)}
     </span>
     <Button
       variant="tertiary"
@@ -129,7 +135,9 @@
   {:else}
     {#if page.missing}
       <Banner variant="warn" role="status" class="text-preview__feedback">
-        {t('preview.textMissingLine', { line: file.line })}
+        {file.heading
+          ? t('preview.textMissingHeading', { heading: file.heading })
+          : t('preview.textMissingLine', { line: file.line })}
       </Banner>
     {:else if page.truncated}
       <Banner role="status" class="text-preview__feedback">
@@ -149,7 +157,7 @@
           {@const number = page.start + index + 1}
           <div
             class="text-preview__line"
-            aria-current={number === file.line ? 'location' : undefined}
+            aria-current={number === page.target ? 'location' : undefined}
             data-line={number}
           >
             {text}

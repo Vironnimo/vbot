@@ -1,8 +1,37 @@
 import { mount, unmount } from 'svelte';
 import DeliveredFile from './DeliveredFile.svelte';
+import UnavailableFile from './UnavailableFile.svelte';
 import { prepareMarkdownLinks, installMarkdownLinks } from './markdownLinks.js';
 import { tooltip } from '$lib/tooltip.js';
 import CopyButton from '../ui/CopyButton.svelte';
+
+// Reserved local fragments in Assistant Markdown only describe an inert
+// placeholder. Keep them out of signed previews and ordinary user Markdown.
+const missingFiles = new Map([
+  ['#vbot:file-unavailable', { kind: 'file', error: 'unavailable' }],
+  ['#vbot:image-unavailable', { kind: 'image', error: 'unavailable' }],
+  ['#vbot:file-too-large', { kind: 'file', error: 'too_large' }],
+]);
+
+// A paragraph may contain several lines separated by Markdown hard breaks.
+// A missing image belongs in a card only when its line contains no prose.
+function aloneOnLine(node) {
+  do {
+    for (const direction of ['previousSibling', 'nextSibling']) {
+      for (
+        let sibling = node[direction];
+        sibling;
+        sibling = sibling[direction]
+      ) {
+        if (sibling.localName === 'br') break;
+        if (sibling.nodeType !== Node.TEXT_NODE || sibling.textContent.trim())
+          return false;
+      }
+    }
+    node = node.parentElement;
+  } while (node?.matches('strong, em, s'));
+  return true;
+}
 
 // Reconcile only Markdown-owned nodes. The source tree stays separate from
 // the displayed tree: CopyButtons, file actions and tooltips decorate the
@@ -15,6 +44,7 @@ function createMarkdownDom(target) {
   let previousDocument;
   let previousReferences;
   let previousFileLinks;
+  let showPlaceholders;
   let files;
   const sourceByNode = new WeakMap();
 
@@ -26,19 +56,24 @@ function createMarkdownDom(target) {
     files = prepareMarkdownLinks(template.content, fileLinks ?? []);
     // Only the inert template sees Markdown href/src values. DeliveredFile
     // owns the preview transfer, playback, focus and controls as one unit.
-    if (files.size) {
+    if (files.size || showPlaceholders) {
       for (const node of template.content.querySelectorAll(
         'a[href], img[src]',
       )) {
         const image = node.localName === 'img';
         const url = node.getAttribute(image ? 'src' : 'href');
-        const file = files.get(url);
+        const file =
+          files.get(url) ?? (showPlaceholders && missingFiles.get(url));
         if (!file || !template.content.contains(node)) continue;
         const slot = template.ownerDocument.createElement('span');
         slot.dataset.delivery = url;
         slot.dataset.label = image ? node.alt : node.textContent.trim();
         const target = node.closest('a') ?? node;
-        if (image || target.parentElement?.childNodes.length === 1)
+        if (
+          file.error
+            ? aloneOnLine(target)
+            : image || target.parentElement?.childNodes.length === 1
+        )
           slot.dataset.card = '';
         target.replaceWith(slot);
       }
@@ -113,12 +148,17 @@ function createMarkdownDom(target) {
   }
 
   return {
-    fileFor: (slot) => files.get(slot.dataset.delivery),
+    fileFor: (slot) =>
+      files.get(slot.dataset.delivery) ??
+      missingFiles.get(slot.dataset.delivery),
     sourceAttribute: (node, name) => sourceByNode.get(node)?.getAttribute(name),
-    update(rendered, references, fileLinks) {
+    update(rendered, references, fileLinks, placeholders) {
       const sameProjection =
-        references === previousReferences && fileLinks === previousFileLinks;
+        references === previousReferences &&
+        fileLinks === previousFileLinks &&
+        placeholders === showPlaceholders;
       if (rendered === previousDocument && sameProjection) return [];
+      showPlaceholders = placeholders;
       const nextPrefix = rendered.prefix ?? null;
       const reuse =
         sameProjection &&
@@ -209,6 +249,7 @@ export function renderMarkdownDom(target, options) {
       options.document,
       currentReferences,
       options.fileLinks,
+      options.placeholders,
     );
     // A locale or file-link mode change also refreshes the stable controls.
     const roots =
@@ -253,7 +294,7 @@ export function renderMarkdownDom(target, options) {
       wanted.set(slot, {
         signature: JSON.stringify([file, label, card]),
         mount() {
-          const widget = mount(DeliveredFile, {
+          const widget = mount(file.error ? UnavailableFile : DeliveredFile, {
             target: slot,
             context: options.context,
             props: { file, label, card },

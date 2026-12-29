@@ -596,6 +596,9 @@ class FileDelivery:
         if link["kind"] == "text" and (line := reference.get("line")):
             link["line"] = line
             link["url"] += f"#L{line}"
+        elif link["kind"] == "text" and (heading := reference.get("heading")):
+            link["heading"] = heading
+            link["url"] += "#" + quote(heading, safe="")
         return link
 
     def resolve_token(self, token: str) -> DeliveredFile | None:

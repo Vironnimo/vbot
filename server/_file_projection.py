@@ -43,10 +43,10 @@ def project_links(
         return projected
 
     lines = content.splitlines(keepends=True)
-    copy_lines = lines.copy()
     links: list[JsonObject] = []
     replacements_by_line: dict[int, list[tuple[int, int, str]]] = {}
     copies_by_line: dict[int, list[tuple[int, int, str]]] = {}
+    placeholders: dict[tuple[int, int], str] = {}
     for reference in references:
         if not isinstance(reference, dict):
             continue
@@ -72,30 +72,53 @@ def project_links(
             # A saved copy keeps its original location private even if its
             # blob is gone. Failed markers have only the attempted spelling
             # or an authorized original. Neither grants a new file here.
-            name = (
-                PurePosixPath(path_value.replace("\\", "/")).name
-                if "attachment_id" in reference
-                else path_value
-            )
-            reason = (
-                "file too large" if reference.get("error") == "too_large" else "file unavailable"
-            )
-            plain = f"{name} ({reason})"
+            name = PurePosixPath(path_value.replace("\\", "/")).name
+            label = reference.get("label") or name or path_value
+            original = name if "attachment_id" in reference else path_value
+            too_large = reference.get("error") == "too_large"
+            reason = "file too large" if too_large else "file unavailable"
+            plain = f"{reference.get('label') or original} ({reason})"
+            # Plain Markdown readers need a readable failure. Only the WebUI
+            # uses the local fragment to place an inert, localized control.
             markdown = _escape_markdown_label(plain)
+            image = lines[line_index].startswith("![", start_index) or (
+                mimetypes.guess_file_type(name)[0] in CHAT_IMAGE_MEDIA_TYPES
+            )
+            status = "image-unavailable" if image else "file-unavailable"
+            if too_large:
+                status = "file-too-large"
+            placeholders[line_index, start_index] = (
+                f"[{_escape_markdown_label(label)}](#vbot:{status})"
+            )
         else:
             links.append(link)
             plain = link.get("label") or link["filename"]
-            if "line" in link and not link.get("label"):
-                plain += f"#L{link['line']}"
+            if not link.get("label"):
+                if "line" in link:
+                    plain += f"#L{link['line']}"
+                elif "heading" in link:
+                    plain += f"#{link['heading']}"
             markdown = _file_markdown(link, plain)
         replacements_by_line.setdefault(line_index, []).append((start_index, end_index, markdown))
         copies_by_line.setdefault(line_index, []).append((start_index, end_index, plain))
+    copy_lines = lines.copy()
+    display_lines = lines.copy() if placeholders else None
     for line_index, replacements in replacements_by_line.items():
+        if display_lines is not None:
+            display_lines[line_index] = _apply_line_replacements(
+                lines[line_index],
+                [
+                    (start, end, placeholders.get((line_index, start), text))
+                    for start, end, text in replacements
+                ],
+            )
         lines[line_index] = _apply_line_replacements(lines[line_index], replacements)
         copy_lines[line_index] = _apply_line_replacements(
             copy_lines[line_index], copies_by_line[line_index]
         )
     projected["content"] = "".join(lines)
+    if display_lines is not None:
+        projected["file_markup"] = "".join(display_lines)
     if links:
         projected["file_links"] = links
     if copies_by_line:

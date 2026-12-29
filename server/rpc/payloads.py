@@ -12,6 +12,7 @@ from typing import Any, cast
 
 from core.chat import ChatMessage
 from core.chat.model_resolution import resolve_agent_context_window
+from core.chat.output_files import history_file_references
 from core.compaction import effective_compaction_policy
 from core.models.models import Model
 from core.permissions import PermissionRules, permission_rules_to_dict
@@ -118,10 +119,19 @@ def _queued_response(item: QueuedRunItem, session_id: str) -> JsonObject:
     }
 
 
+def _history_record(message: ChatMessage) -> JsonObject:
+    record = message.to_dict()
+    if message.role == "assistant" and isinstance(message.content, str):
+        files = history_file_references(message.content, message.output_files or [])
+        if files and files is not message.output_files:
+            record["output_files"] = [file.to_dict() for file in files]
+    return record
+
+
 def _visible_message(message: ChatMessage, *, file_delivery: Any | None = None) -> JsonObject:
     return cast(
         JsonObject,
-        remove_opaque_provider_metadata(message.to_dict(), file_delivery=file_delivery),
+        remove_opaque_provider_metadata(_history_record(message), file_delivery=file_delivery),
     )
 
 
@@ -190,7 +200,7 @@ def windowed_history_message(
         # These fields stay attached to their Message or Tool display through
         # the semantic fold. Sign only the rows the window will deliver.
         if message.role == "assistant" and message.output_files:
-            record = message.to_dict()
+            record = _history_record(message)
             references = record.pop("output_files")
             return {
                 **remove_opaque_provider_metadata(record, file_delivery=file_delivery),

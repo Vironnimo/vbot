@@ -35,7 +35,7 @@ Read helpers that reconstruct Messages or decode JSON columns (summaries, tempor
 
 The Session codec transfers its decoded JSON fields directly to the Message decoder. The decoder checks every present field and validates the resulting Message against its role on every read, including older generations.
 
-`assistant_output_files.details_json` holds optional display and source fields (label, target line, SSH directory, saved attachment id or error). A live local file keeps its path in the legacy `path` column. Other references keep the source path in the JSON and put `/` in that column so older readers cannot serve the source as a local file. The attachment index records saved ids along with the entry, including when rebuilding from stored rows.
+`assistant_output_files.details_json` holds optional display and source fields (label, target line or Markdown heading, SSH directory, saved attachment id or error). A live local file keeps its path in the legacy `path` column. Other references keep the source path in the JSON and put `/` in that column so older readers cannot serve the source as a local file. The attachment index records saved ids along with the entry, including when rebuilding from stored rows.
 
 ## Session database space
 

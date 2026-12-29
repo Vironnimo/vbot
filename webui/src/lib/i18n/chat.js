@@ -1072,6 +1072,8 @@ export default Object.freeze({
   'preview.textUnavailable': 'Could not open this file as text.',
   'preview.textMissingLine':
     'Line {line} is outside this preview. Download the file to check the original.',
+  'preview.textMissingHeading':
+    'Could not find the section “#{heading}” in this preview. Showing the start of the file.',
   'preview.textPartial':
     'Showing part of this file. Download it to read the full text.',
   'preview.textEmpty': 'This file is empty.',
@@ -1087,11 +1089,14 @@ export default Object.freeze({
   'chat.fileLink.actionsHint': 'Right-click or Shift+F10 for file actions.',
   'chat.fileLink.attachment': 'Attachment',
   'chat.fileLink.live': 'Current file',
+  'chat.fileLink.unavailable': 'File not available',
+  'chat.fileLink.tooLarge': 'File too large to attach',
   'chat.fileLink.remote': 'Remote file (SSH)',
   'chat.fileLink.showInExplorer': 'Show in File Explorer',
   'chat.fileLink.explorerFailed': 'Could not show the file in File Explorer',
   'chat.fileLink.copyName': 'Copy file name',
   'chat.fileLink.copyLine': 'Copy file path with line',
+  'chat.fileLink.copyHeading': 'Copy file path with heading',
   'chat.fileLink.copySelection': 'Copy selected text',
   'chat.fileLink.copyFailed': 'Could not copy to the clipboard',
   'chat.fileLink.download': 'Download {filename}',

@@ -602,10 +602,11 @@
           >
             <MarkdownContent
               contentId={child.id}
-              source={child.content ?? ''}
+              source={child.file_markup ?? child.content ?? ''}
               streaming={working}
               caret={working}
               fileLinks={child.file_links}
+              placeholders={Boolean(child.file_markup)}
               class={`msg-markdown${working ? ' streaming-text' : ''}`}
             />
           </div>

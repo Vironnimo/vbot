@@ -31,16 +31,13 @@ async function settle() {
   flushSync();
 }
 
-function show(fetch, line = 2) {
+function show(
+  fetch,
+  location = { url: '/api/files/test.signature#L2', line: 2 },
+) {
   init('en');
   vi.stubGlobal('fetch', fetch);
-  const file = fromStore(
-    writable({
-      url: '/api/files/test.signature' + (line ? '#L' + line : ''),
-      filename: 'example.js',
-      line,
-    }),
-  );
+  const file = fromStore(writable({ filename: 'example.js', ...location }));
   const onDownload = vi.fn();
   component = mount(TextPreview, {
     target: document.body,
@@ -92,6 +89,63 @@ it('marks a one-based line as literal text and keeps download after a stale jump
   expect(onDownload).toHaveBeenCalledWith(file.current);
 });
 
+it('finds a formatted Markdown heading beyond the first page and follows it on reload', async () => {
+  const heading = 'what-happens-on-track';
+  const title = '## What **happens** on [track](docs/road.md)?';
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response(
+        '~~~\r\n# What happens on track\r\n~~~\r\n' +
+          '\r\n'.repeat(2000) +
+          title,
+      ),
+    )
+    .mockResolvedValueOnce(new Response('What happens on track\n==='))
+    .mockResolvedValueOnce(new Response('# Something else'));
+  show(fetch, {
+    filename: 'Racing-Ideas.md',
+    url: '/api/files/test.signature#' + heading,
+    heading,
+  });
+  await settle();
+  const current = () => document.querySelector('[aria-current]');
+  expect(current().dataset.line).toBe('2004');
+  expect(current().textContent).toBe(title);
+  expect(document.querySelectorAll('[data-line]')).toHaveLength(2000);
+  expect(document.querySelector('[role=region] a')).toBeNull();
+  button('preview.reload').click();
+  await settle();
+  expect(current().dataset.line).toBe('1');
+  button('preview.reload').click();
+  await settle();
+  expect(current()).toBeNull();
+  expect(document.querySelector('[role=status]').textContent).toContain(
+    heading,
+  );
+  expect(document.querySelector('[role=region]').textContent).toContain(
+    '# Something else',
+  );
+});
+
+it('numbers Unicode duplicate headings without reusing an explicit suffix', async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response('## Überblick\n# Überblick-1\n## ÜBERBLICK'),
+    );
+  show(fetch, {
+    filename: 'Plan.md',
+    url: '/api/files/test.signature#%C3%BCberblick-2',
+    heading: 'überblick-2',
+  });
+  await settle();
+  expect(fetch.mock.calls[0][0]).toBe(
+    '/api/files/test.signature?download=true',
+  );
+  expect(document.querySelector('[aria-current]').dataset.line).toBe('3');
+});
+
 it('aborts superseded reads and clips an oversized response even when Range is ignored', async () => {
   const first = Promise.withResolvers();
   const fetch = vi
@@ -131,7 +185,7 @@ it('distinguishes an empty file from binary data under a text filename', async (
       }),
     )
     .mockResolvedValueOnce(new Response('one\0two'));
-  show(fetch, null);
+  show(fetch, { url: '/api/files/test.signature' });
   await settle();
   expect(document.querySelector('[role=status]').textContent).toContain(
     t('preview.textEmpty'),

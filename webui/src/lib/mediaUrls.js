@@ -8,6 +8,19 @@ export function isSignedFileUrl(url) {
   );
 }
 
+// A line or URL-quoted heading locates text within one signed original.
+// Never include it in the file request or relax validation of the base URL.
+export function textPreviewBaseUrl(source) {
+  return typeof source === 'string'
+    ? source.replace(/#(?:[\w.~-]|%[\da-f]{2})+$/i, '')
+    : source;
+}
+
+export function fileLocationSuffix({ line, heading }) {
+  if (line) return '#L' + line;
+  return heading ? '#' + heading : '';
+}
+
 export function imagePreviewUrl(
   url,
   width = 320,

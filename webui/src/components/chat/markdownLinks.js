@@ -1,5 +1,5 @@
 import { t } from '$lib/i18n.js';
-import { isSignedFileUrl } from '$lib/mediaUrls.js';
+import { isSignedFileUrl, textPreviewBaseUrl } from '$lib/mediaUrls.js';
 
 // Keep app endpoints out of arbitrary Markdown, including absolute spellings
 // of the current origin. A delivered file has an exact per-message reference.
@@ -53,7 +53,7 @@ export function prepareMarkdownLinks(fragment, fileLinks) {
   for (const file of Array.isArray(fileLinks) ? fileLinks : []) {
     if (
       typeof file?.url === 'string' &&
-      isSignedFileUrl(file.url.replace(/#L[1-9]\d*$/, ''))
+      isSignedFileUrl(textPreviewBaseUrl(file.url))
     )
       files.set(file.url, file);
   }
