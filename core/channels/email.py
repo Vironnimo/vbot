@@ -389,7 +389,15 @@ class EmailChannelAdapter(ChannelAdapter):
             trusted_authserv_ids=self._settings.trusted_authserv_ids,
         )
         if missing_body:
-            mail = replace(mail, text=missing_body, text_cut=True, command_text="", attachments=())
+            mail = replace(
+                mail,
+                text=missing_body,
+                text_cut=True,
+                command_text="",
+                command_with_values="",
+                interrupted_commands=(),
+                attachments=(),
+            )
         # A direct client can file a Sent copy under any name without a
         # Channel receipt. Preserve self-mail delivered into a filtered folder.
         address = self._settings.address
@@ -485,8 +493,9 @@ class EmailChannelAdapter(ChannelAdapter):
         # Never run a Command supplied by a form or alt text. Still protect a
         # Secret visible only there, or an argument that would disappear entirely.
         rendered = (
-            self._engine.prepare_command(mail.text)
-            if mail.text != mail.command_text and mail.text.startswith("/")
+            self._engine.prepare_command(mail.command_with_values)
+            if mail.command_with_values != mail.command_text
+            and mail.command_with_values.startswith("/")
             else None
         )
         if (

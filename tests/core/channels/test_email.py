@@ -525,6 +525,10 @@ async def test_html_form_values_reach_conversation_and_triggers_as_data(harness:
             f"<p>Gates: <select disabled multiple><option hidden>Choose{options}</select></p>"
             "<p>Teams: <select><optgroup hidden><option>secret<optgroup>"
             "<option selected>Red<option>Blue</select></p>"
+            "<p>Auto: <select><optgroup disabled><option>A</optgroup><option>B</select></p>"
+            "<p>None: <select><optgroup disabled><option>A<option>B</select></p>"
+            "<p>Fixed: <select><optgroup disabled><option selected>A</optgroup>"
+            "<option>B</select></p>"
             '<template><input value="secret"><select><option>secret</select></template>'
             '<input type="hidden" value="secret"><input type="password" value="secret">'
             '<input hidden value="secret"><input placeholder="secret">'
@@ -539,10 +543,70 @@ async def test_html_form_values_reach_conversation_and_triggers_as_data(harness:
         assert harness.engine.inbound[-1][1] == f"Subject: Plan\n\n{trigger.text}"
         assert trigger.text.startswith("/new")
         assert "Choose" not in trigger.text and "Teams: [x] Red; [ ] Blue" in trigger.text
+        assert "Auto: [ ] A; [x] B" in trigger.text
+        assert "None: [ ] A; [ ] B" in trigger.text
+        assert "Fixed: [x] A; [ ] B" in trigger.text
         assert f"Boxes: {number}" in trigger.text and f"Order: AT-{number}" in trigger.text
         for label in ("North", "South", "West"):
             marker = "[x]" if label in (selected, "West") else "[ ]"
             assert f"{marker} {label}" in trigger.text and trigger.text.count(label) == 1
+
+
+def test_html_mail_preserves_annotations_without_changing_command_arguments() -> None:
+    html = (
+        '<p>/rename <time datetime="2027-01-15">Friday</time></p>'
+        '<p>A <time datetime="2026-10-25T02:30+02:00">02:30</time> '
+        'B <time datetime="2026-10-25T02:30+01:00">02:30</time> '
+        '<time datetime="2027-02-29">Monday</time></p>'
+        '<p><time datetime="24:00">Midnight</time></p>'
+        "<p><ruby>東<rp>(</rp><rt>とう</rt><rp>)</rp></ruby><ruby>京<rt>きょう</rt></ruby> "
+        "10<sup>3</sup> A<sub>12</sub></p>"
+    )
+    mail = parse_mail(make_mail(html=html), fallback_message_id="unused")
+    assert "Friday (2027-01-15)" in mail.text and "2027-02-29" not in mail.text
+    assert "24:00" not in mail.text
+    assert "A 02:30 (2026-10-25T02:30+02:00) B 02:30 (2026-10-25T02:30+01:00)" in mail.text
+    assert "東京（とうきょう） 10³ A₁₂" in mail.text
+    assert mail.command_text.startswith("/rename Friday\n") and "2027" not in mail.command_text
+
+
+def test_html_mail_keeps_image_map_and_audio_links_as_data() -> None:
+    html = (
+        '<img alt="Gates" usemap="#gates"><map name="gates">'
+        '<area href="https://example.org/a" alt="West">'
+        '<area href="https://example.org/b" alt="East"></map>'
+        '<map name="unused"><area href="https://example.org/c" alt="Never"></map>'
+        '<audio src="https://example.org/play.ogg">Play</audio>'
+        '<audio><source src="song.ogg"><source src="song.mp3">'
+        '<a href="song.ogg">Download</a></audio>'
+    )
+    mail = parse_mail(make_mail(html=html), fallback_message_id="unused")
+    assert "Gates [West](https://example.org/a) [East](https://example.org/b)" in mail.text
+    assert "Never" not in mail.text and not mail.attachments
+    assert "play.ogg" in mail.text and "song.mp3" in mail.text
+    assert mail.text.count("song.ogg") == 1
+    assert "West" not in mail.command_text and "play.ogg" not in mail.command_text
+
+
+def test_delivery_report_keeps_each_recipient_with_its_status_outside_commands() -> None:
+    raw = (
+        b"Content-Type: multipart/report; report-type=delivery-status; boundary=dsn\r\n\r\n"
+        b"--dsn\r\nContent-Type: text/plain\r\n\r\nDelivery report\r\n"
+        b"--dsn\r\nContent-Type: message/delivery-status\r\n\r\n"
+        b"Reporting-MTA: dns; mx.example.org\r\n\r\n"
+        b"Final-Recipient: rfc822; a@example.org\r\nAction: failed\r\nStatus: 5.1.1\r\n"
+        b"Diagnostic-Code: smtp; 550 Not found\r\n\r\n"
+        b"Final-Recipient: rfc822; b@example.org\r\nAction: delayed\r\nStatus: 4.2.2\r\n"
+        b"--dsn--\r\n"
+    )
+    mail = parse_mail(raw, fallback_message_id="unused")
+    assert mail.command_text == "Delivery report"
+    assert not mail.text_cut and mail.text.startswith("Delivery report")
+    assert (
+        "a@example.org\nAction: failed\nStatus: 5.1.1\nDiagnostic-Code: smtp; 550 Not found"
+        in mail.text
+    )
+    assert "b@example.org\nAction: delayed\nStatus: 4.2.2" in mail.text
 
 
 def test_html_mail_keeps_ordered_list_numbers() -> None:
@@ -627,6 +691,7 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
         sender_name="Shop",
         sender_authenticated=False,
         recipients=("bot@example.com", "other@example.com"),
+        to_count=1,
         subject="Your invoice",
         sent_at="2026-10-27T09:00:00.000000Z",
         text="# Invoice\n\nTotal **12 EUR** Paid",
@@ -1036,6 +1101,9 @@ async def test_a_conversation_mail_the_queue_rejects_is_not_handed_over_again(
         ('<img alt="/stop all" src="a">', None, "Subject: Re: Plan\n\n/stop all"),
         ('/rename Me<img alt=" tracking">', None, "/rename Me"),
         ('/new<img alt=" tracking">', None, "/new"),
+        ('<time datetime="2027-01-01">/model</time>', None, "/model"),
+        ('<p>/model</p><audio src="song.ogg"></audio>', None, "/model"),
+        ('/model<img usemap="#g"><map name="g"><area alt="North" href="/a"></map>', None, "/model"),
         ('<span>/ne</span>w<input type="hidden" value="tracking">', None, "/new"),
         ('/report<input value="-4">.csv', None, "Subject: Re: Plan\n\n/report-4.csv"),
     ],
@@ -1073,6 +1141,7 @@ async def test_interrupted_html_commands_receive_only_one_refusal(
         "/secret<select><option>North</select>TOKEN private-value",
         "/se<img>cret<select><option>North</select>TOKEN private-value",
         '<input value="/secret TOKEN private-value">',
+        '<audio src="song.ogg"></audio><img alt="/secret TOKEN private-value">',
         "/ne<template><input value='private-value'></template>w",
         "/ne<!-- omitted -->w",
     ]

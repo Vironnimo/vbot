@@ -278,8 +278,11 @@ async def test_waiting_mails_survive_a_restart_and_beyond_the_cap_the_oldest_dro
 ) -> None:
     service, _trigger = _service(tmp_path)
     job_id = await _email_job(service)
-    for number in range(9):
+    for number in range(6):
         await service.accept_mail(_mail(number))
+    recipients = ("me@example.org", "team@example.org")
+    for to_count in range(3):
+        await service.accept_mail(_mail(6 + to_count, recipients=recipients, to_count=to_count))
     await service.accept_mail(_mail(9, text=INCOMPLETE_MAIL_TEXT, text_cut=True))
     await service.accept_mail(_mail(10, text_cut=True))
     await service.accept_mail(_mail(11, text=HEADER_ONLY_TEXT, text_cut=True))
@@ -299,6 +302,11 @@ async def test_waiting_mails_survive_a_restart_and_beyond_the_cap_the_oldest_dro
     )
     assert "2 earlier mails were dropped unseen" in note
     records = _records(note)
+    assert records[0]["recipients"] == ["me@example.org"]
+    assert "to" not in records[0] and "cc" not in records[0]
+    for index, record in enumerate(records[4:7]):
+        assert record["to"] == list(recipients[:index])
+        assert record["cc"] == list(recipients[index:])
     assert [record["text"] for record in records] == [
         *(f"Mail {number}" for number in range(2, 9)),
         INCOMPLETE_MAIL_TEXT,

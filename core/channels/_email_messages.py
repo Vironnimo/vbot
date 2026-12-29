@@ -11,7 +11,7 @@ import copy
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from email import policy
 from email.message import EmailMessage, Message, MIMEPart
 from email.parser import BytesParser
@@ -70,12 +70,14 @@ class ParsedMail:
     sender_authserv_id: str | None
     automatic: bool
     recipients: tuple[str, ...]
+    to_count: int
     subject: str
     sent_at: str | None
     text: str
     text_cut: bool
     command_text: str
     # Candidate readings used only to refuse an ambiguous HTML Command.
+    command_with_values: str
     interrupted_commands: tuple[str, ...]
     attachments: tuple[ParsedAttachment, ...]
     references: tuple[str, ...]
@@ -106,6 +108,7 @@ class ParsedMail:
             sender_name=self.sender_name,
             sender_authenticated=self.sender_authenticated,
             recipients=self.recipients,
+            to_count=self.to_count,
             subject=self.subject,
             sent_at=self.sent_at,
             text=self.text,
@@ -158,7 +161,13 @@ def parse_mail(
     message_id = header_message_id or fallback_message_id
     if not header_message_id and (legacy := _MESSAGE_ID.search(str(first_message_id or ""))):
         message_id = legacy[0]
-    text, cut, command_text, interrupted = _body_text(message)
+    body = _body_text(message)
+    text, cut = _bounded_text(body.text)
+    command_text = text if body.command_text is None else _bounded_text(body.command_text)[0]
+    if not cut and (report := _delivery_report(message)):
+        # A delivery report is sender data, never part of a Command.
+        text, cut = _bounded_text(f"{text}\n\n{report}")
+    to = _recipient_addresses(message, "To")
     return ParsedMail(
         message_id=message_id,
         sender=sender,
@@ -167,19 +176,15 @@ def parse_mail(
             _sender_authserv_id(message, sender, trusted_authserv_ids) if trusted_from else None
         ),
         automatic=is_automatic(message, sender),
-        recipients=tuple(
-            address
-            for _name, value in getaddresses(
-                [str(header) for key in ("To", "Cc") for header in message.get_all(key, [])]
-            )
-            if (address := normalize_email_address(value)) is not None
-        ),
+        recipients=to + _recipient_addresses(message, "Cc"),
+        to_count=len(to),
         subject=_header_text(message.get("Subject")),
         sent_at=_sent_at(message),
         text=text,
         text_cut=cut,
         command_text=command_text,
-        interrupted_commands=interrupted,
+        command_with_values=_bounded_text(body.command_with_values)[0],
+        interrupted_commands=body.interrupted_commands,
         attachments=tuple(_attachments(message)),
         references=_references(message),
         header_message_id=header_message_id,
@@ -193,6 +198,36 @@ def parse_mail(
             if (address := normalize_email_address(str(value).strip())) is not None
         ),
     )
+
+
+def _recipient_addresses(message: Message, key: str) -> tuple[str, ...]:
+    return tuple(
+        address
+        for _name, value in getaddresses([str(header) for header in message.get_all(key, [])])
+        if (address := normalize_email_address(value)) is not None
+    )
+
+
+def _delivery_report(message: EmailMessage) -> str:
+    """Keep each delivery status block with its own recipient and diagnostic."""
+    parts = message.iter_parts() if message.get_content_type() == "multipart/report" else (message,)
+    for part in parts:
+        if part.get_content_type() != "message/delivery-status":
+            continue
+        # FeedParser represents the report and each recipient as a separate
+        # header block. They have neither a text body nor file bytes.
+        output = StringIO()
+        for block in part.iter_parts():
+            for name, value in block.items():
+                output.write(f"{name}: {value}\n")
+                if output.tell() > MAIL_TEXT_MAX_CHARS:
+                    break
+            output.write("\n")
+            if output.tell() > MAIL_TEXT_MAX_CHARS:
+                break
+        if status := output.getvalue().strip():
+            return f"message/delivery-status\n{status}"
+    return ""
 
 
 def _header_clauses(value: str) -> list[str]:
@@ -443,14 +478,24 @@ def _sent_at(message: Message) -> str | None:
         return None
 
 
-def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str, tuple[str, ...]]:
+@dataclass(frozen=True, slots=True)
+class _BodyText:
+    """The mail content and separate readings for Command routing."""
+
+    text: str
+    command_text: str | None = None
+    command_with_values: str = ""
+    interrupted_commands: tuple[str, ...] = ()
+
+
+def _body_text(message: EmailMessage | Message) -> _BodyText:
     body = (
         message.get_body(preferencelist=("plain", "html"))
         if isinstance(message, EmailMessage)
         else None
     )
     if body is None:
-        return "", False, "", ()
+        return _BodyText("")
     text = _part_text(body)
     if (
         body.get_content_subtype() == "plain"
@@ -461,14 +506,11 @@ def _body_text(message: EmailMessage | Message) -> tuple[str, bool, str, tuple[s
         if alternative is not None:
             body = alternative
             text = _part_text(body)
-    command_text = None
-    interrupted: tuple[str, ...] = ()
     if body.get_content_subtype() == "html":
-        text, command_text, interrupted = _html_text(text)
-    elif str(body.get_param("format")).lower() == "flowed":
+        return _html_text(text)
+    if str(body.get_param("format")).lower() == "flowed":
         text = _flowed_text(text, delsp=str(body.get_param("delsp")).lower() == "yes")
-    text, cut = _bounded_text(text)
-    return text, cut, text if command_text is None else _bounded_text(command_text)[0], interrupted
+    return _BodyText(text)
 
 
 def _bounded_text(text: str) -> tuple[str, bool]:
@@ -617,7 +659,11 @@ def _form_value(field: Tag) -> str | None:
     selected = [option for option in options if option.has_attr("selected")]
     if not field.has_attr("multiple"):
         if not selected and str(field.get("size", "1")) == "1":
-            selected = [option for option in options if not option.has_attr("disabled")][:1]
+            for option in options:
+                group = option.find_parent("optgroup")
+                if not option.has_attr("disabled") and not (group and group.has_attr("disabled")):
+                    selected.append(option)
+                    break
         selected = selected[-1:]
     chosen = {id(option) for option in selected}
     labels: list[str] = []
@@ -648,11 +694,39 @@ def _interrupted_readings(joined: str, spaced: str) -> tuple[str, ...]:
     return tuple(readings)
 
 
-def _html_text(html: str) -> tuple[str, str | None, tuple[str, ...]]:
-    """Return content, eligible Command text and readings for refusal only."""
-    from bs4 import Comment, Tag
+def _mail_time(value: str) -> bool:
+    """Accept complete dates, times and date-times without inventing a zone."""
+    clock = r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,3})?)?"
+    date = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    zone = r"(?:Z|[+-][0-9]{2}:?[0-5][0-9])?"
+    try:
+        if re.fullmatch(clock, value):
+            time.fromisoformat(value)
+        elif re.fullmatch(rf"{date}(?:[T ]{clock}{zone})?", value):
+            datetime.fromisoformat(value)
+        else:
+            return False
+    except ValueError:
+        return False
+    return True
 
-    from core.utils.html_lists import ListSoup, OrderedListConverter
+
+def _mail_link(value: object) -> str:
+    """Keep static references as data, without embedded media or scripts."""
+    link = str(value or "").strip()
+    if re.search(r"[\x00-\x1f\x7f]", link):
+        return ""
+    scheme = re.match(r"^[a-z][a-z0-9+.-]*:", link, re.IGNORECASE)
+    if scheme and scheme[0].lower() not in {"https:", "http:", "cid:", "mailto:", "tel:"}:
+        return ""
+    return link
+
+
+def _html_text(html: str) -> _BodyText:
+    """Return content, eligible Command text and readings for refusal only."""
+    from bs4 import Comment, NavigableString, Tag
+
+    from core.utils.html_markdown import ListSoup, StructuredMarkdown
 
     soup = ListSoup(html, "html.parser")
     for tag in soup.find_all(["script", "style", "template"]):
@@ -671,7 +745,7 @@ def _html_text(html: str) -> tuple[str, str | None, tuple[str, ...]]:
                     cell.attrs.pop("rowspan", None)
             table.insert_before("\n[Table layout unavailable: merged cells could not be mapped.]\n")
 
-    class MailMarkdown(OrderedListConverter):
+    class MailMarkdown(StructuredMarkdown):
         gap = ""
 
         def convert_input(self, el: Tag, text: str, parent_tags: set[str]) -> str:
@@ -679,6 +753,31 @@ def _html_text(html: str) -> tuple[str, str | None, tuple[str, ...]]:
 
         convert_select = convert_img = convert_input
         convert_template = convert_script = convert_style = convert_input
+
+        def convert_time(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+            value = str(el.get("datetime", ""))
+            if not self.annotations or value == text.strip() or not _mail_time(value):
+                return text
+            return f"{text} ({value})" if text.strip() else value
+
+        def convert_audio(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+            if not self.annotations:
+                return text
+            sources = [el, *el.find_all("source", recursive=False)]
+            urls = dict.fromkeys(
+                url
+                for source in sources
+                if isinstance(source, Tag) and (url := _mail_link(source.get("src")))
+            )
+            if not urls:
+                return text
+            # A player often repeats a source as a fallback download link.
+            for link in el.find_all("a", href=True):
+                if isinstance(link, Tag) and link.get_text(strip=True):
+                    urls.pop(str(link["href"]), None)
+            if not urls:
+                return f"Audio: {text}"
+            return f"{text} [Audio: {', '.join(urls)}]".strip()
 
         def convert_pre(self, el: Tag, text: str, parent_tags: set[str]) -> str:
             code = text.strip("\n")
@@ -688,15 +787,16 @@ def _html_text(html: str) -> tuple[str, str | None, tuple[str, ...]]:
             fence = "`" * max(3, longest + 1)
             return f"\n\n{fence}\n{code}\n{fence}\n\n"
 
-    def render(gap: str = "") -> str:
+    def render(gap: str = "", *, content: bool = False) -> str:
         try:
             converter = MailMarkdown(heading_style="ATX")
+            converter.annotations = content
             converter.gap = gap
             return str(converter.convert_soup(soup))
         except Exception:
             return soup.get_text("\n")
 
-    # Form values and alt text are data. They cannot supply a Command or change
+    # Form values and annotations are data. They cannot supply a Command or change
     # its arguments, even by pushing visible text beyond the truncation limit.
     fields = []
     for field in soup.find_all(["input", "select"]):
@@ -717,15 +817,44 @@ def _html_text(html: str) -> tuple[str, str | None, tuple[str, ...]]:
         separated = render(" ")
         if fields or visible.strip() != separated.strip():
             interrupted = _interrupted_readings(visible, separated)
-    images = [image for image in soup.find_all("img") if image.get("alt")]
-    if not images and not fields:
-        return visible, "" if interrupted else None, interrupted
+    images = [image for image in soup.find_all("img") if image.get("alt") or image.get("usemap")]
+    annotated = soup.find(("audio", "time", "ruby", "sup", "sub"))
+    if not images and not fields and not annotated:
+        return _BodyText(visible, "" if interrupted else None, interrupted_commands=interrupted)
     for field, value in fields:
         if value:
             field.replace_with(value)
+    maps: dict[str, Tag] = {}
+    for item in soup.find_all("map"):
+        if isinstance(item, Tag) and item.get("name"):
+            maps.setdefault(f"#{item['name']}", item)
+    linked = []
     for image in images:
-        image.replace_with(str(image["alt"]))
-    return render(), "" if interrupted else visible, interrupted
+        alternative = NavigableString(str(image.get("alt", "")))
+        image.replace_with(alternative)
+        # Emit each map once beside its first image. Repeated references to
+        # one large map must not multiply its size before the mail text cap.
+        mapping = maps.pop(str(image.get("usemap", "")), None)
+        if mapping:
+            linked.append((alternative, mapping))
+    # Refuse a hidden Secret or a lost argument based on form values and alt
+    # text alone. A date, media source or map link cannot supply an argument.
+    with_values = render() if fields or images else visible
+    for alternative, mapping in linked:
+        links = soup.new_tag("span")
+        for area in mapping.find_all("area"):
+            if isinstance(area, Tag) and (href := _mail_link(area.get("href"))):
+                link = soup.new_tag("a", href=href)
+                link.string = str(area.get("alt") or area.get("title") or href)
+                links.append(" ")
+                links.append(link)
+        alternative.insert_after(links)
+    return _BodyText(
+        text=render(content=True) if annotated or linked else with_values,
+        command_text="" if interrupted else visible,
+        command_with_values=with_values,
+        interrupted_commands=interrupted,
+    )
 
 
 def _attachment_parts(message: MIMEPart) -> Iterable[MIMEPart]:
