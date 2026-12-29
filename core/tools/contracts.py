@@ -373,9 +373,8 @@ def _plain_repair_schema(node: Any) -> bool:
         return all(_plain_repair_schema(item) for item in node)
     if not isinstance(node, dict):
         return True
-    return not ({"$ref", "$schema", "patternProperties", "oneOf", "anyOf"} & node.keys()) and all(
-        _plain_repair_schema(item) for item in node.values()
-    )
+    dynamic = {"$ref", "$schema", "patternProperties", "oneOf", "anyOf", "if", "dependentSchemas"}
+    return not (dynamic & node.keys()) and all(_plain_repair_schema(item) for item in node.values())
 
 
 def _is_plain_json(value: Any) -> bool:

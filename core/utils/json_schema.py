@@ -3,19 +3,54 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from jsonschema import Draft202012Validator
-    from jsonschema.exceptions import SchemaError
+    from jsonschema.exceptions import SchemaError, ValidationError
 
 _TYPES = {"array", "boolean", "integer", "null", "number", "object", "string"}
 
 
 def validator_for_schema(schema: Any) -> Draft202012Validator:
-    from jsonschema import Draft202012Validator
+    # Following a local $ref to a root with an explicit dialect makes
+    # jsonschema select its stock validator again. The validator already
+    # supplies this dialect, so omit the redundant selector in its own copy.
+    if (
+        isinstance(schema, dict)
+        and schema.get("$schema") == "https://json-schema.org/draft/2020-12/schema"
+    ):
+        schema = {key: value for key, value in schema.items() if key != "$schema"}
+    return _validator_class()(schema)
 
-    return Draft202012Validator(schema)
+
+@cache
+def _validator_class() -> type[Draft202012Validator]:
+    from jsonschema import Draft202012Validator, validators
+
+    validator: type[Draft202012Validator] = validators.extend(
+        Draft202012Validator, {"multipleOf": _multiple_of}
+    )
+    return validator
+
+
+def _multiple_of(
+    validator: Any, step: int | float, instance: Any, _schema: Any
+) -> Iterator[ValidationError]:
+    """Use the exact ratio of the JSON numbers, without an epsilon or float division."""
+    if not validator.is_type(instance, "number"):
+        return
+    from fractions import Fraction
+
+    from jsonschema.exceptions import ValidationError
+
+    def exact(value: int | float) -> Fraction:
+        return Fraction(str(value)) if isinstance(value, float) else Fraction(value)
+
+    if exact(instance) % exact(step):
+        yield ValidationError(f"{instance!r} is not a multiple of {step}")
 
 
 def _plain_schema(schema: Any) -> bool:

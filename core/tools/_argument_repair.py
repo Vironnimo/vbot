@@ -66,7 +66,7 @@ def normalize_schema_value(
     if not isinstance(schema, dict):
         return value
 
-    validator = root_validator.evolve(schema=schema)
+    validator = root_validator if schema is root_schema else root_validator.evolve(schema=schema)
     shape = RepairShape(schema, root_schema)
     # Repair declared value encodings without reinterpreting object keys.
     # Open application payloads retain their supplied field names.
@@ -263,9 +263,22 @@ def _coerce_numeric_string(text: str, *, integer_only: bool) -> int | float | No
     if not (_MIN_FLOAT_DECIMAL_EXPONENT <= decimal.adjusted() <= _MAX_FLOAT_DECIMAL_EXPONENT):
         return None
     number = float(decimal)
-    if not math.isfinite(number) or (number == 0.0 and decimal != 0):
+    # Compare the JSON spelling that the handler can send, not the binary
+    # value (which would also reject ordinary inputs such as "0.1").
+    if not math.isfinite(number) or Decimal(str(number)) != decimal:
         return None
     return number
+
+
+def unrepresentable_number(value: Any) -> bool:
+    """A valid numeric spelling that conversion cannot preserve."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return (
+        _JSON_NUMBER_PATTERN.fullmatch(text) is not None
+        and _coerce_numeric_string(text, integer_only=False) is None
+    )
 
 
 def coerce_boolean(value: object) -> bool | None:
@@ -690,4 +703,5 @@ __all__ = [
     "load_json_value",
     "normalize_schema_value",
     "same_json_value",
+    "unrepresentable_number",
 ]

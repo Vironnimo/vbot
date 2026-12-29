@@ -43,6 +43,7 @@ _SUBSCHEMA_KEYWORDS = frozenset(
 _DRAFT4_EXCLUSIVE_BOUNDS = {"exclusiveMinimum": "minimum", "exclusiveMaximum": "maximum"}
 # The 2019-09 keywords that split draft-07 ``dependencies``.
 _DEPENDENT_KEYWORDS = ("dependentRequired", "dependentSchemas")
+_OLDER_DIALECT = re.compile(r"https?://json-schema\.org/(?:draft-0[467]|draft/2019-09)/schema#?")
 
 
 def current_dialect_schema(schema: Any) -> Any:
@@ -62,8 +63,9 @@ def current_dialect_schema(schema: Any) -> Any:
       ``dependentRequired``, a schema joins ``dependentSchemas``; a name either
       keyword already lists keeps its entry there.
 
-    Everything else, ``$schema`` included, stays as written, so a schema
-    without these spellings comes back equal.
+    A converted schema declaring an older draft must identify the new dialect
+    too, or following a local reference can switch back to the original rules.
+    A schema without these spellings comes back equal.
     """
     if not isinstance(schema, dict):
         return copy.deepcopy(schema)
@@ -84,7 +86,11 @@ def current_dialect_schema(schema: Any) -> Any:
             )
         else:
             converted[key] = copy.deepcopy(value)
-    return _current_dialect_keywords(converted)
+    converted = _current_dialect_keywords(converted)
+    dialect = schema.get("$schema")
+    if isinstance(dialect, str) and _OLDER_DIALECT.fullmatch(dialect) and converted != schema:
+        converted["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    return converted
 
 
 def _current_dialect_keywords(schema: JsonObject) -> JsonObject:
@@ -183,19 +189,16 @@ def object_fields(
                 for name in supplied or ():
                     if name not in fields and (constraints := field_declarations(part, name)):
                         fields[name] = _conjunction(constraints)
-        for keyword in ("anyOf", "oneOf"):
-            for branch in part.get(keyword, ()):
-                if not isinstance(branch, Mapping) or id(branch) in visited:
-                    continue
-                if matches is not None and not matches(branch):
-                    continue
-                extra = _schema_parts(branch, root)
-                if extra is None:
-                    return None
-                for nested in extra:
-                    if id(nested) not in visited:
-                        visited.add(id(nested))
-                        parts.append(nested)
+        for branch in _conditional_branches(part, supplied, matches):
+            if not isinstance(branch, Mapping) or id(branch) in visited:
+                continue
+            extra = _schema_parts(branch, root)
+            if extra is None:
+                return None
+            for nested in extra:
+                if id(nested) not in visited:
+                    visited.add(id(nested))
+                    parts.append(nested)
     for part in parts[:unconditional]:
         listed = part.get("required")
         if isinstance(listed, list):
@@ -208,6 +211,27 @@ def object_fields(
                 fields[name] = _conjunction(matches_for_name)
                 break
     return ObjectFields(fields, tuple(required), declared, is_open)
+
+
+def _conditional_branches(
+    part: Mapping[str, Any],
+    supplied: Mapping[str, Any] | None,
+    matches: Callable[[Any], bool] | None,
+) -> Iterator[Any]:
+    """Preserve every candidate before validation, then admit only active declarations."""
+    for keyword in ("anyOf", "oneOf"):
+        for branch in part.get(keyword, ()):
+            if matches is None or matches(branch):
+                yield branch
+    if "if" in part:
+        if matches is None:
+            yield part.get("then")
+            yield part.get("else")
+        else:
+            yield part.get("then" if matches(part["if"]) else "else")
+    for trigger, branch in part.get("dependentSchemas", {}).items():
+        if matches is None or (supplied is not None and trigger in supplied):
+            yield branch
 
 
 def _schema_parts(schema: Mapping[str, Any], root: Any) -> list[Mapping[str, Any]] | None:
