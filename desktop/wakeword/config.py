@@ -80,6 +80,9 @@ DEFAULT_SESSION_BEHAVIOR = SESSION_BEHAVIOR_ACTIVE
 ACTION_COMMAND = "command"
 ACTION_LIVE_VOICE = "live_voice"
 ACTION_TYPES = (ACTION_COMMAND, ACTION_LIVE_VOICE)
+_COMMAND_FIELDS = {"type", "agent_id", "session_behavior", "session_id"}
+_LIVE_FIELDS = {"type", "mode"}
+_ACTION_FIELDS = _COMMAND_FIELDS | _LIVE_FIELDS
 
 LIVE_MODE_START = "start"
 LIVE_MODE_TOGGLE = "toggle"
@@ -583,6 +586,17 @@ def apply_voice_changes(
             updates = _validated_phrase_actions(changes[_CHANGE_PHRASE_ACTIONS], known_model_ids)
             stored_actions = profile.get(_PROFILE_KEY_PHRASE_ACTIONS)
             actions = dict(stored_actions) if isinstance(stored_actions, dict) else {}
+            # Replace known fields together, including a fixed Session that
+            # no longer applies. Keep fields written by a newer Desktop.
+            for key, existing in actions.items():
+                stored_id = _non_empty_string(key)
+                if stored_id is None or not isinstance(existing, dict):
+                    continue
+                replacement = updates.get(stored_id)
+                if replacement is not None:
+                    replacement.update(
+                        (k, v) for k, v in existing.items() if k not in _ACTION_FIELDS
+                    )
             _remove_model_entries(actions, updates.keys())
             actions.update({key: value for key, value in updates.items() if value is not None})
             profile[_PROFILE_KEY_PHRASE_ACTIONS] = actions
@@ -787,7 +801,7 @@ def _validated_action(value: object) -> dict[str, Any]:
         )
     action_type = value.get("type")
     if action_type == ACTION_COMMAND:
-        _reject_unknown_action_keys(value, {"type", "agent_id", "session_behavior", "session_id"})
+        _reject_unknown_action_keys(value, _COMMAND_FIELDS)
         action: dict[str, Any] = {"type": ACTION_COMMAND}
         agent_id = _validated_agent_id(value.get("agent_id"), _CHANGE_PHRASE_ACTIONS, nullable=True)
         session_behavior = _validated_session_behavior(
@@ -804,7 +818,7 @@ def _validated_action(value: object) -> dict[str, Any]:
             action["session_id"] = session_id
         return action
     if action_type == ACTION_LIVE_VOICE:
-        _reject_unknown_action_keys(value, {"type", "mode"})
+        _reject_unknown_action_keys(value, _LIVE_FIELDS)
         mode = value.get("mode")
         if mode is None:
             mode = DEFAULT_LIVE_MODE
