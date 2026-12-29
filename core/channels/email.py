@@ -89,7 +89,7 @@ _sleep = asyncio.sleep
 _IDLE_PROBE_SECONDS = 3600
 _IDLE_EARLY_ABORT_SECONDS = 5
 _INTERRUPTED_COMMAND = (
-    "HTML formatting makes this command ambiguous. It was not run or sent to the Agent. "
+    "Mail formatting makes this command ambiguous. It was not run or sent to the Agent. "
     "Send the command again as plain text."
 )
 
@@ -394,7 +394,7 @@ class EmailChannelAdapter(ChannelAdapter):
                 text=missing_body,
                 text_cut=True,
                 command_text="",
-                command_with_values="",
+                commands_with_values=(),
                 interrupted_commands=(),
                 attachments=(),
             )
@@ -492,16 +492,12 @@ class EmailChannelAdapter(ChannelAdapter):
         command = self._engine.prepare_command(mail.command_text)
         # Never run a Command supplied by a form or alt text. Still protect a
         # Secret visible only there, or an argument that would disappear entirely.
-        rendered = (
-            self._engine.prepare_command(mail.command_with_values)
-            if mail.command_with_values != mail.command_text
-            and mail.command_with_values.startswith("/")
-            else None
-        )
-        if (
-            rendered is not None
+        if any(
+            (rendered := self._engine.prepare_command(value)) is not None
             and rendered.argument is not None
             and (rendered.secret_argument if command is None else command.argument is None)
+            for value in mail.commands_with_values
+            if value != mail.command_text
         ) or any(
             self._engine.prepare_command(text) is not None for text in mail.interrupted_commands
         ):

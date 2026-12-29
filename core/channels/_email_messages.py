@@ -76,8 +76,8 @@ class ParsedMail:
     text: str
     text_cut: bool
     command_text: str
-    # Candidate readings used only to refuse an ambiguous HTML Command.
-    command_with_values: str
+    # Candidate readings used only to refuse an ambiguous Command.
+    commands_with_values: tuple[str, ...]
     interrupted_commands: tuple[str, ...]
     attachments: tuple[ParsedAttachment, ...]
     references: tuple[str, ...]
@@ -183,7 +183,7 @@ def parse_mail(
         text=text,
         text_cut=cut,
         command_text=command_text,
-        command_with_values=_bounded_text(body.command_with_values)[0],
+        commands_with_values=body.commands_with_values,
         interrupted_commands=body.interrupted_commands,
         attachments=tuple(_attachments(message)),
         references=_references(message),
@@ -484,28 +484,66 @@ class _BodyText:
 
     text: str
     command_text: str | None = None
-    command_with_values: str = ""
+    commands_with_values: tuple[str, ...] = ()
     interrupted_commands: tuple[str, ...] = ()
 
 
-def _body_text(message: EmailMessage | Message) -> _BodyText:
-    body = (
-        message.get_body(preferencelist=("plain", "html"))
-        if isinstance(message, EmailMessage)
-        else None
+def _mixed_section(part: MIMEPart) -> bool:
+    """Independent body sections, as opposed to files in the same envelope."""
+    return (
+        not part.is_attachment()
+        and (not part.get_filename() or part.get_content_disposition() == "inline")
+        and (
+            part.get_content_type() in {"text/plain", "text/html"}
+            or part.get_content_maintype() == "multipart"
+        )
     )
+
+
+def _body_text(message: MIMEPart) -> _BodyText:
+    if message.is_attachment():
+        return _BodyText("")
+    if message.get_content_type() == "multipart/mixed":
+        sections = [
+            section
+            for part in message.iter_parts()
+            if _mixed_section(part) and (section := _body_text(part)).text.strip()
+        ]
+        if not sections:
+            return _BodyText("")
+        if len(sections) == 1:
+            return sections[0]
+        # Never run a Command built across independent sections or pass a
+        # Secret argument from a later section to Chat as ordinary text.
+        interrupted: list[str] = []
+        for section in sections:
+            interrupted.extend(section.interrupted_commands)
+            command = section.command_text if section.command_text is not None else section.text
+            if command.lstrip().startswith("/"):
+                interrupted.append(_bounded_text(command)[0])
+        return _BodyText(
+            text="\n\n".join(section.text.strip() for section in sections),
+            command_text="",
+            commands_with_values=tuple(
+                text for section in sections for text in section.commands_with_values
+            ),
+            interrupted_commands=tuple(interrupted),
+        )
+    body = message.get_body(preferencelist=("plain", "html"))
     if body is None:
         return _BodyText("")
     text = _part_text(body)
-    if (
-        body.get_content_subtype() == "plain"
-        and not text.strip()
-        and isinstance(message, EmailMessage)
-    ):
+    if body.get_content_subtype() == "plain" and not text.strip():
         alternative = message.get_body(preferencelist=("html",))
         if alternative is not None:
             body = alternative
             text = _part_text(body)
+    # get_body selects a leaf. Follow its branch through wrappers such as
+    # related or signed so a mixed root retains all its independent sections.
+    if message is not body:
+        for part in message.iter_parts():
+            if part.get_content_maintype() == "multipart" and body in part.walk():
+                return _body_text(part)
     if body.get_content_subtype() == "html":
         return _html_text(text)
     if str(body.get_param("format")).lower() == "flowed":
@@ -852,7 +890,9 @@ def _html_text(html: str) -> _BodyText:
     return _BodyText(
         text=render(content=True) if annotated or linked else with_values,
         command_text="" if interrupted else visible,
-        command_with_values=with_values,
+        commands_with_values=(_bounded_text(with_values)[0],)
+        if with_values.lstrip().startswith("/")
+        else (),
         interrupted_commands=interrupted,
     )
 
@@ -860,7 +900,13 @@ def _html_text(html: str) -> _BodyText:
 def _attachment_parts(message: MIMEPart) -> Iterable[MIMEPart]:
     # Apply each container's own body rules. A skipped alternative can still
     # carry a calendar invitation or a related bundle with inline resources.
-    selected = set(message.iter_attachments())
+    # iter_attachments skips only the first section of each type in mixed
+    # mail. Use the same partition here and in _body_text, even on repeats.
+    selected = (
+        {part for part in message.iter_parts() if not _mixed_section(part)}
+        if message.get_content_type() == "multipart/mixed"
+        else set(message.iter_attachments())
+    )
     for part in message.iter_parts():
         if part in selected or part.is_attachment() or part.get_content_type() == "text/calendar":
             yield part
