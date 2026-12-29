@@ -8,7 +8,9 @@ from inspect import isawaitable
 from typing import Any
 
 from core.performance import measure
+from core.utils.errors import VBotError
 from server.rpc.errors import (
+    RPC_ERROR_DOMAIN,
     RPC_ERROR_INVALID_REQUEST,
     RPC_ERROR_METHOD_NOT_FOUND,
     RPC_ERROR_SETTINGS_CONFLICT,
@@ -43,10 +45,17 @@ async def dispatch_rpc(
                 "RPC request answered with an error (method=%s code=%s)", method_name, exc.code
             )
         elif exc.code not in _OWNER_LOGGED_ERROR_CODES:
+            # A domain_error can mean a busy index, a failed Session read or
+            # another refusal. Its message and data can contain user input.
+            cause = exc.__cause__
+            detail = ""
+            if exc.code == RPC_ERROR_DOMAIN and isinstance(cause, VBotError):
+                detail = f" error_type={type(cause).__name__}"
             _LOGGER.warning(
-                "RPC request rejected (method=%s code=%s)",
+                "RPC request rejected (method=%s code=%s%s)",
                 method_name,
                 exc.code,
+                detail,
             )
         return {"ok": False, "error": exc.to_dict()}
     except Exception:
