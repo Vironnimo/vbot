@@ -424,11 +424,16 @@ export function createChatHistory({
       // A History reset can discard the observed Run inside loadHistory.
       const heldReadRun =
         staleRunId && sessionState.currentRun?.runId === staleRunId;
+      const epoch = sessionState.generationEpoch;
       loadHistory(
         sessionState,
         history?.messages ?? [],
         request.loadOptions(history),
       );
+      // The concurrent Queue read may still describe the former Session.
+      // Supersede it once the replacement is known, without blocking input.
+      if (sessionState.generationEpoch !== epoch)
+        void syncSessionQueue(sessionState);
       read.applied = true;
       retainHistory(sessionState);
       reflectionRequest?.apply(history?.reflection_runs);

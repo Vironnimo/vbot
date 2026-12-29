@@ -748,9 +748,9 @@ export function createChatController({
     if (!snapshot || snapshot === handledConnectionSnapshot) {
       return false;
     }
-    // Run events that arrived before the snapshot come first. The snapshot
-    // itself recovers any of them this owner missed.
-    applyRunEvents({ onMissed: () => {} });
+    // The socket may have resumed cleanly while the local feed overflowed.
+    // The snapshot names active Runs, but cannot recover a whole missed turn.
+    const missed = applyRunEvents({ recovering: true });
     handledConnectionSnapshot = snapshot;
     queue.applyConnectionSnapshot(snapshot);
     // A replay gap or a server restart may have lost the end of a background
@@ -761,30 +761,32 @@ export function createChatController({
     const commandEndsMissed =
       snapshot.replay_status === 'gap' ||
       snapshot.replay_status === 'epoch_changed';
-    if (commandEndsMissed) {
-      history.invalidatePreparedHistory();
-      childTasks.forgetLearnedCommandStatuses();
-    }
+    if (commandEndsMissed || missed) history.invalidatePreparedHistory();
+    if (commandEndsMissed) childTasks.forgetLearnedCommandStatuses();
     runStream.applyConnectionSnapshot(snapshot);
+    if (missed) activity.refreshAllActivity();
     for (const sessionState of Object.values(chatState.sessions)) {
       if (!isDisplayedSession(sessionState.agentId, sessionState.sessionId)) {
         continue;
       }
-      if (commandEndsMissed || sessionState.ownedInput) {
-        // Only a read without a cursor (in full) also reads the reflections.
-        const readsInFull = !sessionState.historyAfter;
-        void loadHistoryForSession(
-          sessionState.agentId,
-          sessionState.sessionId,
-          { background: true },
-        );
-        if (readsInFull) {
-          continue;
-        }
-      }
-      void reflections.refresh(sessionState);
+      recoverDisplayedSession(
+        sessionState,
+        missed || commandEndsMissed || sessionState.ownedInput,
+      );
     }
     return true;
+  }
+
+  function recoverDisplayedSession(session, refreshHistory) {
+    if (refreshHistory) {
+      // History reads the Queue too. Only a full page includes Reflections.
+      const readsInFull = !session.historyAfter;
+      void loadHistoryForSession(session.agentId, session.sessionId, {
+        background: true,
+      });
+      if (readsInFull) return;
+    }
+    void reflections.refresh(session);
   }
 
   // Apply the App's new Run events. A shown Chat applies each as it arrives.
@@ -801,9 +803,9 @@ export function createChatController({
     }
   }
 
-  function applyRunEvents({ onMissed = recoverRunEvents } = {}) {
+  function applyRunEvents({ recovering = false } = {}) {
     if (!runEvents || runEventCursor >= runEvents.end) {
-      return;
+      return false;
     }
     const { events, from, end, missed } = runEvents.read(runEventCursor);
     // Advance first: applying an event can lead back here.
@@ -820,9 +822,8 @@ export function createChatController({
       }
     });
     earlyRunStarts.clear();
-    if (missed) {
-      onMissed();
-    }
+    if (missed && !recovering) recoverRunEvents();
+    return missed;
   }
 
   function applyDisplayedRunStarts() {
@@ -849,16 +850,15 @@ export function createChatController({
 
   // Run events left the feed before this owner applied them. Start again
   // from current state, as after a reconnect: the feed's active Runs,
-  // durable completion activity, the Queues on show and the displayed
-  // Session's reflections.
+  // durable completion activity, held Queues and the displayed History.
   function recoverRunEvents() {
+    history.invalidatePreparedHistory();
     runStream.applyConnectionSnapshot({ active_runs: runEvents.activeRuns });
     activity.refreshAllActivity();
     for (const sessionState of Object.values(chatState.sessions)) {
-      void refreshSessionQueue(sessionState);
       if (isDisplayedSession(sessionState.agentId, sessionState.sessionId)) {
-        void reflections.refresh(sessionState);
-      }
+        recoverDisplayedSession(sessionState, true);
+      } else void refreshSessionQueue(sessionState);
     }
   }
 

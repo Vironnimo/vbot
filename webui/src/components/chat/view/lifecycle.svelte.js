@@ -202,6 +202,7 @@ export function createChatViewLifecycle(context) {
 
   $effect(() => {
     const sessionState = context.active ? target.activeSessionState : null;
+    void sessionState?.generationEpoch;
     void context.runEvents?.lifecycle;
     void context.commandStatuses;
     void context.queueInvalidation;

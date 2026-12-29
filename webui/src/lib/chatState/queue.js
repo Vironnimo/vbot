@@ -2,6 +2,7 @@ import { extractMentionTokens, resolveMentionFiles } from '../fileMentions.js';
 import { t } from '../i18n.js';
 import { formatAgentAddress } from '../agentAddress.js';
 import {
+  consumedQueueItemId,
   sessionKey,
   isRunActive,
   supersedeRenamedSessionKey,
@@ -27,6 +28,13 @@ export function createChatQueue({
     const version = (queueSyncVersions.get(sessionState.key) ?? 0) + 1;
     queueSyncVersions.set(sessionState.key, version);
     return version;
+  }
+
+  // Queue items outlive individual Runs but never their Session generation.
+  function beginQueueAction(session) {
+    session.actionError = '';
+    const epoch = session.generationEpoch;
+    return () => session.generationEpoch === epoch;
   }
 
   // Removing the last queued input can make a failed Run retryable without
@@ -93,7 +101,7 @@ export function createChatQueue({
   async function steerQueued(sessionState, itemId) {
     if (!sessionState || sessionState.steeringRequests.includes(itemId))
       return false;
-    sessionState.actionError = '';
+    const current = beginQueueAction(sessionState);
     sessionState.steeringRequests.push(itemId);
     try {
       await operations.steerQueueItem(
@@ -101,19 +109,34 @@ export function createChatQueue({
         sessionState.sessionId,
         itemId,
       );
+      if (!current()) return true;
       // Keep the accepted selection visible even if the follow-up read fails.
       const accepted = sessionState.queue.find((item) => item.id === itemId);
       if (accepted) accepted.steering = true;
       await syncSessionQueue(sessionState);
       return true;
     } catch (error) {
+      if (!current()) return false;
+      // Another client can remove the item before this request is refused.
+      // Its disappearance alone is no longer evidence of a delivery. Keep
+      // a Steer the server already confirmed through the Queue or the Run.
+      const run = sessionState.currentRun;
+      if (
+        run?.deliveries?.some((item) => item.id === itemId && !item.steering) &&
+        !sessionState.runEvents.some(
+          (event) =>
+            event.run_id === run.runId && consumedQueueItemId(event) === itemId,
+        )
+      )
+        run.deliveries = run.deliveries.filter((item) => item.id !== itemId);
       sessionState.actionError = `${t('queue.steerError')} ${errorMessage(error)}`;
       void syncSessionQueue(sessionState);
       return false;
     } finally {
-      sessionState.steeringRequests = sessionState.steeringRequests.filter(
-        (id) => id !== itemId,
-      );
+      if (current())
+        sessionState.steeringRequests = sessionState.steeringRequests.filter(
+          (id) => id !== itemId,
+        );
     }
   }
 
@@ -121,33 +144,36 @@ export function createChatQueue({
     if (!sessionState) {
       return false;
     }
-    sessionState.actionError = '';
+    const current = beginQueueAction(sessionState);
     try {
       await operations.removeFromQueue(
         sessionState.agentId,
         sessionState.sessionId,
         queuedMessageId,
       );
+      if (!current()) return true;
       const removed = removeQueuedMessage(sessionState, queuedMessageId);
       // History also resyncs the Queue, retiring earlier reads.
       if (!removed || !refreshRetryAfterDrain(sessionState))
         await syncSessionQueue(sessionState);
       return true;
     } catch (error) {
-      if (await reportQueueItemSteering(sessionState, error)) return false;
+      if (!current()) return false;
+      if (error?.code === RPC_ERROR_QUEUE_ITEM_STEERING)
+        return reportQueueItemSteering(sessionState);
       await syncSessionQueue(sessionState);
-      sessionState.actionError = `${t('queue.removeError')} ${errorMessage(error)}`;
+      if (current())
+        sessionState.actionError = `${t('queue.removeError')} ${errorMessage(error)}`;
       return false;
     }
   }
 
   // The item is already bound for the running Run; refresh the Queue so its
   // steering state (or its delivery) replaces the stale local controls.
-  async function reportQueueItemSteering(sessionState, error) {
-    if (error?.code !== RPC_ERROR_QUEUE_ITEM_STEERING) return false;
+  async function reportQueueItemSteering(sessionState) {
     sessionState.actionError = t('queue.steeringLocked');
     await syncSessionQueue(sessionState);
-    return true;
+    return false;
   }
 
   async function updateQueued(
@@ -159,7 +185,7 @@ export function createChatQueue({
     if (!sessionState) {
       return false;
     }
-    sessionState.actionError = '';
+    const current = beginQueueAction(sessionState);
     try {
       const { agentId, sessionId } = sessionState;
       const tokens = extractMentionTokens(newContent);
@@ -175,6 +201,7 @@ export function createChatQueue({
       const [expectedFileRoot] = roots;
       if (fileMentions.length && (roots.size !== 1 || !expectedFileRoot))
         throw new Error(t('queue.fileRootChanged'));
+      if (!current()) return false;
       await operations.updateQueueItem(
         agentId,
         sessionId,
@@ -185,10 +212,12 @@ export function createChatQueue({
       // Acceptance proves this edit was saved, not that it is still current:
       // another window may have changed or consumed the item before this reply.
       // The fresh read also retires any Queue read that predates acceptance.
-      await syncSessionQueue(sessionState);
+      if (current()) await syncSessionQueue(sessionState);
       return true;
     } catch (error) {
-      if (await reportQueueItemSteering(sessionState, error)) return false;
+      if (!current()) return false;
+      if (error?.code === RPC_ERROR_QUEUE_ITEM_STEERING)
+        return reportQueueItemSteering(sessionState);
       if (error?.code === 'queue_item_changed') {
         await syncSessionQueue(sessionState);
         return false;

@@ -280,35 +280,55 @@ describe('ChatView Runs', () => {
     },
   );
 
-  it('returns a refused Steer to its editable Queue position', async () => {
-    const item = {
-      id: 'retry',
-      content: 'Stick to the plan',
-      steerable: true,
-      editable: true,
-    };
-    const request = Promise.withResolvers();
-    listQueueMock.mockResolvedValue({ items: [item] });
-    const base = createChatRpcMock({
-      activeRuns: { 'session-1': runningRun('active') },
-    });
-    rpcMock.mockImplementation((method, params) =>
-      method === 'chat.queue_steer' ? request.promise : base(method, params),
-    );
-    await chat.mountChat(alphaProps());
-    await waitForText(item.content);
-    document.querySelector('.queued-messages__actions button').click();
-    flushSync();
-    expect(document.querySelector('.messages .msg.user')).toBeTruthy();
-    request.reject(new Error('Refused'));
-    await waitForCondition(() =>
-      Boolean(document.querySelector('.queued-messages__actions button')),
-    );
-    expect(document.querySelector('.messages .msg.user')).toBeNull();
-    expect(document.querySelector('.queued-messages').textContent).toContain(
-      item.content,
-    );
-  });
+  it.each(['queued', 'removed', 'steering'])(
+    'reconciles a refused Steer with the server state (%s)',
+    async (state) => {
+      const item = {
+        id: 'retry',
+        content: 'Stick to the plan',
+        steerable: true,
+        editable: true,
+      };
+      const request = Promise.withResolvers();
+      listQueueMock.mockResolvedValue({ items: [item] });
+      const base = createChatRpcMock({
+        activeRuns: { 'session-1': runningRun('active') },
+      });
+      rpcMock.mockImplementation((method, params) =>
+        method === 'chat.queue_steer' ? request.promise : base(method, params),
+      );
+      const props = reactiveProps(alphaProps());
+      await chat.mountChat(props);
+      await waitForText(item.content);
+      document.querySelector('.queued-messages__actions button').click();
+      flushSync();
+      expect(document.querySelector('.messages .msg.user')).toBeTruthy();
+      const refresh = async (items) => {
+        listQueueMock.mockResolvedValue({ items });
+        props.queueInvalidation = { agentId: 'alpha', sessionId: 'session-1' };
+        flushSync();
+        await settle(2);
+      };
+      // Another window may have removed this item or steered it first.
+      if (state === 'steering') await refresh([{ ...item, steering: true }]);
+      if (state !== 'queued') await refresh([]);
+      request.reject(new Error('Refused'));
+      await waitForCondition(() =>
+        Boolean(testChatStateRefs[0].sessions['alpha::session-1'].actionError),
+      );
+      const preview = document.querySelector('.messages .msg.user');
+      if (state === 'steering')
+        expect(preview.textContent).toContain(item.content);
+      else expect(preview).toBeNull();
+      const queue = document.querySelector('.queued-messages');
+      if (state === 'queued') {
+        expect(
+          queue.querySelector('.queued-messages__actions button'),
+        ).toBeTruthy();
+        expect(queue.textContent).toContain(item.content);
+      } else expect(queue).toBeNull();
+    },
+  );
 
   it('continues only the offered Run without submitting the draft and reconciles a refusal', async () => {
     const pending = Promise.withResolvers();
@@ -1252,10 +1272,18 @@ describe('ChatView Runs', () => {
       };
       await waitForCondition(() => Boolean(labelledButton(t('chat.stopAll'))));
 
-      // A Session waiting for work that will wake it offers Stop all too.
+      // A new Session generation at this address owns its own work.
+      const session = testChatStateRefs[0].sessions['alpha::session-1'];
+      session.historyGeneration = 'old';
       running = false;
-      props.terminalsRefreshToken = 2;
-      await waitForCondition(() => labelledButton(t('chat.stopAll')) === null);
+      loadHistory(session, [], { generation: 'replacement', items: [] });
+      flushSync();
+      expect(labelledButton(t('chat.stopAll'))).toBeNull();
+      await waitForCondition(
+        () => session.workProjection?.background_work_running === false,
+      );
+
+      // A Session waiting for work that will wake it offers Stop all too.
       props.sessionActivity = sessionActivityFromSnapshot([
         {
           project_id: null,

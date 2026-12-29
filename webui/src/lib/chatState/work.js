@@ -23,14 +23,20 @@ export function createChatWork({ operations }) {
       release();
       return;
     }
-    if (selected?.key === sessionState.key) {
+    const { key, generationEpoch } = sessionState;
+    if (
+      selected?.sessionState === sessionState &&
+      selected.key === key &&
+      selected.generationEpoch === generationEpoch
+    ) {
       invalidate(selected);
       selected.refresh.schedule();
       return;
     }
     release();
     const entry = {
-      key: sessionState.key,
+      key,
+      generationEpoch,
       sessionState,
       version: 0,
       retryAttempt: 0,
@@ -42,7 +48,11 @@ export function createChatWork({ operations }) {
 
     async function read() {
       const version = entry.version;
-      const current = () => selected === entry && version === entry.version;
+      const current = () =>
+        selected === entry &&
+        version === entry.version &&
+        sessionState.key === key &&
+        sessionState.generationEpoch === generationEpoch;
       try {
         const work = await operations.getSessionWork(
           sessionState.agentId,

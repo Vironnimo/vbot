@@ -177,13 +177,11 @@ export function createChatRunStream({
             },
             onHeartbeat: () => {
               if (!current(generation)) return;
-              connection.attempt = 0;
               arm(generation);
             },
             onError: () => recover(generation),
             onEvent: ({ type, data }) => {
               if (!current(generation) || data?.run_id !== runId) return;
-              connection.attempt = 0;
               arm(generation);
               const eventType = type ?? data.type;
               if (!gotSnapshot && eventType !== 'timeline_snapshot') {
@@ -196,6 +194,9 @@ export function createChatRunStream({
                   recover(generation);
                 return;
               }
+              // A heartbeat or a rejected first frame can arrive on every
+              // failed attempt. Only a usable projection ends the backoff.
+              connection.attempt = 0;
               session.streamError = '';
               reconcilePreviews(session);
               applyState(session, data);
