@@ -14,7 +14,7 @@ API 41 supplies `host.protected_data.seal(identity, content)` and `open(identity
 
 API 41's SDK helper `write_profile_assignment(database, names, write)` validates named Permission Profiles and commits the assignment on the writer's worker under the data-store operation lock. The host's offline deletion check understands the bundled Swarm and Factory stores (`archive/operations.md` -> Permission Profile references).
 
-If an open is cancelled, the host lets the operation settle and closes any handle the caller could not receive. The same registration can retry the open without losing other handles or undoing database creation and migrations.
+The host rechecks registration after the worker settles, so release during handoff fails the open instead of returning a closed handle. If an open is cancelled, the host lets the operation settle and closes any handle the caller could not receive. The same registration can retry the open without losing other handles or undoing database creation and migrations.
 
 ## Startup and opening point
 

@@ -252,7 +252,7 @@ class ExtensionDatabases:
 
         opening = asyncio.create_task(finish())
         try:
-            return await settle_before_cancelling(opening)
+            database = await settle_before_cancelling(opening)
         except asyncio.CancelledError:
             # A completed open may have published a handle that the cancelled
             # caller never received. Release only that handle, so it can retry.
@@ -266,6 +266,11 @@ class ExtensionDatabases:
                     self._closing.add(spec.name)
                 await self._close_released([database])
             raise
+        # Release can close a published handle after finish() has removed its
+        # waiter, before this task resumes to hand it to the Extension.
+        with self._changed:
+            self._require_admission(owner)
+            return database
 
     def _open_blocking(self, owner: Any, spec: DatabaseSpec) -> Database:
         with self._changed:

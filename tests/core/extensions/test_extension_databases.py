@@ -84,7 +84,7 @@ def test_open_creates_a_registered_canonical_database_once(databases, data_dir) 
 
 
 def test_release_closes_the_owner_handles_and_a_new_registration_reopens(
-    databases, data_dir
+    databases, data_dir, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first_owner, other_owner = _identity(), _identity("other_ext")
     first = asyncio.run(databases.open(first_owner, "notes", SCHEMA))
@@ -96,7 +96,21 @@ def test_release_closes_the_owner_handles_and_a_new_registration_reopens(
     with pytest.raises(ValueError):
         databases.protection(other_owner, store).open("row", sealed)
 
-    asyncio.run(databases.release(first_owner))
+    # The worker has published a second handle, but the Extension's open
+    # coroutine has not resumed to return it when its registration retires.
+    settle = databases_module.settle_before_cancelling
+
+    async def release_before_return(work):
+        result = await settle(work)
+        if isinstance(result, Database):
+            await databases.release(first_owner)
+            assert result.is_closed()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(databases_module, "settle_before_cancelling", release_before_return)
+        with pytest.raises(ExtensionUnavailableError):
+            asyncio.run(databases.open(first_owner, "late", SCHEMA))
 
     assert first.is_closed()
     assert not other.is_closed()
