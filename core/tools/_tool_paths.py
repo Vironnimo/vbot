@@ -124,17 +124,15 @@ def _drive_relative_problem(text: str, candidate: Path) -> str:
 
 def path_target(context: ToolContext, path: str | Path, *, access: PathResolveAccess) -> Path:
     """Interpret an explicit Tool path while retaining its lexical identity."""
-    if "\x00" in str(path):
-        name = context.model_tool_name()
-        raise ToolContractError(
-            f"{name} was not run: the path {json.dumps(str(path))} contains a NUL "
-            f"character (U+0000), which no file path can contain. Remove it and call "
-            f"{name} again."
-        )
     windows = os.name == "nt"
     spelling = _path_argument(path, windows=windows)
     if isinstance(spelling, str):
-        local = _local_path_text(spelling, windows=windows)
+        try:
+            local = _local_path_text(spelling, windows=windows)
+        except ValueError as error:
+            # Malformed URL authorities (e.g. an unclosed IPv6 bracket) are
+            # argument errors, before any access or change has taken place.
+            raise UnusablePathError(context.tool_name, spelling, _NO_FULL_PATH) from error
         if local is None:
             raise UnusablePathError(
                 context.tool_name,
@@ -142,19 +140,26 @@ def path_target(context: ToolContext, path: str | Path, *, access: PathResolveAc
                 "it names a file on another computer. Send the path of a file on this computer",
             )
         spelling = local
+    # A file URL can introduce a NUL only once its percent escapes are decoded.
+    if "\x00" in str(path) or "\x00" in str(spelling):
+        name = context.model_tool_name()
+        raise ToolContractError(
+            f"{name} was not run: the path {json.dumps(str(path))} contains a NUL "
+            f"character (U+0000), which no file path can contain. Remove it and call "
+            f"{name} again."
+        )
     candidate = Path(spelling)
     # Windows invents a sibling home for ~name; that spelling is an ordinary
     # filename here. An explicitly relative ./~name is literal on every host.
     if str(spelling).startswith("~") and (os.name != "nt" or candidate.parts[0] == "~"):
         candidate = candidate.expanduser()
     problem = _windows_name_problem(str(spelling), candidate, access) if windows else None
+    # Joining with a cwd on the same drive would hide the ambiguous spelling.
+    if problem is None and candidate.drive and not candidate.root:
+        problem = _drive_relative_problem(str(spelling), candidate)
     target = candidate if candidate.is_absolute() else context.effective_cwd / candidate
     if problem is None and not target.is_absolute():
-        problem = (
-            _drive_relative_problem(str(spelling), candidate)
-            if candidate.drive and not candidate.root
-            else _NO_FULL_PATH
-        )
+        problem = _NO_FULL_PATH
     if problem is not None:
         raise UnusablePathError(context.tool_name, str(path), problem)
     return target

@@ -88,6 +88,8 @@ _POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="POSIX path grammar")
     ("spelling", "access", "expected"),
     [
         pytest.param("{url}", "write", "intended/out.txt", id="file-url"),
+        pytest.param("{url}%00", "write", None, id="nul-in-file-url"),
+        pytest.param("file://[bad/out.txt", "write", None, id="malformed-file-url"),
         pytest.param('"{url}"', "read", "intended/out.txt", id="quoted", marks=_WINDOWS_ONLY),
         pytest.param(" out.txt \n", "write", "ws/out.txt", id="padded", marks=_WINDOWS_ONLY),
         pytest.param(
@@ -106,6 +108,9 @@ _POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="POSIX path grammar")
         # Windows resolved these below the server process's working directory.
         pytest.param("notes/10:30/x.md", "read", None, id="colon-in-folder", marks=_WINDOWS_ONLY),
         pytest.param("{drive}:notes.txt", "read", None, id="drive-folder", marks=_WINDOWS_ONLY),
+        pytest.param(
+            "{same_drive}notes.txt", "write", None, id="current-drive-folder", marks=_WINDOWS_ONLY
+        ),
         # A final name with ":" reads an alternate data stream, but cannot be written.
         pytest.param("10:30.md", "read", "ws/10:30.md", id="stream", marks=_WINDOWS_ONLY),
         pytest.param("10:30.md", "write", None, id="colon-in-name", marks=_WINDOWS_ONLY),
@@ -121,7 +126,9 @@ async def test_tool_paths_take_file_urls_and_refuse_names_that_lead_elsewhere(
     other_drive = "R" if tmp_path.drive.upper().startswith("Q") else "Q"
     if isinstance(spelling, str):
         spelling = spelling.format(
-            url=(tmp_path / "intended" / "out.txt").as_uri(), drive=other_drive
+            url=(tmp_path / "intended" / "out.txt").as_uri(),
+            drive=other_drive,
+            same_drive=tmp_path.drive,
         )
     registry = ToolRegistry()
     seen = []
