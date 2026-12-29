@@ -36,7 +36,7 @@ function boardPosts(operation, entries) {
 // Answers Board reads like the Store over `posts`, ordered by number: a
 // cited post, or a discussion's page of posts, oldest first, below a cursor
 // or post number or after a post number.
-function boardStore(posts) {
+function boardStore(posts, pageSize = Infinity) {
   return (args) => {
     if (args.message_id)
       return {
@@ -48,16 +48,17 @@ function boardStore(posts) {
     const own = posts.filter(
       (post) => post.discussion_id === args.discussion_id,
     );
+    const limit = Math.min(args.limit, pageSize);
     if ('after' in args) {
       const newer = own.filter((post) => post.sequence > args.after);
       return {
-        entries: newer.slice(0, args.limit),
-        has_more: newer.length > args.limit,
+        entries: newer.slice(0, limit),
+        has_more: newer.length > limit,
       };
     }
     const below = args.cursor ?? (args.before ? args.before - 1 : Infinity);
     const earlier = own.filter((post) => post.sequence <= below);
-    const entries = earlier.slice(-args.limit);
+    const entries = earlier.slice(-limit);
     const more = earlier.length > entries.length;
     return {
       entries,
@@ -70,9 +71,6 @@ const numbers = () =>
   [...document.querySelectorAll('.board > li')].map((item) =>
     Number(item.dataset.postNumber),
   );
-// The post numbers from `first` down to `last`.
-const countDown = (first, last) =>
-  Array.from({ length: first - last + 1 }, (_, index) => first - index);
 
 describe('Swarm Board posts', () => {
   it('renders Board Markdown and opens links through the host', async () => {
@@ -727,10 +725,11 @@ describe('Swarm Board posts', () => {
       goal_post_sequence: 0,
       newest_post_sequence: 200,
     });
-    overrideOperations(operation, { 'board.read': boardStore(posts) });
-    await render(bridge);
-    button('Investigate').click();
-    await vi.waitFor(() => expect(numbers()).toEqual(countDown(200, 151)));
+    // Three posts per page exercise both cursors without rendering hundreds
+    // of posts. The assertions below still check the requested page size.
+    overrideOperations(operation, { 'board.read': boardStore(posts, 3) });
+    await openSwarm(bridge);
+    expect(numbers()).toEqual([200, 199, 198]);
     const reads = () => callsTo(operation, 'board.read');
     const read = (bounds) => [
       'board.read',
@@ -761,9 +760,8 @@ describe('Swarm Board posts', () => {
       for (const callback of frames.splice(0)) callback();
     };
     document.querySelector('.board a[data-swarm-reference]').click();
-    await vi.waitFor(() =>
-      expect(document.activeElement.dataset.postNumber).toBe('60'),
-    );
+    await settle();
+    expect(document.activeElement.dataset.postNumber).toBe('60');
     // A long way jumps: smooth scrolling would render every post on the way.
     expect(scroll.mock.calls).toEqual([
       [{ block: 'center', behavior: 'auto' }],
@@ -783,7 +781,7 @@ describe('Swarm Board posts', () => {
     expect(scroll).toHaveBeenCalledTimes(2);
     expect(frames).toEqual([]);
     vi.unstubAllGlobals();
-    expect(numbers()).toEqual(countDown(110, 11));
+    expect(numbers()).toEqual([63, 62, 61, 60, 59, 58]);
     expect(reads().slice(before)).toEqual([
       ['board.read', { swarm_id: swarm.id, message_id: '#60' }],
       read({ before: 61 }),
@@ -791,31 +789,29 @@ describe('Swarm Board posts', () => {
     ]);
 
     // New posts wait while the newest posts are not shown.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     add(201);
     const shown = reads().length;
     const gets = callsTo(operation, 'swarms.get').length;
     bridge.invalidate({ resource: 'posts', ids: [swarm.id], revision: 2 });
-    await vi.waitFor(() =>
-      expect(callsTo(operation, 'swarms.get').length).toBeGreaterThan(gets),
-    );
-    await settle();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(callsTo(operation, 'swarms.get').length).toBeGreaterThan(gets);
     expect(reads()).toHaveLength(shown);
 
     // A failed page shows as the page error until the next try.
     operation.mockRejectedValueOnce(new Error('invalid_cursor'));
     button(t('swarm.board.newer')).click();
-    await vi.waitFor(() =>
-      expect(notice('alert')).toContain(t('swarm.error.unexpected')),
-    );
+    await settle();
+    expect(notice('alert')).toContain(t('swarm.error.unexpected'));
     button(t('swarm.board.newer')).click();
-    await vi.waitFor(() => expect(numbers()[0]).toBe(160));
+    await settle();
+    expect(numbers()[0]).toBe(66);
     expect(notice('alert')).toBe('');
-    expect(reads().at(-1)).toEqual(read({ after: 110 }));
+    expect(reads().at(-1)).toEqual(read({ after: 63 }));
     button(t('swarm.board.newest')).click();
-    await vi.waitFor(() =>
-      expect(document.activeElement.dataset.postNumber).toBe('201'),
-    );
-    expect(numbers()).toEqual(countDown(201, 152));
+    await settle();
+    expect(document.activeElement.dataset.postNumber).toBe('201');
+    expect(numbers()).toEqual([201, 200, 199]);
     expect(reads().at(-1)).toEqual(read({}));
     expect(button(t('swarm.board.newer'))).toBeUndefined();
     // A post rendered again links its citations again.
@@ -827,7 +823,8 @@ describe('Swarm Board posts', () => {
 
     add(202);
     bridge.invalidate({ resource: 'posts', ids: [swarm.id], revision: 3 });
-    await vi.waitFor(() => expect(numbers()[0]).toBe(202));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(numbers()[0]).toBe(202);
     expect(reads().at(-1)).toEqual(read({ after: 201 }));
   });
 
