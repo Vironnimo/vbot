@@ -37,18 +37,22 @@ class LegacyScratchOwners:
         self._in_flight: WeakValueDictionary[str, Future[str | None]] = WeakValueDictionary()
         self._indexed: WeakValueDictionary[str, Future[str | None]] = WeakValueDictionary()
         self._all: dict[str, list[str]] | None = None
-        self._deadline = 0.0
         self._snapshot: Future[dict[Future[str | None], str]] | None = None
 
+    def prefetch(self, names: list[str]) -> None:
+        """Use the startup sweep's inventory before the first unindexed lookup."""
+        with self._lock:
+            if self._all is None and self._snapshot is None:
+                self._snapshot = self._readers.submit(self._schedule, names)
+
     def matching(self, root_id: str) -> list[str]:
+        deadline = time.monotonic() + _LOOKUP_SECONDS
         with self._lock:
             if self._all is not None:
                 return self._all.get(root_id, [])
             if self._snapshot is None:
-                self._deadline = time.monotonic() + _LOOKUP_SECONDS
                 self._snapshot = self._readers.submit(self._schedule)
             snapshot = self._snapshot
-            deadline = self._deadline
         try:
             probes = _ready_result(snapshot, max(0, deadline - time.monotonic()))
         except TimeoutError:
@@ -114,10 +118,9 @@ class LegacyScratchOwners:
                 self._in_flight[name] = pending
             return pending
 
-    def _schedule(self) -> dict[Future[str | None], str]:
-        with os.scandir(self._root) as entries:
-            return {
-                self._probe(entry.name): entry.name
-                for entry in entries
-                if entry.name.startswith("sc_") and is_safe_id(entry.name)
-            }
+    def _schedule(self, names: list[str] | None = None) -> dict[Future[str | None], str]:
+        if names is None:
+            names = os.listdir(self._root)
+        return {
+            self._probe(name): name for name in names if name.startswith("sc_") and is_safe_id(name)
+        }

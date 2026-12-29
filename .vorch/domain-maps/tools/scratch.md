@@ -50,8 +50,10 @@ keys the external assignment records. They are written atomically and survive
 restarts. The direct assignment file must match the area's own `.owner` before
 reuse. On a warm short-name lookup the live owner checks both records once and repairs missing or changed contents from its confirmed in-memory mapping.
 Existing generation-named directories still resolve directly. Unindexed short
-names share a read-only discovery pass with up to four workers and a
-half-second budget. Later unindexed lookups retry an unreadable inventory. Confirmed matches retain their exact
+names share a read-only discovery pass with up to four workers. The startup
+sweep supplies its directory listing to start discovery early. Each lookup
+has half a second to wait for that inventory, including one already in progress.
+Later unindexed lookups retry an unreadable inventory. Confirmed matches retain their exact
 paths and acquire a reverse pointer. When an old owner cannot be identified
 after its unindexed record was attempted, the Session receives a fresh area. An
 unreadable record on an explicitly indexed path leaves that Session temporarily
