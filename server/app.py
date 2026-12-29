@@ -598,8 +598,9 @@ def create_app(
         manager = websocket.app.state.runtime.terminal_manager
         try:
             await serve_terminal_socket(websocket, manager, terminal_id)
-        except TerminalNotFoundError as exc:
-            await websocket.close(code=1008, reason=str(exc))
+        except TerminalNotFoundError:
+            # The submitted id can exceed the close frame's 123-byte reason limit.
+            await websocket.close(code=1008, reason="Terminal Session not found")
         except WebSocketDisconnect:
             return
 
