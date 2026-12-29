@@ -402,6 +402,14 @@ async def test_timeline_reports_settled_run_after_terminal_projection_failure(
         with pytest.raises(StopAsyncIteration):
             await anext(reconnected)
 
+    # A reconnect racing shutdown must end before trying to reload durable History.
+    shutdown = asyncio.Event()
+    shutdown.set()
+    state.runtime.chat_sessions = None
+    async with aclosing(sse_timeline(state, active, shutdown_event=shutdown)) as stopping:
+        with pytest.raises(StopAsyncIteration):
+            await anext(stopping)
+
 
 @pytest.mark.asyncio
 async def test_timeline_preserves_tool_data_resembling_an_assistant_node(tmp_path: Path) -> None:
