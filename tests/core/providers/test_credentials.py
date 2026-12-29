@@ -268,11 +268,19 @@ def test_missing_credentials_name_the_slot_but_no_secret(
     assert "default-secret" not in str(error_info.value)
 
 
-def test_has_credentials_checks_the_named_account_or_any_account() -> None:
-    resolver = _resolver(env={"OPENAI_API_KEY__WORK": "work-secret"})
+@pytest.mark.parametrize("ignore_case", [True, False], ids=["windows", "posix"])
+def test_has_credentials_checks_the_named_account_or_any_account(
+    monkeypatch: pytest.MonkeyPatch, ignore_case: bool
+) -> None:
+    monkeypatch.setattr("core.secrets.store.CREDENTIAL_NAMES_IGNORE_CASE", ignore_case)
+    resolver = _resolver(
+        env={"OPENAI_API_KEY__WORK": "work-secret"},
+        data_dir={"openai_api_key__other": "other-secret"},
+    )
 
     assert resolver.has_credentials("openai", "openai:api-key:work") is True
-    assert resolver.has_credentials("openai", "openai:api-key:other") is False
+    assert resolver.has_credentials("openai", "openai:api-key:other") is ignore_case
+    assert resolver.has_credentials("openai", "openai:api-key:missing") is False
     assert resolver.has_credentials("openai", "openai:api-key:default") is False
     assert resolver.has_credentials("openai", "openai:api-key") is True
     assert resolver.has_credentials("openai") is True

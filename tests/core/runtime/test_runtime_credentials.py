@@ -275,6 +275,10 @@ async def test_account_catalog_refresh_follows_key_changes_without_blocking_loca
     assert requests == []
     monkeypatch.delenv(key)
 
+    # Account invalidation, catalog enrollment and resolution must agree
+    # when the Secret Store retains a mixed-case spelling on Windows.
+    monkeypatch.setattr("core.secrets.store.CREDENTIAL_NAMES_IGNORE_CASE", True)
+    key = "opencode_api_key__Work"
     runtime.storage.set_data_dir_credential(key, "first")
     await runtime.reload_environment_credentials_async()
     try:
