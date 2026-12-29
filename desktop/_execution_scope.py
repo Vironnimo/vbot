@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from core.utils.ids import new_id
@@ -92,7 +92,9 @@ class ExecutionScope:
             try:
                 handler = self.handlers.get(capability)
                 if handler is None:
-                    declaration = declarations[capability]
+                    # The event sink is fenced by object identity. A retry can
+                    # create a new handler from the very same catalog entry.
+                    declaration = replace(declarations[capability])
 
                     def emit(
                         event: str,

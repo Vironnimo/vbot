@@ -1083,6 +1083,7 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
     broken = True
     healthy = Capability()
     attempted: list[Capability] = []
+    sinks: list[EventSink] = []
     published: list[Mapping[str, Any]] = []
     connections = Connections()
 
@@ -1100,7 +1101,8 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
                 raise OSError("private cleanup details")
             await super().close()
 
-    def custom_factory(_emit: Any) -> execution.ExecutionHandler:
+    def custom_factory(emit: EventSink) -> execution.ExecutionHandler:
+        sinks.append(emit)
         if broken and failure == "factory":
             raise ModuleNotFoundError("private import details")
         if broken and failure == "invalid_handler":
@@ -1155,6 +1157,9 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
         assert hello["capabilities"] == ["terminal", "z_custom"]
         assert all(handler.closed for handler in attempted[:-1])
         assert (await recovered.call("recovered", "status", "z_custom"))["ok"] is True
+        sinks[0]("stale", {})
+        sinks[-1]("current", {})
+        assert (await asyncio.wait_for(recovered.outgoing.get(), timeout=2))["event"] == "current"
         assert (await recovered.call("still_retained", "status"))["result"]["count"] == 1
         assert sharing.status()["capability_errors"] == {}
         assert not healthy.closed
