@@ -216,6 +216,43 @@ def test_the_changes_of_a_run_come_from_both_histories(agent: _Agent) -> None:
     }
 
 
+def test_skill_change_reports_the_last_action_on_each_file(agent: _Agent) -> None:
+    first, second = "references/first.md", "references/second.md"
+    for path in (first, second):
+        agent.skills.write_file(agent.home, "notes", path, "Original", writer=OTHER_SKILLS)
+    before = agent.skill_files()
+    agent.skills.write_file(agent.home, "notes", first, "Updated", writer=REVIEW_SKILLS)
+    agent.skills.remove_file(agent.home, "notes", first, writer=REVIEW_SKILLS)
+    (removed,) = agent.learning.of_run(AGENT_ID, REVIEW).changes
+    assert (removed.kind, removed.files) == ("file_removed", (first,))
+
+    agent.skills.remove_file(agent.home, "notes", second, writer=REVIEW_SKILLS)
+    agent.skills.write_file(agent.home, "notes", second, "Restored", writer=REVIEW_SKILLS)
+    changes = agent.learning.of_run(AGENT_ID, REVIEW)
+    assert changes.summary.skills == 1
+    (mixed,) = changes.to_dict()["changes"]
+    assert mixed["kind"] == "changed"
+    assert mixed["files"] == [first, second]
+    assert mixed["removed_files"] == [first]
+    agent.learning.undo(AGENT_ID, REVIEW, workspace=agent.workspace)
+    assert agent.skill_files() == before
+
+
+def test_run_changes_distinguish_a_reused_folder_from_a_renamed_skill(agent: _Agent) -> None:
+    path = "references/notes.md"
+    agent.skills.write_file(agent.home, "notes", path, "A", writer=REVIEW_SKILLS)
+    (agent.home / "notes" / "SKILL.md").write_text(skill_document("renamed"), encoding="utf-8")
+    agent.skills.write_file(agent.home, "renamed", path, "B", writer=REVIEW_SKILLS)
+    agent.skills.delete(agent.home, "renamed", writer=OTHER_SKILLS)
+    agent.skills.create(agent.home, "notes", skill_document("notes"), writer=REVIEW_SKILLS)
+
+    changes = agent.learning.of_run(AGENT_ID, REVIEW)
+    assert [(item.skill, item.kind, len(item.revisions)) for item in changes.changes] == [
+        ("renamed", "file_written", 2),
+        ("notes", "created", 1),
+    ]
+
+
 def test_learning_follows_revert_chains_in_file_order(agent: _Agent) -> None:
     agent.memory.add_entry(agent.workspace, "agent", "Run fact.", writer=REVIEW_MEMORY)
     agent.memory.revert(agent.workspace, [2], writer=PERSON)

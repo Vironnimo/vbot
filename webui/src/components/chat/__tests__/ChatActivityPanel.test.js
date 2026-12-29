@@ -167,11 +167,12 @@ const SAVED_CHANGES = [
   {
     store: 'skill',
     kind: 'changed',
-    revisions: [3],
+    revisions: [3, 4],
     undone: false,
     skill: 'deploy',
     skill_owner_id: 'release',
-    files: ['SKILL.md'],
+    files: ['references/hosts.md', 'references/obsolete.md'],
+    removed_files: ['references/obsolete.md'],
   },
   {
     store: 'skill',
@@ -1146,7 +1147,8 @@ describe('ChatActivityPanel', () => {
     ).toEqual([
       'Added User Memory Prefers short answers.',
       'Created deploy SKILL.md, references/hosts.md',
-      'Changed deploy (release) SKILL.md',
+      `${t('chat.activity.change.fileWritten')} deploy (release) references/hosts.md`,
+      `${t('chat.activity.change.fileRemoved')} deploy (release) references/obsolete.md`,
       'Archived old-deploy Undone Merged into deploy · Planned moves: calendar event “Weekly review”. Individual moves can fail.',
     ]);
 

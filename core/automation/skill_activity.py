@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from core.agents import AgentStore
+from core.automation._learning_history import skill_lineages
 from core.automation._librarian_history import _aging_archive, _verified_pass_counts
 from core.automation._librarian_state import LibrarianPass
 from core.automation.learning import reflection_skill_version, undone_revision_ids
@@ -62,21 +63,7 @@ class _Change:
 
 
 def _changes(owner: str, revisions: list[SkillRevision], archived: set[str]) -> list[_Change]:
-    """Keep package identity across restores, even if a folder was reused in between."""
-    live: dict[str, int] = {}
-    archives: dict[str, int] = {}
-    lineage: dict[int, int] = {}
-    for row in revisions:
-        folder = row.package_name
-        if row.kind in ("create", "baseline"):
-            live[folder] = row.id
-        elif row.live is True:
-            live[folder] = archives.get(row.archive_id or "", row.id)
-        lineage[row.id] = live.setdefault(folder, row.id)
-        if row.live is False:
-            if row.archive_id:
-                archives[row.archive_id] = lineage[row.id]
-            del live[folder]
+    lineage, live = skill_lineages(revisions)
     undone = undone_revision_ids(revisions)
     return [
         _Change(
