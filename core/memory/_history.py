@@ -60,6 +60,7 @@ class _Log:
 
     signature: tuple[int, int, int, int] | None
     revisions: list[MemoryRevision] = field(default_factory=list)
+    skipped_tail: bool = False
     highest_id: int = 0
     states: dict[str, list[str]] = field(default_factory=dict)
     hashes: dict[str, str] = field(default_factory=dict)
@@ -273,17 +274,18 @@ class MemoryHistory:
 
                 raise MemoryError(f"failed to read Memory history {path}: {exc}") from exc
             skipped = 0
-            skipped_before = False
             for line in content.split(b"\n"):
                 if not line.strip():
                     continue
-                revision = _parse_revision(line, len(log.revisions), skipped_before=skipped_before)
+                revision = _parse_revision(
+                    line, len(log.revisions), skipped_before=log.skipped_tail
+                )
                 if revision is None:
                     skipped += 1
-                    skipped_before = True
+                    log.skipped_tail = True
                     continue
                 log.revisions.append(revision)
-                skipped_before = False
+                log.skipped_tail = False
             _replay(log)
             if skipped:
                 _LOGGER.warning("Skipped %d unreadable Memory history lines in %s", skipped, path)
@@ -314,6 +316,7 @@ class MemoryHistory:
         revision = MemoryRevision(
             id=log.highest_id + 1,
             position=len(log.revisions),
+            skipped_before=log.skipped_tail,
             at=at,
             scope=scope,
             kind=kind,
@@ -330,10 +333,8 @@ class MemoryHistory:
         )
         append_revision(path, revision)
         log.revisions.append(revision)
-        log.highest_id = revision.id
-        log.states[scope] = after
-        log.hashes[scope] = revision.state
-        log.unverified.discard(scope)
+        log.skipped_tail = False
+        _replay(log, start=revision.position)
         log.signature = _signature(path)
         return revision
 
@@ -355,11 +356,12 @@ def state_at(
     return {scope: log.states.get(scope, []) for scope in scopes}
 
 
-def _replay(log: _Log, through: int | None = None) -> None:
+def _replay(log: _Log, through: int | None = None, *, start: int = 0) -> None:
     """Reconstruct in file order, requiring fresh evidence after a missing revision."""
     numbers = None
-    previous = 0
-    for revision in log.revisions:
+    previous = log.revisions[start - 1].id if start else 0
+    for position in range(start, len(log.revisions)):
+        revision = log.revisions[position]
         # A damaged line locates the gap in append order even if numbering
         # restarted below a previous high-water mark.
         lower = previous if revision.skipped_before else log.highest_id
