@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import re
 import tomllib
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PurePath
@@ -44,6 +45,14 @@ from core.tools.arguments import count_line_breaks, split_text_lines, text_line_
 
 # Lines shown above and below the line an error names.
 _CONTEXT_LINES = 2
+
+# Keep compiler advice about edited code out of the server's stderr. Limit
+# the filter to our synthetic filename and install it once. A catch_warnings
+# block around each compile would race other threads on default CPython.
+_PYTHON_CHECK_FILE = "<vbot-syntax-check>"
+warnings.filterwarnings(
+    "ignore", category=SyntaxWarning, module=rf"\A{re.escape(_PYTHON_CHECK_FILE)}\Z"
+)
 
 
 @dataclass(frozen=True)
@@ -109,7 +118,7 @@ def _check_python(content: str) -> _Problem | None:
     # Compile without executing. Only the compiler catches e.g. a misplaced
     # return. Use the written bytes so coding cookies still apply.
     try:
-        compile(content.encode("utf-8"), "<file>", "exec", dont_inherit=True)
+        compile(content.encode("utf-8"), _PYTHON_CHECK_FILE, "exec", dont_inherit=True)
     except SyntaxError as error:
         if _is_python2_syntax(error):
             # A Python 2 file: there is no parser to check it with.

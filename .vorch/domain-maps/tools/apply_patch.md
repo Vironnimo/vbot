@@ -204,6 +204,9 @@ Every parsed source and destination is preflighted together before the first ope
   without invoking application tag constructors. Local tags are not syntax errors.
   The standard timestamp scalar retains its calendar check.
   Python checks compile the written bytes without executing them.
+  A single `SyntaxWarning` filter scoped to the checker's virtual filename
+  keeps compiler advice about edited code out of server stderr. Syntax errors
+  still reach the Tool Result.
   Python files whose first Python 3 parse error is syntax only Python 2 has
   (`print` or `exec` statements, backticks, `<>`, `0777`, `10L`, `ur''`,
   `raise E, "message"`, tuple parameters) are taken as Python 2 and not checked,
