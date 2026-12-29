@@ -392,7 +392,7 @@ _DEEPLY_NESTED_JSON = b"[" * 20_000 + b"]" * 20_000
             id="replay-safe-connection-failure-is-network-error",
         ),
         pytest.param(
-            [httpx.Response(307, json=_OK)],
+            [httpx.Response(307, headers={"Location": "/other"}, json=_OK)],
             NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
             ProviderError,
             1,
@@ -592,14 +592,18 @@ async def test_post_retries_only_what_its_policy_proves_safe(
     client = _counting_client()
 
     async def post() -> Any:
-        return await client.post_and_parse(
-            "/things",
-            timeout=5.0,
-            parse=_json,
-            consume=_consume_json if streaming else None,
-            json={"prompt": "p"},
-            retry_policy=retry_policy,
-        )
+        async with client.http_client(5.0) as http_client:
+            # A borrowed client's redirect defaults cannot authorize replay.
+            http_client.follow_redirects = True
+            return await client.post_and_parse(
+                "/things",
+                timeout=5.0,
+                parse=_json,
+                consume=_consume_json if streaming else None,
+                json={"prompt": "p"},
+                retry_policy=retry_policy,
+                http_client=http_client,
+            )
 
     if isinstance(expected, type):
         with pytest.raises(expected) as raised:

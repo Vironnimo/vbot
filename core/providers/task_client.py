@@ -464,6 +464,7 @@ class ProviderTaskClient:
                             client.stream(
                                 "POST",
                                 endpoint,
+                                follow_redirects=False,
                                 content=json_body,
                                 json=json,
                                 data=data,
@@ -475,6 +476,7 @@ class ProviderTaskClient:
                             else nullcontext(
                                 await client.post(
                                     endpoint,
+                                    follow_redirects=False,
                                     content=json_body,
                                     json=json,
                                     data=data,
@@ -569,13 +571,7 @@ class ProviderTaskClient:
                                         pass
                                     else:
                                         usage = await self._observe_response_usage(response)
-                    except (httpx.DecodingError, RecursionError) as exc:
-                        # Body decompression can fail inside client.post(), while JSON
-                        # decoding can fail in a buffered or streaming task parser.
-                        if not retry_policy.can_replay_after_ambiguous_failure:
-                            raise _outcome_unknown(operation_key, _UNDECODABLE_RESPONSE) from exc
-                        raise ProviderError(_UNDECODABLE_RESPONSE, retryable=False) from exc
-                    except httpx.TransportError as exc:
+                    except (httpx.TransportError, httpx.DecodingError, RecursionError) as exc:
                         raise classify_task_transport_error(
                             exc,
                             retry_policy=retry_policy,
@@ -672,13 +668,19 @@ class ProviderTaskClient:
 
 
 def classify_task_transport_error(
-    error: httpx.TransportError,
+    error: httpx.TransportError | httpx.DecodingError | RecursionError,
     *,
     retry_policy: TaskRequestRetryPolicy,
     operation_key: str,
 ) -> Exception:
     """Classify a transport failure without replaying an ambiguous operation."""
 
+    # Decompression can fail before response headers reach the caller.
+    # JSON decoding can fail later in either a buffered or a streaming parser.
+    if isinstance(error, (httpx.DecodingError, RecursionError)):
+        if not retry_policy.can_replay_after_ambiguous_failure:
+            return _outcome_unknown(operation_key, _UNDECODABLE_RESPONSE)
+        return ProviderError(_UNDECODABLE_RESPONSE, retryable=False)
     if retry_policy.can_replay_after_ambiguous_failure:
         return wrap_network_error(error)
     if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):

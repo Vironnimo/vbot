@@ -468,7 +468,7 @@ async def fetch_catalog(
         )
         try:
             try:
-                response = await active.get(url)
+                response = await active.get(url, follow_redirects=False)
             except httpx.TransportError as exc:
                 raise wrap_network_error(exc) from transport_error_cause(exc)
             except httpx.DecodingError as exc:

@@ -175,6 +175,24 @@ async def test_multiple_music_choices_are_rejected_before_sending(
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_redirect_with_a_complete_music_stream_is_not_a_track(
+    client: ProviderMusicClient,
+) -> None:
+    stream = _Stream(
+        _event({"delta": {"audio": {"data": "YWJj"}}, "finish_reason": "stop"})
+        + b"data: [DONE]\n\n"
+    )
+    route = respx.post("https://openrouter.ai/api/v1/chat/completions").respond(
+        307, headers={"Location": "/other"}, stream=stream
+    )
+    with pytest.raises(ProviderError) as exc:
+        await client.generate("Music", options={})
+    assert exc.value.status_code == 307 and not exc.value.retryable
+    assert stream.closed and route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_stop_without_done_cannot_return_audio(client: ProviderMusicClient) -> None:
     stream = _Stream(_event({"delta": {"audio": {"data": "YWJj"}}, "finish_reason": "stop"}))
     route = respx.post("https://openrouter.ai/api/v1/chat/completions").respond(200, stream=stream)
@@ -217,19 +235,20 @@ async def test_malformed_audio_fragment_cannot_be_silently_dropped(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [200, 400])
-@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.DecodingError, asyncio.CancelledError])
 @respx.mock
 async def test_failed_or_cancelled_body_read_closes_response(
-    client: ProviderMusicClient, status: int, cancel: bool
+    client: ProviderMusicClient, status: int, error: type[BaseException]
 ) -> None:
-    failure = asyncio.CancelledError() if cancel else httpx.ReadTimeout("interrupted read")
-    stream = _Stream(b"", failure)
+    stream = _Stream(b"", error("interrupted read"))
     route = respx.post("https://openrouter.ai/api/v1/chat/completions").respond(
         status, stream=stream
     )
 
     # A failed body read has no complete response proving safe replay.
-    with pytest.raises(asyncio.CancelledError if cancel else ProviderOutcomeUnknownError):
+    with pytest.raises(
+        asyncio.CancelledError if error is asyncio.CancelledError else ProviderOutcomeUnknownError
+    ):
         await client.generate("Music", options={})
 
     assert stream.closed
