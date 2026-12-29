@@ -868,7 +868,15 @@ def test_ansi_snapshot_reemits_alternate_screen_and_terminal_modes() -> None:
         ("\x1b[?1049h..\x1b(K\x1b7\x1b[?1049l", "\x1b[?1049h\x1b8@"),
         ("\x1b(4\x1b7\x1b(B\x1b8" + "x" * 9 + "]", "]\x0f]"),
         ("\x1b(A\x1b7\x1b(B\x1b8\x1b[?47h#", "#\x0f#"),
+        *[
+            (
+                f"\x1b[?47h\x1b(A\x1b7\x1b[?47l\x1b(K\x1b7\x1b(B{shift}\x1b8\x1b[?47h",
+                "\x1b[4G@\x0f@\x1b8#\x0f#",
+            )
+            for shift in ("", "\x0e")
+        ],
         ("\x1b[?47h\x1b(A\x1b7\x1b(B\x1b8\x1b[?47l", "#\x0f#"),
+        ("123456789#\x1b[?47h\x1b[H\x1b(A\x1b7\x1b(B\x1b81234567890\x1b[?47l", "#"),
         ("abcdef\r\x1b[4h\x1b[20h", "x\nY"),
         ("a\x1b[3g\x1b[4G\x1bH\r", "\tX"),
         ("prefix\x1b[31", "mRED"),
@@ -1076,6 +1084,7 @@ def test_ansi_snapshot_rebuilds_bounded_scrollback_for_a_late_viewer() -> None:
     source = TerminalEmulator(12, 3, scrollback_lines=4)
     source.feed("".join(f"line-{index}\r\n" for index in range(8)))
     source.feed("\x1b[31mFINAL\x1b[0m")
+    source.feed("\x1b[?47h\x1b(A\x1b7\x1b[?47l")
 
     late_viewer = TerminalEmulator(12, 3, scrollback_lines=20)
     late_viewer.feed(source.ansi_snapshot())

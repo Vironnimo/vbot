@@ -482,6 +482,12 @@ class TerminalEmulator:
         for code, color in ((10, colors.foreground), (11, colors.background), (12, colors.cursor)):
             if color is not None:
                 parts.append(f"\x1b]{code};{color}\x1b\\")
+        # Returning to the primary buffer clears alternate cells but keeps
+        # its savepoint. Set it before painting history, since the switch
+        # moves the cursor and a later designation may override a saved set.
+        alternate_saved = self._saved_cursor_snapshot(inactive=not screen.alternate_active)
+        if alternate_saved:
+            parts.extend(("\x1b[?47h", alternate_saved, "\x1b[?47l\x1b[m\x1b[H"))
         for saved in self._history:
             content = saved.content
             if saved.wrap_padding:
@@ -492,22 +498,18 @@ class TerminalEmulator:
             if not saved.wrapped or (screen.alternate_active and saved is self._history[-1]):
                 parts.append("\r\n")
         inherited = screen.alternate_active and screen.inherited_charset
-        inactive = self._saved_cursor_snapshot(inactive=True)
         if screen.alternate_active:
             if self._history:
                 # Scroll history off the primary viewport before switching buffers.
                 parts.append("\r\n" * (self.rows - 1))
             # 1049h saves the current cursor. Restore the primary savepoint
             # first so a later 1049l brings back its position and charset.
-            parts.append(inactive)
+            parts.append(self._saved_cursor_snapshot(inactive=True))
             if inherited:
                 parts.append(screen.charset_snapshot())
             parts.append("\x1b8\x1b[?1049h\x1b[m\x1b[2J\x1b[H")
             if not inherited:
                 parts.append("\x1b(B")
-        elif inactive:
-            # Switching back clears the alternate cells but retains its savepoint.
-            parts.extend(("\x1b[?47h", inactive, "\x1b[?47l\x1b[m\x1b[H"))
         for mode in sorted(screen.private_modes):
             if mode in _ALTERNATE_SCREEN_MODES or mode == 6:
                 continue
@@ -568,7 +570,8 @@ class TerminalEmulator:
         if stops != set(range(8, self.columns, 8)):
             parts.append("\x1b[3g")
             parts.extend(f"\x1b[{x + 1}G\x1bH" for x in sorted(stops))
-        parts.append(self._saved_cursor_snapshot())
+        if not screen.alternate_active:
+            parts.append(self._saved_cursor_snapshot())
         # A cursor restore may have selected a saved table distinct from
         # the current level's designation. Replay it before positioning.
         if screen.charset_overridden:
@@ -593,7 +596,12 @@ class TerminalEmulator:
             parts.append(f"\x1b[{screen.cursor_style} q")
         pen = _style_sequence(cursor.attrs) if cursor.attrs != screen.default_char else "\x1b[0m"
         row = cursor.y - top + 1
-        if cursor.x >= self.columns:
+        if cursor.x >= self.columns and screen.charset_overridden and not screen.alternate_active:
+            # The last cell may predate the restored charset, with no way
+            # to print it under that table. Carry the pending wrap back
+            # from a blank alternate buffer without touching the cell.
+            parts.extend((pen, f"\x1b[{row};{self.columns}H\x1b[?47h \x1b[?47l"))
+        elif cursor.x >= self.columns:
             # CUP clamps to the last column. Only writing the final glyph
             # puts xterm back in its pending-wrap position past that column.
             x, cell, text = _visible_cells(screen.buffer[cursor.y], self.columns, conceal=False)[-1]
