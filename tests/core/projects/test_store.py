@@ -1096,6 +1096,24 @@ def test_reorder_keeps_the_users_order_for_every_later_listing(
     assert stored["project_ids"] == ["new", "zeta", "mid", "beta"]
 
 
+def test_an_unreadable_project_entry_cannot_release_its_repository(
+    data_dir: Path, tmp_path: Path
+) -> None:
+    store = ProjectStore(data_dir)
+    _create_projects(store, tmp_path, "alpha", "beta")
+    config = data_dir / "projects" / "alpha" / "project.json"
+    config.unlink()
+    config.mkdir()
+
+    partial = store.list_with_order(allow_partial=True)
+    assert partial.incomplete and [p.project_id for p in partial.projects] == ["beta"]
+    with pytest.raises(OSError):
+        store.get("alpha")
+    with pytest.raises(OSError):
+        store.create("duplicate", "Duplicate", tmp_path / "repos" / "alpha")
+    assert not (data_dir / "projects" / "duplicate").exists()
+
+
 @pytest.mark.parametrize(
     ("project_ids", "expected_revision"),
     [

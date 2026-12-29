@@ -69,7 +69,7 @@ from core.settings import (
 )
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_bytes
-from core.utils.file_status import is_dir_strict, is_file_strict
+from core.utils.file_status import is_dir_strict
 from core.utils.ids import has_id_entry, is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
@@ -860,7 +860,7 @@ class ProjectStore:
         if project_dir is None:
             return None
         config_path = project_dir / _PROJECT_CONFIG_FILENAME
-        return config_path if is_file_strict(config_path) else None
+        return config_path if self._documents.present(config_path) else None
 
     def _reject_duplicate_cwd(
         self,

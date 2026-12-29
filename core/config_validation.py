@@ -106,6 +106,18 @@ class ValidatedConfigFiles:
         self._entries: dict[str, tuple[tuple[int, ...], JsonObject]] = {}
         self._lock = Lock()
 
+    @staticmethod
+    def present(path: Path) -> bool:
+        """Only a missing entry may drop a record from a complete catalog."""
+        status = stat_or_none(path, follow_symlinks=False)
+        if status is None:
+            return False
+        if is_link_status(status):
+            status = path.stat()
+        if not stat.S_ISREG(status.st_mode):
+            raise OSError(f"Configuration path is not a regular file: {path}")
+        return True
+
     def read(self, path: Path, load: Callable[[Path], JsonObject]) -> JsonObject:
         stamp = self._stamp(path)
         if stamp is None:
