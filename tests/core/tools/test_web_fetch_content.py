@@ -298,6 +298,9 @@ async def test_math_annotations_do_not_change_quantities(
             '<annotation encoding="application/x-tex">12</annotation>'
             "<annotation-xml><mn>12</mn></annotation-xml>"
             "</semantics></math> units.</p><p>Lot: 1212 units.</p>"
+            "<p>Loose: <math><semantics>23<annotation>tex</annotation></semantics></math>.</p>"
+            "<p>Nested: <math><semantics> <semantics>34<annotation>tex</annotation></semantics>"
+            "<annotation>other</annotation></semantics></math>.</p>"
             "<math><semantics><mrow/><annotation>45</annotation>"
             "<annotation>45</annotation></semantics></math></main>"
         ),
@@ -311,6 +314,7 @@ async def test_math_annotations_do_not_change_quantities(
     )
     for view in (main, page):
         assert "Pack: 12 units." in view["content"] and "Lot: 1212 units." in view["content"]
+        assert "Loose: 23." in view["content"] and "Nested: 34." in view["content"]
         assert "[Math annotation: 45]" in view["content"] and "4545" not in view["content"]
     for term, found in [("Pack: 12 units", True), ("Pack: 121212 units", False)]:
         result = await registry.dispatch(context, {"ref": main["ref"], "find": [term]})

@@ -278,17 +278,21 @@ def _select_math_content(soup: BeautifulSoup) -> None:
     for node in reversed(soup.find_all("semantics")):
         if node.find_parent("math") is None:
             continue
-        children = node.find_all(recursive=False)
-        if not children:
+        # Loose markup and an already simplified nested expression can both
+        # put text directly before the alternate encodings.
+        primary = next(
+            (child for child in node.children if isinstance(child, Tag) or str(child).strip()),
+            None,
+        )
+        if primary is None:
             continue
-        primary = children[0]
-        if primary.name not in {"annotation", "annotation-xml"} and primary.get_text(strip=True):
+        if not isinstance(primary, Tag) or (
+            primary.name not in {"annotation", "annotation-xml"} and primary.get_text(strip=True)
+        ):
             node.replace_with(primary.extract())
             continue
-        for child in children:
-            if child.name in {"annotation", "annotation-xml"} and (
-                text := child.get_text().strip()
-            ):
+        for child in node.find_all(["annotation", "annotation-xml"], recursive=False):
+            if text := child.get_text().strip():
                 node.replace_with(f"[Math annotation: {text}]")
                 break
 
