@@ -138,6 +138,7 @@
       uiContext={composerParts.context}
       commands={composerParts.commands}
       usage={composerParts.usage}
+      attachment={composerParts.attachment}
       view={sessionSettings.view}
       {projects}
       {projectsLoaded}

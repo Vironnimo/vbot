@@ -68,6 +68,7 @@ const BUILTIN_ENTRIES = {
       () => t('permissions.session.access'),
       30,
     ],
+    ['core:composer.attachment', () => t('chat.attachment.addFile'), 35],
     ['core:session-settings.computers', () => t('computers.label'), 40],
   ],
   'chat.composer.footer.end': [

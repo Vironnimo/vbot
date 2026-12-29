@@ -15,7 +15,8 @@
   //   marked; hidden for a Model without reasoning.
   // - Computer: only where another computer can be chosen or already is; it
   //   names a default other than the server, its dot says more are allowed.
-  // - Context ring: placed at the row's end for the composer.
+  // - Add file and context ring: placed for the composer, after the
+  //   permissions lock and at the row's end.
   import { createComposerProject } from './composerProject.svelte.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
   import ContributionSurface from '../extensions/ContributionSurface.svelte';
@@ -57,6 +58,8 @@
     commands = {},
     // Renders the composer's context ring.
     usage = null,
+    // Renders the composer's Add file button.
+    attachment = null,
     projects = [],
     // Until the Project list is read, a Project missing from it is unknown.
     projectsLoaded = false,
@@ -469,6 +472,16 @@
           order: 30,
           render: permissionsContribution,
         },
+        ...(attachment
+          ? [
+              {
+                id: 'core:composer.attachment',
+                title: t('chat.attachment.addFile'),
+                order: 35,
+                render: attachment,
+              },
+            ]
+          : []),
         {
           id: 'core:session-settings.computers',
           title: t('computers.label'),

@@ -59,6 +59,17 @@
   }
 }
 
+/* In the footer, Add file matches the quiet lock beside it. */
+.input-area .composer-footer .btn-tertiary.composer-attach {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  color: var(--text-lo);
+}
+.input-area .composer-footer .btn-tertiary.composer-attach:hover {
+  color: var(--text-hi);
+}
+
 /* Without a footer row the context ring (chat/ContextUsageRing.svelte, which
    styles the ring and its card) sits at the bottom-right of the input box,
    between the textarea and the action buttons, aligned to the button row. */
