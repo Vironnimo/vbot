@@ -36,6 +36,8 @@ For inbound and outbound routing, `ConversationPointerStore` reads and updates s
 
 ## Commands and navigation
 
+Telegram passes `allow_commands=False` to `handle_inbound_text` for forwarded text. The engine uses visible text for ordinary response gating and the rendered quote for Agent input. Telegram calls `reject_forwarded_secret` before buffering text or captions so a Secret argument cannot become quoted content or join an adjacent attachment. Rejection uses the same removal attempt and deletion warnings as Command handling.
+
 `_conversation_commands.py` handles Channel authorization and projects outcomes. Slash Commands execute the shared live Chat-owned set through `prepare`/`execute` - neither transport has a command-name switch. `/new` creates no Session and returns `new_session` navigation; the engine repoints the conversation at a fresh `ses_` id (`sessions/lists-and-metadata.md` -> Creation and lookup, `new_session_id()`), not an id derived from the anchor, and replies that a new Session started. `/handoff` and Extension follow-up Runs relay generically without changing `ChannelConfig.agent_id` or the source anchor. Every `/agent` form is refused before execution with `The /agent command is not available through <Platform>.` - permanent wording, never implying future implementation.
 
 A Command whose spec sets `secret_argument` (`/secret`) and carries an argument has the user's message removed through `ConversationTransport.delete_message` before it executes or is refused, and the reply says whether the value may still be readable; the platform matrix and reply texts are in `secrets/agent-secrets.md` -> Channels. `/secret` is refused in group chats (`group_conversations=False`).

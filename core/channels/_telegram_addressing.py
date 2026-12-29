@@ -98,19 +98,24 @@ class TelegramAddressing:
         author = _telegram_message_author(replied_message)
         return author is not None and author[0] == str(self.bot_id)
 
-    def strip_bot_command_suffix(self, text: str) -> str:
-        # Telegram group clients send commands as `/cmd@botusername`. Strip the suffix
-        # only when it addresses this bot; `/cmd@otherbot` stays unchanged and is never
-        # treated as our command.
-        username = self.username
-        if not username or not text.startswith("/"):
+    def strip_bot_command_suffix(self, text: str, *, for_secret_check: bool = False) -> str:
+        # A forwarded Secret may have been addressed to another bot. Only the
+        # protection check may ignore its destination, never Command dispatch.
+        if for_secret_check:
+            text = text.lstrip()
+        if not text.startswith("/"):
             return text
 
         # Match Chat's command boundary, including tabs and newlines. Keep
         # the argument exactly as written, even if it ends in the bot's name.
         first_token = text.split(maxsplit=1)[0]
         command, at_sign, suffix = first_token.partition("@")
-        if not at_sign or suffix.casefold() != username.casefold():
+        if not at_sign:
+            return text
+        if for_secret_check:
+            if not re.fullmatch(r"[A-Za-z0-9_]+", suffix):
+                return text
+        elif not self.username or suffix.casefold() != self.username.casefold():
             return text
         return command + text[len(first_token) :]
 

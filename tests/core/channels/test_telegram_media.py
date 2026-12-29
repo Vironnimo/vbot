@@ -23,6 +23,7 @@ from core.channels._telegram_transport import _INBOUND_FILE_READ_TIMEOUT_SECONDS
 from core.channels.telegram import TelegramChannelAdapter
 from core.chat import MessageSender
 from core.chat.content_blocks import FileBlock, MediaBlock, TextBlock
+from core.sessions import SessionAddress
 
 from .engine_test_support import (
     QUEUE_DRAIN_TIMEOUT_SECONDS,
@@ -521,6 +522,41 @@ async def test_a_forwarding_comment_joins_the_forwarded_media_in_one_run(
         text, [image] = _run_contents(trigger)
         assert text == "Please edit this image"
     assert image.filename == "telegram-photo-uniq-1.jpg"
+    await adapter.stop()
+
+
+async def test_observed_group_forwards_keep_commands_quoted_without_downloading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter, sessions, trigger, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[-10001],
+        bot_username="MyBot",
+        bot_id=999,
+        command_dispatcher=make_workflow_dispatcher(),
+        clock=ManualClock(),
+    )
+    adapter._config.observe_unaddressed = True
+    origin = SimpleNamespace(type="hidden_user", sender_user_name="@MyBot")
+    update = make_update(chat_id=-10001, message_id=700, text="/start")
+    update.effective_message.forward_origin = origin
+    await adapter._handle_inbound_message(update, None)
+    await adapter._handle_inbound_media(
+        make_media_update(
+            chat_id=-10001, message_id=701, caption="/new", forward_origin=origin, photo=photo("u1")
+        ),
+        None,
+    )
+    await drain_chat_queue(adapter, -10001)
+    address = SessionAddress(project_id=None, agent_id="assistant", session_id=_GROUP_SESSION)
+    notes = [m.content for m in sessions.get(address).load() if m.role == "note"]
+    assert [json.loads(str(note).split("[Telegram forward] ", 1)[1]) for note in notes[-2:]] == [
+        {"type": "hidden_user", "name": "@MyBot", "text": text} for text in ("/start", "/new")
+    ]
+    trigger.assert_not_awaited()
+    bot.get_file.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
     await adapter.stop()
 
 

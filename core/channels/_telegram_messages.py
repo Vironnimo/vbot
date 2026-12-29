@@ -273,16 +273,19 @@ def _metadata_text(value: object) -> str | None:
 def _forwarded_content(message: Any, text: str | None) -> str | None:
     """Quote the original Telegram message separately from the person forwarding it."""
     origin = getattr(message, "forward_origin", None)
+    if origin is None:
+        return text
     kind = getattr(origin, "type", None)
     if kind not in ("user", "hidden_user", "chat", "channel"):
-        return text
+        kind = "unknown"
 
     from core.chat.wire_shaping import quote_external_value
 
     details: dict[str, object] = {"type": kind}
+    name = None
     if kind == "hidden_user":
         name = getattr(origin, "sender_user_name", None)
-    else:
+    elif kind != "unknown":
         if kind == "user":
             sender = getattr(origin, "sender_user", None)
             name = _user_display_name(sender)

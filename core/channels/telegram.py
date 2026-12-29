@@ -254,7 +254,7 @@ class TelegramChannelAdapter(ChannelAdapter):
 
     def _is_sensitive_input_text(self, text: str) -> bool:
         return self._engine.is_sensitive_input_text(
-            self._addressing.strip_bot_command_suffix(text.lstrip())
+            self._addressing.strip_bot_command_suffix(text, for_secret_check=True)
         )
 
     def _inbox_payload(self, update: Any) -> TelegramInput:
@@ -496,14 +496,21 @@ class TelegramChannelAdapter(ChannelAdapter):
         if message_text is None:
             return False
 
-        message_text = self._addressing.strip_bot_command_suffix(message_text)
         message = getattr(update, "effective_message", None)
         if message is None:
             return False
 
+        forwarded = getattr(message, "forward_origin", None) is not None
+        if forwarded:
+            check = self._addressing.strip_bot_command_suffix(message_text, for_secret_check=True)
+            if await self._engine.reject_forwarded_secret(conversation, check, claim):
+                return False
+        else:
+            message_text = self._addressing.strip_bot_command_suffix(message_text)
+
         # /start is Telegram's first-contact ritual in private chats; groups keep the
         # normal command/gating path (where an unknown /start is simply not addressed).
-        if conversation.kind == "direct":
+        if not forwarded and conversation.kind == "direct":
             start_payload = _parse_start_command(message_text)
             if start_payload is not None:
                 if (
@@ -523,7 +530,8 @@ class TelegramChannelAdapter(ChannelAdapter):
         # the forwarding UI as a plain message immediately before the forwarded media.
         has_message_id = _parse_message_id(conversation.message_id) is not None
         if (
-            has_message_id
+            not forwarded
+            and has_message_id
             and message_text.startswith("/")
             and self._engine.is_command(message_text)
         ):
@@ -565,6 +573,11 @@ class TelegramChannelAdapter(ChannelAdapter):
         if message is None:
             return False
 
+        caption = getattr(message, "caption", None)
+        if getattr(message, "forward_origin", None) is not None and caption:
+            check = self._addressing.strip_bot_command_suffix(caption, for_secret_check=True)
+            if await self._engine.reject_forwarded_secret(conversation, check, claim):
+                return False
         conversation = await self._addressing.with_reply_origin(conversation, message)
         await self._inbound.add_media(conversation, message, claim)
         return True

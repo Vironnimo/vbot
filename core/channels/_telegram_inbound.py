@@ -182,6 +182,7 @@ class TelegramInboundBuffer:
             message_ids=tuple(_telegram_message_id(message) for message in turn.messages),
             companion_text=comment.text if comment else None,
             rendered_companion=comment.rendered if comment else None,
+            render_observed_caption=_forwarded_content,
             companion_message_id=comment.conversation.message_id if comment else None,
             inbox_claim=claim,
         )
@@ -225,7 +226,8 @@ class TelegramInboundBuffer:
             if message_text == getattr(raw_message, "text", None)
             else None
         )
-        if getattr(raw_message, "forward_origin", None):
+        forwarded = getattr(raw_message, "forward_origin", None) is not None
+        if forwarded:
             rendered = _forwarded_content(raw_message, rendered or message_text)
         if excerpt:
             rendered = f"{rendered or message_text}\n{excerpt}"
@@ -234,6 +236,7 @@ class TelegramInboundBuffer:
             await self._text_handler(
                 conversation,
                 message_text,
+                allow_commands=not forwarded,
                 rendered_text=rendered,
                 raw_message=raw_message,
                 inbox_claim=claim,
@@ -312,6 +315,7 @@ class TelegramInboundBuffer:
         await self._text_handler(
             pending.conversation,
             pending.text,
+            allow_commands=getattr(pending.raw_message, "forward_origin", None) is None,
             rendered_text=pending.rendered,
             raw_message=pending.raw_message,
             inbox_claim=pending.claim,
