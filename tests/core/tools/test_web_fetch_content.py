@@ -287,6 +287,37 @@ async def test_ruby_keeps_base_words_and_readings_searchable(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("output", ["text", "markdown"])
+async def test_math_annotations_do_not_change_quantities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    _serve(
+        monkeypatch,
+        text=(
+            "<main><p>Pack: <math><semantics><mn>12</mn>"
+            '<annotation encoding="application/x-tex">12</annotation>'
+            "<annotation-xml><mn>12</mn></annotation-xml>"
+            "</semantics></math> units.</p><p>Lot: 1212 units.</p>"
+            "<math><semantics><mrow/><annotation>45</annotation>"
+            "<annotation>45</annotation></semantics></math></main>"
+        ),
+    )
+    registry, context = web_fetch_registry(), make_context(tmp_path)
+    main = assert_success_envelope(
+        await registry.dispatch(context, {"url": "https://example.com/", "output": output})
+    )
+    page = assert_success_envelope(
+        await registry.dispatch(context, {"ref": main["ref"], "scope": "page"})
+    )
+    for view in (main, page):
+        assert "Pack: 12 units." in view["content"] and "Lot: 1212 units." in view["content"]
+        assert "[Math annotation: 45]" in view["content"] and "4545" not in view["content"]
+    for term, found in [("Pack: 12 units", True), ("Pack: 121212 units", False)]:
+        result = await registry.dispatch(context, {"ref": main["ref"], "find": [term]})
+        assert ("shown" in assert_success_envelope(result)) == found
+
+
+@pytest.mark.asyncio
 async def test_without_main_markup_navigation_and_footer_stay_in_the_page_view(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
