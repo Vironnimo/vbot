@@ -10,6 +10,7 @@ from typing import Any
 
 from core.projects.sources import _reading as reading
 from core.projects.sources._translation import (
+    APPROVAL_POLICY_DETAIL,
     ASK_DETAIL,
     READ_ONLY_TOOLS,
     SHELL_TOOLS,
@@ -214,11 +215,7 @@ class MarkdownAdapter:
                     agent,
                     translations=(
                         *agent.translations,
-                        Translation(
-                            "permissionMode",
-                            "translated",
-                            "vBot asks no approvals; the Agent keeps its Tools.",
-                        ),
+                        Translation("permissionMode", "translated", APPROVAL_POLICY_DETAIL),
                     ),
                 )
             elif mode:

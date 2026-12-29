@@ -155,7 +155,7 @@ NO_SHELL = ALL_TOOLS - {"bash", "terminal"}
             "---\npermission:\n  bash:\n    '*': allow\n    'git push*': deny\n"
             "  edit: ask\n  todowrite: deny\n---\nReview.",
             ALL_TOOLS,
-            # vBot does not ask before edits, so the report flags the dropped approval.
+            # OpenCode's approval requirement is dropped. vBot checks its own rules.
             "limited",
         ),
         # Deny patterns alone keep everything else the shell may run.
