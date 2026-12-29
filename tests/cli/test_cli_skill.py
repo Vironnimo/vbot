@@ -538,10 +538,10 @@ def test_skill_disable_and_enable_toggle_one_package(
     code, out, _err = run_cli("skill", command, target)
 
     assert code == 0
-    assert rpc.calls[-1] == (
-        "skill.set_disabled",
-        {"id": entry_id, "disabled": command == "disable"},
-    )
+    assert rpc.calls == [
+        ("skill.inventory", {"include_usage": False}),
+        ("skill.set_disabled", {"id": entry_id, "disabled": command == "disable"}),
+    ]
     assert out.splitlines() == [f"{command}d skill librarian"]
 
 
@@ -551,9 +551,16 @@ def test_skill_disable_of_a_shared_name_asks_for_one_id(rpc: FakeRpc, run_cli: R
     code, out, _err = run_cli("skill", "disable", "notes")
 
     assert code == 1
-    assert [method for method, _params in rpc.calls] == ["skill.inventory"]
+    assert rpc.calls == [("skill.inventory", {"include_usage": False})]
     for text in ("- private-id  [agent of assistant]", "- other-id  [agent of coder]"):
         assert text in out
+
+
+def test_skill_enable_requires_an_intact_inventory(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply("skill.inventory", {"skills": [{"id": "one", "name": "notes"}, None]})
+    code, _out, _err = run_cli("skill", "enable", "notes")
+    assert code == 1
+    assert rpc.methods == ["skill.inventory"]
 
 
 def test_skill_share_and_unshare_send_the_share_state(rpc: FakeRpc, run_cli: RunCli) -> None:
@@ -607,6 +614,7 @@ def test_skill_disable_of_an_unknown_name_lists_the_candidates(
     code, out, _err = run_cli("skill", "disable", "librrarian")
 
     assert code == 1
+    assert rpc.calls[-1] == ("skill.inventory", {"include_usage": False})
     for text in (
         "unknown skill: 'librrarian'",
         "did you mean: librarian",
@@ -668,6 +676,7 @@ def test_skill_share_of_a_wrong_private_skill_lists_the_owned_skills(
     assert code == 1
     assert "owns no private skill named 'ghost'" in out
     assert "assistant's private skills: notes" in out
+    assert rpc.params("skill.inventory") == {"include_usage": False}
 
 
 @pytest.mark.parametrize(

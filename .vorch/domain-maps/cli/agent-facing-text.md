@@ -243,6 +243,7 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `channels.md`: `Automations with an email trigger can act on them.` | The absence of a Channel conversation does not exclude other mail handling. |
 | `Unloaded Skill packages (labels may be folder names):` / `Some Skill packages could not be loaded. Retry the read.` | Packages that failed during discovery appear separately, so the caller knows which documents may be missing. |
 | `Could not list the Skill Archive in ...` / `reason unknown` | A read failure must not be interpreted as an empty archive or a deletion. |
+| `The server returned no valid Skill inventory.` | An unreadable package row can hide a second match. Stop before changing the selected package or reporting that it is missing. |
 | `Could not confirm whether ... exists in ...` | The folder name in a diagnostic does not establish whether the requested Skill is present. |
 | `Could not read SKILL.md for ...` / `Some Skill files could not be read. Retry the read.` | An unreadable document cannot be used as empty source for an edit. Unaffected files remain available in a scope read. |
 | `undo with: vbot skill revert <revision>...` retains the original target and scope. | Revision numbers belong to one Skill home on one server. |

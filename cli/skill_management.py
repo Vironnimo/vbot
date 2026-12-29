@@ -494,15 +494,12 @@ def skill_set_disabled(instance: ServerInstance, target: str, disabled: bool) ->
     source, so the caller can repeat the command with one id.
     """
 
-    inventory = _rpc_call(instance, "skill.inventory", {})
+    inventory = _rpc_call(instance, "skill.inventory", {"include_usage": False})
     if not inventory.ok:
         return inventory.to_command_result()
-    raw_skills = inventory.data.get("skills")
-    skills = (
-        [skill for skill in raw_skills if isinstance(skill, dict)]
-        if isinstance(raw_skills, list)
-        else []
-    )
+    skills = inventory.data.get("skills")
+    if not isinstance(skills, list) or not all(isinstance(skill, dict) for skill in skills):
+        return CommandResult(False, "The server returned no valid Skill inventory.", instance)
     matches = [skill for skill in skills if skill.get("id") == target] or [
         skill
         for skill in skills
@@ -542,7 +539,7 @@ def _skill_name_suggestions(
 ) -> CommandResult:
     """Attach known skill names to an unknown-name failure for one-retry fixes."""
 
-    inventory_payload = _rpc_call(instance, "skill.inventory", {})
+    inventory_payload = _rpc_call(instance, "skill.inventory", {"include_usage": False})
     names: list[str] = []
     if inventory_payload.ok:
         skills = inventory_payload.data.get("skills")
@@ -633,7 +630,7 @@ def _share_failure_result(
     if code == _AGENT_NOT_FOUND:
         return _agent_id_suggestions(instance, (agent_id, *receivers), failed)
     if code == _SKILL_NOT_FOUND:
-        inventory_payload = _rpc_call(instance, "skill.inventory", {})
+        inventory_payload = _rpc_call(instance, "skill.inventory", {"include_usage": False})
         if not inventory_payload.ok:
             return CommandResult(
                 ok=False,
