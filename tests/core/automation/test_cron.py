@@ -41,6 +41,7 @@ from core.projects import (
 )
 from core.runs import RunCancelledError
 from core.sessions import AGENT_DEFAULT_PROJECT, ChatSessionManager, SessionAddress
+from core.utils.atomic import AtomicWriteSyncError
 from tests.core.automation.cron_test_support import (
     FakeChats,
     make_service,
@@ -736,6 +737,31 @@ async def test_unknown_fields_are_kept_when_jobs_are_saved(
     }
     assert persisted["jobs"][0]["timezone"] == "Europe/Paris"
     assert persisted["jobs"][0]["event_progress"] == progress
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_sync_retry_keeps_the_published_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _ = make_service(tmp_path)
+    await service.load_projection()
+    write = cron_module.write_json_document
+    flushed: list[Path] = []
+
+    def publish(*args: Any, **kwargs: Any) -> None:
+        write(*args, **kwargs)
+        raise AtomicWriteSyncError("directory flush failed")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(cron_module, "write_json_document", publish)
+        interrupted.setattr(cron_module, "sync_directory", flushed.append)
+        job = await service.create_job(
+            agent_id="agent-one", prompt="Check", schedule_type="interval", interval_seconds=300
+        )
+
+    reopened, _ = make_service(tmp_path)
+    assert flushed == [tmp_path / "cron"]
+    assert service.list_jobs() == reopened.list_jobs() == [job]
 
 
 @pytest.mark.asyncio

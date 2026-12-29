@@ -101,6 +101,7 @@ from core.sessions import (
     AGENT_DEFAULT_PROJECT,
     WorkingProjectChoice,
 )
+from core.utils.atomic import AtomicWriteSyncError, sync_directory
 from core.utils.file_status import exists_strict
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
@@ -751,12 +752,16 @@ class CronService(_CronCatalog):
         on disk are kept; a file that no longer loads is never overwritten.
         """
         try:
-            write_json_document(
-                self._jobs_path,
-                {"jobs": jobs},
-                CRON_JOBS_FORMAT,
-                replace_existing=exists_strict(self._jobs_path, follow_symlinks=False),
-            )
+            try:
+                write_json_document(
+                    self._jobs_path,
+                    {"jobs": jobs},
+                    CRON_JOBS_FORMAT,
+                    replace_existing=exists_strict(self._jobs_path, follow_symlinks=False),
+                )
+            except AtomicWriteSyncError:
+                # The snapshot is visible. Retry only the missing directory flush.
+                sync_directory(self._cron_dir)
         except JsonDocumentWriteError as error:
             raise CronStorageError.from_catalog_error(error) from error
         except OSError as error:
