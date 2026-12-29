@@ -131,7 +131,11 @@ async def test_unambiguous_dialects_run_as_the_canonical_call(
             {"action": "click", "coordinate": {"x": 20, "X": 200, "y": 150}},
             "coordinate",
         ),
-        ("computer", '{"action":"screenshot","action":"type","text":"example"}', "conflicting"),
+        (
+            "computer",
+            '{"action":"screenshot","action":"type","text":"example"}',
+            ("action", '"screenshot"', '"type"'),
+        ),
         ("computer", {"action": "type", "text": "example", "window_id": []}, "id from its result"),
         (
             "computer",
@@ -188,12 +192,13 @@ async def test_unambiguous_dialects_run_as_the_canonical_call(
     ],
 )
 async def test_ambiguous_dialects_are_refused_with_the_corrected_call(
-    computer: Harness, tool: str, arguments, message: str
+    computer: Harness, tool: str, arguments, message: str | tuple[str, ...]
 ) -> None:
     computer.target.inputs.clear()
     result = await computer.call(tool, arguments)
     assert result["error"]["code"] == "invalid_arguments"
-    assert message in result["error"]["message"]
+    for detail in (message,) if isinstance(message, str) else message:
+        assert detail in result["error"]["message"]
     assert computer.target.inputs == []
     assert computer.target.opened == []
 
