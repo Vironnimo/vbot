@@ -859,6 +859,24 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             id="literal patterns and match formatting preserve a native text search",
         ),
         case(
+            "$lines=git show HEAD:path; $lines | ForEach-Object { $_ } | "
+            "ForEach-Object -Process { $PSItem } | Select-String term",
+            id="unchanged pipeline items preserve captured text",
+        ),
+        case(
+            "$lines=git show HEAD:path; $lines | ForEach-Object { $_; Get-Item extra } | "
+            "Select-String term",
+            id="additional output can mix files into captured text",
+            paths=("read w/p/extra",),
+            unresolved=("path_read",),
+        ),
+        case(
+            "$items=Get-Item note.txt; $items | ForEach-Object { $_ } | Select-String term",
+            id="passing through unknown objects does not prove text",
+            paths=("read w/p/note.txt",),
+            unresolved=("path_read",),
+        ),
+        case(
             "$lines=git show HEAD:path; $lines | Select-String x | "
             "ForEach-Object { Get-Content $unknown }",
             id="a text search still checks paths inside its formatter",
