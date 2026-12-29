@@ -22,6 +22,7 @@ from core.tools._argument_repair import (
     decode_json_argument,
     load_json_value,
     normalize_schema_value,
+    same_json_value,
 )
 from core.tools._contract_error import ToolContractError
 from core.tools._contract_fields import (
@@ -134,22 +135,32 @@ class ToolContract:
         same value. Anything else stays as sent, for the owner's repair and
         validation.
         """
-        parameters = _closed_root_parameters(self.input_schema, arguments)
-        if parameters is None or not isinstance(arguments, dict) or _PAIR_VALUE not in arguments:
+        call = arguments
+        if isinstance(call, str):
+            try:
+                call = load_json_value(call)
+            except ToolContractError:
+                raise  # Never reinterpret a repeated key as a pair.
+            except ValueError, RecursionError:
+                return arguments
+        if not isinstance(call, dict) or _PAIR_VALUE not in call:
+            return arguments
+        parameters = _closed_root_parameters(self.input_schema, call)
+        if parameters is None:
             return arguments
         known = {*parameters, *unadvertised}
-        field = arguments.get(_PAIR_NAME)
+        field = call.get(_PAIR_NAME)
         if (
             not isinstance(field, str)
             or field not in parameters
             or {_PAIR_NAME, _PAIR_VALUE} & known
         ):
             return arguments
-        value = arguments[_PAIR_VALUE]
-        rest = {
-            key: item for key, item in arguments.items() if key not in (_PAIR_NAME, _PAIR_VALUE)
-        }
-        if not rest.keys() - {_REMARK} <= known or rest.get(field, value) != value:
+        value = call[_PAIR_VALUE]
+        rest = {key: item for key, item in call.items() if key not in (_PAIR_NAME, _PAIR_VALUE)}
+        if not rest.keys() - {_REMARK} <= known:
+            return arguments
+        if field in rest and not same_json_value(rest[field], value):
             return arguments
         return {**rest, field: value}
 
