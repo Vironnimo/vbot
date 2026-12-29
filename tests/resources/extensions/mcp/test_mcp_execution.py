@@ -205,6 +205,7 @@ async def test_target_repairs_recognizable_values_without_changing_the_callers_a
         "value": {"type": "string"},
         "enabled": {"type": "boolean"},
         "count": {"type": "integer"},
+        "length": {"type": "number", "multipleOf": 0.1},
         "labels": {"type": "array", "items": {"type": "string"}},
         "metadata": {"type": "object"},
     }
@@ -213,6 +214,7 @@ async def test_target_repairs_recognizable_values_without_changing_the_callers_a
         "value": 7,
         "enabled": "yes",
         "count": "3.0",
+        "length": "0.3",
         "labels": "one",
         "metadata": {"Enabled": "FALSE", "request": {"operation": "original"}},
     }
@@ -225,6 +227,7 @@ async def test_target_repairs_recognizable_values_without_changing_the_callers_a
         "value": "7",
         "enabled": True,
         "count": 3,
+        "length": 0.3,
         "labels": ["one"],
         "metadata": {"Enabled": "FALSE", "request": {"operation": "original"}},
     }

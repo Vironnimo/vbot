@@ -111,18 +111,31 @@ def test_compile_rejects_an_unportable_contract(
 def test_compile_leaves_schema_like_data_and_local_references_alone() -> None:
     # Data keywords hold instances, which no schema rule applies to; ``#`` is the
     # schema itself, so the definition recurses.
-    like_a_schema = {"type": "object", "properties": {}, "required": ["status"]}
+    like_a_schema = {
+        "$schema": "saved-data",
+        "type": "object",
+        "properties": {},
+        "required": ["status"],
+    }
     external = {"$ref": "https://example.test/schema.json"}
     contract = _open_contract(
         {
             "filter": {"type": "object", "default": like_a_schema, "examples": [external]},
             "shape": {"const": like_a_schema},
             "choice": {"enum": [external, like_a_schema]},
+            "$schema": {"type": "string"},
             "children": {"type": "array", "items": {"$ref": "#"}},
         }
     )
 
-    contract.validate_arguments({"children": [{"children": []}]})
+    contract.validate_arguments(
+        {
+            "children": [{"children": []}],
+            "shape": like_a_schema,
+            "choice": like_a_schema,
+            "$schema": "name",
+        }
+    )
     with pytest.raises(ToolContractError):
         contract.validate_arguments({"children": [{"children": "none"}]})
 
@@ -148,6 +161,7 @@ def test_older_draft_spellings_read_as_their_2020_12_form() -> None:
             "point": {"type": "array", "items": [{"type": "number"}]},
             "ratio": {"type": "number", "maximum": 1, "exclusiveMaximum": False},
             "query": query,
+            "next": {"$ref": "#"},
         },
         "definitions": {"tuple": {"items": [{"type": "string"}]}},
         "dependencies": {"pair": ["ratio"], "point": {"required": ["pair"]}},
@@ -155,6 +169,7 @@ def test_older_draft_spellings_read_as_their_2020_12_form() -> None:
 
     converted = current_dialect_schema(older)
 
+    assert converted["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     assert converted["properties"] == {
         "pair": {
             "type": "array",
@@ -164,6 +179,7 @@ def test_older_draft_spellings_read_as_their_2020_12_form() -> None:
         "point": {"type": "array", "prefixItems": [{"type": "number"}]},
         "ratio": {"type": "number", "maximum": 1},
         "query": query,
+        "next": {"$ref": "#"},
     }
     assert converted["definitions"] == {"tuple": {"prefixItems": [{"type": "string"}]}}
     assert "dependencies" not in converted
@@ -174,9 +190,11 @@ def test_older_draft_spellings_read_as_their_2020_12_form() -> None:
         name="sample", input_schema=converted, require_closed_input=False
     )
     contract.validate_arguments({"pair": ["a", 1], "point": [1.5, "free"], "ratio": 1})
+    contract.validate_arguments({"next": {"pair": ["a", 1], "ratio": 1}})
     for wrong in (
         {"pair": ["a", 0], "ratio": 1},
         {"pair": ["a", 1, "more"], "ratio": 1},
+        {"next": {"pair": ["a", 1, "more"], "ratio": 1}},
         {"pair": ["a", 1]},
         {"point": [1.5]},
     ):
@@ -393,6 +411,55 @@ async def test_dispatch_rejects_invalid_arguments_before_handler(
     else:
         assert str(exc_info.value) == message
     assert calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "dialect",
+    ["https://json-schema.org/draft/2020-12/schema#", "http://json-schema.org/draft-07/schema#"],
+)
+async def test_dispatch_checks_decimal_steps_exactly_on_both_sides_of_the_handler(
+    dialect: str,
+) -> None:
+    schema = {
+        "$schema": dialect,
+        "type": "object",
+        "properties": {
+            "length": {"type": "number", "multipleOf": 0.1},
+            "width": {
+                "$id": "https://example.test/width",
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "number",
+                "multipleOf": 0.1,
+            },
+            "next": {"$ref": "#"},
+        },
+        "required": ["length"],
+        "additionalProperties": False,
+    }
+    received: list[JsonObject] = []
+    measurement: JsonObject = {"length": -0.7, "next": {"length": 1.2}}
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments)
+        return tool_success(measurement)
+
+    registry = ToolRegistry()
+    registry.register("sample", "Sample.", schema, handler, result_schema=schema)
+
+    async def call(length: float) -> JsonObject:
+        return await registry.dispatch(
+            make_context("sample"), {"length": length, "width": "0.3"}, ["sample"]
+        )
+
+    assert await call(0.3) == tool_success({"length": -0.7, "next": {"length": 1.2}})
+    with pytest.raises(ToolContractError):
+        await call(0.30000000000000004)
+    measurement["length"] = 0.31
+    with pytest.raises(InvalidToolResultError):
+        await call(0.2)
+    assert received == [{"length": 0.3, "width": 0.3}, {"length": 0.2, "width": 0.3}]
+    assert registry.get("sample").contract.input_schema == schema
 
 
 @pytest.mark.asyncio
@@ -824,7 +891,7 @@ async def test_required_parameter_can_be_declared_by_a_pattern() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("union", ["anyOf", "oneOf"])
+@pytest.mark.parametrize("union", ["anyOf", "oneOf", "if"])
 @pytest.mark.parametrize("explicit_closure", [True, False])
 async def test_dispatch_accepts_only_the_selected_operations_fields(
     union: str, explicit_closure: bool
@@ -849,6 +916,9 @@ async def test_dispatch_accepts_only_the_selected_operations_fields(
             for op in ("room", "section")
         ],
     }
+    if union == "if":
+        schema["then"], schema["else"] = schema["if"]
+        schema["if"] = {"properties": {"operation": {"const": "room"}}}
     if explicit_closure:
         schema["unevaluatedProperties"] = False
     registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
@@ -871,6 +941,39 @@ async def test_dispatch_accepts_only_the_selected_operations_fields(
         with pytest.raises(ToolContractError):
             await registry.dispatch(make_context("sample"), args, ["sample"])
     assert received == valid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("condition", ["if", "dependentSchemas"])
+async def test_dispatch_keeps_an_optional_filter_only_for_its_trigger(condition: str) -> None:
+    registry = ToolRegistry()
+    received: list[JsonObject] = []
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments)
+        return tool_success({})
+
+    zone = {"properties": {"zone": {"type": "string"}}}
+    schema: JsonObject = {
+        "type": "object",
+        "properties": {"inventory": {"type": "string"}},
+    }
+    unfiltered = {"inventory": "shelves"}
+    if condition == "if":
+        # With label missing the predicate succeeds. Removing "summary"
+        # would activate a filter that was invalid on the received call.
+        schema["if"] = {"properties": {"label": {"const": "details"}}, "additionalProperties": True}
+        schema["then"] = zone
+        unfiltered["label"] = "summary"
+    else:
+        schema["dependentSchemas"] = {"label": zone}
+    registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
+    filtered = {"inventory": "shelves", "label": "details", "zone": "North"}
+    await registry.dispatch(make_context("sample"), filtered, ["sample"])
+    await registry.dispatch(make_context("sample"), unfiltered, ["sample"])
+    with pytest.raises(ToolContractError):
+        await registry.dispatch(make_context("sample"), unfiltered | {"zone": "North"}, ["sample"])
+    assert received == [filtered, unfiltered]
 
 
 @pytest.mark.asyncio
@@ -1067,6 +1170,12 @@ _NAMED_FIELDS: JsonObject = {
         pytest.param(_input_schema(), {"name": "count", "value": "2"}, {"count": "2"}, id="pair"),
         pytest.param(
             _input_schema(),
+            '{"name":"count","value":"2"}',
+            {"count": "2"},
+            id="encoded-pair",
+        ),
+        pytest.param(
+            _input_schema(),
             {"name": "label", "value": "x", "count": 2, "commentary": "analysis"},
             {"label": "x", "count": 2, "commentary": "analysis"},
             id="pair-beside-parameters",
@@ -1083,6 +1192,12 @@ _NAMED_FIELDS: JsonObject = {
             _input_schema(), {"name": "count", "value": 2, "count": 3}, None, id="conflict"
         ),
         pytest.param(
+            _input_schema(),
+            {"name": "count", "value": 1, "count": True},
+            None,
+            id="bool-is-not-one",
+        ),
+        pytest.param(
             _input_schema(), {"name": "count", "value": 2, "dryRun": True}, None, id="unknown-field"
         ),
         pytest.param(
@@ -1094,7 +1209,7 @@ _NAMED_FIELDS: JsonObject = {
     ],
 )
 async def test_a_call_sent_as_one_name_value_pair_runs_as_that_parameter(
-    schema: JsonObject, arguments: JsonObject, owner_sees: JsonObject | None
+    schema: JsonObject, arguments: Any, owner_sees: JsonObject | None
 ) -> None:
     owner_saw: list[JsonObject] = []
     handled: list[JsonObject] = []
@@ -1114,7 +1229,7 @@ async def test_a_call_sent_as_one_name_value_pair_runs_as_that_parameter(
 
     if owner_sees is None:
         # The pair stays as sent, so the call is refused for its unknown fields.
-        with pytest.raises(ToolContractError, match='"name" is not a parameter'):
+        with pytest.raises(ToolContractError):
             await registry.dispatch(make_context("sample"), arguments, ["sample"])
         assert owner_saw == [arguments]
         assert handled == []
@@ -1200,6 +1315,17 @@ async def test_dispatch_wraps_one_array_item_and_uses_active_input_contract(
             for value in ("maybe", "2", "")
         ),
         pytest.param({"type": "integer"}, 3.0, 3, True, id="integral-float"),
+        pytest.param({"type": "number"}, "0.1", 0.1, True, id="decimal"),
+        pytest.param(
+            {"type": "number"}, "9007199254740993", 9007199254740993, True, id="exact-int"
+        ),
+        pytest.param(
+            {"type": "number"},
+            "1700000000.00000001",
+            "1700000000.00000001",
+            False,
+            id="precision-loss",
+        ),
         pytest.param({"type": "string"}, 10**309, str(10**309), True, id="huge-integer-text"),
         pytest.param({"type": ["integer", "string"]}, "72", "72", True, id="accepted-string"),
     ],

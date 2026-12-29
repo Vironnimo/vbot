@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from jsonschema import Draft202012Validator
     from jsonschema.exceptions import ValidationError
 
+from core.tools._argument_repair import unrepresentable_number
 from core.tools._contract_error import ToolContractError
 from core.tools._contract_fields import _closed_root_parameters, _similar_name
 from core.tools._schema_reading import (
@@ -137,6 +138,11 @@ def _describe_problem(root_schema: Any, error: ValidationError, unknown: set[str
             if (error.absolute_path or key not in unknown) and not field_declarations(branch, key)
         ]
     if keyword == "type":
+        if expected == "number" and unrepresentable_number(instance):
+            return [
+                f"{subject} cannot represent {_received(instance)} exactly as a number. "
+                "Round it only if the request allows it."
+            ]
         default_hint = _optional_property_default_hint(root_schema, error)
         return [
             f"{subject} must be {_expected_types(expected)}; received {_received(instance)}"

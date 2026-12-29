@@ -667,10 +667,9 @@ def target_arguments(
         )
     except ToolContractError as repair_error:
         return inputs, str(repair_error)
-    from jsonschema import Draft202012Validator
     from jsonschema.exceptions import best_match
 
-    error = best_match(Draft202012Validator(schema).iter_errors(repaired))
+    error = best_match(contract.input_validator.iter_errors(repaired))
     if error is None:
         return repaired, None
     pointer = "/arguments" + "".join("/" + pointer_part(str(part)) for part in error.absolute_path)

@@ -3,19 +3,99 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterator
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from jsonschema import Draft202012Validator
-    from jsonschema.exceptions import SchemaError
+    from jsonschema.exceptions import SchemaError, ValidationError
 
 _TYPES = {"array", "boolean", "integer", "null", "number", "object", "string"}
 
 
-def validator_for_schema(schema: Any) -> Draft202012Validator:
-    from jsonschema import Draft202012Validator
+# Keywords whose values map names to schemas; the map itself is no schema.
+SCHEMA_MAPS = frozenset(
+    {"$defs", "definitions", "dependentSchemas", "patternProperties", "properties"}
+)
+# Keywords whose value is a schema or an array of schemas, in every draft.
+_SUBSCHEMA_KEYWORDS = frozenset(
+    {
+        "additionalItems",
+        "additionalProperties",
+        "allOf",
+        "anyOf",
+        "contains",
+        "contentSchema",
+        "else",
+        "if",
+        "items",
+        "not",
+        "oneOf",
+        "prefixItems",
+        "propertyNames",
+        "then",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+    }
+)
 
-    return Draft202012Validator(schema)
+
+def map_subschemas(schema: dict[str, Any], visit: Callable[[Any], Any]) -> dict[str, Any]:
+    """Transform child schemas only. Data keywords and property names stay literal."""
+    result = schema.copy()
+    for key, value in schema.items():
+        if key in SCHEMA_MAPS or key == "dependencies":
+            # Before 2019-09, dependencies mapped names to schemas or name arrays.
+            if isinstance(value, dict):
+                result[key] = {name: visit(child) for name, child in value.items()}
+        elif key in _SUBSCHEMA_KEYWORDS:
+            result[key] = (
+                [visit(child) for child in value] if isinstance(value, list) else visit(value)
+            )
+    return result
+
+
+def _validation_schema(schema: Any) -> Any:
+    """Keep the contract validator in force when descending or following a local reference."""
+    if not isinstance(schema, dict):
+        return schema
+    result = map_subschemas(schema, _validation_schema)
+    # A $schema at any resource boundary reselects a stock validator without
+    # our decimal check. The contract has already chosen Draft 2020-12.
+    result.pop("$schema", None)
+    return result
+
+
+def validator_for_schema(schema: Any) -> Draft202012Validator:
+    return _validator_class()(_validation_schema(schema))
+
+
+@cache
+def _validator_class() -> type[Draft202012Validator]:
+    from jsonschema import Draft202012Validator, validators
+
+    validator: type[Draft202012Validator] = validators.extend(
+        Draft202012Validator, {"multipleOf": _multiple_of}
+    )
+    return validator
+
+
+def _multiple_of(
+    validator: Any, step: int | float, instance: Any, _schema: Any
+) -> Iterator[ValidationError]:
+    """Use the exact ratio of the JSON numbers, without an epsilon or float division."""
+    if not validator.is_type(instance, "number"):
+        return
+    from fractions import Fraction
+
+    from jsonschema.exceptions import ValidationError
+
+    def exact(value: int | float) -> Fraction:
+        return Fraction(str(value)) if isinstance(value, float) else Fraction(value)
+
+    if exact(instance) % exact(step):
+        yield ValidationError(f"{instance!r} is not a multiple of {step}")
 
 
 def _plain_schema(schema: Any) -> bool:

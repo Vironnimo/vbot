@@ -9,40 +9,18 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
+from core.utils.json_schema import map_subschemas
+
 JsonObject = dict[str, Any]
 
 # Keywords whose values are instance data, never schemas: schema rules do not
 # apply inside them, even where the data looks like a schema.
 DATA_KEYWORDS = frozenset({"const", "default", "enum", "examples"})
-# Keywords whose values map names to schemas; the map itself is no schema.
-SCHEMA_MAPS = frozenset(
-    {"$defs", "definitions", "dependentSchemas", "patternProperties", "properties"}
-)
-# Keywords whose value is a schema or an array of schemas, in every draft.
-_SUBSCHEMA_KEYWORDS = frozenset(
-    {
-        "additionalItems",
-        "additionalProperties",
-        "allOf",
-        "anyOf",
-        "contains",
-        "contentSchema",
-        "else",
-        "if",
-        "items",
-        "not",
-        "oneOf",
-        "prefixItems",
-        "propertyNames",
-        "then",
-        "unevaluatedItems",
-        "unevaluatedProperties",
-    }
-)
 # Draft-04 boolean exclusive bounds and the bound each one makes exclusive.
 _DRAFT4_EXCLUSIVE_BOUNDS = {"exclusiveMinimum": "minimum", "exclusiveMaximum": "maximum"}
 # The 2019-09 keywords that split draft-07 ``dependencies``.
 _DEPENDENT_KEYWORDS = ("dependentRequired", "dependentSchemas")
+_OLDER_DIALECT = re.compile(r"https?://json-schema\.org/(?:draft-0[467]|draft/2019-09)/schema#?")
 
 
 def current_dialect_schema(schema: Any) -> Any:
@@ -62,29 +40,21 @@ def current_dialect_schema(schema: Any) -> Any:
       ``dependentRequired``, a schema joins ``dependentSchemas``; a name either
       keyword already lists keeps its entry there.
 
-    Everything else, ``$schema`` included, stays as written, so a schema
-    without these spellings comes back equal.
+    A converted schema declaring an older draft must identify the new dialect
+    too, or following a local reference can switch back to the original rules.
+    A schema without these spellings comes back equal.
     """
+    return copy.deepcopy(_convert_dialect(schema))
+
+
+def _convert_dialect(schema: Any) -> Any:
     if not isinstance(schema, dict):
-        return copy.deepcopy(schema)
-    converted: JsonObject = {}
-    for key, value in schema.items():
-        if key in SCHEMA_MAPS or key == "dependencies":
-            # ``dependencies`` (before 2019-09) maps names to schemas or name arrays.
-            converted[key] = (
-                {name: current_dialect_schema(item) for name, item in value.items()}
-                if isinstance(value, dict)
-                else copy.deepcopy(value)
-            )
-        elif key in _SUBSCHEMA_KEYWORDS:
-            converted[key] = (
-                [current_dialect_schema(item) for item in value]
-                if isinstance(value, list)
-                else current_dialect_schema(value)
-            )
-        else:
-            converted[key] = copy.deepcopy(value)
-    return _current_dialect_keywords(converted)
+        return schema
+    converted = _current_dialect_keywords(map_subschemas(schema, _convert_dialect))
+    dialect = schema.get("$schema")
+    if isinstance(dialect, str) and _OLDER_DIALECT.fullmatch(dialect) and converted != schema:
+        converted["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    return converted
 
 
 def _current_dialect_keywords(schema: JsonObject) -> JsonObject:
@@ -133,7 +103,7 @@ class ObjectFields:
 
     properties: dict[str, Any]
     required: tuple[str, ...]
-    # Whether a ``properties`` keyword declared them at all.
+    # Whether the schema declares a parameter list, including selectors.
     declared: bool
     # Whether an explicit ``additionalProperties`` other than false, or
     # ``patternProperties``, accepts undeclared names.
@@ -156,25 +126,37 @@ def object_fields(
     ``None`` when a branch cannot be read (a reference to an anchor or outside
     the schema): the names it declares would be missing.
     """
-    parts = _schema_parts(schema, root)
-    if parts is None:
+    unconditional = _schema_parts(schema, root)
+    if unconditional is None:
         return None
     fields: dict[str, Any] = {}
     required: dict[str, None] = {}
     declared = is_open = False
-    unconditional = len(parts)
-    visited = {id(part) for part in parts}
+    # The same reference can serve both as a predicate and as a constraint.
+    parts = [(part, False) for part in unconditional]
+    visited = {(id(part), predicate) for part, predicate in parts}
+    selectors: set[str] = set()
     # Append below so common declarations take precedence over alternatives.
-    for index, part in enumerate(parts):
+    for index, (part, predicate) in enumerate(parts):
+        # Presence alone can select a branch. Dropping a selector as an
+        # unknown label before validation could change which branch applies.
+        selectors.update(part.get("dependentSchemas", {}))
+        if predicate:
+            selectors.update(part.get("required", ()))
         properties = part.get("properties")
         if isinstance(properties, dict):
             declared = True
-            for name, value in properties.items():
-                fields.setdefault(name, value)
-        if part.get("additionalProperties", False) is not False:
+            if predicate:
+                # The predicate tests a value but does not constrain it on
+                # both branches, nor can it open the enclosing parameter list.
+                selectors.update(properties)
+            else:
+                for name, value in properties.items():
+                    fields.setdefault(name, value)
+        if not predicate and part.get("additionalProperties", False) is not False:
             is_open = True
         if "patternProperties" in part:
-            if index < unconditional:
+            if index < len(unconditional):
                 is_open = True
             else:
                 # A pattern local to one alternative declares matching names,
@@ -182,32 +164,60 @@ def object_fields(
                 declared = True
                 for name in supplied or ():
                     if name not in fields and (constraints := field_declarations(part, name)):
-                        fields[name] = _conjunction(constraints)
-        for keyword in ("anyOf", "oneOf"):
-            for branch in part.get(keyword, ()):
-                if not isinstance(branch, Mapping) or id(branch) in visited:
-                    continue
-                if matches is not None and not matches(branch):
-                    continue
-                extra = _schema_parts(branch, root)
-                if extra is None:
-                    return None
-                for nested in extra:
-                    if id(nested) not in visited:
-                        visited.add(id(nested))
-                        parts.append(nested)
-    for part in parts[:unconditional]:
+                        if predicate:
+                            selectors.add(name)
+                        else:
+                            fields[name] = _conjunction(constraints)
+        for branch, is_test in _conditional_branches(
+            part, supplied, None if predicate else matches
+        ):
+            as_predicate = predicate or is_test
+            if not isinstance(branch, Mapping) or (id(branch), as_predicate) in visited:
+                continue
+            extra = _schema_parts(branch, root)
+            if extra is None:
+                return None
+            for nested in extra:
+                if (id(nested), as_predicate) not in visited:
+                    visited.add((id(nested), as_predicate))
+                    parts.append((nested, as_predicate))
+    for name in sorted(selectors):
+        fields.setdefault(name, {})
+    declared |= bool(selectors)
+    for part in unconditional:
         listed = part.get("required")
         if isinstance(listed, list):
             required.update((name, None) for name in listed if isinstance(name, str))
     for name in required:
         if name in fields:
             continue
-        for part in parts:
+        for part, _ in parts:
             if matches_for_name := field_declarations(part, name):
                 fields[name] = _conjunction(matches_for_name)
                 break
     return ObjectFields(fields, tuple(required), declared, is_open)
+
+
+def _conditional_branches(
+    part: Mapping[str, Any],
+    supplied: Mapping[str, Any] | None,
+    matches: Callable[[Any], bool] | None,
+) -> Iterator[tuple[Any, bool]]:
+    """Yield branches and whether each tests the selection rather than constraining it."""
+    for keyword in ("anyOf", "oneOf"):
+        for branch in part.get(keyword, ()):
+            if matches is None or matches(branch):
+                yield branch, False
+    if "if" in part:
+        yield part["if"], True
+        if matches is None:
+            yield part.get("then"), False
+            yield part.get("else"), False
+        else:
+            yield part.get("then" if matches(part["if"]) else "else"), False
+    for trigger, branch in part.get("dependentSchemas", {}).items():
+        if matches is None or (supplied is not None and trigger in supplied):
+            yield branch, False
 
 
 def _schema_parts(schema: Mapping[str, Any], root: Any) -> list[Mapping[str, Any]] | None:
