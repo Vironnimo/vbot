@@ -512,6 +512,34 @@ def test_mail_prefers_plain_text_only_when_it_has_content(plain: str) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("html_first", [True, False])
+async def test_mixed_mail_preserves_independent_sections_in_order(
+    harness: Harness, html_first: bool
+) -> None:
+    message = BytesParser(policy=policy.default).parsebytes(make_mail(text="Order A"))
+    assert isinstance(message, EmailMessage)
+    message.make_mixed()
+    html = EmailMessage()
+    html.set_content("<p>Gate South</p>", subtype="html", cte="base64")
+    html["Content-Disposition"] = "inline"
+    message.attach(html)
+    if html_first:
+        message.set_payload(list(reversed(list(message.iter_parts()))))
+    message.add_attachment("Check in", subtype="plain", disposition="inline")
+    message.add_attachment("<p>Private</p>", subtype="html", filename="note.html")
+    await harness.deliver(message.as_bytes())
+    message.replace_header("Message-ID", "<second@example.org>")
+    message.replace_header("From", "shop@example.org")
+    await harness.deliver(message.as_bytes())
+    [(_facts, text, media)] = harness.engine.inbound
+    [trigger] = harness.sink.mails
+    expected = "Gate South\n\nOrder A" if html_first else "Order A\n\nGate South"
+    assert trigger.text == f"{expected}\n\nCheck in"
+    assert text == f"Subject: Plan\n\n{trigger.text}"
+    assert media == 1 and [a.filename for a in trigger.attachments] == ["note.html"]
+
+
+@pytest.mark.asyncio
 async def test_html_form_values_reach_conversation_and_triggers_as_data(harness: Harness) -> None:
     for number, selected in ((14, "North"), (41, "South")):
         options = "".join(
@@ -550,6 +578,28 @@ async def test_html_form_values_reach_conversation_and_triggers_as_data(harness:
         for label in ("North", "South", "West"):
             marker = "[x]" if label in (selected, "West") else "[ ]"
             assert f"{marker} {label}" in trigger.text and trigger.text.count(label) == 1
+
+
+def test_mixed_mail_follows_the_root_through_signed_and_related_wrappers() -> None:
+    body = EmailMessage()
+    body.set_content("Order A")
+    body.add_attachment("<p>Gate South</p>", subtype="html", disposition="inline")
+    related = EmailMessage()
+    related.make_related()
+    related.attach(body)
+    related.add_related(b"image", maintype="image", subtype="png", filename="map.png")
+    signed = EmailMessage()
+    signed.set_type("multipart/signed")
+    signed.attach(related)
+    signature = EmailMessage()
+    signature.set_content(b"sig", maintype="application", subtype="pgp-signature")
+    signed.attach(signature)
+    message = EmailMessage()
+    message.make_mixed()
+    message.attach(signed)
+    mail = parse_mail(message.as_bytes(), fallback_message_id="unused")
+    assert mail.text == "Order A\n\nGate South"
+    assert [file.data for file in mail.attachments] == [b"image", b"sig"]
 
 
 def test_html_mail_preserves_annotations_without_changing_command_arguments() -> None:
@@ -1129,7 +1179,7 @@ async def test_only_a_recognized_command_skips_the_mail_subject(
 
 
 @pytest.mark.asyncio
-async def test_interrupted_html_commands_receive_only_one_refusal(
+async def test_interrupted_mail_commands_receive_only_one_refusal(
     harness: Harness, channel_data_directory: Path
 ) -> None:
     examples = [
@@ -1166,17 +1216,27 @@ async def test_interrupted_html_commands_receive_only_one_refusal(
             assert not parse_mail(mail, fallback_message_id="unused").command_text
             harness.inbox.add(mail)
             harness.inbox.add(mail)
+        mixed = BytesParser(policy=policy.default).parsebytes(
+            make_mail(message_id="<mix@example.com>")
+        )
+        assert isinstance(mixed, EmailMessage)
+        mixed.add_attachment(
+            "<p>/secret TOKEN private-value</p>", subtype="html", disposition="inline"
+        )
+        ids.add("<mix@example.com>")
+        harness.inbox.add(mixed.as_bytes())
+        harness.inbox.add(mixed.as_bytes())
         await harness.clock.tick()
         await drain(engine, _ME)
         await settle_replies(engine)
         trigger.assert_not_awaited()
-        assert len(harness.sent) == len(examples) and not harness.sink.mails
+        assert len(harness.sent) == len(ids) and not harness.sink.mails
         assert {message["In-Reply-To"] for message in harness.sent} == ids
         for message in harness.sent:
             assert message["To"] == _ME and not message.is_multipart()
             notice = message.get_content()
             assert "plain text" in notice and "private" not in notice and "North" not in notice
-        assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 1 + 2 * len(examples))
+        assert harness.watermark() == MailboxWatermark(_ACCOUNT, 1, 1 + 2 * len(ids))
     finally:
         await engine.stop()
 

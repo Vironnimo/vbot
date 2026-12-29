@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,8 +16,9 @@ from core.attachments import AttachmentStore
 from core.channels import ChannelConfigError
 from core.channels.adapter import ConversationFacts
 from core.channels.discord import DiscordChannelAdapter
-from core.chat import CommandUnavailability, MessageSender
+from core.chat import CommandDispatcher, CommandUnavailability, MessageSender
 from core.chat.content_blocks import MediaBlock, TextBlock
+from core.runs import ChatRunManager
 from core.sessions import ChatSessionManager
 
 from .discord_test_support import (
@@ -353,6 +355,76 @@ async def test_native_poll_reaches_the_run_with_or_without_text(
         body = h.trigger.await_args.args[1]
         assert body.startswith(caption)
         assert all(word in body for word in ("When?", "Monday", "Friday"))
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
+async def test_direct_reply_quotes_only_the_supplied_local_text(tmp_path: Path) -> None:
+    channel = FakeChannel(100, guild=None, recipient_id=50)
+    h = make_adapter(
+        tmp_path,
+        target=channel,
+        allowed_chat_ids=[100],
+        command_dispatcher=CommandDispatcher(ChatRunManager()),
+    )
+    try:
+        for index, (key, proposal) in enumerate(
+            (("resolved", "Tuesday 09:00"), ("cached_message", "Friday 15:00"))
+        ):
+            original = make_message(
+                channel,
+                message_id=190 + index,
+                author_id=50,
+                display_name="Jonas",
+                content=proposal,
+            )
+            reference = SimpleNamespace(channel_id=100, message_id=original.id, **{key: original})
+            await h.receive(
+                make_message(
+                    channel,
+                    message_id=200 + index,
+                    author_id=50,
+                    content="This one",
+                    reference=reference,
+                )
+            )
+            await h.drain()
+            assert h.trigger.await_args is not None
+            text, quoted = h.trigger.await_args.args[1].split("\n[quoted-message] ")
+            assert text == "This one"
+            assert json.loads(quoted) == {"author": "Jonas", "user_id": "50", "text": proposal}
+            assert h.trigger.await_args.kwargs.get("sender") is None
+        secret = make_message(
+            channel, message_id=192, author_id=50, content="/secret TOKEN private-value"
+        )
+        foreign = make_message(
+            FakeChannel(101, guild=None), message_id=193, author_id=50, content="Foreign"
+        )
+        poll = make_message(channel, message_id=194, author_id=50, content="Choose")
+        key_value = "ghp_" + ("AbCdEf0123456789" * 3)[:36]
+        poll.poll = SimpleNamespace(
+            question="When?", answers=[SimpleNamespace(text=f"Plan\n{key_value}")]
+        )
+        for index, ref in enumerate(
+            (
+                SimpleNamespace(message_id=190),
+                SimpleNamespace(channel_id=101, message_id=191, resolved=original),
+                SimpleNamespace(channel_id=100, message_id=190, resolved=original),
+                SimpleNamespace(channel_id=100, message_id=192, resolved=secret),
+                SimpleNamespace(channel_id=100, message_id=193, cached_message=foreign),
+                SimpleNamespace(channel_id=100, message_id=194, resolved=poll),
+            )
+        ):
+            await h.receive(
+                make_message(
+                    channel, message_id=210 + index, author_id=50, content="This one", reference=ref
+                )
+            )
+            await h.drain()
+            assert h.trigger.await_args is not None and h.trigger.await_args.args[1] == "This one"
+        assert h.trigger.await_count == 8
+        channel.fetch_message.assert_not_awaited()
     finally:
         await h.adapter.stop()
 
