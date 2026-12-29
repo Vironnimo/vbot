@@ -62,6 +62,7 @@ class FactoryExtension:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._scheduler_task: asyncio.Task[Any] | None = None
         self._schedule_requested = False
+        self._schedule_deferred = False
         self._wake: asyncio.TimerHandle | None = None
         self._turn = 0
         self._scheduling = asyncio.Lock()
@@ -137,19 +138,11 @@ class FactoryExtension:
             self._scheduler_task = self.spawn(self._run_schedule())
 
     async def _run_schedule(self) -> None:
-        retrying = False
         while self._schedule_requested and not self._closing:
-            self._schedule_requested = False
-            try:
-                await self.schedule()
-            except (DatabaseUnavailableError, OSError) as error:
-                if not retrying:
-                    _LOGGER.warning("Factory scheduling deferred (cause=%s)", type(error).__name__)
-                retrying = True
-                self._schedule_requested = True
+            if self._schedule_deferred:
                 await _wait_for_scheduler(30)
-            else:
-                retrying = False
+            self._schedule_requested = False
+            await self.schedule()
 
     def wip_limit(self) -> int | None:
         config = self.api.get_config()
@@ -165,6 +158,18 @@ class FactoryExtension:
         return None
 
     async def schedule(self) -> None:
+        """Retain work from startup and config changes as well as background requests."""
+        try:
+            await self._schedule_once()
+        except (DatabaseUnavailableError, OSError) as error:
+            if not self._schedule_deferred:
+                _LOGGER.warning("Factory scheduling deferred (cause=%s)", type(error).__name__)
+            self._schedule_deferred = True
+            self.request_schedule()
+        else:
+            self._schedule_deferred = False
+
+    async def _schedule_once(self) -> None:
         """Rotate the first admission opportunity, even when WIP is one."""
         async with self._scheduling:
             if self._closing or self._starting or self.native.quiescing or self.store is None:

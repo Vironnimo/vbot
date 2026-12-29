@@ -448,6 +448,45 @@ async def test_leader_conversation_injects_jobs_context_and_tools(tmp_path: Path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["startup", "config"])
+async def test_direct_schedule_retries_storage_failure_in_background(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    _, _, service = _build_service()
+    host = _FakeIdentitiesHost(tmp_path)
+    calls: list[str] = []
+    recheck = service.job_execution.recheck
+
+    async def busy_once() -> None:
+        if not calls:
+            calls.append("busy")
+            raise DatabaseUnavailableError("Factory database temporarily busy")
+        await recheck()
+        calls.append("recovered")
+
+    async def retry(delay: float) -> None:
+        assert delay > 0
+        calls.append("waiting")
+
+    try:
+        if source == "config":
+            await service.start(cast(ExtensionHost, host))
+        monkeypatch.setattr(service.job_execution, "recheck", busy_once)
+        monkeypatch.setattr("resources.extensions.factory.extension._wait_for_scheduler", retry)
+        if source == "startup":
+            await service.start(cast(ExtensionHost, host))
+        else:
+            await service.config_changed({}, {"wip_limit": 2})
+        assert calls == ["busy"]
+        await _flush_work(service)
+        assert calls == ["busy", "waiting", "recovered"]
+    finally:
+        await service.close()
+        if host.database is not None:
+            host.database.close()
+
+
+@pytest.mark.asyncio
 async def test_paused_factory_keeps_automatic_fires_until_resumed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
