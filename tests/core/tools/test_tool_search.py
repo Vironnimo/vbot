@@ -61,6 +61,18 @@ def test_group_restricts_action_matches_even_when_another_app_has_the_requested_
     assert search_tools("godot get_scene_info", definitions) == ["a"]
 
 
+def test_exact_action_names_keep_priority_across_unicode_spellings() -> None:
+    app = {"groups": {"mcp_work": ""}}
+    definitions = {
+        "plan": {**app, "name": "Küchenplan"},
+        "open": {**app, "name": "Ku\u0308che_laden"},
+        "other": {**app, "name": "update", "description": "Küchenplan. Küche laden."},
+    }
+    assert search_tools("Ku\u0308chenplan", definitions) == ["plan"]
+    assert search_tools("Küche_laden", definitions) == ["open"]
+    assert search_tools("Küche_laden update", definitions) == ["open", "other"]
+
+
 def test_an_app_named_like_a_common_word_does_not_hide_other_tools() -> None:
     definitions: dict[str, dict[str, object]] = {
         "save": {

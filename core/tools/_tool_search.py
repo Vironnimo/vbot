@@ -37,6 +37,11 @@ def _words(text: str) -> set[str]:
     return {_singular(word) for word in words if word not in _IGNORE}
 
 
+def _name_key(name: str) -> str:
+    # Deferred actions use the server name from the summary, which can be Unicode.
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def _identifiers(query: str) -> list[str]:
     # A decomposed accent would split a word before ranking or even select a
     # different app from the pieces.
@@ -163,8 +168,8 @@ def search_tools(
     definition here.
     """
 
-    lookup = query.strip().casefold()
-    if exact := sorted(key for key in definitions if key.casefold() == lookup):
+    lookup = _name_key(query.strip())
+    if exact := sorted(key for key in definitions if _name_key(key) == lookup):
         return exact
     known = {
         group: summary or ""
@@ -198,7 +203,7 @@ def _written_names(
         if groups and selected and selected.isdisjoint(groups):
             continue
         for name in (key, definition["name"]):
-            if (position := written.get(name.casefold())) is not None:
+            if (position := written.get(_name_key(name))) is not None:
                 found[key] = position
     return sorted(found, key=lambda key: (found[key], key))
 
@@ -231,7 +236,7 @@ def _rank(
                     key,
                 ),
             )
-    exact = sorted(key for key, d in definitions.items() if d["name"].casefold() == lookup)
+    exact = sorted(key for key, d in definitions.items() if _name_key(d["name"]) == lookup)
     if exact:
         return exact
     if not terms:
