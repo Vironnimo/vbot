@@ -789,22 +789,57 @@ async def test_google_keeps_early_finish_separate_from_image_failures(finish: st
     assert [(image.index, image.data) for image in result.images] == [(1, PNG)]
 
 
-@pytest.mark.parametrize("subset", [4, 72])
+@pytest.mark.parametrize(
+    ("metadata", "gateway", "expected_subsets"),
+    [
+        pytest.param(
+            {},
+            {"cache_read_tokens": 4, "cache_write_tokens": 8, "reasoning_tokens": 4},
+            {"cache_read_tokens": 4, "cache_write_tokens": 8, "reasoning_tokens": 4},
+            id="at-both-limits",
+        ),
+        pytest.param(
+            {},
+            {"cache_read_tokens": 72, "cache_write_tokens": 2, "reasoning_tokens": 62},
+            {"cache_write_tokens": 2},
+            id="individually-oversized",
+        ),
+        pytest.param(
+            {},
+            {"cache_read_tokens": 8, "cache_write_tokens": 9},
+            {},
+            id="incompatible-gateway-pair",
+        ),
+        pytest.param(
+            {"cachedContentTokenCount": 10},
+            {"cache_read_tokens": 8, "cache_write_tokens": 9},
+            {"cache_read_tokens": 10},
+            id="keep-native-read",
+        ),
+        pytest.param(
+            {"opencode": {"tokens": {"cache_write_5m": 9, "cache_write_1h": 0}}},
+            {"cache_read_tokens": 8},
+            {"cache_write_tokens": 9},
+            id="keep-native-write",
+        ),
+    ],
+)
 @respx.mock
 @pytest.mark.asyncio
-async def test_google_image_usage_keeps_only_compatible_gateway_subsets(subset: int) -> None:
+async def test_google_image_usage_keeps_only_compatible_gateway_subsets(
+    metadata: dict[str, Any], gateway: dict[str, int], expected_subsets: dict[str, int]
+) -> None:
     observer = AsyncMock()
     observer.start.return_value = "test-call"
     respx.post(GOOGLE_GENERATE_URL).respond(
         200,
         json=_google_answer(
             _inline_image(PNG),
-            usageMetadata={"promptTokenCount": 12, "candidatesTokenCount": 4},
+            usageMetadata={"promptTokenCount": 12, "candidatesTokenCount": 4, **metadata},
             usage={
                 "input_tokens": 96,
                 "output_tokens": 80,
-                "cache_read_tokens": subset,
-                "reasoning_tokens": subset,
+                **gateway,
                 "cost": 0.008,
             },
         ),
@@ -812,9 +847,7 @@ async def test_google_image_usage_keeps_only_compatible_gateway_subsets(subset: 
     result = await _google_image_client(_GOOGLE_MODEL, usage_observer=observer).generate(
         "a cat", options={}
     )
-    expected = {"input_tokens": 12, "output_tokens": 4, "cost": 0.008}
-    if subset == 4:
-        expected.update(cache_read_tokens=4, reasoning_tokens=4)
+    expected = {"input_tokens": 12, "output_tokens": 4, "cost": 0.008, **expected_subsets}
     assert result.usage == observer.finish.await_args.kwargs["usage"] == expected
 
 

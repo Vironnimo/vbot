@@ -75,7 +75,7 @@ Both Codex image decoding and Usage collection use the shared Responses SSE fram
 
 Keep usable Gemini images even when a known finish reason reports a limit, refusal or error. Pass that reason through `carrier_issue` separately from any failed image entries. Never interpolate an unrecognized finish string into the Tool result.
 
-For Google and OpenCode Zen image replies, measured Gemini `usageMetadata` takes precedence over parallel `usage` fields. An explicit native zero wins, but an inferred cache miss never replaces a reported gateway cache count. These are measurements of one request, not additive. Omit cache or Reasoning subsets that exceed the resulting input or output total. Keep independent gateway charges, with top-level OpenCode billing taking precedence. The observer applies the same rules before result validation, including on refusals.
+For Google and OpenCode Zen image replies, measured Gemini `usageMetadata` takes precedence over parallel `usage` fields. An explicit native zero wins, but an inferred cache miss never replaces a reported gateway cache count. These are measurements of one request, not additive. Omit cache or Reasoning subsets that exceed the resulting input or output total. If cache reads and writes fit individually but together exceed input, keep only the native measurements. Keep independent gateway charges, with top-level OpenCode billing taking precedence. The observer applies the same rules before result validation, including on refusals.
 
 ## Generated Files
 

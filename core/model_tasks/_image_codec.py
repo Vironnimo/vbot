@@ -29,12 +29,15 @@ def _image_usage(payload: Mapping[str, Any]) -> JsonObject | None:
     usage = {**raw, **opencode_usage(raw)} if isinstance(raw, Mapping) else {}
     # Native measurements win per field, even when the gateway reports zero
     # or another count for the same request. Never sum the two snapshots.
-    # An omitted native cache count is only an inferred miss.
+    # Keep gateway reads separate from native counts until reconciliation.
     gateway_cache = request_token_count(usage.get("cache_read_tokens"))
-    usage.update(
-        _normalize_gemini_usage(payload.get("usageMetadata"), prior_cache_read=gateway_cache or 0)
+    native = (
+        _normalize_gemini_usage(
+            payload.get("usageMetadata"), prior_cache_read=0 if gateway_cache is None else None
+        )
         or {}
     )
+    usage.update(native)
     # A gateway subset can exceed the total after a native replacement.
     # Keep the measured total and leave the incompatible subset unknown.
     for subset, total in (
@@ -46,6 +49,15 @@ def _image_usage(payload: Mapping[str, Any]) -> JsonObject | None:
         limit = request_token_count(usage.get(total))
         if count is not None and limit is not None and count > limit:
             del usage[subset]
+    # Reads and writes are disjoint input shares. If each fits alone but
+    # not together, neither gateway count outranks its sibling.
+    inputs = request_token_count(usage.get("input_tokens"))
+    read = request_token_count(usage.get("cache_read_tokens"))
+    write = request_token_count(usage.get("cache_write_tokens"))
+    if inputs is not None and read is not None and write is not None and read + write > inputs:
+        for subset in ("cache_read_tokens", "cache_write_tokens"):
+            if subset not in native:
+                del usage[subset]
     usage.update(opencode_usage(payload))
     return usage or None
 
