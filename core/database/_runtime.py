@@ -22,10 +22,10 @@ from core.database._connections import (
     classify_unavailable,
     connect_tracked,
     copy_database,
-    database_files,
     readonly_sqlite_uri,
     release_read_attachment,
     remove_database_files,
+    require_empty_copy_destination,
     reserve_read_attachment,
     tracked_connection_count,
 )
@@ -35,7 +35,6 @@ from core.database.errors import (
     DatabaseUnavailableError,
 )
 from core.performance import measure, record_span
-from core.utils.file_status import exists_strict
 
 _LOGGER = logging.getLogger("vbot.database")
 
@@ -527,15 +526,15 @@ class ConnectionRuntime:
         """
         destination = Path(destination).expanduser().absolute()
         try:
-            occupied = any(
-                exists_strict(path, follow_symlinks=False) for path in database_files(destination)
-            )
+            require_empty_copy_destination(destination)
+        except FileExistsError as exc:
+            raise DatabaseUnavailableError(
+                f"backup destination already exists: {destination}"
+            ) from exc
         except OSError as exc:
             raise DatabaseUnavailableError(
                 f"backup destination cannot be checked: {destination}"
             ) from exc
-        if occupied:
-            raise DatabaseUnavailableError(f"backup destination already exists: {destination}")
         destination.parent.mkdir(parents=True, exist_ok=True)
         temporary = destination.with_name(
             f".{destination.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
@@ -566,7 +565,9 @@ class ConnectionRuntime:
                     self._reader_condition.notify_all()
             if not copied or (cancelled is not None and cancelled()):
                 return False
-            # A second caller can win this name during the copy.
+            # The exclusive publish protects the main file only. Recheck for
+            # sidecars that appeared while SQLite was copying the database.
+            require_empty_copy_destination(destination)
             if os.name == "nt":
                 os.rename(temporary, destination)
             else:

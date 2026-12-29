@@ -620,19 +620,25 @@ def test_a_database_copy_never_writes_over_an_existing_file_or_its_sidecars(
         missing_target.rmdir()
         with pytest.raises(DatabaseUnavailableError, match="already exists"):
             database.backup(link)
+        with pytest.raises(FileExistsError):
+            copy_database(database.writer, link)
         assert not missing_target.exists()
-        destination = data_dir / "new-copy.db"
 
         def concurrent_copy(source: sqlite3.Connection, temporary: Path, **kwargs: Any) -> bool:
             copied = copy_database(source, temporary, **kwargs)
-            destination.write_bytes(b"earlier copy")
+            contender.write_bytes(b"earlier copy")
             return copied
 
         monkeypatch.setattr("core.database._runtime.copy_database", concurrent_copy)
-        with pytest.raises(DatabaseUnavailableError, match="already exists"):
-            database.backup(destination)
-        assert destination.read_bytes() == b"earlier copy"
-        assert list(data_dir.glob(".new-copy.db.*")) == []
+        for name, suffix in (("new-copy.db", ""), ("another-copy.db", "-wal")):
+            destination = data_dir / name
+            contender = data_dir / (name + suffix)
+            with pytest.raises(DatabaseUnavailableError, match="already exists"):
+                database.backup(destination)
+            assert contender.read_bytes() == b"earlier copy"
+            if suffix:
+                assert not destination.exists()
+            assert list(data_dir.glob(f".{name}.*")) == []
 
 
 def test_without_wal_reads_use_independent_query_only_transactions(
