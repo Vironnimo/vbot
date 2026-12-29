@@ -14,10 +14,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from core.chat._file_markers import FileMarker, file_markers
+from core.chat._file_markers import FileMarker, file_markers, is_valid_heading
 from core.chat.errors import ChatMessageValidationError
 from core.permissions import PermissionBoundary, PermissionDenied
 from core.utils.canonical_file import open_canonical_file
+from core.utils.file_status import is_file_strict
 from core.utils.ids import is_safe_id
 from core.utils.logging import get_logger
 
@@ -60,6 +61,7 @@ class AssistantFileReference:
     line: int | None = None
     ssh_directory: JsonObject | None = None
     error: str | None = None
+    heading: str | None = None
 
     def to_dict(self) -> JsonObject:
         data: JsonObject = {
@@ -68,7 +70,7 @@ class AssistantFileReference:
             "start_index": self.start_index,
             "end_index": self.end_index,
         }
-        for field in ("attachment_id", "label", "line", "ssh_directory", "error"):
+        for field in ("attachment_id", "label", "line", "ssh_directory", "error", "heading"):
             if (value := getattr(self, field)) is not None:
                 data[field] = value
         return data
@@ -101,6 +103,7 @@ class AssistantFileReference:
         attachment_id = data.get("attachment_id")
         label = data.get("label")
         line = data.get("line")
+        heading = data.get("heading")
         ssh_directory = data.get("ssh_directory")
         error = data.get("error")
         if attachment_id is not None and not is_safe_id(attachment_id):
@@ -109,6 +112,8 @@ class AssistantFileReference:
             raise ChatMessageValidationError("Invalid output_files label")
         if line is not None and (isinstance(line, bool) or not isinstance(line, int) or line < 1):
             raise ChatMessageValidationError("Invalid output_files line")
+        if heading is not None and (not isinstance(heading, str) or not is_valid_heading(heading)):
+            raise ChatMessageValidationError("Invalid output_files heading")
         if ssh_directory is not None:
             from core.computers.ssh import SshDirectory
 
@@ -120,8 +125,7 @@ class AssistantFileReference:
             raise ChatMessageValidationError("Invalid output_files error")
         if (
             sum(v is not None for v in (error, attachment_id, ssh_directory)) > 1
-            or line is not None
-            and attachment_id is not None
+            or sum(v is not None for v in (line, heading, attachment_id)) > 1
         ):
             raise ChatMessageValidationError("Conflicting output_files sources")
         return cls(
@@ -132,6 +136,7 @@ class AssistantFileReference:
             attachment_id=attachment_id,
             label=label,
             line=line,
+            heading=heading,
             ssh_directory=ssh_directory,
             error=error,
         )
@@ -173,9 +178,8 @@ def resolve_assistant_file_references(
                 except OSError as exc:
                     if remote is not None:
                         ssh_errors.add(type(exc).__name__)
-                    reference = _failure(marker, "unavailable")
-                if reference is not None:
-                    references.append(reference)
+                    reference = _unavailable(marker)
+                references.append(reference)
     except (OSError, PermissionDenied) as exc:
         # A failed connection makes every marker unavailable. A failed close
         # does not invalidate references already collected.
@@ -183,7 +187,7 @@ def resolve_assistant_file_references(
             raise
         ssh_errors.add(type(exc).__name__)
         if not references:
-            references = [_failure(marker, "unavailable") for marker in markers]
+            references = [_unavailable(marker) for marker in markers]
     if ssh_errors:
         _LOGGER.warning(
             "SSH reply file resolution encountered errors (error_types=%s)",
@@ -192,10 +196,47 @@ def resolve_assistant_file_references(
     return references or None
 
 
-def _failure(marker: FileMarker, error: str) -> AssistantFileReference:
+def history_file_references(
+    content: str, recorded: list[AssistantFileReference]
+) -> list[AssistantFileReference]:
+    """Fill unrecorded spans for display only, without resolving historical paths."""
+    if content.count("file:") + content.count("attach:") <= len(recorded) and r"]\(" not in content:
+        return recorded
+
+    # Recorded spans win over a newer parse. Merge in source order so a
+    # long list of files never scans the whole list for each new marker.
+    pending = iter(sorted(recorded, key=lambda ref: (ref.line_index, ref.start_index)))
+    current = next(pending, None)
+    result = []
+    lines = content.splitlines()
+    for marker in file_markers(content):
+        while current and (current.line_index, current.end_index) <= (marker.row, marker.start):
+            result.append(current)
+            current = next(pending, None)
+        if current is None or (current.line_index, current.start_index) >= (marker.row, marker.end):
+            result.append(_unavailable(marker))
+            continue
+        # An older Run could resolve the bare file: inside [label]\(...).
+        # Include the wrapper in its display, retaining the exact source.
+        line = lines[marker.row]
+        if (
+            marker.start < current.start_index
+            and line[marker.start : current.start_index].endswith(r"]\(")
+            and line[current.end_index : marker.end] in (")", r"\)")
+        ):
+            current = replace(
+                current, start_index=marker.start, end_index=marker.end, label=marker.label
+            )
+    if current:
+        result.append(current)
+    result.extend(pending)
+    return result
+
+
+def _unavailable(marker: FileMarker) -> AssistantFileReference:
     path, end = marker.without_prose()
     return AssistantFileReference(
-        marker.row, path, marker.start, end, label=marker.label, error=error
+        marker.row, path, marker.start, end, label=marker.label, error="unavailable"
     )
 
 
@@ -205,8 +246,8 @@ def _resolve_marker(
     remote: SshOutputFiles | None,
     copies: dict[str, str | None],
     ssh_errors: set[str],
-) -> AssistantFileReference | None:
-    for candidate, end, line in marker.candidates():
+) -> AssistantFileReference:
+    for candidate, end, line, heading in marker.candidates():
         try:
             file = (
                 remote.resolve(candidate)
@@ -214,12 +255,12 @@ def _resolve_marker(
                 else _resolve_regular_file(candidate, cwd=scope.cwd, permissions=scope.permissions)
             )
         except ValueError:
-            return _failure(marker, "unavailable")
+            return _unavailable(marker)
         if file is None:
             continue
         source = str(file) if isinstance(file, Path) else file.path
         resolved = AssistantFileReference(
-            marker.row, source, marker.start, end, label=marker.label, line=line
+            marker.row, source, marker.start, end, label=marker.label, line=line, heading=heading
         )
         if marker.attach:
             from core.attachments import AttachmentError, AttachmentTooLargeError
@@ -239,11 +280,11 @@ def _resolve_marker(
                 return replace(resolved, attachment_id=attachment_id)
         # Falling back to live HTML would also grant its preview directory.
         if isinstance(file, Path) and not _previewable(file, scope.permissions):
-            return replace(resolved, error="too_large") if marker.attach else None
+            return replace(resolved, error="too_large") if marker.attach else _unavailable(marker)
         if scope.ssh_directory is not None:
             return replace(resolved, ssh_directory=scope.ssh_directory.to_dict())
         return resolved
-    return _failure(marker, "unavailable") if marker.attach else None
+    return _unavailable(marker)
 
 
 def _save_copy(file: Path | SshOutputFile, store: AttachmentStore) -> str:
@@ -272,18 +313,31 @@ def _resolve_regular_file(
         if not path.is_absolute():
             assert cwd is not None
             path = cwd / path
-        if permissions.check_path(path, "read") is not None:
-            return None
+        if (refusal := permissions.check_path(path, "read")) is not None:
+            # An exact grant may cover the file but not the spelling with
+            # prose punctuation or a heading. Skip that spelling without
+            # inspecting it. A hard refusal stops the whole marker.
+            if refusal.reason == "not_permitted":
+                return None
+            raise PermissionError
         resolved = path.resolve(strict=True)
         if permissions.check_path(resolved, "read") is not None:
-            return None
+            raise PermissionError
         if sys.platform == "win32" and path.name.endswith(".") and not resolved.name.endswith("."):
             # Win32 strips trailing dots, so this is a path alias, not an exact
             # filename. Let marker parsing preserve the dot as prose instead.
             return None
-        return resolved if resolved.is_file() else None
-    except OSError, RuntimeError, ValueError:
+        return resolved if is_file_strict(resolved) else None
+    except FileNotFoundError, NotADirectoryError:
         return None
+    except OSError as exc:
+        # A trailing question mark or quote can be prose after a bare path.
+        # Any access or I/O failure must stop before trying a different file.
+        if sys.platform == "win32" and exc.winerror == 123:  # ERROR_INVALID_NAME
+            return None
+        raise
+    except RuntimeError as exc:
+        raise ValueError("Invalid file path") from exc
 
 
 def _previewable(resolved: Path, permissions: PermissionBoundary) -> bool:

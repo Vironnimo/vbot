@@ -517,8 +517,10 @@
           {:else if textFromMessage(item.message)}
             {#if item.message.role === 'assistant'}
               <MarkdownContent
-                source={textFromMessage(item.message)}
+                source={item.message.file_markup ??
+                  textFromMessage(item.message)}
                 fileLinks={item.message.file_links}
+                placeholders={Boolean(item.message.file_markup)}
                 class="msg-markdown"
               />
             {:else if item.message.role === 'error'}

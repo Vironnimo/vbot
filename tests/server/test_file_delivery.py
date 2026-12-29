@@ -40,7 +40,7 @@ from server.file_delivery import (
     PREVIEW_URL_PREFIX,
     FileDelivery,
 )
-from server.rpc.payloads import _visible_message
+from server.rpc.payloads import _visible_message, project_window_files, windowed_history_message
 from tests.core.chat.chat_loop_support import build_chat_loop
 from tests.directory_links import link_directory
 from tests.server.rpc_test_support import StubAdapter, StubRuntime, rpc_result
@@ -767,7 +767,64 @@ def test_public_projection_is_fail_closed_and_regenerates_urls(tmp_path: Path) -
     failed["output_files"][0].update(error="too_large", end_index=len(failed["content"]))
     projected = FileDelivery().project_message(failed)
     assert "file_links" not in projected and FILE_URL_PREFIX not in projected["content"]
+    assert projected["file_markup"] == "[image.png](#vbot:file-too-large)"
     assert projected["copy_content"].startswith(str(image.resolve()))
+
+
+def test_old_answer_marks_unrecorded_files_without_reopening_them(tmp_path: Path) -> None:
+    report = tmp_path / "plan.md"
+    report.write_text("# Plan")
+    image = tmp_path / "track.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    content = (
+        rf"See [Plan]\(file:{report}#plan) and ![Track](file:{image})."
+        "\n[Notes](file:plan.md) or `![Example](file:track.png)`."
+    )
+    delivery = FileDelivery()
+    message = ChatMessage.assistant(model="test/model", content=content)
+    missing = _visible_message(message, file_delivery=delivery)
+    assert missing["file_markup"] == (
+        "See [Plan](#vbot:file-unavailable) and [Track](#vbot:image-unavailable)."
+        "\n[Notes](#vbot:file-unavailable) or `![Example](file:track.png)`."
+    )
+    assert "file_links" not in missing and str(tmp_path) not in missing["copy_content"]
+    # Old answers can have both unrecorded markers and verified files.
+    message = ChatMessage.assistant(
+        model="test/model",
+        content=content,
+        output_files=[
+            AssistantFileReference(
+                1, str(report.resolve()), 0, len("[Notes](file:plan.md)"), label="Notes"
+            )
+        ],
+    )
+    public = _visible_message(message, file_delivery=delivery)
+    deferred = windowed_history_message(message, file_delivery=delivery)
+    assert deferred is not None and project_window_files([deferred], delivery) == [public]
+    assert public["file_markup"].splitlines()[0] == missing["file_markup"].splitlines()[0]
+    assert public["content"].splitlines()[1].startswith("[Notes](/api/files/")
+    assert len(public["file_links"]) == 1
+    assert message.content == content and message.output_files and len(message.output_files) == 1
+
+    # Previously an escaped opening parenthesis left the label outside
+    # the verified span even though the bare destination was recognized.
+    opener = "See [Plan]\\("
+    marker = "file:plan.md"
+    partial = ChatMessage.assistant(
+        model="test/model",
+        content=f"{opener}{marker}).",
+        output_files=[
+            AssistantFileReference(0, str(report.resolve()), len(opener), len(opener + marker))
+        ],
+    )
+    assert _visible_message(partial, file_delivery=delivery)["content"].startswith(
+        "See [Plan](/api/files/"
+    )
+    report.unlink()
+    assert (
+        _visible_message(partial, file_delivery=delivery)["file_markup"]
+        == "See [Plan](#vbot:file-unavailable)."
+    )
 
 
 @pytest.mark.parametrize("authenticated", [False, True])
@@ -781,6 +838,8 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
     report = workspace / "report(.txt"
     image.write_bytes(b"\x89PNG\r\n\x1a\nchart-one")
     report.write_text("report-one", encoding="utf-8")
+    ideas = workspace / "Racing-Ideas.md"
+    ideas.write_text("## What happens on track\n## Kurvenübung", encoding="utf-8")
     archive = workspace / "saved files.zip"
     archive.write_bytes(b"PK\x03\x04\0\xff")
     clip = workspace / "render.mp4"
@@ -788,7 +847,9 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
     content = (
         f"Files: **file:{image}** and _file:{report}_\n"
         '[Download:ZIP](attach:"saved files.zip") [Line](file:"report(.txt"#L2)\n'
-        "[Movie](attach:render.mp4)"
+        "[Movie](attach:render.mp4)\n"
+        r"[Racing-Ideas.md]\(file:Racing-Ideas.md#what-happens-on-track) "
+        "[Curve](file:Racing-Ideas.md#kurvenübung) ![Map](file:map.png)."
     )
     runtime = StubRuntime(
         tmp_path / "data",
@@ -876,8 +937,16 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
             "attachment": False,
             "label": "Movie",
         }
-        assert (
-            public["copy_content"] == "Files: chart.png and report(.txt\nDownload:ZIP Line\nMovie"
+        assert links[5]["heading"] == "what-happens-on-track" and links[5]["kind"] == "text"
+        assert links[5]["url"] == urls[5] and urls[5].endswith("#what-happens-on-track")
+        assert links[6]["heading"] == "kurvenübung"
+        assert links[6]["url"] == urls[6] == urls[5].split("#")[0] + "#kurven%C3%BCbung"
+        assert client.get(urls[5]).content == ideas.read_bytes()
+        assert "#vbot:" not in sent_content and "file:map.png" not in sent_content
+        assert public["file_markup"].endswith(" [Map](#vbot:image-unavailable).")
+        assert _file_urls(public["file_markup"]) == urls
+        assert public["copy_content"].startswith(
+            "Files: chart.png and report(.txt\nDownload:ZIP Line\nMovie\nRacing-Ideas.md Curve Map"
         )
         assert client.get(urls[4], headers={"Range": "bytes=4-7"}).content == b"ftyp"
         saved = client.get(urls[2] + "?download=true")
@@ -908,6 +977,7 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
             if child["type"] == "assistant_output"
         )
         assert output["file_links"] == links and output["copy_content"] == public["copy_content"]
+        assert output["file_markup"] == public["file_markup"]
         if authenticated:
             delivery = cast(Any, app).state.file_delivery
             assert all(delivery.access_claims(url)["actor"] == actor for url in urls)
@@ -932,6 +1002,9 @@ def test_rpc_final_message_and_history_share_signed_original_file_projection(
         str(archive.resolve()),
         str(report.resolve()),
         str(clip.resolve()),
+        str(ideas.resolve()),
+        str(ideas.resolve()),
+        "map.png",
     ]
 
 
@@ -975,6 +1048,7 @@ def test_saved_html_grants_only_its_own_document_and_never_reopens_source(
         assert client.get(url).status_code == 404
         unavailable = delivery.project_message(message)
         assert unavailable["content"] == "report.html (file unavailable)"
+        assert unavailable["file_markup"] == "[report.html](#vbot:file-unavailable)"
         assert "private" not in json.dumps(unavailable)
         assert "file_links" not in unavailable
 

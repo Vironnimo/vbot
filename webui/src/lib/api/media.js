@@ -2,6 +2,7 @@ import {
   attachmentUrl,
   isSignedFileUrl,
   isSpeechPlaybackUrl,
+  textPreviewBaseUrl,
 } from '../mediaUrls.js';
 export { isSpeechPlaybackUrl } from '../mediaUrls.js';
 import {
@@ -34,7 +35,7 @@ export const getFilePreviewRevision = (token, options = {}) =>
 // reading too, in case an intermediary ignored the Range header.
 const TEXT_PREVIEW_BYTES = 512 * 1024;
 export async function readTextPreview(source, options = {}) {
-  const url = typeof source === 'string' && source.replace(/#L[1-9]\d*$/, '');
+  const url = textPreviewBaseUrl(source);
   if (!isSignedFileUrl(url))
     throw new ApiClientError(
       RPC_ERROR_INVALID_CLIENT_REQUEST,

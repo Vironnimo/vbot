@@ -226,6 +226,40 @@ export function renderMarkdown(src, options) {
   return renderMarkdownDocument(src, options).html;
 }
 
+// Locate headings in a text preview without rendering the file. Parse blocks
+// once for source lines, fences and link definitions, then only the headings
+// need inline parsing to discard Markdown formatting and link destinations.
+export function markdownHeadingLine(source, heading, truncated) {
+  const target = heading.toLowerCase().normalize();
+  const env = {};
+  const blocks = [];
+  let text = source.replace(/\r\n?/g, '\n');
+  // At the byte limit, a partial title could match a different section.
+  if (truncated) text = text.slice(0, text.lastIndexOf('\n') + 1);
+  md.block.parse(text, md, env, blocks);
+  const used = new Map();
+  for (let i = 0; i < blocks.length; i++) {
+    if (blocks[i].type !== 'heading_open') continue;
+    const [inline] = md.parseInline(blocks[i + 1].content, env);
+    const base = md.renderer
+      .renderInlineAsText(inline.children, md.options, env)
+      .toLowerCase()
+      .normalize()
+      .replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, '')
+      .replace(/\s/g, '-');
+    // Number repeated headings, including collisions with literal suffixes.
+    let slug = base;
+    while (used.has(slug)) {
+      const next = used.get(base) + 1;
+      used.set(base, next);
+      slug = base + '-' + next;
+    }
+    if (slug === target) return blocks[i].map[0] + 1;
+    used.set(slug, 0);
+  }
+  return null;
+}
+
 function plainTextCodeRanges(src) {
   const ranges = [];
   let openingMarker = null;

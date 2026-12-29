@@ -1042,24 +1042,34 @@ describe('ChatTimeline messages', () => {
       async (presentation) => {
         const writeText = stubClipboard();
         timeline.render(
-          sessionWithOutput('See [chart](/api/files/chart.sig) here.', {
-            finalAnswer: true,
-            copy_content: 'See chart here.',
-            file_links: [
-              {
-                url: '/api/files/chart.sig',
-                filename: 'chart.png',
-                kind: 'image',
-              },
-            ],
-          }),
+          sessionWithOutput(
+            'See [chart](/api/files/chart.sig) and Map (file unavailable).',
+            {
+              finalAnswer: true,
+              copy_content: 'See chart and Map (file unavailable).',
+              file_markup:
+                'See [chart](/api/files/chart.sig) and [Map](#vbot:image-unavailable).',
+              file_links: [
+                {
+                  url: '/api/files/chart.sig',
+                  filename: 'chart.png',
+                  kind: 'image',
+                },
+              ],
+            },
+          ),
           { presentation },
         );
         const link = document.querySelector('[data-delivered-file]');
         expect(link.textContent).toBe('chart');
+        expect(
+          document.querySelector('.file-unavailable').textContent.trim(),
+        ).toBe('Map');
         document.querySelector('.msg.assistant .message-copy').click();
         await flushAsync();
-        expect(writeText).toHaveBeenCalledWith('See chart here.');
+        expect(writeText).toHaveBeenCalledWith(
+          'See chart and Map (file unavailable).',
+        );
 
         const range = document.createRange();
         range.selectNodeContents(link);

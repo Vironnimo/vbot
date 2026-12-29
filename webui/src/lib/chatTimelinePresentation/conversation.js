@@ -75,6 +75,9 @@ export function conversationTimelineRows(items) {
             timestamp: child.timestamp,
             role: 'assistant',
             content: parts.map((part) => part.content).join(''),
+            file_markup: parts.some((part) => part.file_markup)
+              ? parts.map((part) => part.file_markup ?? part.content).join('')
+              : undefined,
             copy_content: parts
               .map((part) => part.copy_content ?? part.content)
               .join(''),

@@ -791,6 +791,9 @@ def test_assistant_output_files_require_a_marker_span(span: dict[str, Any]) -> N
         {"attachment_id": "att_123", "error": "unavailable"},
         {"ssh_directory": {"path": "/folder"}},
         {"line": True},
+        {"heading": "mixed/#path"},
+        {"heading": "summary", "line": 1},
+        {"heading": "summary", "attachment_id": "att_123"},
         {"label": []},
     ],
 )

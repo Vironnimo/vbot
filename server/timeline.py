@@ -654,6 +654,7 @@ _ROW_DEFAULTS: dict[str, JsonObject] = {
     },
 }
 _MISSING = object()
+_FILE_FIELDS = frozenset({"file_links", "copy_content", "file_markup"})
 
 
 def _synchronize_public_text(
@@ -686,19 +687,17 @@ def _synchronize_public_text(
             if (
                 "content" not in latest
                 and latest
-                and (not compact or "file_links" in latest or "copy_content" in latest)
+                and (not compact or not _FILE_FIELDS.isdisjoint(latest))
             ):
                 text = target.get("content")
             if isinstance(text, str):
-                fields = {
-                    key: latest[key] for key in ("file_links", "copy_content") if key in latest
-                }
+                fields = {key: latest[key] for key in _FILE_FIELDS if key in latest}
                 if compact:
                     messages = [
                         {
                             key: value
                             for key, value in message.items()
-                            if key not in {"content", "file_links", "copy_content"}
+                            if key != "content" and key not in _FILE_FIELDS
                         }
                         for message in messages
                     ]

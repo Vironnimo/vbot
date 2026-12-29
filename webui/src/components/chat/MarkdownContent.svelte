@@ -17,6 +17,7 @@
     class: className = '',
     contentId = undefined,
     fileLinks = null,
+    placeholders = false,
   } = $props();
 
   const context = getAllContexts();
@@ -48,6 +49,7 @@
     document: renderedDocument,
     context,
     fileLinks: message ? fileLinks : null,
+    placeholders: message && placeholders,
     references: message ? getReferences?.() : null,
     copyLabel: t('chat.copyCode'),
     copiedLabel: t('chat.codeCopied'),

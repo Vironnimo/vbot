@@ -364,6 +364,62 @@ describe('MarkdownContent', () => {
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 
+  it('keeps disabled file labels in prose and reserves cards for standalone missing images', () => {
+    vi.useFakeTimers();
+    mountMarkdown({
+      source:
+        'See [Rules](#vbot:file-unavailable) and **[Detail](#vbot:image-unavailable)**.\n[Map](#vbot:image-unavailable)\n[Start](#vbot:image-unavailable)\n[Book](#vbot:file-too-large)',
+      placeholders: true,
+    });
+    expect(document.querySelector('img, a, button, [src]')).toBeNull();
+    const disabled = [
+      ...document.querySelectorAll('[role=link][aria-disabled=true]'),
+    ];
+    expect(disabled.map((node) => node.textContent.trim())).toEqual([
+      'Rules',
+      'Detail',
+      'Book',
+    ]);
+    const cards = [...document.querySelectorAll('[role=img]')];
+    expect(cards.map((node) => node.querySelector('bdi').textContent)).toEqual([
+      'Map',
+      'Start',
+    ]);
+    expect(cards[0].textContent).toContain(t('chat.image.unavailable'));
+    disabled[0].focus();
+    vi.advanceTimersByTime(TOOLTIP_SHOW_DELAY_MS);
+    expect(document.querySelector('#app-tooltip').textContent).toContain(
+      t('chat.fileLink.unavailable'),
+    );
+    expect(disabled[2].getAttribute('aria-label')).toContain(
+      t('chat.fileLink.tooLarge'),
+    );
+  });
+
+  it('opens only the projected section and keeps its label separate from its location', () => {
+    const file = {
+      url: '/api/files/ideas.sig#what-happens-on-track',
+      heading: 'what-happens-on-track',
+      filename: 'Racing-Ideas.md',
+      kind: 'text',
+      path: '/game/Racing-Ideas.md',
+    };
+    const onPreviewFile = vi.fn();
+    mountMarkdown(
+      {
+        source:
+          'See [Racing-Ideas.md](/api/files/ideas.sig#what-happens-on-track) and [other](/api/files/ideas.sig#unverified).',
+        fileLinks: [file],
+      },
+      new Map([['chatFiles', { onPreviewFile }]]),
+    );
+    expect(document.querySelectorAll('a')).toHaveLength(1);
+    const link = document.querySelector('a');
+    expect(link.textContent).toBe(file.filename);
+    link.click();
+    expect(onPreviewFile).toHaveBeenCalledWith(file, expect.any(Function));
+  });
+
   it('keeps the original path and download available even if a video cannot play', async () => {
     vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});

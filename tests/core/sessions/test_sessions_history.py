@@ -427,7 +427,7 @@ def test_role_specific_relational_message_storage_round_trips(
     assistant = ChatMessage.assistant(
         model="provider/model",
         thinking_effort=thinking_effort,
-        content="file:C:\\tmp\\result.txt\nfile:source.py\nattach:missing.zip\nattach:report.zip",
+        content="file:C:\\tmp\\result.md#overview\nfile:source.py\nattach:missing.zip\nattach:report.zip",
         reasoning="reasoning text",
         reasoning_summary=["**First**\n\nReasoning", "**Second**\n\nMore reasoning"],
         reasoning_meta={"provider_state": {"opaque": True}},
@@ -471,9 +471,10 @@ def test_role_specific_relational_message_storage_round_trips(
         output_files=[
             AssistantFileReference(
                 line_index=0,
-                path="C:\\tmp\\result.txt",
+                path="C:\\tmp\\result.md",
                 start_index=0,
-                end_index=len("file:C:\\tmp\\result.txt"),
+                end_index=len("file:C:\\tmp\\result.md#overview"),
+                heading="overview",
             ),
             AssistantFileReference(
                 1,
@@ -546,7 +547,7 @@ def test_role_specific_relational_message_storage_round_trips(
         # Older readers must never expose a remote, failed or saved link as a live local file.
         assert connection.execute(
             "SELECT path FROM assistant_output_files ORDER BY ordinal"
-        ).fetchall() == [("C:\\tmp\\result.txt",), ("/",), ("/",), ("/",)]
+        ).fetchall() == [("C:\\tmp\\result.md",), ("/",), ("/",), ("/",)]
         # The Tool result's text lives once, in its own entry; the call keeps
         # the outcome Chat reported.
         assert connection.execute(
