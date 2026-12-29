@@ -70,11 +70,12 @@ from core.storage._provider_settings import (
     update_custom_provider,
 )
 from core.storage._settings_file import SettingsFile, _BeforeSettingsWrite, _Settings
-from core.storage.errors import SettingsConflictError, StorageError
+from core.storage.errors import CustomProviderDeleteSyncError, SettingsConflictError, StorageError
 from core.storage.layout import DataDirectoryLayout, initialize_data_directory
 from core.storage.prompt_blocks import PromptBlockStore
 from core.storage.prompt_fragments import PromptFragmentStore
 from core.storage.temp_files import TemporaryFileManager
+from core.utils.atomic import AtomicWriteSyncError
 from core.utils.config import build_environment_snapshot
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
@@ -625,10 +626,20 @@ class StorageManager:
         """Check an optional revision and delete the Provider and override atomically."""
 
         normalized_id = normalize_custom_provider_id(provider_id)
+        removed: dict[str, Any] | None = None
 
-        return self.update_settings(
-            lambda settings: delete_custom_provider(settings, normalized_id, expected_revision)
-        )
+        def remove(settings: dict[str, Any]) -> dict[str, Any] | None:
+            nonlocal removed
+            removed = delete_custom_provider(settings, normalized_id, expected_revision)
+            return removed
+
+        try:
+            return self.update_settings(remove)
+        except StorageError as error:
+            if removed is not None and isinstance(error.__cause__, AtomicWriteSyncError):
+                # A retry needs the exact removed record, even for an unpinned delete.
+                raise CustomProviderDeleteSyncError(error, removed) from error
+            raise
 
     def load_openrouter_routing_settings(self) -> dict[str, Any]:
         """Return the normalized OpenRouter default and per-Model routing policy."""

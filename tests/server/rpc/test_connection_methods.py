@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -27,7 +28,8 @@ from core.providers.providers import (
 from core.providers.reasoning import REASONING_INTENT_ON, ReasoningIntent
 from core.runtime._workers import _RUNTIME_WORKERS
 from core.runtime.runtime import Runtime
-from core.secrets import CREDENTIAL_NAMES_IGNORE_CASE, CREDENTIALS
+from core.secrets import CREDENTIAL_NAMES_IGNORE_CASE, CREDENTIALS, SecretStoreError
+from core.settings.normalizers import custom_provider_revision
 from core.storage import StorageError
 from core.storage.storage import StorageManager
 from core.utils.config import Config
@@ -840,6 +842,17 @@ def _ambiguous_provider() -> SimpleNamespace:
             "unknown provider: opneai",
         ),
         (
+            "provider.set_key",
+            {
+                "provider_id": "opneai",
+                "connection_id": "opneai:api-key",
+                "value": "candidate",
+                "verify": True,
+            },
+            "domain_error",
+            "unknown provider: opneai",
+        ),
+        (
             "provider.unset_key",
             {"provider_id": "opneai", "connection_id": "opneai:api-key"},
             "domain_error",
@@ -1009,6 +1022,8 @@ async def test_custom_provider_crud_is_live_and_keeps_key_out_of_settings(
 
         # An account credential that no longer decrypts is removed with the rest.
         secrets = runtime.storage.secrets
+        unrelated = "VBOT_CUSTOM_LOCAL_AI_API_KEY__DEFAULT"
+        secrets.set_entry(CREDENTIALS, unrelated, "not-an-account")
         secrets.set_entry(CREDENTIALS, "VBOT_CUSTOM_LOCAL_AI_API_KEY__WORK", "work-secret")
         document = json.loads(secrets.path.read_text(encoding="utf-8"))
         entries = document[CREDENTIALS]
@@ -1027,21 +1042,80 @@ async def test_custom_provider_crud_is_live_and_keeps_key_out_of_settings(
             assert failed["code"] == "domain_error"
         assert runtime.storage.load_custom_providers_settings() == {}
         assert providers.get("local-ai").custom
-        assert secrets.entry_names(CREDENTIALS) == ()
+        assert secrets.entry_names(CREDENTIALS) == (unrelated,)
         # Publication may resume after another credential write.
         secrets.set_entry(CREDENTIALS, "VBOT_CUSTOM_LOCAL_AI_API_KEY__NEXT", "new-secret")
-        deleted = await rpc_result(
-            state, "provider.custom_delete", provider_id="local-ai", expected_revision=current
-        )
 
-        assert deleted == {"provider_id": "local-ai", "deleted": True, "credentials_removed": 2}
+        async def verify_during_delete(*_args: Any) -> str:
+            deleted = await rpc_result(
+                state, "provider.custom_delete", provider_id="local-ai", expected_revision=current
+            )
+            assert deleted == {"provider_id": "local-ai", "deleted": True, "credentials_removed": 2}
+            return "verified"
+
+        monkeypatch.setattr("server.rpc.connection_methods.check_api_key", verify_during_delete)
+        result = await rpc_result(
+            state,
+            "provider.set_key",
+            provider_id="local-ai",
+            connection_id="local-ai:default",
+            value="candidate",
+            verify=True,
+        )
+        assert result == {"verification": "unavailable"}
         assert resource_changes(state)[-1] == {"kind": "data_store"}
         assert runtime.storage.load_custom_providers_settings() == {}
-        assert secrets.entry_names(CREDENTIALS) == ("VBOT_CUSTOM_LOCAL_AI_API_KEY__NEXT",)
+        assert secrets.entry_names(CREDENTIALS) == (unrelated, "VBOT_CUSTOM_LOCAL_AI_API_KEY__NEXT")
         with pytest.raises(KeyError):
             providers.get("local-ai")
     finally:
         await runtime.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["settings-sync", "secrets-sync", "secrets-lock"])
+async def test_custom_provider_delete_retries_only_its_original_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    storage = StorageManager(tmp_path)
+    runtime = SimpleNamespace(
+        storage=storage,
+        reload_custom_providers_async=AsyncMock(),
+        reload_environment_credentials_async=AsyncMock(),
+    )
+    state = SimpleNamespace(runtime=runtime, event_bus=ServerEventBus())
+    provider = _custom_provider_payload()
+    provider_id = provider.pop("id")
+    revision = custom_provider_revision(
+        storage.save_custom_provider_settings(provider_id, provider)
+    )
+    key = "VBOT_CUSTOM_LOCAL_AI_API_KEY"
+    storage.set_data_dir_credential(key, "old")
+    storage.set_data_dir_credential(key + "__WORK", "old")
+
+    def fail_sync(_source: Path, target: Path) -> None:
+        if target.stem + "-sync" == failure:
+            raise OSError("directory unavailable")
+
+    with monkeypatch.context() as interrupted:
+        if failure == "secrets-lock":
+            interrupted.setattr(
+                "core.secrets.store._acquire_write_lock", Mock(side_effect=SecretStoreError("busy"))
+            )
+        else:
+            interrupted.setattr("core.utils.atomic._fsync_replace_directories", fail_sync)
+        failed = await rpc_error(
+            state, "provider.custom_delete", provider_id=provider_id, expected_revision=revision
+        )
+    assert failed["code"] == "domain_error"
+    assert storage.load_custom_providers_settings() == {}
+    storage.set_data_dir_credential(key, "replacement")
+    storage.set_data_dir_credential(key + "__NEXT", "added")
+    deleted = await rpc_result(
+        state, "provider.custom_delete", provider_id=provider_id, expected_revision=revision
+    )
+    assert deleted["credentials_removed"] == (1 if failure == "secrets-lock" else 2)
+    assert storage.load_environment() == {key: "replacement", key + "__NEXT": "added"}
 
 
 @pytest.mark.asyncio

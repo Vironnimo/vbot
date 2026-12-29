@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -34,6 +36,11 @@ class SecretEntryUnavailableError(SecretStoreError):
     """One stored entry does not decrypt (damaged or altered)."""
 
 
+def _entry_revision(sealed: Any) -> str:
+    """Identify a sealed entry across retries, even when it cannot be opened."""
+    return hashlib.sha256(json.dumps(sealed, sort_keys=True).encode()).hexdigest()
+
+
 class SecretTransaction:
     """A change of one store, applied by :meth:`SecretStore.update` as one write."""
 
@@ -59,6 +66,10 @@ class SecretTransaction:
     def names(self, section: Section) -> tuple[str, ...]:
         """Every stored name of ``section``, damaged entries included."""
         return tuple(sorted(self._entries(section)))
+
+    def entry_revision(self, section: Section, name: str) -> str:
+        """The revision of this entry under the write lock."""
+        return _entry_revision(self._entries(section)[name])
 
     def get(self, section: Section, name: str) -> str | None:
         """The value of one entry; :class:`SecretEntryUnavailableError` when damaged."""

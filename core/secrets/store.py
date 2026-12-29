@@ -117,7 +117,7 @@ from core.secrets._transaction import SecretEntryUnavailableError as SecretEntry
 from core.secrets._transaction import SecretStoreError as SecretStoreError
 from core.secrets._transaction import SecretStoreUnavailableError as SecretStoreUnavailableError
 from core.secrets._transaction import SecretTransaction as SecretTransaction
-from core.secrets._transaction import _damaged_entry
+from core.secrets._transaction import _damaged_entry, _entry_revision
 from core.secrets._transaction import _entry_for_log as _entry_for_log
 from core.utils.atomic import atomic_write_bytes
 from core.utils.file_status import stat_or_none
@@ -251,6 +251,17 @@ class SecretStore:
         """
         with self._lock:
             return tuple(sorted(_section(self._current().document, section)))
+
+    def entry_revisions(self, section: Section) -> dict[str, str]:
+        """Snapshot entry identities for a later conditional mutation, damaged ones included."""
+        with self._lock:
+            view = self._current()
+            if view.state == "unavailable":
+                raise SecretStoreUnavailableError(_unavailable_message(view))
+            return {
+                name: _entry_revision(sealed)
+                for name, sealed in _section(view.document, section).items()
+            }
 
     def import_record(self, *, require_read: bool = False) -> dict[str, Any] | None:
         """Return the pending import record, optionally refusing a failed document read."""
