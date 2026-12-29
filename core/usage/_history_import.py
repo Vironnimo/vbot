@@ -171,9 +171,11 @@ def import_history(database: Database, sessions: UsageHistorySource) -> None:
                 usage["usage_call_id"] = identifier
                 encoded = _encoded_usage(usage)
                 if existing is not None:
-                    if existing["status"] not in {"started", "interrupted"}:
-                        status = existing["status"]
                     compatible = _matches_session_receipt(existing, record)
+                    # A copied call id can recover counters but cannot settle
+                    # another Run's in-flight or interrupted request.
+                    if not compatible or existing["status"] not in {"started", "interrupted"}:
+                        status = existing["status"]
                     generation_id = existing["session_generation_id"]
                     if compatible and generation_id is None:
                         generation_id = record["generation_id"]
