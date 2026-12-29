@@ -246,6 +246,33 @@ async def test_targets_outside_the_callers_choices_are_refused_with_them(
     assert harness.sessions.list("worker") == []
 
 
+async def test_generic_worker_alias_requires_a_known_absent_target(
+    harness: SubAgentHarness, deny_access, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = harness.storage.data_dir
+    agents = AgentStore(root, sessions=harness.sessions)
+    for agent_id in ("parent", "generalist", "other"):
+        agents.create(agent_id, model="fixture/model")
+    harness.runtime.agents = agents
+    harness.resolver._agents = cast(Any, agents)
+    task = {"description": "Review", "content": "review", "agent_id": "generalist"}
+    deny_access(root / "agents" / "generalist" / "agent.json")
+    refused = await harness.call(task)
+    assert refused["error"]["code"] == "agent_unavailable"
+    assert refused["error"]["retryable"] is True
+    assert harness.sessions.subagent_children(harness.parent) == []
+    assert not harness.loop.turns
+    monkeypatch.undo()
+
+    deny_access(root / "agents" / "other" / "agent.json")
+    assert (await harness.call(task))["data"]["agent_id"] == "generalist"
+    await harness.settle()
+    monkeypatch.undo()
+    assert (await harness.call({**task, "agent_id": "generic"}))["data"]["agent_id"] == "parent"
+    await harness.settle()
+    agents.close()
+
+
 async def test_a_bound_target_replaced_during_validation_cannot_start(
     harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch
 ) -> None:

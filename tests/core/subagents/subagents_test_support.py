@@ -141,8 +141,14 @@ class FakeAgents:
             permission_ceiling=None,
         )
 
-    def list(self) -> list[SimpleNamespace]:
-        return [SimpleNamespace(id=agent_id, name=agent_id) for agent_id in sorted(self._agent_ids)]
+    def list_with_order(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            agents=tuple(
+                SimpleNamespace(id=agent_id, name=agent_id, description="")
+                for agent_id in sorted(self._agent_ids)
+            ),
+            require_complete=lambda: None,
+        )
 
     def find(self, agent_id: str) -> SimpleNamespace | None:
         return self.get(agent_id) if agent_id in self._agent_ids else None

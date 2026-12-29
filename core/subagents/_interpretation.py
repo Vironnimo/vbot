@@ -116,11 +116,14 @@ def target_choices(runtime: RuntimeServices, context: ToolContext) -> str:
     return SUBAGENT_TARGET_CHOICES_TEMPLATE.format(targets=", ".join(listed))
 
 
-def is_generic_target(runtime: RuntimeServices, context: ToolContext, address: str) -> bool:
-    """Return whether *address* is another harness's name for a general worker."""
+def is_generic_target(runtime: RuntimeServices, context: ToolContext, address: str) -> bool | None:
+    """Whether *address* names a general worker, or None if the catalog cannot tell."""
     if spelling(address) not in _GENERIC_TARGETS or address == context.agent_id:
         return False
-    return address not in {target.agent_id for target in _available_targets(runtime, context)}
+    targets = _available_targets(runtime, context, check_alias=address)
+    if targets is None:
+        return None
+    return all(target.agent_id != address for target in targets)
 
 
 def subagent_address(link: SubAgentLink) -> str:
@@ -129,8 +132,8 @@ def subagent_address(link: SubAgentLink) -> str:
 
 
 def _available_targets(
-    runtime: RuntimeServices, context: ToolContext
-) -> Sequence[SubAgentPromptTarget]:
+    runtime: RuntimeServices, context: ToolContext, *, check_alias: str | None = None
+) -> Sequence[SubAgentPromptTarget] | None:
     try:
         return subagent_targets(
             runtime,
@@ -139,12 +142,12 @@ def _available_targets(
             context.tool_settings,
             delegation_bindings=context.effective_delegation_bindings,
             ssh_directory=context.ssh_directory,
+            check_alias=check_alias,
         )
     except Exception:
-        # Naming choices only improves a message; a catalog failure must not
-        # replace the call's own outcome.
+        # Choices in an error can be omitted. An alias decision must stop.
         _LOGGER.warning("Sub-Agent target catalog unavailable", exc_info=True)
-        return []
+        return None
 
 
 __all__ = [
