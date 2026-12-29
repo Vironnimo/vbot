@@ -287,7 +287,10 @@ def _primary_candidate(response: Mapping[str, Any]) -> Mapping[str, Any]:
     if not isinstance(candidates, list):
         return {}
     for candidate in candidates:
-        if isinstance(candidate, Mapping) and candidate.get("index") in (0, "0"):
+        if not isinstance(candidate, Mapping):
+            continue
+        index = candidate.get("index")
+        if not isinstance(index, bool) and index in (0, "0"):
             return candidate
     # Gemini can omit the default index, including on single-candidate responses.
     for candidate in candidates:

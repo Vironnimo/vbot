@@ -217,6 +217,7 @@ async def test_stream_in_band_error_is_classified_with_the_provider_detail(
 @pytest.mark.asyncio
 async def test_chat_selects_choice_zero_in_both_response_modes(batched: bool) -> None:
     alternatives = [
+        {"index": False, "finish_reason": "stop", "message": {"content": "invalid"}},
         {"index": 1, "finish_reason": "length", "message": {"content": "south"}},
         {"index": 0, "finish_reason": "stop", "message": {"content": "north"}},
     ]

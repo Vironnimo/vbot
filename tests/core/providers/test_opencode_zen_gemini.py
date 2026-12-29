@@ -496,12 +496,15 @@ async def test_gemini_uses_candidate_zero_across_frames_and_replay() -> None:
         },
         "finishReason": "MAX_TOKENS",
     }
-    normalized = adapter.normalize_response({"candidates": [other, first]}, model_id=GEMINI_MODEL)
+    invalid = {**other, "index": False}
+    normalized = adapter.normalize_response(
+        {"candidates": [invalid, other, first]}, model_id=GEMINI_MODEL
+    )
     assert normalized["content"] == "Blue." and normalized["terminal_outcome"] == "stop"
     assert not normalized["tool_calls"]
     assert normalized["reasoning_meta"] == {"gemini_parts": [{"text": "Blue."}]}
     for frames in (
-        [[other, first]],
+        [[invalid, other, first]],
         [[first], [other]],
         [[other], [first]],
         [

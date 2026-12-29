@@ -115,7 +115,10 @@ def _openai_choice(response: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(choices, list):
         return {}
     for choice in choices:
-        if isinstance(choice, dict) and choice.get("index") in (0, "0"):
+        if not isinstance(choice, dict):
+            continue
+        index = choice.get("index")
+        if not isinstance(index, bool) and index in (0, "0"):
             return choice
     # Compatible servers may omit indexes. Keep just the first such choice.
     if choices and isinstance(choices[0], dict) and choices[0].get("index") is None:
