@@ -82,11 +82,11 @@ def _format_webhook_secret(job_id: str, data: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _format_job_rows(jobs: Sequence[object]) -> str:
-    if not jobs:
-        return "no automations configured"
-
-    lines = ["automations:"]
+def _format_job_rows(jobs: Sequence[object], system_timezone: str | None) -> str:
+    header = "automations:" if jobs else "no automations configured"
+    if system_timezone:
+        header += f" system_timezone={inline_text(system_timezone)}"
+    lines = [header]
     for job in jobs:
         lines.append(_format_job_row(job))
     return "\n".join(lines)

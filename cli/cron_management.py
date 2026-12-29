@@ -81,30 +81,37 @@ def cron_create(instance: ServerInstance, fields: Mapping[str, Any]) -> CommandR
     return result
 
 
-def _jobs(instance: ServerInstance) -> list[Any] | CommandResult:
+def _jobs(instance: ServerInstance) -> tuple[list[Any], dict[str, Any]] | CommandResult:
     payload = _rpc_call(instance, "automation.list", {})
     if not payload.ok:
         return payload.to_command_result()
     jobs = payload.data.get("jobs")
     if not isinstance(jobs, list):
         return CommandResult(ok=False, message="RPC result missing jobs list", instance=instance)
-    return jobs
+    return jobs, public_fields(payload.data, "system_timezone")
 
 
 def cron_list(instance: ServerInstance) -> CommandResult:
     """Return formatted automation list output from `automation.list` RPC."""
 
-    jobs = _jobs(instance)
-    if isinstance(jobs, CommandResult):
-        return jobs
-    return list_result(instance, jobs, _format_job_rows, key="jobs")
+    catalog = _jobs(instance)
+    if isinstance(catalog, CommandResult):
+        return catalog
+    jobs, context = catalog
+    return list_result(
+        instance,
+        jobs,
+        lambda rows: _format_job_rows(rows, context.get("system_timezone")),
+        project=lambda rows: {"jobs": rows, **context},
+    )
 
 
 def cron_show(instance: ServerInstance, job_id: str) -> CommandResult:
     """Read the complete saved job, including its prompt and execution state."""
-    jobs = _jobs(instance)
-    if isinstance(jobs, CommandResult):
-        return jobs
+    catalog = _jobs(instance)
+    if isinstance(catalog, CommandResult):
+        return catalog
+    jobs, context = catalog
     job = next((item for item in jobs if isinstance(item, dict) and item.get("id") == job_id), None)
     if job is None:
         return CommandResult(
@@ -112,8 +119,12 @@ def cron_show(instance: ServerInstance, job_id: str) -> CommandResult:
             message=f"Automation not found: {inline_text(job_id)}.",
             instance=instance,
         )
+    detail = {**job, **context}
     return CommandResult(
-        ok=True, message=json.dumps(job, ensure_ascii=True, indent=2), instance=instance, data=job
+        ok=True,
+        message=json.dumps(detail, ensure_ascii=True, indent=2),
+        instance=instance,
+        data=detail,
     )
 
 

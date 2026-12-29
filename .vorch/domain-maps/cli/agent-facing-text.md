@@ -820,6 +820,7 @@ The recovery report preamble (`cli/recovery_report.py` `_preamble`), `doctor rep
 | Text | Reason |
 |---|---|
 | `notification_policy=...` beside delivery on Automation rows | The delivery destination alone cannot confirm whether completion notifications are muted, limited to errors or enabled for all Runs. |
+| `system_timezone=...` on Automation lists and `system_timezone` in job details | A paused Cron schedule can have no next Run timestamp. An Agent reading it from another timezone needs the server's zone to report when it will run. |
 | `Continue the text report after the last shown row.`, shortened row and JSON hints for Automation reports | A report can outgrow shell output. A single oversized field remains available as JSON. |
 | `The cursor does not match this report or server.` | Another target or date window can contain the same boundary row without the caller having seen its preceding rows. A missing boundary also invalidates the cursor. |
 | `Use the previous page's Next command or start over without --cursor.` No job-list suggestion on report continuations. | The previous command preserves the original selection and target. A changed report needs a fresh first page. The current server can be the wrong one. |
