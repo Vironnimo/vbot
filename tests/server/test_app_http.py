@@ -212,7 +212,12 @@ def test_rpc_endpoint_rejects_unsafe_bodies_before_dispatch(
         )
         malformed = [
             client.post("/api/rpc", content=content, headers=json_type)
-            for content in ("{", b"\xff")
+            for content in (
+                "{",
+                b"\xff",
+                '{"method":"agent.list","params":{"n":NaN}}',
+                '{"method":"agent.list","params":{"n":1e999}}',
+            )
         ]
         accepted = client.post("/api/rpc", json={"method": "agent.list"})
 

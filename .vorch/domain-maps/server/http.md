@@ -4,7 +4,7 @@
 
 ## Ingress
 
-- Check the route's media type before dispatch. RPC accepts only `application/json` (415 otherwise). Shared JSON readers enforce the limit on both declared length and actual bytes as they arrive, including when the length is absent. Invalid or negative lengths fail with 400, overflow with 413. Malformed JSON, undecodable bytes and excessive nesting are invalid input. RPC reports a decode failure as `invalid_request`.
+- Check the route's media type before dispatch. RPC accepts only `application/json` (415 otherwise). Shared JSON readers enforce the limit on both declared length and actual bytes as they arrive, including when the length is absent. Invalid or negative lengths fail with 400, overflow with 413. Malformed JSON, undecodable bytes, non-finite numbers (including overflowing exponents) and excessive nesting are invalid input. RPC reports a decode failure as `invalid_request`.
 - Enforce multipart body and per-file limits while parsing, before spooling excess bytes, even without `Content-Length`. A missing file fails with 422. An invalid closing boundary after a file fails with 400 even if the parser returned completed parts. Each transfer owns its spool worker for disk I/O and multi-chunk assembly. Close unclaimed spools on every exit including truncation and cancellation (`tests/server/test_attachment_endpoints.py`).
 
 ## RPC answers
