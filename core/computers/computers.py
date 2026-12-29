@@ -90,13 +90,17 @@ class ComputerConnection:
 
     def withdraw_phone_calls(self, *, agent_id: str | None = None) -> None:
         """Stop queued calls and withhold pending replies when either grant is withdrawn."""
-        for request_id, (caller, capability) in self.phone_calls.items():
+        if not self.phone_calls:
+            return
+        for request_id, (caller, capability) in tuple(self.phone_calls.items()):
             if caller == agent_id or capability not in self.info.capabilities:
+                # A reply can have settled the Future while its final grant check
+                # is still pending. Re-sharing cannot restore this request's entry.
+                del self.phone_calls[request_id]
                 future = self.pending[request_id]
                 if not future.done():
                     future.set_exception(_phone_access_revoked())
-        if self.phone_calls:
-            self.discard_finished_requests()
+        self.discard_finished_requests()
 
 
 def _phone_access_revoked() -> ComputerError:
@@ -391,8 +395,7 @@ class ComputerRegistry:
             else None
         )
         await context.revalidate_permissions()
-        granted = self._phones(agent_id, stamp) if stamp else []
-        if not granted:
+        if not stamp or not (granted := self._phones(agent_id, stamp)):
             raise ComputerError(
                 "phone_not_allowed",
                 "No request was sent. Ask the user to grant this Agent access "
@@ -423,17 +426,9 @@ class ComputerRegistry:
                 f"No request was sent. Ask the user to enable {capability.rsplit(':', 1)[-1]} "
                 f"on {info.name!r}.",
             )
-        result = await self._call(
-            info.id, capability, operation, params, timeout=timeout, phone_agent=agent_id
+        return await self._call(
+            info.id, capability, operation, params, timeout=timeout, phone_grant=(agent_id, stamp)
         )
-        # A reply can have settled its Future just before the phone withdraws
-        # the capability, while the result is still waiting for this check.
-        if await _STORE_WORKER.run(self._agent_stamp, agent_id) != stamp or not any(
-            item.id == info.id and capability in item.capabilities
-            for item in self._phones(agent_id, stamp)
-        ):
-            raise _phone_access_revoked()
-        return result
 
     def subscribe(self, callback: Callable[[str, str, dict[str, Any]], None]) -> Callable[[], None]:
         self._listeners.append(callback)
@@ -706,7 +701,7 @@ class ComputerRegistry:
         params: dict[str, Any],
         *,
         timeout: float,
-        phone_agent: str | None = None,
+        phone_grant: tuple[str, str] | None = None,
     ) -> dict[str, Any]:
         connection = self._connections.get(computer_id)
         if connection is None or connection.closed:
@@ -739,12 +734,12 @@ class ComputerRegistry:
             frame = frame.encode("utf-8", "backslashreplace").decode("utf-8")
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         connection.pending[request_id] = future
-        if phone_agent is not None:
-            connection.phone_calls[request_id] = (phone_agent, capability)
+        if phone_grant is not None:
+            connection.phone_calls[request_id] = (phone_grant[0], capability)
         try:
             connection.outgoing.put_nowait((request_id, frame))
             async with asyncio.timeout(timeout):
-                return await future
+                result = await future
         except asyncio.QueueFull as error:
             raise ComputerError(
                 "computer_busy",
@@ -752,6 +747,20 @@ class ComputerRegistry:
             ) from error
         except TimeoutError as error:
             raise _computer_timeout() from error
+        else:
+            if phone_grant is not None:
+                agent_id, stamp = phone_grant
+                if (
+                    await _STORE_WORKER.run(self._agent_stamp, agent_id) != stamp
+                    or connection.closed
+                    or request_id not in connection.phone_calls
+                    or not any(
+                        item.id == computer_id and capability in item.capabilities
+                        for item in self._phones(agent_id, stamp)
+                    )
+                ):
+                    raise _phone_access_revoked()
+            return result
         finally:
             connection.phone_calls.pop(request_id, None)
             connection.pending.pop(request_id, None)
