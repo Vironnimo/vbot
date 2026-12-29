@@ -77,6 +77,14 @@ export function createComposerSubmission(context) {
     failedDraft = {
       key: snapshot.draftKey,
       content: snapshot.content,
+      // The composer may already contain the user's next message. Keep
+      // the rejected text separately, without replacing that newer draft.
+      displaced: Boolean(
+        snapshot.preview &&
+        !snapshot.recalled &&
+        snapshot.content &&
+        getDraft(snapshot.draftKey) !== snapshot.content,
+      ),
       selectedFiles: snapshot.selectedFiles,
       attachments: snapshot.attachments.map((entry) => entry.source),
       captures: snapshot.captures,
@@ -418,6 +426,13 @@ export function createComposerSubmission(context) {
     destroy() {
       destroyed = true;
       if (!pendingSnapshot) unsubscribeAgentRenames();
+    },
+    get displacedFailure() {
+      return failedDraft?.displaced &&
+        failedDraft.key === context.draftKey &&
+        failedDraft.content !== context.content
+        ? failedDraft
+        : null;
     },
     get error() {
       if (

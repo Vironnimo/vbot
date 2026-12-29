@@ -420,6 +420,38 @@ describe('ChatView Runs', () => {
     expect(subscribeRunEventsMock).not.toHaveBeenCalled();
   });
 
+  it('keeps a newer draft and offers the refused text for copying', async () => {
+    const response = Promise.withResolvers();
+    rpcMock.mockImplementation(
+      createChatRpcMock({ streamHandler: () => response.promise }),
+    );
+    await chat.mountChat(alphaProps());
+    await waitForText('Hello');
+    sendComposerMessage('First message');
+    const input = document.querySelector('.msg-input');
+    setInputValue(input, 'Next draft');
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: clipboard },
+    });
+    try {
+      response.reject(new Error('Rejected first message'));
+      await waitForText('Rejected first message');
+      expect(input.value).toBe('Next draft');
+      document
+        .querySelector(
+          '[role="alert"] [aria-label="' + t('chat.copyUserMessage') + '"]',
+        )
+        .click();
+      expect(clipboard).toHaveBeenCalledWith('First message');
+    } finally {
+      if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+      else delete navigator.clipboard;
+    }
+  });
+
   it('closes an accepted edit without applying its Run to replacement History', async () => {
     const pending = Promise.withResolvers();
     const original = { ...message('first', 'Hello', 'user'), editable: true };
