@@ -212,6 +212,7 @@ class Analysis(AccessPlan):
             )
             _cmdlets.prepare(self, context, script)
             self._constant_values(context, script)
+            _cmdlets.expand_literal_lists(context, script)
 
     def _constant_values(self, context: Context, script: Script) -> None:
         """Resolve only immutable scalar assignments; no evaluation of script code."""

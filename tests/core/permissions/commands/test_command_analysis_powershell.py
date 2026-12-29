@@ -81,6 +81,39 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             paths=("read w/p/src/a.rs", "read w/p/src/b.rs"),
         ),
         case(
+            "'a','b' | ForEach-Object { Test-Path \"src/$_\" }; "
+            "$files=@('dir/a','dir/b'); $files | ForEach-Object { Get-Content $PSItem }",
+            id="literal pipeline items bound directly and in interpolated paths",
+            paths=("read w/p/src/a", "read w/p/src/b", "read w/p/dir/a", "read w/p/dir/b"),
+        ),
+        case(
+            "'a','b' | ForEach-Object { Get-Content $_ } { 'done' }",
+            id="an implicit begin block cannot borrow the literal pipeline items",
+            unresolved=("path_read",),
+        ),
+        case(
+            "$files='a','b'; rg -c first $files; rg -c second $files",
+            id="adjacent native searches expand each assigned path before binding",
+            paths=("read w/p/a/**", "read w/p/b/**"),
+            commands=("rg -c first a b", "rg -c second a b"),
+        ),
+        case(
+            "$files=@('src/[a]','src/b'); Get-Content -LiteralPath $files | Select-String x",
+            id="direct cmdlet path array retains literal binding and searchable text",
+            paths=("read w/p/src/[a]", "read w/p/src/b"),
+        ),
+        *(
+            case(
+                f"$files='a','b'; {mutation}; rg pattern $files",
+                id=f"unproven native operands after {label}",
+                unresolved=("path_read",),
+            )
+            for label, mutation in (
+                ("aliasing", "$copy=$files"),
+                ("indirect assignment", "Write-Output other -OutVariable files"),
+            )
+        ),
+        case(
             "foreach ($name in 'calendar','phone') { "
             '$path="src/$name.py"; if (Test-Path $path) { '
             "$count=(Get-Content $path).Count; $date=git log -1 --format=%cs -- $path } }",
@@ -811,6 +844,25 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             "$lines=Get-Content $file.FullName; $lines | Select-String term }",
             id="locally captured file contents are searched as text",
             paths=("read w/p/logs", "read w/p/logs/*"),
+        ),
+        case(
+            "$files='a','b'; foreach ($f in $files) { "
+            '$p="src/$f"; Get-Content $p -TotalCount 3 | Select-String word; '
+            'Get-Content "docs/$f" | Select-String word; '
+            "Get-Content $p | Out-String -Stream | Select-String word }",
+            id="every loop file supplies searchable lines directly or through a local path",
+            paths=("read w/p/src/a", "read w/p/src/b", "read w/p/docs/a", "read w/p/docs/b"),
+        ),
+        case(
+            "$lines=git show HEAD:path; $lines | Select-String -SimpleMatch 'x','y' | "
+            'Sort-Object | ForEach-Object { "$($_.LineNumber):$($_.Line)" }',
+            id="literal patterns and match formatting preserve a native text search",
+        ),
+        case(
+            "$lines=git show HEAD:path; $lines | Select-String x | "
+            "ForEach-Object { Get-Content $unknown }",
+            id="a text search still checks paths inside its formatter",
+            unresolved=("path_read",),
         ),
         case(
             "if ($condition) { $lines=Get-Content note.txt }; $lines | Select-String term",
