@@ -668,7 +668,9 @@ class ScratchAreas:
                 names = [entry.name for entry in listing]
             self._ensure_state_root()
             with os.scandir(self.state_root) as listing:
-                names.extend(entry.name for entry in listing if is_safe_id(entry.name))
+                state_names = [entry.name for entry in listing if is_safe_id(entry.name)]
+            self._legacy.prefetch(state_names)
+            names.extend(state_names)
         except OSError as error:
             _warn(None, error)
             return 0

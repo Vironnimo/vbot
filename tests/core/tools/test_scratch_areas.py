@@ -518,6 +518,39 @@ async def test_restart_recovers_a_legacy_area_despite_another_unreadable_owner(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("startup_error", [False, True])
+async def test_restart_uses_the_sweep_inventory_for_the_first_unindexed_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, startup_error: bool
+) -> None:
+    tree = Tree(tmp_path)
+    address = tree.session("first")
+    before = tree.owner()
+    folder = await before.folder_for(address)
+    (before.state_root / f".area-{tree.generations[address]}").unlink()
+    restarted = tree.owner()
+    with monkeypatch.context() as patch:
+        if startup_error:
+
+            def unavailable(_path: Path) -> str | None:
+                raise PermissionError
+
+            patch.setattr(restarted._legacy, "_read", unavailable)
+        await restarted.sweep()
+        snapshot = restarted._legacy._snapshot
+        assert snapshot is not None
+        assert not wait(snapshot.result(timeout=5), timeout=5).not_done
+
+    # A second scan would have to finish inside the first Run's lookup budget.
+    def no_scan(*_args: object) -> None:
+        raise BlockingIOError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", no_scan)
+        patch.setattr(os, "scandir", no_scan)
+        assert (await restarted.folder_for(address)).own == folder.own
+
+
+@pytest.mark.asyncio
 async def test_stalled_area_allows_an_unrelated_session_to_prepare_scratch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
