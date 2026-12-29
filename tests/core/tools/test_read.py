@@ -1404,7 +1404,12 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
         ("strict.docx", docx_bytes(_DOCX_BODY, strict=True), _WORD),
         (
             "other.docx",
-            docx_bytes(_DOCX_BODY, main_part="word/main.xml", target="/word/main.xml"),
+            docx_bytes(
+                f"<w:body>{_DOCX_BODY}</w:body><w:p><w:r><w:t>Outside</w:t></w:r></w:p>",
+                wrap_body=False,
+                main_part="word/main.xml",
+                target="/word/main.xml",
+            ),
             _WORD,
         ),
         (
@@ -1706,11 +1711,17 @@ async def test_workbook_partial_reads_identify_missing_sheets_and_unresolved_cel
         assert ("Bob\t42" in search["data"]["content"]) == (pattern == "Bob")
         if programmatic and pattern == "South":
             assert search["data"]["content"] == ""
-    for target in ("worksheets/missing.xml", "sharedStrings.xml"):
-        path.write_bytes(xlsx_bytes(worksheet_target=target))
+    for workbook in (
+        xlsx_bytes(worksheet_target="worksheets/missing.xml"),
+        xlsx_bytes(worksheet_target="sharedStrings.xml"),
+        xlsx_bytes(worksheet_mode="External"),
+    ):
+        path.write_bytes(workbook)
         failed = await read(tmp_path, {"path": path.name, "pattern": "Bob"}, context=ctx)
         assert "People" in failure(failed, "document_unreadable")
-    with ZipFile(path, "w") as archive:
+    # An orphaned worksheet cannot supply results for an empty workbook.
+    path.write_bytes(xlsx_bytes(worksheet_target=None))
+    with ZipFile(path, "a") as archive:
         archive.writestr("xl/workbook.xml", "<workbook/>")
     failed = await read(tmp_path, {"path": path.name, "pattern": "Bob"}, context=ctx)
     failure(failed, "document_unreadable")
@@ -1783,6 +1794,7 @@ async def test_plain_text_with_a_document_extension_is_read_as_text(
         ("broken.docx", b"PK\x03\x04 not really a zip \x00 body", "ZIP package"),
         ("missing.docx", docx_bytes(_DOCX_BODY, target="missing.xml"), "document body"),
         ("misdirected.docx", docx_bytes(_DOCX_BODY, target="_rels/.rels"), "document body"),
+        ("wrong-body.docx", docx_bytes("<body/>", wrap_body=False), "document body"),
         ("locked.docx", unreadable_docx(encrypted=True), "password"),
         ("unsupported.docx", unreadable_docx(encrypted=False), "ZIP"),
         ("locked.pdf", _locked_pdf(), "protected by a password"),
@@ -1792,6 +1804,7 @@ async def test_plain_text_with_a_document_extension_is_read_as_text(
         "docx",
         "missing_docx_target",
         "wrong_docx_target",
+        "wrong_docx_body",
         "password_docx",
         "compression_docx",
         "password_pdf",
