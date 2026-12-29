@@ -13,6 +13,7 @@ import math
 import threading
 from dataclasses import dataclass, field
 
+DROPPED_METRICS_GAUGE = "performance.dropped_metrics"
 BUCKET_FACTOR = 1.1
 MIN_BUCKET_MS = 0.01
 MAX_BUCKET_MS = 3_600_000.0
@@ -183,10 +184,18 @@ class MetricRegistry:
             histogram.merge(data)
         return True
 
-    def set_gauge(self, name: str, value: float, *, capped: bool = True) -> bool:
+    def _accepts_gauge(self, name: str) -> bool:
+        # The loss indicator has its own slot, even if a counter or histogram
+        # hit its cap before the last ordinary gauge arrived.
+        if name in self._gauges or name == DROPPED_METRICS_GAUGE:
+            return True
+        ordinary = len(self._gauges) - int(DROPPED_METRICS_GAUGE in self._gauges)
+        return ordinary < self._max_names
+
+    def set_gauge(self, name: str, value: float) -> bool:
         """Store the latest gauge value; return False when a new name exceeds the cap."""
         with self._lock:
-            if capped and name not in self._gauges and len(self._gauges) >= self._max_names:
+            if not self._accepts_gauge(name):
                 return False
             self._gauges[name] = value
             peak = self._peaks.get(name)
@@ -210,7 +219,7 @@ class MetricRegistry:
         with self._lock:
             current = self._gauges.get(name)
             if current is None:
-                if len(self._gauges) >= self._max_names:
+                if not self._accepts_gauge(name):
                     return False
                 self._gauges[name] = value
             elif value > current:
