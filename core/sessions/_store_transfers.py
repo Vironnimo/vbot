@@ -62,6 +62,23 @@ def _carried_working_project(state: sqlite3.Row, target: SessionAddress) -> str 
     return _store_metadata._working_project_from_state(state)
 
 
+def _changes_working_project(
+    connection: sqlite3.Connection, state: sqlite3.Row, target: SessionAddress
+) -> bool:
+    """Entering a replacement Project changes the working scope even under the same id."""
+    if target.project_id is None:
+        return False
+    if target.project_id != _store_metadata._working_project_from_state(state):
+        return True
+    return (
+        connection.execute(
+            "SELECT 1 FROM session_working_project_archives WHERE session_key = ?",
+            (state["session_key"],),
+        ).fetchone()
+        is not None
+    )
+
+
 def _ssh_execution(metadata: JsonObject) -> bool:
     """Only delegated SSH policies carry a directory or a synthetic SSH Computer id."""
     execution = metadata.get("execution")
@@ -100,6 +117,7 @@ def move(
         raise ChatSessionError(f"destination session already exists: {target.session_id}")
     _store_mutations._require_secret_cleanup(connection, target)
     session_key = int(state["session_key"])
+    project_changed = _changes_working_project(connection, state, target)
     if connection.execute(
         "SELECT 1 FROM session_takeovers WHERE session_key = ?", (session_key,)
     ).fetchone():
@@ -127,7 +145,11 @@ def move(
             "DELETE FROM session_working_project_archives WHERE session_key = ?", (session_key,)
         )
     _store_prompts.carry_prompt_state(
-        connection, source=state, target_key=session_key, same_scope=_same_scope(source, target)
+        connection,
+        source=state,
+        target_key=session_key,
+        same_scope=_same_scope(source, target),
+        project_changed=project_changed,
     )
     # Parent links store the public address, unlike history and fork relations.
     # Archived children follow too, so restoring them cannot resurrect the old
@@ -153,11 +175,7 @@ def move(
 
         def clear_scope_bindings(metadata: JsonObject) -> None:
             metadata.pop("live_assistant_owner", None)
-            if (
-                target.project_id is not None
-                and target.project_id != _store_metadata._working_project_from_state(state)
-                and _ssh_execution(metadata)
-            ):
+            if project_changed and _ssh_execution(metadata):
                 if metadata.get(SUBAGENT_PARENT_META_KEY) is not None:
                     raise ChatSessionError(
                         "A linked Sub-Agent cannot move its SSH grant into another Project."
@@ -354,7 +372,11 @@ def fork(
             connection, target_key=fork_key, ranges=_store_lineage.clip(ranges, settled, point)
         )
     _store_prompts.carry_prompt_state(
-        connection, source=state, target_key=fork_key, same_scope=_same_scope(source, target)
+        connection,
+        source=state,
+        target_key=fork_key,
+        same_scope=_same_scope(source, target),
+        project_changed=_changes_working_project(connection, state, target),
     )
     if run_kind is not None:
         _store_mutations.record_run_kind_by_key(connection, fork_key, run_kind)
