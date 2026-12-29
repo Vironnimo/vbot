@@ -42,6 +42,10 @@ def _path_argument(path: str | Path, *, windows: bool) -> str | Path:
     return path
 
 
+class NulPathError(ToolContractError):
+    """A literal or URL-decoded NUL, reported per entry in a multi-file change."""
+
+
 class UnusablePathError(ToolContractError):
     """A path that names no file on this computer, refused before any filesystem access.
 
@@ -143,7 +147,7 @@ def path_target(context: ToolContext, path: str | Path, *, access: PathResolveAc
     # A file URL can introduce a NUL only once its percent escapes are decoded.
     if "\x00" in str(path) or "\x00" in str(spelling):
         name = context.model_tool_name()
-        raise ToolContractError(
+        raise NulPathError(
             f"{name} was not run: the path {json.dumps(str(path))} contains a NUL "
             f"character (U+0000), which no file path can contain. Remove it and call "
             f"{name} again."

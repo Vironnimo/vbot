@@ -549,6 +549,14 @@ def test_update_through_a_link_edits_the_target_and_move_to_renames_the_link(tmp
     assert (tmp_path / "renamed.txt").is_symlink()
     assert not os.path.lexists(link)
 
+    # The original target also stays locked for an Update after the Move.
+    moved = apply(
+        tmp_path,
+        "*** Move File: renamed.txt -> next.txt\n*** Update File: next.txt\n@@\n-edited\n+again",
+    )
+    assert moved["ok"] and (tmp_path / "next.txt").is_symlink()
+    assert target.read_bytes() == b"again\n"
+
 
 def test_a_link_retargeted_while_the_patch_runs_is_not_written_through(tmp_path, monkeypatch):
     link, target = _linked_file(tmp_path)
@@ -607,17 +615,28 @@ def test_windows_junction_is_deleted_and_moved_as_a_link(tmp_path):
     assert moved["ok"], moved
     assert not os.path.lexists(junction)
     assert (tmp_path / "renamed" / "secret.txt").read_bytes() == b"keep\n"
-    deleted = apply(tmp_path, "*** Delete File: renamed")
+    # Removing the junction does not conflict with a file below its target.
+    deleted = apply(tmp_path, "*** Delete File: renamed\n*** Add File: outside/sibling.txt\n+new")
     assert deleted["ok"], deleted
     assert not os.path.lexists(tmp_path / "renamed")
     assert secret.read_bytes() == b"keep\n"
+    assert (secret.parent / "sibling.txt").read_bytes() == b"new\n"
 
 
-def test_case_only_move_renames_the_file(tmp_path):
+@pytest.mark.parametrize(
+    "source",
+    [
+        "readme.txt",
+        pytest.param(
+            "README.txt", marks=pytest.mark.skipif(os.name != "nt", reason="Windows alias")
+        ),
+    ],
+)
+def test_case_only_move_renames_the_file(tmp_path, source):
     (tmp_path / "readme.txt").write_bytes(b"hi\n")
     state = FileReadState()
 
-    result = apply(tmp_path, "*** Move File: readme.txt -> README.txt", state=state)
+    result = apply(tmp_path, f"*** Move File: {source} -> README.txt", state=state)
 
     assert result["data"] == {"content": "Moved readme.txt to README.txt."}
     assert os.listdir(tmp_path) == ["README.txt"]
@@ -956,6 +975,7 @@ async def test_cancelled_call_finishes_its_write_before_cancelling(tmp_path, mon
     assert state.check_stale("session-test", tmp_path / "new.txt") is None
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "suffix",
     [
@@ -965,18 +985,23 @@ async def test_cancelled_call_finishes_its_write_before_cancelling(tmp_path, mon
         "*** Add File: file.txt\n+overwrite",
         "*** Delete File: file.txt/",
         "*** Delete File: file.txt/.",
+        "*** Delete File: {url}%00",
         "*** Update File: file.txt/\n@@\n-original\n+changed",
         "*** Move File: file.txt -> destination/",
         "*** Update File: file.txt\n*** Move to: destination/\n@@\n-original\n+changed",
     ],
 )
-def test_invalid_operation_keeps_successful_siblings(tmp_path, suffix):
+async def test_invalid_operation_keeps_successful_siblings(tmp_path, suffix):
     path = tmp_path / "file.txt"
     path.write_bytes(b"original\n")
-    result = apply(tmp_path, "*** Add File: new/created.txt\n+would be new\n" + suffix)
+    patch = "*** Add File: new/created.txt\n+would be new\n" + suffix.format(url=path.as_uri())
+    result = await call(tmp_path, {"patch": patch})
     assert result["ok"]
     assert text(result).startswith("1 of 2 changes applied; 1 did not.")
     assert "\nFailed: " in text(result)
+    if "{url}" in suffix:
+        # A single entry error, without a second whole-call refusal.
+        assert text(result).count(path.as_uri() + "%00") == 1
     assert path.read_bytes() == b"original\n"
     assert not (tmp_path / "destination").exists()
     assert (tmp_path / "new/created.txt").read_bytes() == b"would be new\n"
