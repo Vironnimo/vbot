@@ -1838,7 +1838,8 @@ async def test_text_binary_and_oversized_video_reads_skip_full_file_loading(
 ) -> None:
     tmp_path.joinpath("large.txt").write_text("first\n" + "x" * 200_000, encoding="utf-8")
     tmp_path.joinpath("data.bin").write_bytes(b"abc\x00def")
-    tmp_path.joinpath("clip.mp4").write_bytes(_MP4)
+    # Both sizes would round to 12 KB.
+    tmp_path.joinpath("clip.mp4").write_bytes(_MP4.ljust(12_346, b"\x00"))
 
     def unexpected_full_read(_resolved: Path, _max_bytes: int) -> bytes:
         raise AssertionError("notice/text branch attempted a full-file read")
@@ -1851,13 +1852,15 @@ async def test_text_binary_and_oversized_video_reads_skip_full_file_loading(
     binary_without_shell = content(
         await read(tmp_path, {"path": "data.bin"}, context=without_shell)
     )
-    video = await read(tmp_path, {"path": "clip.mp4"}, store=FakeAttachmentStore(max_size_bytes=4))
+    video = await read(
+        tmp_path, {"path": "clip.mp4"}, store=FakeAttachmentStore(max_size_bytes=12_345)
+    )
 
     assert text.startswith("1| first")
     assert text.endswith("[Showing lines 1-1 of 2. Use offset=2 to continue.]")
     assert binary == binary_notice("data.bin")
     assert binary_without_shell == binary_notice("data.bin", shell=False)
-    failure(video, "attachment_error")
+    assert "12,346 B) exceeds the 12,345 B" in failure(video, "attachment_error")
     search = {"path": "data.bin", "pattern": "abc"}
     error = failure(await read(tmp_path, search), "invalid_arguments")
     assert SHELL_MODEL_NAME in error and "text/plain" not in error

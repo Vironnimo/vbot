@@ -75,14 +75,18 @@ def _attachment_input_limit(attachment_store: Any, file_size: int) -> int:
 def _media_size_problem(
     label: str, kind: str, size: int, limit: int, *, at_least: bool = False
 ) -> str:
-    measured = f"{'at least ' if at_least else ''}{_size_text(size)}"
+    measured, maximum = _size_text(size), _size_text(limit)
+    if measured == maximum:
+        measured, maximum = f"{size:,} B", f"{limit:,} B"
+    if at_least:
+        measured = f"at least {measured}"
     alternative = {
         "image": "a resized or compressed image",
         "audio": "a shorter or compressed recording",
         "video": "a shorter or compressed video",
     }[kind]
     return (
-        f"Could not read {label}: the {kind} ({measured}) exceeds the {_size_text(limit)} limit. "
+        f"Could not read {label}: the {kind} ({measured}) exceeds the {maximum} limit. "
         f"Read {alternative} within that limit."
     )
 

@@ -109,7 +109,7 @@ DOCX extraction resolves internal Office relationships for the main part, styles
 | `... no worksheet could be read ...` / `Ask the user for an intact workbook.` | When all declared sheets fail, distinguish a damaged workbook from an empty one and name a recovery. |
 | `Lines 3 and 7 contain bytes that are not valid UTF-8, shown as �.` | Silent replacement looked like the original file; only affected shown lines receive the note, and valid U+FFFD text does not trigger it (read review, 2026-11-10). |
 | `If the file uses another encoding, pass encoding, such as "cp1252".` | Gives a concrete recovery without claiming to infer the source encoding. |
-| `Could not read <path>: the <image/audio/video> (<size>) exceeds the <limit> limit.` | Bare byte counts lacked the file and a readable comparison; bounded reads also name concurrent growth as a lower bound. |
+| `Could not read <path>: the <image/audio/video> (<size>) exceeds the <limit> limit.` | Name the file and give readable sizes. Show both counts in bytes when rounding would make them equal. A bounded read during concurrent growth only establishes a lower bound. |
 | `Read a resized or compressed image within that limit.` / `Read a shorter or compressed recording within that limit.` / `Read a shorter or compressed video within that limit.` | A repeated call on the same oversized input cannot succeed. |
 | `Could not read <path> (<size>): <cause>. Ask the user to check the <image/video> and attachment settings.` | Non-size attachment preflight failures retain their cause and name the affected file and next step. |
 | `Could not transcribe <path> (<size>): <cause>.` | A bare speech-service error did not identify the recording that failed. |
