@@ -453,10 +453,11 @@ def test_global_skill_sources_follow_the_documented_precedence(
     write_skill(data_dir / "skills", "mine", "My own global skill.")
     # A disabled Extension is never imported, so its bundled Skill stays out.
     write_extension_with_skill(data_dir, "ext-off", "off-skill", "From a disabled extension.")
+    configured_folder = f"  {extra}  "
     write_settings(
         data_dir,
         {
-            "skill_directories": [str(direct_package), str(extra)],
+            "skill_directories": [str(direct_package), configured_folder],
             "extensions": {"disabled": ["ext-off"]},
         },
     )
@@ -510,6 +511,10 @@ def test_global_skill_sources_follow_the_documented_precedence(
             )
         runtime.reload_skills()
         assert runtime.skills.get("weather").description == "From skill_directories."
+        assert (
+            SkillPackageRef("folder", "shared", configured_folder)
+            in runtime.skill_policy.load().disabled_packages
+        )
         assert runtime.skills.get("shared").description == "Ext."
         assert runtime.skills.get("pdf").origin == "bundled"
 

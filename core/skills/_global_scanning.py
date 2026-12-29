@@ -73,7 +73,10 @@ def _global_roots(
             if not isinstance(raw_directory, str) or not raw_directory.strip():
                 logger.warning("Ignoring invalid skill directory setting: %r", raw_directory)
                 continue
-            folders.append(_GlobalRoot(Path(raw_directory).expanduser(), "folder", raw_directory))
+            # Settings trims paths for lookup. Policy and Usage retain the configured key.
+            folders.append(
+                _GlobalRoot(Path(raw_directory.strip()).expanduser(), "folder", raw_directory)
+            )
     extension_roots = (
         [
             _GlobalRoot(record.root_path / _SKILLS_DIRNAME, "extension", record.name)
