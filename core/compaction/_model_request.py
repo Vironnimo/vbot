@@ -40,7 +40,9 @@ from core.providers.adapter import (
     terminal_outcome_from_response,
 )
 from core.providers.errors import (
+    NetworkError,
     ProviderContextOverflowError,
+    ProviderError,
     ProviderRouteStreamingUnsupportedError,
     ProviderStreamingUnsupportedError,
 )
@@ -406,6 +408,9 @@ async def _stream_attempt(
         else None
     )
     try:
+        if isinstance(adapter, ProviderAdapter):
+            # A retry or fallback can outlive the Extension registration.
+            adapter.ensure_available()
         # Close the Provider iterator before recording failure or cancellation;
         # an output limit can stop consumption between two stream reads.
         source = (
@@ -495,9 +500,13 @@ async def _stream_attempt(
         response = accumulator.finalize_assistant_fields().to_response_dict()
     except BaseException as exc:
         if usage_recorder is not None and call_id is not None:
+            usage = accumulator.usage
+            if plain and usage is None and isinstance(exc, ProviderError | NetworkError):
+                # A completed-response fallback can fail before yielding its Usage.
+                usage = exc.failure_usage
             await usage_recorder.finish(
                 call_id,
-                accumulator.usage,
+                usage,
                 status=(
                     "cancelled"
                     if isinstance(exc, asyncio.CancelledError) and not budget.expired()
@@ -506,7 +515,7 @@ async def _stream_attempt(
                 # The expired time budget cancels a request still in progress.
                 failure="limit" if budget.expired() else exc,
             )
-            await _learn_input_estimate(usage_recorder, calibration, accumulator.usage, messages)
+            await _learn_input_estimate(usage_recorder, calibration, usage, messages)
         raise
     if usage_recorder is not None and call_id is not None:
         response["usage"] = await usage_recorder.finish(call_id, accumulator.usage)

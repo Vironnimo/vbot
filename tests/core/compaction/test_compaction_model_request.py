@@ -36,6 +36,7 @@ from core.providers.anthropic import AnthropicAdapter
 from core.providers.errors import (
     NetworkError,
     ProviderContextOverflowError,
+    ProviderStreamingUnsupportedError,
     ProviderUsageLimitError,
 )
 from core.providers.ollama import OllamaAdapter
@@ -43,7 +44,7 @@ from core.providers.openai_compatible import OpenAICompatibleAdapter
 from core.providers.providers import RequestInput
 from core.secrets.agent_secrets import SecretMasker
 from core.sessions import SessionAddress
-from core.utils.errors import ProviderError
+from core.utils.errors import ConfigError, ProviderError
 from tests.core.chat.usage_recorder_support import RecordingUsageRecorder
 from tests.core.compaction.compaction_test_support import (
     SESSION,
@@ -494,6 +495,7 @@ async def test_compaction_calibrates_from_the_final_physical_request(last) -> No
         (["late-stop"], ["cancelled"], [None]),
         (["late-drop"], ["cancelled"], [None]),
         (["rejected"], ["failed"], ["provider"]),
+        (["refused", "charged"], ["failed", "failed"], ["rejected", "provider"]),
         (["overflow"], ["failed"], ["rejected"]),
         (["dropped", "stop"], ["failed", "completed"], ["network", None]),
         (["dropped", "dropped"], ["failed", "failed"], ["network", "network"]),
@@ -507,6 +509,7 @@ async def test_compaction_calibrates_from_the_final_physical_request(last) -> No
         "stop-swallowed-before-completion",
         "stop-replaced-with-retryable-error",
         "fatal-provider-error",
+        "charge-on-failed-completed-response",
         "unreducible-context-overflow",
         "dropped-once",
         "dropped-twice",
@@ -528,6 +531,12 @@ async def test_compaction_attempts_retain_usage_and_retry_a_transient_failure_on
         waits.append(delay)
 
     class FlakyAdapter(StubAdapter):
+        async def send(self, messages, **kwargs):
+            assert remaining.pop(0) == "charged"
+            failure = ProviderError("Failed after accepting the request")
+            failure.failure_usage = {"input_tokens": 75, "reported_cost_usd": 0.02}
+            raise failure
+
         @override
         async def stream(self, messages, **kwargs):
             outcome = remaining.pop(0)
@@ -548,6 +557,8 @@ async def test_compaction_attempts_retain_usage_and_retry_a_transient_failure_on
                     outcome = "stop"
             if outcome == "rejected":
                 raise ProviderError("bad request", retryable=False)
+            if outcome == "refused":
+                raise ProviderStreamingUnsupportedError("no stream")
             if outcome == "overflow":
                 raise ProviderContextOverflowError("context rejected")
             if outcome == "dropped":
@@ -594,10 +605,11 @@ async def test_compaction_attempts_retain_usage_and_retry_a_transient_failure_on
     # Every attempt, failed or not, keeps its own Usage row.
     assert [call["status"] for call in recorder.calls] == statuses
     assert [call["failure_class"] for call in recorder.calls] == failures
-    assert all(
-        call["usage"] == {"input_tokens": 75, "usage_call_id": call["id"]}
-        for call in recorder.calls
-    )
+    for outcome, call in zip(outcomes, recorder.calls, strict=True):
+        expected = {"input_tokens": 75, "usage_call_id": call["id"]}
+        if outcome == "charged":
+            expected["reported_cost_usd"] = 0.02
+        assert call["usage"] == expected
     # Every attempt's measured input teaches the calibration, failed or not.
     assert [sample[:2] for sample in recorder.input_estimates] == [("openai/active", 75)] * len(
         statuses
@@ -1368,8 +1380,8 @@ async def test_compaction_summary_limit_rejects_without_retry_and_closes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("partial", [False, True])
-async def test_completed_summary_retries_only_before_model_output(partial):
+@pytest.mark.parametrize("state", ["refused", "partial", "retired"])
+async def test_completed_summary_retries_only_before_model_output(state):
     import httpx
     import respx
 
@@ -1381,13 +1393,19 @@ async def test_completed_summary_retries_only_before_model_output(partial):
     cutoff = ProviderRouteStreamingUnsupportedError("unsupported")
     attempts = []
 
+    def check_available():
+        if state == "retired" and attempts:
+            raise ConfigError("Provider retired")
+
+    adapter.bind_availability(check_available)
+
     async def stream(messages, **options):
         attempts.append("stream")
         yield {"type": "heartbeat"}
         yield {"type": "provider_retry", "delay_seconds": 0}
         yield {"type": "usage_limit_warning"}
         yield {"type": "model_progress"}
-        if partial:
+        if state == "partial":
             yield {"type": "reasoning_meta", "reasoning_meta": {"reasoning_items": [{"id": "r"}]}}
         raise cutoff
 
@@ -1425,7 +1443,12 @@ async def test_completed_summary_retries_only_before_model_output(partial):
                 active_model_id=paths.CHAT.model_id,
             )
 
-        if partial:
+        if state == "retired":
+            with pytest.raises(CompactionError) as failure:
+                await run()
+            assert isinstance(failure.value.__cause__, ConfigError)
+            assert not route.called
+        elif state == "partial":
             with pytest.raises(CompactionIncompleteError):
                 await run()
             assert not route.called

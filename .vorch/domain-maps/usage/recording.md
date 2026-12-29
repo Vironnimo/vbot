@@ -23,7 +23,7 @@ GET polling and downloads create no Model request. Task accounting covers
 the Task Model types and the delegated Live Voice backend.
 
 Chat and Compaction retain their stream accumulator's Usage on failure or
-cancellation. Chat also records buffered `failure_usage`. For Session/group
+cancellation. Both record buffered `failure_usage` on a failed fallback. For Session/group
 titles, Agent description drafts (`agent_description`), image understanding
 (`TaskUsage.attempt(reported)`) and Extension sampling,
 `stream_model_response(..., on_usage=...)` preserves partial reports.
