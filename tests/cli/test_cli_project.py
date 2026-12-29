@@ -592,6 +592,19 @@ def test_an_incomplete_project_list_keeps_readable_rows_without_a_total(
     assert complete["result"]["page"]["total"] == 1
 
 
+def test_project_cursor_rejects_reordering_across_an_unchanged_boundary(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rows = [_project(project_id=name) for name in ("a", "b", "c")]
+    rpc.reply("project.list", {"projects": rows, "order_revision": 4})
+    rpc.reply("project.list", {"projects": rows[::-1], "order_revision": 5})
+    args = ("project", "list", "--limit", "2", "--json")
+    code, raw, _ = run_cli(*args)
+    assert code == 0
+    cursor = json.loads(raw)["result"]["page"]["next_cursor"]
+    assert run_cli(*args, "--cursor", cursor)[0] == 2
+
+
 def test_project_reorder_preserves_unlisted_projects_and_checks_the_revision(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:

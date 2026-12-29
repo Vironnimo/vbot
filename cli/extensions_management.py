@@ -50,7 +50,7 @@ def extensions_list(instance: ServerInstance) -> CommandResult:
     result = list_result(
         instance,
         extensions,
-        lambda page: _format_extension_rows(page) if page or not incomplete else "",
+        _format_extension_rows,
         incomplete_notice=_INCOMPLETE if incomplete else None,
         project=lambda page: {
             "extensions": [_public_extension(row) for row in page],
