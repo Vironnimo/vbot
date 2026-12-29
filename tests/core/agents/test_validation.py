@@ -72,6 +72,16 @@ def test_validate_agent_data_accepts_a_document_that_names_only_its_id(
     ("changes", "diagnostic"),
     [
         ({"id": None}, ("$.id", "must be a non-empty string")),
+        ({"workspace": " "}, ("$.workspace", "must be a non-empty path string")),
+        ({"workspace": "a\x00b"}, ("$.workspace", "cannot contain a null character")),
+        ({"tools": {"": {}}}, ("$.tools", "keys must be non-empty strings")),
+        (
+            {"tools": {"bash": {"allowed_env": None}}},
+            (
+                "$.tools.bash.allowed_env",
+                "tools.bash.allowed_env must be a list of environment key names",
+            ),
+        ),
         (
             {"tools": {"subagent": {"allowed_agents": ["worker", 1]}}},
             ("$.tools.subagent.allowed_agents[1]", "must be a string"),
@@ -143,6 +153,10 @@ def test_validate_agent_data_accepts_a_document_that_names_only_its_id(
     ],
     ids=[
         "missing-id",
+        "blank-workspace",
+        "nul-in-workspace",
+        "empty-tool-name",
+        "null-bash-env",
         "subagent-target",
         "bash-env-key",
         "custom-prompt-toggle",

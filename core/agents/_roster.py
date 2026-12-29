@@ -152,15 +152,15 @@ class AgentRoster:
                     **({"tool_access": defaults.tool_access} if missing_tools else {}),
                     **({"allowed_skills": list(defaults.allowed_skills)} if missing_skills else {}),
                 }
-                agent = _agent_from_dict(
-                    patched,
-                    data_dir=self._owner._data_dir,
-                    default_workspace=self._owner._default_workspace(entry.name),
-                )
                 try:
+                    agent = _agent_from_dict(
+                        patched,
+                        data_dir=self._owner._data_dir,
+                        default_workspace=self._owner._default_workspace(entry.name),
+                    )
                     self._owner._write_agent(agent)
                 except (AgentError, OSError) as error:
-                    _LOGGER.warning("Could not migrate Agent %s: %s", agent.id, error)
+                    _LOGGER.warning("Could not migrate Agent %s: %s", entry.name, error)
                     continue
                 migrated.append(agent.id)
             if migrated:
