@@ -401,6 +401,11 @@ async def test_direct_reply_quotes_only_the_supplied_local_text(tmp_path: Path) 
         foreign = make_message(
             FakeChannel(101, guild=None), message_id=193, author_id=50, content="Foreign"
         )
+        poll = make_message(channel, message_id=194, author_id=50, content="Choose")
+        key_value = "ghp_" + ("AbCdEf0123456789" * 3)[:36]
+        poll.poll = SimpleNamespace(
+            question="When?", answers=[SimpleNamespace(text=f"Plan\n{key_value}")]
+        )
         for index, ref in enumerate(
             (
                 SimpleNamespace(message_id=190),
@@ -408,6 +413,7 @@ async def test_direct_reply_quotes_only_the_supplied_local_text(tmp_path: Path) 
                 SimpleNamespace(channel_id=100, message_id=190, resolved=original),
                 SimpleNamespace(channel_id=100, message_id=192, resolved=secret),
                 SimpleNamespace(channel_id=100, message_id=193, cached_message=foreign),
+                SimpleNamespace(channel_id=100, message_id=194, resolved=poll),
             )
         ):
             await h.receive(
@@ -417,7 +423,7 @@ async def test_direct_reply_quotes_only_the_supplied_local_text(tmp_path: Path) 
             )
             await h.drain()
             assert h.trigger.await_args is not None and h.trigger.await_args.args[1] == "This one"
-        assert h.trigger.await_count == 7
+        assert h.trigger.await_count == 8
         channel.fetch_message.assert_not_awaited()
     finally:
         await h.adapter.stop()

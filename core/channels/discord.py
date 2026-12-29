@@ -459,10 +459,19 @@ class DiscordChannelAdapter(ChannelAdapter):
             or _is_guild_message(original)
         ):
             return None
-        text = _rendered_content(original)
-        if not text or self._engine.is_sensitive_input_text(text):
+        # Check the raw poll fields. Escaping a newline to JSON can hide
+        # the word boundary before a key, or a Command at the start.
+        author = _user_display_name(original.author)
+        fields = [_message_content(original), author]
+        if (poll := getattr(original, "poll", None)) is not None:
+            fields.append(poll.question)
+            fields.extend(answer.text for answer in poll.answers)
+        if any(self._engine.is_sensitive_input_text(field) for field in fields if field):
             return None
-        data = {"author": _user_display_name(original.author), "user_id": author_id, "text": text}
+        text = _rendered_content(original)
+        if not text:
+            return None
+        data = {"author": author, "user_id": author_id, "text": text}
         return f"[quoted-message] {quote_external_value(data)}"
 
     def _should_backfill(
