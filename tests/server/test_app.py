@@ -172,16 +172,16 @@ async def test_lifespan_cancellation_finishes_app_cleanup_before_reporting_stopp
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("current_format_data_directory", "bundled_runtime_models")
 async def test_cancelled_lifespan_waits_for_channel_reconciliation_then_closes_its_database(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    initialized_runtime_config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ChannelStorage(tmp_path).save(
+    data_dir = initialized_runtime_config.data_dir
+    ChannelStorage(data_dir).save(
         ChannelConfig(
             id="remote", agent_id="main", platform="telegram", token_env_var="BOT", enabled=False
         )
     )
-    sessions = ChatSessionManager(tmp_path, maintain_search=False)
+    sessions = ChatSessionManager(data_dir, maintain_search=False)
     try:
         sessions.create("main", session_id="ses_pending")
         sessions.open_terminal_put(
@@ -194,7 +194,7 @@ async def test_cancelled_lifespan_waits_for_channel_reconciliation_then_closes_i
         )
     finally:
         sessions.close()
-    runtime = Runtime(Config(data_dir=tmp_path))
+    runtime = Runtime(initialized_runtime_config)
     app = create_app(runtime=runtime)
     loop = asyncio.get_running_loop()
     entered: asyncio.Future[ChannelStateStore] = loop.create_future()
@@ -209,8 +209,14 @@ async def test_cancelled_lifespan_waits_for_channel_reconciliation_then_closes_i
     monkeypatch.setattr(ChannelStateStore, "needs_conversation_adoption", hold_reconciliation)
     lifespan = app.router.lifespan_context(app)
     starting = asyncio.create_task(lifespan.__aenter__())
+    # Only the worker's hold is time bounded. Bootstrap happens before it.
+    done, _ = await asyncio.wait((entered, starting), return_when=asyncio.FIRST_COMPLETED)
+    if starting in done:
+        await starting
+        await lifespan.__aexit__(None, None, None)
+        pytest.fail("Startup skipped Channel reconciliation")
     try:
-        state = await asyncio.wait_for(entered, timeout=5)
+        state = entered.result()
         with pytest.raises(RuntimeError):
             runtime.stop()
         with pytest.raises(RuntimeError):
@@ -225,7 +231,7 @@ async def test_cancelled_lifespan_waits_for_channel_reconciliation_then_closes_i
     assert state.database.is_closed()
     # The aborted server never activated Auto-Resume. A later start must
     # still be able to report the closed Terminal to its Session.
-    sessions = ChatSessionManager(tmp_path, maintain_search=False)
+    sessions = ChatSessionManager(data_dir, maintain_search=False)
     try:
         recovery = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
         assert [term.terminal_id for term in recovery.closed_terminals] == ["term_pending"]
