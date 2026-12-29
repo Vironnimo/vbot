@@ -742,6 +742,12 @@ def test_conflicting_zone_aliases_do_not_choose_one_for_a_mutation(tool: Calenda
         {"visibility": "private"},
         {"reminders": {"useDefault": True}},
         {"reminders": {"overrides": [{"method": "email", "minutes": 15}]}},
+        {"reminders": {"overrides": [{"minutes": 0.5}, {"method": "email", "minutes": 0}]}},
+        {
+            "reminder_minutes": [-1],
+            "reminders": {"overrides": [{"method": "email", "minutes": 10}]},
+        },
+        {"reminders": {"useDefault": True, "overrides": [{"method": "email", "minutes": 10}]}},
         {"reminder_minutes": [10, -1]},
         {"reminder_minutes": [60], "minutes_before": 10},
         {"action": "create_reminder", "kind": "event"},
@@ -765,6 +771,8 @@ def test_unsupported_effects_are_refused_before_creating_an_event(
     message = tool.refused(
         {"action": "create", "title": "Note", "start": "2030-01-01T09:00", **extra}
     )
+    if "overrides" in extra.get("reminders", {}):
+        assert '"email"' in message and "reminder_minutes" in message
     assert "Send:" not in message
     assert tool.cron.list_jobs() == []
 
