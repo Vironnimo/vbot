@@ -20,6 +20,22 @@ from cli._parser_common import (
 from core.providers.reasoning import THINKING_EFFORT_ORDER
 from core.sessions import ARCHIVE_KINDS
 
+# The session.list RPC caps each page independently of the CLI's text budget.
+_SESSION_LIST_MAX_LIMIT = 100
+
+
+def _session_list_limit(value: str) -> int:
+    expected = f"expected an integer from 1 to {_SESSION_LIST_MAX_LIMIT}"
+    try:
+        limit = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(expected) from None
+    if not 1 <= limit <= _SESSION_LIST_MAX_LIMIT:
+        raise argparse.ArgumentTypeError(
+            f"{expected}, got {limit}. Use the returned cursor for more Sessions."
+        )
+    return limit
+
 
 def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     session_parser = subparsers.add_parser(
@@ -50,9 +66,12 @@ def _add_session_parsers(subparsers: argparse._SubParsersAction[argparse.Argumen
 
     list_parser.add_argument(
         "--limit",
-        type=int,
+        type=_session_list_limit,
         default=40,
-        help="Maximum Sessions per page. Omit for 40; the server validates the range",
+        help=(
+            f"Sessions per page, 1 to {_SESSION_LIST_MAX_LIMIT} (default 40). "
+            "Text output can use a smaller page."
+        ),
     )
     list_parser.add_argument(
         "--cursor",
