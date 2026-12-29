@@ -27,7 +27,12 @@ from .store import (
 
 type Json = dict[str, Any]
 _LOGGER = get_logger("extensions.factory")
-_wait_for_scheduler = asyncio.sleep
+
+
+async def _wait_for_scheduler(recovered: asyncio.Event, delay: float) -> None:
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(delay):
+            await recovered.wait()
 
 
 class FactoryExtension:
@@ -62,7 +67,7 @@ class FactoryExtension:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._scheduler_task: asyncio.Task[Any] | None = None
         self._schedule_requested = False
-        self._schedule_deferred = False
+        self._schedule_recovered: asyncio.Event | None = None
         self._wake: asyncio.TimerHandle | None = None
         self._turn = 0
         self._scheduling = asyncio.Lock()
@@ -139,8 +144,8 @@ class FactoryExtension:
 
     async def _run_schedule(self) -> None:
         while self._schedule_requested and not self._closing:
-            if self._schedule_deferred:
-                await _wait_for_scheduler(30)
+            if self._schedule_recovered is not None:
+                await _wait_for_scheduler(self._schedule_recovered, 30)
             self._schedule_requested = False
             await self.schedule()
 
@@ -162,12 +167,16 @@ class FactoryExtension:
         try:
             await self._schedule_once()
         except (DatabaseUnavailableError, OSError) as error:
-            if not self._schedule_deferred:
+            if self._schedule_recovered is None:
                 _LOGGER.warning("Factory scheduling deferred (cause=%s)", type(error).__name__)
-            self._schedule_deferred = True
+                self._schedule_recovered = asyncio.Event()
             self.request_schedule()
         else:
-            self._schedule_deferred = False
+            # A direct config-change pass can recover before the retry. New
+            # requests must not wait behind the old failure's timer.
+            if self._schedule_recovered is not None:
+                self._schedule_recovered.set()
+                self._schedule_recovered = None
 
     async def _schedule_once(self) -> None:
         """Rotate the first admission opportunity, even when WIP is one."""

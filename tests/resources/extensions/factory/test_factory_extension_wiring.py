@@ -448,7 +448,7 @@ async def test_leader_conversation_injects_jobs_context_and_tools(tmp_path: Path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["startup", "config"])
+@pytest.mark.parametrize("source", ["startup", "config", "config_during_retry"])
 async def test_direct_schedule_retries_storage_failure_in_background(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
@@ -456,6 +456,7 @@ async def test_direct_schedule_retries_storage_failure_in_background(
     host = _FakeIdentitiesHost(tmp_path)
     calls: list[str] = []
     recheck = service.job_execution.recheck
+    waiting = asyncio.Event()
 
     async def busy_once() -> None:
         if not calls:
@@ -464,12 +465,15 @@ async def test_direct_schedule_retries_storage_failure_in_background(
         await recheck()
         calls.append("recovered")
 
-    async def retry(delay: float) -> None:
+    async def retry(recovered: asyncio.Event, delay: float) -> None:
         assert delay > 0
         calls.append("waiting")
+        waiting.set()
+        if source == "config_during_retry":
+            await recovered.wait()
 
     try:
-        if source == "config":
+        if source != "startup":
             await service.start(cast(ExtensionHost, host))
         monkeypatch.setattr(service.job_execution, "recheck", busy_once)
         monkeypatch.setattr("resources.extensions.factory.extension._wait_for_scheduler", retry)
@@ -478,8 +482,15 @@ async def test_direct_schedule_retries_storage_failure_in_background(
         else:
             await service.config_changed({}, {"wip_limit": 2})
         assert calls == ["busy"]
-        await _flush_work(service)
-        assert calls == ["busy", "waiting", "recovered"]
+        if source == "config_during_retry":
+            await waiting.wait()
+            await service.config_changed({"wip_limit": 2}, {"wip_limit": 3})
+            service.request_schedule()
+            await asyncio.wait_for(_flush_work(service), 2)
+            assert calls == ["busy", "waiting", "recovered", "recovered"]
+        else:
+            await _flush_work(service)
+            assert calls == ["busy", "waiting", "recovered"]
     finally:
         await service.close()
         if host.database is not None:
@@ -545,7 +556,7 @@ async def test_paused_factory_keeps_automatic_fires_until_resumed(
             monkeypatch.setattr(job_store, "queued_run_ids", read_queue)
             raise DatabaseUnavailableError("Factory database temporarily busy")
 
-        async def retry(delay: float) -> None:
+        async def retry(_recovered: asyncio.Event, delay: float) -> None:
             assert delay > 0
             waiting.set()
 
