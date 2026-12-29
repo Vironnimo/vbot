@@ -38,6 +38,10 @@ HAS_TEXT = (
 
 
 _RUN_COLUMNS = "r.run_key, r.run_id, r.work_id, r.start_seq, r.end_entry_key"
+_LATEST_FINISHED = (
+    "r.inherited = 0 AND r.end_entry_key IS NOT NULL "
+    "ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1"
+)
 
 
 def _finished_run(
@@ -56,8 +60,7 @@ def _finished_run(
     field, value = ("r.run_id", run_id) if run_id is not None else ("r.work_id", work_id)
     own = connection.execute(
         f"SELECT {_RUN_COLUMNS} FROM runs AS r WHERE r.session_key = ? AND {field} = ? "
-        "AND r.inherited = 0 AND r.end_entry_key IS NOT NULL "
-        "ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1",
+        f"AND {_LATEST_FINISHED}",
         (state["session_key"], value),
     ).fetchone()
     if own is not None:
@@ -242,9 +245,7 @@ def run_result(
     state, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
     if run_id is None and work_id is None:
         run = connection.execute(
-            f"SELECT {_RUN_COLUMNS} FROM runs AS r WHERE r.session_key = ? "
-            "AND r.inherited = 0 AND r.end_entry_key IS NOT NULL "
-            "ORDER BY r.start_seq DESC, r.run_key DESC LIMIT 1",
+            f"SELECT {_RUN_COLUMNS} FROM runs AS r WHERE r.session_key = ? AND {_LATEST_FINISHED}",
             (state["session_key"],),
         ).fetchone()
     else:
@@ -293,6 +294,21 @@ _RUN_RECORD_FIELDS = (
     "r.timing_started_at, r.completion_reason, r.iteration_count, r.changed_files, "
     "r.lines_added, r.lines_removed"
 )
+
+
+def latest_finished_run_records(
+    connection: sqlite3.Connection, generation_ids: Sequence[str]
+) -> dict[str, SessionRunRecord]:
+    """Match run_result's default selection without loading answers or summary payloads."""
+    rows = connection.execute(
+        f"SELECT s.generation_id, {_RUN_RECORD_FIELDS} FROM sessions AS s "
+        "JOIN runs AS r ON r.run_key = ("
+        "SELECT r.run_key FROM runs AS r WHERE r.session_key = s.session_key "
+        f"AND {_LATEST_FINISHED}) "
+        "WHERE s.state = 'live' AND s.generation_id IN (SELECT value FROM json_each(?))",
+        (_store_values._json_list(generation_ids),),
+    )
+    return {row[0]: SessionRunRecord(*row[1:]) for row in rows}
 
 
 def running_run_records(

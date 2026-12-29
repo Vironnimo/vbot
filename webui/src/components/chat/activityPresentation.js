@@ -109,7 +109,11 @@ export function subAgentRowDetails(task, statuses, work) {
     { label: t('chat.details.agent'), value: work?.agentId || task.agentId },
   ];
   const key = `${task.agentId}::${task.target.sessionId}`;
-  if (work && work.runId === statuses[`sessionRun:${key}`]) {
+  const selected =
+    statuses[`sessionRun:${key}`] ??
+    task.sessionEntry?.run_id ??
+    task.sessionEntry?.last_run_id;
+  if (work && work.runId === selected) {
     if (work.model) {
       rows.push({ label: t('chat.details.model'), value: work.model });
       if (typeof work.thinkingEffort === 'string') {

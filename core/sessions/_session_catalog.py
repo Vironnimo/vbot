@@ -345,6 +345,12 @@ class _SessionCatalog:
         """Return each live Session's own running Runs by generation and history revision."""
         return self._store.running_run_records()
 
+    def latest_finished_run_records(
+        self, generation_ids: Sequence[str]
+    ) -> dict[str, SessionRunRecord]:
+        """Return the latest settled own Run of each requested live Session generation."""
+        return self._store.latest_finished_run_records(generation_ids) if generation_ids else {}
+
     def list_statistics_sessions(
         self, *, include_skills: bool = False
     ) -> tuple[builtins.list[JsonObject], builtins.list[OwnedSessionSummary]]:

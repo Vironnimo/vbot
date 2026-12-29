@@ -101,6 +101,9 @@ export function createChatState() {
     commandsError: '',
     availableSkills: [],
     subAgentStatuses: {},
+    // Live progress only. Reading the Session panel must not schedule
+    // another refresh of the same tree, usage and changes.
+    subAgentActivityRevision: 0,
     // Last inspected Run settings, reply target and remaining work by
     // public Sub-Agent id (bounded, newest last).
     subAgentWork: {},

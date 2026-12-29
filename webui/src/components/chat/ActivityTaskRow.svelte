@@ -1,5 +1,8 @@
 <script>
-  import { backgroundCommandStatusDetails } from '$lib/chatTimelinePresentation.js';
+  import {
+    backgroundCommandStatusDetails,
+    backgroundTaskTimeLabel,
+  } from '$lib/chatTimelinePresentation.js';
   import { t } from '$lib/i18n.js';
   import { tooltip } from '$lib/tooltip.js';
   import Button from '../ui/Button.svelte';
@@ -15,7 +18,8 @@
     state,
     subAgentStatuses,
     subAgentWork,
-    subAgentTree,
+    subAgentChildren,
+    nowMs,
     onSubAgentWorkWanted,
     onNavigateToSubAgent,
     onCancelSubAgent,
@@ -25,6 +29,10 @@
     onLoadToolCall,
     onOpenTaskMenu,
   } = $props();
+
+  let timeLabel = $derived(
+    backgroundTaskTimeLabel(task, subAgentStatuses, nowMs),
+  );
 
   // Refresh an open card when inspection or a live event changes the row.
   const rowDetails = (task) => {
@@ -78,14 +86,6 @@
 
   // The Sub-Agents each Sub-Agent works with, by its id; a row with any
   // offers to show them below it. Expanded rows are view state only.
-  let subAgentChildren = $derived(
-    (subAgentTree ?? []).reduce((children, entry) => {
-      if (entry?.parent_id && entry.id) {
-        (children[entry.parent_id] ??= []).push(entry);
-      }
-      return children;
-    }, Object.create(null)),
-  );
   const childrenOf = (subAgentId) =>
     (subAgentId && subAgentChildren[subAgentId]) || [];
   const nestedListId = (subAgentId) => `${panelId}-nested-${subAgentId}`;
@@ -150,8 +150,8 @@
         <span class="chat-activity__task-kind"
           >{t('chat.activity.kind.command')}</span
         >
-        {#if task.timeLabel}
-          <span class="chat-activity__task-time">· {task.timeLabel}</span>
+        {#if timeLabel}
+          <span class="chat-activity__task-time">· {timeLabel}</span>
         {/if}
       </span>
     </span>
@@ -265,8 +265,8 @@
             {#if task.description}
               <span class="chat-activity__task-name">{task.agentId}</span>
             {/if}
-            {#if task.timeLabel}
-              <span class="chat-activity__task-time">· {task.timeLabel}</span>
+            {#if timeLabel}
+              <span class="chat-activity__task-time">· {timeLabel}</span>
             {/if}
           </span>
         </span>

@@ -20,6 +20,7 @@ import {
   subAgentResultData,
   subAgentNavigationTarget,
   subAgentSessionPresentation,
+  subAgentRuntimeLabel,
 } from './subagents.js';
 import {
   backgroundCommandRowState,
@@ -211,7 +212,6 @@ export const backgroundTasks = (
   backgroundCommandStatuses = {},
   commandStatuses = {},
   subAgentCommands = {},
-  nowMs = Date.now(),
   subAgentTree = [],
 ) => {
   const tasks = [];
@@ -251,9 +251,6 @@ export const backgroundTasks = (
             runDotStatus === 'running'
               ? subAgentLastToolName(child, subAgentStatuses)
               : '',
-          timeLabel: workRunning
-            ? t('chat.subAgentCommandsRunning')
-            : subAgentToolStatusLabel(child, runDotStatus, subAgentStatuses),
           order,
         });
         order += 1;
@@ -280,11 +277,6 @@ export const backgroundTasks = (
         commandId: commandRowState.commandId,
         rowState: commandRowState,
         target: null,
-        timeLabel: backgroundCommandToolStatusLabel(
-          child,
-          commandRowState,
-          nowMs,
-        ),
         order,
       });
       order += 1;
@@ -306,7 +298,7 @@ export const backgroundTasks = (
       continue;
     const id = `subagent:${entry.id}`;
     const existing = byId.get(id);
-    const state = subAgentSessionPresentation(entry, subAgentStatuses, nowMs);
+    const state = subAgentSessionPresentation(entry, subAgentStatuses);
     const runningCommands = subAgentCommands?.[entry.id] ?? [];
     const workRunning =
       state.dotStatus !== 'running' && runningCommands.length > 0;
@@ -325,9 +317,8 @@ export const backgroundTasks = (
       runDotStatus: state.dotStatus,
       workRunning,
       runningCommands,
-      timeLabel: workRunning
-        ? t('chat.subAgentCommandsRunning')
-        : state.timeLabel,
+      runStartedAt: state.startedAt,
+      durationMs: state.durationMs,
       order: existing?.order ?? order++,
     });
   }
@@ -340,6 +331,23 @@ export const backgroundTasks = (
     })
     .map(({ order: _order, ...task }) => task);
 };
+
+// Only rendered running rows follow the clock. A tick must not rebuild
+// the complete task list, parse old Tools or sort finished work.
+export function backgroundTaskTimeLabel(task, statuses, nowMs) {
+  if (task.kind === 'command') {
+    return backgroundCommandToolStatusLabel(task.tool, task.rowState, nowMs);
+  }
+  if (task.workRunning) return t('chat.subAgentCommandsRunning');
+  return task.sessionEntry
+    ? subAgentRuntimeLabel(
+        task.dotStatus,
+        task.runStartedAt,
+        task.durationMs,
+        nowMs,
+      )
+    : subAgentToolStatusLabel(task.tool, task.runDotStatus, statuses, nowMs);
+}
 
 // The Session-info panel lists all background work in two sections: what still
 // runs, then what finished. Sub-Agents, commands and Reflections mix within

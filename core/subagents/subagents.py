@@ -298,6 +298,9 @@ class SubAgentCoordinator:
     ) -> JsonObject | None:
         return await self._tree.inspect(agent_id, session_id, subagent_id, project_id=project_id)
 
+    async def inspect_tree(self, caller: SessionAddress) -> list[JsonObject]:
+        return await self._tree.inspect_tree(caller)
+
     async def stop_tree(
         self,
         address: SessionAddress,

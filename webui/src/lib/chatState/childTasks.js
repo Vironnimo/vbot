@@ -16,7 +16,11 @@ import {
   subAgentResultData,
   visibleRunChildren,
 } from '../chatTimelinePresentation.js';
-import { beginSessionAction, isRecord } from './sessionState.js';
+import {
+  beginSessionAction,
+  isRecord,
+  TERMINAL_RUN_STATUSES,
+} from './sessionState.js';
 
 const SUBAGENT_LEGACY_HISTORY_LIMIT = 20;
 const SUBAGENT_STATUS_CACHE_LIMIT = 2000;
@@ -66,7 +70,12 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     }
   }
 
-  function applySubAgentStatusUpdates(updates, { replaceActive = false } = {}) {
+  function applySubAgentStatusUpdates(updates, options) {
+    chatState.subAgentActivityRevision += 1;
+    mergeSubAgentStatuses(updates, options);
+  }
+
+  function mergeSubAgentStatuses(updates, { replaceActive = false } = {}) {
     if (replaceActive) subAgentStatusVerificationKeys.clear();
     projectSelectedRunDetails(updates);
     const { entries, evictedKeys } = replaceActive
@@ -129,8 +138,7 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
       updates[`workGeneration:${workId}`] = entry.generation_id;
       updates[`workQueue:${workId}`] = entry.item_id ?? '';
     }
-    // An idle tree snapshot doesn't identify the last finished Run.
-    // Only an exact idle inspection or a queued send clears the selection.
+    // An empty selection clears the previous Run, an unknown one leaves it alone.
     if (runId == null) return;
     updates[`sessionRun:${sessionKey}`] = runId;
     if (workId) updates[`workRun:${workId}`] = runId;
@@ -142,14 +150,21 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     for (const key of Object.keys(updates)) {
       if (chatState.subAgentStatuses[key] === updates[key]) delete updates[key];
     }
-    if (Object.keys(updates).length) applySubAgentStatusUpdates(updates);
+    if (Object.keys(updates).length) mergeSubAgentStatuses(updates);
   }
 
-  function applySubAgentInspection(
+  function applySubAgentInspection(target, inspection, previous, revision) {
+    const updates = {};
+    collectSubAgentStatus(updates, target, inspection, previous, revision);
+    applySnapshot(updates);
+  }
+
+  function collectSubAgentStatus(
+    updates,
     { agentId, sessionId, runId = '', workId = '' },
     inspection,
     previousStatuses,
-    previousToolRevision,
+    previousToolRevision = toolRevision,
   ) {
     let status = normalizedSubAgentStatus(inspection?.status);
     const inspectedRunId =
@@ -158,12 +173,9 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     const knownStatus = chatState.subAgentStatuses[`run:${inspectedRunId}`];
     const stale =
       inspectedRunId &&
-      ['completed', 'failed', 'cancelled', 'interrupted'].includes(
-        knownStatus,
-      ) &&
+      TERMINAL_RUN_STATUSES.has(knownStatus) &&
       ['running', 'queued'].includes(status);
     if (stale) status = knownStatus;
-    const updates = {};
     if (inspectedRunId) {
       updates[`run:${inspectedRunId}`] = status;
     }
@@ -186,7 +198,8 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
       if (sessionCurrent) updates[`sessionStarted:${sessionKey}`] = startedAt;
     }
 
-    const durationMs = inspection?.timing?.duration_ms;
+    const durationMs =
+      inspection?.duration_ms ?? inspection?.timing?.duration_ms;
     if (!stale && Number.isFinite(durationMs) && durationMs >= 0) {
       if (inspectedRunId) {
         updates[`runDuration:${inspectedRunId}`] = durationMs;
@@ -208,7 +221,6 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
         updates[sessionTool] = toolName;
       }
     }
-    applySnapshot(updates);
   }
 
   function workAddress({ workId, agentId, sessionId, projectId = '' }) {
@@ -643,12 +655,12 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     }
   }
 
-  // Tree membership covers the whole Session. Seed its current broad state,
-  // then recover precise outcomes and timing once through exact inspection.
-  // A tree response cannot overwrite a newer live Session lifecycle event.
+  // The tree itself owns the history of finished tasks. Only active or
+  // already tracked children need to update the live selection used by
+  // Timeline rows and stop controls. Neither path requires an inspection.
   function reconcileSubAgentTree(entries, previousStatuses) {
+    const statuses = chatState.subAgentStatuses;
     const updates = {};
-    const inspect = [];
     for (const entry of entries ?? []) {
       if (
         entry?.parent_id ||
@@ -658,36 +670,37 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
       )
         continue;
       const key = `${entry.agent_id}::${entry.session_id}`;
-      if (!selectionCurrent(key, entry.id, previousStatuses)) continue;
-      const runId = entry.status === 'queued' ? '' : entry.run_id || null;
-      recordSelection(updates, key, entry.id, entry, runId);
-      const known = chatState.subAgentStatuses[`session:${key}`];
       const status =
         entry.status === 'working'
           ? 'running'
           : entry.status === 'queued'
             ? 'queued'
-            : ['completed', 'failed', 'cancelled', 'interrupted'].includes(
-                  known,
-                )
-              ? known
-              : 'idle';
-      if (
-        known !== status ||
-        (runId != null &&
-          chatState.subAgentStatuses[`sessionRun:${key}`] !== runId)
-      ) {
-        updates[`session:${key}`] = status;
-        subAgentStatusVerificationKeys.delete(key);
+            : entry.last_run_status || 'idle';
+      const runId = entry.run_id || entry.last_run_id || '';
+      if (entry.status === 'idle') {
+        const known = statuses[`session:${key}`];
+        const selected = statuses[`workRun:${entry.id}`];
+        if (!known && !selected) continue;
+        if (
+          known === status &&
+          selected === runId &&
+          statuses[`sessionRun:${key}`] === runId
+        )
+          continue;
       }
-      inspect.push({
-        agentId: entry.agent_id,
-        sessionId: entry.session_id,
-        workId: entry.id,
-      });
+      if (!selectionCurrent(key, entry.id, previousStatuses)) continue;
+      collectSubAgentStatus(
+        updates,
+        {
+          agentId: entry.agent_id,
+          sessionId: entry.session_id,
+          workId: entry.id,
+        },
+        { ...entry, status, run_id: runId },
+        previousStatuses,
+      );
     }
     applySnapshot(updates);
-    for (const target of inspect) void verifySubAgentStatus(target);
   }
 
   // The View forwards App's live map of `command_status_changed` on every

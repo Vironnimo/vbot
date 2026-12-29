@@ -67,7 +67,7 @@ export function createSessionInfo(context) {
     // Closed, the panel does not follow the streaming timeline at all.
     const base = open ? `${displayKey}::${context.sessionsRefreshToken}` : '';
     const live = open
-      ? `${runRevision}::${usageRevision}::${statusesRevision(context.subAgentStatuses)}`
+      ? `${runRevision}::${usageRevision}::${context.subAgentActivityRevision}`
       : '';
     const running = open && isRunActive(context.target.activeSessionState);
     untrack(() => {
@@ -271,20 +271,4 @@ function runStatsRevision(items) {
 // Changes with every model request the Session's own turns report.
 function sessionUsageRevision(sessionUsage) {
   return `${sessionUsage?.input_tokens ?? 0}:${sessionUsage?.output_tokens ?? 0}`;
-}
-
-// The Sub-Agent status cache is replaced whenever a Sub-Agent's state changes;
-// each new cache counts as progress.
-const statusRevisions = new WeakMap();
-let nextStatusRevision = 0;
-function statusesRevision(statuses) {
-  if (!statuses || typeof statuses !== 'object') {
-    return 0;
-  }
-  let revision = statusRevisions.get(statuses);
-  if (revision === undefined) {
-    revision = ++nextStatusRevision;
-    statusRevisions.set(statuses, revision);
-  }
-  return revision;
 }

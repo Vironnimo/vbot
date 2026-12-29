@@ -397,6 +397,15 @@ class _HistoryTransactions(_StoreTransactions):
     def running_run_records(self) -> dict[tuple[str, int], list[SessionRunRecord]]:
         return self._read(_store_run_history.running_run_records)
 
+    def latest_finished_run_records(
+        self, generation_ids: Sequence[str]
+    ) -> dict[str, SessionRunRecord]:
+        return self._read(
+            lambda connection: _store_run_history.latest_finished_run_records(
+                connection, generation_ids
+            )
+        )
+
     def run_records(
         self, address: SessionAddress, expected_generation_id: str | None = None
     ) -> tuple[SessionRunRecord, ...]:

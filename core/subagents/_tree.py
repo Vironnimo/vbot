@@ -48,6 +48,7 @@ from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.runtime.interfaces import RuntimeServices
+    from core.sessions import SessionRunRecord
 
 from core.subagents._delegation import _emit, _event_data, _latest_tool_name, _run_end
 from core.subagents._types import SubAgentState, SubAgentStatus, SubAgentStop, SubAgentStopOutcome
@@ -190,6 +191,44 @@ class SubAgentTreeControl:
             "started_at": None,
             "tool_name": result.latest_tool_name,
         }
+
+    async def inspect_tree(self, caller: SessionAddress) -> list[JsonObject]:
+        """Project the Session panel's rows without activity files or individual inspections."""
+        sessions = self._runtime.chat_sessions
+
+        def read() -> tuple[list[SubAgentLink], dict[str, SessionRunRecord]]:
+            links = descendants(sessions, caller)
+            generations = [link.generation_id for link in links if link.generation_id]
+            return links, sessions.latest_finished_run_records(generations)
+
+        links, settled = await sessions.run_async(read)
+        ids = {link.session: link.id for link in links}
+        rows = []
+        for link in links:
+            turn = self._current_turn(link)
+            active = turn.run
+            # Keep settled identities out of the operator's selection for Stop.
+            last = settled.get(link.generation_id or "") if turn.status == "idle" else None
+            started_at = last.timing_started_at if last else None
+            rows.append(
+                {
+                    "id": link.id,
+                    "title": link.title,
+                    "agent_id": subagent_address(link),
+                    "session_id": link.session.session_id,
+                    "parent_id": ids.get(link.parent),
+                    "status": turn.status,
+                    "generation_id": link.generation_id,
+                    "run_id": turn.run_id,
+                    "item_id": turn.item_id,
+                    "started_at": active.created_at if active else started_at,
+                    "tool_name": _latest_tool_name(active) if active else None,
+                    "duration_ms": last.duration_ms if last else None,
+                    "last_run_id": last.run_id if last else None,
+                    "last_run_status": last.status if last else None,
+                }
+            )
+        return rows
 
     async def stop_tree(
         self,
