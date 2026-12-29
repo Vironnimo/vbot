@@ -276,6 +276,18 @@ async def test_word_dropdowns_show_only_the_saved_selection(
     miss = await read(tmp_path, {"path": path.name, "pattern": "Closed"}, context=ctx)
     assert "Route:" not in content(miss)
 
+    for previous, current in (("del", "ins"), ("moveFrom", "moveTo")):
+        revisions = (
+            f'<w:p><w:{previous} w:id="1" w:author="Editor">{field("0", *choices)}'
+            f"<w:r><w:txbxContent><w:p>{field('2', *choices)}</w:p></w:txbxContent></w:r>"
+            f'</w:{previous}><w:{current} w:id="2" w:author="Editor">'
+            f"{field('1', *choices)}</w:{current}></w:p>"
+        )
+        path.write_bytes(docx_bytes(revisions))
+        full = (await read(tmp_path, {"path": path.name}, context=ctx))["data"]
+        assert "note" not in full and full["content"].splitlines()[-1] == "West"
+        assert "North" not in full["content"] and "East" not in full["content"]
+
     for index in (None, "4", "-1", "0_1"):
         path.write_bytes(docx_bytes("<w:p>" + field(index, *choices) + "</w:p>", strict=True))
         full = (await read(tmp_path, {"path": path.name}, context=ctx))["data"]

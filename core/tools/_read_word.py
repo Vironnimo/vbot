@@ -206,10 +206,13 @@ def _style_numbers(styles: Element, w: str) -> dict[str, Element]:
 
 
 def _current_paragraphs(root: Element, w: str) -> Iterator[Element]:
-    """Skip whole deleted rows, including paragraphs in nested tables."""
+    """Skip superseded content, including nested paragraphs and deleted rows."""
     pending = [root]
+    removed = {w + "del", w + "moveFrom"}
     while pending:
         node = pending.pop()
+        if node.tag in removed:
+            continue
         if node.tag == w + "tr" and node.find(f"{w}trPr/{w}del") is not None:
             continue
         if node.tag == w + "p":
@@ -277,7 +280,7 @@ def _paragraphs(
 ) -> Iterator[tuple[str, bool]]:
     """Yield each paragraph once, flagging omissions for the search result."""
     counters: dict[str, int] = {}
-    skip = {w + "p", w + "pPr", w + "rPr"}
+    skip = {w + "p", w + "pPr", w + "rPr", w + "del", w + "moveFrom"}
     controls = {
         w + "tab": "\t",
         w + "ptab": "\t",
