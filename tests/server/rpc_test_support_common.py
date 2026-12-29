@@ -575,9 +575,16 @@ class StubAgentResolver:
         return await self._overrides.capture_session_settings_async(address, agent)
 
     def remember_session_settings(
-        self, address: SessionAddress, changes: Mapping[str, Any], *, reset_model: bool = False
+        self,
+        address: SessionAddress,
+        changes: Mapping[str, Any],
+        *,
+        reset_model: bool = False,
+        expected_generation_id: str | None = None,
     ) -> AgentOverrides:
-        return self._overrides.remember_session_settings(address, changes, reset_model=reset_model)
+        return self._overrides.remember_session_settings(
+            address, changes, reset_model=reset_model, expected_generation_id=expected_generation_id
+        )
 
     def update_session_overrides(
         self, address: SessionAddress, changes: Mapping[str, Any]
