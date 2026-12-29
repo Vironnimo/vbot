@@ -271,6 +271,12 @@ class ExtensionRegistry(HookDispatch):
         self._registration_retired = True
         self._clear_handlers()
         self._owner_hosts.clear()
+        # Callers may already hold an operations object. Close its admission
+        # here, before Channel drain, and detach its Tools with the other Tools.
+        for record in self._records:
+            operations = record.declarations.operations
+            if record.status == "loaded" and operations is not None:
+                operations._close_admission()
 
     @classmethod
     def load(

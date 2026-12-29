@@ -39,11 +39,28 @@ def test_catalog_replacement_is_atomic_and_owned_per_catalog():
         operations.replace_tools("other", [declaration("second")])
     assert registry.list_tools() == [builtin, previous]
 
-    operations.retire()
+    def staged_during_retirement():
+        yield declaration("late")
+        # Suspend publication at the same boundary as a synchronous worker
+        # whose owner is disabled while it is collecting declarations.
+        operations.retire()
 
     # A retired Extension cannot republish; its catalogs are gone.
     with pytest.raises(RuntimeError):
+        operations.replace_tools("server", staged_during_retirement())
+    with pytest.raises(RuntimeError):
         operations.replace_tools("server", [declaration("late")])
+    assert operations.tool_names == ()
+    assert registry.list_tools() == [builtin]
+
+    # Synchronous registry listeners see the current ownership even inside
+    # replace_tools and can retire the owner without leaving a Tool behind.
+    fresh = ExtensionOperations("example")
+    fresh.bind(registry)
+    fresh.replace_tools("server", [declaration("old")])
+    registry.add_change_listener(fresh.retire)
+    fresh.replace_tools("server", [declaration("replacement")])
+    assert fresh.tool_names == ()
     assert registry.list_tools() == [builtin]
 
 

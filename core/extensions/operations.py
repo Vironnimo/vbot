@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import copy
+import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
+from weakref import WeakKeyDictionary
 
 from core.extensions._service_exports import detached_json
 from core.extensions.notifications import Notify
@@ -38,6 +40,10 @@ PENDING_INPUTS_RESOURCE = "pending_inputs"
 _PENDING_INPUT_TIMEOUT_SECONDS = 5.0
 _PENDING_INPUT_FAILURES = LoggedConditions()
 _LOGGER = get_logger("extensions")
+# Different Extensions can publish from workers into the same ToolRegistry.
+# Serialize their read/validate/replace step, without coupling separate Runtimes.
+_CATALOG_LOCKS: WeakKeyDictionary[ToolRegistry, threading.RLock] = WeakKeyDictionary()
+_CATALOG_LOCKS_GUARD = threading.Lock()
 
 
 class ExtensionOperationError(ValueError):
@@ -192,6 +198,9 @@ class ExtensionOperations:
     startup: list[Callable[[ExtensionHost], Awaitable[None]]] = field(default_factory=list)
     _registry: ToolRegistry | None = field(default=None, repr=False)
     _catalogs: dict[str, tuple[Tool, ...]] = field(default_factory=dict, repr=False)
+    _catalog_lock: threading.RLock = field(
+        default_factory=threading.RLock, init=False, repr=False, compare=False
+    )
     # Feeds ``extensions.requests``; its owner publishes a
     # ``PENDING_INPUTS_RESOURCE`` change whenever the list changes.
     pending_inputs: Callable[[], list[JsonObject]] | None = None
@@ -370,15 +379,14 @@ class ExtensionOperations:
             return
         if self._closed or self._registry is not None:
             raise RuntimeError("Extension operation owner is already bound or retired")
+        with _CATALOG_LOCKS_GUARD:
+            self._catalog_lock = _CATALOG_LOCKS.setdefault(registry, self._catalog_lock)
         self._registry = registry
 
     def replace_tools(self, catalog: str, tools: Sequence[Mapping[str, Any]]) -> None:
         registry = self._registry
         if self._closed or registry is None:
             raise RuntimeError("Cannot publish Tools from an inactive Extension")
-        previous = self._catalogs.get(catalog, ())
-        previous_by_name = {tool.name: tool for tool in previous}
-        existing = {tool.name: tool for tool in registry.list_tools(include_internal=True)}
         staged = ToolRegistry()
         declarations = [dict(tool) for tool in tools]
         for declaration in declarations:
@@ -386,11 +394,26 @@ class ExtensionOperations:
             # nothing; it only informs the one-time migration (known_tools.py).
             if "requires_opt_in" in declaration:
                 declaration["legacy_opt_in"] = declaration.pop("requires_opt_in")
-            name = declaration.get("name")
+            staged.register(**declaration, extension=self.name)
+        candidates = tuple(staged.list_tools(include_internal=True))
+        # A synchronous worker may still be staging when the owner retires
+        # or another callback replaces one of its catalogs. Check the current
+        # ownership only at publication, without locking declaration parsing.
+        with self._catalog_lock:
+            if self._closed:
+                raise RuntimeError("Cannot publish Tools from an inactive Extension")
+            self._publish_tools(registry, catalog, candidates)
+
+    def _publish_tools(
+        self, registry: ToolRegistry, catalog: str, candidates: tuple[Tool, ...]
+    ) -> None:
+        previous = self._catalogs.get(catalog, ())
+        previous_by_name = {tool.name: tool for tool in previous}
+        existing = {tool.name: tool for tool in registry.list_tools(include_internal=True)}
+        for candidate in candidates:
+            name = candidate.name
             if name in existing and existing[name] is not previous_by_name.get(name):
                 raise ValueError(f"Tool name is already owned: {name}")
-            staged.register(**declaration, extension=self.name)
-        candidates = staged.list_tools(include_internal=True)
         next_tools = {name: tool for name, tool in existing.items() if name not in previous_by_name}
         next_tools.update((tool.name, tool) for tool in candidates)
         for tool in next_tools.values():
@@ -403,13 +426,26 @@ class ExtensionOperations:
                         f"Extension Tool {tool.name!r} must follow a Tool owned by {self.name!r}: "
                         f"{source!r}"
                     )
-        registry.replace_owned_tools(previous, candidates)
-        self._catalogs[catalog] = tuple(candidates)
+        # Synchronous registry listeners can retire this owner as soon as
+        # the new Tools appear. They must see the matching catalog then.
+        old_catalogs = self._catalogs
+        self._catalogs = {**old_catalogs, catalog: candidates}
+        try:
+            registry.replace_owned_tools(previous, candidates)
+        except BaseException:
+            self._catalogs = old_catalogs
+            raise
+
+    def _close_admission(self) -> None:
+        """Refuse new work and publication while the old Channels drain."""
+        with self._catalog_lock:
+            self._closed = True
+            self.pending_inputs = None
 
     def retire(self) -> None:
-        self._closed = True
-        self.pending_inputs = None
-        if self._registry is not None:
-            for tools in self._catalogs.values():
-                self._registry.replace_owned_tools(tools, ())
-        self._catalogs.clear()
+        with self._catalog_lock:
+            self._close_admission()
+            catalogs, self._catalogs = self._catalogs, {}
+            if self._registry is not None:
+                for tools in catalogs.values():
+                    self._registry.replace_owned_tools(tools, ())

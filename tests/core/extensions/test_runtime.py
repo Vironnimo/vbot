@@ -41,8 +41,18 @@ _LOGGER_NAME = "vbot.extensions.runtime"
 async def test_channel_drain_deadline_does_not_block_registry_retirement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    write_extension(tmp_path, "channels", "def register(api): pass\n")
+    write_extension(
+        tmp_path,
+        "channels",
+        "def register(api):\n"
+        "    api.operations.pending_inputs = lambda: [{'id': 'old'}]\n"
+        "    api.operations.register('status', 'Status', {'type': 'object'}, status)\n"
+        "async def status(arguments): return {}\n",
+    )
     registry = ExtensionRegistry.load(tmp_path)
+    registry.apply_tools(ToolRegistry())
+    operations = registry.management("channels")
+    assert await operations.list_pending_inputs()
     entered, finish = asyncio.Event(), asyncio.Event()
     tasks: set[asyncio.Task[Any]] = set()
 
@@ -68,6 +78,12 @@ async def test_channel_drain_deadline_does_not_block_registry_retirement(
     try:
         await registry.release_integrations(None, channels, retire=True)
         assert not registry.is_registration_current(identity)
+        # Previously captured management handles retire before Tool removal.
+        assert operations.pending_inputs is None
+        with pytest.raises(ValueError):
+            await operations.invoke("status", {})
+        with pytest.raises(RuntimeError):
+            operations.replace_tools("late", [])
         assert tasks and not any(task.done() for task in tasks)
     finally:
         finish.set()
