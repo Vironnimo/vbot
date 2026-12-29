@@ -398,15 +398,15 @@ def make_read_handler(
             )
         if media_type.startswith(("image/", "video/")):
             media_kind = media_type.partition("/")[0]
-            if any(key in arguments for key in ("offset", "limit", "character")):
-                description = "an image" if media_kind == "image" else "a video"
-                return tool_failure(
-                    "invalid_arguments",
-                    f"{label} is {description}. "
-                    f"Omit offset and limit to view the whole {media_kind}.",
-                )
             try:
                 input_limit = _attachment_input_limit(attachment_store, file_size)
+                if any(key in arguments for key in ("offset", "limit", "character")):
+                    description = "an image" if media_kind == "image" else "a video"
+                    return tool_failure(
+                        "invalid_arguments",
+                        f"{label} is {description}. "
+                        f"Omit offset and limit to view the whole {media_kind}.",
+                    )
                 raw = _read_file_bytes_with_limit(resolved, input_limit)
             except AttachmentTooLargeError:
                 return tool_failure(

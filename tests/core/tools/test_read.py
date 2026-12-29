@@ -1299,6 +1299,13 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
         (
             "clip.mp4",
             _MP4,
+            {"arguments": {"limit": 3}, "store": FakeAttachmentStore(max_size_bytes=4)},
+            "attachment_error",
+            "4 B",
+        ),
+        (
+            "clip.mp4",
+            _MP4,
             {"arguments": {"limit": 3}},
             "invalid_arguments",
             "limit",
@@ -1316,6 +1323,7 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
         "audio_with_document_extension_and_pattern",
         "speech_error",
         "image_too_large",
+        "oversized_video_line_window",
         "video_line_window",
         "missing_bom",
     ],
