@@ -244,9 +244,9 @@ class CronCatalog(ABC):
         ``headers`` are the request's header pairs with lowercase names and
         ``body`` its raw body of at most ``WEBHOOK_BODY_MAX_BYTES``. This returns
         ``accepted`` for a stored request, duplicate signed body or setup ping.
-        An unknown, inactive or
-        non-webhook job and a wrong secret are all ``refused``; ``unavailable``
-        means the request proved the secret but could not be stored.
+        An unknown, inactive or non-webhook job and a wrong secret are all
+        ``refused``. A new authenticated request that cannot be decoded returns
+        ``invalid_encoding``, a storage failure ``unavailable``.
         """
         await self.load_projection()
         return await self._webhooks.receive(job_id, headers, body)
