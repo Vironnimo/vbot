@@ -72,6 +72,16 @@ def _assert_store_untouched(sessions: FakeSessions) -> None:
             "make_current",
         ),
         ("session.get", {"agent_id": "builder", "session_id": "s1", "limit": 1}, "limit"),
+        (
+            "session.change_stats",
+            {"agent_id": "builder", "session_id": "s1", "include_files": 1},
+            "include_files",
+        ),
+        (
+            "session.change_stats",
+            {"agent_id": "builder", "session_id": "s1", "include_files": False, "cursor": "a"},
+            "cursor",
+        ),
         ("session.fork", {"agent_id": "builder", "session_id": "s1", "bogus": 1}, "bogus"),
         (
             "session.create_side_chat",
@@ -792,6 +802,41 @@ async def test_session_change_stats_and_rows_report_the_sessions_changed_lines(
         },
         "subagents": 2,
     }
+    folded = await rpc_result(
+        state,
+        "session.change_stats",
+        agent_id="coder",
+        session_id="work",
+        include_subagents=True,
+        include_files=False,
+    )
+    assert folded == {
+        "change_stats": {"files": 2, "added": 7, "removed": 1, "listed_files": 2},
+        "subagents": 2,
+    }
+
+
+@pytest.mark.asyncio
+async def test_session_change_stats_pages_by_exact_path_with_whole_session_totals(
+    tmp_path: Path,
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    session = state.runtime.chat_sessions.create("coder", session_id="work")
+    paths = [f"/repo/{i:03d}.py" for i in range(499)] + ["/repo/x ", "/repo/y.py"]
+    for start in range(0, len(paths), 200):
+        batch = paths[start : start + 200]
+        await session.start_run(f"run-{start}").record_change_stats_async(
+            {"files": len(batch), "added": 1, "removed": 0, "paths": batch}
+        )
+    params = {"agent_id": "coder", "session_id": "work"}
+    first = await rpc_result(state, "session.change_stats", **params)
+    assert first["next_cursor"] == "/repo/x "
+    second = await rpc_result(state, "session.change_stats", **params, cursor=first["next_cursor"])
+    assert "next_cursor" not in second
+    for page, expected in ((first, paths[:500]), (second, paths[500:])):
+        stats = page["change_stats"]
+        assert (stats["files"], stats["added"], stats["removed"]) == (501, 3, 0)
+        assert [row["path"] for row in stats["file_stats"]] == expected
 
 
 @pytest.mark.asyncio

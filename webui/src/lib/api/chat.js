@@ -277,7 +277,7 @@ export function getSession(agentId, sessionId, options = {}) {
 export function getSessionChangeStats(
   agentId,
   sessionId,
-  { includeSubAgents = false } = {},
+  { includeSubAgents = false, includeFiles = true, cursor = null } = {},
   options = {},
 ) {
   requireNonEmptyString(
@@ -296,6 +296,8 @@ export function getSessionChangeStats(
       agent_id: agentId,
       session_id: sessionId,
       ...(includeSubAgents ? { include_subagents: true } : {}),
+      ...(!includeFiles ? { include_files: false } : {}),
+      ...(cursor !== null ? { cursor } : {}),
     },
     options,
   );

@@ -4,7 +4,6 @@
 
   import {
     activitySections,
-    changedFilesCard,
     backgroundTasks,
   } from '$lib/chatTimelinePresentation.js';
   import { activeLocaleTag, t } from '$lib/i18n.js';
@@ -142,7 +141,7 @@
       : sections.finished.slice(0, FINISHED_PREVIEW),
   );
   $effect(() => {
-    onSessionStatsWanted(open);
+    onSessionStatsWanted(open, !collapsedCards.changes);
   });
 
   const panelId = $props.id();
@@ -444,7 +443,11 @@
 {/snippet}
 
 {#snippet changesBody()}
-  <ChangeStats stats={sessionStats} list placement="left" />
+  {#if sessionStats?.fileStats?.length}
+    <ChangeStats stats={sessionStats} list placement="left" />
+  {:else}
+    <span class="loading-delayed" role="status">{t('common.loading')}</span>
+  {/if}
 {/snippet}
 
 {#snippet tasksSummary()}
@@ -611,7 +614,9 @@
         'changes',
         t('chat.activity.overview.changes'),
         changesSummary,
-        changedFilesCard(sessionStats) ? changesBody : null,
+        sessionStats?.listedFiles || sessionStats?.fileStats?.length
+          ? changesBody
+          : null,
       )}
     {/if}
     {@render card(

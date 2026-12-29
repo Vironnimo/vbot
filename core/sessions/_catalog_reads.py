@@ -273,11 +273,18 @@ class _CatalogReads(_StoreTransactions):
         )
 
     def change_stats(
-        self, address: SessionAddress, merged: Sequence[SessionAddress] = ()
+        self,
+        address: SessionAddress,
+        merged: Sequence[SessionAddress] = (),
+        *,
+        include_files: bool = True,
+        cursor: str | None = None,
     ) -> JsonObject | None:
-        """Return the Session's change statistics with its changed files, or ``None``."""
+        """Read the Session's totals and optional file details in one snapshot."""
         return self._read(
-            lambda connection: _store_change_stats.session_change_stats(connection, address, merged)
+            lambda connection: _store_change_stats.session_change_stats(
+                connection, address, merged, include_files=include_files, cursor=cursor
+            )
         )
 
     def list_completion_activity(

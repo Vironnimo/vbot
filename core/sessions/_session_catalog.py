@@ -249,15 +249,21 @@ class _SessionCatalog:
         return self._store.summary(address, metadata_keys=metadata_keys, filters=filters)
 
     def change_stats(
-        self, address: SessionAddress, *, merged: Sequence[SessionAddress] = ()
+        self,
+        address: SessionAddress,
+        *,
+        merged: Sequence[SessionAddress] = (),
+        include_files: bool = True,
+        cursor: str | None = None,
     ) -> JsonObject | None:
-        """Return the lines the Session's own Runs changed, with its changed files.
+        """Return change totals across the Session's own Runs, or None if empty.
 
-        ``{files, added, removed, file_stats}`` or ``None`` when the Session
-        changed no file; see ``sessions.md`` -> Interfaces. The own Runs of the
-        live Sessions in *merged* (such as its Sub-Agents') count as its own.
+        Include a page of per-path counts by default, or just the number of
+        available paths with ``include_files=False``. Continue with the returned
+        ``next_cursor`` when present. Live Sessions in *merged* (such as
+        Sub-Agents) contribute their own Runs.
         """
-        return self._store.change_stats(address, merged)
+        return self._store.change_stats(address, merged, include_files=include_files, cursor=cursor)
 
     def list_completion_activity(
         self, scopes: Sequence[tuple[str | None, str]]

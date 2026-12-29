@@ -627,16 +627,16 @@ describe('ChatActivityPanel', () => {
   it('asks for the Session change stats while open and shows them', () => {
     const onSessionStatsWanted = vi.fn();
     mountPanel({ onSessionStatsWanted });
-    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(false);
+    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(false, true);
     unmount(mountedComponent);
 
     openPanel({ onSessionStatsWanted });
-    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(true);
+    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(true, true);
     // Until the first read answers, the panel claims neither changes nor none.
     expect(document.querySelector('[data-card="changes"]')).toBeNull();
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     flushSync();
-    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(false);
+    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(false, true);
   });
 
   it('sums up the Session, its usage and changes in cards above the tasks', () => {

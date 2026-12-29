@@ -609,6 +609,10 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
         ),
     },
     "session.list": {"compact": "Accessors can share Compaction Policy across rows."},
+    "session.change_stats": {
+        "include_files": "Accessors can omit per-file details while Changes is folded.",
+        "cursor": "Accessors can continue the file list when Changes is expanded.",
+    },
     "session.project_groups": {"compact": "Accessors can share Compaction Policy across rows."},
     **skills.RPC_ONLY_FIELDS,
 }

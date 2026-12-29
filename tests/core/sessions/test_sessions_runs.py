@@ -1091,7 +1091,8 @@ async def test_change_statistics_persist_while_running_and_sum_per_session(manag
         _changes(("/repo/a.py", 1, 1), ("/repo/c.py", 2, 0))
     )
     gone = SessionAddress(None, "helper", "gone")
-    assert manager.change_stats(session.address, merged=[helper.address, gone]) == {
+    merged = [helper.address, gone, helper.address, session.address]
+    assert manager.change_stats(session.address, merged=merged) == {
         "files": 4,
         "added": 13,
         "removed": 5,
@@ -1101,6 +1102,16 @@ async def test_change_statistics_persist_while_running_and_sum_per_session(manag
             {"path": "/repo/c.py", "added": 2, "removed": 0},
             {"path": "/repo/legacy.py", "added": None, "removed": None},
         ],
+    }
+
+    # A Run may have reported more changes than it named. Only named paths
+    # are available for expansion, even when the total spans many files.
+    await running.record_change_stats_async({"files": 6, "added": 3, "removed": 3, "paths": []})
+    assert manager.change_stats(session.address, merged=merged, include_files=False) == {
+        "files": 6,
+        "added": 13,
+        "removed": 5,
+        "listed_files": 4,
     }
 
 
