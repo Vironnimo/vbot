@@ -106,6 +106,18 @@ _HISTORY_CACHE_MESSAGES = 4096
 _HISTORY_CACHE_BYTES = 32 * 1024 * 1024
 
 
+def _notify_input_persisted(run: Run, request: _RunRequest) -> None:
+    if request.input_persisted_hook is not None:
+        try:
+            request.input_persisted_hook()
+        except Exception:
+            _LOGGER.warning(
+                "Input-persistence callback failed for run %s",
+                run.id,
+                exc_info=True,
+            )
+
+
 class RunExecution:
     """Execute one admitted Run, including recovery, fallback and terminal cleanup."""
 
@@ -296,6 +308,7 @@ class RunExecution:
         )
 
         context_commands: asyncio.Task[ChatMessage] | None = None
+        pending_input_id: str | None = None
         try:
             # The first Run of a Session runs its context commands while it persists its input.
             context_commands = await self._start_context_commands(context)
@@ -386,12 +399,12 @@ class RunExecution:
                             request.reply_surface,
                             messages=context.session_snapshot.active_messages,
                         )
-                        session.add_note_message(
-                            replace(
-                                ChatMessage.note(request.content),
-                                completion_receipts=receipts,
-                            )
+                        input_note = replace(
+                            ChatMessage.note(request.content),
+                            completion_receipts=receipts,
                         )
+                        session.add_note_message(input_note)
+                        pending_input_id = input_note.id
                         persisted_messages = session.take_deferred_notes()
                     elif request.input_already_persisted:
                         persisted_messages = session.take_deferred_notes()
@@ -468,14 +481,8 @@ class RunExecution:
                             run, USER_MESSAGE_EVENT, user_message, allow_after_cancel=True
                         )
                     if request.input_persisted_hook is not None:
-                        try:
-                            request.input_persisted_hook()
-                        except Exception:
-                            _LOGGER.warning(
-                                "Input-persistence callback failed for run %s",
-                                run.id,
-                                exc_info=True,
-                            )
+                        pending_input_id = None
+                        _notify_input_persisted(run, request)
             finally:
                 # Deferred notes left by a failed input append still persist, and
                 # an unrecorded Skill note carries its seen-Skill change along.
@@ -572,6 +579,14 @@ class RunExecution:
                 await asyncio.gather(context_commands, return_exceptions=True)
 
             register_run_end(self._dependencies, self._reflection_service, context)
+            if pending_input_id is not None and request.input_persisted_hook is not None:
+                # Stop can interrupt a successful write. Deferred Notes can also
+                # commit on retry, including in the run_end finalizer above.
+                async def confirm_internal_input(_status: RunStatus) -> None:
+                    if all(note.id != pending_input_id for note in session.take_deferred_notes()):
+                        _notify_input_persisted(run, request)
+
+                run.add_completion_finalizer(confirm_internal_input)
             await settle_before_cancelling(finish_run(self._dependencies, context))
 
     async def _close_plan(self, address: SessionAddress) -> None:
