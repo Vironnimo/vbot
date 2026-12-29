@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import random
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast, override
@@ -28,8 +29,11 @@ from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
+    ProviderContextOverflowError,
+    ProviderImageLimitError,
     ProviderPartialResponseError,
     ProviderRateLimitError,
+    ProviderRequestTooLargeError,
     ProviderTimeoutError,
     ProviderUsageLimitError,
 )
@@ -368,6 +372,9 @@ async def test_only_account_waits_for_reset_until_credentials_change(
     [
         ProviderError("context_length_exceeded", retryable=False),
         ProviderError("Previous response id does not exist", retryable=False),
+        ProviderContextOverflowError("Input exceeds the context window for this billing tier"),
+        ProviderImageLimitError(10, "Maximum of 10 images for this billing tier"),
+        ProviderRequestTooLargeError(detail="Request too large for this billing tier"),
         ProviderPartialResponseError("model not found"),
         ProviderPartialResponseError("insufficient credits"),
     ],
@@ -379,7 +386,7 @@ async def test_failure_no_route_can_fix_never_advances_the_fallback_chain(
     fallback = StubAdapter([{"content": "Should not be used", "tool_calls": None}])
     runtime = _fallback_runtime(tmp_path, primary, fallback)
 
-    with pytest.raises(ProviderError, match=str(failure)):
+    with pytest.raises(ProviderError, match=re.escape(str(failure))):
         await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
 
     run = last_run(runtime)
