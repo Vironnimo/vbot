@@ -90,6 +90,9 @@ export const sessionChangeStats = (changeStats) => {
     files,
     added,
     removed,
+    ...(isLineCount(changeStats.listed_files)
+      ? { listedFiles: changeStats.listed_files }
+      : {}),
     fileStats: fileStats.map(({ path, added, removed }) => ({
       path,
       added,
@@ -130,7 +133,7 @@ export const changeStatsParts = (stats) => {
 // names the count columns worth showing ('added', 'removed'): a kind no file
 // has is left out. `unlisted` counts changed files the statistics do not name.
 // Returns null when no file is named.
-export const changedFilesCard = (stats) => {
+export const changedFilesCard = (stats, { tree = false } = {}) => {
   const fileStats = Array.isArray(stats?.fileStats) ? stats.fileStats : [];
   if (fileStats.length === 0) {
     return null;
@@ -141,14 +144,37 @@ export const changedFilesCard = (stats) => {
   const groups = new Map();
   fileStats.forEach((entry, index) => {
     const { segments, separator } = splitPaths[index];
-    const directory = segments.slice(rootLength, -1).join(separator);
-    let group = groups.get(directory);
-    if (!group) {
-      group = { directory, added: 0, removed: 0, rows: [] };
-      groups.set(directory, group);
+    const folders = segments.slice(rootLength, -1);
+    // Session Changes rolls up each path into every ancestor, while a Run
+    // footer keeps one flat heading per directory.
+    const parts = tree && folders.length ? folders : [folders.join(separator)];
+    let siblings = groups;
+    let group;
+    for (const [depth, part] of parts.entries()) {
+      const directory = part || (folders.length ? separator : '');
+      group = siblings.get(directory);
+      if (!group) {
+        const path = !directory
+          ? ''
+          : segments
+              .slice(0, tree ? rootLength + depth + 1 : -1)
+              .join(separator) || separator;
+        group = {
+          path,
+          directory,
+          added: 0,
+          removed: 0,
+          files: 0,
+          rows: [],
+          children: new Map(),
+        };
+        siblings.set(directory, group);
+      }
+      group.files++;
+      group.added = sumOrUnknown(group.added, entry.added);
+      group.removed = sumOrUnknown(group.removed, entry.removed);
+      siblings = group.children;
     }
-    group.added = sumOrUnknown(group.added, entry.added);
-    group.removed = sumOrUnknown(group.removed, entry.removed);
     group.rows.push({
       path: entry.path,
       name: segments.at(-1),
@@ -170,14 +196,7 @@ export const changedFilesCard = (stats) => {
     countKinds: ['added', 'removed'].filter((kind) =>
       fileStats.some((entry) => entry[kind] > 0),
     ),
-    groups: [...groups.values()]
-      .sort((left, right) => compareText(left.directory, right.directory))
-      .map((group) => ({
-        ...group,
-        rows: group.rows.sort((left, right) =>
-          compareText(left.name, right.name),
-        ),
-      })),
+    groups: sortedFolders(groups),
     unlisted: Math.max(0, stats.files - fileStats.length),
     unlistedMinimum: Math.max(
       0,
@@ -185,6 +204,18 @@ export const changedFilesCard = (stats) => {
     ),
   };
 };
+
+function sortedFolders(groups) {
+  return [...groups.values()]
+    .sort((left, right) => compareText(left.directory, right.directory))
+    .map((group) => ({
+      ...group,
+      children: sortedFolders(group.children),
+      rows: group.rows.sort((left, right) =>
+        compareText(left.name, right.name),
+      ),
+    }));
+}
 
 function sumOrUnknown(sum, value) {
   return sum === null || value === null ? null : sum + value;
@@ -258,10 +289,9 @@ function splitPath(path) {
 // Number of leading directory segments every path shares; a file name never
 // counts as a shared directory.
 function sharedDirectoryLength(splitPaths) {
-  let length = Math.min(
-    ...splitPaths.map(({ segments }) => segments.length - 1),
-  );
+  let length = splitPaths[0].segments.length - 1;
   for (const { segments } of splitPaths.slice(1)) {
+    length = Math.min(length, segments.length - 1);
     let index = 0;
     while (
       index < length &&

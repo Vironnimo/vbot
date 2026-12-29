@@ -37,6 +37,7 @@ from core.sessions import (
     _store_archive_queries,
     _store_archive_restore,
     _store_catalog,
+    _store_change_stats,
     _store_context,
     _store_fts,
     _store_history,
@@ -471,6 +472,16 @@ def test_subagent_link_reads_probe_their_partial_indexes(history, project_id) ->
     assert "sessions_by_subagent_parent" in child_plan, child_plan
     assert "sessions_one_live_address" in busy_plan, busy_plan
     assert "sessions_one_live_address" in parent_plan, parent_plan
+
+
+def test_change_totals_resolve_the_whole_tree_with_bounded_indexed_reads(history) -> None:
+    address, _anchor, connection = history
+    recorder, statements = _recording(connection)
+    merged = [SessionAddress("project", "agent", str(index)) for index in range(32)]
+    _store_change_stats.session_change_stats(recorder, address, merged, include_files=False)
+    # Root, all descendants, then the totals.
+    assert len(statements) <= 3
+    _assert_indexed(connection, statements)
 
 
 def test_ephemeral_expiry_reads_its_partial_index(history) -> None:

@@ -627,16 +627,16 @@ describe('ChatActivityPanel', () => {
   it('asks for the Session change stats while open and shows them', () => {
     const onSessionStatsWanted = vi.fn();
     mountPanel({ onSessionStatsWanted });
-    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(false);
+    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(false, true);
     unmount(mountedComponent);
 
     openPanel({ onSessionStatsWanted });
-    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(true);
+    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(true, true);
     // Until the first read answers, the panel claims neither changes nor none.
     expect(document.querySelector('[data-card="changes"]')).toBeNull();
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     flushSync();
-    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(false);
+    expect(onSessionStatsWanted).toHaveBeenLastCalledWith(false, true);
   });
 
   it('sums up the Session, its usage and changes in cards above the tasks', () => {
@@ -832,6 +832,8 @@ describe('ChatActivityPanel', () => {
   );
 
   it('keeps every Session Sub-Agent across History windows and follows reused Sessions once', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-03T10:00:30Z'));
     const tool = subAgentTask({
       id: 'old',
       agentId: 'helper@other',
@@ -852,6 +854,9 @@ describe('ChatActivityPanel', () => {
           session_id: 'session-old',
           parent_id: null,
           status: 'idle',
+          last_run_status: 'failed',
+          last_run_id: 'failed-run',
+          duration_ms: 24000,
         },
         {
           id: 'sub-active',
@@ -860,9 +865,15 @@ describe('ChatActivityPanel', () => {
           session_id: 'session-active',
           parent_id: null,
           status: 'working',
+          started_at: '2026-11-03T10:00:00Z',
+          run_id: 'active-run',
+          tool_name: 'read',
         },
       ],
-      subAgentStatuses: { 'session:helper@other::session-old': 'failed' },
+      subAgentStatuses: { 'sessionRun:worker::session-active': 'active-run' },
+      subAgentWork: {
+        'sub-active': { runId: 'active-run', model: 'test/worker' },
+      },
       onNavigateToSubAgent,
       onCancelSubAgent,
       onSubAgentWorkWanted,
@@ -874,6 +885,31 @@ describe('ChatActivityPanel', () => {
     expect(
       rowContaining('Old task').querySelector('[data-status="failed"]'),
     ).not.toBeNull();
+
+    expect(rowContaining('Old task').textContent).toContain('24s');
+    const active = rowContaining('Active task');
+    expect(active.textContent).toContain('30s');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+    active.querySelector('.chat-activity__task-link').focus();
+    const details = tooltipRows();
+    expect(details).toContainEqual([t('chat.details.model'), 'test/worker']);
+    expect(details).toContainEqual([t('chat.details.latestTool'), 'read']);
+    // The live cache is bounded. The row and open tooltip still have the
+    // same Run in the refreshed Session tree when older entries age out.
+    props.subAgentStatuses = {};
+    props.subAgentTree = props.subAgentTree.map((entry) => ({ ...entry }));
+    flushSync();
+    expect(tooltipRows()).toEqual(details);
+    await vi.advanceTimersByTimeAsync(1000);
+    flushSync();
+    expect(active.textContent).toContain('31s');
+    props.subAgentStatuses = {
+      'session:worker::session-active': 'running',
+      'sessionRun:worker::session-active': 'successor',
+    };
+    flushSync();
+    expect(tooltipRows()).toEqual([[t('chat.details.agent'), 'worker']]);
+    expect(active.querySelector('.chat-activity__task-time')).toBeNull();
 
     // Paging the spawn into view does not duplicate or resurrect its initial Run.
     props.timelineItems = [runItem([tool])];

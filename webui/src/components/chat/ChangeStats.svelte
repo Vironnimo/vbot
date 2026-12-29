@@ -11,6 +11,8 @@
   import { t } from '$lib/i18n.js';
   import { floatingHoverCard, tooltip } from '$lib/tooltip.js';
 
+  import { SvelteSet } from 'svelte/reactivity';
+  import Button from '../ui/Button.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
 
   let {
@@ -21,7 +23,13 @@
   } = $props();
 
   let parts = $derived(changeStatsParts(stats));
-  let card = $derived(changedFilesCard(stats));
+  let hasFiles = $derived(Boolean(stats?.fileStats?.length));
+  let card = $derived(changedFilesCard(stats, { tree: list }));
+  const expanded = new SvelteSet();
+  function toggleFolder(path) {
+    if (expanded.has(path)) expanded.delete(path);
+    else expanded.add(path);
+  }
   // The file list renders on the first hover, focus or press: a long timeline
   // holds many summaries whose cards are never opened.
   let activated = $state(false);
@@ -60,6 +68,113 @@
         class:changed-files-card__count--zero={quiet || line[kind] === 0}
         >{kind === 'added' ? '+' : '-'}{line[kind]}</span
       >
+    {/if}
+  {/each}
+{/snippet}
+
+{#snippet folders(groups, depth)}
+  {#each groups as group (group.directory)}
+    {@const open = !list || !group.directory || expanded.has(group.path)}
+    {#if group.directory}
+      {#if list}
+        <li
+          class="changed-files-card__branch"
+          style:--depth={Math.min(depth, 5)}
+        >
+          <Button
+            variant="tertiary"
+            class="changed-files-card__toggle"
+            aria-expanded={open}
+            onClick={() => toggleFolder(group.path)}
+            tooltip={{ text: group.path, mono: true, placement }}
+          >
+            <span class="changed-files-card__folder">
+              <svg
+                class="changed-files-card__chevron"
+                viewBox="0 0 16 16"
+                width="12"
+                height="12"
+                aria-hidden="true"
+              >
+                <path
+                  d="m6 4 4 4-4 4"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span class="changed-files-card__directory"
+                ><bdi>{group.directory}</bdi></span
+              >
+              <span class="changed-files-card__folder-files"
+                >{folderFilesLabel(group.files)}</span
+              >
+            </span>
+            {@render counts(group, true)}
+          </Button>
+        </li>
+      {:else}
+        <li class="changed-files-card__group">
+          <span class="changed-files-card__folder">
+            <svg
+              class="changed-files-card__folder-icon"
+              viewBox="0 0 16 16"
+              width="13"
+              height="13"
+              aria-hidden="true"
+            >
+              <path
+                d="M1.75 3.5h4.1l1.5 1.6h6.9v7.4H1.75z"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <!-- Long folders lose their start, keeping the nearest
+                 folder names visible. -->
+            <span class="changed-files-card__directory"
+              ><bdi>{group.directory}</bdi></span
+            >
+            <span class="changed-files-card__folder-files"
+              >{folderFilesLabel(group.files)}</span
+            >
+          </span>
+          {@render counts(group, true)}
+          <span></span>
+        </li>
+      {/if}
+    {/if}
+    {#if open}
+      {#each group.rows as row (row.path)}
+        <li
+          class="changed-files-card__row"
+          class:changed-files-card__row--nested={group.directory}
+          style:--depth={Math.min(depth + (group.directory ? 1 : 0), 5)}
+        >
+          <span
+            class="changed-files-card__name"
+            use:tooltip={{
+              text: row.path,
+              mono: true,
+              placement: list ? placement : 'right',
+              whenTruncated: true,
+            }}>{row.name}</span
+          >
+          {@render counts(row, false)}
+          <CopyButton
+            text={row.path}
+            class="changed-files-card__copy"
+            label={t('chat.changedFiles.copyPath', { name: row.name })}
+            copiedLabel={t('chat.changedFiles.pathCopied')}
+          />
+        </li>
+      {/each}
+      {#if group.children.length}
+        {@render folders(group.children, depth + 1)}
+      {/if}
     {/if}
   {/each}
 {/snippet}
@@ -105,62 +220,7 @@
     class="changed-files-card__list"
     style:grid-template-columns={listColumns(card.countKinds)}
   >
-    {#each card.groups as group (group.directory)}
-      {#if group.directory}
-        <li class="changed-files-card__group">
-          <span class="changed-files-card__folder">
-            <svg
-              class="changed-files-card__folder-icon"
-              viewBox="0 0 16 16"
-              width="13"
-              height="13"
-              aria-hidden="true"
-            >
-              <path
-                d="M1.75 3.5h4.1l1.5 1.6h6.9v7.4H1.75z"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.3"
-                stroke-linejoin="round"
-              />
-            </svg>
-            <!-- Long folders lose their start, keeping the nearest
-                 folder names visible. -->
-            <span class="changed-files-card__directory"
-              ><bdi>{group.directory}</bdi></span
-            >
-            <span class="changed-files-card__folder-files"
-              >{folderFilesLabel(group.rows.length)}</span
-            >
-          </span>
-          {@render counts(group, true)}
-          <span></span>
-        </li>
-      {/if}
-      {#each group.rows as row (row.path)}
-        <li
-          class="changed-files-card__row"
-          class:changed-files-card__row--nested={group.directory}
-        >
-          <span
-            class="changed-files-card__name"
-            use:tooltip={{
-              text: row.path,
-              mono: true,
-              placement: list ? placement : 'right',
-              whenTruncated: true,
-            }}>{row.name}</span
-          >
-          {@render counts(row, false)}
-          <CopyButton
-            text={row.path}
-            class="changed-files-card__copy"
-            label={t('chat.changedFiles.copyPath', { name: row.name })}
-            copiedLabel={t('chat.changedFiles.pathCopied')}
-          />
-        </li>
-      {/each}
-    {/each}
+    {@render folders(card.groups, 0)}
   </ul>
   {#if card.unlisted > 0}
     <p class="changed-files-card__unlisted">
@@ -184,8 +244,8 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_static_element_interactions -->
   <span
     class="change-stats {className}"
-    class:change-stats--has-card={card}
-    tabindex={card ? 0 : undefined}
+    class:change-stats--has-card={hasFiles}
+    tabindex={hasFiles ? 0 : undefined}
     onpointerenter={activate}
     onpointerdown={activate}
     onfocusin={activate}
@@ -197,7 +257,7 @@
         >{part.text}</span
       >
     {/each}
-    {#if card}
+    {#if hasFiles}
       <div
         class="floating-card changed-files-card"
         use:floatingHoverCard={{ placement, openOnPress: true }}
@@ -306,14 +366,54 @@
     margin: 4px 0 0;
   }
 
-  .changed-files-list .changed-files-card__group,
   .changed-files-list .changed-files-card__row {
     min-height: 24px;
-    padding-left: 4px;
+    column-gap: 6px;
+    padding-left: calc(4px + var(--depth) * 10px);
   }
 
-  .changed-files-list .changed-files-card__row--nested {
-    padding-left: 23px;
+  .changed-files-card__branch {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+
+  .changed-files-card__branch :global(.changed-files-card__toggle) {
+    display: flex;
+    width: 100%;
+    min-height: 28px;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px 3px calc(2px + var(--depth) * 10px);
+    border: 0;
+    color: var(--text-med);
+    font: inherit;
+    text-align: left;
+  }
+
+  .changed-files-card__branch .changed-files-card__folder {
+    flex: 1;
+    gap: 4px;
+  }
+
+  .changed-files-card__branch .changed-files-card__directory {
+    color: var(--text-hi);
+    direction: ltr;
+  }
+
+  .changed-files-card__chevron {
+    flex: none;
+    color: var(--text-lo);
+  }
+
+  :global(.changed-files-card__toggle[aria-expanded='true'])
+    .changed-files-card__chevron {
+    transform: rotate(90deg);
+  }
+
+  @media (max-width: 640px) {
+    .changed-files-card__branch :global(.changed-files-card__toggle) {
+      min-height: 40px;
+    }
   }
 
   .changed-files-card__header {

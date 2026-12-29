@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   backgroundTasks,
+  backgroundTaskTimeLabel,
   isSubAgentSendTool,
   isSubAgentSpawnTool,
   resolveSubAgentCancelPlan,
@@ -375,10 +376,12 @@ describe('Sub-Agent rows', () => {
         workRunning: true,
         runningCommands: running.sub_child,
         lastToolName: '',
-        timeLabel: t('chat.subAgentCommandsRunning'),
       }),
     );
 
+    expect(backgroundTaskTimeLabel(task(running), {})).toBe(
+      t('chat.subAgentCommandsRunning'),
+    );
     const ended = { status: 'stopped', stillRunning: false };
     const settled = live({
       'session-child': { cmd_dev: ended, cmd_test: ended },

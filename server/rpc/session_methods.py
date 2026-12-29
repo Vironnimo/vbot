@@ -74,6 +74,7 @@ from server.rpc.event_bridge import (
 from server.rpc.validation import (
     _optional_agent_overrides,
     _optional_bool,
+    _optional_string,
     _reject_unsupported,
     _required_session_address,
     _required_string,
@@ -300,16 +301,21 @@ async def _get_session(state: Any, params: JsonObject) -> JsonObject:
 
 
 async def _session_change_stats(state: Any, params: JsonObject) -> JsonObject:
-    """Return the lines one live Session's own Runs changed, with its changed files.
+    """Return a live Session's change totals and optional per-file counts.
 
-    ``change_stats`` is ``{files, added, removed, file_stats}`` or ``None``
-    when the Session changed no file; ``session.list`` rows carry the totals.
+    ``change_stats`` is null when the Session changed no file. Otherwise
+    ``include_files: false`` returns ``listed_files`` in place of ``file_stats``.
+    An incomplete file page supplies ``next_cursor`` beside ``change_stats``.
     With ``include_subagents``, the Runs of its Sub-Agents at every depth count
     as its own and ``subagents`` names how many Sub-Agent Sessions were merged.
     """
     _reject_unsupported(params, rpc_request_fields("session.change_stats"), "session.change_stats")
     address = _required_session_address(params)
     include_subagents = _optional_bool(params, "include_subagents", default=False)
+    include_files = _optional_bool(params, "include_files", default=True)
+    cursor = _optional_string(params, "cursor")
+    if cursor is not None and not include_files:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.cursor requires file details")
     chat_sessions = state.runtime.chat_sessions
 
     def read() -> JsonObject:
@@ -318,7 +324,12 @@ async def _session_change_stats(state: Any, params: JsonObject) -> JsonObject:
             if include_subagents
             else []
         )
-        result: JsonObject = {"change_stats": chat_sessions.change_stats(address, merged=merged)}
+        stats = chat_sessions.change_stats(
+            address, merged=merged, include_files=include_files, cursor=cursor
+        )
+        result: JsonObject = {"change_stats": stats}
+        if stats and "next_cursor" in stats:
+            result["next_cursor"] = stats.pop("next_cursor")
         if include_subagents:
             result["subagents"] = len(merged)
         return result

@@ -250,7 +250,7 @@ export const subAgentToolStatusLabel = (
   );
 };
 
-function subAgentRuntimeLabel(dotStatus, startedAt, durationMs, nowMs) {
+export function subAgentRuntimeLabel(dotStatus, startedAt, durationMs, nowMs) {
   if (dotStatus === 'cancelled') {
     const duration = formatDurationMs(durationMs);
     return [t('chat.toolCancelled'), duration].filter(Boolean).join(' · ');
@@ -269,34 +269,34 @@ function subAgentRuntimeLabel(dotStatus, startedAt, durationMs, nowMs) {
   return formatDurationMs(durationMs);
 }
 
-// A Session task remains addressable when its creating Tool call is outside
-// the loaded History page or a Run's child window. Its current Session state
-// is seeded from the tree and enriched by live events and exact inspection.
-export function subAgentSessionPresentation(
-  entry,
-  statuses = {},
-  nowMs = Date.now(),
-) {
+// The Session tree owns its rows even after a live cache entry ages out.
+// Live details can overlay the snapshot only for the same selected Run.
+export function subAgentSessionPresentation(entry, statuses = {}) {
   const key = `${entry.agent_id}::${entry.session_id}`;
-  const status = trimmedString(statuses[`session:${key}`]);
+  const treeRun = entry.run_id || entry.last_run_id || '';
+  const selected = statuses[`sessionRun:${key}`];
+  const sameRun = selected == null || selected === treeRun;
+  const liveStatus = trimmedString(statuses[`session:${key}`]);
   const dotStatus =
-    subAgentStatusToDotStatus(status) ||
+    subAgentStatusToDotStatus(liveStatus) ||
     (entry.status === 'working' || entry.status === 'queued'
       ? 'running'
-      : 'idle');
-  const startedAt = trimmedString(statuses[`sessionStarted:${key}`]);
-  const duration = statuses[`sessionDuration:${key}`];
-  const durationMs =
-    Number.isFinite(duration) && duration >= 0 ? duration : null;
+      : subAgentStatusToDotStatus(entry.last_run_status) || 'idle');
+  const startedAt =
+    trimmedString(statuses[`sessionStarted:${key}`]) ||
+    (sameRun ? trimmedString(entry.started_at) : '');
+  const duration =
+    statuses[`sessionDuration:${key}`] ?? (sameRun ? entry.duration_ms : null);
   return {
     dotStatus,
     startedAt,
-    durationMs,
+    durationMs: Number.isFinite(duration) && duration >= 0 ? duration : null,
     lastToolName:
       dotStatus === 'running'
-        ? trimmedString(statuses[`sessionTool:${key}`])
+        ? trimmedString(
+            statuses[`sessionTool:${key}`] ?? (sameRun ? entry.tool_name : ''),
+          )
         : '',
-    timeLabel: subAgentRuntimeLabel(dotStatus, startedAt, durationMs, nowMs),
   };
 }
 
@@ -339,7 +339,7 @@ export const subAgentSessionStatusDetails = (
   remainingWork = [],
 ) =>
   subAgentExecutionDetails(
-    subAgentSessionPresentation(entry, statuses, nowMs),
+    subAgentSessionPresentation(entry, statuses),
     nowMs,
     remainingWork,
   );

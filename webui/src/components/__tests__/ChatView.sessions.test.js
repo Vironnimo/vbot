@@ -311,6 +311,92 @@ describe('ChatView Sessions', () => {
       expect(rpcCalls('session.change_stats')).toHaveLength(2);
     });
 
+    it('reads only totals while Changes is folded and keeps expanded folders across complete page reads', async () => {
+      const key = 'vbot.chat.sessionInfo.collapsedCards';
+      localStorage.setItem(key, JSON.stringify({ changes: true }));
+      const props = reactiveProps({ sessionsRefreshToken: 0 });
+      const fallback = createChatRpcMock();
+      let added = 7;
+      const totals = () => ({ files: 3, added, removed: 2 });
+      const cursor = '/repo/src/a ';
+      const last = Promise.withResolvers();
+      const tail = () => ({
+        change_stats: {
+          ...totals(),
+          file_stats: [
+            { path: '/repo/src/nested/file.txt', added: added - 3, removed: 1 },
+          ],
+        },
+      });
+      rpcMock.mockImplementation(async (method, params) => {
+        if (method !== 'session.change_stats') return fallback(method, params);
+        if (params.include_files === false)
+          return { change_stats: { ...totals(), listed_files: 3 } };
+        if (params.cursor) {
+          // During the refresh the Run changes between pages. Only a
+          // consistent second read may replace the open folder's counts.
+          if (added === 10) added = 11;
+          return added === 7 ? last.promise : tail();
+        }
+        return {
+          change_stats: {
+            ...totals(),
+            file_stats: [
+              { path: '/repo/root.txt', added: 2, removed: 0 },
+              { path: cursor, added: 1, removed: 1 },
+            ],
+          },
+          next_cursor: cursor,
+        };
+      });
+      try {
+        await chat.mountChat(props);
+        document.querySelector('.chat-header__info-toggle').click();
+        const changes = () => document.querySelector('[data-card="changes"]');
+        await waitForCondition(() => changes()?.textContent.includes('+7'));
+        expect(rpcCalls('session.change_stats')[0].include_files).toBe(false);
+        changes().querySelector('button').click();
+        await waitForCondition(
+          () => rpcCalls('session.change_stats').length === 3,
+        );
+        expect(rpcCalls('session.change_stats')[2].cursor).toBe(cursor);
+        expect(rpcCalls('subagent.tree')).toHaveLength(1);
+        expect(changes().querySelector('.changed-files-card__name')).toBeNull();
+        last.resolve(tail());
+        const folders = () =>
+          changes().querySelectorAll('.changed-files-card__toggle');
+        await waitForCondition(() => folders().length === 1);
+        expect(folders()[0].textContent).toContain('+5');
+        expect(folders()[0].textContent).toContain('-2');
+        expect(folders()[0].textContent).toContain(
+          t('chat.changedFiles.folderFilesMany', { count: 2 }),
+        );
+        expect(
+          changes().querySelectorAll('.changed-files-card__copy'),
+        ).toHaveLength(1);
+        folders()[0].click();
+        flushSync();
+        folders()[1].click();
+        flushSync();
+        expect(changes().textContent).toContain('file.txt');
+        added = 10;
+        props.sessionsRefreshToken = 1;
+        await waitForCondition(() => folders()[0].textContent.includes('+9'));
+        expect(
+          changes().querySelector('.chat-activity__card-summary').textContent,
+        ).toContain('+11');
+        expect(folders()[1].getAttribute('aria-expanded')).toBe('true');
+        expect(
+          changes().querySelectorAll('.changed-files-card__copy'),
+        ).toHaveLength(3);
+        folders()[0].click();
+        flushSync();
+        expect(changes().textContent).not.toContain('file.txt');
+      } finally {
+        localStorage.removeItem(key);
+      }
+    });
+
     it.each([0, 1])(
       'retries only failed changes with %i Sub-Agents and distinguishes confirmed empty results',
       async (subagents) => {

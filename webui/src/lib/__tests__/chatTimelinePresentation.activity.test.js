@@ -5,6 +5,7 @@ import {
   backgroundCommandStatusDetails,
   backgroundCommandToolStatusLabel,
   backgroundTasks,
+  backgroundTaskTimeLabel,
   changeStatsLabel,
   changeStatsParts,
   changedFilesCard,
@@ -1190,8 +1191,6 @@ describe('background command rows', () => {
       {},
       { cmd_one: state('running') },
       { cmd_one: state('stopped') },
-      {},
-      nowMs,
     );
 
     expect(tasks).toEqual([
@@ -1200,9 +1199,11 @@ describe('background command rows', () => {
         kind: 'command',
         commandId: 'cmd_one',
         dotStatus: 'cancelled',
-        timeLabel: t('chat.toolCancelled'),
       }),
     ]);
+    expect(backgroundTaskTimeLabel(tasks[0], {}, nowMs)).toBe(
+      t('chat.toolCancelled'),
+    );
   });
 });
 

@@ -16,7 +16,7 @@ from core.sessions._types import (
 # Session keys per change-totals statement, far below SQLite's variable limit.
 _CHANGE_TOTALS_BATCH_SIZE = 500
 
-# Changed files listed by one Session's change statistics, in path order.
+# Changed files per page of a Session's change statistics, in path order.
 MAX_SESSION_CHANGE_PATHS = 500
 
 
@@ -64,23 +64,35 @@ def session_change_stats(
     connection: sqlite3.Connection,
     address: SessionAddress,
     merged: Sequence[SessionAddress] = (),
+    *,
+    include_files: bool = True,
+    cursor: str | None = None,
 ) -> JsonObject | None:
     """Return one Session's change statistics with its changed files, or ``None``.
 
     Adds to ``change_totals`` the ``file_stats`` of up to
     ``MAX_SESSION_CHANGE_PATHS`` files in path order, each with its lines summed
     over the Runs; a count is ``None`` when a Run recorded the file without one.
+    Continue after the exact path in ``cursor``, keeping totals across all pages.
+    Without files, report how many distinct paths are available instead.
     The own Runs of the live Sessions in *merged* count as the Session's own;
     absent ones are skipped. Paths are absolute, so a file several of them
     changed counts once.
     """
-    keys = [int(_store_values._require_live(connection, address)["session_key"])]
-    for other in merged:
-        row = _store_values._find_live(connection, other)
-        if row is not None:
-            keys.append(int(row["session_key"]))
+    root = _store_values._require_live(connection, address, columns="s.session_key")
+    keys = [int(root["session_key"])]
+    if merged:
+        # Resolve all descendants through the live address index in one read.
+        # Their metadata can be large and only the immutable keys are needed.
+        descendants = connection.execute(
+            "SELECT session_key FROM sessions WHERE state = 'live' "
+            "AND (project_id, agent_id, session_id) IN "
+            "(SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?))",
+            (json.dumps([_store_values._scope(other) for other in merged]),),
+        )
+        keys.extend(int(row["session_key"]) for row in descendants)
     # One bound JSON array keeps any tree size below SQLite's variable limit.
-    selected = json.dumps(list(dict.fromkeys(keys)))
+    selected = _store_values._key_list(list(dict.fromkeys(keys)))
     in_tree = "r.session_key IN (SELECT value FROM json_each(?)) AND r.inherited = 0"
     totals_row = connection.execute(
         "SELECT MAX(r.changed_files) AS most_files, SUM(r.lines_added) AS added, "
@@ -90,26 +102,34 @@ def session_change_stats(
         f"FROM runs AS r WHERE {in_tree} AND r.changed_files IS NOT NULL",
         (selected, selected),
     ).fetchone()
-    files = max(int(totals_row["most_files"] or 0), int(totals_row["listed"] or 0))
+    listed = int(totals_row["listed"])
+    files = max(int(totals_row["most_files"] or 0), listed)
     if not files:
         return None
+    result: JsonObject = {
+        "files": files,
+        "added": int(totals_row["added"] or 0),
+        "removed": int(totals_row["removed"] or 0),
+    }
+    if not include_files:
+        result["listed_files"] = listed
+        return result
     rows = connection.execute(
         "SELECT p.path, SUM(p.lines_added) AS added, SUM(p.lines_removed) AS removed, "
         "COUNT(*) = COUNT(p.lines_added) AND COUNT(*) = COUNT(p.lines_removed) AS known "
         "FROM runs AS r JOIN run_change_paths AS p ON p.run_key = r.run_key "
-        f"WHERE {in_tree} GROUP BY p.path ORDER BY p.path LIMIT ?",
-        (selected, MAX_SESSION_CHANGE_PATHS),
+        f"WHERE {in_tree} AND (? IS NULL OR p.path > ?) GROUP BY p.path ORDER BY p.path LIMIT ?",
+        (selected, cursor, cursor, MAX_SESSION_CHANGE_PATHS + 1),
     ).fetchall()
-    return {
-        "files": files,
-        "added": int(totals_row["added"] or 0),
-        "removed": int(totals_row["removed"] or 0),
-        "file_stats": [
-            {
-                "path": str(row["path"]),
-                "added": int(row["added"]) if row["known"] else None,
-                "removed": int(row["removed"]) if row["known"] else None,
-            }
-            for row in rows
-        ],
-    }
+    if len(rows) > MAX_SESSION_CHANGE_PATHS:
+        rows.pop()
+        result["next_cursor"] = rows[-1]["path"]
+    result["file_stats"] = [
+        {
+            "path": str(row["path"]),
+            "added": int(row["added"]) if row["known"] else None,
+            "removed": int(row["removed"]) if row["known"] else None,
+        }
+        for row in rows
+    ]
+    return result

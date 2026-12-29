@@ -282,11 +282,17 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
       }),
     getSession: (agentId, sessionId) =>
       call('session.get', { agent_id: agentId, session_id: sessionId }),
-    getSessionChangeStats: (agentId, sessionId, { includeSubAgents } = {}) =>
+    getSessionChangeStats: (
+      agentId,
+      sessionId,
+      { includeSubAgents, includeFiles, cursor } = {},
+    ) =>
       call('session.change_stats', {
         agent_id: agentId,
         session_id: sessionId,
         ...(includeSubAgents ? { include_subagents: true } : {}),
+        ...(includeFiles === false ? { include_files: false } : {}),
+        ...(cursor != null ? { cursor } : {}),
       }),
     getSubAgentTree: (agentId, sessionId) =>
       call('subagent.tree', { agent_id: agentId, session_id: sessionId }),

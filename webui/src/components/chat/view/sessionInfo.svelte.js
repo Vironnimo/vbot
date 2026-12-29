@@ -2,10 +2,7 @@ import { untrack } from 'svelte';
 
 import { isRunActive } from '$lib/chatState.js';
 import { applySessionCompletionActivity } from '$lib/chatState/sessionState.js';
-import {
-  runChangeStats,
-  sessionChangeStats,
-} from '$lib/chatTimelinePresentation.js';
+import { sessionChangeStats } from '$lib/chatTimelinePresentation.js';
 import { sessionDisplayName } from '$lib/sessionListView.js';
 
 // Live progress reads again at most this often; opening the panel, another
@@ -43,6 +40,8 @@ export function createSessionInfo(context) {
   let stats = $state.raw(undefined);
   let retryStats = $state.raw(null);
   let statsRequest = 0;
+  let statsJob = null;
+  let filesWanted = false;
   let summary = $state.raw(null);
   let row = $state.raw(null);
   let usage = $state.raw(null);
@@ -67,13 +66,14 @@ export function createSessionInfo(context) {
     // Closed, the panel does not follow the streaming timeline at all.
     const base = open ? `${displayKey}::${context.sessionsRefreshToken}` : '';
     const live = open
-      ? `${runRevision}::${usageRevision}::${statusesRevision(context.subAgentStatuses)}`
+      ? `${runRevision}::${usageRevision}::${context.subAgentActivityRevision}`
       : '';
     const running = open && isRunActive(context.target.activeSessionState);
     untrack(() => {
       if (displayKey !== infoSessionKey) {
         infoSessionKey = displayKey;
         statsRequest += 1;
+        statsJob = null;
         stats = undefined;
         retryStats = null;
         summary = null;
@@ -115,6 +115,7 @@ export function createSessionInfo(context) {
     clearTimeout(timer);
     timer = null;
     pending = null;
+    statsRequest += 1;
   });
 
   function pump() {
@@ -148,32 +149,59 @@ export function createSessionInfo(context) {
     });
   }
 
-  // A retry reads only changes, even while usage is still loading. A full
-  // refresh can overtake that retry, so only the latest request may publish.
+  // Expansion and retry read only Changes, independent of a slower Usage
+  // read. Never publish partial folder sums or pages from an older read.
   async function readStats(job) {
+    statsJob = job;
     const request = ++statsRequest;
     const current = () =>
-      request === statsRequest && job.sessionKey === infoSessionKey;
+      wanted && request === statsRequest && job.sessionKey === infoSessionKey;
     retryStats = null;
-    let result;
-    try {
-      result = await context.chatController.getSessionChangeStats(
+    const page = (cursor = null) =>
+      context.chatController.getSessionChangeStats(
         job.agentAddress,
         job.sessionId,
         {
           includeSubAgents: true,
+          includeFiles: filesWanted,
+          cursor,
         },
       );
+    try {
+      // A Run can change the totals between pages. Restart once before
+      // offering a retry, without replacing the displayed tree meanwhile.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let result = await page();
+        if (!current()) return;
+        if (result?.change_stats === null) {
+          stats = null;
+          return;
+        }
+        const value = sessionChangeStats(result?.change_stats);
+        if (!value) break;
+        let cursor = result.next_cursor;
+        while (cursor) {
+          if (!filesWanted) return;
+          result = await page(cursor);
+          if (!current()) return;
+          const next = sessionChangeStats(result?.change_stats);
+          if (
+            !next ||
+            !sameTotals(value, next) ||
+            cursor === result.next_cursor
+          )
+            break;
+          value.fileStats.push(...next.fileStats);
+          cursor = result.next_cursor;
+        }
+        if (cursor) continue;
+        if (!sameChanges(stats, value)) stats = value;
+        return;
+      }
     } catch {
-      // Treat a failed read and a missing result alike. Only an explicit
-      // change_stats: null from the server confirms no changes.
+      // A missing or failed read is distinct from confirmed empty changes.
     }
     if (!current()) return;
-    const value = sessionChangeStats(result?.change_stats);
-    if (value || result?.change_stats === null) {
-      stats = value;
-      return;
-    }
     stats = undefined;
     retryStats = () => {
       if (wanted && current()) void readStats(job);
@@ -250,10 +278,40 @@ export function createSessionInfo(context) {
     get subAgents() {
       return subAgents;
     },
-    setWanted(value) {
+    setWanted(value, expanded) {
+      const loadFiles =
+        value && untrack(() => wanted) && expanded && !filesWanted;
+      filesWanted = expanded;
       wanted = Boolean(value);
+      if (loadFiles && statsJob) void readStats(statsJob);
     },
   };
+}
+
+function sameTotals(left, right) {
+  return (
+    left.files === right.files &&
+    left.added === right.added &&
+    left.removed === right.removed
+  );
+}
+
+// Keep the existing folder projection when only usage or task activity changed.
+function sameChanges(left, right) {
+  return (
+    left &&
+    sameTotals(left, right) &&
+    left.listedFiles === right.listedFiles &&
+    left.fileStats.length === right.fileStats.length &&
+    left.fileStats.every((file, index) => {
+      const next = right.fileStats[index];
+      return (
+        file.path === next.path &&
+        file.added === next.added &&
+        file.removed === next.removed
+      );
+    })
+  );
 }
 
 // Changes whenever a loaded Run's own statistics change: live while it runs,
@@ -262,7 +320,7 @@ function runStatsRevision(items) {
   return (items ?? [])
     .filter((item) => item?.type === 'assistant_run')
     .map((item) => {
-      const stats = runChangeStats(item);
+      const stats = item.changeStats;
       return stats ? `${stats.files}:${stats.added}:${stats.removed}` : '-';
     })
     .join('|');
@@ -271,20 +329,4 @@ function runStatsRevision(items) {
 // Changes with every model request the Session's own turns report.
 function sessionUsageRevision(sessionUsage) {
   return `${sessionUsage?.input_tokens ?? 0}:${sessionUsage?.output_tokens ?? 0}`;
-}
-
-// The Sub-Agent status cache is replaced whenever a Sub-Agent's state changes;
-// each new cache counts as progress.
-const statusRevisions = new WeakMap();
-let nextStatusRevision = 0;
-function statusesRevision(statuses) {
-  if (!statuses || typeof statuses !== 'object') {
-    return 0;
-  }
-  let revision = statusRevisions.get(statuses);
-  if (revision === undefined) {
-    revision = ++nextStatusRevision;
-    statusRevisions.set(statuses, revision);
-  }
-  return revision;
 }

@@ -4,7 +4,6 @@
 
   import {
     activitySections,
-    changedFilesCard,
     backgroundTasks,
   } from '$lib/chatTimelinePresentation.js';
   import { activeLocaleTag, t } from '$lib/i18n.js';
@@ -113,9 +112,17 @@
       backgroundCommandStatuses,
       commandStatuses,
       subAgentCommands,
-      nowMs,
       subAgentTree,
     ),
+  );
+  // Index nested children once per tree, shared by every visible row.
+  let subAgentChildren = $derived(
+    (subAgentTree ?? []).reduce((children, entry) => {
+      if (entry?.parent_id && entry.id) {
+        (children[entry.parent_id] ??= []).push(entry);
+      }
+      return children;
+    }, Object.create(null)),
   );
   // Running work first, then finished work; each entry names its kind.
   let sections = $derived(activitySections(tasks, reflectionTasks));
@@ -134,7 +141,7 @@
       : sections.finished.slice(0, FINISHED_PREVIEW),
   );
   $effect(() => {
-    onSessionStatsWanted(open);
+    onSessionStatsWanted(open, !collapsedCards.changes);
   });
 
   const panelId = $props.id();
@@ -219,11 +226,10 @@
     }
   });
 
-  // Elapsed times tick only while the panel is open and something is actually
-  // running (background Bash rows or reflections). The effect depends on the
-  // value-stable `needsClock` boolean — depending on the task lists directly
-  // would re-fire on every tick because those lists recompute with `nowMs`.
-  let needsClock = $derived(open && runningTaskCount > 0);
+  // Only visible running work needs the clock.
+  let needsClock = $derived(
+    open && !collapsedCards.tasks && runningTaskCount > 0,
+  );
   let nowMs = $state(Date.now());
   $effect(() => {
     if (!needsClock) {
@@ -437,7 +443,11 @@
 {/snippet}
 
 {#snippet changesBody()}
-  <ChangeStats stats={sessionStats} list placement="left" />
+  {#if sessionStats?.fileStats?.length}
+    <ChangeStats stats={sessionStats} list placement="left" />
+  {:else}
+    <span class="loading-delayed" role="status">{t('common.loading')}</span>
+  {/if}
 {/snippet}
 
 {#snippet tasksSummary()}
@@ -481,7 +491,8 @@
             state={rowState}
             {subAgentStatuses}
             {subAgentWork}
-            {subAgentTree}
+            {subAgentChildren}
+            nowMs={entry.running ? nowMs : undefined}
             {onSubAgentWorkWanted}
             {onNavigateToSubAgent}
             {onCancelSubAgent}
@@ -603,7 +614,9 @@
         'changes',
         t('chat.activity.overview.changes'),
         changesSummary,
-        changedFilesCard(sessionStats) ? changesBody : null,
+        sessionStats?.listedFiles || sessionStats?.fileStats?.length
+          ? changesBody
+          : null,
       )}
     {/if}
     {@render card(

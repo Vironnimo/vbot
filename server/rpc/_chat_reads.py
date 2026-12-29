@@ -932,25 +932,10 @@ async def _subagent_tree(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("subagent.tree"), "subagent.tree")
     address = _required_session_address(params)
     try:
-        subagents = await state.runtime.subagents.subagents(address)
+        subagents = await state.runtime.subagents.inspect_tree(address)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return {
-        "subagents": [
-            {
-                "id": subagent.id,
-                "title": subagent.title,
-                "agent_id": subagent.agent_id,
-                "session_id": subagent.session.session_id,
-                "parent_id": subagent.parent_id,
-                "status": subagent.status,
-                "generation_id": subagent.generation_id,
-                "run_id": subagent.run_id,
-                "item_id": subagent.item_id,
-            }
-            for subagent in subagents
-        ]
-    }
+    return {"subagents": subagents}
 
 
 async def _chat_work(state: Any, params: JsonObject) -> JsonObject:

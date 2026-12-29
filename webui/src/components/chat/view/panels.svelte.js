@@ -21,6 +21,9 @@ export function createChatViewPanels(context) {
     get sessionUsage() {
       return target.activeSessionState?.sessionUsage;
     },
+    get subAgentActivityRevision() {
+      return context.chatState.subAgentActivityRevision;
+    },
     get subAgentStatuses() {
       return context.chatState.subAgentStatuses;
     },

@@ -29,7 +29,7 @@ from core.runs import ChatRunManager, Run, RunAdmission, RunKind
 from core.sessions import SUBAGENT_REPLY_TARGET_META_KEY, ChatSession, SessionAddress
 from core.settings.normalizers import normalize_compaction_settings
 from core.skills import SkillAuthoringService
-from core.subagents import SubAgentState
+from core.subagents import SubAgentCoordinator
 from core.subagents.links import link_session
 from core.tools.process_tree import RunningProcess
 from core.tools.tools import tool_success
@@ -1941,46 +1941,62 @@ async def test_subagent_inspect_dispatches_the_exact_qualified_work_address() ->
 
 
 @pytest.mark.asyncio
-async def test_subagent_tree_lists_every_depth_with_its_session() -> None:
-    callers: list[SessionAddress] = []
-    child = SessionAddress("project-one", "helper", "child-session")
+async def test_subagent_tree_lists_every_depth_with_its_session(history: _History) -> None:
+    sessions = history.sessions
+    runtime = history.state.runtime
+    runtime.chat_run_manager = history.state.chat_runs
+    runtime.subagents = SubAgentCoordinator(runtime, None)
+    root = sessions.create("worker", "root-session", project_id="project-one")
 
-    class Subagents:
-        async def subagents(self, caller: SessionAddress) -> list[SubAgentState]:
-            callers.append(caller)
-            return [
-                SubAgentState(
-                    id="sub-child",
-                    title="Research",
-                    agent_id="helper@project-one",
-                    session=child,
-                    parent_id=None,
-                    status="working",
-                    last_tool="read",
-                    activity_file=None,
-                    generation_id="generation-one",
-                    run_id="run-one",
-                ),
-                SubAgentState(
-                    id="sub-grandchild",
-                    title="Check",
-                    agent_id="helper@project-one",
-                    session=SessionAddress("project-one", "helper", "grandchild-session"),
-                    parent_id="sub-child",
-                    status="idle",
-                    last_tool=None,
-                    activity_file=None,
-                ),
-            ]
+    def linked(parent: ChatSession, name: str, title: str) -> ChatSession:
+        session = sessions.create(
+            "helper", f"{name}-session", project_id="project-one", metadata={"title": title}
+        )
+        link_session(
+            sessions,
+            session.address,
+            subagent_id=f"sub-{name}",
+            parent=parent.address,
+            run_id="parent-run",
+            tool_call_id=None,
+            tool_call_index=None,
+        )
+        seed_history(session, [_summary(f"old-{name}", "earlier")])
+        return session
 
-    state = SimpleNamespace(runtime=SimpleNamespace(subagents=Subagents()))
-
-    response = await call(
-        state, "subagent.tree", agent_id="worker@project-one", session_id="root-session"
+    child = linked(root, "child", "Research")
+    grandchild = linked(child, "grandchild", "Check")
+    # Inspection selects the latest settled Run even outside the conversational
+    # kinds used when reporting the last turn to the Parent Agent.
+    await sessions.start_run(
+        Run(
+            run_id="last",
+            agent_id="helper",
+            project_id="project-one",
+            session_id=grandchild.id,
+            run_kind=RunKind.CRON,
+        )
     )
+    summary = complete_run(grandchild, replace(_summary("last", "latest"), status="failed"))
+    assert summary.timing
+    release = asyncio.Event()
 
-    assert callers == [SessionAddress("project-one", "worker", "root-session")]
-    assert response["result"] == {
+    async def execute(run: Run) -> str:
+        await release.wait()
+        return "done"
+
+    active = await history.state.chat_runs.start(child.address, execute)
+    try:
+        await active.wait_admitted()
+        active.emit("tool_call_started", {"tool_call": {"name": "read"}})
+        result = await history.read(
+            method="subagent.tree", agent_id="worker@project-one", session_id=root.id
+        )
+    finally:
+        release.set()
+        await active.wait()
+
+    assert result == {
         "subagents": [
             {
                 "id": "sub-child",
@@ -1989,9 +2005,14 @@ async def test_subagent_tree_lists_every_depth_with_its_session() -> None:
                 "session_id": "child-session",
                 "parent_id": None,
                 "status": "working",
-                "generation_id": "generation-one",
-                "run_id": "run-one",
+                "generation_id": child.generation_id,
+                "run_id": active.id,
                 "item_id": None,
+                "started_at": active.created_at,
+                "duration_ms": None,
+                "tool_name": "read",
+                "last_run_id": None,
+                "last_run_status": None,
             },
             {
                 "id": "sub-grandchild",
@@ -2000,9 +2021,14 @@ async def test_subagent_tree_lists_every_depth_with_its_session() -> None:
                 "session_id": "grandchild-session",
                 "parent_id": "sub-child",
                 "status": "idle",
-                "generation_id": None,
+                "generation_id": grandchild.generation_id,
                 "run_id": None,
                 "item_id": None,
+                "started_at": summary.timing["started_at"],
+                "duration_ms": TIMING["duration_ms"],
+                "tool_name": None,
+                "last_run_id": "last",
+                "last_run_status": "failed",
             },
         ]
     }

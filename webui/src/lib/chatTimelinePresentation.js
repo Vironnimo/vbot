@@ -38,6 +38,7 @@ export {
   latestLiveClockStart,
   isRowCancellable,
   backgroundTasks,
+  backgroundTaskTimeLabel,
   activitySections,
 } from './chatTimelinePresentation/activity.js';
 export {

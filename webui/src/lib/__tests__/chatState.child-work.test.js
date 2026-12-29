@@ -532,7 +532,7 @@ describe('Subagent rows', () => {
     },
   );
 
-  it('restores precise Session-wide task state without History and preserves newer live events', async () => {
+  it('restores task timing from the tree without inspecting each child or replacing newer events', async () => {
     const pending = deferred();
     const inspectSubAgentWork = vi
       .fn()
@@ -541,33 +541,58 @@ describe('Subagent rows', () => {
         run_id: 'latest',
         status: 'failed',
         generation_id: 'generation',
-      })
-      .mockResolvedValue({
-        run_id: 'next',
-        generation_id: 'generation',
-        status: 'failed',
-        timing: { started_at: '2026-11-03T10:00:00Z', duration_ms: 4200 },
       });
     const { chatState, controller } = setupController({
       operationOverrides: { inspectSubAgentWork },
     });
+    const entry = {
+      id: 'sub-old',
+      generation_id: 'generation',
+      agent_id: 'worker@other',
+      session_id: 'child',
+      parent_id: null,
+      status: 'working',
+      run_id: 'original',
+      started_at: '2026-11-03T10:00:00Z',
+      tool_name: 'read',
+    };
     const tree = [
+      entry,
       {
-        id: 'sub-old',
-        generation_id: 'generation',
-        agent_id: 'worker@other',
-        session_id: 'child',
-        parent_id: null,
-        status: 'working',
-        run_id: 'original',
+        ...entry,
+        id: 'sub-done',
+        session_id: 'done',
+        status: 'idle',
+        run_id: null,
+        last_run_id: 'finished',
+        last_run_status: 'completed',
+        duration_ms: 1500,
       },
     ];
     controller.reconcileSubAgentTree(tree, chatState.subAgentStatuses);
     const working = chatState.subAgentStatuses;
     controller.reconcileSubAgentTree(tree, working);
     expect(chatState.subAgentStatuses).toBe(working);
-    expect(chatState.subAgentStatuses['session:worker@other::child']).toBe(
-      'running',
+    expect(inspectSubAgentWork).not.toHaveBeenCalled();
+    expect(working).not.toHaveProperty('session:worker@other::done');
+    expect(working).toMatchObject({
+      'session:worker@other::child': 'running',
+      'sessionStarted:worker@other::child': entry.started_at,
+      'sessionTool:worker@other::child': 'read',
+      'workRun:sub-old': 'original',
+    });
+
+    const hover = controller.loadSubAgentWork({
+      target: { agentId: entry.agent_id, sessionId: entry.session_id },
+      subAgentId: entry.id,
+    });
+    controller.applySubAgentStatusUpdates({
+      'sessionTool:worker@other::child': 'write',
+      'runTool:original': 'write',
+    });
+    controller.reconcileSubAgentTree(tree, working);
+    expect(chatState.subAgentStatuses['sessionTool:worker@other::child']).toBe(
+      'write',
     );
     controller.applySubAgentStatusUpdates({
       'session:worker@other::child': 'failed',
@@ -575,13 +600,8 @@ describe('Subagent rows', () => {
       'run:latest': 'failed',
     });
     pending.resolve({ run_id: 'original', status: 'running' });
-    await vi.waitFor(() =>
-      expect(chatState.subAgentStatuses['workRun:sub-old']).toBe('latest'),
-    );
-    await Promise.resolve();
-    expect(chatState.subAgentStatuses['session:worker@other::child']).toBe(
-      'failed',
-    );
+    await hover;
+    expect(chatState.subAgentStatuses['workRun:sub-old']).toBe('latest');
     expect(inspectSubAgentWork).toHaveBeenCalledWith({
       id: 'sub-old',
       agent_id: 'worker@other',
@@ -589,29 +609,40 @@ describe('Subagent rows', () => {
     });
 
     // An older tree read must not resurrect the Session after a live end.
-    controller.reconcileSubAgentTree(tree, {});
+    controller.reconcileSubAgentTree(tree, working);
     expect(chatState.subAgentStatuses['session:worker@other::child']).toBe(
       'failed',
     );
-    // A later tree snapshot can start another Run of the same Session.
-    controller.reconcileSubAgentTree(
-      [{ ...tree[0], run_id: 'next' }],
-      chatState.subAgentStatuses,
-    );
-    await vi.waitFor(() =>
-      expect(chatState.subAgentStatuses).toMatchObject({
-        'session:worker@other::child': 'failed',
-        'sessionStarted:worker@other::child': '2026-11-03T10:00:00Z',
-        'sessionDuration:worker@other::child': 4200,
-      }),
-    );
+
+    // A later snapshot can start and finish another Run of the same Session.
+    const next = { ...entry, run_id: 'next', tool_name: null };
+    controller.reconcileSubAgentTree([next], chatState.subAgentStatuses);
+    expect(chatState.subAgentStatuses).toMatchObject({
+      'session:worker@other::child': 'running',
+      'workRun:sub-old': 'next',
+      'sessionTool:worker@other::child': '',
+    });
+    const idle = [
+      {
+        ...next,
+        status: 'idle',
+        run_id: null,
+        last_run_id: 'next',
+        last_run_status: 'failed',
+        duration_ms: 4200,
+      },
+    ];
+    controller.reconcileSubAgentTree(idle, chatState.subAgentStatuses);
     const settled = chatState.subAgentStatuses;
-    controller.reconcileSubAgentTree(
-      [{ ...tree[0], status: 'idle', run_id: null }],
-      settled,
-    );
+    controller.reconcileSubAgentTree(idle, settled);
     expect(chatState.subAgentStatuses).toBe(settled);
-    expect(settled['workRun:sub-old']).toBe('next');
+    expect(settled).toMatchObject({
+      'session:worker@other::child': 'failed',
+      'sessionStarted:worker@other::child': entry.started_at,
+      'sessionDuration:worker@other::child': 4200,
+      'workRun:sub-old': 'next',
+    });
+    expect(inspectSubAgentWork).toHaveBeenCalledTimes(2);
   });
 });
 
