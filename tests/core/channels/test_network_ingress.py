@@ -321,7 +321,12 @@ async def test_file_reads_retry_invalid_metadata_and_require_the_whole_file(
             info = (
                 []
                 if len(reads) == 1
-                else {"name": "order.txt", "url_private": "https://files.slack.com/F1"}
+                else {
+                    "id": "F2" if len(reads) == 2 else "F1",
+                    "name": "order.txt",
+                    "url_private": "https://files.slack.com/F1",
+                    "size": 4,
+                }
             )
             if platform == "slack":
                 return httpx.Response(200, json={"ok": True, "file": info})
@@ -329,7 +334,9 @@ async def test_file_reads_retry_invalid_metadata_and_require_the_whole_file(
         if path.endswith("/F1"):
             assert "range" not in request.headers
             reads.append("download")
-            complete = recover and reads.count("download") > 1
+            if reads.count("download") == 1:
+                return httpx.Response(200, content=b"000")
+            complete = recover and reads.count("download") > 2
             return httpx.Response(
                 206,
                 headers={"Content-Range": "bytes 0-3/4" if complete else "bytes 1-3/4"},
@@ -351,7 +358,7 @@ async def test_file_reads_retry_invalid_metadata_and_require_the_whole_file(
         assert h.trigger.await_args is not None
         caption, item = h.trigger.await_args.args[1]
         assert caption == TextBlock(type="text", text="hello")
-        assert reads == ["info", "info"] + ["download"] * (2 if recover else 4)
+        assert reads == ["info"] * 3 + ["download"] * (3 if recover else 4)
         if recover:
             assert item.filename == "order.txt"
             assert (

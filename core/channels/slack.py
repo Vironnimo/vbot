@@ -106,7 +106,11 @@ class SlackChannelAdapter(NetworkChannelAdapter):
         if not target.isalnum():
             raise ChannelError("Slack target must be a channel or DM id")
         info = (await self.api("conversations.info", {"channel": target})).get("channel")
-        if not isinstance(info, dict) or not isinstance(info.get("is_im"), bool):
+        if (
+            not isinstance(info, dict)
+            or info.get("id", target) != target
+            or not isinstance(info.get("is_im"), bool)
+        ):
             raise self.invalid_response(write=False)
         peer = info.get("user") if info["is_im"] else target
         if not isinstance(peer, str) or not peer.strip():
@@ -169,7 +173,7 @@ class SlackChannelAdapter(NetworkChannelAdapter):
         if file.get("url") or not file.get("id"):
             return file
         info = (await self.api("files.info", {"file": file["id"]})).get("file")
-        if not isinstance(info, dict):
+        if not isinstance(info, dict) or info.get("id", file["id"]) != file["id"]:
             raise self.invalid_response(write=False)
         url = info.get("url_private_download") or info.get("url_private")
         if not isinstance(url, str) or not url.strip():
@@ -192,7 +196,9 @@ class SlackChannelAdapter(NetworkChannelAdapter):
             or parts.password
         ):
             raise ChannelError("Slack attachment has an invalid download address")
-        return await self.read_download(str(url), {"Authorization": f"Bearer {self._token}"})
+        return await self.read_download(
+            str(url), {"Authorization": f"Bearer {self._token}"}, file.get("size")
+        )
 
     @override
     async def send_text(
