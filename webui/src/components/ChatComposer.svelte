@@ -71,7 +71,7 @@
     onOpenSecretForm = null,
     uiContext = {},
     // A row under the input box (the Session settings pickers). It places
-    // the context ring; without a footer the ring sits in the box.
+    // Add file and the context ring; without a footer both sit in the box.
     footer,
   } = $props();
   // An Ephemeral Session keeps using the popup's private draft after the
@@ -409,15 +409,14 @@
   <Button
     variant="tertiary"
     icon
+    class="composer-attach"
     {disabled}
     ariaLabel={t('chat.attachment.addFile')}
     tooltip={t('chat.attachment.addFile')}
     onClick={media.handleFilePickerClick}
   >
     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-      <path
-        d="M13 7l-5 5a3.5 3.5 0 0 1-5-5l5-5a2 2 0 0 1 3 3L6 10a.5.5 0 0 1-1-1l4.5-4.5"
-      />
+      <path d="M8 3v10M3 8h10" />
     </svg>
   </Button>
 {/snippet}
@@ -674,12 +673,16 @@
             order: 10,
             render: microphoneContribution,
           },
-          {
-            id: 'core:composer.attachment',
-            title: t('chat.attachment.addFile'),
-            order: 20,
-            render: attachmentContribution,
-          },
+          ...(footer
+            ? []
+            : [
+                {
+                  id: 'core:composer.attachment',
+                  title: t('chat.attachment.addFile'),
+                  order: 20,
+                  render: attachmentContribution,
+                },
+              ]),
           {
             id: 'core:composer.stop',
             title: t('chat.cancelRun'),
@@ -805,6 +808,7 @@
     <div class="composer-footer">
       {@render footer({
         usage: usageContribution,
+        attachment: attachmentContribution,
         context: contributionContext,
         commands: contributionCommands,
       })}

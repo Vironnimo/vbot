@@ -1100,7 +1100,7 @@ describe('ChatView Session settings', () => {
       expect(rpcCalls('chat.timeline')).toHaveLength(historyReads);
     });
 
-    it('shows the context ring at the row end with speed and latency in its card, and latency alone without a rate', async () => {
+    it('places Add file after the lock, and the context ring at the row end with speed and latency in its card, and latency alone without a rate', async () => {
       rpcMock.mockImplementation(settingsRpcMock());
       await chat.mountChat(reactiveProps({ projects: PROJECTS }));
       const session = () => testChatStateRefs[0].sessions['alpha::session-1'];
@@ -1109,6 +1109,14 @@ describe('ChatView Session settings', () => {
       flushSync();
       await waitForCondition(() => footer()?.querySelector('.context-ring'));
       expect(document.querySelector('.input-wrap .context-ring')).toBeNull();
+      expect(
+        document.querySelectorAll('button[aria-label="Add file"]'),
+      ).toHaveLength(1);
+      expect(
+        footer().querySelector(
+          '.session-settings__start button[aria-label="Add file"]',
+        ),
+      ).not.toBeNull();
       const speed = () =>
         document.querySelector('.context-card .output-speed span')
           ?.textContent ?? '';
