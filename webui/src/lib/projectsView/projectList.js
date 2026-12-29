@@ -16,6 +16,9 @@ export function createProjectList({
   let active = true;
   let listRequestId = 0;
   let pendingProjectList = null;
+  // An overlapping reload can supersede the mutation's own list request.
+  // Keep confirmed rows through partial lists until a read settles them.
+  const unlistedSaves = new Set();
   // The order revision of the latest loaded list, applied with that list.
   let latestOrderRevision = 0;
 
@@ -29,6 +32,13 @@ export function createProjectList({
 
   function publishProjectList({ projects, incomplete }) {
     pendingProjectList = null;
+    if (!incomplete) unlistedSaves.clear();
+    if (unlistedSaves.size) {
+      for (const row of projects) unlistedSaves.delete(row.project_id);
+      projects = projects.concat(
+        state.projects.filter((row) => unlistedSaves.has(row.project_id)),
+      );
+    }
     state.projects = projects;
     state.projectsIncomplete = incomplete;
     state.orderRevision = latestOrderRevision;
@@ -209,19 +219,20 @@ export function createProjectList({
   }
 
   function reconcileSavedProject(savedProject, loaded) {
+    const id = savedProject.project_id;
+    unlistedSaves.delete(id);
     const freshList = loaded || Boolean(pendingProjectList);
     if (pendingProjectList) publishProjectList(pendingProjectList);
     // Only a complete list can establish that a confirmed Project is gone.
     // Prefer any freshly listed row over the earlier mutation response.
-    if (!savedProject.project_id || (freshList && !state.projectsIncomplete))
-      return;
-    if (
-      !state.projects.some((row) => row.project_id === savedProject.project_id)
-    ) {
+    const present = state.projects.some((row) => row.project_id === id);
+    if (!id || (freshList && (!state.projectsIncomplete || present))) return;
+    unlistedSaves.add(id);
+    if (!present) {
       state.projects = [...state.projects, savedProject];
       state.projectsLoaded = true;
       state.projectsIncomplete = true;
-    } else if (!freshList) {
+    } else {
       state.projects = state.projects.map((candidate) =>
         candidate.project_id === savedProject.project_id
           ? savedProject

@@ -646,6 +646,41 @@ describe('Projects controller editing', () => {
     ]);
   });
 
+  it('keeps a confirmed Project through superseding partial reads until a complete list confirms removal', async () => {
+    const { controller, operations, state } = await loadedController();
+    const first = deferred();
+    const started = deferred();
+    const newer = deferred();
+    const other = { project_id: 'other', display_name: 'Other' };
+    operations.setProject.mockResolvedValueOnce({
+      project: { ...state.projects[0], display_name: 'Saved' },
+      scan: {},
+    });
+    operations.listProjects
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return first.promise;
+      })
+      .mockReturnValueOnce(newer.promise)
+      .mockResolvedValueOnce({ projects: [other] });
+
+    controller.updateEditField('display_name', 'Saved');
+    const saving = controller.autosave.runSave('manual');
+    await started.promise;
+    const refresh = controller.loadProjects({ reload: true });
+    first.resolve({ projects: [other], incomplete: true });
+    await expect(saving).resolves.toBe(true);
+    newer.resolve({ projects: [other], incomplete: true });
+    await refresh;
+    expect(state.projectsIncomplete).toBe(true);
+    expect(state.editForm.display_name).toBe('Saved');
+    expect(controller.pendingChanges()).toEqual({});
+
+    await controller.loadProjects({ reload: true });
+    expect(state.projects).toMatchObject([other]);
+    expect(state.selectedProjectId).toBe('other');
+  });
+
   it.each(['complete', 'partial'])(
     'preserves newer Project edits and adopts untouched saved fields after a %s list',
     async (list) => {
