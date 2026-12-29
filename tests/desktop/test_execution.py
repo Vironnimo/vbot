@@ -84,7 +84,8 @@ class Authorization:
 class Capability:
     read_only_operations = frozenset({"read", "status"})
 
-    def __init__(self) -> None:
+    def __init__(self, emit: EventSink | None = None) -> None:
+        self.emit = emit
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.active_count = 0
         self.disconnects = 0
@@ -194,8 +195,8 @@ def make_sharing(
     connection = Connections()
     handlers: list[Capability] = []
 
-    def factory(_emit: Any) -> Capability:
-        handler = Capability()
+    def factory(emit: EventSink) -> Capability:
+        handler = Capability(emit)
         handlers.append(handler)
         return handler
 
@@ -445,7 +446,9 @@ async def test_desktop_sends_binary_results_only_after_welcome_opt_in(
         await asyncio.wait_for(running, timeout=2)
 
 
-@pytest.mark.parametrize("transition", ["reconnect", "switch", "switch_back", "regrant", "restart"])
+@pytest.mark.parametrize(
+    "transition", ["reconnect", "switch", "switch_back", "regrant", "remove_regrant", "restart"]
+)
 @pytest.mark.parametrize("capability", ["terminal", "printer"])
 @pytest.mark.asyncio
 async def test_a_native_lifetime_survives_only_a_reconnect_to_the_same_server(
@@ -467,7 +470,29 @@ async def test_a_native_lifetime_survives_only_a_reconnect_to_the_same_server(
             sharing.set_server_url("https://two.example/")
             sharing.set_server_url(first_url)
         elif transition == "regrant":
-            sharing.update({capability: False}, expected_server=first_url, confirm=lambda *_: True)
+
+            def regrant() -> None:
+                sharing.update(
+                    {capability: False}, expected_server=first_url, confirm=lambda *_: True
+                )
+                sharing.update({capability: True}, expected_server=first_url)
+
+            # Revoke after the event is queued but before its send Task runs.
+            emit = handlers[0].emit
+            assert emit is not None
+            emit("queued", {})
+            asyncio.get_running_loop().call_soon(regrant)
+        elif transition == "remove_regrant":
+            # A separate sign-in removal can fail after the settings write,
+            # leaving the original Computer identity in place.
+            path = tmp_path / "settings.json"
+            origin = first_url.rstrip("/")
+            servers.add_server(origin, None, settings_file=path)
+            with sharing.removing_server(origin, lambda *_: True):
+                assert servers.remove_server(origin, None, settings_file=path)
+            emit = handlers[0].emit
+            assert emit is not None
+            emit("revoked", {})
             sharing.update({capability: True}, expected_server=first_url)
         elif transition == "switch":
             sharing.set_server_url("https://two.example/")
@@ -490,7 +515,9 @@ async def test_a_native_lifetime_survives_only_a_reconnect_to_the_same_server(
         else:
             assert len(handlers) == 2
             # A re-grant retires only the revoked handler, not the whole scope.
-            assert (next_hello["instance_id"] == hello["instance_id"]) == (transition == "regrant")
+            same_scope = transition in {"regrant", "remove_regrant"}
+            assert (next_hello["instance_id"] == hello["instance_id"]) == same_scope
+            assert first.outgoing.empty()
             assert handlers[0].closed is True
             assert handlers[1].active_count == 0
         assert handlers[0].disconnects >= 1

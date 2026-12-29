@@ -333,12 +333,22 @@ class ComputerSharing:
                     finally:
                         # The settings write can succeed even if removing the
                         # separate sign-in fails. Refresh before admitting calls.
-                        self._settings = read_section(COMPUTER_SHARING_KEY, self._settings_path)
+                        self._apply_settings_locked(
+                            read_section(COMPUTER_SHARING_KEY, self._settings_path)
+                        )
                         if self._origin == origin:
                             self._wake()
             finally:
                 with self._lock:
                     self._disabling_terminal = False
+
+    def _apply_settings_locked(self, settings: dict[str, Any]) -> None:
+        """Fence revoked handlers even if the next edit immediately restores the grant."""
+        self._settings = settings
+        scope = self._scope
+        if scope is not None and scope.origin == self._origin:
+            grants = enabled_grants(settings, scope.origin, self._capabilities)
+            scope.revoked.update(name for name, enabled in grants.items() if not enabled)
 
     def _confirm_stop_terminals(self, confirm: Callable[[str, str], bool] | None) -> None:
         count = self.active_terminals
@@ -435,12 +445,12 @@ class ComputerSharing:
                     capabilities=self._capabilities,
                     identities=self._identities,
                 )
-                self._settings = update_section(COMPUTER_SHARING_KEY, apply, self._settings_path)
+                self._apply_settings_locked(
+                    update_section(COMPUTER_SHARING_KEY, apply, self._settings_path)
+                )
                 for capability in self._capabilities:
                     if normalized.get(capability) is False:
                         self._capability_errors.pop(capability, None)
-                        if self._scope is not None and self._scope.origin == origin:
-                            self._scope.revoked.add(capability)
                 self._wake()
         finally:
             if stopping:
@@ -933,31 +943,36 @@ class ComputerSharing:
         event: str,
         data: dict[str, Any],
     ) -> None:
-        def deliver() -> None:
-            link = self._link
-            if (
-                link is None
-                or self._scope is not scope
-                or scope.closing
-                or capability in scope.revoked
-                or scope.declarations.get(capability) is not declaration
-                or capability not in scope.ready
-                or self._capabilities.get(capability) is None
-                or self._capabilities[capability].identity != declaration.identity
-            ):
-                return
-            task = asyncio.create_task(
-                link.send(
-                    {"type": "event", "capability": capability, "event": event, "data": data},
-                )
+        async def deliver(link: NativeLink) -> None:
+            # The grant or the link can change between queuing the event and
+            # running this Task. Check both just before sending.
+            with self._lock:
+                current = self._capabilities.get(capability)
+                if (
+                    self._closed
+                    or self._link is not link
+                    or self._scope is not scope
+                    or scope.closing
+                    or capability in scope.revoked
+                    or scope.declarations.get(capability) is not declaration
+                    or capability not in scope.ready
+                    or current is None
+                    or current.identity != declaration.identity
+                ):
+                    return
+            await link.send(
+                {"type": "event", "capability": capability, "event": event, "data": data},
             )
+
+        def schedule(link: NativeLink) -> None:
+            task = asyncio.create_task(deliver(link))
             scope.calls.add(task)
             task.add_done_callback(scope.calls.discard)
 
         with self._lock:
-            if self._loop is not None:
+            if self._loop is not None and self._link is not None:
                 with contextlib.suppress(RuntimeError):
-                    self._loop.call_soon_threadsafe(deliver)
+                    self._loop.call_soon_threadsafe(schedule, self._link)
 
     async def _close_scope(self) -> None:
         scope = self._scope
