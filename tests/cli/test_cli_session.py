@@ -76,7 +76,7 @@ def test_session_list_filters_by_project_and_excluded_types_preserving_paging(
         "--no-reflections",
         "--no-channels",
         "--limit",
-        "5",
+        "100",
     )
     assert code == 0
     scope = "without a registered Working Project" if project is None else "in Project workspace"
@@ -84,7 +84,7 @@ def test_session_list_filters_by_project_and_excluded_types_preserving_paging(
     assert rpc.calls[0] == (
         "session.list",
         {
-            "limit": 5,
+            "limit": 100,
             "working_project_id": project,
             "include_subagents": False,
             "include_memory_reflections": False,

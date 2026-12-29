@@ -207,7 +207,7 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `Bare /btw reopens the latest side conversation...` | Explains why opening the popup can show either an existing exchange or an empty draft. |
 | `Sending that draft's first question copies the context saved at send time.` | Tells the user which source activity a question can refer to when the source Run continued while the draft was open. |
 | `Open in Chat shows its full history...` | Locates the inherited history when only the side exchange is visible in the popup. |
-| `projects-sessions.md` list paragraph: default 40, previews, `last_run` status, shown/total, exact `Next:`, opaque cursor and full records via `--json` | Matches the compact listing and prevents treating a title preview as complete text, an opaque cursor as an id, or one page as the full Session history. |
+| `projects-sessions.md` list paragraph: default 40, page size 1 to 100, smaller text pages, previews, `last_run` status, shown/total, exact `Next:`, opaque cursor and full records via `--json` | Matches the compact listing and prevents treating a title preview as complete text, an opaque cursor as an id, or one page as the full Session history. |
 | `projects-sessions.md` Policy: `read it from list --json and keep its other fields` | Plain rows show only whether the Policy is inherited or overridden; replacing a Policy requires the full object. |
 | `projects-sessions.md` Delete: `delete moves the Session into the archive and prints how to restore it; --permanent --yes deletes it permanently.` | Describes direct reversible archiving and reserves confirmation for irreversible deletion. |
 | `session-search.md`: global `session list --limit 5`, optional Agent/Project/Parent and `--no-*` type filters, `last_run` status and `Next:` | Locating recent user conversations should not require paging through hourly Cron, Sub-Agent or Reflection Sessions or printing an Agent's entire history through `--all`. |
@@ -224,7 +224,11 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | Session list cursor error: `Use the exact cursor from the previous Session page; a JSON object is also accepted` | Rejects malformed tokens without guessing a page and keeps existing JSON input usable. |
 | Session list failure: `A Session record and its continuation exceed the text output limit. Use --json for complete records.` | A single unusually large record or target cannot be silently truncated; names the lossless alternative. |
 | Session list count note: `the Session count changed while paging; the server now reports ...` | An explicit all-pages read can observe concurrent deletions; the latest total cannot be presented as a stable snapshot count. |
-| Session list `--limit`: `Maximum Sessions per page. Omit for 40; the server validates the range` | States the default and that a text budget can choose a smaller page. |
+| Session list `--limit` help: `Sessions per page, 1 to 100 (default 40).` | The default and the server maximum differ. |
+| `Text output can use a smaller page.` | A continuation with a lower limit still starts at the next unseen Session. |
+| Session list `--limit`: `expected an integer from 1 to 100` with the rejected number when available | Filtering stdout hid the server refusal for 200. The parser names the valid range on stderr and in JSON before dispatch. |
+| `Retry with --limit 100.` | A rejected request returned no page. The maximum valid page size gives the caller a concrete retry. |
+| `If the result includes a cursor, pass it with --cursor for the next page.` | A larger limit cannot reach later Sessions. The last page and `--all` have no continuation. |
 | Session list `--cursor`: `Continue from the exact cursor returned by the preceding page. Omit for the first page` | Prevents callers constructing their own cursor or supplying an empty value for the first page. |
 | Session list `--json`: `Print complete Session records and paging as one JSON object` | Supplies detailed program-readable data without repeating full policies in ordinary list output. |
 | Extension discovery: `Discover managed operations with vbot extensions operations <name>, then use vbot extensions run <name> <operation> --help.` | Examples need the executable so a copied command is runnable. |
