@@ -43,7 +43,7 @@ Confirmations expire after five minutes or when the Archive service restarts. Th
 
 ## Sweep
 
-Pending-entry lookup, Ephemeral Session expiry and the due-entry walk are independent. A failed lookup or expiry does not prevent the other phases from running before the sweep reports the failure. A start requested during shutdown waits for the old sweep task to settle before clearing the shared stop event; another stop cancels that request.
+Pending-entry lookup, Ephemeral Session expiry and the due-entry walk are independent. A failed lookup or expiry does not prevent the other phases from running before the sweep reports the failure. If an individual recheck fails, the sweep continues with the remaining entries and pages and reports the affected id. A start requested during shutdown waits for the old sweep task to settle before clearing the shared stop event; another stop cancels that request.
 
 The claim transaction evaluates the current retention start and origin against the period read just outside the Session writer. A retry of an Ephemeral Session deletion must still have its expiry marker when claimed.
 

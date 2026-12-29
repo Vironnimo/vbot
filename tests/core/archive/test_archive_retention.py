@@ -346,6 +346,40 @@ async def test_independent_sweep_phases_survive_read_failures(
 
 
 @pytest.mark.asyncio
+async def test_unreadable_entry_does_not_block_later_entries_or_pages(
+    world: ArchiveWorld,
+    timer: _Timer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    oldest = await _archived_agent(world, "oldest", days=45)
+    middle = await _archived_agent(world, "middle", days=38)
+    last = await _archived_agent(world, "last", days=31)
+    ledger = world.sessions.archive_ledger
+    read_entry = ledger.entry
+    failures = 0
+
+    def read_except_oldest(entry_id: str):
+        nonlocal failures
+        if entry_id == oldest:
+            failures += 1
+            raise OSError("injected read failure")
+        return read_entry(entry_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_retention, "_DUE_PAGE", 2)
+        patch.setattr(ledger, "entry", read_except_oldest)
+        await _sweep_once(_service(world, _Setting(30)), timer)
+    assert failures == 1
+    assert oldest in caplog.text
+    assert world.entry(oldest).state == "archived"
+    assert ledger.entry(middle) is ledger.entry(last) is None
+
+    await _sweep_once(_service(world, _Setting(30)), timer)
+    assert ledger.entry(oldest) is None
+
+
+@pytest.mark.asyncio
 async def test_a_changed_retention_period_applies_at_once(
     world: ArchiveWorld, timer: _Timer
 ) -> None:
