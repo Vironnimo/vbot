@@ -191,6 +191,7 @@ def test_session_list_page_is_bounded_filtered_and_keeps_required_session(manage
             "notification_run_status",
             "notification_run_at",
             "local_unread_count",
+            "unread_marker",
             "is_personal_chat",
             "selection_only",
             "has_chat_results",
@@ -456,6 +457,11 @@ def test_completion_activity_reads_completed_sessions_for_many_scopes(manager) -
             assert row.pop("notification_run_id") == row["unread_run_id"]
             assert row.pop("notification_run_status") == row["unread_run_status"]
             assert row.pop("notification_run_at") == row["unread_run_at"]
+            assert row.pop("unread_marker") == (
+                {"status": row["unread_run_status"], "completed_at": row["unread_run_at"]}
+                if row["has_unread_completion"]
+                else None
+            )
     assert activity == {
         (None, "coder"): [
             {

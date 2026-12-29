@@ -538,8 +538,7 @@ export function completionActivity(runId, count = 1, revision = 1) {
     notification_count: count,
     notification_run_at: count ? at : null,
     local_unread_count: count,
-    unread_run_status: count ? 'completed' : null,
-    unread_run_at: count ? at : null,
+    unread_marker: count ? { status: 'completed', completed_at: at } : null,
   };
 }
 

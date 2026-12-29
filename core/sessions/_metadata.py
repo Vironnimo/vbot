@@ -99,6 +99,11 @@ def _completion_activity_from_state(state: Any) -> JsonObject:
     extra["is_personal_chat"] = bool(state["is_personal_chat"])
     extra["has_chat_results"] = bool(extra["has_chat_results"])
     extra["has_schedule_runs"] = bool(extra["has_schedule_runs"])
+    extra["unread_marker"] = (
+        {"status": state["marker_status"], "completed_at": state["marker_completed_at"]}
+        if state["marker_status"] is not None
+        else None
+    )
     latest_id = state["latest_completion_run_id"]
     if not state["local_unread_count"]:
         return {

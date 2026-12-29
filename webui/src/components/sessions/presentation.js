@@ -141,7 +141,6 @@ function originRows(origin, { label, sessions, agents }) {
   ];
 }
 
-// The unread marker: what the unread Run ended with and when.
 // A working or waiting Session row's work in words: "Working" or what it
 // waits for ("Waiting for 2 Sub-Agents").
 export function sessionActivityLabel(session) {
@@ -165,8 +164,9 @@ function rowWork(session) {
   };
 }
 
+// The latest result matching the Session policy can precede the latest unread Run.
 export function unreadRunDetails(session, { nowMs = Date.now() } = {}) {
-  const status = asText(session.unread_run_status);
+  const status = asText(session.unread_marker?.status);
   return {
     text: t('sessions.unreadCompletionHint'),
     rows: [
@@ -177,7 +177,7 @@ export function unreadRunDetails(session, { nowMs = Date.now() } = {}) {
       },
       {
         label: t('sessions.details.runFinished'),
-        value: formatMoment(session.unread_run_at, { nowMs }),
+        value: formatMoment(session.unread_marker?.completed_at, { nowMs }),
       },
     ],
     placement: 'right',

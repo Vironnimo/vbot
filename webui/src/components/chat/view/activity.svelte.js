@@ -148,12 +148,9 @@ export function createChatViewActivity(context) {
     Object.values(chatState.sessions).map((sessionState) => ({
       agent_address: sessionState.agentId,
       session_id: sessionState.sessionId,
-      local_unread_count: sessionState.localUnreadCount,
+      unread_marker: sessionState.unreadMarker,
       notification_generation_id: sessionState.notificationGeneration,
       notification_revision: sessionState.notificationRevision,
-      latest_completion_run_id: sessionState.latestCompletionRunId || null,
-      unread_run_status: sessionState.unreadRunStatus || null,
-      unread_run_at: sessionState.unreadRunAt || null,
     })),
   );
 

@@ -6,7 +6,7 @@ export default Object.freeze({
   'sessions.advanced': 'Advanced',
   'notifications.hint': 'Notifications: {policy}',
   'notifications.sessionHelp':
-    'Controls badges and desktop notifications for this Session. Scheduled Runs use their Schedule’s setting. Unread results remain marked here.',
+    'Controls the blue dot in Session lists, Chat badges and desktop notifications. Scheduled Runs use their Schedule’s setting for the Automations badge and desktop notifications.',
   'notifications.scheduleHelp':
     'Controls the Automations badge and desktop notifications. Unread results remain marked in the Run history. Channel delivery has its own setting.',
   'notifications.unread': 'Unread result',
