@@ -338,7 +338,7 @@ class Run(_RunEvents):
             agent_id=self.agent_id,
             session_id=self.session_id,
             project_id=self.project_id,
-            generation_id=self.expected_session_generation_id,
+            generation_id=self.session_generation_id,
             schedule_id=self.schedule_id,
             schedule_scope=self.schedule_scope,
             notification_policy=self.notification_policy,

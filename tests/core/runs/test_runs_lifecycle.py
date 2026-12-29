@@ -388,7 +388,7 @@ class _BlockingAdmission:
     ) -> dict[str, Any]:
         del payload, completion_reason
         self.finished.append(status)
-        return {}
+        return {"history_generation_id": "committed-generation"}
 
 
 async def _settle() -> None:
@@ -410,6 +410,7 @@ async def test_wait_admitted_returns_only_after_the_admission_commits() -> None:
     await _settle()
     assert not waiter.done()
     assert executed == []
+    assert run.capture_continuation_source().generation_id is None
 
     persistence.release.set()
     await waiter
@@ -417,6 +418,7 @@ async def test_wait_admitted_returns_only_after_the_admission_commits() -> None:
     assert await run.wait() == "done"
     assert executed == [run.id]
     assert persistence.finished == [RunStatus.COMPLETED.value]
+    assert run.capture_continuation_source().generation_id == "committed-generation"
     await asyncio.wait_for(run.wait_admitted(), timeout=1)
     await manager.aclose()
 
