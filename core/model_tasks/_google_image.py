@@ -9,7 +9,11 @@ from typing import Any
 from core.model_tasks._image_codec import _carrier_reply, _decode_image_entries, _image_usage
 from core.model_tasks.image_types import ImageGenerationResult, ImageInput, JsonObject
 from core.providers._gemini_wire import _gemini_finish_reason, _gemini_inline_media_type
-from core.providers.adapter import TERMINAL_OUTCOME_CONTENT_FILTERED
+from core.providers.adapter import (
+    TERMINAL_OUTCOME_CONTENT_FILTERED,
+    TERMINAL_OUTCOME_STOP,
+    TERMINAL_OUTCOME_UNKNOWN,
+)
 from core.providers.errors import ProviderContentRefusedError, ProviderError
 from core.providers.task_client import is_omittable_option, merge_extra_options
 
@@ -119,9 +123,13 @@ def _parse_google_image_response(payload: Any, *, model: str) -> ImageGeneration
     images, failures = _decode_image_entries(
         entries, field="b64_json", requested_output_format=None
     )
+    outcome = _gemini_finish_reason(finish, has_tool_calls=False)
     if images:
+        # Only forward known status codes into the Agent-facing result.
+        ended_early = outcome not in (TERMINAL_OUTCOME_STOP, TERMINAL_OUTCOME_UNKNOWN)
+        issue = finish if ended_early or finish in _GOOGLE_DECLINED_FINISH_REASONS else None
         return ImageGenerationResult(
-            images=images, model=model, usage=usage, raw=raw, failures=failures
+            images=images, model=model, usage=usage, raw=raw, failures=failures, carrier_issue=issue
         )
     if entries:
         raise ProviderError("Google image response images could not be decoded", retryable=True)
@@ -130,9 +138,7 @@ def _parse_google_image_response(payload: Any, *, model: str) -> ImageGeneration
     block_reason = feedback.get("blockReason") if isinstance(feedback, Mapping) else None
     if isinstance(block_reason, str) and block_reason.strip():
         raise ProviderContentRefusedError(f"Google blocked the prompt ({block_reason})")
-    filtered = (
-        _gemini_finish_reason(finish, has_tool_calls=False) == TERMINAL_OUTCOME_CONTENT_FILTERED
-    )
+    filtered = outcome == TERMINAL_OUTCOME_CONTENT_FILTERED
     reply = _carrier_reply(texts)
     if filtered or finish in _GOOGLE_DECLINED_FINISH_REASONS or (finish == "STOP" and reply):
         message = candidate.get("finishMessage")

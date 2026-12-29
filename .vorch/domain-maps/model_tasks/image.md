@@ -73,7 +73,9 @@ The response's first candidate carries the images as `inlineData` parts with an 
 
 Both Codex image decoding and Usage collection use the shared Responses SSE framing and type selection in `core/providers/_responses_stream.py`: a nonempty JSON `type` wins, otherwise use the frame's `event` name.
 
-For Google and OpenCode Zen image replies, measured Gemini `usageMetadata` takes precedence over parallel `usage` fields. An explicit native zero wins, but an inferred cache miss never replaces a reported gateway cache count. These are measurements of one request, not additive. Keep independent gateway charges, with top-level OpenCode billing taking precedence. The observer applies the same rules before result validation, including on refusals.
+Keep usable Gemini images even when a known finish reason reports a limit, refusal or error. Pass that reason through `carrier_issue` separately from any failed image entries. Never interpolate an unrecognized finish string into the Tool result.
+
+For Google and OpenCode Zen image replies, measured Gemini `usageMetadata` takes precedence over parallel `usage` fields. An explicit native zero wins, but an inferred cache miss never replaces a reported gateway cache count. These are measurements of one request, not additive. Omit cache or Reasoning subsets that exceed the resulting input or output total. Keep independent gateway charges, with top-level OpenCode billing taking precedence. The observer applies the same rules before result validation, including on refusals.
 
 ## Generated Files
 

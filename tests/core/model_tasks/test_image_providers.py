@@ -739,6 +739,51 @@ async def test_google_returns_the_final_images_and_records_token_usage(
     assert result.usage["reported_cost_usd"] == 0.008
     assert result.usage["cost"]["list_cost_usd"] == 0.01
     assert "inlineData" not in json.dumps(result.raw)
+    assert result.carrier_issue is None
+
+
+@pytest.mark.parametrize("finish", ["MAX_TOKENS", "MALFORMED_RESPONSE"])
+@respx.mock
+@pytest.mark.asyncio
+async def test_google_keeps_early_finish_separate_from_image_failures(finish: str) -> None:
+    route = respx.post(GOOGLE_GENERATE_URL).respond(
+        200,
+        json=_google_answer(_inline_image(b""), _inline_image(b"final"), finish=finish),
+    )
+    result = await _client("google").generate("a cat", options={})
+    assert route.call_count == 1
+    assert result.carrier_issue == finish
+    assert [failure.index for failure in result.failures] == [0]
+    assert [(image.index, image.data) for image in result.images] == [(1, b"final")]
+
+
+@pytest.mark.parametrize("subset", [4, 72])
+@respx.mock
+@pytest.mark.asyncio
+async def test_google_image_usage_keeps_only_compatible_gateway_subsets(subset: int) -> None:
+    observer = AsyncMock()
+    observer.start.return_value = "test-call"
+    respx.post(GOOGLE_GENERATE_URL).respond(
+        200,
+        json=_google_answer(
+            _inline_image(b"final"),
+            usageMetadata={"promptTokenCount": 12, "candidatesTokenCount": 4},
+            usage={
+                "input_tokens": 96,
+                "output_tokens": 80,
+                "cache_read_tokens": subset,
+                "reasoning_tokens": subset,
+                "cost": 0.008,
+            },
+        ),
+    )
+    result = await _google_image_client(_GOOGLE_MODEL, usage_observer=observer).generate(
+        "a cat", options={}
+    )
+    expected = {"input_tokens": 12, "output_tokens": 4, "cost": 0.008}
+    if subset == 4:
+        expected.update(cache_read_tokens=4, reasoning_tokens=4)
+    assert result.usage == observer.finish.await_args.kwargs["usage"] == expected
 
 
 @pytest.mark.parametrize(
@@ -777,7 +822,7 @@ async def test_google_returns_the_final_images_and_records_token_usage(
 async def test_google_render_declined_by_the_model_is_a_refusal(
     body: dict[str, Any], reason: str
 ) -> None:
-    response = {**body, "usageMetadata": {"promptTokenCount": 0}, "usage": {}}
+    response = {**body, "usageMetadata": {"promptTokenCount": 0}, "usage": {"cache_read_tokens": 1}}
     route = respx.post(GOOGLE_GENERATE_URL).respond(200, json=response)
     observer = AsyncMock()
     observer.start.return_value = "test-call"
@@ -791,4 +836,5 @@ async def test_google_render_declined_by_the_model_is_a_refusal(
     assert route.call_count == 1
     usage = observer.finish.await_args.kwargs["usage"]
     assert usage["input_tokens"] == 0
+    assert "cache_read_tokens" not in usage
     assert "output_tokens" not in usage

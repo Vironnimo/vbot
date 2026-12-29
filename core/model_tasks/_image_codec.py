@@ -33,6 +33,17 @@ def _image_usage(payload: Mapping[str, Any]) -> JsonObject | None:
         _normalize_gemini_usage(payload.get("usageMetadata"), prior_cache_read=gateway_cache or 0)
         or {}
     )
+    # A gateway subset can exceed the total after a native replacement.
+    # Keep the measured total and leave the incompatible subset unknown.
+    for subset, total in (
+        ("cache_read_tokens", "input_tokens"),
+        ("cache_write_tokens", "input_tokens"),
+        ("reasoning_tokens", "output_tokens"),
+    ):
+        count = request_token_count(usage.get(subset))
+        limit = request_token_count(usage.get(total))
+        if count is not None and limit is not None and count > limit:
+            del usage[subset]
     usage.update(opencode_usage(payload))
     return usage or None
 
