@@ -1,8 +1,8 @@
 """Cyclic garbage collection pause observer.
 
-CPython runs a collection on whichever thread crosses the allocation threshold
-and holds the GIL for the whole collection, so every pause also blocks the
-Event Loop. The observer registers one ``gc.callbacks`` entry. That callback
+CPython runs a collection on whichever thread crosses the allocation threshold.
+The collector holds the GIL, but finalizers can release it long enough for an
+Event Loop tick. The observer registers one ``gc.callbacks`` entry. That callback
 runs inside the collector, possibly while its thread holds any lock of this
 process, so it takes none: it only timestamps, adds to a running total and
 appends to a bounded deque that the monitor drains on the Event Loop.
@@ -25,14 +25,16 @@ class GcObserver:
     def __init__(self, *, max_pending: int = _MAX_PENDING) -> None:
         # (generation, started, ended) perf_counter values; oldest dropped when full.
         self._pending: deque[tuple[int, float, float]] = deque(maxlen=max_pending)
-        self._started = 0.0
-        self._total_s = 0.0
+        # Publish completed seconds and the current start as one snapshot.
+        self._timing: tuple[float, float | None] = (0.0, None)
         self._installed = False
 
     @property
     def total_s(self) -> float:
-        """Seconds spent in collections since construction, all threads."""
-        return self._total_s
+        """Include the elapsed part of a collection spanning several heartbeats."""
+        now = perf_counter()
+        total, started = self._timing
+        return total if started is None else total + max(0.0, now - started)
 
     def install(self) -> None:
         if not self._installed:
@@ -44,6 +46,7 @@ class GcObserver:
             self._installed = False
             with suppress(ValueError):
                 gc.callbacks.remove(self._on_collection)
+            self._timing = (self.total_s, None)
 
     def drain(self) -> list[tuple[int, float, float]]:
         """Remove and return finished collections, oldest first."""
@@ -57,10 +60,11 @@ class GcObserver:
 
     def _on_collection(self, phase: str, info: dict[str, Any]) -> None:
         now = perf_counter()
+        total, started = self._timing
         if phase == "start":
-            self._started = now
+            self._timing = (total, now)
             return
-        # Collections never overlap, so start and stop always pair up.
-        started = self._started
-        self._total_s += now - started
+        if started is None:  # Installed during an ongoing collection.
+            return
+        self._timing = (total + (now - started), None)
         self._pending.append((info["generation"], started, now))

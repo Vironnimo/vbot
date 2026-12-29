@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.performance import PerformanceService, _monitor
+from core.performance import PerformanceService, _gc, _monitor
 from core.performance._monitor import LoopMonitor, StallRecord, StallThread, code_path, render_stack
 
 WATCHDOG_THREAD = "vbot-performance-watchdog"
@@ -206,6 +206,37 @@ async def test_collection_pauses_are_timed_and_attributed_to_the_stall(tmp_path:
         event["ph"] == "X" and event["name"] == "gc gen0" and event["dur"] >= 150_000
         for event in trace["traceEvents"]
     )
+
+
+def test_collection_spanning_monitor_ticks_is_counted_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A finalizer on a worker can release the GIL before collection ends.
+    now = 10.0
+    callbacks: list[Callable[[str, dict], None]] = []
+    monkeypatch.setattr(_gc, "gc", SimpleNamespace(callbacks=callbacks))
+    monkeypatch.setattr(_gc, "perf_counter", lambda: now)
+    observer = _gc.GcObserver()
+    observer.install()
+    generation = {"generation": 2}
+    callbacks[0]("start", generation)
+    now = 12.0
+    first = observer.total_s
+    assert first == 2.0
+    assert observer.drain() == []
+    now = 13.5
+    callbacks[0]("stop", generation)
+    now = 14.0
+    assert observer.total_s - first == 1.5
+    assert observer.drain() == [(2, 10.0, 13.5)]
+
+    # Restarting a monitor mid-collection must leave no running clock.
+    callbacks[0]("start", generation)
+    now = 14.5
+    observer.uninstall()
+    observer.install()
+    now = 16.0
+    callbacks[0]("stop", generation)
+    assert observer.total_s == 4.0
+    assert observer.drain() == []
 
 
 @pytest.mark.asyncio
