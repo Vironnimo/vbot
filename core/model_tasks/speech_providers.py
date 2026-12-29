@@ -973,6 +973,7 @@ def _google_transcription_result(payload: Any) -> SpeechTranscriptionResult:
         if not text and (
             ("audioTranscription" in part and not isinstance(transcription, Mapping))
             or ("text" in details and not isinstance(details["text"], str))
+            or ("text" in part and not isinstance(part["text"], str))
         ):
             raise ProviderError("Google returned an unreadable speech segment", retryable=False)
         words: list[JsonObject] = []
