@@ -580,11 +580,7 @@ class AudioCapture:
         refresh_microphone_devices(self._sd)
         if self._stop.is_set():
             return False
-        if self._open_stream():
-            logger.info("Microphone reconnected")
-            return True
-        logger.debug("Microphone is still unavailable")
-        return False
+        return self._open_stream()
 
     def _read_until_failure(self) -> bool:
         """Read until stopped (``True``) or until the microphone disconnects (``False``)."""
@@ -600,7 +596,7 @@ class AudioCapture:
                 samples, arrival = self._read_block()
             except _ReadError:
                 failures += 1
-                logger.warning("Microphone read failed", exc_info=True)
+                logger.debug("Microphone read failed", exc_info=True)
                 self._end_segment(GAP_READ_FAILED)
                 self._close_stream()
                 if self._stop.is_set():
@@ -609,7 +605,9 @@ class AudioCapture:
                     self._disconnect(ERROR_MICROPHONE_READ_FAILED)
                     return False
                 continue
-            failures = 0
+            if failures:
+                logger.info("Microphone recovered after a read gap (failed_reads=%d)", failures)
+                failures = 0
             self._process(samples, arrival)
             now = self._clock()
             if now >= next_activity_check:
@@ -730,7 +728,7 @@ class AudioCapture:
         try:
             stream, capture_format = open_input_stream(self._sd, self._requested)
         except Exception:
-            logger.warning("Microphone could not be opened", exc_info=True)
+            logger.debug("Microphone could not be opened", exc_info=True)
             return False
         if self._stop.is_set():
             close_input_stream(stream)
@@ -741,8 +739,9 @@ class AudioCapture:
         latency = getattr(stream, "latency", None)
         latency_ms = round(latency * 1000, 1) if isinstance(latency, (int, float)) else None
         logger.info(
-            "Microphone opened (device=%s host_api=%s rate=%s echo=%s "
+            "Microphone %s (device=%s host_api=%s rate=%s echo=%s "
             "reported_latency_ms=%s read_ms=%s)",
+            "reconnected" if self.status.state == CAPTURE_DISCONNECTED else "opened",
             capture_format.name,
             capture_format.host_api,
             capture_format.sample_rate,
