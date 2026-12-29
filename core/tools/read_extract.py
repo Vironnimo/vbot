@@ -608,9 +608,14 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
 
     body = _office_targets(archive, "", budget, word=True).get(("officeDocument", ""))
     document_xml = _zip_member(archive, body, budget) if body else None
-    if not body or document_xml is None:
+    root = _parse_xml(document_xml) if document_xml is not None else None
+    if (
+        not body
+        or root is None
+        or _local_name(root.tag) != "document"
+        or root.find("{*}body") is None
+    ):
         raise ExtractionError("docx has no main document", cause="it has no document body")
-    root = _parse_xml(document_xml)
     has_page_parts = any(
         root.find(f".//{{*}}{kind}Reference") is not None for kind in ("header", "footer")
     )
@@ -726,6 +731,9 @@ def _extract_xlsx(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocum
         except ExtractionError:
             missing.add(sheet.name)
             continue
+        if _local_name(root.tag) != "worksheet" or root.find("{*}sheetData") is None:
+            missing.add(sheet.name)
+            continue
         hidden_columns = _hidden_columns(root)
         body = "\n".join(
             _render_row_cells(row, number, sheet, hidden_columns, shared_strings, output, invalid)
@@ -738,9 +746,10 @@ def _extract_xlsx(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocum
         notes = _cell_notes(archive, sheet, budget, output, missing_notes)
         rendered_sheets.append(f"{header}\n{body}{notes}")
 
-    if missing.count and not rendered_sheets:
+    if not rendered_sheets:
+        names_suffix = f" ({missing.summary()})" if missing.count else ""
         raise ExtractionError(
-            "no readable worksheet", cause=f"no worksheet could be read ({missing.summary()})"
+            "no readable worksheet", cause=f"no worksheet could be read{names_suffix}"
         )
     if document is not None:
         names = "\n".join(_defined_names(document, output, missing_names))
@@ -939,9 +948,7 @@ def _hidden_columns(root: ElementTree.Element) -> bytearray:
 def _worksheet_rows(root: ElementTree.Element) -> Iterator[tuple[int, ElementTree.Element]]:
     """Infer row numbers for labels on sparse or unreadable implicit cells."""
     number = 0
-    for row in root.iter():
-        if _local_name(row.tag) != "row":
-            continue
+    for row in root.iterfind("{*}sheetData/{*}row"):
         label = row.attrib.get("r", "")
         if not label:
             for cell in row:

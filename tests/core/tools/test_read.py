@@ -1668,6 +1668,8 @@ async def test_workbook_partial_reads_identify_missing_sheets_and_unresolved_cel
     tmp_path: Path,
     programmatic: bool,
 ) -> None:
+    from zipfile import ZipFile
+
     path = tmp_path / "partial.xlsx"
     extra = (
         '<row r="3"><c t="s"><v>-1</v></c><c t="s"><v>-2</v></c>'
@@ -1704,9 +1706,14 @@ async def test_workbook_partial_reads_identify_missing_sheets_and_unresolved_cel
         assert ("Bob\t42" in search["data"]["content"]) == (pattern == "Bob")
         if programmatic and pattern == "South":
             assert search["data"]["content"] == ""
-    path.write_bytes(xlsx_bytes(worksheet_target="worksheets/missing.xml"))
+    for target in ("worksheets/missing.xml", "sharedStrings.xml"):
+        path.write_bytes(xlsx_bytes(worksheet_target=target))
+        failed = await read(tmp_path, {"path": path.name, "pattern": "Bob"}, context=ctx)
+        assert "People" in failure(failed, "document_unreadable")
+    with ZipFile(path, "w") as archive:
+        archive.writestr("xl/workbook.xml", "<workbook/>")
     failed = await read(tmp_path, {"path": path.name, "pattern": "Bob"}, context=ctx)
-    assert "People" in failure(failed, "document_unreadable")
+    failure(failed, "document_unreadable")
 
 
 @pytest.mark.asyncio
@@ -1775,11 +1782,20 @@ async def test_plain_text_with_a_document_extension_is_read_as_text(
         ("broken.pdf", b"%PDF-1.4 not really a pdf body", "end-of-file marker"),
         ("broken.docx", b"PK\x03\x04 not really a zip \x00 body", "ZIP package"),
         ("missing.docx", docx_bytes(_DOCX_BODY, target="missing.xml"), "document body"),
+        ("misdirected.docx", docx_bytes(_DOCX_BODY, target="_rels/.rels"), "document body"),
         ("locked.docx", unreadable_docx(encrypted=True), "password"),
         ("unsupported.docx", unreadable_docx(encrypted=False), "ZIP"),
         ("locked.pdf", _locked_pdf(), "protected by a password"),
     ],
-    ids=["pdf", "docx", "missing_docx_target", "password_docx", "compression_docx", "password_pdf"],
+    ids=[
+        "pdf",
+        "docx",
+        "missing_docx_target",
+        "wrong_docx_target",
+        "password_docx",
+        "compression_docx",
+        "password_pdf",
+    ],
 )
 async def test_documents_whose_text_cannot_be_extracted_fail(
     tmp_path: Path, name: str, raw: bytes, problem: str
