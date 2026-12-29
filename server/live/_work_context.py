@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict, replace
 from typing import TYPE_CHECKING, Any
 
@@ -23,11 +24,14 @@ from core.secrets.agent_secrets import SecretMasker
 from core.sessions import ChatSessionManager, SessionAddress, SessionWorkingProject
 from core.sessions.errors import SessionNotFoundError, SessionPageCursorError
 from core.sessions.search_content import message_is_searchable, message_search_text
+from core.utils.tokens import estimate_tokens
 from server.live._feed import pending_approvals
+from server.live._work_delivery import active_work_id
 from server.live._work_target import ConversationUnavailable, WorkTarget
 
 if TYPE_CHECKING:
     from core.runtime.interfaces import RuntimeServices
+    from core.sessions import ChatSession, SessionChatHistorySnapshot
 
 _LINK = "live_work_session"
 _EXCLUDED = ("system", "note", "error", "run_summary", "history_edit", "agent_takeover", "tool")
@@ -133,18 +137,10 @@ def _correct_captions(messages: list[ChatMessage]) -> None:
             messages[position] = replace(original, content=text)
 
 
-def _history(
-    sessions: ChatSessionManager,
-    address: SessionAddress,
-    generation: str,
-    masker: SecretMasker,
-    *,
-    max_chars: int,
-    captions: bool = False,
-) -> tuple[list[_Turn], bool]:
-    session = sessions.get(address)
+def _history_pages(
+    session: ChatSession, generation: str, *, captions: bool
+) -> Iterator[SessionChatHistorySnapshot]:
     before = None
-    turns: list[_Turn] = []
     # Tool-only Assistant messages can fill many pages without a single
     # spoken word. Bound the scan as well as the returned text.
     for _ in range(1 if captions else 16):
@@ -159,6 +155,70 @@ def _history(
         )
         if snapshot.generation_id != generation:
             raise ConversationUnavailable()
+        yield snapshot
+        before = snapshot.page.before_cursor
+        if not before:
+            break
+
+
+def _compacted_request(
+    snapshot: SessionChatHistorySnapshot,
+    checkpoint: ChatMessage,
+    run_id: str,
+    pages: Iterator[SessionChatHistorySnapshot],
+    masker: SecretMasker,
+) -> _Turn | None:
+    """Recover only the current Run's own User input, never a checkpoint Note."""
+    page = snapshot.page
+    index = next(i for i, message in enumerate(page.messages) if message is checkpoint)
+    if page.record_run_ids[index] != run_id:
+        return None
+    while True:
+        run = next((run for run in snapshot.runs if run["run_id"] == run_id), None)
+        if (
+            not run
+            or run["status"] != "running"
+            or run["start_sequence"] < page.fork_point
+            or run.get("automation")
+        ):
+            return None
+        for i in reversed(range(index)):
+            if page.record_run_ids[i] != run_id:
+                return None
+            message = page.messages[i]
+            if (
+                message.role == "user"
+                and message.input_origin != "extension"
+                and not message.subagent_reply_target
+                and not message.external_history
+            ):
+                turn = _turn(message, masker, captions=False)
+                if turn and turn["role"] == "user":
+                    return turn
+        if not page.record_sequences or page.record_sequences[0] <= run["start_sequence"]:
+            return None
+        older = next(pages, None)
+        if older is None:
+            return None
+        snapshot = older
+        page = snapshot.page
+        index = len(page.messages)
+
+
+def _history(
+    sessions: ChatSessionManager,
+    address: SessionAddress,
+    generation: str,
+    masker: SecretMasker,
+    *,
+    max_chars: int,
+    captions: bool = False,
+    active_run_id: str | None = None,
+) -> tuple[list[_Turn], bool]:
+    turns: list[_Turn] = []
+    has_user = False
+    pages = _history_pages(sessions.get(address), generation, captions=captions)
+    for snapshot in pages:
         messages = list(snapshot.page.messages)
         if captions:
             _correct_captions(messages)
@@ -166,21 +226,29 @@ def _history(
         if checkpoint:
             messages = effective_compaction_messages(messages)
         for message in reversed(messages):
+            # Even when an answer alone fills the budget, keep looking for
+            # its question within the same bounded scan.
+            if max_chars <= 0 and message.role != "user":
+                continue
             if turn := _turn(message, masker, captions=captions):
+                has_user |= turn["role"] == "user"
+                if max_chars <= 0 and not has_user:
+                    continue
                 turns.append(turn)
                 max_chars -= len(turn["text"])
-                if max_chars <= 0:
+                if max_chars <= 0 and (has_user or captions):
                     return turns[::-1], True
         if checkpoint:
+            if not has_user and active_run_id:
+                request = _compacted_request(snapshot, checkpoint, active_run_id, pages, masker)
+                if request:
+                    turns.append(request)
             # The projection's leading Note is a System Reminder. Use only
             # the separately stored summary, never the Note or its guidance.
             summary = masker.mask_unbound(message_search_text(checkpoint))
             turns.append({"role": "summary", "text": summary})
-            return turns[::-1], False
-        before = snapshot.page.before_cursor
-        if not before:
-            return turns[::-1], False
-    return turns[::-1], True
+            return turns[::-1], max_chars <= 0
+    return turns[::-1], max_chars <= 0 or snapshot.page.has_more
 
 
 def _previous(
@@ -242,24 +310,47 @@ def _fit(turns: list[_Turn], budget: int, masker: SecretMasker) -> tuple[list[_T
         text = turn["text"]
         cost = len(text) if len(text) > budget else len(quote_external_value(turn))
         if cost > budget:
-            # Keep even the tail of an oversized last answer. The input has
-            # already been masked in full, before taking any substring.
+            # An oversized request can put the question before a pasted log
+            # and constraints at the end. For answers, keep the latest text.
+            split = turn["role"] == "user"
             low, high = 0, min(budget, len(text))
             while low < high:
                 size = (low + high + 1) // 2
-                if len(quote_external_value({**turn, "text": "…" + text[-size:]})) <= budget:
+                head = size // 2 if split else 0
+                preview = text[:head] + "…" + text[head - size :]
+                if len(quote_external_value({**turn, "text": preview})) <= budget:
                     low = size
                 else:
                     high = size - 1
             if low:
-                # A granted reference can survive masking. Guard the final cut
-                # once, after the search. This can only shorten the JSON tail.
-                tail = masker.guard_slice(text, -low, len(text))
-                kept.append({**turn, "text": "…" + tail})
+                # Guard both cuts on the already masked text. A granted
+                # reference can survive masking, but must never be split.
+                project = masker.slice_projector(text, preserve_whole=True)
+                head = low // 2 if split else 0
+                prefix = project(0, head) if head else ""
+                suffix = project(len(text) - low + head, len(text))
+                kept.append({**turn, "text": prefix + "…" + suffix})
             return kept[::-1], True
         kept.append(turn)
         budget -= cost
     return kept[::-1], False
+
+
+def _fit_history(turns: list[_Turn], budget: int, masker: SecretMasker) -> tuple[list[_Turn], bool]:
+    """Reserve up to a third for the latest question when newer turns crowd it out."""
+    for index in reversed(range(len(turns))):
+        if turns[index]["role"] != "user":
+            continue
+        if index == len(turns) - 1:
+            break
+        request, _ = _fit([turns[index]], budget // 3, masker)
+        if request:
+            remaining = budget - len(quote_external_value(request[0])) - 2
+            recent, cut = _fit(turns[index + 1 :], remaining, masker)
+            if cut:
+                return request + recent, True
+        break
+    return _fit(turns, budget, masker)
 
 
 def _local_project(runtime: RuntimeServices, target: WorkTarget) -> SessionWorkingProject:
@@ -283,11 +374,18 @@ def _snapshot(
     masker: SecretMasker,
     max_chars: int,
     include_previous: bool,
+    active_run_id: str | None,
+    max_tokens: int | None,
 ) -> str:
     sessions = runtime.chat_sessions
     project = _local_project(runtime, target)
     history, more = _history(
-        sessions, target.address, target.generation_id, masker, max_chars=max_chars
+        sessions,
+        target.address,
+        target.generation_id,
+        masker,
+        max_chars=max_chars,
+        active_run_id=active_run_id,
     )
     agent = masker.mask_unbound(target.agent_name)
     title = masker.mask_unbound(target.title)
@@ -311,6 +409,31 @@ def _snapshot(
     previous, older = (
         _previous(sessions, target, masker, max_chars) if include_previous else ([], False)
     )
+    # Fit the already masked snapshot in memory. Reslicing the finished JSON
+    # would lose its structure and could split Secret references.
+    while True:
+        rendered = _render_snapshot(
+            data.copy(), history, previous, more or older, masker, max_chars
+        )
+        if max_tokens is None or max_chars <= 2:
+            break
+        cost, _ = estimate_tokens(rendered, byte_fallback=True)
+        if cost <= max_tokens:
+            break
+        max_chars = min(max_chars * 9 // 10, len(rendered) * max_tokens // cost)
+    if _local_project(runtime, target) != project:
+        raise ConversationUnavailable()
+    return rendered
+
+
+def _render_snapshot(
+    data: dict[str, Any],
+    history: list[_Turn],
+    previous: list[_Turn],
+    more: bool,
+    masker: SecretMasker,
+    max_chars: int,
+) -> str:
     if previous:
         data["previous_call"] = []
     for key in ("recent_tools", "title", "project", "waiting_for", "agent", "activity"):
@@ -329,12 +452,10 @@ def _snapshot(
         if sum(len(turn["text"]) for turn in history) < remaining - reserve:
             reserve = max(reserve, remaining - len(quote_external_value(history)) + 2)
         data["previous_call"], shortened = _fit(previous, reserve, masker)
-        more |= older or shortened
+        more |= shortened
         remaining = max_chars - len(quote_external_value(data))
-    data["history"], cut = _fit(history, remaining, masker)
+    data["history"], cut = _fit_history(history, remaining, masker)
     data["truncated"] = more or cut
-    if _local_project(runtime, target) != project:
-        raise ConversationUnavailable()
     return quote_external_value(data)
 
 
@@ -345,6 +466,7 @@ async def work_context(
     *,
     max_chars: int,
     include_previous: bool = False,
+    max_tokens: int | None = None,
 ) -> str:
     """Quoted reference data for Live, never appended to the work Session."""
     sessions: ChatSessionManager = runtime.chat_sessions
@@ -361,6 +483,8 @@ async def work_context(
             masker,
             max_chars,
             include_previous,
+            active_work_id(runtime, target),
+            max_tokens,
         )
     except (SessionNotFoundError, SessionPageCursorError) as exc:
         raise ConversationUnavailable() from exc

@@ -143,20 +143,21 @@ async def _collect(wire: OpenAILiveWire) -> list[Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("model", "voice", "selection"),
+    ("model", "voice", "selection", "context"),
     [
         (
             "gpt-live-1-codex",
             "cove",
             {"model": "gpt-live-1-codex", "audio": {"output": {"voice": "cove"}}},
+            None,
         ),
-        ("chatgpt-live", "auto", {}),
-        ("chatgpt-live", "juniper", {"audio": {"output": {"voice": "juniper"}}}),
+        ("chatgpt-live", "auto", {}, '{"history": [{"role": "user", "text": "old task"}]}'),
+        ("chatgpt-live", "juniper", {"audio": {"output": {"voice": "juniper"}}}, None),
     ],
 )
 @respx.mock
 async def test_codex_call_uses_verified_route_and_joins_control_with_same_headers(
-    model: str, voice: str, selection: dict[str, Any]
+    model: str, voice: str, selection: dict[str, Any], context: str | None
 ) -> None:
     route = respx.post(CODEX_CALLS_URL).respond(
         201,
@@ -172,11 +173,18 @@ async def test_codex_call_uses_verified_route_and_joins_control_with_same_header
         offer_sdp=OFFER,
         instructions="be brief",
         voice=voice,
+        work_context=context,
         connect=connect,
     )
 
     request = route.calls[0].request
-    assert json.loads(request.content) == {
+    body = json.loads(request.content)
+    if context is not None:
+        (item,) = body["session"].pop("initial_items")
+        assert item["type"] == "message" and item["role"] == "assistant"
+        (part,) = item["content"]
+        assert part["type"] == "output_text" and context in part["text"]
+    assert body == {
         "sdp": OFFER,
         "session": {
             **selection,
@@ -219,10 +227,15 @@ async def test_public_session_locks_the_page_data_channel_and_attaches_sideband(
         offer_sdp=OFFER,
         instructions="be brief",
         voice=None,
+        work_context='{"title":"Existing chat"}',
         connect=connect,
     )
 
     body = json.loads(route.calls[0].request.content)
+    (item,) = body["session"].pop("input")
+    assert item["type"] == "message" and item["role"] == "assistant"
+    (part,) = item["content"]
+    assert part["type"] == "output_text" and "Existing chat" in part["text"]
     assert body == {
         "session": {
             "model": "gpt-live-1",

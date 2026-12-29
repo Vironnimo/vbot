@@ -145,7 +145,7 @@ def test_estimate_tokens_uses_character_fallback_when_encoding_is_unavailable(
     token_utils._estimation_encoding()
 
     count, is_estimate = estimate_tokens("x" * 5)
-    estimate_tokens("y" * 5)
+    assert estimate_tokens("y\u00e9" * 5, byte_fallback=True) == (15, True)
 
     assert count == math.ceil(5 / FALLBACK_CHARS_PER_TOKEN)
     assert is_estimate is True

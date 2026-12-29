@@ -382,6 +382,11 @@ async def test_native_delegation_keeps_status_and_side_conversation_out_of_the_w
     )
     async with _call(tmp_path, monkeypatch, adapter, native=True) as call:
         assert call.setup["backend"] is None
+        # The opening request already carries this Chat, even before a status check.
+        assert "Original request" in call.setup["work_context"]
+        assert "Other request" not in call.setup["work_context"]
+        assert "Original request" not in call.setup["instructions"]
+        assert not adapter.stream_requests
         call.wire.push(WireCaption("user", "Where are we?", True))
         answer = await call.wire.answer(WireDelegation("a", None))
         assert "Original request" in answer and "Other request" not in answer

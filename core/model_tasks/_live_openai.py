@@ -35,6 +35,7 @@ from uuid import uuid4
 import httpx
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from core.model_tasks._live_brief import SELECTED_CHAT_PREFIX
 from core.model_tasks._live_wire import (
     MEDIA_WEBRTC,
     JsonObject,
@@ -138,6 +139,7 @@ async def open_openai_live_wire(
     instructions: str,
     voice: str | None,
     backend: OpenAIBackend | None = None,
+    work_context: str | None = None,
     connect: WebSocketConnector | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> OpenAILiveWire:
@@ -158,6 +160,7 @@ async def open_openai_live_wire(
         instructions=instructions,
         voice=voice,
         backend=backend,
+        work_context=work_context,
         http_client=http_client,
     )
     try:
@@ -202,12 +205,29 @@ class _OpenAILiveClient(ProviderTaskClient):
         instructions: str,
         voice: str | None,
         backend: OpenAIBackend | None,
+        work_context: str | None,
         http_client: httpx.AsyncClient | None,
     ) -> tuple[str, str, str, dict[str, str]]:
         session: JsonObject = {
             "instructions": instructions,
             "delegation": _delegation(backend),
         }
+        if work_context is not None:
+            # This is already a masked, role-labelled snapshot. Do not turn a
+            # historical request into a fresh user turn or a developer message.
+            history_key = "initial_items" if self.dialect == DIALECT_CODEX else "input"
+            session[history_key] = [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": SELECTED_CHAT_PREFIX + work_context,
+                        }
+                    ],
+                }
+            ]
         # ChatGPT selects its own Model and voice when the fields are absent.
         # The selection id and the automatic voice are local catalog choices.
         automatic = self.dialect == DIALECT_CODEX and self._model_id == _CHATGPT_DEFAULT
