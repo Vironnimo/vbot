@@ -161,8 +161,9 @@ async def test_replaced_chat_never_receives_a_correction_after_validation(
         return await _rpc(state)(method, params)
 
     try:
-        with pytest.raises(WorkDeliveryError):
+        with pytest.raises(WorkDeliveryError) as error:
             await submit_work(state.runtime, target, "Old work", steer=True, rpc=replace_chat)
+        assert error.value.code == "work_rejected"
         chat = sessions.get(target.address)
         assert chat.generation_id != target.generation_id
         assert not chat.load_active()

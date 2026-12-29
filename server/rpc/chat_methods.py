@@ -300,12 +300,27 @@ async def _submit_chat(
             request_hash=request_hash,
         )
     address = target
+    accepting = False
+
+    def before_live_accept() -> None:
+        nonlocal accepting
+        _check_live_submission()
+        accepting = True
+
+    def submission_error(exc: Exception) -> RpcError:
+        error = _map_expected_error(exc)
+        # A fresh input cannot have a receipt until Chat reaches before_accept.
+        # A reused input id or an error during the write can follow acceptance.
+        if bound_voice and "input_id" not in params and not accepting:
+            error.data = {**(error.data or {}), "accepted": False}
+        return error
+
     try:
         generation = await check_existing_ssh_selection(state, address)
         if expected_generation is None:
             expected_generation = generation
     except Exception as exc:
-        raise _map_expected_error(exc) from exc
+        raise submission_error(exc) from exc
     if prepared_command is not None:
         await require_user_managed_session(state, address)
         return await _execute_chat_command(
@@ -343,7 +358,7 @@ async def _submit_chat(
                 run_options["input_origin"] = input_origin
             if bound_voice:
                 run_options["steering"] = params.get("steer", False)
-                run_options["before_accept"] = _check_live_submission
+                run_options["before_accept"] = before_live_accept
             if widget_states and (note := await _widget_state_note(state, address, widget_states)):
                 run_options["context_note"] = note
             file_reads: list[MentionRead] = []
@@ -381,7 +396,7 @@ async def _submit_chat(
             ):
                 await _mark_current_session(state, address)
     except Exception as exc:
-        raise _map_expected_error(exc) from exc
+        raise submission_error(exc) from exc
     return submission
 
 
