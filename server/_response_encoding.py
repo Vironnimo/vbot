@@ -8,7 +8,6 @@ from collections.abc import AsyncIterable, AsyncIterator, Mapping
 from compression import zstd
 from dataclasses import dataclass
 from typing import Literal
-from urllib.request import parse_http_list
 
 from core.utils.workers import BoundedWorkerPool
 from server._http_dependencies import Request, Response
@@ -21,6 +20,7 @@ _MINIMUM_SIZE = 2048
 _WORKER_THRESHOLD = 16 * 1024
 _WORKERS = BoundedWorkerPool(name="http-compression", max_workers=2)
 _QUALITY = re.compile(r"(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)", re.ASCII)
+_QUOTED_VALUE = re.compile(r'"(?:[^"\\]|\\.)*"?')
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,9 @@ _IDENTITY = EncodingPreference(None, True)
 def accepts_ndjson(request: Request) -> bool:
     """Progress streams require an explicit, nonzero opt-in, even with a wildcard."""
     for field in request.headers.getlist("accept"):
-        for entry in parse_http_list(field.lower()):
+        # Quoted parameter values can contain both separators, even an
+        # apparent ";q=0". Leave quotes so a quoted quality stays invalid.
+        for entry in _QUOTED_VALUE.sub('""', field.lower()).split(","):
             media_type, *parameters = entry.split(";")
             if media_type.strip() != "application/x-ndjson":
                 continue

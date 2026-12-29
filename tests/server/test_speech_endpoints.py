@@ -339,7 +339,10 @@ def test_transcribe_answers_json_or_one_terminal_progress_event(
         plain = client.post("/api/speech/transcribe", files=_AUDIO_FILE)
         streamed = client.post(
             "/api/speech/transcribe",
-            headers=[("Accept", "*/*;q=0.1"), ("Accept", "Application/X-NDJSON; q=0.8")],
+            headers=[
+                ("Accept", "*/*;q=0.1"),
+                ("Accept", 'Application/X-NDJSON; profile="speech;q=0"; q=0.8'),
+            ],
             files=_AUDIO_FILE,
         )
 
@@ -370,7 +373,10 @@ def test_synthesize_answers_audio_or_a_progress_stream_with_the_artifact(tmp_pat
         audio = client.post(
             "/api/speech/synthesize",
             json={"text": "hello"},
-            headers={"Accept": "application/x-ndjson;q=0, application/x-ndjson-test, audio/*"},
+            headers={
+                "Accept": "application/x-ndjson;q=0, application/x-ndjson-test, "
+                'audio/*;profile="x,application/x-ndjson;q=1,other"'
+            },
         )
         streamed = client.post("/api/speech/synthesize", json={"text": "hello"}, headers=_NDJSON)
         events = [json.loads(line) for line in streamed.text.splitlines()]

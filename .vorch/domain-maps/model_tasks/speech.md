@@ -538,7 +538,7 @@ PCM artifacts retain all samples, and failed/cancelled streams release workers.
 ## Server & Tool Contracts
 
 - `POST /api/speech/transcribe` accepts multipart file upload, enforces the runtime upload limit before reading into `SpeechService`, and returns `SpeechTranscriptionResult.to_dict()`.
-- Both speech POST routes opt into streaming only with an explicit `application/x-ndjson` media type in `Accept`, matched case-insensitively with positive quality. A wildcard alone or `q=0` keeps the ordinary response.
+- Both speech POST routes opt into streaming only with an explicit `application/x-ndjson` media type in `Accept`, matched case-insensitively with positive quality. A wildcard alone or `q=0` keeps the ordinary response. Commas and semicolons inside quoted parameter values introduce neither media types nor quality weights.
 - With `Accept: application/x-ndjson`, the same upload streams request-local
   progress heartbeats and one terminal result/error. `server/_speech_routes.py` owns this
   transport. Ordinary requests cancel and reap work on disconnect; a ticketed browser recording can rejoin the inference (`webui/chat.md` -> Browser media transfers). Local worker cancellation
