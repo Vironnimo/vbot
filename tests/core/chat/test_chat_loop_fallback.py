@@ -36,6 +36,7 @@ from core.providers.errors import (
     ProviderRequestTooLargeError,
     ProviderTimeoutError,
     ProviderUsageLimitError,
+    classify_in_band_provider_error,
 )
 from core.runs import (
     ERROR_MESSAGE_PERSISTED_EVENT,
@@ -287,8 +288,11 @@ async def test_rate_limit_without_a_fallback_fails_the_run_after_same_model_reco
         ProviderError("Provider error: insufficient_quota", retryable=False),
         ProviderError("Permission denied: the billing account does not exist", retryable=False),
         ProviderUsageLimitError("Subscription usage limit reached; it resets at 18:00 UTC"),
+        classify_in_band_provider_error(
+            {"code": "organization_usage_limit_exceeded", "message": "You reached your limit."}
+        ),
     ],
-    ids=["auth", "billing", "missing-billing-account", "usage-limit"],
+    ids=["auth", "billing", "missing-billing-account", "usage-limit", "organization-quota"],
 )
 async def test_account_scoped_failure_advances_only_to_another_connection(
     tmp_path: Path, failure: ProviderError, monkeypatch: pytest.MonkeyPatch
@@ -375,6 +379,12 @@ async def test_only_account_waits_for_reset_until_credentials_change(
         ProviderContextOverflowError("Input exceeds the context window for this billing tier"),
         ProviderImageLimitError(10, "Maximum of 10 images for this billing tier"),
         ProviderRequestTooLargeError(detail="Request too large for this billing tier"),
+        classify_in_band_provider_error(
+            {"code": "content_policy_violation", "message": "Refused for this billing tier"}
+        ),
+        classify_in_band_provider_error(
+            {"code": "token_limit_exceeded", "message": "Too long for this billing tier"}
+        ),
         ProviderPartialResponseError("model not found"),
         ProviderPartialResponseError("insufficient credits"),
     ],

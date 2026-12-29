@@ -444,5 +444,7 @@ async def test_google_errors_separate_bad_keys_and_exhausted_quota_from_throttli
                 await _adapter().send(messages, model_id=_MODEL)
 
     assert type(caught.value) is error_type
+    if response.status_code == 429 and not retryable:
+        assert caught.value.fallback_scope == "connection"
     assert caught.value.retryable is retryable
     assert getattr(caught.value, "retry_after", None) == retry_after

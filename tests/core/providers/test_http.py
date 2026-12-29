@@ -328,6 +328,21 @@ def test_error_status_raises_the_classified_error_with_status_detail_and_hint(
     assert (detail or str(status)) in str(error)
 
 
+@pytest.mark.parametrize(
+    ("status", "code", "scope"),
+    [
+        (400, "content_policy_violation", "request"),
+        (422, "organization_usage_limit_exceeded", "connection"),
+    ],
+)
+def test_explicit_http_rejections_retain_their_fallback_scope(
+    status: int, code: str, scope: str
+) -> None:
+    with pytest.raises(ProviderError) as raised:
+        classify_http_status(status, idempotent=False, detail=json.dumps({"error": {"code": code}}))
+    assert raised.value.fallback_scope == scope
+
+
 def test_error_detail_is_status_and_body_or_the_bare_status() -> None:
     assert format_http_error_detail(502, "gateway boom") == "502 gateway boom"
     assert format_http_error_detail(502, "") == "502"

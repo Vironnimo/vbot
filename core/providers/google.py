@@ -513,6 +513,7 @@ def _classify_google_status(
             exhausted = ProviderError(
                 f"Google AI Studio quota exhausted for this Model: {detail}", retryable=False
             )
+            exhausted.fallback_scope = "connection"
             exhausted.status_code = status_code
             raise exhausted
         # Live setup closes can carry only the message, without a JSON envelope.
@@ -540,7 +541,7 @@ def _google_error(detail: str) -> Mapping[str, Any]:
         return {}
     try:
         body = json.loads(detail[min(starts) :])
-    except ValueError:
+    except ValueError, RecursionError:
         return {}
     if isinstance(body, list) and body:
         body = body[0]

@@ -260,6 +260,8 @@ def model_fallback_scope(
         return None
     if isinstance(error, ProviderAuthError | ProviderUsageLimitError):
         return "connection"
+    if error.fallback_scope == "request":
+        return None
     if error.fallback_scope is not None:
         return error.fallback_scope
     # A classified request rejection can mention a billing tier or Model in
