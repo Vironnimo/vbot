@@ -40,6 +40,7 @@
   commandStatuses={activity.commandStatuses}
   reflectionTasks={reflectionTaskRows(session)}
   sessionStats={sessionInfo.stats}
+  onRetrySessionStats={sessionInfo.retryStats}
   session={sessionInfo.summary}
   usage={sessionInfo.usage}
   subAgentTree={sessionInfo.subAgents}

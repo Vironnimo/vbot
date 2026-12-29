@@ -74,19 +74,48 @@ describe('CopyButton', () => {
   });
 
   it.each(['browser', 'desktop', 'popup'])(
-    'keeps the resting state when the %s clipboard refuses access',
+    'clears previous feedback when the %s clipboard refuses the next copy',
     async (accessor) => {
-      const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+      const writeText = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValue(new Error('denied'));
       configureClipboard(accessor, writeText);
 
-      const button = render({ text: 'data' });
-      button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      let text = 'A';
+      const onCopyError = vi.fn();
+      const button = render({ text: () => text, onCopyError });
+      button.click();
       await flushAsync();
+      expect(button.getAttribute('aria-label')).toBe('Copied');
 
-      expect(writeText).toHaveBeenCalledOnce();
+      text = 'B';
+      button.click();
+      await flushAsync();
+      expect(writeText.mock.calls).toEqual([['A'], ['B']]);
+      expect(onCopyError).toHaveBeenCalledOnce();
       expect(button.getAttribute('aria-label')).toBe('Copy');
     },
   );
+
+  it('ignores an earlier success arriving after a failed copy', async () => {
+    const first = Promise.withResolvers();
+    const writeText = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValue(new Error('denied'));
+    configureClipboard('browser', writeText);
+    const onCopied = vi.fn();
+    const button = render({ text: 'data', onCopied });
+    button.click();
+    button.click();
+    await flushAsync();
+    first.resolve();
+    await flushAsync();
+
+    expect(onCopied).not.toHaveBeenCalled();
+    expect(button.getAttribute('aria-label')).toBe('Copy');
+  });
 });
 
 function configureClipboard(accessor, writeText) {

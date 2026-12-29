@@ -34,12 +34,15 @@ const LIVE_READ_INTERVAL_MS = 10_000;
 // without its Sub-Agents, so the panel's usage cannot follow them and stays a
 // server read.
 //
-// `stats` is undefined until the first read for the displayed Session answers,
-// then null (no changes) or the presented statistics. `summary` and `usage`
-// are null until their reads answer; `subAgents` is empty until then.
+// `stats` is null only for a confirmed empty result. With no result yet
+// or after a failed read it is undefined, with a retry action on failure.
+// `summary` and `usage` are null until their reads answer and `subAgents`
+// is empty until then.
 export function createSessionInfo(context) {
   let wanted = $state(false);
   let stats = $state.raw(undefined);
+  let retryStats = $state.raw(null);
+  let statsRequest = 0;
   let summary = $state.raw(null);
   let row = $state.raw(null);
   let usage = $state.raw(null);
@@ -70,7 +73,9 @@ export function createSessionInfo(context) {
     untrack(() => {
       if (displayKey !== infoSessionKey) {
         infoSessionKey = displayKey;
+        statsRequest += 1;
         stats = undefined;
+        retryStats = null;
         summary = null;
         row = null;
         usage = null;
@@ -143,25 +148,46 @@ export function createSessionInfo(context) {
     });
   }
 
-  // Reads answer one at a time, so a later answer for the same Session is
-  // always the newer one; one for another Session is dropped.
+  // A retry reads only changes, even while usage is still loading. A full
+  // refresh can overtake that retry, so only the latest request may publish.
+  async function readStats(job) {
+    const request = ++statsRequest;
+    const current = () =>
+      request === statsRequest && job.sessionKey === infoSessionKey;
+    retryStats = null;
+    let result;
+    try {
+      result = await context.chatController.getSessionChangeStats(
+        job.agentAddress,
+        job.sessionId,
+        {
+          includeSubAgents: true,
+        },
+      );
+    } catch {
+      // Treat a failed read and a missing result alike. Only an explicit
+      // change_stats: null from the server confirms no changes.
+    }
+    if (!current()) return;
+    const value = sessionChangeStats(result?.change_stats);
+    if (value || result?.change_stats === null) {
+      stats = value;
+      return;
+    }
+    stats = undefined;
+    retryStats = () => {
+      if (wanted && current()) void readStats(job);
+    };
+  }
+
+  // Full reads answer one at a time. Drop answers for another Session.
   async function read(job) {
     const { agentAddress, sessionId } = job;
     const current = () => job.sessionKey === infoSessionKey;
     const controller = context.chatController;
     const previousStatuses = context.subAgentStatuses;
     await Promise.all([
-      controller
-        .getSessionChangeStats(agentAddress, sessionId, {
-          includeSubAgents: true,
-        })
-        .then((result) => {
-          if (current()) stats = sessionChangeStats(result?.change_stats);
-        })
-        .catch(() => {
-          // Best effort: the panel keeps the statistics it showed last.
-          if (current() && stats === undefined) stats = null;
-        }),
+      readStats(job),
       controller
         .getSessionUsage(agentAddress, sessionId)
         .then((result) => {
@@ -208,6 +234,9 @@ export function createSessionInfo(context) {
   return {
     get stats() {
       return stats;
+    },
+    get retryStats() {
+      return retryStats;
     },
     get summary() {
       return summary;

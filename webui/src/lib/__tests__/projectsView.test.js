@@ -646,60 +646,122 @@ describe('Projects controller editing', () => {
     ]);
   });
 
-  it('preserves newer Project edits while adopting untouched saved fields', async () => {
-    const firstSave = deferred();
-    let persistedProject = {
-      project_id: 'project-one',
-      display_name: 'Project one',
-      cwd: 'C:/repo',
-      memory_enabled: true,
-    };
-    const setProject = vi
-      .fn()
-      .mockImplementationOnce(async (_projectId, changes) => {
-        await firstSave.promise;
-        persistedProject = { ...persistedProject, ...changes };
-        return { project: persistedProject, scan: {} };
+  it('keeps a confirmed Project through superseding partial reads until a complete list confirms removal', async () => {
+    const { controller, operations, state } = await loadedController();
+    const first = deferred();
+    const started = deferred();
+    const newer = deferred();
+    const other = { project_id: 'other', display_name: 'Other' };
+    operations.setProject.mockResolvedValueOnce({
+      project: { ...state.projects[0], display_name: 'Saved' },
+      scan: {},
+    });
+    operations.listProjects
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return first.promise;
       })
-      .mockImplementationOnce(async (_projectId, changes) => {
-        persistedProject = { ...persistedProject, ...changes };
-        return { project: persistedProject, scan: {} };
-      });
-    const state = createProjectsState({ selectedProjectId: 'project-one' });
-    state.projects = [persistedProject];
-    state.editForm = createProjectsState().editForm;
-    state.editForm.display_name = persistedProject.display_name;
-    const controller = createProjectsController({
-      operations: operations({
-        listProjects: vi.fn(() => ({
-          projects: [{ ...persistedProject }],
-        })),
-        setProject,
-        showProject: vi.fn().mockResolvedValue({ scan: {} }),
-      }),
-      state,
-    });
+      .mockReturnValueOnce(newer.promise)
+      .mockResolvedValueOnce({ projects: [other] });
 
-    controller.updateEditField('display_name', 'First draft');
-    const initialSave = controller.autosave.runSave('manual');
-    controller.updateEditField('display_name', 'Latest draft');
-    // Another writer changes an untouched field before the refreshed list
-    // returns. The next autosave must not restore its old form value.
-    persistedProject = { ...persistedProject, memory_enabled: false };
-    firstSave.resolve();
-    await expect(initialSave).resolves.toBe(true);
+    controller.updateEditField('display_name', 'Saved');
+    const saving = controller.autosave.runSave('manual');
+    await started.promise;
+    const refresh = controller.loadProjects({ reload: true });
+    first.resolve({ projects: [other], incomplete: true });
+    await expect(saving).resolves.toBe(true);
+    newer.resolve({ projects: [other], incomplete: true });
+    await refresh;
+    expect(state.projectsIncomplete).toBe(true);
+    expect(state.editForm.display_name).toBe('Saved');
+    expect(controller.pendingChanges()).toEqual({});
 
-    expect(state.editForm.display_name).toBe('Latest draft');
-    expect(state.editForm.memory_enabled).toBe(false);
-    expect(controller.pendingChanges()).toEqual({
-      display_name: 'Latest draft',
-    });
-
-    await expect(controller.autosave.runSave('manual')).resolves.toBe(true);
-    expect(setProject).toHaveBeenNthCalledWith(2, 'project-one', {
-      display_name: 'Latest draft',
-    });
+    await controller.loadProjects({ reload: true });
+    expect(state.projects).toMatchObject([other]);
+    expect(state.selectedProjectId).toBe('other');
   });
+
+  it.each(['complete', 'partial'])(
+    'preserves newer Project edits and adopts untouched saved fields after a %s list',
+    async (list) => {
+      const firstSave = deferred();
+      let persistedProject = {
+        project_id: 'project-one',
+        display_name: 'Project one',
+        cwd: 'C:/repo',
+        memory_enabled: true,
+      };
+      const setProject = vi
+        .fn()
+        .mockImplementationOnce(async (_projectId, changes) => {
+          await firstSave.promise;
+          persistedProject = { ...persistedProject, ...changes };
+          return { project: persistedProject, scan: {} };
+        })
+        .mockImplementationOnce(async (_projectId, changes) => {
+          persistedProject = { ...persistedProject, ...changes };
+          return { project: persistedProject, scan: {} };
+        });
+      const state = createProjectsState({ selectedProjectId: 'project-one' });
+      state.projects = [persistedProject];
+      state.editForm = createProjectsState().editForm;
+      state.editForm.display_name = persistedProject.display_name;
+      const other = {
+        project_id: 'other',
+        display_name: 'Other',
+        cwd: 'C:/other',
+      };
+      const listProjects = vi.fn(() => ({
+        projects: [other, { ...persistedProject }],
+      }));
+      if (list === 'partial') {
+        listProjects.mockReturnValueOnce({
+          projects: [other],
+          incomplete: true,
+        });
+      }
+      const controller = createProjectsController({
+        operations: operations({
+          listProjects,
+          setProject,
+          showProject: vi.fn().mockResolvedValue({ scan: {} }),
+        }),
+        state,
+      });
+
+      controller.updateEditField('display_name', 'First draft');
+      const initialSave = controller.autosave.runSave('manual');
+      controller.updateEditField('display_name', 'Latest draft');
+      // Another writer changes an untouched field before the refreshed list
+      // returns. The next autosave must not restore its old form value.
+      persistedProject = { ...persistedProject, memory_enabled: false };
+      firstSave.resolve();
+      await expect(initialSave).resolves.toBe(true);
+
+      expect(state.projectsIncomplete).toBe(list === 'partial');
+      expect(state.projects).toMatchObject([
+        other,
+        { display_name: 'First draft' },
+      ]);
+      await controller.loadProjects({ reload: true });
+      expect(state.editForm.display_name).toBe('Latest draft');
+      expect(state.editForm.memory_enabled).toBe(false);
+      expect(controller.pendingChanges()).toEqual({
+        display_name: 'Latest draft',
+      });
+
+      await expect(controller.autosave.runSave('manual')).resolves.toBe(true);
+      expect(setProject).toHaveBeenNthCalledWith(2, 'project-one', {
+        display_name: 'Latest draft',
+      });
+      expect(state.projectsIncomplete).toBe(false);
+      expect(state.projects).toMatchObject([
+        other,
+        { display_name: 'Latest draft' },
+      ]);
+      expect(controller.pendingChanges()).toEqual({});
+    },
+  );
 
   it('saves an added Skill folder after a running save and reports its refusal', async () => {
     const running = deferred();

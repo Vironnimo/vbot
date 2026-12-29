@@ -24,6 +24,7 @@ export function createProjectDialogs({
   clearSelectedProject,
   selectProject,
   onProjectAdded,
+  reconcileSavedProject,
   flushPendingProjects,
   loadProjects,
 }) {
@@ -141,16 +142,7 @@ export function createProjectDialogs({
       // the new selection is ready, so typing cannot reach the old form.
       const loaded = await loadProjects();
       if (isActive()) {
-        // A failed or partial list cannot disprove a confirmed add. Use the
-        // mutation's record and scan, without claiming a complete list.
-        if (
-          (!loaded || state.projectsIncomplete) &&
-          !state.projects.some((row) => row.project_id === project.project_id)
-        ) {
-          state.projects = [...state.projects, project];
-          state.projectsLoaded = true;
-          state.projectsIncomplete = true;
-        }
+        reconcileSavedProject(project, loaded);
         selectProject(project.project_id, result?.scan);
         state.isAddOpen = false;
         state.addForm = createProjectAddForm();
