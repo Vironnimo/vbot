@@ -40,7 +40,6 @@ from core.providers.adapter import (
     ProviderAdapter,
     TerminalOutcome,
 )
-from core.providers.providers import context_capacity
 from core.runs import (
     Run,
 )
@@ -232,12 +231,7 @@ class ModelStepBoundary:
                 tools=tools,
                 scope=context.prompt_cache_affinity_id,
             )
-            window = self._requests.targets.resolve_context_window(context.agent, target)
-            capacity = (
-                context_capacity(window, target.adapter.input_token_limit(target.model_id))
-                if window is not None
-                else None
-            )
+            window, capacity = self._requests.targets.resolve_context_limits(context.agent, target)
             return prepared, estimate, window, capacity
 
         return await _CHAT_TRANSFORM_WORKERS.run(prepare_context)
@@ -336,6 +330,7 @@ class ModelStepBoundary:
             ChatMessage, JsonObject, list[JsonObject], JsonObject, RequestContextEstimate
         ]:
             # Loading a local Model can reveal its actual window during the response.
+            _, capacity = self._requests.targets.resolve_context_limits(context.agent, target)
             return _prepare_assistant_context(
                 assistant_message,
                 messages_for_request,
@@ -346,9 +341,7 @@ class ModelStepBoundary:
                 target=target,
                 tools=request_tools,
                 scope=context.prompt_cache_affinity_id,
-                context_window=self._requests.targets.resolve_context_capacity(
-                    context.agent, target
-                ),
+                context_window=capacity,
             )
 
         if (

@@ -567,36 +567,47 @@ async def test_missing_output_is_estimated_beside_reported_reasoning(tmp_path: P
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("measured_input", "report", "estimation_bias", "install", "input_limit", "fits"),
+    ("measured_input", "report", "estimation_bias", "install", "window", "input_limit", "fits"),
     [
-        (950, "x" * 400, 0, False, None, False),
+        (950, "x" * 400, 0, False, 1_000, None, False),
         # An enabled Tool leaves the pinned Tool list, and so the measurement, valid.
-        (950, "x" * 400, 0, True, None, False),
-        (300, "", 0, False, None, True),
-        (300, "", 2_000, False, None, True),
+        (950, "x" * 400, 0, True, 1_000, None, False),
+        (300, "", 0, False, 1_000, None, True),
+        (300, "", 2_000, False, 1_000, None, True),
         # A Provider-reported input limit below the window is the Context capacity.
-        (300, "", 0, False, 250, False),
+        (300, "", 0, False, 1_000, 250, False),
+        (300, "", 0, False, None, 250, False),
+        # The same 500 input tokens fit an input limit but fill a 500-token window.
+        (400, "", None, False, 1_000, 500, True),
+        (400, "", None, False, 500, None, False),
     ],
     ids=[
         "measured-fills-window",
         "measured-fills-window-after-tool-install",
         "measured-below-window",
         "biased-estimate-below-window",
-        "measured-fills-the-input-limit",
+        "measured-exceeds-input-limit",
+        "measured-exceeds-input-limit-without-window",
+        "measured-exactly-at-input-limit",
+        "measured-exactly-at-window",
     ],
 )
 async def test_measured_context_decides_whether_the_next_request_fits_the_capacity(
     tmp_path: Path,
     measured_input: int,
     report: str,
-    estimation_bias: int,
+    estimation_bias: int | None,
     install: bool,
+    window: int | None,
     input_limit: int | None,
     fits: bool,
 ) -> None:
     class BiasedAdapter(StubAdapter):
         @override
         def estimate_request_input_tokens(self, messages, *, model_id, tools=None):
+            if estimation_bias is None:
+                # Pin the Tool round's delta to 100 tokens for the two boundary cases.
+                return 200 if any(message["role"] == "tool" for message in messages) else 100
             return estimation_bias + estimate_request_input_tokens(messages, tools)[0]
 
         @override
@@ -610,7 +621,7 @@ async def test_measured_context_decides_whether_the_next_request_fits_the_capaci
         tmp_path,
         adapter,
         tools=_weather_tools(report, install=install),
-        models=StubModels({("openai", "gpt-4.1"): 1_000}),
+        models=StubModels({("openai", "gpt-4.1"): window} if window is not None else {}),
     )
     loop = build_chat_loop(runtime)
 

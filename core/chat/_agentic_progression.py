@@ -302,7 +302,7 @@ class AgenticProgression:
                     (
                         messages_for_request,
                         request_estimate,
-                        _,
+                        context_window,
                         context_capacity,
                     ) = await self._model_step._prepare_model_request(context, target, state)
             if late_steering():
@@ -415,6 +415,7 @@ class AgenticProgression:
                     context.session_snapshot.active_messages,
                     run,
                     context_capacity,
+                    context_window=context_window,
                     context_usage=request_context_usage,
                 )
                 soft_limit = (
