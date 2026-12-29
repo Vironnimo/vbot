@@ -36,9 +36,11 @@ def trigger_key(factory_id: str, job_id: str, trigger_id: str) -> str:
     return f"job:{factory_id}:{job_id}:{trigger_id}"
 
 
-def _short(value: Any, limit: int = _TEXT_LIMIT) -> Any:
-    if isinstance(value, str) and len(value) > limit:
-        return value[:limit] + " …"
+def _short(value: Any) -> Any:
+    # Custom webhooks can send whole objects in a normally textual field.
+    text = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else value
+    if isinstance(text, str) and len(text) > _TEXT_LIMIT:
+        return text[: _TEXT_LIMIT - 2] + " …"
     return value
 
 
@@ -58,7 +60,7 @@ def condense(headers: Json, body: Any) -> Json:
         ),
         "",
     )
-    result: Json = {"event": event} if event else {}
+    result: Json = {"event": _short(event)} if event else {}
     if not isinstance(body, dict):
         if body not in (None, ""):
             text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
@@ -87,7 +89,7 @@ def condense(headers: Json, body: Any) -> Json:
         if isinstance(body.get(field), dict):
             item = body[field]
             result[field] = _pick(item, "number", "title", "html_url", "state", "body") | {
-                key: item[key]["ref"]
+                key: _short(item[key]["ref"])
                 for key in ("head", "base")
                 if isinstance(item.get(key), dict) and isinstance(item[key].get("ref"), str)
             }
