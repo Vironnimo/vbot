@@ -70,7 +70,7 @@ def log_read(
             return f"Continue the same log read with --before {offset}{anchor}."
         return "Next: " + command
 
-    needle = query.strip().casefold() if query else ""
+    needle = query.casefold() if query else ""
     selected: list[object] = []
     rendered: list[str] = []
     # Reserve the command, summary and byte offset before taking whole rows.
@@ -204,13 +204,9 @@ def _matches_entry(entry: object, level: str | None, needle: str) -> bool:
         return level is None and not needle
     if level is not None and entry.get("level") != level:
         return False
-    return (
-        not needle
-        or needle
-        in " ".join(
-            str(entry.get(key) or "")
-            for key in ("timestamp", "level", "logger_name", "message", "continuation")
-        ).casefold()
+    return not needle or any(
+        needle in str(entry.get(key) or "").casefold()
+        for key in ("timestamp", "level", "logger_name", "message", "continuation")
     )
 
 

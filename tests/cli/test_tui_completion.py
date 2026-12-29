@@ -201,7 +201,7 @@ async def test_a_failed_catalog_read_can_recover_on_the_next_edit() -> None:
 
 
 @pytest.mark.asyncio
-async def test_choosing_a_command_with_an_argument_completes_the_token_without_sending() -> None:
+async def test_command_completion_keeps_unfinished_or_attached_drafts_unsent() -> None:
     server = Server()
     app = ConversationApp(server, agent_id="main")
     async with app.run_test(size=(100, 35)) as pilot:
@@ -216,6 +216,29 @@ async def test_choosing_a_command_with_an_argument_completes_the_token_without_s
         await pilot.pause()
 
         assert editor.text == "/model "
+        assert not server.sent.is_set()
+
+        for text, column, completed in (
+            ("/hel unfinished", 4, "/help unfinished"),
+            ("/hel\nunfinished", 4, "/help\nunfinished"),
+            ("/model gp unfinished", 9, "/model openai/gpt-5.2 unfinished"),
+        ):
+            editor.load_text(text)
+            editor.cursor_location = (0, column)
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert editor.text == completed
+            assert not server.sent.is_set()
+
+        assert app.conversation is not None
+        app.conversation.attachments = [{"attachment_id": "pending", "filename": "draft.txt"}]
+        editor.load_text("/hel")
+        editor.cursor_location = (0, 4)
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert editor.text == "/help"
         assert not server.sent.is_set()
 
 

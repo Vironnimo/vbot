@@ -64,7 +64,8 @@ Session preferences and message search:
 |---|---|
 | `For a named wake phrase` in `vbot-docs`, the guide and the CLI help points to the model id from `wakeword show`. | A display name is not the id that selects a phrase. |
 | `To keep that phrase in this Session` and the first examples pair `--phrase <model-id>` with `--session this`. | An Agent used the default example for a named phrase and redirected two other phrases. A fixed destination survives switching chats. |
-| `Use --session active` and the guide's default examples for an exact Session id, `--agent` and `new`. | Following the Agent's current Session, fixing a Session with its owner and starting a Session per command have different effects. |
+| `Use this exact Session id` and `--session-id` in the guide and the `--session this` refusal. | Session ids can literally be `this`, `active` or `new`, which select a rule or the caller with `--session`. |
+| `Use --session active` and the guide's default examples for `--agent` and `new`. | Following the Agent's current Session, fixing a Session with its owner and starting a Session per command have different effects. |
 | `Omit --phrase only when` and the guide's default labels. | Omitting the selector changes every inheriting phrase. A request to change the default still needs that command. |
 | `Existing overrides stay in place.` | A default change alone can leave some phrases going elsewhere. |
 | `If the scope is unclear, ask before changing the default.` | The Agent recognized the ambiguity in a named request but applied the broader action. |
@@ -624,6 +625,8 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 
 | Text | Reason |
 |---|---|
+| `Cannot confirm Extension ...` / `Extension discovery is incomplete.` | An unreadable directory can hide an installed Extension. A partial list cannot establish absence. |
+| `Check access to the Extension directories on the server, then run vbot extensions reload on the same server.` | Listing alone reuses the earlier scan. A fresh scan needs a reload after access is restored. |
 | `The running server fills this reference...` / `This source copy has no instance-specific catalog.` | A source checkout is not evidence of the server's installed Extensions; explains why the fallback has no guide list. |
 | `Use vbot extensions list to inspect...` | Provides an actionable discovery route when reading an uncomposed source Skill. |
 | `For a loaded Extension, ... operations ... --help ...; replace the placeholders with the returned names.` | Names the existing discovery and argument-help paths while avoiding the false claim that disabled or failed Extensions can execute operations. |
@@ -797,6 +800,7 @@ The recovery report preamble (`cli/recovery_report.py` `_preamble`), `doctor rep
 | Reorder errors `duplicate ... ids in reorder list`, `unknown ... id`, `did you mean`, `available ...`, and `Nothing was changed.` | A guessed id changes the wrong order. Show the spelling and candidates from the actual roster and preserve its order. |
 | `The server returned no valid ... order. Nothing was changed.` and `... roster reordered (revision ...)` | A partial roster or missing revision cannot establish the complete order safely. A confirmed edit identifies the resulting order and revision. |
 | Memory area and list help name the Identity Agent or Project; history, show and diff refer to Memory. `Omit for both personal scopes, or the Project scope with --project.` and `Omit for agent, or for project with --project.` | The same positional id selects different stores. Applying personal scope defaults to a Project would direct an edit or read to the wrong store. |
+| `+ [after #...]`, `- [before #...]`, `~ [before #...]` | An edit can insert or remove identical text at different positions. Display the historical position in the relevant list, distinct from a current entry id. |
 | `The server returned no valid Memory entries for the requested scopes.` | A malformed list cannot establish that the requested Memory is empty. |
 | Agent Secrets `--for`: `This duration exceeds the supported expiry date. Use a shorter duration.` | A whole-number duration can be valid in form but exceed the calendar range. Report the correction as an argument error before reading or storing a Secret. |
 | `Memory entry present in ...`, `The server did not confirm the Memory entry. The outcome is unknown.` | An add can return an existing entry and an ordinary edit can succeed without a recorded revision. Describe the confirmed entry; a reply missing the requested entry cannot establish even that result. |

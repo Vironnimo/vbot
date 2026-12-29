@@ -189,6 +189,30 @@ def test_extensions_list_prints_each_extension_state(
     assert "config" not in first
 
 
+@pytest.mark.parametrize("readable", [True, False])
+def test_partial_discovery_keeps_known_extensions_and_does_not_claim_absence(
+    rpc: FakeRpc, run_cli: RunCli, readable: bool
+) -> None:
+    rows = [_extension("found", "disabled")] if readable else []
+    catalog = {"extensions": rows, "incomplete": True}
+    rpc.reply("extensions.list", catalog)
+    rpc.reply("extensions.reload", catalog)
+    args = ("extensions", "list", "--limit", "10")
+    code, raw, _ = run_cli(*args, "--json")
+    result = json.loads(raw)
+    assert code == 0 and result["result"]["incomplete"]
+    assert result["result"]["page"]["total"] is None
+    code, text, _ = run_cli(*args, "--output", "plain")
+    assert code == 0 and result["warnings"][0] in text
+    assert ("found" in text) == readable
+    if readable:
+        assert run_cli("extensions", "show", "found")[0] == 0
+    code, raw, _ = run_cli("extensions", "show", "unreadable", "--json")
+    assert code == 1 and json.loads(raw)["result"]["incomplete"]
+    code, raw, _ = run_cli("extensions", "reload", "--json")
+    assert code == 1 and json.loads(raw)["result"]["incomplete"]
+
+
 def test_extensions_list_marks_tools_waiting_for_configuration(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:

@@ -46,14 +46,15 @@ def test_log_read_filters_the_level_before_keeping_the_last_entries(
             "offset": i * 10,
             "level": "error",
             "message": f"sentinel-{i}",
-            "continuation": "traceback-sentinel",
+            "continuation": "traceback-sentinel failure",
         }
         for i in range(120)
     ]
     newest_page = [
         entries[-1],
-        {"level": "info", "continuation": "traceback", "message": "excluded-info"},
+        {"level": "info", "continuation": "traceback-sentinel failure", "message": "excluded-info"},
         {"level": "error", "message": "excluded-error"},
+        {"level": "error", "message": "traceback-sentinel", "continuation": "excluded-error"},
     ]
     # The newest page holds one match; the older page completes the requested two.
     rpc.reply(
@@ -68,7 +69,15 @@ def test_log_read_filters_the_level_before_keeping_the_last_entries(
     rpc.reply("log.read", {"entries": entries[:-1], "file": "test.log", "next_before": None})
 
     code, out, _err = run_cli(
-        "log", "read", "test.log", "--page-size", "2", "--level", "error", "--query", "TRACEBACK"
+        "log",
+        "read",
+        "test.log",
+        "--page-size",
+        "2",
+        "--level",
+        "error",
+        "--query",
+        "TRACEBACK-sentinel ",
     )
 
     assert code == 0
@@ -83,7 +92,7 @@ def test_log_read_filters_the_level_before_keeping_the_last_entries(
     continuation = out.split("Next: ", 1)[1]
     assert "--before 1180" in continuation
     assert (
-        "--query=TRACEBACK" in continuation
+        "--query=TRACEBACK-sentinel" in continuation
         and "--level error" in continuation
         and "--host " in continuation
     )

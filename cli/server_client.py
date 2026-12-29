@@ -1,9 +1,8 @@
 """How the CLI, the TUI and the tray reach a vBot server.
 
-One owner for what every connection to a server target needs: its origin, TLS
-verification for that origin, and the credential on every HTTP request and
-WebSocket. Callers build their clients from :func:`http_options` and
-:func:`websocket_target`; nothing else attaches credentials.
+Callers use :func:`http_options` and :func:`websocket_target` for the origin,
+TLS verification and automatic credential selection. For ``devices logout``,
+``cli.device_pairing`` attaches the exact token it needs to revoke instead.
 
 Which credential a request carries:
 

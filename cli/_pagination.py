@@ -201,13 +201,18 @@ def list_result[T](
 
     attention = (incomplete_notice,) if incomplete_notice else ()
     warning = f"Warning: {incomplete_notice}\n" if incomplete_notice and not json_text else ""
+
+    def render_rows(rows: list[T]) -> str:
+        # A partial scan cannot establish that the catalog is empty.
+        return "" if incomplete_notice and not rows and not json_text else render(rows)
+
     args = _list_arguments()
     if args is None or not getattr(args, "_list_requested", False) or args.all:
         rows = list(items)
         return CommandResult(
             ok=True,
             instance=instance,
-            message=warning + render(rows),
+            message=warning + render_rows(rows),
             data=project(rows) if project else {key: rows},
             attention=attention,
         )
@@ -233,11 +238,15 @@ def list_result[T](
     empty = project([]) if project else {}
 
     def anchor(index: int) -> str:
-        # Ignore response-wide metadata, such as the current timestamp. Only the
-        # public data of the record at the boundary identifies this continuation.
+        # A reorder can move rows across an unchanged boundary. Keep the
+        # roster revision and scan completeness, but ignore volatile metadata.
         row = [items[index - 1]]
         projected = project(row) if project else {key: row}
-        record = {k: v for k, v in projected.items() if v != empty.get(k)}
+        record = {
+            k: v
+            for k, v in projected.items()
+            if k in {"order_revision", "incomplete"} or v != empty.get(k)
+        }
         return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()[:24]
 
     if cursor and (offset > len(items) or cursor["anchor"] != anchor(offset)):
@@ -295,7 +304,7 @@ def list_result[T](
             return json.dumps(data, ensure_ascii=False), data
         bounds = f"{offset + 1}–{end}" if count else "0"
         label = f"Showing {bounds}{of_total}."
-        message = f"{warning}{label}\n{render(rows)}" + continuation(data["page"])
+        message = f"{warning}{label}\n{render_rows(rows)}" + continuation(data["page"])
         return message, data
 
     count = min(limit, len(items) - offset)

@@ -9,7 +9,7 @@ Use `vbot wakeword show` for the default and each wake phrase's model id, overri
 | Always send one phrase here | `vbot wakeword set --phrase <model-id> --session this` |
 | Return one phrase to the default Agent and Session | `vbot wakeword set --phrase <model-id> --reset` |
 | Make this conversation the default, even after switching chats | `vbot wakeword set --session this` |
-| Set the default to another Session from `vbot session list` and its owner | `vbot wakeword set --session <session-id>` |
+| Set the default to another Session from `vbot session list` and its owner | `vbot wakeword set --session-id <session-id>` |
 | Follow an Identity Agent's current Session by default | `vbot wakeword set --agent <agent-id> --session active` |
 | By default, start a new Session for each command | `vbot wakeword set --session new` |
 | Clear the default Agent and restore the active Session rule | `vbot wakeword set --reset` |

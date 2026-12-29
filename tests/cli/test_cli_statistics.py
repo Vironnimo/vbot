@@ -685,9 +685,9 @@ def test_statistics_tools_prints_outcomes_latency_and_rejection_codes(
     tools = {
         "totals": {
             "calls": 4,
-            "accepted": 3,
+            "accepted": 2,
             "rejected": 1,
-            "unknown": 0,
+            "unknown": 1,
             "tool_ms": 36000,
             "tools": 1,
         },
@@ -695,7 +695,7 @@ def test_statistics_tools_prints_outcomes_latency_and_rejection_codes(
             {
                 "name": "bash",
                 "calls": 4,
-                "accepted": 3,
+                "accepted": 2,
                 "rejected": 1,
                 "rejection_rate": 0.25,
                 "p50_ms": 1877,
@@ -715,8 +715,9 @@ def test_statistics_tools_prints_outcomes_latency_and_rejection_codes(
 
     assert code == 0
     for text in (
-        "calls: 4 (accepted=3 rejected=1 unknown=0) tools=1 tool_time=36.0s",
-        "  bash: calls=4 rejected=1 (25.0%) p50=1.9s p95=30.0s max=30.0s total=36.0s "
+        "calls: 4 (accepted=2 rejected=1 unknown=1) tools=1 tool_time=36.0s",
+        "  bash: calls=4 accepted=2 unknown=1 rejected=1 (25.0%) "
+        "p50=1.9s p95=30.0s max=30.0s total=36.0s "
         "time_share=100.0% top_rejections=timeout:1",
         "  timeout: 1 (tools: bash)",
         "  main: calls=4 rejected=1 tool_time=36.0s",

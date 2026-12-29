@@ -86,7 +86,8 @@ def _add_wakeword_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
         help="For a named wake phrase, use its model id from wakeword show. "
         "Omit to change the default for all phrases that inherit it.",
     )
-    change.add_argument(
+    session = change.add_mutually_exclusive_group()
+    session.add_argument(
         "--session",
         metavar="<this|active|new|session-id>",
         help=(
@@ -94,6 +95,11 @@ def _add_wakeword_parsers(subparsers: argparse._SubParsersAction[argparse.Argume
             "owner. active follows the Agent's current Session. new starts a Session per command. "
             "Omit to keep the Session rule when changing the Agent."
         ),
+    )
+    session.add_argument(
+        "--session-id",
+        metavar="<session-id>",
+        help="Use this exact Session id, even if it is this, active or new.",
     )
     change.add_argument(
         "--agent",

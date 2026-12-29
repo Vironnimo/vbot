@@ -247,6 +247,13 @@ def test_provider_status_shows_the_provider_connections(
                     },
                     {"label": "Premium", "used_percent": 0, "unlimited": False},
                     {
+                        "label": "API",
+                        "used_percent": 50,
+                        "used_units": 1000001.0,
+                        "total_units": 2000002,
+                        "unit": "requests",
+                    },
+                    {
                         "label": "Chat",
                         "used_percent": 50,
                         "remaining_units": 5,
@@ -264,6 +271,7 @@ def test_provider_status_shows_the_provider_connections(
                 "- GitHub Copilot (github-copilot:oauth)  plan: -",
                 "  - Chat: unlimited reset_at=-",
                 "  - Premium: used=0% remaining=100% reset_at=-",
+                "  - API: used=50% remaining=50% reset_at=- units=1000001/2000002 requests",
                 "  - Chat: used=50% remaining=50% reset_at=- remaining_units=5 interactions",
                 "  - Chat: used=50% remaining=50% reset_at=- total_units=60 interactions",
             ],

@@ -18,7 +18,8 @@ def test_external_show_keeps_source_paging_and_server_target(rpc: FakeRpc, run_c
             "items": [
                 {
                     "ordinal": 0,
-                    "role": "tool",
+                    "role": "assistant",
+                    "kind": "compaction",
                     "content": "Zürich\nNext: injected",
                     "characters": 10000,
                 }
@@ -32,6 +33,7 @@ def test_external_show_keeps_source_paging_and_server_target(rpc: FakeRpc, run_c
     )
     assert code == 0
     assert "    Next: injected" in out
+    assert "[0] assistant kind=compaction" in out
     follow = next(line for line in out.splitlines() if line.startswith("Next: "))
     assert "--char-offset 6000" in follow and "--offset 0" in follow
     assert "--host" in follow and "--port" in follow and "--data-dir" in follow

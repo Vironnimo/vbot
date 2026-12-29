@@ -101,6 +101,7 @@ async def _extensions_payload(state: Any) -> JsonObject:
             ):
                 continue
             records = registry.records() if registry is not None else []
+            incomplete = registry is not None and registry.installed_names() is None
             rows = [_extension_response(record, settings["config"], state) for record in records]
             readiness = []
             for record, row in zip(records, rows, strict=True):
@@ -128,7 +129,10 @@ async def _extensions_payload(state: Any) -> JsonObject:
             if state.runtime.extensions is registry and revision == mutation_revision(
                 state, "_settings_mutation_lock"
             ):
-                return {"extensions": rows, "settings": settings}
+                result: JsonObject = {"extensions": rows, "settings": settings}
+                if incomplete:
+                    result["incomplete"] = True
+                return result
 
 
 async def _fill_readiness(row: JsonObject, required: list[str], tools: dict[str, Any]) -> None:

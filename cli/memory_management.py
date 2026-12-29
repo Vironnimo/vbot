@@ -564,9 +564,14 @@ def _format_change(change: object) -> str:
         return "  ? unreadable change"
     text = inline_text(_string_or_default(change.get("text"), ""))
     op = change.get("op")
+    index = change.get("index")
+    position = ""
+    if type(index) is int and index >= 0:
+        side = "after" if op == "added" else "before"
+        position = f"[{side} #{index + 1}] "
     if op == "added":
-        return f"  + {text}"
+        return f"  + {position}{text}"
     if op == "removed":
-        return f"  - {text}"
+        return f"  - {position}{text}"
     previous = inline_text(_string_or_default(change.get("previous"), ""))
-    return f"  ~ {previous}\n    -> {text}"
+    return f"  ~ {position}{previous}\n    -> {text}"

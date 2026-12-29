@@ -175,6 +175,16 @@ def _count_lines(entries: object) -> list[str]:
     )
 
 
+def _tool_outcomes(row: Section) -> str:
+    calls = _int(row.get("calls"))
+    accepted = _int(row.get("accepted"))
+    rejected = _int(row.get("rejected"))
+    return (
+        f"calls={calls} accepted={accepted} unknown={calls - accepted - rejected} "
+        f"rejected={rejected} ({_percent(row.get('rejection_rate'))})"
+    )
+
+
 def _format_tools(section: Section, window: object) -> str:
     lines = ["tools:", *_window_lines(window)]
     totals = _mapping(section.get("totals"))
@@ -192,9 +202,7 @@ def _format_tools(section: Section, window: object) -> str:
         _rows(
             section.get("tools"),
             lambda row: (
-                f"  {_text(row.get('name'))}: calls={_int(row.get('calls'))} "
-                f"rejected={_int(row.get('rejected'))} "
-                f"({_percent(row.get('rejection_rate'))}) "
+                f"  {_text(row.get('name'))}: {_tool_outcomes(row)} "
                 f"p50={_duration(row.get('p50_ms'))} p95={_duration(row.get('p95_ms'))} "
                 f"max={_duration(row.get('max_ms'))} total={_duration(row.get('total_ms'))} "
                 f"time_share={_percent(row.get('time_share'))} "

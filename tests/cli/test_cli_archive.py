@@ -157,7 +157,7 @@ def test_archive_list_prints_each_entry_and_the_next_page(rpc: FakeRpc, run_cli:
     rpc.reply(
         "archive.list",
         {
-            "entries": [AGENT_ENTRY, RECOVERED_ENTRY, GROUP_ENTRY],
+            "entries": [{**AGENT_ENTRY, "review_fork_count": 2}, RECOVERED_ENTRY, GROUP_ENTRY],
             "next_cursor": CURSOR,
             "retention_days": 30,
         },
@@ -169,7 +169,7 @@ def test_archive_list_prints_each_entry_and_the_next_page(rpc: FakeRpc, run_cli:
     assert rpc.calls == [("archive.list", {"project_id": "vbot", "limit": 50})]
     assert out.splitlines()[:-1] == [
         "archive entries (automatic deletion after 30 days):",
-        '- id=arc_7k2m9q4xw1ab kind=agent subject=coder label="Coder" sessions=12 '
+        '- id=arc_7k2m9q4xw1ab kind=agent subject=coder label="Coder" sessions=12 review_forks=2 '
         "archived_at=2026-09-30T14:02:11.120000Z purge_at=2026-10-30T14:02:11.120000Z "
         "restorable=yes",
         '- id=arc_legacy01 kind=agent subject=writer label="Writer" sessions=0 '
@@ -333,10 +333,11 @@ def test_archive_show_prints_facts_sessions_files_and_the_restore_check(
     rpc.reply(
         "archive.show",
         {
-            "entry": AGENT_ENTRY,
+            "entry": {**AGENT_ENTRY, "review_fork_count": 2},
             "sessions": [
                 {
                     "session_id": "ses_review",
+                    "review_fork": True,
                     "project_id": None,
                     "agent_id": "coder",
                     "title": "Draft review",
@@ -401,7 +402,9 @@ def test_archive_show_prints_facts_sessions_files_and_the_restore_check(
         "archived_at: 2026-09-30T14:02:11.120000Z",
         "purge_at: 2026-10-30T14:02:11.120000Z",
         "sessions: 12 (showing 1)",
-        '- id=ses_review title="Draft review" last_active_at=2026-09-30T13:00:00.000000Z',
+        "review_forks: 2 (included in sessions)",
+        '- id=ses_review review_fork=yes title="Draft review" '
+        "last_active_at=2026-09-30T13:00:00.000000Z",
         "files: present",
         "- agent: archive/entries/arc_7k2m9q4xw1ab/agent (from agents/coder)",
         "workspace: C:/notes/coder (outside the Agent's own directory, left in place)",

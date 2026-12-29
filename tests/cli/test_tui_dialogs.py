@@ -164,6 +164,8 @@ async def test_extension_server_refusal_reopens_form_with_values_and_authoritati
                 "properties": {
                     "name": {"type": "string"},
                     "count": {"type": "integer", "minimum": 5},
+                    "mode": {"oneOf": [{"const": True}, {"const": 1}], "default": 1},
+                    "flags": {"type": "array", "items": {"enum": [0, False]}},
                 },
                 "required": ["name", "count"],
             },
@@ -196,11 +198,15 @@ async def test_extension_server_refusal_reopens_form_with_values_and_authoritati
         assert isinstance(app.screen, ExtensionDialog)
         app.screen.query_one("#field-0", Input).value = "Ada"
         app.screen.query_one("#field-1", Input).value = "2"
+        assert app.screen.query_one("#field-2", Select).value == "1"
+        app.screen.query_one("#field-3", SelectionList).select(1)
         await pilot.click("#accept")
         await pilot.pause()
         assert isinstance(app.screen, ExtensionDialog)
         assert app.screen.query_one("#field-0", Input).value == "Ada"
         assert app.screen.query_one("#field-1", Input).value == "2"
+        assert app.screen.query_one("#field-2", Select).value == "1"
+        assert app.screen.query_one("#field-3", SelectionList).selected == [1]
         assert "minimum" in app.screen.problem
         assert submissions == 1
         app.screen.query_one("#field-1", Input).value = "5"

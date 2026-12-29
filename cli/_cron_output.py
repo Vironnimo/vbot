@@ -121,7 +121,9 @@ def _format_job_row(job: object) -> str:
         f" schedule={schedule}",
         f" remaining_runs={remaining_runs}",
         f" next_fire_at={next_fire_at}",
-        f" session={job.get('session_id') or job.get('session_rule') or 'new'}",
+        f" session_id={inline_text(job['session_id'])}"
+        if job.get("session_id")
+        else f" session={job.get('session_rule') or 'new'}",
         *_format_execution(job),
         f" delivery={_format_delivery(job.get('delivery'))}",
         f" watch={_format_watch(job.get('watch'))}",

@@ -590,7 +590,19 @@ class ConversationApp(App[int]):
         )
 
     @work(group="send", exclusive=False, exit_on_error=False)
-    async def action_send(self) -> None:
+    async def action_send(self, completion: tuple[Conversation, str] | None = None) -> None:
+        if completion is not None:
+            # Check in the worker so an edit queued with Enter cannot turn
+            # this completion into a Chat message.
+            view, command = completion
+            editor = self._composer()
+            if (
+                self.conversation is not view
+                or editor is None
+                or editor.text.rstrip() != command
+                or view.attachments
+            ):
+                return
         await self.submissions.send()
 
     @work(group="navigation", exclusive=True, exit_on_error=False)

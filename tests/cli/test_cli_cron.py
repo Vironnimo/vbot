@@ -321,6 +321,7 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
                     "agent_id": "coder",
                     "name": "One-time audit",
                     "prompt": "A" * 100,
+                    "session_id": "new",
                     "schedule_type": "once",
                     "cron_expression": None,
                     "run_at": "2026-07-01T09:00:00+00:00",
@@ -369,7 +370,7 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
         "watch=url[https://example.com/news] last_outcome=- last_error=- prompt=Check the news",
         "- name=One-time audit id=job-2 agent=coder status=paused "
         "schedule=once[2026-07-01T09:00:00+00:00] remaining_runs=1 "
-        "next_fire_at=- session=new delivery=chat[telegram -100123 7] watch=- "
+        "next_fire_at=- session_id=new delivery=chat[telegram -100123 7] watch=- "
         "last_outcome=- last_error=- prompt=" + "A" * 57 + "...",
         "- name=Prepare standup id=job-3 agent=assistant status=active "
         "schedule=event[evt_1 start - 30m] remaining_runs=unlimited "
