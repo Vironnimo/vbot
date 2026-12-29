@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from core.sessions._search_events import SESSION_PAYLOAD_REENCODING_KEY
 from core.sessions.errors import SessionStoreCorruptError
+from core.utils.surrogates import replace_lone_surrogates
 
 _MIN_BYTES = 1024
 _SAMPLE_BYTES = 4096
@@ -101,9 +102,13 @@ def register_session_text(connection: sqlite3.Connection) -> None:
                 _SQL_READ.set((identity, True))
             raise
 
-    def session_slice(text: str | None, offset: int, width: int) -> str | None:
+    def session_slice(text: str | bytes | None, offset: int, width: int) -> str | None:
         # SQLite's text substr() stops at U+0000. Offsets count Unicode code
         # points, so taking a substring of the UTF-8 bytes would split characters.
+        if isinstance(text, bytes):
+            # SQLite can unescape a JSON surrogate to invalid UTF-8. Inspection
+            # passes these fields as BLOBs so sqlite3 doesn't decode them first.
+            text = replace_lone_surrogates(text.decode("utf-8", errors="surrogatepass"))
         return None if text is None else text[offset : offset + width]
 
     def session_has_text(text: str | None) -> bool:

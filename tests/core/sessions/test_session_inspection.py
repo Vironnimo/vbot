@@ -35,7 +35,7 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
     content = json.dumps(
         {
             "ok": False,
-            "error": {"code": "test_error", "message": "write\x00refused"},
+            "error": {"code": "test_error", "message": "write\x00refused\ud800"},
             "data": None,
             "padding": "x" * 20000,
         }
@@ -65,7 +65,14 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
         tool_call_id="background",
         name="shell",
         content=json.dumps(
-            {"ok": True, "data": {"status": "running", "command_id": "cmd-still-running"}}
+            {
+                "ok": True,
+                "data": {
+                    "status": "running",
+                    "command_id": "cmd-still-running",
+                    "exit_code": {"padding": "x" * 20000},
+                },
+            }
         ),
     )
     session.append_many(
@@ -88,11 +95,12 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
     assert past_end["entries"][0]["text"] == "" and "next_offset" not in past_end
     assert page["latest_answer"]["text"] == "The change failed"
     tool = next(entry for entry in page["entries"] if entry.get("tool"))
-    assert tool["status"] == "failed" and tool["error"] == "write\x00refused"
+    assert tool["status"] == "failed" and tool["error"] == "write\x00refused\ufffd"
     background_entry = next(entry for entry in page["entries"] if entry.get("tool") == "shell")
     assert background_entry["status"] == "completed"
     assert background_entry["result_status"] == "running"
     assert background_entry["command_id"] == "cmd-still-running"
+    assert background_entry["exit_code"] is None
     assert tool["file_changes"] == [
         {
             "path": "src/one.py",
