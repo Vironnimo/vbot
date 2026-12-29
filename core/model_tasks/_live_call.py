@@ -444,13 +444,13 @@ class LiveCallSession:
                 self._delegation_ids.add(event.delegation_id)
                 self._latest_delegation_id = event.delegation_id
                 self._spawn(
-                    self._dispatch(event, self._capture_turn(native=True)),
+                    self._dispatch(event, self._capture_turn(event)),
                     name=f"live-call-delegation:{self._log_id}",
                 )
         elif isinstance(event, WireToolCall):
             if not self._closing:
                 self._spawn(
-                    self._dispatch(event, self._capture_turn(native=False)),
+                    self._dispatch(event, self._capture_turn(event)),
                     name=f"live-call-tool:{self._log_id}",
                 )
         elif isinstance(event, WireUsage):
@@ -569,12 +569,19 @@ class LiveCallSession:
         recent = ""
         if arguments is None:
             speech = turn.speech.copy()
-            if turn.final_user is not None and not request:
+            if turn.final_user is not None:
                 try:
                     async with asyncio.timeout(self._user_settle_timeout):
                         final = await asyncio.shield(turn.final_user)
                 except TimeoutError:
-                    final = ""
+                    # The reader may already have consumed a final caption
+                    # on the same loop iteration as the deadline.
+                    final = turn.final_user.result() if turn.final_user.done() else ""
+                finally:
+                    # A late final caption belongs to the next handoff once
+                    # this one has stopped waiting for it.
+                    if self._reserved_user is turn.final_user:
+                        self._reserved_user = None
                 if not final:
                     return live_failure(
                         "unclear_request", "Speech was incomplete. Ask the user to repeat it."
@@ -691,15 +698,15 @@ class LiveCallSession:
 
         await self._send_command(send)
 
-    def _capture_turn(self, *, native: bool) -> _WorkTurn | None:
+    def _capture_turn(self, event: WireToolCall | WireDelegation) -> _WorkTurn | None:
         """Reserve one transcript before another buffered event or a slow Tool can consume it."""
         if self._conversation is None:
             return None
         speech: list[tuple[str, str]] = []
         final_user: asyncio.Future[str] | None = None
-        if native:
+        if isinstance(event, WireDelegation):
             speech, self._said = self._said, []
-            if "user" in self._partial and self._reserved_user is None:
+            if not event.request and "user" in self._partial and self._reserved_user is None:
                 final_user = self._reserved_user = asyncio.get_running_loop().create_future()
         return _WorkTurn(self._focus_epoch, self._conversation.active_run_id(), speech, final_user)
 

@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -715,6 +716,31 @@ async def test_a_request_without_text_waits_for_user_speech_to_settle():
     assert backend.requests[0].request is None
     assert backend.requests[0].conversation == "User: Start two terminals"
     await call.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handoff", ["Check progress", None])
+async def test_bound_handoff_keeps_final_speech_it_did_not_wait_for(handoff):
+    wire, host = FakeWire(), FakeHost()
+    handle = AsyncMock(return_value=live_success("Done."))
+    host.conversation = SimpleNamespace(work={}, active_run_id=lambda: None, handle=handle)
+    call, _voice = _call(wire, host, user_settle_timeout=0)
+    try:
+        wire.push(
+            WireStarted(None),
+            WireCaption("user", "Actually", final=False),
+            WireDelegation("first", handoff),
+        )
+        await _until(lambda: "first" in wire.results())
+        assert handle.await_count == (1 if handoff else 0)
+        wire.push(
+            WireCaption("user", "Actually, stop.", final=True),
+            WireDelegation("second", None),
+        )
+        await _until(lambda: "second" in wire.results())
+        assert handle.await_args_list[-1].kwargs["recent"] == "User: Actually, stop."
+    finally:
+        await call.close()
 
 
 @pytest.mark.asyncio
