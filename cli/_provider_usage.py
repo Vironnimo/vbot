@@ -267,14 +267,18 @@ def _format_usage_window(window: object) -> str:
     total_units = _usage_number(window.get("total_units"))
     remaining_units = _usage_number(window.get("remaining_units"))
     if used_units is not None and total_units is not None:
-        return f"{line} units={used_units:g}/{total_units:g} {unit}"
+        return f"{line} units={_units(used_units)}/{_units(total_units)} {unit}"
     if used_units is not None:
-        line += f" units={used_units:g} {unit}"
+        line += f" units={_units(used_units)} {unit}"
     if remaining_units is not None:
-        line += f" remaining_units={remaining_units:g} {unit}"
+        line += f" remaining_units={_units(remaining_units)} {unit}"
     if total_units is not None:
-        line += f" total_units={total_units:g} {unit}"
+        line += f" total_units={_units(total_units)} {unit}"
     return line
+
+
+def _units(value: float) -> str:
+    return str(int(value)) if value.is_integer() else str(value)
 
 
 def _format_usage_credits(credits: object) -> str | None:
@@ -290,5 +294,5 @@ def _format_usage_credits(credits: object) -> str | None:
 
 def _usage_number(value: object) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+        return value
     return None
