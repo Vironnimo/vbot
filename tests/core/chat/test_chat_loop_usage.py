@@ -754,15 +754,41 @@ async def test_empty_or_restarted_attempt_keeps_reported_usage_and_links_saved_s
 
 
 @pytest.mark.asyncio
-async def test_cancel_before_visible_output_keeps_reported_counters(tmp_path: Path) -> None:
+@pytest.mark.parametrize("report", ["before-stop", "on-stop", "plain-on-stop", "failure-on-stop"])
+async def test_cancel_before_visible_output_keeps_reported_counters(
+    tmp_path: Path, report: str
+) -> None:
     waiting = asyncio.Event()
+    usage = {"input_tokens": 42, "reported_cost_usd": 0.02}
+    plain = report in {"plain-on-stop", "failure-on-stop"}
+
+    async def wait_for_stop() -> None:
+        waiting.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.Event().wait()
 
     class UsageThenWaitAdapter(StubAdapter):
         @override
         async def stream(self, messages, **kwargs):
-            yield {"type": "usage", "input_tokens": 42}
-            waiting.set()
-            await asyncio.Event().wait()
+            if plain:
+                raise ProviderStreamingUnsupportedError("no stream")
+            if report == "before-stop":
+                yield {"type": "usage", **usage}
+                waiting.set()
+                await asyncio.Event().wait()
+            else:
+                await wait_for_stop()
+                yield {"type": "usage", **usage}
+                yield {"type": "content_delta", "text": "Late answer"}
+
+        @override
+        async def send(self, messages, **kwargs):
+            await wait_for_stop()
+            if report == "failure-on-stop":
+                failure = NetworkError("cancelled transport")
+                failure.failure_usage = usage
+                raise failure
+            return {"content": "Late answer", "usage": usage}
 
     runtime = _runtime(tmp_path, UsageThenWaitAdapter([]))
     runtime.chat_sessions.create("coder", session_id="session-one")
@@ -773,9 +799,10 @@ async def test_cancel_before_visible_output_keeps_reported_counters(tmp_path: Pa
     with pytest.raises(RunCancelledError):
         await run.wait()
 
-    [call] = recorder.calls
+    *refused, call = recorder.calls
+    assert [row["status"] for row in refused] == (["failed"] if plain else [])
     assert call["status"] == "cancelled"
-    assert call["usage"] == {"input_tokens": 42, "usage_call_id": call["id"]}
+    assert call["usage"] == {**usage, "usage_call_id": call["id"]}
     assert all(message.role != "assistant" for message in history(runtime))
 
 

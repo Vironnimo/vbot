@@ -599,9 +599,16 @@ class WireRequestRunner:
             timer.finish()
             # Without streaming, the first output arrives with the whole response.
             _record_first_token(run, send_started)
-            normalized = await _CHAT_TRANSFORM_WORKERS.run(
-                adapter.normalize_response, response, model_id=model_id
+            # A buffered response may arrive while the Adapter handles Stop.
+            # Extract its Usage but never accept the late answer or Tool Calls.
+            normalized = await _finish_visible_boundary(
+                _CHAT_TRANSFORM_WORKERS.run(
+                    adapter.normalize_response, response, model_id=model_id
+                ),
+                run,
+                True,
             )
+            run.raise_if_cancelled()
             step = await _CHAT_TRANSFORM_WORKERS.run(
                 _normalize_non_streaming_step,
                 normalized,
@@ -621,9 +628,13 @@ class WireRequestRunner:
                 await recorder.finish(
                     call_id,
                     usage,
-                    status="cancelled" if isinstance(exc, asyncio.CancelledError) else "failed",
+                    status="cancelled"
+                    if run.cancel_requested or isinstance(exc, asyncio.CancelledError)
+                    else "failed",
                     failure=exc,
                 )
+            if isinstance(exc, Exception):
+                run.raise_if_cancelled()
             raise
         marks = timer.marks() or {}
         if "window_ms" in marks:

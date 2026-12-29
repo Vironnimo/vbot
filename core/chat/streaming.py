@@ -228,9 +228,20 @@ class StreamingAccumulator:
         return _joined_or_none(self._content_parts)
 
     @property
+    def stopped_with_content(self) -> bool:
+        """A stop can supply the entire answer in the terminal snapshot."""
+        return (
+            self._finish_reason == TERMINAL_OUTCOME_STOP
+            and not self.has_partial_tool_call
+            and bool((self._final_answer or self.partial_content or "").strip())
+        )
+
+    @property
     def ends_with_reasoning(self) -> bool:
         """Whether readable Reasoning was the stream's final text phase."""
-        return self._last_text_delta_type == "reasoning_delta"
+        return self._last_text_delta_type == "reasoning_delta" and not (
+            self._finish_reason == TERMINAL_OUTCOME_STOP and self._final_answer
+        )
 
     @property
     def reasoning_timing(self) -> JsonObject | None:

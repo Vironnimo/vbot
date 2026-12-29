@@ -183,6 +183,9 @@ async def consume_stream_response(
                     STREAM_PROGRESS_TIMEOUT_SECONDS if chunk_timeout_seconds is not None else None
                 ),
             ):
+                if run.cancel_requested and delta.get("type") == "usage":
+                    # An Adapter can report the charge while handling Stop.
+                    accumulator.add_delta(delta)
                 run.raise_if_cancelled()
                 if delta.get("type") == "usage_limit_warning":
                     delta_emitter.flush()
@@ -268,8 +271,12 @@ async def consume_stream_response(
             _check_empty_response(
                 assistant_fields.to_response_dict(), assistant_fields.finish_reason
             )
-        except BaseException:
+        except BaseException as exc:
             stream_failed = True
+            # Closing the Adapter can turn Stop into a transport failure.
+            # Preserve the cancelled turn before deciding whether to replay.
+            if isinstance(exc, Exception):
+                run.raise_if_cancelled()
             raise
         finally:
             # Stop and consumer errors can leave the Provider at a yield.
@@ -456,12 +463,7 @@ async def consume_stream_response(
             raise
     except asyncio.CancelledError:
         delta_emitter.close()
-        if (
-            run.cancel_requested
-            and accumulator.finish_reason == TERMINAL_OUTCOME_STOP
-            and not accumulator.has_partial_tool_call
-            and bool((accumulator.partial_content or "").strip())
-        ):
+        if run.cancel_requested and accumulator.stopped_with_content:
             # Logical completion precedes iterator/transport cleanup. Keep
             # that answer through the ordinary integrity checks below;
             # cancellation still prevents any subsequent Model/Tool work.
@@ -560,12 +562,7 @@ async def consume_stream_response(
     _emit_streaming_assistant_events(
         run,
         assistant_message,
-        allow_after_cancel=(
-            run.cancel_requested
-            and assistant_fields.finish_reason == TERMINAL_OUTCOME_STOP
-            and not accumulator.has_partial_tool_call
-            and bool((accumulator.partial_content or "").strip())
-        ),
+        allow_after_cancel=run.cancel_requested and accumulator.stopped_with_content,
     )
     return _AssistantStep(
         message=assistant_message,
