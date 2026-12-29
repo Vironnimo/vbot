@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import os
@@ -236,13 +237,23 @@ def test_attachment_preview_rejects_unsupported_or_repeated_widths(
 
 
 @pytest.mark.parametrize(
-    "variant", ["text", "animated", "malformed", "too_many_pixels", "too_many_bytes"]
+    "variant",
+    ["text", "animated", "tiny_grayscale", "malformed", "too_many_pixels", "too_many_bytes"],
 )
 def test_unconvertible_attachment_previews_share_one_original_cache_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str
 ) -> None:
     if variant == "text":
         filename, data = "note.txt", b"sample text " * 400
+    elif variant == "tiny_grayscale":
+        # Two packed 2-bit samples, a transparent gray (1) and opaque white (3).
+        filename, data = (
+            "tiny.png",
+            base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABAgAAAACb+Tj3AAAAAnRSTlMAAQGU/a4A"
+                "AAAKSURBVHicYygAAAByAHE7v4YDAAAAAElFTkSuQmCC"
+            ),
+        )
     elif variant == "malformed":
         filename, data = "bad.jpg", _JPEG * 160
     else:
@@ -274,12 +285,14 @@ def test_unconvertible_attachment_previews_share_one_original_cache_entry(
             assert fallback.headers["cache-control"] == "no-store"
             bounded = client.get(f"{original}?w={width}&fallback=false", follow_redirects=False)
             assert "location" not in bounded.headers
-            if variant == "animated":
+            if variant in {"animated", "tiny_grayscale"}:
                 assert (
                     bounded.status_code == 200 and bounded.headers["content-type"] == "image/webp"
                 )
                 with Image.open(io.BytesIO(bounded.content)) as preview:
                     assert not getattr(preview, "is_animated", False)
+                    if variant == "tiny_grayscale":
+                        assert preview.convert("RGBA").getchannel("A").tobytes() == b"\x00\xff"
             else:
                 assert bounded.status_code == 204 and not bounded.content
                 assert bounded.headers["cache-control"] == "no-store"

@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from typing import BinaryIO
 
 from core.attachments.attachments import AttachmentError, AttachmentRecord
+from core.attachments.images import open_raster
 from core.utils.canonical_file import open_canonical_file
 from core.utils.file_status import file_revision
 from core.utils.logging import get_logger
@@ -220,7 +221,7 @@ def _encode_preview(
         _MAX_PREVIEW_BYTES, max(_MIN_SOURCE_BYTES, size - 1) if bounded else size - 1
     )
     try:
-        with Image.open(stream, formats=(image_format,)) as original:
+        with open_raster(stream, formats=(image_format,)) as original:
             if (
                 original.width * original.height > _MAX_SOURCE_PIXELS
                 or (not bounded and getattr(original, "is_animated", False))

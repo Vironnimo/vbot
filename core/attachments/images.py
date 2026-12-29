@@ -42,6 +42,8 @@ from core.utils.screenshots import COMPUTER_USE, ScreenshotRules
 from core.utils.workers import BoundedWorkerPool
 
 if TYPE_CHECKING:
+    from typing import BinaryIO
+
     from PIL import Image, ImageFile
 
 _WORKERS = BoundedWorkerPool(name="image-conversion", max_workers=1)
@@ -77,18 +79,32 @@ def _register_heif() -> None:
     register_heif_opener(thumbnails=False)
 
 
-def open_raster(data: bytes) -> ImageFile.ImageFile:
-    """Open image bytes or a header, loading HEIF support for its container only."""
+def open_raster(
+    data: bytes | BinaryIO, *, formats: tuple[str, ...] | None = None
+) -> ImageFile.ImageFile:
+    """Open bytes or a seekable stream with consistent PNG transparency."""
     from PIL import Image
 
-    if data[4:8] == b"ftyp" and sniff_media_type(data, "") in {"image/heic", "image/heif"}:
+    if isinstance(data, bytes):
+        header = data
+        stream: BinaryIO = io.BytesIO(data)
+    else:
+        stream = data
+        stream.seek(0)
+        header = stream.read(4096)  # Enough for the bounded ISO-BMFF brand check.
+        stream.seek(0)
+    if (
+        (formats is None or "HEIF" in formats)
+        and header[4:8] == b"ftyp"
+        and sniff_media_type(header, "") in {"image/heic", "image/heif"}
+    ):
         _register_heif()
-    image = Image.open(io.BytesIO(data))
-    if image.format == "PNG" and image.mode == "L" and data[24] in (2, 4):
+    image = Image.open(stream, formats=formats)
+    if image.format == "PNG" and image.mode == "L" and header[24:25] in (b"\x02", b"\x04"):
         # Pillow expands packed grayscale pixels to 8 bits but leaves the
         # transparent sample in the original IHDR bit depth.
         key = image.info.get("transparency")
-        maximum = (1 << data[24]) - 1
+        maximum = (1 << header[24]) - 1
         if isinstance(key, int) and 0 < key <= maximum:
             image.info["transparency"] = key * 255 // maximum
     return image

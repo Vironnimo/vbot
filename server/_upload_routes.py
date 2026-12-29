@@ -127,7 +127,7 @@ def register_upload_routes(app: FastAPIType) -> None:
             # Also distinguishes a new blob at the same path and separates the
             # representations before any preview decoding. Bump the variant
             # version when its encoding policy changes.
-            variant = "original" if width is None else f"webp-1:{width}"
+            variant = "original" if width is None else f"webp-2:{width}"
             if not fallback:
                 variant += ":bounded"
             revision = (
