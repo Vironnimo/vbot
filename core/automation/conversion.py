@@ -133,8 +133,13 @@ def _read(path: Path, *, for_update: bool = False) -> dict[str, Any]:
     return value
 
 
+def has_legacy_sources(data_dir: Path) -> bool:
+    """Check the same source paths at runtime and before offline conversion."""
+    return any(exists_strict(_guard_path(data_dir, relative)) for relative in SOURCES)
+
+
 def pending_automation_documents(data_dir: Path) -> bool:
-    if any(exists_strict(_guard_path(data_dir, relative)) for relative in SOURCES):
+    if has_legacy_sources(data_dir):
         return True
     path = _guard_path(data_dir, CATALOG)
     return exists_strict(path) and _read(path)["format_version"] == 1

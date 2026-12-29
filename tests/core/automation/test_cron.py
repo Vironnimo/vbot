@@ -46,6 +46,7 @@ from tests.core.automation.cron_test_support import (
     make_service,
 )
 from tests.core.sessions.history_fixtures import settle_run
+from tests.directory_links import link_directory
 
 
 @pytest.mark.asyncio
@@ -592,7 +593,7 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("content", "message", "denied"),
+    ("content", "message", "obstacle"),
     [
         pytest.param("{", "Invalid JSON", None, id="malformed"),
         pytest.param(
@@ -614,6 +615,12 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
             "automation",
             id="legacy-inputs-access-denied",
         ),
+        pytest.param(
+            json.dumps({"format_version": 2, "jobs": []}),
+            "Cannot initialize cron storage",
+            "dangling-link",
+            id="legacy-bootstrap-dangling-link",
+        ),
     ],
 )
 async def test_unreadable_jobs_file_disables_cron_without_overwriting_it(
@@ -623,13 +630,18 @@ async def test_unreadable_jobs_file_disables_cron_without_overwriting_it(
     deny_access: Callable[[Path], None],
     content: str,
     message: str,
-    denied: str | None,
+    obstacle: str | None,
 ) -> None:
     jobs_path = tmp_path / "cron" / "jobs.json"
     jobs_path.parent.mkdir(parents=True)
     jobs_path.write_text(content, encoding="utf-8")
-    if denied:
-        deny_access(tmp_path / denied)
+    if obstacle == "dangling-link":
+        target = tmp_path / "removed"
+        target.mkdir()
+        link_directory(tmp_path / "bootstrap", target)
+        target.rmdir()
+    elif obstacle:
+        deny_access(tmp_path / obstacle)
     service, _trigger_service = make_service(tmp_path)
 
     with caplog.at_level(logging.ERROR):

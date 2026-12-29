@@ -92,6 +92,7 @@ from core.automation._cron_webhooks import (
 )
 from core.automation.bootstrap import StartupTriggers
 from core.automation.inputs import ProgramTasks
+from core.calendar import CalendarStorageError
 from core.config_validation import JsonDiagnostic
 from core.json_documents import JsonDocumentWriteError, has_retained_id, write_json_document
 from core.projects import AgentOverrides
@@ -711,9 +712,9 @@ class CronService(_CronCatalog):
         await self._scheduler.aclose()
 
     @override
-    def _load_jobs(self) -> tuple[dict[str, CronJob], list[Any]]:
+    def _load_jobs(self, *, initialize: bool = True) -> tuple[dict[str, CronJob], list[Any]]:
         """Load valid jobs while preserving invalid sibling entries verbatim."""
-        self._ensure_storage_exists()
+        self._prepare_storage(initialize=initialize)
         raw_payload = _load_cron_jobs_payload(self._jobs_path)
         invalid: list[Any] = []
         jobs: dict[str, CronJob] = {}
@@ -761,20 +762,28 @@ class CronService(_CronCatalog):
         except OSError as error:
             raise CronStorageError(f"Cannot write {self._jobs_path}: {error}") from error
 
-    def _ensure_storage_exists(self) -> None:
-        from core.automation.conversion import CONVERSION_HINT, SOURCES
+    def _prepare_storage(self, *, initialize: bool) -> None:
+        from core.automation.conversion import CONVERSION_HINT, has_legacy_sources
 
         try:
-            if any(exists_strict(self._data_root / relative) for relative in SOURCES):
+            if has_legacy_sources(self._data_root):
                 raise CronConversionRequiredError(CONVERSION_HINT)
+            if not initialize:
+                return
             self._cron_dir.mkdir(parents=True, exist_ok=True)
             if not exists_strict(self._jobs_path, follow_symlinks=False):
+                # A new empty catalog would falsely prove a pending removal
+                # succeeded or a pending addition failed.
+                if self._calendar is not None and self._calendar.has_pending_binding():
+                    raise CronStorageError(
+                        "A pending Calendar change needs the missing Automation catalog."
+                    )
                 # A concurrent first publication wins. Read its catalog below.
                 with suppress(FileExistsError):
                     write_json_document(
                         self._jobs_path, {"jobs": []}, CRON_JOBS_FORMAT, replace_existing=False
                     )
-        except (JsonDocumentWriteError, OSError) as error:
+        except (CalendarStorageError, ValueError, OSError) as error:
             raise CronStorageError(
                 f"Cannot initialize cron storage at {self._cron_dir}: {error}"
             ) from error

@@ -173,10 +173,10 @@ def validate_cron_jobs_file(jobs_path: str | Path) -> JsonValidationReport:
 def _load_cron_jobs_payload(jobs_path: str | Path) -> list[Any]:
     """Load the job entries without letting one bad job reject its siblings."""
     try:
-        data = load_validated_json_file(jobs_path, _validate_cron_jobs_root, missing_ok=True)
+        data = load_validated_json_file(jobs_path, _validate_cron_jobs_root, missing_ok=False)
     except JsonConfigValidationError as error:
         raise CronStorageError.from_catalog_error(error) from error
-    return [] if data is None else list(data["jobs"])
+    return list(data["jobs"])
 
 
 def _validate_cron_jobs_root(data: Any) -> list[JsonDiagnostic]:

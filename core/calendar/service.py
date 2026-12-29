@@ -33,6 +33,7 @@ from core.calendar._events import (
     FreeSlot,
     _check_event,
     _clone_event,
+    _load_events_document,
     _optional_text,
     _required_text,
     validate_calendar_events_data,
@@ -336,6 +337,11 @@ class CalendarService(CalendarProjection, EventTimeResolver):
             ) from error
         self._announce_recovery()
         return event == self._events.get(event.id)
+
+    def has_pending_binding(self) -> bool:
+        """Check the stored draft without loading the live calendar or invoking Cron."""
+        document = _load_events_document(self._document.path)
+        return document is not None and "pending_event" in document
 
     async def check_binding_removal(self, event_id: str) -> None:
         """Keep durable binding evidence until a prepared Calendar write settles."""

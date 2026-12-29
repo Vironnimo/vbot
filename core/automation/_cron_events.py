@@ -63,6 +63,10 @@ class EventCalendarRead(Protocol):
 class EventCalendar(EventCalendarRead, Protocol):
     """Live event catalog with change subscriptions."""
 
+    def has_pending_binding(self) -> bool:
+        """Whether a stored Calendar change needs the original job catalog for recovery."""
+        ...
+
     def get_binding_event(self, event_id: str) -> CalendarEvent:
         """The target for admission checks, including one still being set up."""
         ...
