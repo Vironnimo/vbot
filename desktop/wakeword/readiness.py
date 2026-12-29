@@ -110,11 +110,10 @@ class ReadinessWorker:
             if self._running:
                 self._condition.notify_all()  # ends a wait for a recheck
                 return
+            thread = threading.Thread(target=self._run, name="vbot-voice-readiness", daemon=True)
+            thread.start()
+            self._thread = thread
             self._running = True
-            self._thread = threading.Thread(
-                target=self._run, name="vbot-voice-readiness", daemon=True
-            )
-            self._thread.start()
 
     def recheck(self, action: CommandAction, timeout: float) -> str | None:
         """Wait for a fresh check while capture buffers this command locally."""

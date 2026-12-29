@@ -1363,20 +1363,39 @@ def test_microphone_loss_and_recovery_are_announced(voice_rig: Callable[..., Rig
     rig.sink.wait_for_event("sent")
 
 
-def test_an_engine_that_cannot_start_is_an_error_until_a_retry(
-    voice_rig: Callable[..., Rig],
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "engine",
+        "vbot-voice-start",
+        "vbot-mic-capture",
+        "vbot-voice-detection",
+        "vbot-voice-readiness",
+    ],
+)
+def test_a_listener_that_cannot_start_is_an_error_until_a_retry(
+    voice_rig: Callable[..., Rig], monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     rig = voice_rig(start=False)
-    rig.fail_engine_start = True
-    rig.voice.start()
+    rig.fail_engine_start = failure == "engine"
+    code = "engine_start_failed" if rig.fail_engine_start else "pipeline_failed"
+    original_start = threading.Thread.start
 
-    rig.wait_state("error", "engine_start_failed")
-    error = rig.sink.wait_for_event("error")
+    def start(thread: threading.Thread) -> None:
+        if thread.name == failure:
+            raise RuntimeError("worker unavailable")
+        original_start(thread)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", start)
+        rig.voice.start()
+        rig.wait_state("error", code)
+        error = rig.sink.wait_for_event("error")
     rig.fail_engine_start = False
     rig.voice.retry()
 
     rig.wait_state("listening")
-    assert error["error_code"] == "engine_start_failed"
+    assert error["error_code"] == code
 
 
 def test_retry_refreshes_the_devices_while_no_microphone_stream_is_open(

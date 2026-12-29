@@ -535,8 +535,16 @@ class VoiceController:
             name="vbot-voice-start" if should_run else "vbot-voice-stop",
             daemon=True,
         )
+        try:
+            thread.start()
+        except RuntimeError:
+            # The old generation is already stopped. Keep its resources
+            # owned for the next transition or close() to finish releasing.
+            self._session = session
+            self._fatal_error = fatal_error or voice.ERROR_PIPELINE_FAILED
+            logger.exception("Voice transition worker could not start")
+            return
         self._transition_thread = thread
-        thread.start()
 
     def _end_recording_locked(self) -> None:
         if self._recording is not None:
