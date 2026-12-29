@@ -102,14 +102,19 @@ def test_hand_written_bullets_are_entries_and_other_lines_are_ignored(
 
 
 def test_import_without_a_source_returns_positions_and_no_copy(
-    service: MemoryService, workspace: Path
+    tmp_path: Path, workspace: Path
 ) -> None:
-    service.add_entry(workspace, "agent", "Existing fact.")
-    result = service.add_entries(workspace, "agent", ["New fact.", "Existing fact."])
+    service = MemoryService(history_root=tmp_path)
+    writer = MemoryWriter(agent_id="owner")
+    (tmp_path / "owner").mkdir()
+    service.add_entry(workspace, "agent", "Existing fact.", writer=writer)
+    result = service.add_entries(workspace, "agent", ["New fact.", "Existing fact."], writer=writer)
 
-    assert [(entry.id, entry.content) for entry in result.entries] == [
-        (2, "New fact."),
-        (1, "Existing fact."),
+    assert [
+        (entry.id, entry.content, entry.revision, entry.unchanged) for entry in result.entries
+    ] == [
+        (2, "New fact.", 2, False),
+        (1, "Existing fact.", None, True),
     ]
     assert result.saved_source_path is None
     assert not (workspace / "memory-sources").exists()
