@@ -72,6 +72,10 @@ async def test_wakeword_routing_uses_the_caller_without_computer_grants(tmp_path
             await rpc_error(state, method, **{**params, "session": session})
         await rpc_error(state, method, **params, enabled=True)
         await rpc_error(state, method, **params, computer_id=None)
+        await rpc_error(state, method, **params, session_id="new")
+        literal = {"action": "set", "caller": caller}
+        await rpc_error(state, method, **literal, session_id="missing")
+        await rpc_error(state, method, **literal, session_id="s1", reset=True)
         send.assert_not_awaited()
         result = await rpc_result(state, method, **params, phrase="builtin/hey_jarvis")
         assert result["computer_id"] == "one"
@@ -88,6 +92,14 @@ async def test_wakeword_routing_uses_the_caller_without_computer_grants(tmp_path
             },
         )
         assert send.await_args.kwargs["instance_id"] == "inst_one"
+        for session_id in ("new", "active", "this"):
+            sessions.create("coder", session_id=session_id)
+            await rpc_result(state, method, **literal, session_id=session_id)
+            assert send.await_args.args[3] == {
+                "agent_id": "coder",
+                "session_id": session_id,
+                "session_behavior": "fixed",
+            }
         computers.append(second)
         result = await rpc_result(state, method, action="show", caller=caller, computer_id="two")
         assert result["computer_id"] == "two"

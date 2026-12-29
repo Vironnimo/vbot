@@ -81,17 +81,24 @@ def _destination(state: Any, params: dict[str, Any]) -> dict[str, Any]:
     if "phrase" in params:
         changes["phrase"] = _required_string(params, "phrase")
     if "reset" in params:
-        if not _required_bool(params, "reset") or {"agent_id", "session"} & params.keys():
+        if (
+            not _required_bool(params, "reset")
+            or {"agent_id", "session", "session_id"} & params.keys()
+        ):
             raise RpcError(RPC_ERROR_INVALID_REQUEST, "Reset cannot include an Agent or Session.")
         return {**changes, "reset": True}
     agent = _required_string(params, "agent_id") if "agent_id" in params else None
-    session = _required_string(params, "session") if "session" in params else None
+    literal = "session_id" in params
+    if literal and "session" in params:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "Choose either session or session_id.")
+    session_key = "session_id" if literal else "session"
+    session = _required_string(params, session_key) if session_key in params else None
     if agent is None and session is None:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "Choose an Agent or Session.")
-    if session in {"active", "new"}:
+    if not literal and session in {"active", "new"}:
         changes["session_behavior"] = session
     elif session is not None:
-        if session == "this":
+        if not literal and session == "this":
             caller = params.get("caller")
             if not caller or (agent is not None and agent != caller["agent_id"]):
                 raise RpcError(RPC_ERROR_INVALID_REQUEST, "Use this Session with its own Agent.")
@@ -118,7 +125,7 @@ async def wakeword_routing(state: Any, params: dict[str, Any]) -> dict[str, Any]
     if action != "list":
         fields.add("computer_id")
     if action == "set":
-        fields.update({"agent_id", "session", "phrase", "reset"})
+        fields.update({"agent_id", "session", "session_id", "phrase", "reset"})
     _reject_unsupported(params, fields, "voice.wakeword_routing")
     await _check_caller(state, params)
     registry = state.runtime.computers

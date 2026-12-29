@@ -64,7 +64,8 @@ Session preferences and message search:
 |---|---|
 | `For a named wake phrase` in `vbot-docs`, the guide and the CLI help points to the model id from `wakeword show`. | A display name is not the id that selects a phrase. |
 | `To keep that phrase in this Session` and the first examples pair `--phrase <model-id>` with `--session this`. | An Agent used the default example for a named phrase and redirected two other phrases. A fixed destination survives switching chats. |
-| `Use --session active` and the guide's default examples for an exact Session id, `--agent` and `new`. | Following the Agent's current Session, fixing a Session with its owner and starting a Session per command have different effects. |
+| `Use this exact Session id` and `--session-id` in the guide and the `--session this` refusal. | Session ids can literally be `this`, `active` or `new`, which select a rule or the caller with `--session`. |
+| `Use --session active` and the guide's default examples for `--agent` and `new`. | Following the Agent's current Session, fixing a Session with its owner and starting a Session per command have different effects. |
 | `Omit --phrase only when` and the guide's default labels. | Omitting the selector changes every inheriting phrase. A request to change the default still needs that command. |
 | `Existing overrides stay in place.` | A default change alone can leave some phrases going elsewhere. |
 | `If the scope is unclear, ask before changing the default.` | The Agent recognized the ambiguity in a named request but applied the broader action. |

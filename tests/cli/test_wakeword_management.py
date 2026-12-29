@@ -59,6 +59,10 @@ def test_set_this_uses_the_run_and_prints_the_effective_destinations(
     monkeypatch.delenv("VBOT_RUN_SESSION_ID", raising=False)
     command = ("wakeword", "set", "--session", "this", "--computer", "pc_home")
     assert run_cli(*command)[0] == 2
+    for options in (("--session", "this"), ("--reset",)):
+        with pytest.raises(SystemExit) as error:
+            run_cli("wakeword", "set", *options, "--session-id", "new")
+        assert error.value.code == 2
     assert not rpc.calls
     monkeypatch.setenv("VBOT_RUN_AGENT_ID", "main")
     monkeypatch.setenv("VBOT_RUN_SESSION_ID", "ses_fixed")
@@ -104,6 +108,11 @@ def test_set_this_uses_the_run_and_prints_the_effective_destinations(
     )
     code, out, _ = run_cli("wakeword", "show", "--computer", "pc_home", "--json")
     assert code == 0 and json.loads(out)["result"] == result
+    monkeypatch.delenv("VBOT_RUN_AGENT_ID")
+    monkeypatch.delenv("VBOT_RUN_SESSION_ID")
+    rpc.reply(METHOD, result)
+    assert run_cli("wakeword", "set", "--session-id", "this")[0] == 0
+    assert rpc.calls[-1] == (METHOD, {"action": "set", "session_id": "this"})
 
 
 def test_wakeword_refusals_do_not_repeat_a_change(run_cli: RunCli, rpc: FakeRpc) -> None:

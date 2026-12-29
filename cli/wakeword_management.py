@@ -39,13 +39,15 @@ def dispatch_wakeword(args: argparse.Namespace, instance: ServerInstance) -> Com
         if args.session == "this" and "caller" not in params:
             return CommandResult(
                 False,
-                "--session this needs an Agent Run. Use a Session id from vbot session list.",
+                "--session this needs an Agent Run. "
+                "Use --session-id with an id from vbot session list.",
                 instance,
                 refused=True,
             )
         for key, value in (
             ("agent_id", args.agent),
             ("session", args.session),
+            ("session_id", args.session_id),
             ("phrase", args.phrase),
         ):
             if value is not None:
