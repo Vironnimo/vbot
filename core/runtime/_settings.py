@@ -313,16 +313,21 @@ async def reload_skills_async(runtime: Runtime, *, only_if_changed: bool = False
     reloads = runtime._skill_reloads
     if reloads is None:
         reloads = runtime._skill_reloads = SharedRefresh(
-            partial(_rescan_skills, runtime), name="skill-reload"
+            partial(_rescan_skills, runtime, runtime._startup_id), name="skill-reload"
         )
     await reloads.run()
 
 
-async def _rescan_skills(runtime: Runtime) -> None:
+async def _rescan_skills(runtime: Runtime, startup_id: str | None) -> None:
+    # A follow-up scan can still be queued behind a worker from a previous start.
+    if not runtime._started or runtime._startup_id != startup_id:
+        return
     owner = runtime._skill_operations()
     generation = runtime._skill_reload_generation = object()
     credential_snapshot = runtime._fallback_environment
     prepared = await _RUNTIME_WORKERS.run(owner.load_global_registry)
+    if not runtime._started or generation is not runtime._skill_reload_generation:
+        return
     skills = prepared.registry
     if credential_snapshot is not runtime._fallback_environment:
         # A credential reload updates held registries while the scan runs.
