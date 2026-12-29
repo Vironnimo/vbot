@@ -24,8 +24,8 @@ from typing import (
 from ._exports import HostUnavailableError as HostUnavailableError
 from .tools import ToolContext
 
-API_VERSION: Final[int] = 51
-SDK_VERSION: Final[str] = "51.0.0"
+API_VERSION: Final[int] = 52
+SDK_VERSION: Final[str] = "52.0.0"
 
 def require_api(minimum: int = API_VERSION, *, maximum: int | None = None) -> int: ...
 
@@ -457,7 +457,9 @@ class Database:
     def restore_id(self) -> str | None: ...
     @property
     def writer(self) -> sqlite3.Connection: ...
-    def read(self) -> contextlib.AbstractContextManager[sqlite3.Connection]: ...
+    def read(
+        self, *, admission_patience_s: float = 0.0
+    ) -> contextlib.AbstractContextManager[sqlite3.Connection]: ...
     def write[Result](
         self,
         operation: Callable[[sqlite3.Connection], Result],
