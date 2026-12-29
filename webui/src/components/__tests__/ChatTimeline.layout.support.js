@@ -52,8 +52,12 @@ export function installFakeLayout({
     for (const callback of callbacks) callback(performance.now());
   }
 
-  const scroller = () => document.querySelector('.messages');
-  const column = () => document.querySelector('.messages__content');
+  // Keep live references across mounts without querying the entire tree
+  // for each layout property of each row.
+  const scrollers = document.getElementsByClassName('messages');
+  const columns = document.getElementsByClassName('messages__content');
+  const scroller = () => scrollers[0];
+  const column = () => columns[0];
 
   function childHeight(element) {
     if (element.dataset.timelineSpacer !== undefined) {
@@ -74,7 +78,11 @@ export function installFakeLayout({
     const shift = Number.parseFloat(content?.style.marginTop) || 0;
     const trackHeight = Number.parseFloat(content?.parentElement.style.height);
     let height = 0;
-    for (const child of content?.children ?? []) {
+    for (
+      let child = content?.firstElementChild;
+      child;
+      child = child.nextElementSibling
+    ) {
       const childBoxHeight = childHeight(child);
       boxes.set(child, { top: shift + height, height: childBoxHeight });
       height += childBoxHeight;
@@ -166,6 +174,7 @@ export function installFakeLayout({
   });
   override(HTMLElement.prototype, 'offsetHeight', {
     get() {
+      if (this.parentElement === column()) return childHeight(this);
       return box(this)?.height ?? 0;
     },
   });

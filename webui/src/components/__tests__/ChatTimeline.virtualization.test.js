@@ -487,14 +487,23 @@ describe('ChatTimeline virtualization', () => {
       layout = installFakeLayout({
         viewportHeight: VIEWPORT_HEIGHT,
         rowHeight: (element) =>
-          element.querySelector('img') ? (loaded && !failed ? 2000 : 80) : 100,
+          element.dataset.timelineItemId === 'history-run-answer-17'
+            ? loaded && !failed
+              ? 2000
+              : 80
+            : 100,
       });
       timeline.mount({
         agentName: 'Alpha',
         sessionState: sessionWithHistory('image-history', items),
       });
       await layout.settle();
-      await scrollInSteps(-400, () => layout.scrollTop() === 0);
+      // Measure the image once, then scroll it out of the mounted window.
+      await scrollInSteps(
+        -400,
+        () => mountedRow('history-run-answer-17') !== null,
+      );
+      expect(mountedRow('history-run-answer-17').offsetHeight).toBe(2000);
       layout.scrollTo(layout.maxScrollTop());
       await layout.settle();
       expect(mountedRow('history-run-answer-17')).toBeNull();
