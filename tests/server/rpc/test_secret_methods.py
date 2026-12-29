@@ -103,6 +103,11 @@ async def test_credentials_are_listed_set_and_unset_by_name_without_their_values
     }
     assert state.runtime.storage.secrets.entry_names(CREDENTIALS) == ("VBOT_TEST_TOKEN",)
     assert "Data-directory credential saved (name=VBOT_TEST_TOKEN" in caplog.text
+    named = "VBOT_TEST_TOKEN__PRIVATE_ACCOUNT"
+    assert (await rpc_result(state, "secrets.set", name=named, value=_SECRET))["name"] == named
+    assert (await rpc_result(state, "secrets.unset", name=named))["removed"]
+    assert "PRIVATE_ACCOUNT" not in caplog.text
+    assert caplog.text.count("name=VBOT_TEST_TOKEN__[redacted]") == 2
     for value in (_SECRET, "damaged-value", "stored"):
         assert value not in caplog.text
         assert value not in json.dumps(listed)

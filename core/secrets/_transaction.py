@@ -150,12 +150,16 @@ def _damaged_entry(section: Section, name: str) -> SecretEntryUnavailableError:
 
 
 def _entry_for_log(section: Section, name: str) -> str:
+    return f"{section}/{entry_name_for_log(section, name)}"
+
+
+def entry_name_for_log(section: Section, name: str) -> str:
     """Keep the exact entry in status, omit Provider Account ids from errors and logs."""
     if section in (CREDENTIALS, OAUTH_TOKENS):
         base, separator, _ = name.partition("__" if section == CREDENTIALS else "--")
         if separator:
             name = f"{base}{separator}[redacted]"
-    return f"{section}/{name}"
+    return name
 
 
 def _check_name(name: str) -> None:

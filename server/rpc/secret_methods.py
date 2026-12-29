@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from core.secrets import CREDENTIALS
+from core.secrets import CREDENTIALS, entry_name_for_log
 from core.storage.storage import ENV_KEY_PATTERN
 from core.utils.workers import BoundedWorkerPool
 from server.events import RESOURCE_KIND_DATA_STORE, RESOURCE_KIND_PROVIDERS
@@ -104,7 +104,7 @@ async def _set_credential(state: Any, params: JsonObject) -> JsonObject:
         _publish(state)
         _LOGGER.info(
             "Data-directory credential saved (name=%s effective_source=%s)",
-            name,
+            entry_name_for_log(CREDENTIALS, name),
             result["source"],
         )
     return {**result, "changed": changed}
@@ -125,7 +125,7 @@ async def _unset_credential(state: Any, params: JsonObject) -> JsonObject:
         _publish(state)
         _LOGGER.info(
             "Data-directory credential removed (name=%s effective_source=%s)",
-            name,
+            entry_name_for_log(CREDENTIALS, name),
             result["source"],
         )
     return {**result, "removed": removed}

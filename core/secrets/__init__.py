@@ -17,6 +17,7 @@ from core.secrets._keys import (
     KeyUnavailableError,
     default_key_protections,
 )
+from core.secrets._transaction import entry_name_for_log
 from core.secrets.plaintext import (
     CONVERT_COMMAND,
     PLAINTEXT_CREDENTIAL_PATTERNS,
@@ -87,6 +88,7 @@ __all__ = [
     "credential_file_reports",
     "credential_name_key",
     "default_key_protections",
+    "entry_name_for_log",
     "fold_credential_names",
     "ignored_plaintext_files",
     "import_plaintext_credentials",
