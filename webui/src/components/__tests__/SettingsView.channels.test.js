@@ -1107,6 +1107,7 @@ describe('SettingsView Channels', () => {
             properties: {
               homeserver: { type: 'string', title: 'Homeserver' },
               retries: { type: 'integer', title: 'Retries' },
+              rate: { type: 'number', title: 'Rate' },
             },
           },
         },
@@ -1117,10 +1118,19 @@ describe('SettingsView Channels', () => {
     expect(
       document.querySelector('#channel-platform-select').textContent,
     ).toContain('Matrix Chat');
+    // Confirming the existing platform must not reset its saved configuration.
+    openSimpleDropdown('channel-platform-select');
+    selectSimpleOption('channel-platform-select', 'Matrix Chat');
     const retries = document.querySelector('input[aria-label="Retries"]');
     expect(retries.value).toBe('2');
     retries.value = '3';
     retries.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const rate = document.querySelector('input[aria-label="Rate"]');
+    rate.focus();
+    setInputValue('input[aria-label="Rate"]', '1,5');
+    expect(rate.value).toBe('1,5');
+    rate.blur();
     flushSync();
     buttonByText('Save').click();
     await waitForCondition(() =>
@@ -1130,8 +1140,20 @@ describe('SettingsView Channels', () => {
     );
     expect(callsTo('channel.update').at(-1)[1]).toEqual({
       id: 'team',
-      settings: { homeserver: 'https://chat.example', retries: 3 },
+      settings: { homeserver: 'https://chat.example', retries: 3, rate: 1.5 },
     });
+    await waitForCondition(() => !buttonByText('Add channel').disabled);
+    buttonByText('Add channel').click();
+    flushSync();
+    openSimpleDropdown('channel-platform-select');
+    selectSimpleOption('channel-platform-select', 'Matrix Chat');
+    setInputValue('#channel-id-input', 'second');
+    openSimpleDropdown('channel-agent-select');
+    selectSimpleOption('channel-agent-select', 'Assistant');
+    // Use the browser submission path, including native validity checks.
+    document.querySelector('#channel-id-input').form.requestSubmit();
+    await waitForCall('channel.create', { id: 'second', platform: 'matrix' });
+    expect(callsTo('channel.create')[0][1]).not.toHaveProperty('token_env_var');
   });
 
   it('keeps an unavailable platform selected while editing its retained disabled Channel', async () => {
@@ -1196,6 +1218,10 @@ describe('SettingsView Channels', () => {
     mailboxAccess().click();
     flushSync();
     submitChannelForm();
+    expect(document.querySelector('#channel-agent-select').disabled).toBe(true);
+    expect(document.querySelector('#channel-imap_host-input').disabled).toBe(
+      true,
+    );
 
     await waitForCondition(() => buttonByAriaLabel('Edit channel mail'));
     expect(callsTo('channel.create')[0][1]).toMatchObject({

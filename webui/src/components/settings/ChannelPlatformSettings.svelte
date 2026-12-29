@@ -9,6 +9,9 @@
   let { schema = {}, value = {}, disabled = false, onChange } = $props();
   const uid = $props.id();
   const properties = $derived(Object.entries(schema.properties ?? {}));
+  // The JSON settings need numbers, but the focused control must keep the
+  // user's spelling, including a comma and a trailing decimal separator.
+  let numberDraft = $state(null);
 
   function jsonValue(text) {
     try {
@@ -31,13 +34,13 @@
     onChange(updated);
   }
 
-  function scalarValue(field, text) {
-    if (field.type === 'number' || field.type === 'integer') {
-      if (!text.trim()) return undefined;
-      const number = Number(text.replace(',', '.'));
-      return Number.isFinite(number) ? number : text;
-    }
-    return text;
+  function setNumber(key, text) {
+    numberDraft = { key, text };
+    const number = Number(text.replace(',', '.'));
+    setField(
+      key,
+      !text.trim() ? undefined : Number.isFinite(number) ? number : text,
+    );
   }
 </script>
 
@@ -92,6 +95,19 @@
             {disabled}
             onChange={(next) => setField(key, next)}
           />
+        {:else if field.type === 'number' || field.type === 'integer'}
+          <TextField
+            id={`${uid}-${key}`}
+            value={numberDraft?.key === key
+              ? numberDraft.text
+              : String(value[key] ?? '')}
+            inputmode="decimal"
+            ariaLabel={label}
+            required={schema.required?.includes(key) ?? false}
+            {disabled}
+            onInput={(next) => setNumber(key, next)}
+            onblur={() => (numberDraft = null)}
+          />
         {:else}
           <TextField
             id={`${uid}-${key}`}
@@ -101,7 +117,7 @@
             ariaLabel={label}
             required={schema.required?.includes(key) ?? false}
             {disabled}
-            onInput={(next) => setField(key, scalarValue(field, next))}
+            onInput={(next) => setField(key, next)}
           />
         {/if}
       </div>
