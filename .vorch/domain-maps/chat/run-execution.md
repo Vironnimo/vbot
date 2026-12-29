@@ -18,7 +18,7 @@ One `WireRequestRunner` per loop handles streaming. `_stream_events.py` schedule
 
 ## Entry points and admission
 
-Once an admitted Run resolves its primary Adapter and Session routing context, it can start the Adapter's handshake while it prepares the local prompt. The Adapter owns the connection and releases an unused attempt when the Run closes (`providers/openai.md`).
+Once an admitted Run resolves its primary Adapter and Session routing context, it can start the Adapter's handshake while it prepares the local prompt. The Adapter owns the connection and releases an unused attempt when the Run closes (`providers/openai.md`). Stop, failed setup and normal finalization share one close of the primary Adapter.
 
 `_session_admission.py` handles Session creation, admission and rollback. `_owned_runs.py` checks Extension bindings and resolves temporary and descendant Run targets. Chat admission reserves its target through `ChatRunManager.prepare_admission` before asynchronous resolution and binds the resolved Working Project before Session mutation. This covers immediate, queued, ordinary Accessor, Compaction, external and owned/temporary starts; Session creation and installed Run/Queue ownership leave no lifecycle gap (`runs/queue-and-admission.md` -> Admission preparation).
 

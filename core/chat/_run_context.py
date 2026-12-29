@@ -72,6 +72,7 @@ from core.sessions import (
 )
 from core.usage import classify_chat_origin
 from core.utils.ssh_authority import require_ssh_work, ssh_work_scope
+from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.chat._request_builder import RequestBuilder
@@ -213,8 +214,17 @@ async def create_run_execution_context(
         dependencies, run, request, session_overrides=permission_inputs.overrides
     )
     target, fallback_routes = await requests.targets.for_run_start(agent)
+    close_started = False
+
+    async def close_primary_adapter() -> None:
+        # Stop can race both setup failure and normal Run finalization.
+        nonlocal close_started
+        if not close_started:
+            close_started = True
+            await settle_before_cancelling(_close_adapter(target.adapter))
+
     try:
-        run.add_cancel_callback(lambda: _close_adapter(target.adapter))
+        run.add_cancel_callback(close_primary_adapter)
         session_address = SessionAddress(
             project_id=project_id, agent_id=run.agent_id, session_id=run.session_id
         )
@@ -382,6 +392,7 @@ async def create_run_execution_context(
             agent=agent,
             agent_body=agent_body,
             primary_target=target,
+            close_primary_adapter=close_primary_adapter,
             session_model_alias=alias,
             fallback_routes=fallback_routes,
             project_id=project_id,
@@ -430,5 +441,5 @@ async def create_run_execution_context(
         return context
     except BaseException:
         # Execution takes ownership only once the complete context is returned.
-        await _close_adapter(target.adapter)
+        await close_primary_adapter()
         raise

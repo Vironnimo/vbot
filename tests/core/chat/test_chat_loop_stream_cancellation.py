@@ -9,6 +9,7 @@ import sqlite3
 from pathlib import Path
 from threading import get_ident
 from typing import Any, override
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -100,6 +101,7 @@ async def test_user_cancel_after_visible_stream_closes_the_adapter_and_keeps_the
             finish_reason="output_truncated" if finish_case == "truncated" else "stop",
         )
         cancellation_boundary = adapter.finish_emitted
+    adapter.aclose = AsyncMock(wraps=adapter.aclose)
     runtime = stream_runtime(tmp_path, adapter)
     runtime.chat_sessions.create("coder", session_id="session-one")
 
@@ -114,6 +116,7 @@ async def test_user_cancel_after_visible_stream_closes_the_adapter_and_keeps_the
         await run.wait()
 
     messages = history(runtime)
+    adapter.aclose.assert_awaited_once()
     assert adapter.closed is True
     assert run.status == RunStatus.CANCELLED
     [terminal_log] = [

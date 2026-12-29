@@ -498,6 +498,7 @@ class _RunExecutionContext:
     agent: Any
     agent_body: str
     primary_target: _ModelTarget
+    close_primary_adapter: Callable[[], Awaitable[None]]
     project_id: str | None
     project_cwd: Path | None
     project_prompt_context: ProjectPromptContext | None
