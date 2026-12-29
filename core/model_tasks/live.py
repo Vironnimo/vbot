@@ -184,7 +184,9 @@ class LiveConversation(Protocol):
 
     def active_run_id(self) -> str | None: ...
 
-    async def prepare(self, voice_session_id: str, masker: SecretMasker) -> str: ...
+    async def prepare(
+        self, voice_session_id: str, masker: SecretMasker, *, max_tokens: int | None = None
+    ) -> str: ...
 
     async def handle(
         self,
@@ -356,6 +358,7 @@ class _WireSetup:
     instructions: str
     tools: tuple[JsonObject, ...]
     openai_backend: OpenAIBackend | None
+    work_context: str | None = None
     thinking_level: str | None = None
     non_blocking_tools: bool = False
 
@@ -368,6 +371,7 @@ async def _open_openai(runtime: Any, target_ref: TaskModelTargetRef, setup: _Wir
         instructions=setup.instructions,
         voice=setup.voice,
         backend=setup.openai_backend,
+        work_context=setup.work_context,
     )
 
 
@@ -406,6 +410,7 @@ class _ProviderWire:
     tools: bool
     backends: tuple[str, ...]
     open: Callable[[Any, TaskModelTargetRef, _WireSetup], Awaitable[LiveWire]]
+    history_tokens: int | None = None
 
 
 _PROVIDER_WIRES: dict[str, _ProviderWire] = {
@@ -414,6 +419,8 @@ _PROVIDER_WIRES: dict[str, _ProviderWire] = {
         tools=False,
         backends=(LIVE_BACKEND_VBOT, LIVE_BACKEND_OPENAI),
         open=_open_openai,
+        # Leave room in the 8,192-token history for framing and estimation error.
+        history_tokens=8000,
     ),
     "xai": _ProviderWire(
         media=MEDIA_RELAY,
@@ -674,7 +681,9 @@ class LiveVoiceService:
         try:
             masker = voice.secret_masker
             context = (
-                await host.conversation.prepare(voice.session_id, masker)
+                await host.conversation.prepare(
+                    voice.session_id, masker, max_tokens=plan.wire.history_tokens
+                )
                 if host.conversation is not None
                 else None
             )
@@ -688,6 +697,7 @@ class LiveVoiceService:
                     offer_sdp=offer_sdp,
                     voice=plan.voice,
                     instructions=setup.instructions,
+                    work_context=context,
                     tools=setup.tools,
                     openai_backend=setup.openai_backend,
                     thinking_level=plan.thinking_level,

@@ -86,7 +86,10 @@ async def submit_work(
         if not isinstance(item, dict) or not item.get("id") or item.get("steering") is not steer:
             raise unknown
         if steer:
-            return "Queued for steering. It can start a new Run if the current Run ends first."
+            return (
+                "Selected for steering at the next Model request. "
+                "If this Run ends first, a new Run can take the message."
+            )
         return "Queued the message for a later Run."
     if result.get("run_id") and result.get("agent_id") == target.address.agent_id:
         return "Chat accepted the message and started a Run."

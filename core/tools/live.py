@@ -180,9 +180,10 @@ def _register_live_session(registry: ToolRegistry, hosts: LiveToolHosts) -> None
     parameters = _object(
         {
             "action": _text(
-                "ask sends a task, a question for the Agent or the user's answer. "
-                "steer corrects work in progress. "
-                "queue adds a separate task after ongoing work, or starts it if idle. "
+                "ask sends a task, question or answer to the Agent. "
+                "steer sends a correction. Both steer ongoing work. "
+                "Use queue only when the user explicitly wants a separate task after ongoing work. "
+                "It starts now if idle. "
                 "status reads progress and recent messages without sending anything. "
                 "stop cancels current work only on explicit request. "
                 "switch changes the Session you are talking to. "

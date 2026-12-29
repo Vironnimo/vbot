@@ -21,6 +21,7 @@ from core.secrets.agent_secrets import SecretMasker
 from core.sessions import ChatSessionManager
 from server.live._work_context import link_voice_session, unlink_voice_session, work_context
 from server.live._work_target import ConversationUnavailable, WorkTarget
+from tests.core.sessions.history_fixtures import complete_run
 
 _SECRET = "sensitive-setting"
 _MASKER = SecretMasker({_SECRET: "[masked]"})
@@ -33,7 +34,9 @@ def runtime(tmp_path: Path, current_format_data_directory: None) -> Iterator[Sim
         yield SimpleNamespace(
             chat_sessions=sessions,
             session_activity=SimpleNamespace(state=lambda _: activity),
-            chat_run_manager=SimpleNamespace(approvals_snapshot=lambda: {"requests": []}),
+            chat_run_manager=SimpleNamespace(
+                approvals_snapshot=lambda: {"requests": []}, active_run=lambda **_: None
+            ),
             agent_resolver=SimpleNamespace(session_ssh_directory=lambda _: None),
         )
 
@@ -110,20 +113,86 @@ async def test_work_context_projects_active_chat_and_outcomes_without_private_co
 
 
 @pytest.mark.asyncio
-async def test_work_context_masks_before_fitting_quoted_data_and_rejects_reused_address(runtime):
+async def test_compaction_keeps_only_the_running_chats_own_request(runtime):
+    sessions = runtime.chat_sessions
+    target = _target(sessions)
+    active = SimpleNamespace(id="inspect", expected_session_generation_id=target.generation_id)
+    runtime.chat_run_manager.active_run = lambda **_: active
+    run = sessions.get(target.address).start_run(active.id)
+    run.append_many(
+        [
+            ChatMessage.user("PRIVATE earlier"),
+            ChatMessage.user(f"Inspect <site> {_SECRET}"),
+            ChatMessage.compaction_checkpoint(
+                summary="Working on the site",
+                projection=[ChatMessage.note("PRIVATE guidance")],
+                compacted_token_count=42,
+            ),
+            # Put the checkpoint and the request on adjacent pages.
+            *(ChatMessage.assistant(model="test", content=SILENT_ANSWER) for _ in range(62)),
+            ChatMessage.assistant(
+                model="test", content="x" * 6000 + "Checking", phase="commentary"
+            ),
+        ]
+    )
+    raw = await work_context(runtime, target, _MASKER, max_chars=1000)
+    assert len(raw) <= 1000 and "<" not in raw and _SECRET not in raw and "PRIVATE" not in raw
+    context = json.loads(raw)
+    question, progress = context["history"]
+    assert context["truncated"] and question == {"role": "user", "text": "Inspect <site> [masked]"}
+    assert progress["role"] == "progress" and progress["text"].endswith("Checking")
+    # A Run can end between the in-memory lookup and the History read.
+    complete_run(
+        run,
+        ChatMessage.run_summary(
+            run_id=active.id,
+            status="interrupted",
+            iteration_count=1,
+            timing={
+                "started_at": "2026-09-19T10:00:00Z",
+                "completed_at": "2026-09-19T10:00:01Z",
+                "duration_ms": 1000,
+            },
+        ),
+    )
+    raw = await work_context(runtime, target, _MASKER, max_chars=8000)
+    assert "Inspect" not in raw and "PRIVATE" not in raw
+    assert [turn["role"] for turn in json.loads(raw)["history"]] == ["summary", "progress"]
+    active.id = "next"
+    run.start_run(active.id).append(
+        ChatMessage.compaction_checkpoint(summary="Next", projection=[], compacted_token_count=42)
+    )
+    raw = await work_context(runtime, target, _MASKER, max_chars=8000)
+    assert json.loads(raw)["history"] == [{"role": "summary", "text": "Next"}]
+
+
+@pytest.mark.asyncio
+async def test_work_context_masks_before_fitting_quoted_data_and_rejects_reused_address(
+    runtime, monkeypatch
+):
     sessions = runtime.chat_sessions
     target = _target(sessions)
     sessions.get(target.address).append_many(
         [
-            ChatMessage.user("Out of budget"),
+            ChatMessage.user("PRIVATE older"),
+            ChatMessage.user(f"Fix {_SECRET}"),
             ChatMessage.assistant(model="test", content=(_SECRET + "<\n") * 100 + "latest"),
         ]
     )
     raw = await work_context(runtime, target, _MASKER, max_chars=360)
     assert len(raw) <= 360 and "setting" not in raw and "sensitive" not in raw
     context = json.loads(raw)
-    assert context["truncated"] and len(context["history"]) == 1
-    assert context["history"][0]["text"].endswith("[masked]<\nlatest")
+    request, answer = context["history"]
+    assert context["truncated"] and request == {"role": "user", "text": "Fix [masked]"}
+    assert answer["text"].endswith("[masked]<\nlatest")
+    # Without a loaded tokenizer, even escaped and multibyte text has to
+    # fit the wire budget. The quoted request and latest answer still survive.
+    monkeypatch.setattr("core.utils.tokens._load_estimation_encoding", lambda: None)
+    raw = await work_context(runtime, target, _MASKER, max_chars=24000, max_tokens=500)
+    assert len(raw.encode("utf-8")) <= 500 and _SECRET not in raw
+    context = json.loads(raw)
+    assert context["truncated"] and context["history"][0] == request
+    assert context["history"][-1]["text"].endswith("latest")
     # Granted references survive masking intact, even when a label or
     # history budget would fall partway through a token.
     ref = "{{secret:PUBLIC_NAME}}"
@@ -136,7 +205,7 @@ async def test_work_context_masks_before_fitting_quoted_data_and_rejects_reused_
                 model="test", content="", tool_calls=[ToolCall("recent", "t" * 73 + ref, {})]
             ),
             ChatMessage.tool(tool_call_id="recent", name="t" * 73 + ref, content='{"ok":true}'),
-            ChatMessage.user(ref * 100),
+            ChatMessage.user("Review this log " + ref * 100 + " and report errors"),
         ]
     )
     named = replace(target, agent_name="a" * 152 + ref, title="t" * 152 + ref)
@@ -146,9 +215,12 @@ async def test_work_context_masks_before_fitting_quoted_data_and_rejects_reused_
         assert len(raw) <= limit and context["truncated"]
         assert context["agent"] == "a" * 152 and context["title"] == "t" * 152
         assert context["recent_tools"] == [{"tool": "t" * 73, "ok": True}]
-        tail = context["history"][-1]["text"]
-        assert tail.endswith(ref)
-        assert tail.replace(ref, "") in {"…", "…[redacted]"}
+        excerpt = context["history"][-1]["text"]
+        assert excerpt.startswith("Review this log " + ref)
+        assert excerpt.endswith(ref + " and report errors")
+        assert excerpt.replace(ref, "").replace("[redacted]", "") == (
+            "Review this log … and report errors"
+        )
     bindings = iter([None, object()])
     runtime.agent_resolver.session_ssh_directory = lambda _: next(bindings)
     with pytest.raises(ConversationUnavailable):

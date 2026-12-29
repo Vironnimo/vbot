@@ -119,35 +119,33 @@ _NORMALIZATION_MARKERS = re.compile(
 )
 
 
-def estimate_tokens(text: str) -> tuple[int, bool]:
+def estimate_tokens(text: str, *, byte_fallback: bool = False) -> tuple[int, bool]:
     """Count text with the shared encoding; always mark it estimated.
 
     Every Model shares ``o200k_base``: older OpenAI encodings count nearly the
     same, and private tokenizers cannot be reproduced locally at all. Chat
     corrects the remaining per-Model difference with measured Provider input
-    (``core/usage`` input estimate calibration).
+    (``core/usage`` input estimate calibration). For hard input limits,
+    ``byte_fallback`` counts UTF-8 bytes while the encoding is unavailable.
     """
     if not text:
         return 0, True
-    return _count_text(text, _content_digest(text)), True
+    return _count_text(text, _content_digest(text), byte_fallback=byte_fallback), True
 
 
-def _count_text(text: str, key: bytes) -> int:
+def _count_text(text: str, key: bytes, *, byte_fallback: bool = False) -> int:
     with _CACHE_LOCK:
         cached = _COUNT_CACHE.get(key)
         if cached is not None:
             _COUNT_CACHE.move_to_end(key)
             return cached
     encoding = _load_estimation_encoding()
-    count = (
-        len(encoding.encode_ordinary(text))
-        if encoding is not None
-        else math.ceil(len(text) / FALLBACK_CHARS_PER_TOKEN)
-    )
-    # A cold encoding may still be downloading. Do not retain the temporary
-    # character estimate after that encoding becomes available.
+    # A cold encoding may still be downloading. Never cache either fallback.
     if encoding is None:
-        return count
+        if byte_fallback:
+            return len(text.encode("utf-8", errors="surrogatepass"))
+        return math.ceil(len(text) / FALLBACK_CHARS_PER_TOKEN)
+    count = len(encoding.encode_ordinary(text))
     with _CACHE_LOCK:
         _COUNT_CACHE[key] = count
         _COUNT_CACHE.move_to_end(key)

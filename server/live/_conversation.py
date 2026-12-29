@@ -119,11 +119,18 @@ class WorkConversation:
             return False
         return self._active() and self._target is target
 
-    async def prepare(self, voice_session_id: str, masker: SecretMasker) -> str:
+    async def prepare(
+        self, voice_session_id: str, masker: SecretMasker, *, max_tokens: int | None = None
+    ) -> str:
         try:
             await validate_work_target(self._runtime, self._target)
             context = await work_context(
-                self._runtime, self._target, masker, max_chars=24000, include_previous=True
+                self._runtime,
+                self._target,
+                masker,
+                max_chars=24000,
+                include_previous=True,
+                max_tokens=max_tokens,
             )
             self._voice_generation = await link_voice_session(
                 self._runtime, voice_session_id, self._target
@@ -257,7 +264,7 @@ class WorkConversation:
             )
         if intent.action in ("ask", "steer", "queue"):
             return await submit_work(
-                self._runtime, target, intent.text, steer=intent.action == "steer", rpc=self._rpc
+                self._runtime, target, intent.text, steer=intent.action != "queue", rpc=self._rpc
             )
         raise LiveToolError("unknown_action", "Nothing was done. Choose a listed action.")
 
