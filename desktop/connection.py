@@ -790,17 +790,21 @@ class ConnectionController:
                 active = self._active_address
                 if self._lost_handled or active is None or active.origin != address.origin:
                     return
+            try:
+                threading.Thread(
+                    target=self._reconnect,
+                    args=(address, self._connect_revision),
+                    name="vbot-desktop-sign-in",
+                    daemon=True,
+                ).start()
+            except RuntimeError:
+                logger.exception("Desktop sign-in recovery could not start")
+                return
+            with self._window_lock:
                 self._lost_handled = True
-            revision = self._connect_revision
-        logger.info(
-            "%s refused this Desktop's sign-in; connecting the window again", address.display
-        )
-        threading.Thread(
-            target=self._reconnect,
-            args=(address, revision),
-            name="vbot-desktop-sign-in",
-            daemon=True,
-        ).start()
+            logger.info(
+                "%s refused this Desktop's sign-in; connecting the window again", address.display
+            )
 
     def _reconnect(self, address: ServerAddress, revision: int) -> None:
         try:

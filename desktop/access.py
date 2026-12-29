@@ -437,10 +437,14 @@ class ServerAccess:
         if token is not None and _LOCAL_TOKEN_PATTERN.fullmatch(token):
             fresh = self._local_token(address)
             return fresh is not None and fresh != token
-        if token is not None and not self._drop(address, token):
-            # A newer sign-in replaced the refused token meanwhile.
-            current = self._credential(address)
-            return current is not None and current.token != token
+        dropped = token is not None and self._drop(address, token)
+        # Pairing can finish after an unsigned request left or while we
+        # remove the refused token. Neither reply invalidates the new sign-in.
+        current = self._credential(address)
+        if current is not None:
+            return current.token != token
+        if token is not None and not dropped:
+            return False
         listener = self._sign_in_lost
         if listener is not None:
             try:
@@ -468,12 +472,16 @@ class ServerAccess:
             return True
         logger.info("Forgot the Desktop sign-in for %s", address.origin)
         credential = _Credential(stored.token, stored.device_id)
-        threading.Thread(
-            target=self._sign_out,
-            args=(address, credential),
-            name="vbot-desktop-sign-out",
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=self._sign_out,
+                args=(address, credential),
+                name="vbot-desktop-sign-out",
+                daemon=True,
+            ).start()
+        except RuntimeError:
+            # Local removal already committed. Server logout is best effort.
+            logger.warning("Desktop sign-out worker could not start", exc_info=True)
         return True
 
     # -- Internals ----------------------------------------------------------------

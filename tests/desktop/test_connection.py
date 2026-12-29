@@ -1026,7 +1026,9 @@ def test_a_cancelled_pairing_leaves_the_window_alone(rig: SignInRig, approved: b
     assert rig.window.loaded_urls == []
 
 
-@pytest.mark.parametrize("recovery", ["current", "new_connect", "during_connect", "closed"])
+@pytest.mark.parametrize(
+    "recovery", ["current", "retry", "new_connect", "during_connect", "closed"]
+)
 def test_a_lost_sign_in_offers_pairing_in_the_window_once(
     rig: SignInRig, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, recovery: str
 ) -> None:
@@ -1062,6 +1064,11 @@ def test_a_lost_sign_in_offers_pairing_in_the_window_once(
                 rig.probe = probe_during_refusal
                 assert rig.controller.prepare_connect(*NAS).status == PROBE_WEBUI_AVAILABLE
             else:
+                if recovery == "retry":
+                    with monkeypatch.context() as patch:
+                        patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError()))
+                        refuse_sign_in()
+                    assert not entered.is_set()
                 refuse_sign_in()
                 assert entered.wait(5)
             if recovery == "new_connect":
@@ -1078,7 +1085,7 @@ def test_a_lost_sign_in_offers_pairing_in_the_window_once(
         rig.access.rejected(CLOUD.url, None)
     rig.controller.close()
 
-    if recovery == "current":
+    if recovery in {"current", "retry"}:
         [page] = rig.window.loaded_html
         assert CLOUD_OFFER in page
     else:

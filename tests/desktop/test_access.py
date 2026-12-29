@@ -432,6 +432,7 @@ def test_a_refusal_of_a_replaced_token_retries_with_the_new_one(tmp_path: Path) 
     access.set_sign_in_lost_listener(lost.append)
 
     assert access.rejected(REMOTE.url, f"Bearer {earlier.token}") is True
+    assert access.rejected(REMOTE.url, None) is True  # request sent before pairing
     assert access.signed_in(REMOTE) is True
     assert lost == []
 
@@ -452,14 +453,26 @@ def test_a_refused_local_access_token_retries_only_when_the_file_changed(tmp_pat
 # -- Forgetting ------------------------------------------------------------------------
 
 
-def test_forgetting_a_sign_in_signs_the_desktop_and_its_window_out(tmp_path: Path) -> None:
+@pytest.mark.parametrize("worker_available", [True, False])
+def test_forgetting_a_sign_in_signs_the_desktop_and_its_window_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker_available: bool
+) -> None:
     server = FakeAccessServer()
     access, store, _ = _paired(server, tmp_path)
     server.redeem(access.sign_in(REMOTE).ticket_path or "")
 
+    if not worker_available:
+
+        def fail_start(_thread: threading.Thread) -> None:
+            raise RuntimeError("no worker")
+
+        monkeypatch.setattr(threading.Thread, "start", fail_start)
     assert access.forget(REMOTE) is True
     assert access.signed_in(REMOTE) is False
     assert store.get(REMOTE.origin) is None
+    if not worker_available:
+        assert not server.calls("devices.logout")
+        return
     # The server is told in the background; the window's Device goes with the Desktop's.
     deadline = time.monotonic() + 5
     while server.devices and time.monotonic() < deadline:
