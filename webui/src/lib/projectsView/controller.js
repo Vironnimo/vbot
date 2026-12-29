@@ -169,6 +169,7 @@ export function createProjectsController({
     clearSelectedProject,
     selectProject,
     onProjectAdded,
+    reconcileSavedProject: projects.reconcileSavedProject,
     flushPendingProjects,
     loadProjects,
   });
@@ -513,12 +514,12 @@ export function createProjectsController({
       if (!stillSelected()) {
         return false;
       }
-      await loadProjects({ reload: true });
+      const loaded = await loadProjects({ reload: true });
       if (!stillSelected()) {
         return false;
       }
       const savedProject = normalizeProject(result?.project);
-      projects.reconcileSavedProject(savedProject);
+      projects.reconcileSavedProject(savedProject, loaded);
       // Preserve only fields edited during the request. Keeping the entire
       // old form would turn untouched values from before this refresh into
       // pending edits and revert another writer on the next autosave.

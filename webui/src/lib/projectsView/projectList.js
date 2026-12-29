@@ -208,10 +208,20 @@ export function createProjectList({
     }
   }
 
-  function reconcileSavedProject(savedProject) {
-    if (pendingProjectList) {
-      publishProjectList(pendingProjectList);
-    } else if (savedProject.project_id) {
+  function reconcileSavedProject(savedProject, loaded) {
+    const freshList = loaded || Boolean(pendingProjectList);
+    if (pendingProjectList) publishProjectList(pendingProjectList);
+    // Only a complete list can establish that a confirmed Project is gone.
+    // Prefer any freshly listed row over the earlier mutation response.
+    if (!savedProject.project_id || (freshList && !state.projectsIncomplete))
+      return;
+    if (
+      !state.projects.some((row) => row.project_id === savedProject.project_id)
+    ) {
+      state.projects = [...state.projects, savedProject];
+      state.projectsLoaded = true;
+      state.projectsIncomplete = true;
+    } else if (!freshList) {
       state.projects = state.projects.map((candidate) =>
         candidate.project_id === savedProject.project_id
           ? savedProject
