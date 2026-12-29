@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing
@@ -568,7 +569,10 @@ async def test_local_embedding_space_costs_nothing_and_names_local_failures(
 
 
 async def test_pass_indexes_recall_visible_sessions_rereads_changed_ones_and_evicts_scopes(
-    index: PassageIndex, sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
+    index: PassageIndex,
+    sessions: ChatSessionManager,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     _conversation(sessions, "conversation", "banana fruit", 1)
     for session_id, kinds in (
@@ -581,10 +585,13 @@ async def test_pass_indexes_recall_visible_sessions_rereads_changed_ones_and_evi
             await admit_run(sessions, session.address, kind)
     writer = sessions.create("writer", session_id="draft")
     writer.append(ChatMessage.user("draft fruit", timestamp=timestamp(3)))
-    indexer = _indexer(index, sessions, _Embeddings())
+    logger = logging.getLogger("test.recall")
+    caplog.set_level(logging.INFO, logger=logger.name)
+    indexer = _indexer(index, sessions, _Embeddings(), batch_size=2, logger=logger)
 
     await indexer.run_pass()
 
+    assert any("waiting_texts=3" in message for message in caplog.messages)
     assert await index.indexed_scopes() == {(None, "coder"), (None, "writer")}
     assert set(await index.list_indexed_sessions("coder")) == {"conversation", "delegated"}
 
@@ -600,6 +607,7 @@ async def test_pass_indexes_recall_visible_sessions_rereads_changed_ones_and_evi
 
     monkeypatch.setattr(ChatSession, "load_since", recording)
     database_calls = forbid_database_calls_on_loop(monkeypatch)
+    caplog.clear()
     await indexer.run_pass()
     assert reread == []
     assert database_calls.count("sessions.read") == 1
@@ -609,6 +617,8 @@ async def test_pass_indexes_recall_visible_sessions_rereads_changed_ones_and_evi
     )
     await indexer.run_pass()
     assert reread == ["draft"]
+    (outcome,) = [record.getMessage() for record in caplog.records if record.name == logger.name]
+    assert "requests=1" in outcome and "model=stub-embed" in outcome
 
     await sessions.run_async(
         sessions.delete, SessionAddress(project_id=None, agent_id="writer", session_id="draft")

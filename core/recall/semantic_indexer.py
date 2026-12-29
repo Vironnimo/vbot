@@ -475,10 +475,15 @@ class SemanticIndexer:
             if not started:
                 started = True
                 self._state = "indexing"
-                counts = await self._index.counts()
-                self._log_info(
-                    "Started Recall indexing (waiting=%d provider=%s model=%s)",
-                    counts.waiting,
+                # A short first batch already contains the entire queue.
+                # Only announce a start at INFO if more batches are pending.
+                waiting = len(batch)
+                if waiting == limit:
+                    waiting = (await self._index.counts()).waiting_texts
+                log_start = self._log_info if waiting > limit else self._debug
+                log_start(
+                    "Started Recall indexing (waiting_texts=%d provider=%s model=%s)",
+                    waiting,
                     binding.provider_id,
                     binding.model_id,
                 )
@@ -516,13 +521,15 @@ class SemanticIndexer:
         if started:
             self._log_info(
                 "Indexed Recall Passages (embedded=%d skipped=%d duration_ms=%d requests=%d "
-                "input_tokens=%d cost=%.6g)",
+                "input_tokens=%d cost=%.6g provider=%s model=%s)",
                 totals.embedded,
                 totals.skipped,
                 round((self._monotonic() - started_at) * 1000),
                 totals.usage.requests,
                 totals.usage.input_tokens,
                 totals.usage.cost,
+                binding.provider_id,
+                binding.model_id,
             )
 
     async def _pinned(self, binding: VectorHeader) -> VectorHeader | None:
