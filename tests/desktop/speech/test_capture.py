@@ -361,7 +361,7 @@ def test_repeated_read_failures_disconnect_until_the_microphone_returns(
         r.args
         for r in caplog.records
         if r.name == "vbot.desktop.speech.capture" and r.levelno >= logging.WARNING
-    ] == [("microphone_read_failed",)]
+    ] == [("microphone_read_failed", "OSError")]
     # PortAudio is refreshed only while no Voice stream is open.
     refresh = sd.events.index("terminate")
     assert sd.events[refresh - 1] == "stream.close"
@@ -422,10 +422,18 @@ def test_a_microphone_delivering_digital_silence_is_reopened_rarely(
 def test_a_microphone_missing_at_start_is_retried_after_a_refresh(
     start_capture: Callable[..., Running],
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sd = FakeSoundDevice()
     sd.open_failures = 3
-    caplog.set_level(logging.INFO, logger="vbot.desktop.speech.capture")
+    caplog.set_level(logging.INFO, logger="vbot.desktop.speech")
+
+    def refresh() -> None:
+        sd.log("initialize")
+        if sd.open_failures == 1:
+            raise OSError("Device refresh failed during reconnect")
+
+    monkeypatch.setattr(sd, "_initialize", refresh)
 
     run = start_capture(sd, reconnect_interval=0)
     wait_until(lambda: len(run.statuses) >= 2)
@@ -446,10 +454,9 @@ def test_a_microphone_missing_at_start_is_retried_after_a_refresh(
         "initialize",
         "stream.open",
     ]
-    assert [r.levelno for r in caplog.records if r.name == "vbot.desktop.speech.capture"] == [
-        logging.WARNING,
-        logging.INFO,
-    ]
+    records = [r for r in caplog.records if r.name.startswith("vbot.desktop.speech.")]
+    assert [r.levelno for r in records] == [logging.WARNING, logging.INFO]
+    assert records[0].args == ("microphone_unavailable", "OSError")
 
 
 def test_a_selected_microphone_that_disappeared_is_not_replaced(

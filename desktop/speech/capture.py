@@ -476,6 +476,7 @@ class AudioCapture:
         # Capture-thread state.
         self._sd: Any = None
         self._stream: Any = None
+        self._failure_type: str | None = None
         self._format: CaptureFormat | None = None
         self._stage: EchoStage = PassThroughEchoStage(ECHO_OFF)
         self._borrowed_stage: EchoStage | None = None  # returned to the pool at the end
@@ -577,7 +578,7 @@ class AudioCapture:
     def _wait_for_microphone(self) -> bool:
         if self._stop.wait(self._reconnect_interval):
             return False
-        refresh_microphone_devices(self._sd)
+        refresh_microphone_devices(self._sd, reconnecting=True)
         if self._stop.is_set():
             return False
         return self._open_stream()
@@ -594,8 +595,9 @@ class AudioCapture:
                 self._attach_ready_stage()
             try:
                 samples, arrival = self._read_block()
-            except _ReadError:
+            except _ReadError as exc:
                 failures += 1
+                self._failure_type = type(exc.__cause__ or exc).__name__
                 logger.debug("Microphone read failed", exc_info=True)
                 self._end_segment(GAP_READ_FAILED)
                 self._close_stream()
@@ -727,12 +729,14 @@ class AudioCapture:
         """Open the microphone and prepare the echo stage for it; ``False`` on failure."""
         try:
             stream, capture_format = open_input_stream(self._sd, self._requested)
-        except Exception:
+        except Exception as exc:
+            self._failure_type = type(exc).__name__
             logger.debug("Microphone could not be opened", exc_info=True)
             return False
         if self._stop.is_set():
             close_input_stream(stream)
             return False
+        self._failure_type = None
         self._stream = stream
         self._format = capture_format
         self._prepare_stage(capture_format.sample_rate)
@@ -801,7 +805,11 @@ class AudioCapture:
             self._deliver_gap(GAP_ECHO_FAILED)
 
     def _disconnect(self, error_code: str) -> None:
-        logger.warning("Microphone disconnected (reason=%s)", error_code)
+        if self._stop.is_set():
+            return
+        logger.warning(
+            "Microphone disconnected (reason=%s error_type=%s)", error_code, self._failure_type
+        )
         self._close_stream()
         # The reference stream must be closed before PortAudio is refreshed.
         self._close_stage()
