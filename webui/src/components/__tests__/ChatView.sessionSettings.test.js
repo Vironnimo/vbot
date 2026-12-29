@@ -1336,6 +1336,7 @@ describe('ChatView Session settings', () => {
       ['chat.edit', 'replacement'],
       ['chat.edit', 'queued'],
       ['chat.stream', 'ready'],
+      ['chat.stream', 'replacement'],
     ])(
       'checks the Session after saving the selected Model for %s (%s)',
       async (rpc, state) => {

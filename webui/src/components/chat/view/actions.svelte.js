@@ -396,11 +396,18 @@ export function createChatViewActions(context) {
     if (compactionSubmissions.includes(key)) {
       return;
     }
+    const generation = sessionState.historyGeneration;
     compactionSubmissions = [...compactionSubmissions, key];
     try {
       if (
         context.sessionSettings.hasPending(key) &&
         !(await context.sessionSettings.flush(key))
+      )
+        return;
+      // Autosave can outlive the Session that showed the context card.
+      if (
+        context.chatState.sessions[sessionState.key] !== sessionState ||
+        sessionState.historyGeneration !== generation
       )
         return;
       await sendActionCommand(agent, sessionState, '/compact');
