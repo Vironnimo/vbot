@@ -424,6 +424,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         )
     if getattr(args, "area", None) == "chat":
         _check_chat_arguments(parser, args)
+    if (
+        (args.area == "tui" and args.project is not None)
+        or (args.area == "chat" and args.open_tui and args.working_project is not None)
+    ) and "@" in (args.agent or ""):
+        parser.error(
+            "A Project Agent works in its own Project. Omit --project or choose an Identity Agent."
+        )
     if args.area == "wakeword" and args.command == "set":
         has_target = any(value is not None for value in (args.agent, args.session, args.session_id))
         if args.reset and has_target:

@@ -76,19 +76,20 @@ async def test_agent_roster_hides_helpers_but_retains_explicit_conversation_targ
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("partial", "ssh", "picker"),
+    ("partial", "location", "picker"),
     [
-        ("agent", False, True),
-        ("project", False, True),
-        ("team", False, True),
-        ("team", True, False),
-        ("agent", True, True),
-        (None, False, False),
+        ("agent", None, True),
+        ("project", None, True),
+        ("team", None, True),
+        ("team", "ssh", False),
+        ("agent", "ssh", True),
+        (None, "project", False),
+        (None, None, False),
     ],
 )
 async def test_bootstrap_only_selects_a_single_agent_from_a_complete_roster(
     partial: str | None,
-    ssh: bool,
+    location: str | None,
     picker: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -100,6 +101,10 @@ async def test_bootstrap_only_selects_a_single_agent_from_a_complete_roster(
         agents["complete"] = False
     if partial == "project":
         projects["incomplete"] = True
+    if location == "project":
+        projects["projects"].append(
+            {"project_id": "other", "scan": {"team": [{"agent_id": "peer"}]}}
+        )
     app = SimpleNamespace(
         client=SimpleNamespace(rpc=AsyncMock(side_effect=[agents, projects])),
         _header=lambda: None,
@@ -110,8 +115,8 @@ async def test_bootstrap_only_selects_a_single_agent_from_a_complete_roster(
         cast(ConversationApp, app),
         agent=None,
         session=None,
-        project=None,
-        ssh_directory={"host": "example", "path": "/repo"} if ssh else None,
+        project="demo" if location == "project" else None,
+        ssh_directory={"host": "example", "path": "/repo"} if location == "ssh" else None,
     )
     opened = AsyncMock()
     monkeypatch.setattr(controller, "open", opened)
@@ -123,6 +128,10 @@ async def test_bootstrap_only_selects_a_single_agent_from_a_complete_roster(
     else:
         app.push_screen_wait.assert_not_awaited()
         assert opened.await_args is not None and opened.await_args.args[0].agent == "main"
+        if location == "project":
+            assert opened.await_args.args[0].submission("go")["new_session"] == {
+                "working_project_id": "demo"
+            }
 
 
 @pytest.mark.asyncio
