@@ -64,10 +64,11 @@ def test_export_preserves_text_and_foreign_tool_payloads(tmp_path: Path, source:
         ]
     elif source == "claude-code":
         data = [
-            {"type": "user", "sessionId": "s", "message": user},
+            {"type": "user", "sessionId": "s", "message": user, "cwd": "/repo"},
             {
                 "type": "assistant",
                 "sessionId": "s",
+                "cwd": "",
                 "message": {
                     "role": "assistant",
                     "content": [
@@ -131,6 +132,8 @@ def test_export_preserves_text_and_foreign_tool_payloads(tmp_path: Path, source:
     reader = ExternalHistory()
     assert reader.list(source, path=str(path))["items"][0]["id"] == "s"
     session = reader.read(source, "s", path=str(path))
+    if source == "claude-code":
+        assert session.cwd == "/repo"
     messages = session.messages()
     assert "Zürich 東京" in str(messages[0].content)
     assert sum(message.role == "user" for message in messages) == 1
@@ -498,6 +501,21 @@ def test_export_addresses_messages_by_the_public_session_id(
             {
                 "info": {"id": "m", "role": "user"},
                 "parts": [{"messageID": "M", "type": "text", "text": "other"}],
+            },
+        ),
+        (
+            "opencode",
+            {
+                "id": "m",
+                "type": "user",
+                "content": [{"messageID": "m", "message_id": "M", "type": "text", "text": "other"}],
+            },
+        ),
+        (
+            "opencode",
+            {
+                "info": {"id": "m", "role": "user"},
+                "parts": [{"messageID": None, "message_id": "M", "type": "text", "text": "other"}],
             },
         ),
     ],

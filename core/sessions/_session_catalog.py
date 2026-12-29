@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable, Sequence
+from typing import Literal
 
 from core.sessions._metadata import _validate_session_id
 from core.sessions._search_request import SessionSearchRequest
@@ -109,6 +110,10 @@ class _SessionCatalog:
             agent_id=agent_id,
             exclude_owner_managed=exclude_owner_managed,
         )
+
+    def is_expired_ephemeral(self, address: SessionAddress, before: str) -> bool:
+        """Recheck a live Ephemeral Session immediately before expiry cleanup."""
+        return self._store.is_expired_ephemeral(address, before)
 
     def expired_ephemeral_addresses(
         self, before: str, *, limit: int, offset: int = 0
@@ -359,7 +364,7 @@ class _SessionCatalog:
         *,
         expected_generation_id: str | None = None,
         message_index: int | None = None,
-        include_source: bool = False,
+        include_source: bool | Literal["status"] = False,
         full_text_bytes: int | None = None,
     ) -> builtins.list[JsonObject]:
         """Return the bounded question/final-answer context for a past Message.

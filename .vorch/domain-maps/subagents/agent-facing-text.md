@@ -47,6 +47,8 @@ Review labels such as "Review B12" name the reviews of 2026-10-12: `tools/shell/
 | Missing task/message or id without action: add the missing field to the original call; no sendable placeholders | A copyable example with `<message>` or a brief placeholder fabricates content instead of preserving the task. A supplied id can still be used in a complete stop call. |
 | Target/depth/active-limit/not-found/not-direct refusals: outcome first, then the cause and supported next action | Makes it clear that no work or message was admitted before an Agent retries; valid targets and conditional `background_tasks` hints remain. |
 | `Tell the user why {target} is unavailable.` | A failed start is not permission to silently substitute another Agent. The `tool:subagent` block governs replacements. |
+| `Nothing was started. vBot could not check agent_id {name}.` | A partial catalog cannot tell whether a name like `generalist` denotes a specific Agent. The caller needs to know no work began. |
+| `Retry with the same agent_id when the Agent list is available.` | Omitting the id would redirect the assignment to the caller rather than retry the requested Agent. |
 | `Nothing was started. This Session cannot use the working directory of Agent {target}.` | A location mismatch or missing SSH access blocks the start; there is no Sub-Agent to contact. |
 | `Tell the user why. If your own Agent can serve the same purpose here, omit agent_id ...` | Names the local option without inviting an undisclosed replacement or a retry at the inaccessible location. |
 | `Nothing was sent. This Session cannot use the working directory of Sub-Agent {subagent_id}.` | A linked Sub-Agent exists but its location can prevent delivery, even after a successful start. |

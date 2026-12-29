@@ -221,22 +221,16 @@ class RetentionSweeper:
                 _LOGGER.info("Deleted %d expired Ephemeral Sessions", expired)
         except Exception as error:
             errors.append(error)
-        for entry_id in purging:
-            if self._stopping.is_set():
-                return
-            try:
-                await self._purge(entry_id)
-            except Exception as error:
-                errors.append(error)
+        await self._purge_each(purging, errors)
         try:
-            await self._purge_due()
+            await self._purge_due(errors)
         except Exception as error:
             errors.append(error)
         if errors:
             raise ExceptionGroup("Archive sweep incomplete", errors)
         _LOGGER.debug("Archive retention sweep passed")
 
-    async def _purge_due(self) -> None:
+    async def _purge_due(self, errors: list[Exception]) -> None:
         services = self._services
         after: ArchiveEntry | None = None
         while not self._stopping.is_set():
@@ -252,19 +246,23 @@ class RetentionSweeper:
                 return
             if _PERIOD_UNKNOWN.ended(services.data_dir):
                 _LOGGER.info("Archive retention period can be read again; retention resumes")
-            for entry_id in due:
-                if self._stopping.is_set():
-                    return
-                await self._purge(entry_id)
+            await self._purge_each(due, errors)
             if after is None:
                 break
 
-    async def _purge(self, entry_id: str) -> None:
-        changed = await _purge.PURGE_WORKERS.run(
-            _purge_if_due, self._services, entry_id, self._stopping
-        )
-        if changed:
-            self._notify()
+    async def _purge_each(self, entry_ids: tuple[str, ...], errors: list[Exception]) -> None:
+        for entry_id in entry_ids:
+            if self._stopping.is_set():
+                return
+            try:
+                changed = await _purge.PURGE_WORKERS.run(
+                    _purge_if_due, self._services, entry_id, self._stopping
+                )
+                if changed:
+                    self._notify()
+            except Exception as error:
+                error.add_note(f"Archive entry: {entry_id}")
+                errors.append(error)
 
 
 def _pending_purge_ids(services: ArchiveServices) -> tuple[str, ...]:

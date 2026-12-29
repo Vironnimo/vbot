@@ -346,6 +346,40 @@ async def test_independent_sweep_phases_survive_read_failures(
 
 
 @pytest.mark.asyncio
+async def test_unreadable_entry_does_not_block_later_entries_or_pages(
+    world: ArchiveWorld,
+    timer: _Timer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    oldest = await _archived_agent(world, "oldest", days=45)
+    middle = await _archived_agent(world, "middle", days=38)
+    last = await _archived_agent(world, "last", days=31)
+    ledger = world.sessions.archive_ledger
+    read_entry = ledger.entry
+    failures = 0
+
+    def read_except_oldest(entry_id: str):
+        nonlocal failures
+        if entry_id == oldest:
+            failures += 1
+            raise OSError("injected read failure")
+        return read_entry(entry_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_retention, "_DUE_PAGE", 2)
+        patch.setattr(ledger, "entry", read_except_oldest)
+        await _sweep_once(_service(world, _Setting(30)), timer)
+    assert failures == 1
+    assert oldest in caplog.text
+    assert world.entry(oldest).state == "archived"
+    assert ledger.entry(middle) is ledger.entry(last) is None
+
+    await _sweep_once(_service(world, _Setting(30)), timer)
+    assert ledger.entry(oldest) is None
+
+
+@pytest.mark.asyncio
 async def test_a_changed_retention_period_applies_at_once(
     world: ArchiveWorld, timer: _Timer
 ) -> None:
@@ -541,6 +575,8 @@ async def test_a_sweep_deletes_idle_ephemeral_sessions_and_keeps_fresh_busy_and_
         "fresh": 23,
         "busy": 30,
         "normal": 30,
+        "backdated": 30,
+        "new": 1,
         "resumed": 30,
         "retained": 30,
         "resumed_during_cleanup": 30,
@@ -553,18 +589,27 @@ async def test_a_sweep_deletes_idle_ephemeral_sessions_and_keeps_fresh_busy_and_
         ).address
         with sqlite3.connect(world.data_dir / "sessions.db") as connection:
             connection.execute(
-                "UPDATE sessions SET last_activity_at = ? WHERE agent_id = 'coder' "
-                "AND session_id = ?",
+                "UPDATE sessions SET created_at = ?1, last_activity_at = ?1 "
+                "WHERE agent_id = 'coder' AND session_id = ?",
                 (format_canonical_timestamp(_NOW - timedelta(hours=hours)), session_id),
             )
+
+    def delayed() -> ChatMessage:
+        return ChatMessage.note("Delayed delivery", timestamp=_NOW - timedelta(hours=30))
+
+    def recent_activity() -> list[ChatMessage]:
+        return [ChatMessage.user("Continue", timestamp=_NOW), delayed()]
+
+    world.sessions.get(addresses["new"]).append(delayed())
+    world.sessions.get(addresses["backdated"]).append_many(recent_activity())
     caplog.set_level(logging.INFO, logger="vbot.archive")
     select_expired = world.sessions.expired_ephemeral_addresses
 
     def resume_after_selection(before: str, *, limit: int, offset: int = 0):
         selected = select_expired(before, limit=limit, offset=offset)
-        world.sessions.get(addresses["resumed"]).append(
-            ChatMessage.user("Continue", timestamp=_NOW)
-        )
+        assert addresses["new"] not in selected
+        assert addresses["backdated"] not in selected
+        world.sessions.get(addresses["resumed"]).append_many(recent_activity())
         world.sessions.mutate_metadata(
             addresses["retained"], lambda metadata: metadata.update(ephemeral=False)
         )
@@ -574,11 +619,10 @@ async def test_a_sweep_deletes_idle_ephemeral_sessions_and_keeps_fresh_busy_and_
     roots_for_archive = world.scratch_areas.roots_for_archive
 
     async def resume_during_cleanup(members):
+        assert addresses["resumed"] not in members
         address = addresses["resumed_during_cleanup"]
         if address in members:
-            await world.sessions.get(address).append_many_async(
-                [ChatMessage.note("A delayed delivery arrived", timestamp=_NOW)]
-            )
+            await world.sessions.get(address).append_many_async(recent_activity())
         return await roots_for_archive(members)
 
     monkeypatch.setattr(world.scratch_areas, "roots_for_archive", resume_during_cleanup)
@@ -589,7 +633,7 @@ async def test_a_sweep_deletes_idle_ephemeral_sessions_and_keeps_fresh_busy_and_
 
     assert {
         session_id for session_id, address in addresses.items() if world.sessions.exists(address)
-    } == {"fresh", "busy", "normal", "resumed", "retained", "resumed_during_cleanup"}
+    } == idle_hours.keys() - {"idle"}
     # Deleted permanently: no row and no archive entry is left.
     assert ("idle", "live") not in world.session_rows("coder")
     assert not world.sessions.archive_ledger.page(ArchiveEntryFilter()).entries
@@ -604,7 +648,7 @@ async def test_a_sweep_deletes_idle_ephemeral_sessions_and_keeps_fresh_busy_and_
     service = _service(world, _Setting(None))
     with sqlite3.connect(world.data_dir / "sessions.db") as connection:
         connection.execute(
-            "UPDATE sessions SET last_activity_at = ? WHERE session_id = 'fresh'",
+            "UPDATE sessions SET created_at = ?1, last_activity_at = ?1 WHERE session_id = 'fresh'",
             (format_canonical_timestamp(_NOW - timedelta(hours=26)),),
         )
     async with world.runs.session_admission_guard(addresses["busy"]):
@@ -629,7 +673,7 @@ async def test_an_ephemeral_session_whose_purge_is_skipped_is_retried_after_rest
         world.sessions.create("coder", session_id=session_id, metadata={"ephemeral": True})
     with sqlite3.connect(world.data_dir / "sessions.db") as connection:
         connection.execute(
-            "UPDATE sessions SET last_activity_at = ? WHERE agent_id = 'coder'",
+            "UPDATE sessions SET created_at = ?1, last_activity_at = ?1 WHERE agent_id = 'coder'",
             (format_canonical_timestamp(_NOW - timedelta(hours=30)),),
         )
     failures = iter([OSError("usage ledger unavailable")])
@@ -691,7 +735,7 @@ async def test_ephemeral_expiry_survives_stop_after_archive_before_cleanup(
     ).address
     with sqlite3.connect(world.data_dir / "sessions.db") as connection:
         connection.execute(
-            "UPDATE sessions SET last_activity_at = ? WHERE agent_id = 'coder' "
+            "UPDATE sessions SET created_at = ?1, last_activity_at = ?1 WHERE agent_id = 'coder' "
             "AND session_id = 'expired'",
             (format_canonical_timestamp(_NOW - timedelta(hours=30)),),
         )

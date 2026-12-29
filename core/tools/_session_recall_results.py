@@ -427,6 +427,7 @@ def _message_label(item: JsonObject) -> str:
     role = {
         "conversation_excerpt": "Conversation",
         "compaction_summary": "Compaction summary",
+        "assistant_interim": "Assistant (interim)",
     }.get(str(item.get("content_kind")), str(item.get("role", "Message")).capitalize())
     index = item.get("message_index")
     reference = str(index) if index is not None else f"Message id {item['message_id']}"
@@ -500,6 +501,8 @@ def _hit_item(
         item["include_subagents"] = True
     if hit.role == "compaction_checkpoint":
         item["content_kind"] = "compaction_summary"
+    elif single_message and hit.role == "assistant" and target.get("interim"):
+        item["content_kind"] = "assistant_interim"
     return item
 
 
@@ -566,6 +569,7 @@ def _search_context_for_hits(
     sources_by_anchor: dict[
         tuple[str, str, int | None], tuple[str, Callable[[int, int], str] | None]
     ] = {}
+    interim: set[tuple[str, str, int | None]] = set()
     bytes_by_session: dict[str, int] = {}
     for hit in hits:
         context = loaded.get(hit.session_id)
@@ -582,7 +586,7 @@ def _search_context_for_hits(
                     hit.message_id,
                     expected_generation_id=context.generation_id,
                     message_index=hit.message_index,
-                    include_source=bool(masker),
+                    include_source=True if masker else "status",
                     full_text_bytes=remaining if programmatic else None,
                 )
             except SessionNotFoundError:
@@ -592,13 +596,17 @@ def _search_context_for_hits(
                 continue
             context.conversations[anchor] = []
             for item in neighbors:
-                text = item["text"]
                 if item.get("anchor"):
-                    sources_by_anchor[(hit.session_id, *anchor)] = (
-                        text,
-                        masker.protected_slice_projector(text),
-                    )
+                    if item.get("interim"):
+                        interim.add((hit.session_id, *anchor))
+                    if "text" in item:
+                        text = item["text"]
+                        sources_by_anchor[(hit.session_id, *anchor)] = (
+                            text,
+                            masker.protected_slice_projector(text),
+                        )
                     continue
+                text = item["text"]
                 if programmatic:
                     item = {**item, "text": masker.mask(text)}
                 elif masker:
@@ -642,6 +650,8 @@ def _search_context_for_hits(
     targets: list[JsonObject] = []
     for hit in kept:
         target: JsonObject = {"agent_id": agent_id}
+        if (hit.session_id, hit.message_id, hit.message_index) in interim:
+            target["interim"] = True
         if include_subagents and loaded[hit.session_id].is_subagent:
             target["include_subagents"] = True
         targets.append(target)

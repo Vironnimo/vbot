@@ -32,6 +32,7 @@ from core.subagents._constants import (
     SUBAGENT_STAND_IN_SESSION_NOTE_TEMPLATE,
     SUBAGENT_STARTED_NOTE,
     SUBAGENT_TARGET_NOT_ALLOWED_MESSAGE_TEMPLATE,
+    SUBAGENT_TARGET_UNCONFIRMED_MESSAGE_TEMPLATE,
 )
 from core.subagents._delegation import (
     _admission,
@@ -155,11 +156,17 @@ async def start(
     if arguments.get("background") is False:
         notes.append(SUBAGENT_BACKGROUND_IGNORED_NOTE)
     agent_address = optional_text(arguments, "agent_id")
-    if agent_address is not None and await sessions.run_async(
-        is_generic_target, runtime, context, agent_address
-    ):
-        notes.append(SUBAGENT_GENERIC_TARGET_NOTE_TEMPLATE.format(name=quoted(agent_address)))
-        agent_address = None
+    if agent_address is not None:
+        generic = await sessions.run_async(is_generic_target, runtime, context, agent_address)
+        if generic is None:
+            return tool_failure(
+                "agent_unavailable",
+                SUBAGENT_TARGET_UNCONFIRMED_MESSAGE_TEMPLATE.format(name=quoted(agent_address)),
+                retryable=True,
+            )
+        if generic:
+            notes.append(SUBAGENT_GENERIC_TARGET_NOTE_TEMPLATE.format(name=quoted(agent_address)))
+            agent_address = None
     target_agent_id, target_project_id = _resolve_target_address(
         agent_address or context.agent_id, context.project_id
     )

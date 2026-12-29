@@ -97,6 +97,10 @@ SUBAGENT_NO_TARGET_CHOICES_TEXT = (
 SUBAGENT_TARGET_NOT_ALLOWED_MESSAGE_TEMPLATE = (
     "Nothing was started. Agent {target} is not available to you as a Sub-Agent. {choices}"
 )
+SUBAGENT_TARGET_UNCONFIRMED_MESSAGE_TEMPLATE = (
+    "Nothing was started. vBot could not check agent_id {name}. "
+    "Retry with the same agent_id when the Agent list is available."
+)
 SUBAGENT_GENERIC_TARGET_NOTE_TEMPLATE = (
     "agent_id {name} is not an Agent id, so your own Agent runs this task, as when "
     "agent_id is omitted."

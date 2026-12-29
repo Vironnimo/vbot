@@ -72,11 +72,13 @@ def subagent_targets(
     *,
     delegation_bindings: Mapping[str, RuntimeDelegationBinding] | None = None,
     ssh_directory: SshDirectory | None = None,
+    check_alias: str | None = None,
 ) -> list[SubAgentPromptTarget]:
     """Return the additional targets a caller with these Tool settings may select.
 
     The same catalog the System Prompt block shows, so an error can name the
-    exact choices without revealing Agents the caller cannot use.
+    exact choices without revealing Agents the caller cannot use. Checking an
+    alias requires proof that the name is not an available target.
     """
     from core.tools.availability import subagent_allowed_agents
 
@@ -87,10 +89,11 @@ def subagent_targets(
             if project.ssh_directory == ssh_directory:
                 return _project_targets(runtime, caller_agent_id, project, allowed)
         except SshProjectAccessError:
-            pass
+            if check_alias is not None:
+                raise
         return []
     return _identity_targets(
-        runtime, caller_agent_id, allowed, delegation_bindings or {}, ssh_directory
+        runtime, caller_agent_id, allowed, delegation_bindings or {}, ssh_directory, check_alias
     )
 
 
@@ -124,9 +127,11 @@ def _identity_targets(
     allowed: list[str],
     delegation_bindings: Mapping[str, RuntimeDelegationBinding],
     ssh_directory: SshDirectory | None,
+    check_alias: str | None,
 ) -> list[SubAgentPromptTarget]:
     wildcard = "*" in allowed
-    roster = runtime.agents.list()
+    listing = runtime.agents.list_with_order()
+    roster = listing.agents
     identities = {agent.id: agent for agent in roster}
     targets: dict[str, SubAgentPromptTarget] = {}
     candidates = set(identities) if wildcard else set()
@@ -146,6 +151,9 @@ def _identity_targets(
             targets[target_id] = SubAgentPromptTarget(
                 target_id, identity.name, identity.description
             )
+
+    if check_alias is not None and check_alias not in targets:
+        listing.require_complete()
 
     # Most grants name only identities. Read a Project's Team once, and only
     # if the wildcard or an explicit qualified address needs that Project.

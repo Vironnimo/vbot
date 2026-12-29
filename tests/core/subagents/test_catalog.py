@@ -38,7 +38,7 @@ def _runtime(
     active_teams = teams or {}
     return SimpleNamespace(
         agents=SimpleNamespace(
-            list=lambda: list(identities or []),
+            list_with_order=lambda: SimpleNamespace(agents=tuple(identities or ())),
             automatic_targets=lambda caller, roster=None: [],
             placement_target_allowed=lambda caller, target, *, listed, wildcard, roster=None: (
                 listed or wildcard
