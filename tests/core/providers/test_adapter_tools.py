@@ -184,6 +184,8 @@ def test_valid_arguments_become_recursively_key_sorted_json_values(arguments: An
         '{"city":"Bonn","city":"Berlin"}',
         '{"options":[{"city":"Berlin","c\\u0069ty":"Bonn"}]}',
         '{"city": Bonn,"city":"Berlin"}',
+        '{"city":["Bonn",NaN],"city":"Berlin"}',
+        '{"city":"Bonn","city":["Berlin",1e400]}',
     ],
 )
 def test_conflicting_encoded_fields_reject_the_call_before_dispatch(arguments: str) -> None:
@@ -729,6 +731,16 @@ _DIGEST = '{"_vbot_compacted_tool_result":true,"tool":"read"}'
             'content: ""\nfiles: [{"path":"a.py","status":"modified"}]\n'
             "guidance:\n  Re-read a.py.\n  Then retry.",
             id="empty-body-null-nested-and-multiline-fields",
+        ),
+        pytest.param(
+            _content(
+                tool_success(
+                    {"key": "17", "number": 17, "flag": "false", "list": '["A"]', "quoted": '"17"'}
+                )
+            ),
+            (),
+            'key: "17"\nnumber: 17\nflag: "false"\nlist: "[\\"A\\"]"\nquoted: "\\"17\\""',
+            id="json-like-text-keeps-its-type",
         ),
         pytest.param(_content(tool_success({})), (), "ok", id="empty-success"),
         pytest.param(

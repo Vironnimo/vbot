@@ -27,6 +27,7 @@ from core.providers._chat_completions_wire import (
 )
 from core.providers.adapter import TOOL_CALL_REJECTION_FIELD, build_tool_call_rejection
 from core.providers.errors import (
+    NetworkError,
     ProviderError,
     classify_in_band_provider_error,
 )
@@ -39,19 +40,37 @@ _PLAIN_THINKING_KEYS = frozenset({"type", "thinking"})
 _CLOSED_THINKING_KEYS = frozenset({"type", "thinking", "closed"})
 
 
+def _openai_stream_error(chunk: dict[str, Any]) -> ProviderError | NetworkError | None:
+    error = chunk.get("error")
+    if isinstance(error, dict):
+        return classify_in_band_provider_error(error)
+    if error is not None:
+        return ProviderError(f"Provider stream error: {error}", retryable=False)
+    choice = _openai_choice(chunk)
+    return _openai_transport_failure(
+        choice.get("finish_reason"), choice.get("native_finish_reason")
+    )
+
+
+def _partial_stream_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
+    """Keep the last text and Usage for Chat's interrupted-answer recovery.
+
+    An error can share a frame with the first answer delta. Deliver it before
+    raising the original error, without a successful finish or executable Tool.
+    """
+    delta = _openai_choice(chunk).get("delta")
+    partial: dict[str, Any] = {"usage": chunk.get("usage"), "timings": chunk.get("timings")}
+    if isinstance(delta, dict):
+        partial["choices"] = [{"delta": {k: v for k, v in delta.items() if k != "tool_calls"}}]
+    return partial
+
+
 def _normalize_openai_stream_chunk(
     chunk: dict[str, Any],
     tool_call_slots: set[int],
     *,
     normalization_state: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    error = chunk.get("error")
-    if isinstance(error, dict):
-        raise classify_in_band_provider_error(error)
-    if error is not None:
-        # A non-object error payload carries nothing classifiable and stays fatal.
-        raise ProviderError(f"Provider stream error: {error}", retryable=False)
-
     normalized_deltas: list[dict[str, Any]] = []
     state = normalization_state if normalization_state is not None else {}
     if choice := _openai_choice(chunk):
@@ -66,12 +85,6 @@ def _normalize_openai_stream_chunk(
         finish_reason = choice.get("finish_reason")
         if finish_reason is not None:
             normalized_deltas.extend(flush_reasoning_details(state))
-            transport_failure = _openai_transport_failure(
-                finish_reason,
-                choice.get("native_finish_reason"),
-            )
-            if transport_failure is not None:
-                raise transport_failure
             # A structured argument is a whole value, never a fragment to
             # append to streamed JSON. Only use it when this slot received
             # no argument text. Wait for the terminal outcome before dispatch.

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import replace
 from typing import Any, ClassVar, Literal, cast, override
@@ -55,7 +55,6 @@ from core.providers._openrouter_policy import (
     _collapse_reasoning_newline_runs,
     _openrouter_accounting_chunk,
     _openrouter_error,
-    _openrouter_partial_chunk,
     _openrouter_provider_preferences,
     _openrouter_rejection,
     _openrouter_routing_options,
@@ -78,7 +77,6 @@ from core.providers._responses_wire import (
     stream_responses_sse,
 )
 from core.providers._wire_learning import (
-    FailureUsageDelta,
     RepairedResponse,
     buffered_usage,
     execute_learning_from_rejections,
@@ -288,18 +286,17 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         return self.wire_profile(model_id).protocol == "responses"
 
     @override
+    def _stream_chunk_error(self, raw_chunk: dict[str, Any]) -> ProviderError | NetworkError | None:
+        return _openrouter_error(raw_chunk)
+
+    @override
     def _normalize_stream_chunk(
         self,
         raw_chunk: dict[str, Any],
         tool_call_slots: set[int],
         normalization_state: dict[str, Any] | None = None,
-    ) -> Iterator[dict[str, Any]]:
-        error = _openrouter_error(raw_chunk)
-        chunk = (
-            _openrouter_partial_chunk(raw_chunk)
-            if error is not None
-            else _openrouter_accounting_chunk(raw_chunk, normalization_state)
-        )
+    ) -> list[dict[str, Any]]:
+        chunk = _openrouter_accounting_chunk(raw_chunk, normalization_state)
         normalized = super()._normalize_stream_chunk(
             chunk,
             tool_call_slots,
@@ -315,14 +312,7 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
                     break
             else:
                 deltas.append({"type": "usage", **extras})
-        for delta in deltas:
-            # Only Provider errors can be intercepted by rejection learning.
-            if delta["type"] == "usage" and isinstance(error, ProviderError):
-                yield FailureUsageDelta(delta)
-            else:
-                yield delta
-        if error is not None:
-            raise error
+        return deltas
 
     @override
     def _classify_http_status(

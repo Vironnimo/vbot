@@ -39,6 +39,8 @@ from core.providers._chat_completions_constants import (
 )
 from core.providers._chat_completions_stream import (
     _normalize_openai_stream_chunk,
+    _openai_stream_error,
+    _partial_stream_chunk,
     flush_reasoning_details,
 )
 from core.providers._chat_completions_wire import (
@@ -63,6 +65,7 @@ from core.providers._chat_completions_wire import (
 )
 from core.providers._context_limits import positive_token_count as _positive_int
 from core.providers._tool_calls import WIRE_TOOL_CALL_ID_PROFILES, normalize_tool_call_ids
+from core.providers._wire_attempt_usage import FailureUsageDelta
 from core.providers._wire_learning import (
     execute_learning_from_rejections,
     stream_learning_from_rejections,
@@ -905,12 +908,23 @@ class OpenAICompatibleAdapter(ProviderAdapter):
                         "OpenAI-compatible provider sent non-object JSON in stream",
                         retryable=False,
                     )
+                error = self._stream_chunk_error(raw_chunk)
                 for normalized_delta in self._normalize_stream_chunk(
-                    raw_chunk,
+                    _partial_stream_chunk(raw_chunk) if error is not None else raw_chunk,
                     tool_call_slots,
                     normalization_state,
                 ):
+                    if error is not None:
+                        # Partial text must not close a previous Tool slot. Only
+                        # Provider errors can be intercepted by rejection learning.
+                        if normalized_delta["type"] == "usage":
+                            if isinstance(error, ProviderError):
+                                normalized_delta = FailureUsageDelta(normalized_delta)
+                        elif tool_call_slots:
+                            normalized_delta["defer_tool_calls"] = True
                     yield normalized_delta
+                if error is not None:
+                    raise error
                 if not observed_reasoning_field:
                     field = normalization_state.get(_OPENAI_STREAM_REASONING_FIELD_SEEN_STATE_KEY)
                     if isinstance(field, str):
@@ -926,6 +940,9 @@ class OpenAICompatibleAdapter(ProviderAdapter):
             raise_stream_read_error(exc)
         finally:
             await response.aclose()
+
+    def _stream_chunk_error(self, raw_chunk: dict[str, Any]) -> ProviderError | NetworkError | None:
+        return _openai_stream_error(raw_chunk)
 
     def _normalize_stream_chunk(
         self,

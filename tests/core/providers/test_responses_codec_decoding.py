@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from core.chat.messages import final_answer_text
 from core.chat.streaming import StreamingAccumulator
 from core.providers._responses_wire import (
     ResponsesStreamState,
@@ -26,6 +27,7 @@ from core.providers.errors import (
     ProviderRateLimitError,
     ProviderTimeoutError,
 )
+from tests.core.chat.assistant_turn_test_support import assistant_turn_from_response
 from tests.core.providers.responses_test_support import decode_responses_sse, sse_event
 
 _FINISH_STOP = {"type": "finish", "reason": TERMINAL_OUTCOME_STOP}
@@ -165,6 +167,45 @@ def test_completed_text_parts_precede_later_deltas_even_when_their_text_repeats(
         item,
         {"type": "message", "role": "assistant", "content": [repeated]},
     ]
+
+
+@pytest.mark.parametrize(
+    ("final", "expected"),
+    [
+        ({"content": "Friday"}, "Friday"),
+        ({"content": ""}, None),
+        ({"content": "Unconfirmed", "status": "in_progress"}, None),
+        (None, None),
+    ],
+)
+def test_commentary_stays_in_replay_and_only_a_final_answer_is_deliverable(
+    final: dict[str, str] | None,
+    expected: str | None,
+) -> None:
+    items = [{"type": "message", "phase": "commentary", "content": "Draft"}]
+    if final is not None:
+        items.append({"type": "message", "phase": "final_answer", **final})
+        # An unusable final item is most dangerous when it comes first.
+        if expected is None:
+            items.reverse()
+    response = {"status": "completed", "output": items}
+    lines = [
+        sse_event("response.output_text.delta", {"output_index": i, "delta": item["content"]})
+        for i, item in enumerate(items)
+    ]
+    state = ResponsesStreamState()
+    accumulator = StreamingAccumulator()
+    for delta in decode_responses_sse([*lines, _completed(response)], state):
+        accumulator.add_delta(delta)
+    for normalized in (
+        normalize_responses_response(response),
+        state.normalized_response(),
+        accumulator.finalize_assistant_fields().to_response_dict(),
+    ):
+        turn = assistant_turn_from_response("openai/gpt-4.1", normalized)
+        assert turn.phase == ("final_answer" if expected else "commentary")
+        assert final_answer_text(turn) == expected
+        assert turn.reasoning_meta == {"response_output": items}
 
 
 def test_refusal_blocks_are_not_reasoning() -> None:
@@ -1827,6 +1868,36 @@ def test_stream_error_events_are_classified_and_keep_the_provider_message(
     assert type(caught.value) is expected_type
     assert caught.value.retryable is retryable
     assert error["message"] in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("outer", "inner", "expected_type", "status"),
+    [
+        ({"status": 429}, {}, ProviderRateLimitError, 429),
+        ({"status_code": 503}, {"status_code": 503}, ProviderError, 503),
+        ({"status": 401}, {"status_code": 429}, ProviderError, None),
+    ],
+)
+def test_failed_response_classifies_a_unique_http_status_across_envelopes(
+    outer, inner, expected_type, status
+) -> None:
+    event = {
+        **outer,
+        "headers": {"retry-after": "12"},
+        "response": {"status": "failed", **inner, "error": {"message": "refused"}},
+    }
+    observed: list[int] = []
+    state = ResponsesStreamState(on_error_status=lambda code, *_: observed.append(code))
+    with pytest.raises(ProviderError) as caught:
+        decode_responses_sse([sse_event("response.failed", event)], state)
+
+    assert type(caught.value) is expected_type
+    assert caught.value.status_code == status
+    assert caught.value.retryable is (status is not None)
+    assert caught.value.retry_after == (12 if status is not None else None)
+    assert observed == ([status] if status is not None else [])
+    assert "refused" in str(caught.value)
+    assert "retry-after" not in str(caught.value)
 
 
 @pytest.mark.parametrize(

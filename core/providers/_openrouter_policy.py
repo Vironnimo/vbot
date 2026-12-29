@@ -165,19 +165,6 @@ def _openrouter_error(payload: Mapping[str, Any]) -> ProviderError | NetworkErro
     return classified
 
 
-def _openrouter_partial_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
-    """Keep the last text and Usage for Chat's interrupted-answer recovery.
-
-    An error can share a frame with the first answer delta. Deliver it before
-    raising the original error, without a successful finish or executable Tool.
-    """
-    delta = _openai_choice(chunk).get("delta")
-    partial: dict[str, Any] = {"usage": chunk.get("usage")}
-    if isinstance(delta, dict):
-        partial["choices"] = [{"delta": {k: v for k, v in delta.items() if k != "tool_calls"}}]
-    return partial
-
-
 def _openrouter_accounting_chunk(
     chunk: dict[str, Any], state: dict[str, Any] | None
 ) -> dict[str, Any]:

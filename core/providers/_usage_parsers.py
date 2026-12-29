@@ -322,53 +322,49 @@ def _parse_minimax_usage(
     model_remains = body.get("model_remains") if isinstance(body, Mapping) else None
     if not isinstance(model_remains, list):
         raise UsageFetchError("Unsupported response shape")
-    entry, total, remaining = _pick_minimax_model(model_remains)
+    by_model: dict[str, UsageWindow] = {}
+    for entry in model_remains:
+        if not isinstance(entry, Mapping):
+            continue
+        name = entry.get("model_name")
+        if not isinstance(name, str) or not name.lower().startswith(_MINIMAX_CHAT_MODEL_PREFIX):
+            continue
+        total = _first_number(entry, _MINIMAX_TOTAL_KEYS)
+        remaining = _first_number(entry, _MINIMAX_REMAINING_KEYS)
+        if total is None or total <= 0 or remaining is None or not 0 <= remaining <= total:
+            continue
+        window = UsageWindow(
+            label=_minimax_window_label(name, entry),
+            used_percent=clamp_percent((total - remaining) / total * 100.0),
+            reset_at=_minimax_reset_at(entry),
+            window_seconds=_minimax_window_seconds(entry),
+            used_units=total - remaining,
+            remaining_units=remaining,
+            total_units=total,
+            unit="requests",
+        )
+        if by_model.setdefault(name, window) != window:
+            raise UsageFetchError("Unsupported response shape")
+    if not by_model:
+        raise UsageFetchError("Unsupported response shape")
 
-    window = UsageWindow(
-        label=_minimax_window_label(entry),
-        used_percent=clamp_percent((total - remaining) / total * 100.0),
-        reset_at=_minimax_reset_at(entry),
-        window_seconds=_minimax_window_seconds(entry),
-        used_units=total - remaining,
-        remaining_units=remaining,
-        total_units=total,
-        unit="requests",
-    )
+    # Equal readings do not establish a shared pool. Keep one measurement
+    # per Model even when its siblings report the same value or disappear.
     return ProviderUsageSnapshot(
         connection=connection_id,
         account=account,
         display_name=display_name,
         plan=_first_string(body, _MINIMAX_PLAN_KEYS) if isinstance(body, Mapping) else None,
-        windows=[window],
+        windows=[by_model[name] for name in sorted(by_model)],
     )
 
 
-def _pick_minimax_model(model_remains: list[Any]) -> tuple[Mapping[str, Any], float, float]:
-    """Read both counters from the first complete chat-model entry."""
-
-    for entry in model_remains:
-        if not isinstance(entry, Mapping):
-            continue
-        model_name = entry.get("model_name")
-        if not isinstance(model_name, str):
-            continue
-        if not model_name.lower().startswith(_MINIMAX_CHAT_MODEL_PREFIX):
-            continue
-        total = _first_number(entry, _MINIMAX_TOTAL_KEYS)
-        remaining = _first_number(entry, _MINIMAX_REMAINING_KEYS)
-        if total is not None and total > 0 and remaining is not None and 0 <= remaining <= total:
-            return entry, total, remaining
-    raise UsageFetchError("Unsupported response shape")
-
-
-def _minimax_window_label(entry: Mapping[str, Any]) -> str:
+def _minimax_window_label(name: str, entry: Mapping[str, Any]) -> str:
     minutes = _as_number(entry.get("current_interval_minutes"))
     if minutes is not None and minutes > 0:
-        if minutes >= 60:
-            return f"{minutes / 60:g}h"
-        return f"{round(minutes)}m"
-    model_name = entry.get("model_name")
-    return model_name if isinstance(model_name, str) and model_name else "Plan"
+        duration = f"{minutes / 60:g}h" if minutes >= 60 else f"{round(minutes)}m"
+        return f"{name} ({duration})"
+    return name
 
 
 def _minimax_window_seconds(entry: Mapping[str, Any]) -> int | None:

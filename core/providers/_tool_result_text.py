@@ -33,6 +33,8 @@ _ENVELOPE_KEYS = frozenset({"ok", "error", "data", "artifacts"})
 # other fields, so file contents and command output read exactly as produced.
 _BODY_FIELDS = ("content", "output")
 
+_NUMBER_TEXT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?")
+
 _EMPTY_SUCCESS_TEXT = "ok"
 
 # An opening or closing System Reminder tag in any spelling a Model may still
@@ -305,5 +307,12 @@ def _field(key: str, value: Any, *, verbatim: bool = False) -> str:
             return f"{key}:\n{value}"
         if "\n" in value or "\r" in value:
             return f"{key}:\n{textwrap.indent(value, '  ')}"
-        return f"{key}: {value}"
+        # Only quote strings which could be mistaken for another field
+        # value. Include quotes themselves so a literal '"17"' stays distinct.
+        if not (
+            value.startswith(('"', "[", "{"))
+            or value in {"true", "false", "null"}
+            or _NUMBER_TEXT.fullmatch(value)
+        ):
+            return f"{key}: {value}"
     return f"{key}: {json.dumps(value, ensure_ascii=False, separators=(',', ':'))}"

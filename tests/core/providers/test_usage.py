@@ -207,7 +207,7 @@ _OPENROUTER_CREDITS = UsageCredits(enabled=True, balance=37.5, unit="USD")
             ),
             id="ollama-cloud",
         ),
-        # Picks the first MiniMax-M entry with both counters: (1000 - 250) / 1000.
+        # Only one MiniMax-M entry has both counters: (1000 - 250) / 1000.
         pytest.param(
             "minimax",
             [
@@ -223,7 +223,7 @@ _OPENROUTER_CREDITS = UsageCredits(enabled=True, balance=37.5, unit="USD")
                 plan="Token Plan",
                 windows=[
                     UsageWindow(
-                        label="24h",
+                        label="MiniMax-M2 (24h)",
                         used_percent=75.0,
                         reset_at=_iso(1_750_600_000),
                         window_seconds=86_400,
@@ -302,6 +302,28 @@ async def test_report_fetches_and_normalizes_each_supported_connection(
 
     assert report.providers == [expected]
     assert transport.calls == expected_calls
+
+
+@pytest.mark.asyncio
+async def test_minimax_readings_follow_the_model_across_reordered_and_equal_reports() -> None:
+    base = {"current_interval_minutes": 300, "total": 100}
+    first = {**base, "model_name": "MiniMax-M2", "remaining": 80}
+    second = {**first, "model_name": "MiniMax-M2.7"}
+    third = {**base, "model_name": "MiniMax-M3", "remaining": 60}
+    for rows, third_percent in (
+        ([first, second, third], 40.0),
+        ([third, second, first, first], 40.0),
+        ([first, second, {**third, "remaining": 80}], 20.0),
+    ):
+        response = FakeResponse(payload={"model_remains": rows})
+        [snapshot] = (
+            await _report(FakeTransport({"/token_plan/remains": response}), "minimax")
+        ).providers
+        assert [(window.label, window.used_percent) for window in snapshot.windows] == [
+            ("MiniMax-M2 (5h)", 20.0),
+            ("MiniMax-M2.7 (5h)", 20.0),
+            ("MiniMax-M3 (5h)", third_percent),
+        ]
 
 
 def _openrouter_key(**changes: Any) -> dict[str, FakeResponse]:
