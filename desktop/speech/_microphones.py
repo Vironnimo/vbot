@@ -317,7 +317,7 @@ def list_microphones(sd: Any = None) -> list[dict[str, Any]]:
     return devices
 
 
-def refresh_microphone_devices(sd: Any = None) -> bool:
+def refresh_microphone_devices(sd: Any = None, *, reconnecting: bool = False) -> bool:
     """Reinitialize PortAudio so a retry sees devices connected after startup.
 
     Skipped (``False``) while any speech input stream is open, because a
@@ -330,10 +330,11 @@ def refresh_microphone_devices(sd: Any = None) -> bool:
             return False
 
     global _last_opened
+    log_failure = logger.debug if reconnecting else logger.warning
     terminate = getattr(sd, "_terminate", None)
     initialize = getattr(sd, "_initialize", None)
     if not callable(terminate) or not callable(initialize):
-        logger.warning("sounddevice does not expose PortAudio device refresh hooks")
+        log_failure("sounddevice does not expose PortAudio device refresh hooks")
         return False
 
     try:
@@ -345,6 +346,6 @@ def refresh_microphone_devices(sd: Any = None) -> bool:
             terminate()
             initialize()
     except Exception:
-        logger.warning("Failed to refresh microphone devices", exc_info=True)
+        log_failure("Failed to refresh microphone devices", exc_info=True)
         return False
     return True

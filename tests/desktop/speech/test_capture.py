@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import sys
 import threading
 import time
@@ -338,6 +339,7 @@ def test_a_failed_read_reopens_the_stream(start_capture: Callable[..., Running])
 
 def test_repeated_read_failures_disconnect_until_the_microphone_returns(
     start_capture: Callable[..., Running],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     sd = FakeSoundDevice()
     sd.feed(OSError("gone"), OSError("gone"), OSError("gone"))
@@ -355,6 +357,11 @@ def test_repeated_read_failures_disconnect_until_the_microphone_returns(
     ]
     # No capture runs while disconnected, so echo cancellation is off until it reopens.
     assert [status.echo_state for status in list(run.statuses)[2:5]] == ["active", "off", "active"]
+    assert [
+        r.args
+        for r in caplog.records
+        if r.name == "vbot.desktop.speech.capture" and r.levelno >= logging.WARNING
+    ] == [("microphone_read_failed", "OSError")]
     # PortAudio is refreshed only while no Voice stream is open.
     refresh = sd.events.index("terminate")
     assert sd.events[refresh - 1] == "stream.close"
@@ -414,18 +421,31 @@ def test_a_microphone_delivering_digital_silence_is_reopened_rarely(
 
 def test_a_microphone_missing_at_start_is_retried_after_a_refresh(
     start_capture: Callable[..., Running],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sd = FakeSoundDevice()
-    sd.open_failures = 2
+    sd.open_failures = 3
+    caplog.set_level(logging.INFO, logger="vbot.desktop.speech")
 
-    run = start_capture(sd)
+    def refresh() -> None:
+        sd.log("initialize")
+        if sd.open_failures == 1:
+            raise OSError("Device refresh failed during reconnect")
+
+    monkeypatch.setattr(sd, "_initialize", refresh)
+
+    run = start_capture(sd, reconnect_interval=0)
     wait_until(lambda: len(run.statuses) >= 2)
 
     assert run.states()[:2] == [
         ("disconnected", "microphone_unavailable"),
         ("capturing", None),
     ]
-    assert sd.events[:7] == [
+    assert sd.events[:10] == [
+        "open_failed",
+        "terminate",
+        "initialize",
         "open_failed",
         "terminate",
         "initialize",
@@ -434,6 +454,9 @@ def test_a_microphone_missing_at_start_is_retried_after_a_refresh(
         "initialize",
         "stream.open",
     ]
+    records = [r for r in caplog.records if r.name.startswith("vbot.desktop.speech.")]
+    assert [r.levelno for r in records] == [logging.WARNING, logging.INFO]
+    assert records[0].args == ("microphone_unavailable", "OSError")
 
 
 def test_a_selected_microphone_that_disappeared_is_not_replaced(
