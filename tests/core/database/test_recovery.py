@@ -800,7 +800,16 @@ def test_operator_restore_checks_the_request_and_every_selected_member_first(
     with pytest.raises(ValueError, match="every member"):
         restore_data_snapshot(data_dir, snapshot, names=["notes"], retire_unlisted=True)
 
+    def other_generation(payload: dict[str, Any]) -> None:
+        payload["databases"]["notes"]["format_generation"] = 2
+
+    rewrite_marker(data_dir, other_generation)
+    for check_only in (True, False):
+        with pytest.raises(DatabaseFormatError):
+            restore_data_snapshot(data_dir, snapshot, check_only=check_only)
+
     def replaced(payload: dict[str, Any]) -> None:
+        payload["databases"]["notes"]["format_generation"] = 1
         payload["databases"]["notes"]["database_id"] = "f" * 32
 
     rewrite_marker(data_dir, replaced)

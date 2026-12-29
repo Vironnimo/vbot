@@ -745,7 +745,9 @@ def _restore_data_snapshot_locked(
         entry = marker.databases.get(name)
         if entry is None:
             registered.append(name)
-        elif entry.database_id != member.database_id:
+        elif entry != MarkerEntry(member.database_id, member.format_generation):
+            # Restoring a registered member keeps its marker. A different
+            # generation would leave the installed file impossible to open.
             raise DatabaseFormatError(
                 f"snapshot member {name} does not belong to this data directory's {name} database"
             )
