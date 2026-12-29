@@ -117,7 +117,7 @@ async def test_standalone_task_and_auxiliary_calls_count_without_fake_sessions(a
 
 @pytest.mark.asyncio
 async def test_model_route_usage_counts_completed_chat_requests_of_own_conversations(
-    accounting, index: StatisticsIndex
+    accounting, index: StatisticsIndex, monkeypatch: pytest.MonkeyPatch
 ):
     service, manager, recorder = accounting
     own = manager.create("main", session_id="own")
@@ -171,7 +171,11 @@ async def test_model_route_usage_counts_completed_chat_requests_of_own_conversat
         ModelRouteUse("openai/gpt-5.2", "", 1),
     )
     since = BASE - timedelta(days=30)
-    assert service.model_route_usage(since=since) == expected
+    # Ranking catches up retained Usage without discovering or projecting
+    # unrelated Session histories, even with a cold index.
+    with monkeypatch.context() as scoped:
+        scoped.setattr(manager, "list_statistics_sessions", lambda **_: pytest.fail("global scan"))
+        assert await service.model_route_usage_async(since=since) == expected
     entries = [await manager.archive(address) for address in (helper, own.address, system.address)]
     manager.create("main", session_id=helper.session_id)
     # Archiving does not turn a Sub-Agent request into human use. A new
