@@ -16,6 +16,7 @@ import pytest
 from core.automation import TriggerService
 from core.automation import _cron_events as cron_events
 from core.automation import _cron_timing as cron_timing
+from core.automation import cron as cron_module
 from core.automation.cron import (
     CronJob,
     CronJobValidationError,
@@ -40,6 +41,7 @@ from core.calendar import service as calendar_module
 from core.projects import ResolutionAgentNotFoundError, ResolutionProjectNotFoundError
 from core.runs import RunKind, RunStatus, WaitingWorkLimitError
 from core.sessions import SessionAddress
+from core.utils.file_status import exists_strict
 from tests.core.automation.cron_test_support import make_service, scripted_runs
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 
@@ -168,6 +170,33 @@ async def test_event_context_preserves_both_instants_across_the_repeated_hour(
     await services.cron._scheduler._run_event_job(job)
 
     assert _event_times(services) == [f"{start} to {end} ({_ZONE})"]
+
+
+@pytest.mark.asyncio
+async def test_first_calendar_and_cron_reads_keep_concurrently_published_catalogs(
+    tmp_path: Path, services: _Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event = services.calendar.create_event(title="Meeting", start="2030-01-07T09:00")
+    job = await _event_job(services, event.id)
+    target = tmp_path / "fresh"
+    catalogs = {
+        target / name: (tmp_path / name).read_bytes()
+        for name in ("calendar/events.json", "cron/jobs.json")
+    }
+
+    def publish_after_check(path: Path, **kwargs: Any) -> bool:
+        exists = exists_strict(path, **kwargs)
+        if not exists and path in catalogs:
+            path.write_bytes(catalogs[path])
+        return exists
+
+    monkeypatch.setattr(calendar_module, "exists_strict", publish_after_check)
+    monkeypatch.setattr(cron_module, "exists_strict", publish_after_check)
+    calendar = CalendarService(target, tz=_ZONE)
+    cron, _ = make_service(target, tz=_ZONE, calendar=calendar)
+    assert calendar.get_event(event.id) == event
+    assert cron.get_job(job.id).event_id == event.id
+    assert all(path.read_bytes() == content for path, content in catalogs.items())
 
 
 @pytest.mark.asyncio

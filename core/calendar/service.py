@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from datetime import tzinfo
 from pathlib import Path
 from time import monotonic
@@ -629,7 +630,6 @@ class CalendarService(CalendarProjection, EventTimeResolver):
         pending_event: dict[str, Any] | None = None,
         pending_job_change: dict[str, Any] | None = None,
     ) -> None:
-        self._ensure_storage_exists()
         try:
             if replace_legacy:
                 self._document.check_legacy()
@@ -642,6 +642,7 @@ class CalendarService(CalendarProjection, EventTimeResolver):
                 },
                 CALENDAR_EVENTS_FORMAT,
                 reset=replace_legacy,
+                replace_existing=exists_strict(self._document.path, follow_symlinks=False),
             )
         except JsonDocumentWriteError as error:
             raise CalendarStorageError(str(error)) from error
@@ -762,9 +763,16 @@ class CalendarService(CalendarProjection, EventTimeResolver):
     def _ensure_storage_exists(self) -> None:
         try:
             self._calendar_dir.mkdir(parents=True, exist_ok=True)
-            if not exists_strict(self._document.path):
-                write_json_document(self._document.path, {"events": []}, CALENDAR_EVENTS_FORMAT)
-        except OSError as error:
+            if not exists_strict(self._document.path, follow_symlinks=False):
+                # A concurrent first publication wins. Read its catalog below.
+                with suppress(FileExistsError):
+                    write_json_document(
+                        self._document.path,
+                        {"events": []},
+                        CALENDAR_EVENTS_FORMAT,
+                        replace_existing=False,
+                    )
+        except (JsonDocumentWriteError, OSError) as error:
             raise CalendarReadError(
                 f"Cannot initialize calendar storage at {self._calendar_dir}: {error}"
             ) from error

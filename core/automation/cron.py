@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, tzinfo
 from functools import partial
@@ -752,9 +753,13 @@ class CronService(_CronCatalog):
         Invalid entries are written back verbatim and unknown fields of the file
         on disk are kept; a file that no longer loads is never overwritten.
         """
-        self._ensure_storage_exists()
         try:
-            write_json_document(self._jobs_path, {"jobs": jobs}, CRON_JOBS_FORMAT)
+            write_json_document(
+                self._jobs_path,
+                {"jobs": jobs},
+                CRON_JOBS_FORMAT,
+                replace_existing=exists_strict(self._jobs_path, follow_symlinks=False),
+            )
         except JsonDocumentWriteError as error:
             raise CronStorageError.from_catalog_error(error) from error
         except OSError as error:
@@ -763,8 +768,12 @@ class CronService(_CronCatalog):
     def _ensure_storage_exists(self) -> None:
         try:
             self._cron_dir.mkdir(parents=True, exist_ok=True)
-            if not exists_strict(self._jobs_path):
-                write_json_document(self._jobs_path, {"jobs": []}, CRON_JOBS_FORMAT)
+            if not exists_strict(self._jobs_path, follow_symlinks=False):
+                # A concurrent first publication wins. Read its catalog below.
+                with suppress(FileExistsError):
+                    write_json_document(
+                        self._jobs_path, {"jobs": []}, CRON_JOBS_FORMAT, replace_existing=False
+                    )
         except (JsonDocumentWriteError, OSError) as error:
             raise CronStorageError(
                 f"Cannot initialize cron storage at {self._cron_dir}: {error}"
