@@ -34,6 +34,7 @@
   // `{content, revision, path, prompt_limit_bytes}` as the server sent it.
   let soul = $state(null);
   let loadError = $state('');
+  let opening = $state(false);
   let editorOpen = $state(false);
   let draft = $state('');
   // The saved text and revision the draft started from.
@@ -80,16 +81,25 @@
       );
       if (generation !== loadGeneration) return;
       soul = result;
+      // Only the latest read can start a draft, including a roster refresh
+      // that superseded the read started by Edit.
+      if (opening) startDraft();
     } catch (error) {
       if (generation !== loadGeneration) return;
       soul = null;
       loadError = error?.message || t('errors.generic');
+    } finally {
+      if (generation === loadGeneration) opening = false;
     }
   }
 
-  async function openEditor() {
-    await load();
-    if (!soul) return;
+  function openEditor() {
+    if (opening || editorOpen) return;
+    opening = true;
+    void load();
+  }
+
+  function startDraft() {
     draft = normalizeSoulText(soul.content);
     baseline = draft;
     baseRevision = soul.revision;
@@ -116,7 +126,7 @@
   }
 
   async function save({ overwrite = false } = {}) {
-    if (saving || (!dirty && !overwrite)) return;
+    if (saving || (!overwrite && (!dirty || conflict))) return;
     saving = true;
     saveError = '';
     try {
@@ -200,6 +210,7 @@
       <Button
         variant="secondary"
         aria-describedby="agent-soul-label"
+        disabled={opening}
         onClick={openEditor}
       >
         {hasContent ? t('agents.soul.edit') : t('agents.soul.write')}
@@ -223,7 +234,11 @@
             <Banner variant="warn" role="alert">
               {t('agents.soul.conflict')}
               <div class="agent-soul-editor__banner-actions">
-                <Button variant="secondary" onClick={takeCurrentVersion}>
+                <Button
+                  variant="secondary"
+                  disabled={saving}
+                  onClick={takeCurrentVersion}
+                >
                   {t('agents.soul.conflictLoad')}
                 </Button>
                 <Button

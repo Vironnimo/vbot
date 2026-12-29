@@ -229,6 +229,7 @@
               ariaLabel={t('agents.placement.title')}
               ariaLabelledby={field.labelId}
               value={formValues.placement.kind}
+              disabled={isSaving}
               options={[
                 { value: 'chat', label: t('agents.placement.chat') },
                 { value: 'helper', label: t('agents.placement.helper') },
@@ -238,11 +239,13 @@
                   disabled: ownerOptions.length === 0,
                 },
               ]}
-              onValueChange={(kind) =>
-                (formValues.placement =
+              onValueChange={(kind) => {
+                if (kind === formValues.placement.kind) return;
+                formValues.placement =
                   kind === 'private'
                     ? { kind, owner_id: ownerOptions[0]?.value ?? '' }
-                    : { kind })}
+                    : { kind };
+              }}
             />
           {/snippet}
         </FormField>
@@ -261,6 +264,7 @@
                 invalid={field.invalid}
                 value={formValues.placement.owner_id}
                 options={ownerOptions}
+                disabled={isSaving}
                 onValueChange={(owner_id) =>
                   (formValues.placement = { kind: 'private', owner_id })}
               />
