@@ -168,10 +168,15 @@ class SlackChannelAdapter(NetworkChannelAdapter):
     async def _resolve_file(self, file: dict[str, Any]) -> dict[str, Any]:
         if file.get("url") or not file.get("id"):
             return file
-        info = (await self.api("files.info", {"file": file["id"]}))["file"]
+        info = (await self.api("files.info", {"file": file["id"]})).get("file")
+        if not isinstance(info, dict):
+            raise self.invalid_response(write=False)
+        url = info.get("url_private_download") or info.get("url_private")
+        if not isinstance(url, str) or not url.strip():
+            raise self.invalid_response(write=False)
         return {
             **file,
-            "url": info.get("url_private_download") or info.get("url_private"),
+            "url": url,
             "name": info.get("name") or file.get("name"),
             "size": info.get("size", file.get("size")),
         }

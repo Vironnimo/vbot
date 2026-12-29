@@ -199,8 +199,11 @@ class ConversationInputs:
         if queued.companion_text is not None:
             content_blocks.append(TextBlock(type="text", text=queued.companion_text))
         failure_replies: list[str] = []
+        missing: list[str] = []
         rejected = False
-        for message, source in zip(queued.messages, queued.message_ids, strict=True):
+        for index, (message, source) in enumerate(
+            zip(queued.messages, queued.message_ids, strict=True), start=1
+        ):
             try:
                 transport = await self._replies.ready_transport(reply_plan.platform_target)
                 blocks = await call_transport(self._config, transport.build_media_blocks, message)
@@ -222,6 +225,7 @@ class ConversationInputs:
                     exc_info=(type(error), error, error.__traceback__),
                 )
                 failure_replies.append(_media_failure_reply(error))
+                missing.append(str(index))
 
         if rejected:
             await self._replies.answer_admitted(queued.pending, reply_plan, _GROUP_KEY_REPLY)
@@ -232,4 +236,10 @@ class ConversationInputs:
 
         if not content_blocks:
             return
+        if missing:
+            content_blocks.append(
+                TextBlock(
+                    type="text", text=f"[Unavailable attachments by position: {', '.join(missing)}]"
+                )
+            )
         await self._relay_inbound(queued, route, reply_plan, content_blocks)

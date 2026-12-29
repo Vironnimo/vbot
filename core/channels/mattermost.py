@@ -140,6 +140,8 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
     @override
     async def _resolve_file(self, file: dict[str, Any]) -> dict[str, Any]:
         info = await self.api("GET", f"/files/{quote(file['id'], safe='')}/info")
+        if not isinstance(info, dict):
+            raise self.invalid_response(write=False)
         return {"id": file["id"], "name": info.get("name"), "size": info.get("size")}
 
     @override

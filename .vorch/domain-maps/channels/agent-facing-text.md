@@ -24,6 +24,12 @@ The Run note of a reserved Run-button tap (`_format_interaction_note` in `_conve
 | `Allowed by group access: <Tool names>.` | Names the visible registered Tools within both the admitted and live group ceilings so the Agent can choose permitted work. The app name covers its deferred actions without listing hidden registry names. Agent permissions still apply. |
 | `No Tools are allowed by group access.` | Makes an empty intersection explicit instead of suggesting a different Tool call when the request has no permitted task Tools. |
 
+## Inbound attachments
+
+| Text | Reason |
+|---|---|
+| `[Unavailable attachments by position: 1, 3]` | Names missing items without exposing unchecked filenames. The Agent can distinguish the surviving files from the original set even when only a caption remains. |
+
 ## Header-only mail
 
 | Text | Reason |

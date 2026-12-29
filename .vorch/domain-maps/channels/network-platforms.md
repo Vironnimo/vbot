@@ -12,6 +12,8 @@ Outbound text for all three platforms is chunked at 3500 characters through `Net
 
 Slack and Mattermost retry the destination lookup before posting if it fails to identify the conversation kind or DM peer. A failed lookup leaves the message unsent and no guessed destination in the Session.
 
+The same bounded read policy covers invalid file metadata and incomplete downloads. These adapters request whole files. A 206 response or Content-Range header requires a single range covering the entire file and the matching transfer size.
+
 Slack and Mattermost threads use the parent chat's Session and return replies to the supplied thread/root. Mention-only groups require an explicit bot mention or configured wake regex; these adapters do not resolve whether a thread reply addresses a bot. Neither supplies typing indicators, interactive buttons, history backfill or fetched quoted-message content. Their current upstream contracts have mocked wire tests; live account delivery remains unverified.
 
 Slack and Mattermost WebSocket connections accept redirects only within the original scheme, host and effective port (`_websocket.py`). Mattermost sends the authentication challenge to that origin, and Slack processes Socket Mode events from the origin supplied by Slack's Web API.

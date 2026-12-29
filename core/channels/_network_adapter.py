@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import sqlite3
 from collections import OrderedDict
 from collections.abc import Callable
@@ -273,13 +274,29 @@ class NetworkChannelAdapter(ChannelAdapter):
         try:
             async with self._http.stream("GET", url, headers=headers) as response:
                 self.check_response(response)
+                expected = self._whole_range_size(response)
                 chunks = BytesIO()
                 async for chunk in response.aiter_bytes():
                     self._attachment_store.ensure_within_limit(chunks.tell() + len(chunk))
                     chunks.write(chunk)
+                if expected is not None:
+                    # A range counts encoded bytes, before httpx decompresses them.
+                    received = response.num_bytes_downloaded or chunks.tell()
+                    if received != expected:
+                        raise self.invalid_response(write=False)
                 return chunks.getvalue()
         except httpx.RequestError:
             raise ChannelError("Attachment download failed", retryable=True) from None
+
+    def _whole_range_size(self, response: httpx.Response) -> int | None:
+        """We never request ranges. Only an explicit whole-file interval is usable."""
+        interval = response.headers.get("Content-Range")
+        if interval is None and response.status_code != 206:
+            return None
+        match = re.fullmatch(r"bytes 0-([0-9]{1,20})/([0-9]{1,20})", interval or "", re.I)
+        if not match or int(match[1]) + 1 != int(match[2]):
+            raise self.invalid_response(write=False)
+        return int(match[2])
 
     @staticmethod
     def check_response(response: httpx.Response, *, write: bool = False) -> None:
