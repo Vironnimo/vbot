@@ -1,3 +1,4 @@
+import { reconcilePreviews } from './chatState/pendingMessages.js';
 import { isTerminalRunEvent } from './runEventTypes.js';
 import { createRunActivityProjection } from './chatRunStream/activity.js';
 import { runEventFromServerEvent } from './chatRunStream/serverEvents.js';
@@ -196,6 +197,7 @@ export function createChatRunStream({
                 return;
               }
               session.streamError = '';
+              reconcilePreviews(session);
               applyState(session, data);
               if (data.terminal) {
                 closeSubscriptionFor(session.key);

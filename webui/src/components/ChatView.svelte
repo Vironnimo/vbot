@@ -12,6 +12,7 @@
   import Banner from './ui/Banner.svelte';
   import EmptyState from './ui/EmptyState.svelte';
   import Button from './ui/Button.svelte';
+  import { withPendingMessages } from '$lib/chatState/pendingMessages.js';
   import ChatTimeline from './ChatTimeline.svelte';
   import ChatSearchPanel from './chat/ChatSearchPanel.svelte';
   import { useNavigation } from '$lib/navigation.svelte.js';
@@ -896,7 +897,11 @@
             bind:this={timeline}
             searchTarget={searchOpen ? search.target : null}
             uiContext={contributionContext}
-            timelineItems={activity.timelineItems}
+            timelineItems={withPendingMessages(
+              activity.timelineItems,
+              session,
+              actions.sending,
+            )}
             sessionKey={session?.key ?? ''}
             historyGeneration={session?.historyGeneration ?? ''}
             currentRun={session?.currentRun ?? null}

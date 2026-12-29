@@ -53,6 +53,7 @@
     // that created the Session of an unsaved draft resolves `{ draftKey }`,
     // the key the composer continues in.
     onSendMessage,
+    onPreviewMessage = null,
     getUIContext = null,
     onCancelRun = () => {},
     // Known work of this Session that outlives its Run (a running Sub-Agent
@@ -183,6 +184,9 @@
     },
     get getUIContext() {
       return getUIContext;
+    },
+    get onPreviewMessage() {
+      return onPreviewMessage;
     },
     get onSendMessage() {
       return onSendMessage;

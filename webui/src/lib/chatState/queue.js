@@ -91,20 +91,29 @@ export function createChatQueue({
   }
 
   async function steerQueued(sessionState, itemId) {
-    if (!sessionState) return false;
+    if (!sessionState || sessionState.steeringRequests.includes(itemId))
+      return false;
     sessionState.actionError = '';
+    sessionState.steeringRequests.push(itemId);
     try {
       await operations.steerQueueItem(
         sessionState.agentId,
         sessionState.sessionId,
         itemId,
       );
+      // Keep the accepted selection visible even if the follow-up read fails.
+      const accepted = sessionState.queue.find((item) => item.id === itemId);
+      if (accepted) accepted.steering = true;
       await syncSessionQueue(sessionState);
       return true;
     } catch (error) {
       sessionState.actionError = `${t('queue.steerError')} ${errorMessage(error)}`;
-      await syncSessionQueue(sessionState);
+      void syncSessionQueue(sessionState);
       return false;
+    } finally {
+      sessionState.steeringRequests = sessionState.steeringRequests.filter(
+        (id) => id !== itemId,
+      );
     }
   }
 

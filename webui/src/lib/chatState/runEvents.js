@@ -1,3 +1,4 @@
+import { retainDelivery } from './pendingMessages.js';
 import { isTerminalRunEvent } from '../runEventTypes.js';
 import {
   applySessionCompletionActivity,
@@ -137,7 +138,11 @@ export function appendRunEvent(sessionState, event, snapshotReplay = false) {
     }
   }
   const consumed = consumedQueueItemId(normalizedEvent);
-  if (consumed) removeQueuedMessage(sessionState, consumed);
+  if (consumed) {
+    const item = sessionState.queue.find((entry) => entry.id === consumed);
+    if (item) retainDelivery(sessionState, item, normalizedEvent);
+    removeQueuedMessage(sessionState, consumed);
+  }
   if (isTerminalRunEvent(normalizedEvent.type)) {
     finishRun(sessionState, normalizedEvent);
   }
@@ -237,6 +242,12 @@ function beginRunFromEvent(sessionState, event, snapshotReplay) {
   sessionState.retryRunId = null;
   sessionState.currentRun = {
     runId: event.run_id,
+    ...(isSameRun && currentRun.pendingMessage
+      ? { pendingMessage: currentRun.pendingMessage }
+      : {}),
+    ...(isSameRun && currentRun.deliveries
+      ? { deliveries: currentRun.deliveries }
+      : {}),
     controls: isSameRun ? currentRun.controls : {},
     controlsSequence: isSameRun ? currentRun.controlsSequence : 0,
     tokenUsageSequence: isSameRun ? currentRun.tokenUsageSequence : 0,

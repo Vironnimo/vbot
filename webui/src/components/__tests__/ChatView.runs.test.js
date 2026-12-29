@@ -140,6 +140,176 @@ const statusChecks = () =>
 describe('ChatView Runs', () => {
   const chat = setupChatViewTestSuite();
 
+  it('keeps the follow-up above the Agent from submission through an empty Run and its confirmed input', async () => {
+    const response = Promise.withResolvers();
+    rpcMock.mockImplementation(
+      createChatRpcMock({ streamHandler: () => response.promise }),
+    );
+    const runEvents = createRunEventFeed();
+    await chat.mountChat({ ...alphaProps(), runEvents });
+    await waitForText('Hello');
+    const users = () =>
+      Array.from(
+        document.querySelectorAll('.messages .msg.user .msg-content'),
+        (node) => node.textContent.trim(),
+      );
+    const content = 'Follow up';
+    sendComposerMessage(content);
+    expect(document.querySelector('.msg-input').value).toBe('');
+    expect(users()).toEqual([content]);
+    response.resolve(runningRun('next'));
+    await waitForCondition(
+      () => subscribeRunEventsMock.mock.calls.length === 1,
+    );
+    runEvents.append(
+      runServerEvent('run_started', {
+        sequence: 1,
+        run_id: 'next',
+        agent_id: 'alpha',
+        session_id: 'session-1',
+        status: 'running',
+      }),
+    );
+    const source = runEventSource('next');
+    const run = assistantRun('next', []);
+    source.emit('timeline_snapshot', {
+      items: [run],
+      state: { status: 'running' },
+    });
+    flushSync();
+    expect(users()).toEqual([content]);
+    expect(
+      document
+        .querySelector('.msg.user')
+        .compareDocumentPosition(document.querySelector('.assistant-run')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    source.emit('timeline_snapshot', {
+      items: [
+        messageItem(message('confirmed', content, 'user'), { runId: 'next' }),
+        run,
+      ],
+    });
+    flushSync();
+    expect(users()).toEqual([content]);
+    expect(
+      document.querySelector('[data-search-message="confirmed"]'),
+    ).toBeTruthy();
+  });
+
+  it.each(['queue first', 'timeline first'])(
+    'keeps a Steer at the tail through Tool calls until delivery (%s)',
+    async (order) => {
+      const request = Promise.withResolvers();
+      const item = {
+        id: 'correct',
+        content: 'Check both',
+        steerable: true,
+        editable: true,
+      };
+      const other = {
+        id: 'later',
+        content: 'For later',
+        steerable: true,
+        editable: true,
+      };
+      const repeated = { ...item, id: 'repeat', steering: true };
+      listQueueMock.mockResolvedValue({ items: [item, other, repeated] });
+      const base = createChatRpcMock({
+        activeRuns: { 'session-1': runningRun('active') },
+      });
+      rpcMock.mockImplementation((method, params) =>
+        method === 'chat.queue_steer' ? request.promise : base(method, params),
+      );
+      await chat.mountChat(alphaProps());
+      await waitForText(other.content);
+      const source = runEventSource('active');
+      const draw = (children) => {
+        source.emit('timeline_snapshot', {
+          items: [assistantRun('active', children)],
+          state: { status: 'running' },
+        });
+        flushSync();
+      };
+      draw([]);
+      const tail = () => document.querySelector('.messages .msg.user');
+      const tray = () => document.querySelector('.queued-messages');
+      const steer = Array.from(
+        document.querySelectorAll('.queued-messages button'),
+      ).find((node) => node.textContent.trim() === t('queue.steer'));
+      steer.click();
+      flushSync();
+      expect(tray().textContent).not.toContain(item.content);
+      expect(tray().textContent).toContain(other.content);
+      expect(tail().textContent).toContain(item.content);
+      const tool = toolItem();
+      draw([tool]);
+      expect(tail().querySelector('[role=status]')).toBeTruthy();
+      expect(
+        document
+          .querySelector('.assistant-run')
+          .compareDocumentPosition(tail()) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      const confirmQueue = async () => {
+        listQueueMock.mockResolvedValue({ items: [other, repeated] });
+        request.resolve({});
+        await settle();
+      };
+      if (order === 'queue first') await confirmQueue();
+      expect(tail().textContent).toContain(item.content);
+      draw([
+        tool,
+        {
+          id: 'confirmed',
+          type: 'user_message',
+          queueItemId: item.id,
+          content: item.content,
+          message: message('confirmed', item.content, 'user'),
+        },
+      ]);
+      const rows = () =>
+        Array.from(document.querySelectorAll('.messages .msg.user'));
+      expect(rows()).toHaveLength(2);
+      expect(rows()[0].querySelector('[role=status]')).toBeNull();
+      expect(rows()[1].querySelector('[role=status]')).toBeTruthy();
+      if (order === 'timeline first') await confirmQueue();
+      expect(rows()).toHaveLength(2);
+      expect(
+        rows().every((row) => row.textContent.includes(item.content)),
+      ).toBe(true);
+    },
+  );
+
+  it('returns a refused Steer to its editable Queue position', async () => {
+    const item = {
+      id: 'retry',
+      content: 'Stick to the plan',
+      steerable: true,
+      editable: true,
+    };
+    const request = Promise.withResolvers();
+    listQueueMock.mockResolvedValue({ items: [item] });
+    const base = createChatRpcMock({
+      activeRuns: { 'session-1': runningRun('active') },
+    });
+    rpcMock.mockImplementation((method, params) =>
+      method === 'chat.queue_steer' ? request.promise : base(method, params),
+    );
+    await chat.mountChat(alphaProps());
+    await waitForText(item.content);
+    document.querySelector('.queued-messages__actions button').click();
+    flushSync();
+    expect(document.querySelector('.messages .msg.user')).toBeTruthy();
+    request.reject(new Error('Refused'));
+    await waitForCondition(() =>
+      Boolean(document.querySelector('.queued-messages__actions button')),
+    );
+    expect(document.querySelector('.messages .msg.user')).toBeNull();
+    expect(document.querySelector('.queued-messages').textContent).toContain(
+      item.content,
+    );
+  });
+
   it('continues only the offered Run without submitting the draft and reconciles a refusal', async () => {
     const pending = Promise.withResolvers();
     const history = {
@@ -243,6 +413,9 @@ describe('ChatView Runs', () => {
       { session_id: 'session-1', expected_generation_id: generation },
     ]);
     await waitForText(refusal);
+    expect(document.querySelector('.messages').textContent).not.toContain(
+      draft,
+    );
     expect(document.querySelector('.msg-input').value).toBe(draft);
     expect(subscribeRunEventsMock).not.toHaveBeenCalled();
   });

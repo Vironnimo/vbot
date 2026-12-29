@@ -398,10 +398,12 @@
     class="msg"
   >
     <div class="msg-header">
-      {#if messageAuthor}
+      {#if item.steering}
+        <span role="status" class="msg-timestamp">{t('queue.steering')}</span>
+      {:else if messageAuthor}
         <span class="msg-author">{messageAuthor}</span>
       {/if}
-      {#if formatTime(item.message.timestamp)}
+      {#if !item.steering && formatTime(item.message.timestamp)}
         <span
           class="msg-timestamp"
           use:tooltip={() => formatMoment(item.message.timestamp)}
@@ -436,26 +438,30 @@
           </Button>
         {/if}
       {/snippet}
-      <MessageContributionSurface
-        surface="chat.message.actions"
-        message={item.message}
-        text={copyableMessageText(item.message)}
-        {uiContext}
-        builtins={[
-          {
-            id: 'core:chat.message.copy',
-            title: t('common.copy'),
-            order: 10,
-            render: copyMessage,
-          },
-          {
-            id: 'core:chat.message.edit',
-            title: t('chat.editMessage'),
-            order: 20,
-            render: editMessage,
-          },
-        ]}
-      />
+      {#if item.pending}
+        {@render copyMessage()}
+      {:else}
+        <MessageContributionSurface
+          surface="chat.message.actions"
+          message={item.message}
+          text={copyableMessageText(item.message)}
+          {uiContext}
+          builtins={[
+            {
+              id: 'core:chat.message.copy',
+              title: t('common.copy'),
+              order: 10,
+              render: copyMessage,
+            },
+            {
+              id: 'core:chat.message.edit',
+              title: t('chat.editMessage'),
+              order: 20,
+              render: editMessage,
+            },
+          ]}
+        />
+      {/if}
     </div>
     <div
       class="msg-content"
@@ -561,19 +567,23 @@
             {/if}
           {/if}
         {/snippet}
-        <MessageContributionSurface
-          message={item.message}
-          text={copyableMessageText(item.message)}
-          {uiContext}
-          builtins={[
-            {
-              id: 'core:chat.message.content',
-              title: t('chat.title'),
-              order: 10,
-              render: messageContent,
-            },
-          ]}
-        />
+        {#if item.pending}
+          {@render messageContent()}
+        {:else}
+          <MessageContributionSurface
+            message={item.message}
+            text={copyableMessageText(item.message)}
+            {uiContext}
+            builtins={[
+              {
+                id: 'core:chat.message.content',
+                title: t('chat.title'),
+                order: 10,
+                render: messageContent,
+              },
+            ]}
+          />
+        {/if}
       {/if}
     </div>
   </article>

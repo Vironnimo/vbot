@@ -1,3 +1,4 @@
+import { reconcilePreviews } from './pendingMessages.js';
 import { loadTimelineItems, truncateTimelineForEdit } from '../chatTimeline.js';
 import {
   CHAT_STATUS_IDLE,
@@ -66,6 +67,7 @@ export function loadHistory(sessionState, messages, options = {}) {
         ? sessionState.currentRun.runId
         : undefined,
   });
+  reconcilePreviews(sessionState);
   sessionState.messages = visibleMessages;
   if (
     changedGeneration ||

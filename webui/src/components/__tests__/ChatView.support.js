@@ -106,6 +106,8 @@ vi.mock('$lib/api.js', () =>
         through,
       }),
     listQueue: (...args) => listQueueMock(...args),
+    steerQueueItem: (agent_id, session_id, item_id) =>
+      rpcMock('chat.queue_steer', { agent_id, session_id, item_id }),
     removeFromQueue: (...args) => removeFromQueueMock(...args),
     updateQueueItem: (...args) => updateQueueItemMock(...args),
     cancelRun: (...args) => cancelRunMock(...args),

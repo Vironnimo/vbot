@@ -320,7 +320,13 @@ describe('ChatView slash commands', () => {
         expect(alphaSessionId()).toBe('');
 
         sendComposerMessage('First draft message');
+        const firstMessage = () =>
+          document
+            .querySelector('.messages .msg.user .msg-content')
+            ?.textContent.trim();
+        expect(firstMessage()).toBe('First draft message');
         await waitForCondition(() => alphaSessionId() === 'created-alpha');
+        expect(firstMessage()).toBe('First draft message');
         expect(rpcCalls('chat.stream')).toEqual([
           {
             agent_id: 'alpha',

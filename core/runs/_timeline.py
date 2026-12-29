@@ -273,6 +273,8 @@ class RunTimeline:
                 self._message(self.after, message)
         elif kind == "run_started":
             self.run["startTimestamp"] = timestamp
+            if queue_id := payload.get("queue_item_id"):
+                self.run["queueItemId"] = queue_id
         elif kind in {"reasoning_delta", "assistant_output_delta"}:
             self._text.streaming = True
             child_type = "reasoning" if kind == "reasoning_delta" else "assistant_output"
@@ -384,12 +386,13 @@ class RunTimeline:
         )
 
     def _user(self, message: JsonObject, event: JsonObject) -> None:
+        queue_id = (event.get("payload") or {}).get("queue_item_id")
         # A goal or widget-state row of the Run's input precedes its message and
         # keeps it the Run's input.
         if (
             not self._has_input
             and all(item["type"] in {"goal_event", "widget_state"} for item in self.run["items"])
-            and not (event.get("payload") or {}).get("queue_item_id")
+            and not queue_id
         ):
             self._has_input = True
             self._message(self.before, message)
@@ -398,6 +401,7 @@ class RunTimeline:
             {
                 "id": self._rows.new_id("steer"),
                 "type": "user_message",
+                **({"queueItemId": queue_id} if queue_id else {}),
                 "content": message.get("content"),
                 "message": copy.deepcopy(message),
                 "timestamp": message.get("timestamp"),

@@ -30,6 +30,18 @@ def block(timeline: RunTimeline) -> JsonObject:
     return next(item for item in timeline.snapshot() if item["type"] == "assistant_run")
 
 
+def test_live_timeline_identifies_queue_delivery_even_for_identical_inputs() -> None:
+    timeline = RunTimeline("run")
+    emit(timeline, "run_started", {"queue_item_id": "start"})
+    message = {"id": "repeat", "role": "user", "content": "Same"}
+    emit(timeline, "user_message_persisted", {"message": message})
+    for item_id in ("first", "first", "second"):
+        emit(timeline, "user_message_persisted", {"message": message, "queue_item_id": item_id})
+    row = block(timeline)
+    assert row["queueItemId"] == "start"
+    assert [child["queueItemId"] for child in row["items"]] == ["first", "second"]
+
+
 def test_usage_limit_warning_stays_inline_and_updates_without_repeating() -> None:
     timeline = RunTimeline("run")
     kind = "provider_usage_limit_warning"
