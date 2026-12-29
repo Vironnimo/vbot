@@ -289,7 +289,10 @@ def _completed_event_deltas(
             )
     outcome = _responses_finish_reason(response, state)
     finish: dict[str, Any] = {"type": "finish", "reason": outcome}
-    _, answer = _assistant_projection(output_items, outcome)
+    phase, answer = _assistant_projection(output_items, outcome)
+    if phase == "commentary" or answer is not None:
+        # An earlier empty or unfinished final item cannot promote a draft.
+        finish["phase"] = phase
     if answer is not None:
         finish["final_answer"] = answer
     deltas.append(finish)

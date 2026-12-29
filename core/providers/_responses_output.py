@@ -218,7 +218,7 @@ def _assistant_projection(
         answer = "".join(_extract_output_text_parts(finals))
         if answer.strip():
             return "final_answer", answer
-    return first, None
+    return "commentary" if commentary else first, None
 
 
 def _extract_responses_usage(

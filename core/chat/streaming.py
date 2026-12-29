@@ -190,6 +190,7 @@ class StreamingAccumulator:
         self._defer_tool_calls = False
         self._finish_reason: TerminalOutcome | None = None
         self._final_answer: str | None = None
+        self._phase: str | None = None
         self._usage: JsonObject | None = None
         self._output_timer = output_timer or OutputTimer()
         self._answer_content_span: tuple[int, int] | None = None
@@ -362,7 +363,7 @@ class StreamingAccumulator:
         content, reasoning = self._finalize_text(answer)
         return StreamingAssistantFields(
             content=content,
-            phase="final_answer" if answer is not None else None,
+            phase=self._phase if finish_reason is not None else None,
             reasoning=reasoning,
             reasoning_meta=self._reasoning_snapshot(),
             tool_calls=tool_calls or None,
@@ -714,6 +715,7 @@ class StreamingAccumulator:
             return
         self._finish_reason = terminal_outcome_from_response({"terminal_outcome": reason})
         self._final_answer = _optional_delta_string(delta, "final_answer") or None
+        self._phase = _optional_delta_string(delta, "phase") or None
 
 
 def finalize_model_response(response: JsonObject) -> JsonObject:

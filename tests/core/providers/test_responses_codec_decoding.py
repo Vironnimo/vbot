@@ -169,14 +169,25 @@ def test_completed_text_parts_precede_later_deltas_even_when_their_text_repeats(
     ]
 
 
-@pytest.mark.parametrize("has_answer", [True, False])
+@pytest.mark.parametrize(
+    ("final", "expected"),
+    [
+        ({"content": "Friday"}, "Friday"),
+        ({"content": ""}, None),
+        ({"content": "Unconfirmed", "status": "in_progress"}, None),
+        (None, None),
+    ],
+)
 def test_commentary_stays_in_replay_and_only_a_final_answer_is_deliverable(
-    has_answer: bool,
+    final: dict[str, str] | None,
+    expected: str | None,
 ) -> None:
-    items = [
-        {"type": "message", "phase": "commentary", "content": "Draft"},
-        {"type": "message", "phase": "final_answer", "content": "Friday"},
-    ][: 2 if has_answer else 1]
+    items = [{"type": "message", "phase": "commentary", "content": "Draft"}]
+    if final is not None:
+        items.append({"type": "message", "phase": "final_answer", **final})
+        # An unusable final item is most dangerous when it comes first.
+        if expected is None:
+            items.reverse()
     response = {"status": "completed", "output": items}
     lines = [
         sse_event("response.output_text.delta", {"output_index": i, "delta": item["content"]})
@@ -192,7 +203,8 @@ def test_commentary_stays_in_replay_and_only_a_final_answer_is_deliverable(
         accumulator.finalize_assistant_fields().to_response_dict(),
     ):
         turn = assistant_turn_from_response("openai/gpt-4.1", normalized)
-        assert final_answer_text(turn) == ("Friday" if has_answer else None)
+        assert turn.phase == ("final_answer" if expected else "commentary")
+        assert final_answer_text(turn) == expected
         assert turn.reasoning_meta == {"response_output": items}
 
 
