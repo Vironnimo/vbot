@@ -185,15 +185,15 @@ export function buildUsageHistorySeries(samples) {
   return [...byKey.values()]
     .map((series) => {
       series.points.sort((left, right) => left.timestamp - right.timestamp);
-      // Older samples can contain multiple identical window labels and
-      // durations without a role. Keep their values, never compare by order.
-      for (let i = 1; i < series.points.length; i++) {
-        const previous = series.points[i - 1];
-        const current = series.points[i];
-        if (previous.timestamp === current.timestamp) {
-          previous.ambiguous = true;
-          current.ambiguous = true;
-        }
+      // Once windows collide, even a later single value could be either
+      // window. Keep all points in this range without comparing any of them.
+      if (
+        series.points.some(
+          (point, index, points) =>
+            point.timestamp === points[index - 1]?.timestamp,
+        )
+      ) {
+        for (const point of series.points) point.ambiguous = true;
       }
       return { ...series, displayName: series.points.at(-1).displayName };
     })

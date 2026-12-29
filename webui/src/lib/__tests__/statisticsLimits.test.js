@@ -214,11 +214,17 @@ describe('statisticsLimits usage history', () => {
     for (const { providers } of history) {
       for (const window of providers[0].windows) delete window.role;
     }
+    const next = structuredClone(history[1]);
+    next.sampled_at = samples[2].sampled_at;
+    next.providers[0].windows[0].used_percent = 80;
+    history.push(next);
     const old = buildUsageHistorySeries(history);
-    expect(old[0].points).toHaveLength(3);
+    expect(old[0].points.map((point) => point.usedPercent)).toEqual([
+      10, 60, 20, 80,
+    ]);
     expect(usageHistoryIntervals(old)).toEqual([]);
-    expect(usageHistoryPolylineSegments(old[0].points)).toHaveLength(3);
-    expect(usageHistoryPointTooltip(old[0].points, 2).rows).toHaveLength(2);
+    expect(usageHistoryPolylineSegments(old[0].points)).toHaveLength(4);
+    expect(usageHistoryPointTooltip(old[0].points, 3).rows).toHaveLength(2);
   });
 
   it('breaks chart lines at reset boundaries instead of implying continuity', () => {
