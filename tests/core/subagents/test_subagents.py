@@ -326,6 +326,8 @@ async def test_a_bound_target_is_protected_until_its_run_is_admitted(
 
     lifecycle_lock = LifecycleLock()
     harness.runtime.automation_references = SimpleNamespace(lock=lifecycle_lock)
+    first = harness.loop.hold("first")
+    child = harness.subagent_session((await harness.spawn("first"))["id"])
     harness.runtime.agents.delegation_target_allowed = lambda _target, binding: (
         binding == "original"
     )
@@ -339,13 +341,22 @@ async def test_a_bound_target_is_protected_until_its_run_is_admitted(
 
     monkeypatch.setattr(harness.manager, "start", delayed_start)
     harness.loop.hold("review")
-    call = asyncio.create_task(
-        harness.call(
-            {"description": "Do review", "content": "review", "agent_id": "worker"},
-            allowed_agents=["worker"],
-            delegation_bindings={"worker": "original"},
+    # Archive takes the reference lock before the child's write lock.
+    # A start waiting for references must leave answer submission free.
+    async with lifecycle_lock:
+        call = asyncio.create_task(
+            harness.call(
+                {"description": "Do review", "content": "review", "agent_id": "worker"},
+                allowed_agents=["worker"],
+                delegation_bindings={"worker": "original"},
+            )
         )
-    )
+        await mutation_waiting.wait()
+        mutation_waiting.clear()
+        first.set()
+        await harness.answer_for(harness.loop.turns[0])
+        async with harness.manager.session_admission_guard(child):
+            await harness.sessions.archive(child)
     await before_admission.wait()
 
     async def replace_target() -> None:

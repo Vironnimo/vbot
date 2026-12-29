@@ -235,35 +235,71 @@ async def start(
                 SUBAGENT_DEPTH_LIMIT_MESSAGE_TEMPLATE.format(limit=depth_limit),
             )
         assert settings is not None
-        async with coordinator._admission_lock:
-            refusal = await coordinator._limit_refusal(
-                caller, settings, can_stop=context.can_call(BACKGROUND_TASKS_TOOL_NAME)
+
+        def requires_placement_guard() -> bool:
+            binding = _target_binding(runtime, context, target_agent_id, target_project_id)
+            requires_guard = (
+                context.project_id is None
+                and target_project_id is None
+                and runtime.agents.placement_requires_guard(context.agent_id, target_agent_id)
             )
-            if refusal is not None:
-                return refusal
-            if context.is_cancelled():
-                return tool_failure(
-                    "run_cancelled", "Your Run was cancelled before the Sub-Agent started."
-                )
-            # Past this check the start completes even when the calling Run is
-            # cancelled meanwhile: once the child Run exists, the Parent must
-            # receive this result, or it takes the call as unfinished and may
-            # start the same work a second time.
-            return await finish_despite_cancel(
-                _start_subagent(
-                    coordinator,
-                    context,
-                    cast(str, arguments["content"]),
-                    target_agent_id,
-                    target_project_id,
-                    description=description,
-                    overrides=overrides,
-                    temporary_parent=temporary_parent,
-                    notes=notes,
-                    secrets=passed,
-                    release_preparation=preparation.release,
-                )
+            return binding is not None or requires_guard
+
+        def recheck_placement() -> bool:
+            allowed = _target_is_allowed(runtime, context, target_agent_id, target_project_id)
+            binding = _target_binding(runtime, context, target_agent_id, target_project_id)
+            return allowed and (
+                binding is None
+                or runtime.agents.delegation_target_allowed(target_agent_id, binding)
             )
+
+        # Session archive holds the reference lock while waiting for a Session
+        # write lock. Forwarding can hold that write lock while awaiting admission,
+        # so a start must never wait for references under the admission lock.
+        async with AsyncExitStack() as lifecycle:
+            if await sessions.run_async(requires_placement_guard):
+                # Agent create/rename/archive/restore hold this same lock. Keep
+                # the identity check and Run admission together; afterwards an
+                # active Run itself prevents replacing its Agent.
+                await lifecycle.enter_async_context(runtime.automation_references.lock)
+                if not await sessions.run_async(recheck_placement):
+                    choices = await sessions.run_async(target_choices, runtime, context)
+                    return tool_failure(
+                        "agent_not_allowed",
+                        SUBAGENT_TARGET_NOT_ALLOWED_MESSAGE_TEMPLATE.format(
+                            target=target_agent_id, choices=choices
+                        ),
+                    )
+            async with coordinator._admission_lock:
+                refusal = await coordinator._limit_refusal(
+                    caller, settings, can_stop=context.can_call(BACKGROUND_TASKS_TOOL_NAME)
+                )
+                if refusal is not None:
+                    return refusal
+                if context.is_cancelled():
+                    return tool_failure(
+                        "run_cancelled", "Your Run was cancelled before the Sub-Agent started."
+                    )
+                # Past this check the start completes even when the calling Run is
+                # cancelled meanwhile: once the child Run exists, the Parent must
+                # receive this result, or it takes the call as unfinished and may
+                # start the same work a second time.
+                return await finish_despite_cancel(
+                    _start_subagent(
+                        coordinator,
+                        context,
+                        cast(str, arguments["content"]),
+                        target_agent_id,
+                        target_project_id,
+                        description=description,
+                        overrides=overrides,
+                        temporary_parent=temporary_parent,
+                        notes=notes,
+                        secrets=passed,
+                        release_preparation=preparation.release,
+                        lifecycle=lifecycle.pop_all(),
+                    )
+                )
 
 
 async def _start_subagent(
@@ -279,6 +315,7 @@ async def _start_subagent(
     notes: list[str],
     secrets: list[str] | None = None,
     release_preparation: Callable[[], None],
+    lifecycle: AsyncExitStack,
 ) -> JsonObject:
     """Create the Sub-Agent Session, start its Run and return the ``run`` result.
 
@@ -287,38 +324,9 @@ async def _start_subagent(
     """
     runtime = coordinator._runtime
     sessions = runtime.chat_sessions
-    new_subagent_id = new_id("sub")
-
-    def requires_placement_guard() -> bool:
-        binding = _target_binding(runtime, context, target_agent_id, target_project_id)
-        requires_guard = (
-            context.project_id is None
-            and target_project_id is None
-            and runtime.agents.placement_requires_guard(context.agent_id, target_agent_id)
-        )
-        return binding is not None or requires_guard
-
-    def recheck_placement() -> bool:
-        allowed = _target_is_allowed(runtime, context, target_agent_id, target_project_id)
-        binding = _target_binding(runtime, context, target_agent_id, target_project_id)
-        return allowed and (
-            binding is None or runtime.agents.delegation_target_allowed(target_agent_id, binding)
-        )
-
-    async with AsyncExitStack() as lifecycle:
-        if await sessions.run_async(requires_placement_guard):
-            # Agent create/rename/archive/restore hold this same lock. Keep
-            # the identity check and Run admission together; afterwards an
-            # active Run itself prevents replacing its Agent.
-            await lifecycle.enter_async_context(runtime.automation_references.lock)
-            if not await sessions.run_async(recheck_placement):
-                choices = await sessions.run_async(target_choices, runtime, context)
-                return tool_failure(
-                    "agent_not_allowed",
-                    SUBAGENT_TARGET_NOT_ALLOWED_MESSAGE_TEMPLATE.format(
-                        target=target_agent_id, choices=choices
-                    ),
-                )
+    # Release the transferred placement guard before activity I/O and notices.
+    async with lifecycle:
+        new_subagent_id = new_id("sub")
         parent = _caller(context)
         parent_generation_id = context.session_generation_id
         if parent_generation_id is None:
