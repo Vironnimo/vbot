@@ -339,6 +339,9 @@ TASK_MODEL_SERVICES: tuple[ServiceDefinition, ...] = (
 )
 
 RPC_ONLY_FIELDS = {
+    "provider.custom_delete": {
+        "expected_revision": "Accessors can pin deletion to the definition the operator confirmed.",
+    },
     "provider.custom_save": {
         "api_key": "Provider credentials are configured through the operator credential surface.",
     },

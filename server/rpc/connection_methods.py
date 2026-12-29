@@ -229,8 +229,7 @@ async def _list_custom_providers(state: Any, params: JsonObject) -> JsonObject:
     return {"providers": await _CONNECTION_WORKERS.run(custom_provider_items, state.runtime)}
 
 
-async def _save_custom_provider(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("provider.custom_save"), "provider custom-save")
+def _expected_custom_provider_revision(params: JsonObject) -> str | None:
     expected_revision = params.get("expected_revision")
     if expected_revision is not None and (
         not isinstance(expected_revision, str) or not expected_revision
@@ -238,6 +237,12 @@ async def _save_custom_provider(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST, "params.expected_revision must be a non-empty string"
         )
+    return expected_revision
+
+
+async def _save_custom_provider(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(params, rpc_request_fields("provider.custom_save"), "provider custom-save")
+    expected_revision = _expected_custom_provider_revision(params)
     raw_provider = params.get("provider")
     if not isinstance(raw_provider, dict):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.provider must be an object")
@@ -354,6 +359,7 @@ async def _delete_custom_provider(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(
         params, rpc_request_fields("provider.custom_delete"), "provider custom-delete"
     )
+    expected_revision = _expected_custom_provider_revision(params)
     try:
         provider_id = normalize_custom_provider_id(_required_string(params, "provider_id"))
     except Exception as exc:
@@ -363,26 +369,34 @@ async def _delete_custom_provider(state: Any, params: JsonObject) -> JsonObject:
     # Only a delete that actually removed the persisted definition may resume
     # its cleanup. Record a completed credential change before live publication:
     # a retry must not delete a credential written after the first removal.
-    pending: dict[str, int | None] | None = getattr(state, "_pending_custom_provider_deletes", None)
+    pending: dict[str, tuple[str, int | None]] | None = getattr(
+        state, "_pending_custom_provider_deletes", None
+    )
     if pending is None:
         pending = state._pending_custom_provider_deletes = {}
+    # The original revision is already gone on retry. Resume its cleanup only
+    # while the id remains vacant, checked under the same Settings lock.
+    if provider_id in pending and expected_revision == pending[provider_id][0]:
+        expected_revision = "absent"
     try:
         removed = await _CONNECTION_WORKERS.run(
-            runtime.storage.delete_custom_provider_settings, provider_id
+            runtime.storage.delete_custom_provider_settings,
+            provider_id,
+            expected_revision=expected_revision,
         )
         if removed is not None:
-            pending[provider_id] = None
+            pending[provider_id] = (custom_provider_revision(removed), None)
         elif provider_id not in pending:
             raise RpcError(
                 RPC_ERROR_INVALID_REQUEST,
                 f"Custom Provider '{provider_id}' does not exist",
             )
-        credentials_removed = pending[provider_id]
+        revision, credentials_removed = pending[provider_id]
         if credentials_removed is None:
             credentials_removed = await _CONNECTION_WORKERS.run(
                 _remove_custom_provider_credentials, runtime, provider_id
             )
-            pending[provider_id] = credentials_removed
+            pending[provider_id] = (revision, credentials_removed)
         await runtime.reload_custom_providers_async()
         await runtime.reload_environment_credentials_async()
     except RpcError:

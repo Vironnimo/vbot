@@ -1,5 +1,6 @@
 <script>
   import { trackSettingsResponse } from '$lib/settingsResponseOrder.js';
+  import { isSettingsConflict } from '$lib/settingsSave.js';
   import {
     CLAUDE_CODE_CONNECTION,
     claudeCodeLoginNeeded,
@@ -95,6 +96,8 @@
   let customModalOpen = $state(false);
   let customModalProvider = $state(null);
   let deleteCustomCandidate = $state(null);
+  let deletingCustom = $state(false);
+  let deleteCustomError = $state('');
   let lastModelsRefreshToken = null;
   // Disclosure state: each provider is one collapsed row; connections,
   // accounts, and the local-context editor live in its sub. The sub stays in
@@ -404,22 +407,46 @@
     }
   }
 
-  async function confirmDeleteCustomProvider() {
-    if (!deleteCustomCandidate) {
-      return;
-    }
-    const providerId = deleteCustomCandidate.id;
-    try {
-      await deleteCustomProvider({ provider_id: providerId });
+  // The user confirmed one definition. A refresh can replace it under the
+  // same id or remove it while the confirmation is still open.
+  let deleteCandidateCurrent = $derived.by(() => {
+    if (!deleteCustomCandidate) return false;
+    const current = customProviderSettings(deleteCustomCandidate.id);
+    return current && current.revision === deleteCustomCandidate.revision;
+  });
+  $effect(() => {
+    if (!deletingCustom && deleteCustomCandidate && !deleteCandidateCurrent)
       deleteCustomCandidate = null;
-      onToast({
-        title: t('settings.providers.custom.deleted'),
-        variant: 'success',
+  });
+
+  async function confirmDeleteCustomProvider() {
+    if (deletingCustom || !deleteCandidateCurrent) return;
+    const providerId = deleteCustomCandidate.id;
+    deletingCustom = true;
+    deleteCustomError = '';
+    try {
+      await deleteCustomProvider({
+        provider_id: providerId,
+        expected_revision: deleteCustomCandidate.revision,
       });
-      await onRefreshProviderSettings();
     } catch (error) {
-      onError(`${t('settings.providers.custom.deleteError')} ${error.message}`);
+      if (isSettingsConflict(error)) {
+        deleteCustomCandidate = null;
+        pendingProviderRefresh = true;
+        onError(t('settings.providers.custom.deleteConflict'));
+        return;
+      }
+      deleteCustomError = `${t('settings.providers.custom.deleteError')} ${error.message}`;
+      return;
+    } finally {
+      deletingCustom = false;
     }
+    deleteCustomCandidate = null;
+    onToast({
+      title: t('settings.providers.custom.deleted'),
+      variant: 'success',
+    });
+    pendingProviderRefresh = true;
   }
 
   function openAddConnectionModal(provider) {
@@ -834,22 +861,27 @@
                   </code>
                 {/if}
                 {#if provider.custom === true}
+                  {@const custom = customProviderSettings(provider.id)}
                   <div
                     class="s-provider-inline-actions s-provider-endpoint__actions"
                   >
                     <Button
                       variant="secondary"
-                      onClick={() =>
-                        openCustomProviderModal(
-                          customProviderSettings(provider.id),
-                        )}
+                      disabled={!custom}
+                      onClick={() => openCustomProviderModal(custom)}
                     >
                       {t('common.edit')}
                     </Button>
                     <Button
                       variant="danger"
+                      disabled={!custom?.revision}
                       onClick={() => {
-                        deleteCustomCandidate = provider;
+                        deleteCustomError = '';
+                        deleteCustomCandidate = {
+                          id: custom.id,
+                          name: custom.name,
+                          revision: custom.revision,
+                        };
                       }}
                     >
                       {t('common.delete')}
@@ -923,6 +955,8 @@
       })}
       body={t('settings.providers.custom.deleteBody')}
       confirmLabel={t('common.delete')}
+      busy={deletingCustom}
+      error={deleteCustomError}
       onConfirm={confirmDeleteCustomProvider}
       onCancel={() => {
         deleteCustomCandidate = null;

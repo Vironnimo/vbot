@@ -976,6 +976,15 @@ async def test_custom_provider_crud_is_live_and_keeps_key_out_of_settings(
         current = listed["providers"][0]["revision"]
         assert current != saved["provider"]["revision"]
         await rpc_result(state, "provider.custom_save", provider=updated, expected_revision=current)
+        stale_delete = await rpc_error(
+            state,
+            "provider.custom_delete",
+            provider_id="local-ai",
+            expected_revision=saved["provider"]["revision"],
+        )
+        assert stale_delete["code"] == "settings_conflict"
+        assert runtime.storage.load_custom_providers_settings()["local-ai"]["name"] == "Renamed"
+        assert runtime.storage.load_environment()["VBOT_CUSTOM_LOCAL_AI_API_KEY"] == "secret"
 
         # The settings projection keeps configured, enabled and usable distinct: the
         # bundled keyless local Ollama Connection needs no key but is not yet added,
@@ -1012,15 +1021,18 @@ async def test_custom_provider_crud_is_live_and_keeps_key_out_of_settings(
 
         with monkeypatch.context() as interrupted:
             interrupted.setattr(runtime, "reload_custom_providers_async", unavailable)
-            assert (await rpc_error(state, "provider.custom_delete", provider_id="local-ai"))[
-                "code"
-            ] == "domain_error"
+            failed = await rpc_error(
+                state, "provider.custom_delete", provider_id="local-ai", expected_revision=current
+            )
+            assert failed["code"] == "domain_error"
         assert runtime.storage.load_custom_providers_settings() == {}
         assert providers.get("local-ai").custom
         assert secrets.entry_names(CREDENTIALS) == ()
         # Publication may resume after another credential write.
         secrets.set_entry(CREDENTIALS, "VBOT_CUSTOM_LOCAL_AI_API_KEY__NEXT", "new-secret")
-        deleted = await rpc_result(state, "provider.custom_delete", provider_id="local-ai")
+        deleted = await rpc_result(
+            state, "provider.custom_delete", provider_id="local-ai", expected_revision=current
+        )
 
         assert deleted == {"provider_id": "local-ai", "deleted": True, "credentials_removed": 2}
         assert resource_changes(state)[-1] == {"kind": "data_store"}

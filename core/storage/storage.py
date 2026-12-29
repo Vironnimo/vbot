@@ -619,13 +619,15 @@ class StorageManager:
             lambda settings: update_custom_provider(settings, normalized_id, update)
         )
 
-    def delete_custom_provider_settings(self, provider_id: str) -> dict[str, Any] | None:
-        """Delete one Custom Provider and its Connection override atomically."""
+    def delete_custom_provider_settings(
+        self, provider_id: str, *, expected_revision: str | None = None
+    ) -> dict[str, Any] | None:
+        """Check an optional revision and delete the Provider and override atomically."""
 
         normalized_id = normalize_custom_provider_id(provider_id)
 
         return self.update_settings(
-            lambda settings: delete_custom_provider(settings, normalized_id)
+            lambda settings: delete_custom_provider(settings, normalized_id, expected_revision)
         )
 
     def load_openrouter_routing_settings(self) -> dict[str, Any]:

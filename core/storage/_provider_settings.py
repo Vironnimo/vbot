@@ -14,6 +14,16 @@ from core.settings.normalizers import (
 from core.storage.errors import SettingsConflictError, StorageError
 
 
+def _check_custom_revision(
+    stored: Mapping[str, Any] | None, provider_id: str, expected_revision: str | None
+) -> None:
+    if expected_revision is None:
+        return
+    revision = "absent" if stored is None else custom_provider_revision(stored)
+    if revision != expected_revision:
+        raise SettingsConflictError((f"providers.custom.{provider_id}",))
+
+
 def save_custom_provider(
     settings: dict[str, Any],
     provider_id: str,
@@ -22,11 +32,7 @@ def save_custom_provider(
 ) -> dict[str, Any]:
     current = normalize_providers_settings(settings.get("providers"))
     custom = current["custom"]
-    if expected_revision is not None:
-        stored = custom.get(provider_id)
-        revision = "absent" if stored is None else custom_provider_revision(stored)
-        if revision != expected_revision:
-            raise SettingsConflictError((f"providers.custom.{provider_id}",))
+    _check_custom_revision(custom.get(provider_id), provider_id, expected_revision)
     custom[provider_id] = provider
     current["connections"].setdefault(f"{provider_id}:default", True)
     settings["providers"] = normalize_providers_settings(current)
@@ -49,8 +55,11 @@ def update_custom_provider(
     return dict(settings["providers"]["custom"][provider_id])
 
 
-def delete_custom_provider(settings: dict[str, Any], provider_id: str) -> dict[str, Any] | None:
+def delete_custom_provider(
+    settings: dict[str, Any], provider_id: str, expected_revision: str | None
+) -> dict[str, Any] | None:
     current = normalize_providers_settings(settings.get("providers"))
+    _check_custom_revision(current["custom"].get(provider_id), provider_id, expected_revision)
     removed = current["custom"].pop(provider_id, None)
     if removed is None:
         return None
