@@ -1108,6 +1108,11 @@ describe('SettingsView Channels', () => {
               homeserver: { type: 'string', title: 'Homeserver' },
               retries: { type: 'integer', title: 'Retries' },
               rate: { type: 'number', title: 'Rate' },
+              proxy: {
+                type: 'object',
+                required: ['host'],
+                properties: { host: { type: 'string', title: 'Proxy host' } },
+              },
             },
           },
         },
@@ -1150,10 +1155,29 @@ describe('SettingsView Channels', () => {
     setInputValue('#channel-id-input', 'second');
     openSimpleDropdown('channel-agent-select');
     selectSimpleOption('channel-agent-select', 'Assistant');
-    // Use the browser submission path, including native validity checks.
+    const json = document.querySelector(
+      '.s-channel-form .s-channel-settings > details > textarea',
+    );
+    const editJson = (text) => {
+      json.value = text;
+      json.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    };
+    json.closest('details').open = true;
+    json.focus();
+    editJson('{"rate":');
+    expect(document.querySelector('input[aria-label="Rate"]').disabled).toBe(
+      true,
+    );
+    editJson('{"rate":1.50}');
+    expect(json.value).toBe('{"rate":1.50}');
+    json.blur();
+    flushSync();
+    // Required fields of an omitted optional object must not block creation.
     document.querySelector('#channel-id-input').form.requestSubmit();
     await waitForCall('channel.create', { id: 'second', platform: 'matrix' });
     expect(callsTo('channel.create')[0][1]).not.toHaveProperty('token_env_var');
+    expect(callsTo('channel.create')[0][1].settings).toEqual({ rate: 1.5 });
   });
 
   it('keeps an unavailable platform selected while editing its retained disabled Channel', async () => {
@@ -1222,6 +1246,7 @@ describe('SettingsView Channels', () => {
     expect(document.querySelector('#channel-imap_host-input').disabled).toBe(
       true,
     );
+    expect(buttonByText('Cancel').disabled).toBe(true);
 
     await waitForCondition(() => buttonByAriaLabel('Edit channel mail'));
     expect(callsTo('channel.create')[0][1]).toMatchObject({

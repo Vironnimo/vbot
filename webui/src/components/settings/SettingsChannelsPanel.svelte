@@ -155,7 +155,11 @@
       >
         {#snippet createActions(guided)}
           <div class="s-channel-form-actions">
-            <Button variant="secondary" onClick={channels.cancelChannelForm}>
+            <Button
+              variant="secondary"
+              disabled={channels.channelBusy}
+              onClick={channels.cancelChannelForm}
+            >
               {t('common.cancel')}
             </Button>
             {#if guided}
