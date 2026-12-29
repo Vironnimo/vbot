@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
-from weakref import WeakKeyDictionary
 
 from core.extensions._service_exports import detached_json
 from core.extensions.notifications import Notify
@@ -40,10 +39,6 @@ PENDING_INPUTS_RESOURCE = "pending_inputs"
 _PENDING_INPUT_TIMEOUT_SECONDS = 5.0
 _PENDING_INPUT_FAILURES = LoggedConditions()
 _LOGGER = get_logger("extensions")
-# Different Extensions can publish from workers into the same ToolRegistry.
-# Serialize their read/validate/replace step, without coupling separate Runtimes.
-_CATALOG_LOCKS: WeakKeyDictionary[ToolRegistry, threading.RLock] = WeakKeyDictionary()
-_CATALOG_LOCKS_GUARD = threading.Lock()
 
 
 class ExtensionOperationError(ValueError):
@@ -379,8 +374,7 @@ class ExtensionOperations:
             return
         if self._closed or self._registry is not None:
             raise RuntimeError("Extension operation owner is already bound or retired")
-        with _CATALOG_LOCKS_GUARD:
-            self._catalog_lock = _CATALOG_LOCKS.setdefault(registry, self._catalog_lock)
+        self._catalog_lock = registry.publication_lock
         self._registry = registry
 
     def replace_tools(self, catalog: str, tools: Sequence[Mapping[str, Any]]) -> None:
@@ -446,6 +440,6 @@ class ExtensionOperations:
         with self._catalog_lock:
             self._close_admission()
             catalogs, self._catalogs = self._catalogs, {}
-            if self._registry is not None:
-                for tools in catalogs.values():
-                    self._registry.replace_owned_tools(tools, ())
+            if self._registry is not None and catalogs:
+                owned = [tool for tools in catalogs.values() for tool in tools]
+                self._registry.replace_owned_tools(owned, ())

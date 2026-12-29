@@ -1,10 +1,13 @@
 """Live Extension Tool catalogs and management operations."""
 
 import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from core.extensions.operations import ExtensionOperations
+from core.tools import _tool_catalog
 from core.tools.availability import ToolAccess, resolve_tool_access
 from core.tools.tools import ToolRegistry, tool_success
 
@@ -58,10 +61,46 @@ def test_catalog_replacement_is_atomic_and_owned_per_catalog():
     fresh = ExtensionOperations("example")
     fresh.bind(registry)
     fresh.replace_tools("server", [declaration("old")])
+    fresh.replace_tools("other", [declaration("companion")])
+    changes = []
+    registry.add_change_listener(
+        lambda: changes.append((fresh.tool_names, tuple(t.name for t in registry.list_tools())))
+    )
     registry.add_change_listener(fresh.retire)
     fresh.replace_tools("server", [declaration("replacement")])
+    assert changes == [
+        (("replacement", "companion"), ("builtin", "companion", "replacement")),
+        ((), ("builtin",)),
+    ]
     assert fresh.tool_names == ()
     assert registry.list_tools() == [builtin]
+
+
+def test_live_catalog_cannot_restore_another_extensions_disabled_tool(monkeypatch):
+    registry = ToolRegistry()
+    static = registry.register(**declaration("static"), extension="other")
+    operations = ExtensionOperations("example")
+    operations.bind(registry)
+    operations.replace_tools("server", [declaration("old")])
+    replacing = threading.Event()
+    disabling = threading.Event()
+    retire = _tool_catalog.retire_tool_readiness
+
+    def pause_after_snapshot(tool, replacement):
+        if tool.name == "old":
+            replacing.set()
+            assert disabling.wait(5)
+        retire(tool, replacement)
+
+    monkeypatch.setattr(_tool_catalog, "retire_tool_readiness", pause_after_snapshot)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        publication = worker.submit(operations.replace_tools, "server", [declaration("new")])
+        assert replacing.wait(5)
+        # Live disable removes static Tools directly through the registry.
+        disabling.set()
+        registry.replace_owned_tools([static], ())
+        publication.result()
+    assert [tool.name for tool in registry.list_tools()] == ["new"]
 
 
 def test_dynamic_hidden_catalog_tool_stays_registered_for_dispatch_ownership():
