@@ -348,13 +348,13 @@ class ProviderImageClient(ProviderTaskClient):
         )
 
     @override
-    async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:
+    def _observe_json_response_usage(self, payload: Any) -> Mapping[str, Any] | None:
         if self._provider.adapter == "google" or self._provider.id == "opencode-zen":
-            try:
-                payload = response.json()
-            except ValueError, UnicodeError:
-                return None
             return _image_usage(payload) if isinstance(payload, Mapping) else None
+        return super()._observe_json_response_usage(payload)
+
+    @override
+    async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:
         if self._connection.mode != CODEX_RESPONSES_MODE:
             return await super()._observe_response_usage(response)
         usage, failure = codex_response_usage(response.text)

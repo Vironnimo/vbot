@@ -25,6 +25,7 @@ from core.model_tasks.video_providers import (
 )
 from core.providers.errors import (
     NetworkError,
+    ProviderAuthError,
     ProviderContentRefusedError,
     ProviderError,
     ProviderOutcomeUnknownError,
@@ -779,6 +780,17 @@ async def test_google_video_collects_first_readable_clip_across_steps() -> None:
     assert recovered == result
     assert (result.index, result.data, result.media_type) == (3, MP4, "video/mp4")
     assert (create.call_count, poll.call_count) == (1, 2)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_unreadable_error_usage_preserves_google_video_auth_failure() -> None:
+    create = respx.post(GOOGLE_INTERACTIONS_URL).respond(403, content=b"[" * 20_000 + b"]" * 20_000)
+    observer = AsyncMock()
+    with pytest.raises(ProviderAuthError) as rejected:
+        await _google_video_client(usage_observer=observer).generate("A river", options={})
+    assert rejected.value.status_code == 403 and create.call_count == 1
+    assert observer.finish.await_args.kwargs["failure"] is rejected.value
 
 
 @pytest.mark.parametrize(

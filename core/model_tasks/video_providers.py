@@ -268,12 +268,8 @@ class ProviderVideoClient(ProviderTaskClient):
         )
 
     @override
-    async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:
-        try:
-            body = response.json()
-        except ValueError, UnicodeError:
-            return None
-        return self._video_usage(body) if isinstance(body, Mapping) else None
+    def _observe_json_response_usage(self, payload: Any) -> Mapping[str, Any] | None:
+        return self._video_usage(payload) if isinstance(payload, Mapping) else None
 
     def _video_usage(self, body: Mapping[str, Any]) -> Mapping[str, Any] | None:
         raw_usage = body.get("usage")

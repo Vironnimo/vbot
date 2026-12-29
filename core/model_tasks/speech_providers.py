@@ -262,13 +262,9 @@ class ProviderSpeechClient(ProviderTaskClient):
         return await self._synthesize_openai_compatible(text, options=options, on_audio=on_audio)
 
     @override
-    async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:
+    def _observe_json_response_usage(self, payload: Any) -> Mapping[str, Any] | None:
         if self._provider.adapter != "google":
-            return await super()._observe_response_usage(response)
-        try:
-            payload = response.json()
-        except ValueError, UnicodeError:
-            return None
+            return super()._observe_json_response_usage(payload)
         return _normalize_gemini_usage(
             payload.get("usageMetadata") if isinstance(payload, Mapping) else None
         )
