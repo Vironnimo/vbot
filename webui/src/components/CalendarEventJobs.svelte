@@ -75,26 +75,26 @@
     serverUnavailable = false,
     // Bumped when the Agents change, such as a new name.
     agentsRefreshToken = 0,
+    projectsRefreshToken = 0,
     subscribeAgentRenames = null,
     onChanged = () => {},
     onOpenSession = null,
   } = $props();
-  let options = $state([]);
-  // The target catalog the options show. An Agent change rereads only the
-  // Agents; reads are numbered, and a response older than the shown Agents is
-  // dropped, also when a newer read failed.
+  // Independent reads keep one roster change from superseding the other.
   let targetAgents = $state.raw([]);
-  let targetTeams = [];
+  let targetTeams = $state.raw([]);
+  let options = $derived(buildAgentTargetOptions(targetAgents, targetTeams));
   let agentsRequested = 0;
   let agentsShown = 0;
   let initialTargets;
-  let lastAgentsRefreshToken = null;
   let projects = $state.raw([]);
+  let projectError = $state('');
+  let agentError = $state('');
   // The job in the dialog: null while it is closed, without an id while it
   // is being added.
   let editor = $state(null);
   // Why the Agents could not be listed; shown with the list.
-  let catalogError = $state('');
+  let catalogError = $derived(agentError || projectError);
   // Why the job in the dialog could not be saved; shown in the dialog.
   let error = $state('');
   let busy = $state(false);
@@ -147,33 +147,38 @@
   let targetOptions = $derived(
     editor?.agent_id &&
       !options.some((option) => option.value === editor.agent_id)
-      ? [{ value: editor.agent_id, label: editor.agent_id }, ...options]
+      ? [
+          {
+            value: editor.agent_id,
+            label: t('calendar.jobs.unavailableAgent', {
+              agent: editor.agent_id,
+            }),
+            disabled: true,
+          },
+          ...options,
+        ]
       : options,
   );
   const directionOptions = eventDirectionOptions();
   const unitOptions = eventUnitOptions();
   const edgeOptions = eventEdgeOptions();
 
-  const targetCatalog = createAgentTargetCatalogLoader({
-    listAgents,
-    listProjects,
-  });
-  onMount(() => {
-    async function loadTargets() {
-      const agentsRequest = ++agentsRequested;
-      const catalog = await targetCatalog.load();
+  const targetCatalog = createAgentTargetCatalogLoader({ listProjects });
+  $effect(() => {
+    void projectsRefreshToken;
+    void targetCatalog.load().then((catalog) => {
       if (!catalog) return;
       projects = catalog.projects;
       targetTeams = catalog.projectTeams;
-      showTargets(agentsRequest, catalog.agents);
-      const failure = catalog.agentError ?? catalog.projectError;
-      catalogError = failure
-        ? (failure.message ?? String(failure))
+      projectError = catalog.projectError
+        ? (catalog.projectError.message ?? String(catalog.projectError))
         : catalog.failedProjects.length
           ? t('calendar.jobs.targetsPartial')
           : '';
-    }
-    initialTargets = loadTargets();
+    });
+  });
+
+  onMount(() => {
     const unsubscribe = subscribeAgentRenames?.((oldId, newId) => {
       baseline = renameCronAgent(editor, baseline, oldId, newId);
       pendingSave?.renameAgent(oldId, newId);
@@ -185,33 +190,23 @@
   });
 
   $effect(() => {
-    const token = agentsRefreshToken;
-    if (lastAgentsRefreshToken === null) {
-      lastAgentsRefreshToken = token;
-      return;
-    }
-    if (token === lastAgentsRefreshToken) return;
-    lastAgentsRefreshToken = token;
-    void reloadAgents();
+    void agentsRefreshToken;
+    const read = reloadAgents();
+    initialTargets ??= read;
   });
 
   async function reloadAgents() {
     const request = ++agentsRequested;
     try {
       const result = await listAgents();
-      showTargets(request, result?.agents);
-    } catch {
-      // The shown names stay until the next change.
+      if (request < agentsShown) return;
+      targetAgents = result?.agents ?? [];
+      agentError = '';
+    } catch (failure) {
+      if (request < agentsShown) return;
+      agentError = failure.message ?? String(failure);
     }
-  }
-
-  // Shows the target options with `agents` unless newer Agents are shown.
-  function showTargets(request, agents) {
-    if (request >= agentsShown) {
-      agentsShown = request;
-      targetAgents = agents;
-    }
-    options = buildAgentTargetOptions(targetAgents, targetTeams);
+    agentsShown = request;
   }
 
   function agentLabel(target) {

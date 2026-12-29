@@ -269,7 +269,9 @@ it('shows when each job of the event runs, for which Agent, and how it went', as
   flushSync();
   edit.click();
   await settle();
-  expect(triggerLabel('calendar-job-target')).toBe('other');
+  expect(triggerLabel('calendar-job-target')).toBe(
+    t('calendar.jobs.unavailableAgent', { agent: 'other' }),
+  );
   button(t('calendar.jobs.done')).click();
   await settle();
 
@@ -445,6 +447,46 @@ it('edits the Agent, Session and timing of a job from the choice fields', async 
     session_id: null,
     working_project_id: 'work',
   });
+});
+
+it('updates Team choices without replacing the target or prompt of an open job', async () => {
+  const project = (agent_id) => ({
+    project_id: 'work',
+    scan: { team: [{ agent_id }] },
+  });
+  const projects = [project('writer')];
+  rpcMock.mockImplementation(catalogRpc({ projects }));
+  const props = reactiveProps({
+    eventId: 'event1',
+    occurrence: OCCURRENCE,
+    projectsRefreshToken: 0,
+  });
+  component = mount(CalendarEventJobs, { target: document.body, props });
+  await settle();
+  button(t('calendar.jobs.add')).click();
+  await settle();
+  const target = 'calendar-job-target';
+  expect(optionLabels(target)).toEqual(['Main', 'writer@work']);
+  change('calendar-job-prompt', 'Keep this draft');
+  projects[0] = project('editor');
+  props.projectsRefreshToken++;
+  await settle();
+  expect(optionLabels(target)).toEqual(['Main', 'editor@work']);
+  choose(target, 'editor@work');
+  projects[0] = project('writer');
+  props.projectsRefreshToken++;
+  await settle();
+  expect(triggerLabel(target)).toBe(
+    t('calendar.jobs.unavailableAgent', { agent: 'editor@work' }),
+  );
+  expect(
+    openChoices(target).find(
+      (option) => option.getAttribute('aria-selected') === 'true',
+    ).disabled,
+  ).toBe(true);
+  expect(document.getElementById('calendar-job-prompt').value).toBe(
+    'Keep this draft',
+  );
 });
 
 it('keeps the original Identity on a rejected Workspace edit until the replacement is selected', async () => {

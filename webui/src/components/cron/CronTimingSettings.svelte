@@ -1,6 +1,7 @@
 <script>
   import { getCalendarWindow } from '$lib/api.js';
   import Banner from '../ui/Banner.svelte';
+  import Button from '../ui/Button.svelte';
   import { t } from '$lib/i18n.js';
   import {
     EVENT_TIME_UNIT_MINUTES,
@@ -61,8 +62,11 @@
   }
   let events = $state([]);
   let eventError = $state('');
+  let eventsIncomplete = $state(false);
+  let eventRetry = $state(0);
   $effect(() => {
     if (!editor.isEventSchedule) return;
+    void eventRetry;
     let active = true;
     eventError = '';
     // The response includes every event definition even for a short occurrence window.
@@ -72,7 +76,9 @@
       to: new Date(now + 60000).toISOString(),
     })
       .then((result) => {
-        if (active) events = result.events ?? [];
+        if (!active) return;
+        events = result.events ?? [];
+        eventsIncomplete = result.calendar_incomplete_reason === 'storage';
       })
       .catch((error) => {
         if (active) eventError = error.message;
@@ -214,9 +220,16 @@
                     events.find((event) => event.id === event_id)?.title ?? '',
                 })}
             />
-            {#if eventError}<Banner variant="error">{eventError}</Banner>{/if}
           </div>
         </div>
+        {#if eventError || eventsIncomplete}
+          <Banner variant={eventError ? 'error' : 'warn'} role="status">
+            {eventError || t('cron.form.eventsIncomplete')}
+            <Button variant="secondary" onClick={() => eventRetry++}>
+              {t('common.retry')}
+            </Button>
+          </Banner>
+        {/if}
         <div class="s-row">
           <div class="s-row-info">
             <label class="s-row-label" for="cron-job-event-direction">
