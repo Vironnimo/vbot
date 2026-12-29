@@ -52,7 +52,7 @@ MiniMax owns three Connections behind one Adapter: global and China API/Token Pl
 The MiniMax usage fetcher in `core/providers/usage.py` delegates parsing to `core/providers/_usage_parsers.py` (`providers/usage.md`).
 
 - `GET <connection.base_url>/token_plan/remains` on `minimax:api-key`, with `Authorization: Bearer <api key>`.
-- From `model_remains[]`, take both counters from the first entry with a positive total, `0 <= remaining <= total` and a `model_name` starting with `minimax-m` (case-insensitive). The percentage used is `100 * (total - remaining) / total`. Use that entry for the interval label and reset time too.
+- From `model_remains[]`, take both counters, duration and reset from each entry with a positive total, `0 <= remaining <= total` and a `model_name` starting with `minimax-m` (case-insensitive). The percentage used is `100 * (total - remaining) / total`. Identical windows appear once. When readings differ, label each by Model in name order without summing quotas. Conflicting rows for the same Model are unsupported.
 - A body that is not a usable `model_remains` list, or has no qualifying chat model, produces snapshot error "Unsupported response shape", never a crash.
 - The parser treats `current_interval_usage` as a remaining count when `current_interval_remain_count` is absent. This interpretation is tested locally but unverified against live responses (`_MINIMAX_REMAINING_KEYS` in `_usage_types.py`, `tests/core/providers/test_usage.py`).
 

@@ -205,7 +205,7 @@ _OPENROUTER_CREDITS = UsageCredits(enabled=True, balance=37.5, unit="USD")
             ),
             id="ollama-cloud",
         ),
-        # Picks the first MiniMax-M entry with both counters: (1000 - 250) / 1000.
+        # Only one MiniMax-M entry has both counters: (1000 - 250) / 1000.
         pytest.param(
             "minimax",
             [
@@ -300,6 +300,22 @@ async def test_report_fetches_and_normalizes_each_supported_connection(
 
     assert report.providers == [expected]
     assert transport.calls == expected_calls
+
+
+@pytest.mark.asyncio
+async def test_minimax_distinct_readings_follow_the_model_across_reordered_reports() -> None:
+    base = {"current_interval_minutes": 300, "total": 100}
+    first = {**base, "model_name": "MiniMax-M2", "remaining": 80}
+    second = {**base, "model_name": "MiniMax-M2.7", "remaining": 0}
+    for rows in ([first, second], [second, first]):
+        response = FakeResponse(payload={"model_remains": rows})
+        [snapshot] = (
+            await _report(FakeTransport({"/token_plan/remains": response}), "minimax")
+        ).providers
+        assert [(window.label, window.used_percent) for window in snapshot.windows] == [
+            ("MiniMax-M2 (5h)", 20.0),
+            ("MiniMax-M2.7 (5h)", 100.0),
+        ]
 
 
 def _openrouter_key(**changes: Any) -> dict[str, FakeResponse]:
