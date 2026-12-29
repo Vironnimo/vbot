@@ -330,8 +330,16 @@ def make_new_only_dispatcher() -> SimpleNamespace:
     return dispatcher
 
 
+_COMPLETED_RUN_IDS = count()
+
+
 def make_completed_run(*, output_text: str, session_id: str = SESSION_ID) -> Run:
-    run = Run(run_id="run-completed", agent_id="assistant", session_id=session_id)
+    # Distinct turns can both be owed before the first send is claimed.
+    run = Run(
+        run_id=f"run-completed-{next(_COMPLETED_RUN_IDS)}",
+        agent_id="assistant",
+        session_id=session_id,
+    )
     run.emit(ASSISTANT_OUTPUT_EVENT, {"message": {"content": output_text}})
     run.mark_completed("ok")
     return run

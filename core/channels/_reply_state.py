@@ -185,7 +185,8 @@ class _ReplyState:
                 "AND (retry_at IS NULL OR created_at >= ?) AND conversation_account IS "
                 "(SELECT conversation_account FROM channels WHERE channel_id = ?) "
                 "RETURNING run_id, platform_target, thread_id, conversation_account, "
-                "recovery_bot_id, recovery_token_env_var",
+                "recovery_bot_id, recovery_token_env_var, agent_id, session_id, "
+                "origin_generation_id, origin_agent_identity",
                 (sending_at, normalized_id, reply_id, cutoff, normalized_id),
             ).fetchone()
             if claimed is not None:
@@ -197,7 +198,8 @@ class _ReplyState:
                         "WHERE channel_id = ? AND reply_id != ? AND sending_at IS NULL "
                         "AND run_id = ? AND platform_target = ? AND thread_id IS ? "
                         "AND conversation_account IS ? AND recovery_bot_id IS ? "
-                        "AND recovery_token_env_var IS ?",
+                        "AND recovery_token_env_var IS ? AND agent_id = ? AND session_id = ? "
+                        "AND origin_generation_id IS ? AND origin_agent_identity IS ?",
                         (normalized_id, reply_id, *claimed),
                     )
                 return True, False

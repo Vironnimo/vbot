@@ -903,6 +903,24 @@ async def test_owed_run_reply_recovers_origin_generation_and_bot(store: ChannelS
     assert store.take_pending_replies("tg", "current") == ([reply], 0)
     assert await store.owed_run_reply_route("tg", reply.id) == origin
 
+    # Reusing an id at another address or in a replacement Session must
+    # never merge those answers with a live relay of the original Run.
+    others = {
+        "agent": replace(origin, agent_id="other"),
+        "identity": replace(origin, agent_identity="new"),
+        "session": replace(origin, session_id="other"),
+        "generation": replace(origin, generation_id="new"),
+        "legacy": replace(origin, generation_id=None),
+    }
+    for key, route in others.items():
+        store.owe_reply("tg", replace(reply, id=key, route=route))
+    store.owe_reply("tg", replace(reply, id="live", owner="current"))
+    assert store.claim_reply("tg", "live")
+    store.settle_reply("tg", "live")
+    pending, dropped = store.take_pending_replies("tg", "next")
+    assert not dropped
+    assert {item.id: item.route for item in pending} == others
+
 
 @pytest.mark.asyncio
 async def test_receipts_keep_a_fifo_window_per_channel(
