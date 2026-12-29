@@ -22,7 +22,11 @@ def _display_search_parts(arguments: JsonObject) -> tuple[ToolDisplayPart, ...]:
 
 
 _HIT_KINDS = {"user": "User", "assistant": "Assistant"}
-_CONTENT_KINDS = {"conversation_excerpt": "Conversation", "compaction_summary": "Summary"}
+_CONTENT_KINDS = {
+    "conversation_excerpt": "Conversation",
+    "compaction_summary": "Summary",
+    "assistant_interim": "Assistant (interim)",
+}
 
 
 def _session_search_details(arguments: JsonObject, result: JsonObject | None) -> list[JsonObject]:

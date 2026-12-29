@@ -49,9 +49,19 @@ async def test_hit_includes_question_and_final_answer_without_loading_history(
         tool_call_id="call", name="bash", content="private machine output" * 10000
     )
     answer = ChatMessage.assistant(
-        model="test", content="Explanation. " * 85 + "Correction: keep thirty days."
+        model="test", content="Explanation. " * 85 + "Correction: keep thirty days.", tool_calls=[]
     )
-    session.append_many([question, interim, tool, answer])
+    session.append_many(
+        [
+            question,
+            interim,
+            tool,
+            answer,
+            ChatMessage.assistant(model="test", content="Reconsidering", phase="commentary"),
+            ChatMessage.assistant(model="test", content="Draft", interrupted=True),
+            ChatMessage.assistant(model="test", content="  \n\u00a0"),
+        ]
+    )
     # Earlier imports persisted foreign activity as searchable Assistant text.
     imported_output = ExternalEntry(
         "tool", "Retention shell output", answer.timestamp, {}, "tool_activity"
@@ -62,7 +72,15 @@ async def test_hit_includes_question_and_final_answer_without_loading_history(
     if inherited:
         session = await sessions.fork(session.address, target_project_id="p1")
     unanswered = ChatMessage.user("Unrelated question")
-    session.append_many([unanswered, replace(imported_output, id="last-output")])
+    session.append_many(
+        [
+            unanswered,
+            replace(imported_output, id="last-output"),
+            ChatMessage.assistant(
+                model="test", content="Checking", tool_calls=[ToolCall(id="other", name="read")]
+            ),
+        ]
+    )
     sessions.create("coder", session_id="target").append(ChatMessage.user("Retention wrong scope"))
 
     def reject_load(*_args: object) -> None:
@@ -90,6 +108,7 @@ async def test_hit_includes_question_and_final_answer_without_loading_history(
 
     hit = data["items"][0]
     assert [item["message_id"] for item in data["items"]] == [interim.id]
+    assert hit["content_kind"] == "assistant_interim"
     assert [(item["message_id"], item["context"]) for item in open_turn["items"]] == [
         (unanswered.id, [])
     ]

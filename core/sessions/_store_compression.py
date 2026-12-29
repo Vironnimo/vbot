@@ -106,6 +106,10 @@ def register_session_text(connection: sqlite3.Connection) -> None:
         # points, so taking a substring of the UTF-8 bytes would split characters.
         return None if text is None else text[offset : offset + width]
 
+    def session_has_text(text: str | None) -> bool:
+        return bool(text and not text.isspace())
+
+    connection.create_function("session_has_text", 1, session_has_text, deterministic=True)
     connection.create_function("session_slice", 3, session_slice, deterministic=True)
     connection.create_function("session_text", 2, session_text, deterministic=True)
     connection.create_function("session_text", 3, session_text, deterministic=True)

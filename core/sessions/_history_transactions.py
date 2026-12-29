@@ -6,7 +6,7 @@ import builtins
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from core.chat.errors import ChatSessionError
 from core.sessions import (
@@ -483,7 +483,7 @@ class _HistoryTransactions(_StoreTransactions):
         *,
         expected_generation_id: str | None = None,
         message_index: int | None = None,
-        include_source: bool = False,
+        include_source: bool | Literal["status"] = False,
         full_text_bytes: int | None = None,
     ) -> builtins.list[JsonObject]:
         """Return bounded conversation text beside a search anchor."""

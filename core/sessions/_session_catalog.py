@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable, Sequence
+from typing import Literal
 
 from core.sessions._metadata import _validate_session_id
 from core.sessions._search_request import SessionSearchRequest
@@ -359,7 +360,7 @@ class _SessionCatalog:
         *,
         expected_generation_id: str | None = None,
         message_index: int | None = None,
-        include_source: bool = False,
+        include_source: bool | Literal["status"] = False,
         full_text_bytes: int | None = None,
     ) -> builtins.list[JsonObject]:
         """Return the bounded question/final-answer context for a past Message.
