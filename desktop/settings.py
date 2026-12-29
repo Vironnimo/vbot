@@ -43,6 +43,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import math
 import os
 import tempfile
 import threading
@@ -154,6 +155,12 @@ def _read_settings_unlocked(resolved_path: Path, *, for_update: bool = True) -> 
     def signature(status: os.stat_result) -> tuple[int, ...]:
         return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns
 
+    def finite_float(token: str) -> float:
+        number = float(token)
+        if not math.isfinite(number):
+            raise ValueError("Desktop settings require finite JSON numbers")
+        return number
+
     # A cached read contains only the last value for each key.
     cached = None if for_update else _SETTINGS_CACHE.get(resolved_path)
     for attempt in range(_IO_RETRY_ATTEMPTS):
@@ -163,10 +170,20 @@ def _read_settings_unlocked(resolved_path: Path, *, for_update: bool = True) -> 
                 opened = signature(os.fstat(stream.fileno()))
                 if cached and cached[0] == opened:
                     return copy.deepcopy(cached[1])
-                data = json.load(stream, object_pairs_hook=unique_fields if for_update else None)
-                stable = opened == signature(os.fstat(stream.fileno()))
+                data: dict[str, Any] = json.load(
+                    stream,
+                    object_pairs_hook=unique_fields if for_update else None,
+                    parse_constant=finite_float,
+                    parse_float=finite_float,
+                )
+                if not isinstance(data, dict):
+                    raise ValueError("Desktop settings must be a JSON object")
+                # Copying nested containers can exhaust the recursion limit
+                # even when the JSON decoder could parse the document.
+                if opened == signature(os.fstat(stream.fileno())):
+                    _SETTINGS_CACHE[resolved_path] = (opened, copy.deepcopy(data))
         except RecursionError as error:
-            raise ValueError("Desktop settings exceed the JSON decoder's nesting limit") from error
+            raise ValueError("Desktop settings exceed the nesting limit") from error
         except PermissionError:
             if attempt < _IO_RETRY_ATTEMPTS - 1:
                 time.sleep(_IO_RETRY_BASE_DELAY_SECONDS * (attempt + 1))
@@ -182,17 +199,13 @@ def _read_settings_unlocked(resolved_path: Path, *, for_update: bool = True) -> 
             raise
         else:
             break
-    if not isinstance(data, dict):
-        raise ValueError("Desktop settings must be a JSON object")
-    if stable:
-        _SETTINGS_CACHE[resolved_path] = (opened, copy.deepcopy(data))
     return data
 
 
 def _write_settings_unlocked(settings: dict[str, Any], resolved_path: Path) -> None:
     """Write a resolved settings path while its caller owns the file lock."""
 
-    payload = json.dumps(settings, indent=2, sort_keys=True) + "\n"
+    payload = json.dumps(settings, indent=2, sort_keys=True, allow_nan=False) + "\n"
 
     for attempt in range(_IO_RETRY_ATTEMPTS):
         try:

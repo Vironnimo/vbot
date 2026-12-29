@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
@@ -211,6 +212,16 @@ def test_window_save_preserves_a_dangling_settings_link(tmp_path: Path) -> None:
         (b'{"label": "\xff"}', {}),
         (b"[]", {}),
         (b"null", {}),
+        (b'{"x":NaN}', {}),
+        (b'{"x":1e1000}', {}),
+        pytest.param(
+            b'{"x":'
+            + b"[" * (sys.getrecursionlimit() * 3 // 4)
+            + b"]" * (sys.getrecursionlimit() * 3 // 4)
+            + b"}",
+            {},
+            id="too-deep-to-copy",
+        ),
         (rb'{"other":[{"x":1,"\u0078":2}]}', {"other": [{"x": 2}]}),
     ],
 )
@@ -505,8 +516,12 @@ def _edit_then_raise(section: dict[str, object]) -> dict[str, object]:
 
 @pytest.mark.parametrize(
     ("mutate", "error_type"),
-    [(_edit_then_raise, ValueError), (lambda _section: ["enabled"], TypeError)],
-    ids=["mutation-raises", "non-object-result"],
+    [
+        (_edit_then_raise, ValueError),
+        (lambda _section: ["enabled"], TypeError),
+        (lambda _section: {"level": float("inf")}, ValueError),
+    ],
+    ids=["mutation-raises", "non-object-result", "non-finite-number"],
 )
 def test_update_section_writes_nothing_for_a_failed_mutation(
     tmp_path: Path, mutate: Callable[[dict[str, object]], Any], error_type: type[Exception]
