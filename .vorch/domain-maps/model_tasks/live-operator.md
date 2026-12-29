@@ -50,8 +50,10 @@ Reasons for the Tool-level texts of `core/tools/live.py` and the recovery instru
 |---|---|
 | `Work with the Agent in the current Session` | The relay needs to know that a call already has a Chat and can change that selection. |
 | `ask sends a task` | A user's answer or a question for the Agent can also be valid Chat input. |
-| `steer corrects work in progress.` | A correction sent as ordinary work could arrive too late. |
-| `queue adds a separate task` | An idle Agent can start the task at once, so Queue placement cannot schedule work for a future time. |
+| `steer sends a correction.` | A change to the task is distinct from a question for the Agent. |
+| `Both steer ongoing work.` | A spoken follow-up or answer needs to reach the active Run just as a correction does. |
+| `Use queue only when the user explicitly wants` | A busy Agent alone is no reason to defer the message to another Run. |
+| `It starts now if idle.` | Queue placement cannot schedule work for a future time. |
 | `status reads progress` | A progress check should read the Session without starting or steering work. |
 | `stop cancels current work` | An interruption of speech alone gives no authority to cancel a Run. |
 | `switch changes the Session` | The selected destination persists for later calls. |
@@ -109,7 +111,7 @@ Reasons for the Tool-level texts of `core/tools/live.py` and the recovery instru
 
 ## Bound Chat delivery
 
-`server/live/_work_delivery.py` rechecks the pinned Session and submits only the supplied user message through `chat.stream` with `input_origin: live_voice` and the expected generation. Chat uses ordinary human input admission, including literal Slash Command handling and the Agent's Permission Rules. A correction selects Queue steering at admission (`chat/run-execution.md` -> User steering). Hangup leaves accepted work with Chat. An explicit stop uses `chat.cancel` only if the Run captured before request interpretation is still active in the bound Session. Coverage lives in `tests/server/live/test_work_delivery.py`.
+`server/live/_work_delivery.py` rechecks the pinned Session and submits only the supplied user message through `chat.stream` with `input_origin: live_voice` and the expected generation. Chat uses ordinary human input admission, including literal Slash Command handling and the Agent's Permission Rules. On both native handoffs and relay calls, `ask` and `steer` select steering at admission (`chat/run-execution.md` -> User steering). Only `queue` requests ordinary Queue order. All three start a Run when idle. Hangup leaves accepted work with Chat. An explicit stop uses `chat.cancel` only if the Run captured before request interpretation is still active in the bound Session. Coverage lives in `tests/server/live/test_work_delivery.py`.
 
 | Model-facing result | Reason |
 | --- | --- |
@@ -121,7 +123,8 @@ Reasons for the Tool-level texts of `core/tools/live.py` and the recovery instru
 | `Send a nonempty message of at most` | Blank or oversized input cannot be sent intact. |
 | `That Run ended before it could be stopped.` | Completion can win the race against cancellation. A later Run must be left alone. |
 | `Chat accepted the message and started a Run.` / `Queued the message for a later Run.` | Confirm only the disposition that Chat returned. Neither implies that work finished. |
-| `Queued for steering. It can start a new Run if the current Run ends first.` | A selected correction reaches the next eligible Model request, which may belong to a successor Run. |
+| `Selected for steering at the next Model request.` | A Steer waits briefly in the Queue. It is distinct from work deferred for a later Run and does not interrupt the current Model request. |
+| `If this Run ends first, a new Run can take the message.` | Selection does not guarantee that the active Run can still receive the message. |
 | `Stopped the active Run. Queued work can still start.` | Stopping one Run leaves the Queue intact. |
 | `No Run was active when stop was requested.` / `That Run is no longer active in this chat. Nothing was stopped.` | An idle Session may start work while the request is being interpreted, or a successor may take over. Neither can be cancelled by the earlier stop. |
 | `Delivery is unconfirmed. Check the chat and do not resend.` / `The stop is unconfirmed. Check the chat before acting again.` | A lost receipt may follow acceptance. Repeating the message can duplicate work and repeating a stop can cancel a successor. |

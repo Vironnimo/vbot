@@ -264,7 +264,7 @@ class WorkConversation:
             )
         if intent.action in ("ask", "steer", "queue"):
             return await submit_work(
-                self._runtime, target, intent.text, steer=intent.action == "steer", rpc=self._rpc
+                self._runtime, target, intent.text, steer=intent.action != "queue", rpc=self._rpc
             )
         raise LiveToolError("unknown_action", "Nothing was done. Choose a listed action.")
 

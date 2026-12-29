@@ -11,7 +11,9 @@ import pytest
 
 from core.model_tasks._live_wire import LIVE_TOOL_WITHDRAWAL
 from core.runs import RunStatus
+from core.secrets.agent_secrets import EMPTY_MASKER
 from server.live._context import RpcInvoker
+from server.live._conversation import WorkConversation
 from server.live._work_delivery import WorkDeliveryError, active_work_id, stop_work, submit_work
 from server.live._work_target import resolve_work_target
 from server.rpc.dispatcher import dispatch_method
@@ -35,7 +37,7 @@ def _rpc(state: SimpleNamespace) -> RpcInvoker:
     return dispatch
 
 
-async def test_ordinary_tasks_and_corrections_keep_their_admission_and_history(
+async def test_only_explicitly_deferred_voice_messages_wait_for_a_later_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
@@ -43,25 +45,42 @@ async def test_ordinary_tasks_and_corrections_keep_their_admission_and_history(
     state = make_state(tmp_path, adapter)
     runtime, rpc = state.runtime, _rpc(state)
     target = await resolve_work_target(state, agent_id="coder")
+    call = WorkConversation(state, rpc, target, active=lambda: True, report=lambda _: None)
+
+    async def send(action: str, text: str) -> None:
+        result = await call.handle(
+            {"action": action, "text": text},
+            request=None,
+            recent="",
+            expected_run_id=call.active_run_id(),
+            masker=EMPTY_MASKER,
+        )
+        assert result and result["ok"]
+
     try:
-        await submit_work(runtime, target, "/new", steer=False, rpc=rpc)
+        await send("ask", "/new")
         await adapter.request_started.wait()
         (run,) = state.chat_runs.active_runs()
-        await submit_work(runtime, target, "Another task", steer=False, rpc=rpc)
-        await submit_work(runtime, target, "Use Linux", steer=True, rpc=rpc)
-        later, correction = state.chat_runs.list_queued("coder", target.session_id, project_id=None)
-        assert not later.steering and correction.steering
+        await send("queue", "Another task")
+        await send("ask", "Include the tests")
+        await send("steer", "Use Linux")
+        later, followup, correction = state.chat_runs.list_queued(
+            "coder", target.session_id, project_id=None
+        )
+        assert not later.steering and followup.steering and correction.steering
         receipts = await runtime.chat_sessions.queued_accessor_inputs_async()
-        assert [record.payload["steering"] for record in receipts] == [False, True]
+        assert [record.payload["steering"] for record in receipts] == [False, True, True]
         assert runtime.agents.get("coder").current_session_id == ""
         adapter.release.set()
         await run.wait()
+        assert (await followup.future) is run
         assert (await correction.future) is run
         successor = await later.future
         await successor.wait()
         history = runtime.chat_sessions.get(target.address).load_active()
         assert [(m.content, m.input_origin, m.run_id) for m in history if m.role == "user"] == [
             ("/new", "live_voice", run.id),
+            ("Include the tests", "live_voice", run.id),
             ("Use Linux", "live_voice", run.id),
             ("Another task", "live_voice", successor.id),
         ]
