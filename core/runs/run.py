@@ -319,6 +319,19 @@ class Run(_RunEvents):
         run._settle()
         return run
 
+    @property
+    def session_generation_id(self) -> str | None:
+        """Identify this Run's Session without looking up a possibly reused address.
+
+        Admission can omit its generation precondition. A successful terminal
+        commit then supplies the generation in the retained terminal event.
+        """
+        if self.expected_session_generation_id is not None or self.status == RunStatus.RUNNING:
+            return self.expected_session_generation_id
+        ending = self.events
+        generation = ending[-1].payload.get("history_generation_id") if ending else None
+        return generation if isinstance(generation, str) else None
+
     def capture_continuation_source(self) -> RunContinuationSource:
         """Keep this Session's continuation settings beyond completed-Run retention."""
         return RunContinuationSource(

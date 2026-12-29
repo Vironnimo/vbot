@@ -22,7 +22,7 @@ It stops the root Run while retaining the root Queue and leaving that Run's answ
 
 Cancellation during a cleanup step also propagates after the remaining steps, even when a resource already failed. The first resource error is chained to the cancellation.
 
-Tree stopping also silences descendant Runs that already ended but have not submitted their answers. Final answer submission shares the admission lock with Queue withdrawal and cancellation signals. A failed withdrawal leaves continuing Runs free to deliver their answers. Cleanup retires each silenced Run's pending answer so restart recovery cannot deliver it. For Runs admitted without a generation check, the captured link supplies the Session generation. Failure to discard one answer does not skip the others.
+Tree stopping also silences descendant Runs that already ended but have not submitted their answers. Final answer submission shares the admission lock with Queue withdrawal and cancellation signals. A failed withdrawal leaves continuing Runs free to deliver their answers. Cleanup retires each silenced Run's pending answer so restart recovery cannot deliver it. The live link must match the Run's generation (`subagents/forwarding.md`), supplying it only when the Run's generation is unknown. Failure to discard one answer does not skip the others.
 
 Held completion wakes in every stopped Session are suppressed synchronously with the cancellation signals. This includes pending follow-up admission. Cleanup settles outside the tree lock and the results remain as non-waking notes (`automation/completion-delivery.md` -> Pending wakes). The stopped count includes newly silenced terminal forwarding and suppressed completion wakes. Only Runs with a live forwarding watcher retain a silence signal.
 

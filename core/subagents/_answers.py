@@ -79,7 +79,7 @@ async def _turn_outcome(
         )
 
     session = await runtime.chat_sessions.get_async(_run_address(run))
-    expected = generation_id or run.expected_session_generation_id
+    expected = generation_id or run.session_generation_id
     if expected is not None and expected != session.generation_id:
         return None
     messages = await session.load_run_messages_async(run.id)

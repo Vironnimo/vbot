@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -25,7 +25,12 @@ from core.runs.run import FORWARDED_RUN_KINDS
 from core.sessions import SessionAddress
 from core.sessions.errors import SessionNotFoundError
 from core.subagents._activity_files import SubAgentActivities
-from core.subagents._answers import _parent_answers, _run_address, _single_line, _turn_outcome
+from core.subagents._answers import (
+    _parent_answers,
+    _run_address,
+    _single_line,
+    _turn_outcome,
+)
 from core.subagents._constants import (
     FACTS_ACTIVE_TURN,
     FACTS_NO_SIBLINGS_PENDING_TEXT,
@@ -106,9 +111,24 @@ class SubAgentForwarding:
         """Return the Runs currently followed for forwarding."""
         return [run for run, _task in self._followed.values()]
 
-    def pending(self, address: SessionAddress) -> bool:
+    def pending(self, address: SessionAddress, *, generation_id: str | None = None) -> bool:
         """Whether the Session has followed work not yet handed to delivery."""
-        return bool(self._pending_runs(address))
+        return any(
+            generation_id is None or run.session_generation_id in (None, generation_id)
+            for run in self._pending_runs(address)
+        )
+
+    def pending_in(self, links: Sequence[SubAgentLink]) -> list[tuple[Run, SubAgentLink]]:
+        """Match outstanding answers to the live generations in a tree snapshot."""
+        by_address = {link.session: link for link in links}
+        return [
+            (run, link)
+            for run_id, (run, task) in self._followed.items()
+            if run_id not in self._silenced
+            and not task.done()
+            and (link := by_address.get(_run_address(run))) is not None
+            and run.session_generation_id in (None, link.generation_id)
+        ]
 
     def _pending_runs(self, address: SessionAddress) -> list[Run]:
         return [
@@ -130,7 +150,7 @@ class SubAgentForwarding:
                     directed = await _turn_outcome(self._runtime, run) is not None
                 else:
                     session = await self._runtime.chat_sessions.get_async(address)
-                    if run.expected_session_generation_id not in (None, session.generation_id):
+                    if run.session_generation_id not in (None, session.generation_id):
                         continue
                     messages = await session.load_run_messages_async(run.id)
                     directed = bool(_parent_answers(messages))
@@ -258,7 +278,7 @@ class SubAgentForwarding:
         sessions = self._runtime.chat_sessions
         address = _run_address(run)
         link = await self._read_link(address)
-        if link is None or run.expected_session_generation_id not in (None, link.generation_id):
+        if link is None or run.session_generation_id not in (None, link.generation_id):
             return
         generation_id = link.generation_id
         if recovered is not None and recovered.parent_generation_id != link.parent_generation_id:
@@ -300,24 +320,7 @@ class SubAgentForwarding:
                 )
             return
         outcome, continuation, answer, answer_ids = result
-        current = await self._read_link(address)
-        if (
-            current is None
-            or current.generation_id != generation_id
-            or current.id != link.id
-            or run.id in self._silenced
-        ):
-            return
-        link = current
-        if not await _read_for_forwarding(
-            address, "Parent", lambda: sessions.run_async(sessions.exists, link.parent)
-        ):
-            _LOGGER.info(
-                "Sub-Agent answer dropped: its Parent Session no longer exists "
-                "(subagent=%s run=%s)",
-                link.id,
-                run.id,
-            )
+        if run.id in self._silenced:
             return
         siblings: list[SubAgentLink] = []
         with self._optional_fact(address, "siblings"):
@@ -325,12 +328,26 @@ class SubAgentForwarding:
         child_links: list[SubAgentLink] = []
         with self._optional_fact(address, "children"):
             child_links = await sessions.run_async(children, sessions, address, strict=True)
-        parent = link.parent
-        # A tree stop decides whether to silence this answer after withdrawing
-        # queued inputs. If withdrawal fails, the running child still owes it.
-        async with self._admission_lock:
-            if run.id in self._silenced:
+        # Reading the activity facts can outlast a Session replacement. Keep
+        # the checked link stable through submission, but retry only the reads.
+        async with AsyncExitStack() as locks:
+            current = await _read_for_forwarding(
+                address,
+                "metadata",
+                lambda: locks.enter_async_context(self._submission_link(address, run.id)),
+            )
+            if (
+                current is None
+                or current.generation_id != generation_id
+                or current.id != link.id
+                or current.parent_generation_id != link.parent_generation_id
+                or run.id in self._silenced
+            ):
                 return
+            if current.parent != link.parent:
+                siblings = []
+            link = current
+            parent = link.parent
             # A follow-up can start while we read links or wait for the lock.
             # Sample live work without yielding again before submission.
             work = sibling_work = None
@@ -372,6 +389,25 @@ class SubAgentForwarding:
                 parent=parent,
                 answer_ids=answer_ids,
             )
+
+    @asynccontextmanager
+    async def _submission_link(
+        self, address: SessionAddress, run_id: str
+    ) -> AsyncIterator[SubAgentLink | None]:
+        """Hold off child archive and Stop all, in the same lock order as a send."""
+        sessions = self._runtime.chat_sessions
+        async with sessions.write_lock(address):
+            link = await sessions.run_async(read_link, sessions, address, strict=True)
+            if link is not None and not await sessions.run_async(sessions.exists, link.parent):
+                _LOGGER.info(
+                    "Sub-Agent answer dropped: its Parent Session no longer exists "
+                    "(subagent=%s run=%s)",
+                    link.id,
+                    run_id,
+                )
+                link = None
+            async with self._admission_lock:
+                yield link
 
     async def _read_link(self, address: SessionAddress) -> SubAgentLink | None:
         """A missing link is terminal; unavailable metadata gets bounded retries."""
@@ -429,18 +465,11 @@ class SubAgentForwarding:
         listed = work[0] if len(work) == 1 else f"{', '.join(work[:-1])} and {work[-1]}"
         return FACTS_RUNNING_TEMPLATE.format(entries=listed)
 
-    def _forwarding_sessions(self) -> set[SessionAddress]:
-        return {
-            _run_address(run)
-            for run_id, (run, task) in self._followed.items()
-            if run_id not in self._silenced and not task.done()
-        }
-
     async def _answering_siblings(self, link: SubAgentLink) -> list[SubAgentLink]:
         """Include redirected siblings only for already committed Parent answers."""
         sessions = self._runtime.chat_sessions
         links = await sessions.run_async(children, sessions, link.parent, strict=True)
-        forwarding = self._forwarding_sessions()
+        forwarding = {child.session for _, child in self.pending_in(links)}
         return [
             sibling
             for sibling in links
@@ -458,7 +487,7 @@ class SubAgentForwarding:
         """Sample live work at submission so concurrent answers cannot promise each other."""
         if not siblings:
             return None
-        forwarding = self._forwarding_sessions()
+        forwarding = {child.session for _, child in self.pending_in(siblings)}
         pending = [
             f"{sibling.id} ({_single_line(sibling.title)})" if sibling.title else sibling.id
             for sibling in siblings

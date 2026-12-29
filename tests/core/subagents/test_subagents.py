@@ -972,11 +972,9 @@ async def test_every_answer_reaches_the_parent_with_what_is_still_running(
     assert "answer to parent background result" in bodies[3]
 
 
-@pytest.mark.parametrize(
-    "before_history_read", [True, False], ids=["before-history", "after-history"]
-)
+@pytest.mark.parametrize("stage", ["before-history", "after-history", "after-siblings"])
 async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
-    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch, before_history_read: bool
+    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
     entered, release = asyncio.Event(), asyncio.Event()
     read_for_forwarding = forwarding_module._read_for_forwarding
@@ -984,12 +982,25 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
     async def hold_answer(address, source, read):
         if source != "answer history":
             return await read_for_forwarding(address, source, read)
+        before_history_read = stage == "before-history"
         result = None if before_history_read else await read_for_forwarding(address, source, read)
         entered.set()
         await release.wait()
         return await read_for_forwarding(address, source, read) if before_history_read else result
 
-    monkeypatch.setattr(forwarding_module, "_read_for_forwarding", hold_answer)
+    if stage == "after-siblings":
+        forwarding = harness.coordinator._forwarding  # noqa: SLF001
+        siblings = forwarding._answering_siblings  # noqa: SLF001
+
+        async def hold_siblings(link: SubAgentLink) -> list[SubAgentLink]:
+            result = await siblings(link)
+            entered.set()
+            await release.wait()
+            return result
+
+        monkeypatch.setattr(forwarding, "_answering_siblings", hold_siblings)
+    else:
+        monkeypatch.setattr(forwarding_module, "_read_for_forwarding", hold_answer)
     data = await harness.spawn("older work")
     child = harness.subagent_session(data["id"])
     try:
@@ -997,6 +1008,12 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
         original_run = harness.loop.turns[0].run
         assert original_run is not None
         await original_run.wait_settled()
+        # Also hold an automatic continuation admitted without a generation
+        # precondition. Its terminal commit identifies the Session it used.
+        entered.clear()
+        automatic = await harness.start_turn(child, "old background result")
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await automatic.wait_settled()
         [old_state] = await harness.coordinator.subagents(harness.parent)
         old_tree = descendants(harness.sessions, harness.parent, strict=True)
         assert old_state.activity_file is not None
@@ -1005,7 +1022,9 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
         other_parent = harness.sessions.create("parent").address
         async with harness.manager.session_admission_guard(child):
             await harness.sessions.archive(child)
-            harness.sessions.create(child.agent_id, session_id=child.session_id)
+            replacement_session = harness.sessions.create(
+                child.agent_id, session_id=child.session_id
+            )
             link_session(
                 harness.sessions,
                 child,
@@ -1016,6 +1035,13 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
                 tool_call_id=None,
                 tool_call_index=None,
             )
+        assert not harness.coordinator.forwarding_pending(
+            child, generation_id=replacement_session.generation_id
+        )
+        snapshot = await harness.coordinator.work_snapshot(other_parent)
+        assert not snapshot["background_work_running"]
+        assert await harness.coordinator.stop_tree(other_parent) == 0
+        assert harness.coordinator.forwarding_pending(child, generation_id=old_generation)
     finally:
         release.set()
     await harness.settle()

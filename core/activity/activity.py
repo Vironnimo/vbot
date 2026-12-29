@@ -169,7 +169,9 @@ class SubAgentSource(Protocol):
         self, callback: Callable[[SessionAddress], None]
     ) -> Callable[[], None]: ...
 
-    def forwarding_pending(self, address: SessionAddress) -> bool: ...
+    def forwarding_pending(
+        self, address: SessionAddress, *, generation_id: str | None = None
+    ) -> bool: ...
 
     async def parent_link(self, address: SessionAddress) -> SubAgentLink | None: ...
 
@@ -619,12 +621,12 @@ class SessionActivity:
                     count += 1
                 continue
             if (
-                revisions is None
+                (revisions is None and self.state(child).state != "idle")
                 or self._working(child)
-                or self._subagents.forwarding_pending(child)
+                or self._subagents.forwarding_pending(child, generation_id=link.generation_id)
             ):
                 count += 1
-            else:
+            elif revisions is not None:
                 batched = None
                 if await self._waiting_for(child, seen=seen | {child}, revisions=revisions):
                     count += 1

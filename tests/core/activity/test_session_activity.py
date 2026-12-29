@@ -147,7 +147,9 @@ class _SubAgents:
     ) -> Callable[[], None]:
         return _subscribe(self.callbacks, callback)
 
-    def forwarding_pending(self, address: SessionAddress) -> bool:
+    def forwarding_pending(
+        self, address: SessionAddress, *, generation_id: str | None = None
+    ) -> bool:
         return address in self.forwarding
 
     async def parent_link(self, address: SessionAddress) -> SubAgentLink | None:

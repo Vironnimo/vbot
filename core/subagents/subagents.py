@@ -349,10 +349,12 @@ class SubAgentCoordinator:
         """Wait until the activity files' text so far is on disk."""
         await self._activities.drain()
 
-    def forwarding_pending(self, address: SessionAddress) -> bool:
+    def forwarding_pending(
+        self, address: SessionAddress, *, generation_id: str | None = None
+    ) -> bool:
         """Whether a Run of the Session at *address* has not yet handed its answer
         to delivery; a Run its Parent stopped itself forwards nothing."""
-        return self._forwarding.pending(address)
+        return self._forwarding.pending(address, generation_id=generation_id)
 
     def add_forwarding_changed_callback(
         self, callback: Callable[[SessionAddress], None]
