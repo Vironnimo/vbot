@@ -7,6 +7,7 @@ The Kotlin app in `android/` is a vBot Accessor and a phone capability host for 
 - `MainActivity` owns native connection and settings screens, App Lock, incoming shares and one WebView. The server supplies the WebUI (`webui.md`). There is no local Runtime, Agent, bundled VPN or cloud relay.
 - `VBotApplication` owns the active server and its native sockets independently of WebView navigation. A server switch deactivates the old connection and clears browser state while keeping other saved sign-ins. Only the user can enable background access through `LinkService`. App Lock protects the UI across all saved servers without changing background permissions.
 - `PhoneSettings` owns local consent per server. `phone/PhoneActions` implements native phone Tool operations. The Computer registry owns registration, Agent grants and routing (`computers.md`). A phone cannot be the execution target of a Session.
+- Only the private `handy` build includes `HandyService` and app discovery. `HandyAccess` binds temporary consent to the active connection and a single selected app. The debug and Play builds use `src/standard`, where this grant is absent. Keep the manifests separate.
 
 ## Data Model
 
@@ -21,7 +22,7 @@ The Kotlin app in `android/` is a vBot Accessor and a phone capability host for 
 
 ## Constraints & Gotchas
 
-- Phone Tools need the Agent's Tool policy, an explicit server grant and an advertised local capability. Check the local grant again when executing, before release of results and before writes. Do not retry an uncertain edit. See `tools/phone.md` for Tool arguments, limits, dates and result handling. Android's document providers cannot guarantee atomic writes.
+- Phone Tools need the Agent's Tool policy, an explicit server grant and an advertised local capability. `PhoneLink` negotiates support (`computers/native-protocol.md`). Check the same local grant and uninterrupted offer when executing, before effects and before releasing results. Never replay an uncertain effect. See `tools/phone.md` for Tool contracts. Android's document providers cannot guarantee atomic writes.
 - Browser sign-in, native registration and notifications have separate lifetimes. Do not forward the native bearer to page scripts. Untrusted navigations, a changed leaf or an expired ticket cannot gain native privileges. OkHttp cancellation and TLS cleanup can block even for idle sockets and run off the UI thread.
 - Pending writes must not reactivate an old server or restore a withdrawn folder grant. App Lock stays effective while a request to disable it is pending.
 - Build, SDK versions, signing environment and internal Play delivery are in `android/README.md`. `android/app/src/test` covers the protocol, browser boundary, VPN choices and phone operations. Test the system permission screens, local HTTPS, WebView, notifications and provider behavior in an emulator or on a device. External VPN apps and Play review require separate verification.
@@ -32,7 +33,7 @@ The Kotlin app in `android/` is a vBot Accessor and a phone capability host for 
 
 ## References
 
-- Changing origin storage, sign-in, pairing, TLS trust, server switches, App Lock, VPN, reconnects, background service or notifications -> `android/server-link.md`
+- Changing origin storage, sign-in, pairing, TLS trust, server switches, App Lock, VPN, reconnects, background service, notifications or private app control -> `android/server-link.md`
 - Changing Device admission, credential expiry or revocation -> `access/accessor-contracts.md`
 - Changing registration or server-side phone grants -> `computers/registration.md`
 - Changing how native phone errors reach the Model in Tool results -> `model-communication.md`

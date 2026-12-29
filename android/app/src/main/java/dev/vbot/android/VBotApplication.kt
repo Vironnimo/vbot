@@ -7,7 +7,9 @@ import android.net.Network
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import dev.vbot.android.phone.HandyAccess
 import dev.vbot.android.phone.PhoneActions
+import dev.vbot.android.phone.PhoneIntents
 import dev.vbot.android.transport.PhoneLink
 import dev.vbot.android.transport.TransportError
 import dev.vbot.android.vpn.VpnAttempt
@@ -16,14 +18,17 @@ import dev.vbot.android.vpn.VpnController
 /** Native phone access belongs to the active server, independently of WebView navigation. */
 class VBotApplication : Application() {
     internal val servers by lazy { Servers(this) }
+    internal val phoneIntents by lazy { PhoneIntents(this) }
     internal var server: Server? = null
         private set
     internal var savingSignIn: String? = null
         private set
     internal var saveFailed = false
-    internal var activity: MainActivity? = null
+    @Volatile internal var activity: MainActivity? = null
         private set
     internal var service: LinkService? = null
+    internal var supportedCapabilities: Set<String>? = null
+        private set
     internal var status = "Disconnected"
         private set
     @Volatile private var epoch = 0L
@@ -64,6 +69,8 @@ class VBotApplication : Application() {
     internal fun hide(owner: MainActivity) {
         if (activity !== owner) return
         activity = null
+        // A background link must withdraw foreground-only capabilities immediately.
+        updateSharing()
         if (service == null) main.postDelayed(pauseLink, 1000)
     }
 
@@ -99,6 +106,8 @@ class VBotApplication : Application() {
     }
 
     internal fun refresh() {
+        HandyAccess.refresh()
+        phoneIntents.refresh()
         val s = server
         if (s?.inBackground == true) {
             if (activity != null && service == null) {
@@ -114,19 +123,28 @@ class VBotApplication : Application() {
         if (s == null) return
         val current = link
         if (current != null) {
-            current.update(PhoneActions(this, s::grants).available())
+            updateSharing()
         } else if (!blocked && SystemClock.elapsedRealtime() >= holdUntil) {
             connect()
         }
     }
 
+    private fun updateSharing() {
+        val s = server ?: return
+        link?.update(PhoneActions(this, s::grants).available())
+    }
+
     internal fun backgroundFailed() {
         server?.prefs?.edit()?.putBoolean("background", false)?.apply()
+        phoneIntents.clear()
+        HandyAccess.serviceStopped()
         activity?.feedback("Android could not start background access. Open connection settings to retry.")
     }
 
     internal fun serviceStopped() {
         service = null
+        phoneIntents.clear()
+        HandyAccess.serviceStopped()
         pauseLink.run()
         activity?.statusChanged()
     }
@@ -146,6 +164,9 @@ class VBotApplication : Application() {
 
     private fun detach() {
         epoch++
+        supportedCapabilities = null
+        HandyAccess.stop()
+        phoneIntents.clear()
         main.removeCallbacks(reconnect)
         link?.close()
         link = null
@@ -184,7 +205,14 @@ class VBotApplication : Application() {
                         if (current == epoch && s.alerts && activity == null) Alerts.session(this, s, notice)
                     }
                 },
-                failed = { error -> main.post { if (current == epoch) failed(s, error) } }
+                failed = { error -> main.post { if (current == epoch) failed(s, error) } },
+                supported = { capabilities ->
+                    main.post {
+                        if (current != epoch) return@post
+                        supportedCapabilities = capabilities
+                        activity?.updateSettings()
+                    }
+                }
             )
         } catch (error: TransportError) {
             failed(s, error)

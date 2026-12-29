@@ -41,6 +41,8 @@ jobs:
         run: echo '621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8  gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
       - name: Check the app
         run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+      - name: Check the separate private test APK
+        run: ./gradlew --no-daemon testHandyUnitTest lintHandy assembleHandy
       - name: Verify the release build
         if: ${{ !inputs.sign_upload }}
         run: ./gradlew --no-daemon bundleRelease

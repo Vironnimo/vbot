@@ -5,7 +5,11 @@
   import Modal from '../ui/Modal.svelte';
   import StatusChip from '../ui/StatusChip.svelte';
   import { getPhoneAgents, setPhoneAgent } from '$lib/api.js';
-  import { computerName } from '$lib/computers.svelte.js';
+  import {
+    computerDescription,
+    computerName,
+    phoneControlActive,
+  } from '$lib/computers.svelte.js';
   import { t } from '$lib/i18n.js';
 
   let { computer, agentsRefreshToken, onClose } = $props();
@@ -60,6 +64,14 @@
 >
   {#snippet body()}
     <div class="modal-body">
+      <div role="status">
+        {computerDescription(computer)}
+      </div>
+      {#if phoneControlActive(computer)}
+        <Banner variant="warn" role="alert">
+          {t('computers.phone.useActive')}
+        </Banner>
+      {/if}
       {#if changeError}
         <Banner variant="error" role="alert">{changeError}</Banner>
       {/if}

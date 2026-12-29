@@ -1,4 +1,4 @@
-"""Tools for a phone's shared folder, visible calendars and address book.
+"""Tools for capabilities shared from an Android phone.
 
 The ComputerRegistry owns phone selection and Agent grants. No path in a
 phone call is ever interpreted as a server or Session Computer path.
@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from core.calendar import WHEN_GRAMMAR, CalendarValidationError, parse_when
 from core.computers import ComputerError, ComputerRegistry
+from core.tools import _phone_actions, _phone_use
 from core.tools.call_syntax import SpellingAliases, normalize_call_arguments
 from core.tools.contracts import ToolContractError, compile_tool_contract
 from core.tools.tools import (
@@ -32,6 +33,8 @@ _PHONE = {
     "type": "string",
     "description": "Phone name or id. Omit unless you have access to several phones.",
 }
+_HANDOFF = {"clock", "map"}
+_UNCERTAIN = "The phone did not confirm the action. Check the app before trying again."
 _MAX_OFFSET = 2_147_483_647 - 50  # Android needs room for one more page.
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _OFFSET = {
@@ -59,7 +62,6 @@ _FILES: JsonObject = {
             **_OFFSET,
             "description": "For list, omit unless continuing with the returned offset.",
         },
-        "phone": _PHONE,
     },
     "required": ["action"],
 }
@@ -71,7 +73,6 @@ _CALENDAR: JsonObject = {
             "description": f"Choose up to 31 days using {WHEN_GRAMMAR}. End dates are inclusive.",
         },
         "offset": _OFFSET,
-        "phone": _PHONE,
     },
     "required": ["when"],
 }
@@ -80,7 +81,6 @@ _CONTACTS: JsonObject = {
     "properties": {
         "query": {"type": "string", "description": "All or part of a contact's name."},
         "offset": _OFFSET,
-        "phone": _PHONE,
     },
     "required": ["query"],
 }
@@ -98,25 +98,36 @@ def register_phone_tools(
     ) -> None:
         name = f"phone_{resource}"
         capability = f"extension:android:{resource}"
+        parameters = {**parameters, "properties": {**parameters["properties"], "phone": _PHONE}}
         contract = compile_tool_contract(
             name=name, input_schema=parameters, require_closed_input=False
         )
         fields = SpellingAliases(
             {
                 "phone": ("phone_id", "device", "device_id", "computer", "computer_id"),
-                "offset": ("next_offset",),
+                **({"offset": ("next_offset",)} if "offset" in parameters["properties"] else {}),
                 **aliases,
             }
         )
 
         def normalize(arguments: Any) -> Any:
-            return normalize_call_arguments(
+            omitted = {
+                "clock": ("phone", "time", "label", "seconds"),
+                "use": ("phone", "direction", "ref", "package"),
+            }.get(resource, ("phone", "offset"))
+            normalized = normalize_call_arguments(
                 contract,
                 arguments,
-                enum_fields=("action",),
+                enum_fields=("action", "direction") if resource == "use" else ("action",),
                 field_aliases=fields,
-                empty_as_omitted=("phone", "offset"),
+                empty_as_omitted=omitted,
             )
+            if isinstance(normalized, dict):
+                if resource in _HANDOFF:
+                    _phone_actions.check_fields(resource, normalized)
+                elif resource == "use":
+                    _phone_use.check_fields(normalized)
+            return normalized
 
         def profile(context: ToolDefinitionProfileContext) -> ToolDefinitionProfile | None:
             if not computers.has_phone_grant(context.agent_id, context.project_id, capability):
@@ -130,11 +141,14 @@ def register_phone_tools(
                 operation, params = _request(resource, arguments, timezone_name)
             except (ToolContractError, CalendarValidationError) as error:
                 return tool_failure("invalid_arguments", f"Nothing was changed. {error}")
+            action = resource in _HANDOFF or resource == "use" and operation != "inspect"
             try:
                 reply = await computers.call_phone(
                     context, arguments.get("phone"), capability, operation, params
                 )
             except ComputerError as error:
+                if action and error.code == "computer_execution_error":
+                    return tool_failure(error.code, _UNCERTAIN)
                 if operation in ("create", "edit") and error.code == "computer_execution_error":
                     return tool_failure(
                         error.code, "The file might have changed. Read it before trying again."
@@ -156,6 +170,8 @@ def register_phone_tools(
                             + "."
                         )
             except KeyError, ValueError, TypeError, OverflowError, OSError:
+                if action:
+                    return tool_failure("phone_invalid_result", _UNCERTAIN)
                 message = (
                     "The phone did not confirm the change. Read the file before trying again."
                     if operation in ("create", "edit")
@@ -164,6 +180,19 @@ def register_phone_tools(
                 return tool_failure("phone_invalid_result", message)
             return tool_success(reply if context.programmatic else {"content": text})
 
+        summary_fields = {
+            "clock": ("action", "seconds", "time", "label", "phone"),
+            "use": ("action", "package", "ref", "direction", "phone"),
+            "status": ("phone",),
+            "location": ("phone",),
+        }.get(resource, ("action", "path", "when", "query", "phone"))
+        share = {
+            "status": "share Battery",
+            "location": "share Approximate location and keep vBot open",
+            "clock": "enable Alarms and timers",
+            "map": "enable Maps",
+            "use": "start Handy-Use for the intended app",
+        }.get(resource, f"share {resource}")
         registry.register(
             name,
             description,
@@ -171,16 +200,17 @@ def register_phone_tools(
             handler,
             summary=summary,
             family="phone",
-            parallel_safe=resource != "files",
+            # The Android worker admits one request and has no backlog, even for reads.
+            parallel_safe=False,
             open_input_schema=True,
             argument_normalizer=normalize,
             definition_profile_resolver=profile,
             ready=lambda: computers.phone_ready(capability),
             readiness_hint=(
-                f"Ask the user to connect the Android app, share {resource} and "
+                f"Ask the user to connect the Android app, {share} and "
                 "allow this Agent in Settings."
             ),
-            display=ToolDisplay(summary_fields=("action", "path", "when", "query", "phone")),
+            display=ToolDisplay(summary_fields=summary_fields),
             result_schema={"type": "object"},
         )
 
@@ -210,11 +240,17 @@ def register_phone_tools(
         _CONTACTS,
         {"query": ("name", "contact_name", "search")},
     )
+    for tool in (*_phone_actions.ACTION_TOOLS, _phone_use.TOOL):
+        register(*tool)
 
 
 def _request(
     resource: str, arguments: JsonObject, timezone_name: Callable[[], str]
 ) -> tuple[str, JsonObject]:
+    if resource == "use":
+        return _phone_use.request(resource, arguments)
+    if resource in ("status", "location", "clock", "map"):
+        return _phone_actions.request(resource, arguments)
     offset = arguments.get("offset", 0)
     if resource == "contacts":
         query = arguments["query"].strip()
@@ -326,6 +362,10 @@ def _page_entries(resource: str, reply: JsonObject) -> list[JsonObject]:
 
 
 def _render(resource: str, operation: str, params: JsonObject, reply: JsonObject) -> str:
+    if resource == "use":
+        return _phone_use.render(resource, operation, params, reply)
+    if resource in ("status", "location", "clock", "map"):
+        return _phone_actions.render(resource, operation, params, reply)
     if operation in ("create", "edit"):
         outcome = "created" if operation == "create" else "edited"
         if reply[outcome] is not True:

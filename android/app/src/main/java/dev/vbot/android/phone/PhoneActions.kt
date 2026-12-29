@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.DocumentsContract
+import dev.vbot.android.VBotApplication
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,6 +18,12 @@ class PhoneActions(context: Context, private val grants: () -> Map<String, Strin
         const val FILES = "extension:android:files"
         const val CONTACTS = "extension:android:contacts"
         const val CALENDAR = "extension:android:calendar"
+        const val STATUS = "extension:android:status"
+        const val LOCATION = "extension:android:location"
+        const val CLOCK = "extension:android:clock"
+        const val MAP = "extension:android:map"
+        const val USE = "extension:android:use"
+        val savedCapabilities = listOf(FILES, CONTACTS, CALENDAR, STATUS, LOCATION, CLOCK, MAP)
     }
 
     private fun allowed(capability: String, grant: String): Boolean = when (capability) {
@@ -29,6 +36,9 @@ class PhoneActions(context: Context, private val grants: () -> Map<String, Strin
         }
         CONTACTS -> grant == "enabled" && hasPermission(Manifest.permission.READ_CONTACTS)
         CALENDAR -> grant == "enabled" && hasPermission(Manifest.permission.READ_CALENDAR)
+        STATUS, CLOCK, MAP -> grant == "enabled"
+        LOCATION -> grant == "enabled" && locationAvailable(app)
+        USE -> grant.isNotEmpty() // In-memory grant from HandyAccess, never read from preferences.
         else -> false
     }
 
@@ -44,13 +54,15 @@ class PhoneActions(context: Context, private val grants: () -> Map<String, Strin
     }.keys
 
     /** Run on the native worker. Never expose a provider exception (often contains private data). */
-    fun execute(capability: String, operation: String, params: JSONObject): JSONObject {
+    fun execute(
+        capability: String, operation: String, params: JSONObject, stillShared: () -> Boolean,
+    ): JSONObject {
         val mutation = capability == FILES && (operation == "create" || operation == "edit")
         var attempted = false
         try {
             val grant = grants()[capability] ?: refuse("This feature is turned off on the phone.")
             fun checkAccess() {
-                if (Thread.currentThread().isInterrupted || grants()[capability] != grant ||
+                if (Thread.currentThread().isInterrupted || !stillShared() || grants()[capability] != grant ||
                     !allowed(capability, grant)
                 ) {
                     refuse("Phone access is unavailable. Check sharing and Android permissions on the phone.")
@@ -66,12 +78,21 @@ class PhoneActions(context: Context, private val grants: () -> Map<String, Strin
                 }.execute(operation, params)
                 capability == CALENDAR && operation == "list" -> calendarEvents(resolver, params)
                 capability == CONTACTS && operation == "search" -> searchContacts(resolver, params)
+                capability == STATUS && operation == "get" -> readStatus(app)
+                capability == LOCATION && operation == "get" -> readLocation(app, ::checkAccess)
+                capability == CLOCK || capability == MAP ->
+                    (app as VBotApplication).phoneIntents.execute(capability, operation, params, ::checkAccess)
+                capability == USE -> HandyAccess.execute(grant, operation, params, stillShared, ::checkAccess)
                 else -> refuse("Unsupported phone operation.")
             }
             // Recheck before releasing any data, including after a long provider query.
             checkAccess()
             return result
         } catch (e: Exception) {
+            if (capability == CLOCK || capability == MAP || capability == USE) {
+                if (e is PhoneRefusal) throw e
+                throw IllegalArgumentException("The phone could not confirm the outcome. Check the app before trying again.")
+            }
             val reason = when (e) {
                 is PhoneRefusal -> e.message
                 is SecurityException -> "Access denied. Check sharing and Android permissions on the phone."

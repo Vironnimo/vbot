@@ -78,7 +78,7 @@ internal class Panel(private val owner: Activity, centered: Boolean = false) {
             setLineSpacing(dp(3).toFloat(), 1f)
         }
 
-    fun title(value: String, top: Int = 18) = add(label(value, 28, ink, true), top)
+    fun title(value: String, top: Int = 18) = label(value, 28, ink, true).also { add(it, top) }
     fun paragraph(value: String, top: Int = 8, color: Int = muted): TextView =
         label(value, 15, color).also { add(it, top) }
     fun section(value: String) = add(label(value, 17, ink, true), 26)

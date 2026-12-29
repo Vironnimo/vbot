@@ -9,6 +9,7 @@ import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import dev.vbot.android.phone.HandyAccess
 import dev.vbot.android.phone.PhoneActions
 import dev.vbot.android.transport.PhoneIdentity
 import dev.vbot.android.transport.VBotTransport
@@ -59,9 +60,10 @@ internal class Server(
     fun grants(): Map<String, String> {
         if (!active) return emptyMap()
         return buildMap {
-            for (cap in listOf(PhoneActions.FILES, PhoneActions.CALENDAR, PhoneActions.CONTACTS)) {
+            for (cap in PhoneActions.savedCapabilities) {
                 prefs.getString(cap, null)?.let { put(cap, it) }
             }
+            HandyAccess.grant(this@Server)?.let { put(PhoneActions.USE, it) }
         }
     }
 }

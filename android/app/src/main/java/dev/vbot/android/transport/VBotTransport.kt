@@ -232,10 +232,11 @@ class VBotTransport internal constructor(
         identity: PhoneIdentity,
         name: String,
         capabilities: Set<String>,
-        execute: (String, String, JSONObject) -> JSONObject,
+        execute: (String, String, JSONObject, () -> Boolean) -> JSONObject,
         ready: () -> Unit,
         notify: (Notice) -> Unit,
         failed: (TransportError) -> Unit,
+        supported: (Set<String>) -> Unit = {},
     ): PhoneLink {
         if (closed) throw TransportError("offline")
         active?.close()
@@ -244,7 +245,7 @@ class VBotTransport internal constructor(
             notices = NoticeFeed()
         }
         val link = PhoneLink(client, endpoint.base, token, identity, name, capabilities,
-            execute, ready, notify, failed, notices, client.dispatcher.executorService)
+            execute, ready, notify, failed, notices, client.dispatcher.executorService, supported)
         active = link
         link.start()
         return link

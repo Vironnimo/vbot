@@ -122,7 +122,25 @@ it('manages Android access by Agent identity, including when nothing is shared',
   expect(document.body.textContent).toContain('Android');
   action('computers.phone.manageAria', 'Pixel').click();
   await waitForCondition(() => action('computers.phone.allowAria'));
+  const dialog = document.querySelector('[role="dialog"]');
+  const sharing = () => dialog.querySelector('[role="status"]').textContent;
+  expect(sharing()).toContain(t('computers.noCapabilities'));
   expect(api.getPhoneAgents).toHaveBeenCalledWith(phone.id, expect.anything());
+  phone.capabilities = [
+    'extension:android:status',
+    'extension:android:location',
+    'extension:android:clock',
+    'extension:android:map',
+    'extension:android:use',
+  ];
+  await catalog.refresh();
+  await waitForCondition(() => dialog.querySelector('[role="alert"]'));
+  expect(sharing()).toContain(t('computers.phone.status'));
+  expect(sharing()).toContain(t('computers.phone.location'));
+  expect(sharing()).toContain(t('computers.phone.clock'));
+  expect(sharing()).toContain(t('computers.phone.map'));
+  expect(sharing()).toContain(t('computers.phone.use'));
+  expect(document.body.textContent).not.toContain('extension:android:');
   action('computers.phone.allowAria').click();
   await waitForCondition(() => action('computers.phone.revokeAria'));
   expect(api.setPhoneAgent).toHaveBeenLastCalledWith(
@@ -140,10 +158,11 @@ it('manages Android access by Agent identity, including when nothing is shared',
 
   allowed = true;
   phone.online = false;
-  phone.capabilities = ['extension:android:contacts'];
   await catalog.refresh();
   await waitForCondition(() => action('computers.phone.revokeAria'));
-  expect(document.body.textContent).toContain('Android · Contacts enabled');
+  expect(sharing()).toContain(t('computers.offline'));
+  expect(dialog.querySelector('[role="alert"]')).toBeNull();
+  expect(document.body.textContent).not.toContain(t('computers.phone.use'));
   expect(removeButton('Pixel')).toBeTruthy();
 
   api.getPhoneAgents.mockResolvedValue({ agents: [] });

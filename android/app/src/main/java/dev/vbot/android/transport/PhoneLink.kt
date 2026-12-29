@@ -1,5 +1,6 @@
 package dev.vbot.android.transport
 
+import dev.vbot.android.phone.PhoneActions
 import okhttp3.HttpUrl
 import okhttp3.Request
 import okhttp3.Response
@@ -55,6 +56,21 @@ private val actions = ThreadPoolExecutor(0, 1, 15, TimeUnit.SECONDS, Synchronous
 }
 
 private const val MAX_FRAME_BYTES = 16 * 1024 * 1024
+private val legacyCapabilities = setOf(PhoneActions.FILES, PhoneActions.CALENDAR, PhoneActions.CONTACTS)
+private val phoneId = Regex("extension:android:[a-z][a-z0-9_]{0,63}")
+
+private fun supportedCapabilities(welcome: JSONObject): Set<String> {
+    if (!welcome.has("phone_capabilities")) return legacyCapabilities
+    val ids = welcome.optJSONArray("phone_capabilities") ?: throw TransportError("protocol")
+    return buildSet {
+        var bytes = 0
+        for (i in 0 until ids.length()) {
+            val id = ids.opt(i) as? String ?: throw TransportError("protocol")
+            bytes += id.length + 4 // ASCII id, quotes and separator in the server's JSON catalog.
+            if (bytes > 256 * 1024 || !phoneId.matches(id) || !add(id)) throw TransportError("protocol")
+        }
+    }
+}
 
 /** These sockets have one lifetime. Only the native socket can run a phone action. */
 class PhoneLink internal constructor(
@@ -64,18 +80,23 @@ class PhoneLink internal constructor(
     private val identity: PhoneIdentity,
     private val name: String,
     capabilities: Set<String>,
-    private val execute: (String, String, JSONObject) -> JSONObject,
+    private val execute: (String, String, JSONObject, () -> Boolean) -> JSONObject,
     private val ready: () -> Unit,
     private val notify: (Notice) -> Unit,
     private val failed: (TransportError) -> Unit,
     private val notices: NoticeFeed,
     private val cleanup: Executor,
+    private val supported: (Set<String>) -> Unit = {},
+    private val worker: Executor = actions,
 ) : Closeable {
     private var machine: WebSocket? = null
     private var events: WebSocket? = null
-    private var capabilities = capabilities.toSet()
+    // Re-sharing the same capability cannot revive a call admitted before withdrawal.
+    // Publish a fresh map so the worker and delayed Android actions can check without locking.
+    @Volatile private var offers = capabilities.associateWith { Any() }
     private var advertised = emptySet<String>()
-    private var registered = false
+    private var serverCapabilities: Set<String>? = null
+    private val registered get() = serverCapabilities != null
     private var listening = false
     private var closed = false
     private var timeout: java.util.concurrent.ScheduledFuture<*>? = null
@@ -96,7 +117,8 @@ class PhoneLink internal constructor(
             if (!native) return
             val sent = synchronized(this@PhoneLink) {
                 if (closed) return
-                advertised = capabilities
+                // Older servers reject the entire connection for a single unknown phone capability.
+                advertised = offers.keys.intersect(legacyCapabilities)
                 val hello = JSONObject().put("type", "hello").put("protocol", 1)
                     .put("computer_id", identity.id).put("key", identity.key).put("name", name)
                     .put("instance_id", instanceId).put("platform", "android")
@@ -113,11 +135,14 @@ class PhoneLink internal constructor(
                 ) throw TransportError("protocol")
                 val frame = JSONObject(text)
                 var connected = false
+                var negotiated: Set<String>? = null
                 val messages = synchronized(this@PhoneLink) {
                     if (closed) return
                     val wasReady = registered && listening
                     val result = if (native) {
+                        val welcome = !registered
                         machineMessage(frame)
+                        if (welcome) negotiated = serverCapabilities
                         emptyList()
                     } else {
                         if (listening == (frame.opt("type") == "connection_ready")) throw TransportError("protocol")
@@ -130,6 +155,7 @@ class PhoneLink internal constructor(
                     }
                     result
                 }
+                negotiated?.let(supported)
                 if (connected) ready()
                 messages.forEach(notify)
             } catch (e: Exception) {
@@ -158,8 +184,8 @@ class PhoneLink internal constructor(
         try {
             synchronized(this) {
                 if (closed) return
-                this.capabilities = capabilities.toSet()
-                if (registered) advertise()
+                offers = capabilities.associateWith { offers[it] ?: Any() }
+                advertise()
             }
         } catch (error: TransportError) {
             stop(error)
@@ -167,8 +193,9 @@ class PhoneLink internal constructor(
     }
 
     private fun advertise() {
-        if (capabilities != advertised) {
-            advertised = capabilities
+        val accepted = offers.keys.intersect(serverCapabilities ?: return)
+        if (accepted != advertised) {
+            advertised = accepted
             send(JSONObject().put("type", "capabilities").put("capabilities", JSONArray(advertised.sorted())))
         }
     }
@@ -190,7 +217,7 @@ class PhoneLink internal constructor(
                 frame.opt("computer_id") != identity.id || frame.opt("instance_id") != instanceId ||
                 frame.opt("capability_updates") != 1
             ) throw TransportError("protocol")
-            registered = true
+            serverCapabilities = supportedCapabilities(frame)
             advertise()
             return
         }
@@ -202,25 +229,25 @@ class PhoneLink internal constructor(
         if (id.length !in 1..128) throw TransportError("protocol")
         if (!seen.add(id)) return
         if (seen.size > 512) seen.remove(seen.first())
-        if (capability !in capabilities) {
+        val offer = offers[capability]
+        if (offer == null || capability !in advertised) {
             send(unavailable(id))
             return
         }
         try {
-            actions.execute { perform(id, capability, operation, params) }
+            worker.execute { perform(id, capability, operation, params) { offers[capability] === offer } }
         } catch (_: RejectedExecutionException) {
             send(error(id, "computer_busy", "Nothing was changed. The phone is busy. Retry when the current operation finishes."))
         }
     }
 
-    private fun perform(id: String, capability: String, operation: String, params: JSONObject) {
+    private fun perform(
+        id: String, capability: String, operation: String, params: JSONObject, stillShared: () -> Boolean
+    ) {
         try {
-            synchronized(this) {
-                if (closed) return
-                if (capability !in capabilities) return send(unavailable(id))
-            }
+            if (!stillShared()) return
             val result = try {
-                val value = execute(capability, operation, params)
+                val value = execute(capability, operation, params, stillShared)
                 JSONObject().put("type", "result").put("id", id).put("ok", true).put("result", value)
             } catch (e: IllegalArgumentException) {
                 // PhoneActions alone supplies user-facing failures, never raw provider diagnostics.
@@ -229,7 +256,7 @@ class PhoneLink internal constructor(
                 error(id, "computer_execution_error", "The phone could not report the result.")
             }
             synchronized(this) {
-                if (!closed && capability in capabilities) send(result)
+                if (stillShared()) send(result)
             }
         } catch (e: Exception) {
             stop(TransportError.network(e))
@@ -253,6 +280,7 @@ class PhoneLink internal constructor(
         synchronized(this) {
             if (closed || handshakeOnly && registered && listening) return
             closed = true
+            offers = emptyMap()
             timeout?.cancel(false)
             // Socket cancellation can write TLS records. Never do this on the UI thread.
             cleanup.execute {

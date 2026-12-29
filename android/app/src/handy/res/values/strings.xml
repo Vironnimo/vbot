@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">vBot Handy</string>
+    <string name="handy_service">vBot Handy-Use</string>
+    <string name="handy_description">During a share you start in vBot, allowed Agents can read visible text and controls in the app you choose, tap buttons, replace text and scroll. Results can reach your server and Model provider. Stop sharing from the notification or in vBot.</string>
+</resources>
