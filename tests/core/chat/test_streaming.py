@@ -457,6 +457,30 @@ def test_tool_calls_are_taken_in_order_once_the_stream_moves_past_them(explicit_
     assert accumulator.finalize_assistant_fields().tool_calls == [read, write, search]
 
 
+@pytest.mark.parametrize("late_call", [False, True], ids=["conflicting-finish", "extra-call"])
+def test_a_second_finish_cannot_authorize_pending_or_late_calls(late_call: bool) -> None:
+    accumulator = _accumulate(
+        _tool_delta("{}", name="first", slot=0),
+        _tool_delta("{}", name="second", slot=1),
+    )
+    [first] = accumulator.take_completed_tool_calls()
+    reason = "tool_calls" if late_call else "content_filtered"
+    accumulator.add_delta({"type": "finish", "reason": reason})
+    if late_call:
+        [second] = accumulator.take_completed_tool_calls()
+        assert second["name"] == "second"
+        accumulator.add_delta(_tool_delta("{}", name="late", slot=2, defer_tool_calls=True))
+        assert not accumulator.take_completed_tool_calls()
+    accumulator.add_delta({"type": "finish", "reason": "tool_calls"})
+    assert not accumulator.take_completed_tool_calls()
+    fields = accumulator.finalize_assistant_fields()
+    assert fields.finish_reason == "unknown"
+    assert fields.tool_calls and fields.tool_calls[0] == first
+    assert [call["name"] for call in fields.tool_calls] == (
+        ["first", "second", "late"] if late_call else ["first", "second"]
+    )
+
+
 def test_reasoning_meta_merges_without_a_public_delta() -> None:
     accumulator = StreamingAccumulator()
 

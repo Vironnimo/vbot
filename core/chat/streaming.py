@@ -320,6 +320,10 @@ class StreamingAccumulator:
             case "reasoning_delta":
                 visible_delta = self._add_reasoning_delta(delta)
             case "tool_call_delta":
+                if self._finish_reason is not None:
+                    # A finish covers only the Calls received before it. Keep
+                    # late attempts for correlation without authorizing them.
+                    self._finish_reason = TERMINAL_OUTCOME_UNKNOWN
                 visible_delta = self._add_tool_call_delta(delta)
             case "model_progress":
                 # The stall guards already saw progress. Keep any open Call pending.
@@ -724,7 +728,12 @@ class StreamingAccumulator:
         if reason is None:
             self._finish_reason = TERMINAL_OUTCOME_UNKNOWN
             return
-        self._finish_reason = terminal_outcome_from_response({"terminal_outcome": reason})
+        outcome = terminal_outcome_from_response({"terminal_outcome": reason})
+        if self._tool_calls and self._finish_reason not in (None, outcome):
+            # A repeated accounting frame may restate a finish. A conflicting
+            # finish cannot turn refused or incomplete Calls into work.
+            outcome = TERMINAL_OUTCOME_UNKNOWN
+        self._finish_reason = outcome
         self._final_answer = _optional_delta_string(delta, "final_answer") or None
         self._phase = _optional_delta_string(delta, "phase") or None
 
