@@ -38,9 +38,11 @@ from cli.application.preparation import WORKSPACE_NAME, retained_version
 from cli.application.state import (
     NATIVE_HOST_NAMES,
     ApplicationError,
+    ApplicationLockBusyError,
     Installation,
     Operation,
     contained,
+    exclusive,
     operations,
 )
 from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status, stat_or_none
@@ -128,6 +130,21 @@ def retire(
 
 def remove_retired(install: Installation, paths: Iterable[Path]) -> bool:
     """Delete retired trees and files; whatever remains is retried by the next cleanup."""
+    if not paths:
+        return True
+    # A new preparation can pick up the same trees while the update worker
+    # finalizes its checkpoint. Concurrent rmtree calls can fail on Windows.
+    try:
+        with exclusive(install.root, "retention", create_root=False):
+            return _remove_retired(install, paths)
+    except ApplicationLockBusyError:
+        _LOGGER.debug("Another worker is removing retired application files")
+    except (ApplicationError, OSError) as exc:
+        _LOGGER.warning("Deferred application cleanup (error=%s)", exc)
+    return False
+
+
+def _remove_retired(install: Installation, paths: Iterable[Path]) -> bool:
     complete = True
     for path in paths:
         try:

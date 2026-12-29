@@ -10,7 +10,7 @@ from pathlib import Path
 import psutil  # type: ignore[import-untyped]
 import pytest
 
-from cli.application import availability, dependencies, operations, preparation, retention, worker
+from cli.application import availability, dependencies, operations, preparation, worker
 from cli.application.state import (
     ApplicationError,
     Installation,
@@ -145,7 +145,7 @@ def test_click_during_preparation_joins_the_same_signed_candidate(
     assert install.version().name == "rel_candidate"
 
 
-@pytest.mark.parametrize("interruption", ["none", "worker-lost", "deletion-failed"])
+@pytest.mark.parametrize("interruption", ["none", "worker-lost", "cleanup-busy"])
 def test_newer_offer_retires_the_previous_candidate_and_empty_offer_settles(
     install: Installation,
     spawned: list[str],
@@ -188,8 +188,9 @@ def test_newer_offer_retires_the_previous_candidate_and_empty_offer_settles(
             if interruption == "worker-lost":
                 fault.setattr(preparation, "worker_identity_alive", lambda *_a: False)
             else:
-                fault.setattr(retention, "remove_retired", lambda *_a: False)
-                preparation.run(install, spawned[-1])
+                with exclusive(install.root, "retention"):
+                    preparation.run(install, spawned[-1])
+                assert (install.root / "staging" / "retired-versions-rel_second").is_dir()
             preparation.schedule(install, checked)
             assert len(spawned) == 3
             monkeypatch.setattr(preparation, "_utc_now", lambda: start + timedelta(hours=1))
