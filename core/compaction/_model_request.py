@@ -441,11 +441,19 @@ async def _stream_attempt(
                         continue
                     if kind == "content_delta" and isinstance(delta.get("text"), str):
                         summary_characters += len(delta["text"])
-                        if summary_characters > MAX_SUMMARY_CHARACTERS:
-                            raise CompactionLimitError(
-                                f"Compaction exceeded its {MAX_SUMMARY_CHARACTERS:,}-character "
-                                "summary limit. No checkpoint was saved."
-                            )
+                    elif (
+                        kind == "finish"
+                        and delta.get("reason") == TERMINAL_OUTCOME_STOP
+                        and isinstance(delta.get("final_answer"), str)
+                    ):
+                        # A terminal snapshot replaces streamed text and can
+                        # contain more than the preceding content deltas.
+                        summary_characters = max(summary_characters, len(delta["final_answer"]))
+                    if summary_characters > MAX_SUMMARY_CHARACTERS:
+                        raise CompactionLimitError(
+                            f"Compaction exceeded its {MAX_SUMMARY_CHARACTERS:,}-character "
+                            "summary limit. No checkpoint was saved."
+                        )
                     accumulator.add_delta(delta)
             except BaseException:
                 stream_failed = True

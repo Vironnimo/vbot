@@ -1322,10 +1322,17 @@ async def test_compaction_deadline_covers_active_output_and_recovery(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("characters", "close_failure"), [(100_000, False), (100_001, False), (100_001, True)]
+    ("characters", "close_failure", "snapshot"),
+    [
+        (100_000, False, False),
+        (100_001, False, False),
+        (100_001, True, False),
+        (100_000, False, True),
+        (100_001, False, True),
+    ],
 )
 async def test_compaction_summary_limit_rejects_without_retry_and_closes(
-    monkeypatch, characters, close_failure
+    monkeypatch, characters, close_failure, snapshot
 ):
     closed = 0
     attempts = 0
@@ -1343,8 +1350,11 @@ async def test_compaction_summary_limit_rejects_without_retry_and_closes(
             try:
                 yield {"type": "usage", "input_tokens": 75}
                 yield {"type": "content_delta", "text": text[:50_000]}
-                yield {"type": "content_delta", "text": text[50_000:]}
-                yield {"type": "finish", "reason": "stop"}
+                if snapshot:
+                    yield {"type": "finish", "reason": "stop", "final_answer": text}
+                else:
+                    yield {"type": "content_delta", "text": text[50_000:]}
+                    yield {"type": "finish", "reason": "stop"}
             finally:
                 closed += 1
                 if close_failure:
