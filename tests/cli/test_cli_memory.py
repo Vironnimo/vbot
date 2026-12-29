@@ -106,9 +106,9 @@ def test_memory_history_lists_revisions_newest_first(rpc: FakeRpc, run_cli: RunC
     assert out.splitlines() == [
         "Memory history of assistant: 2 of 5 revisions, newest first",
         "revision 5  2026-09-30T10:00:00Z  agent scope  revert of revision 4 by rpc",
-        "  + Keep answers short",
+        "  + [after #1] Keep answers short",
         "revision 4  2026-09-30T09:00:00Z  agent scope  changed by tool (session s-1, run r-1)",
-        "  ~ Keep",
+        "  ~ [before #1] Keep",
         "    -> Short",
         "older revisions: re-run with --limit 5",
     ]
@@ -251,7 +251,8 @@ def test_memory_replace_accepts_a_different_id_only_for_a_confirmed_merge(
         ("history", [], {"scope": "project", "limit": 20}, {"revisions": [], "total": 0}, "vbot"),
         ("show", ["2"], {"revision": 2}, {"scopes": {"project": ["Keep"]}}, "- Keep"),
         ("diff", ["1", "2"], {"from": 1, "to": 2},
-         {"changes": {"project": [{"op": "added", "text": "Keep"}]}}, "+ Keep"),
+         {"changes": {"project": [{"op": "added", "text": "Keep", "index": 2}]}},
+         "+ [after #3] Keep"),
         ("revert", ["2", "3"], {"revisions": [2, 3]}, {"revisions": []}, "vbot"),
     ],
 )  # fmt: skip
