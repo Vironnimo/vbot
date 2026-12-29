@@ -254,6 +254,7 @@ def test_sse_endpoint_replays_a_finished_run_ending_after_the_requested_sequence
             ("?after_sequence=5", "7", [6, 7, 8]),
             # Malformed or negative cursors clamp to the whole retained ending.
             ("?after_sequence=bad", None, [4, 5, 6, 7, 8]),
+            ("", "5_0", [4, 5, 6, 7, 8]),
             ("", "-8", [4, 5, 6, 7, 8]),
             # Nothing is left after the terminal event; the stream just closes.
             ("?after_sequence=8", None, []),
