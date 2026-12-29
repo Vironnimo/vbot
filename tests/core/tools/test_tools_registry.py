@@ -588,13 +588,15 @@ async def test_catalog_uses_one_deadline_for_all_tools_and_rechecks(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("joined", "queued", "collections", "visible"),
+    ("joined", "queued", "collections", "worker_during_gc", "visible"),
     [
-        (False, 0.2, (1.486,), ["first", "second"]),
-        (True, 0.2, (1.486,), ["first", "second"]),
-        (True, 0.995, (1.486,), ["second"]),  # Only the older check expired before GC.
-        (False, 1.1, (1.486,), []),  # The entire catalog expired before GC.
-        (False, 0.2, (1.5, 1.5), []),  # Compensation is capped across all pauses.
+        (False, 0.2, (1.486,), False, ["first", "second"]),
+        (False, 0.2, (1.486,), True, ["first", "second"]),
+        (True, 0.2, (1.486,), False, ["first", "second"]),
+        (True, 0.995, (1.486,), False, ["second"]),  # Only the older check expired before GC.
+        (False, 1.1, (1.486,), False, []),  # The entire catalog expired before GC.
+        (False, 0.2, (1.5, 1.5), False, []),  # Compensation is capped across all pauses.
+        (False, 0.2, (3.0,), True, []),  # The same cap applies during collection.
     ],
 )
 async def test_only_gc_pauses_inside_the_catalog_budget_delay_its_timeout(
@@ -602,6 +604,7 @@ async def test_only_gc_pauses_inside_the_catalog_budget_delay_its_timeout(
     joined: bool,
     queued: float,
     collections: tuple[float, ...],
+    worker_during_gc: bool,
     visible: list[str],
 ) -> None:
     now = -0.010
@@ -623,6 +626,9 @@ async def test_only_gc_pauses_inside_the_catalog_budget_delay_its_timeout(
             for duration in collections:
                 callbacks[0]("start", {})
                 now += duration
+                if worker_during_gc:
+                    # A finalizer releases the GIL before the stop callback.
+                    pending.pop(0)()
                 callbacks[0]("stop", {})
         else:
             assert timeout == pytest.approx(1.0 - queued)

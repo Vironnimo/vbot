@@ -40,21 +40,35 @@ class _Deadline:
     """One observation's budget. Only catalog reads account for GC pauses."""
 
     def __init__(self) -> None:
-        self.expires_at = monotonic() + _READINESS_TIMEOUT
-        self._limit = self.expires_at + _MAX_CATALOG_GC_PAUSE
-        self._gc_started: float | None = None
+        deadline = monotonic() + _READINESS_TIMEOUT
+        self._limit = deadline + _MAX_CATALOG_GC_PAUSE
+        self._timing: tuple[float, float | None] = (deadline, None)
         self.first_pause = float("inf")
+
+    @property
+    def expires_at(self) -> float:
+        # A finalizer can release the GIL before the collector's stop callback.
+        # A worker checking its budget then gets only the pause elapsed so far.
+        now = monotonic()
+        deadline, paused_at = self._timing
+        if paused_at is None:
+            return deadline
+        return min(self._limit, deadline + max(0.0, now - paused_at))
 
     def collection(self, phase: str, _info: object) -> None:
         # The collector can run on a worker holding any lock. Never take one
         # here, or revive a budget already spent before collection started.
-        now = monotonic()
         if phase == "start":
-            self._gc_started = now if now < self.expires_at else None
-        elif self._gc_started is not None:
-            self.first_pause = min(self.first_pause, self._gc_started)
-            self.expires_at = min(self._limit, self.expires_at + (now - self._gc_started))
-            self._gc_started = None
+            now = monotonic()
+            deadline, _ = self._timing
+            if now < deadline:
+                self.first_pause = min(self.first_pause, now)
+                self._timing = (deadline, now)
+        else:
+            self.end_pause()
+
+    def end_pause(self) -> None:
+        self._timing = (self.expires_at, None)
 
 
 class _Measurement(NamedTuple):
@@ -296,6 +310,8 @@ async def current_tool_readiness(tools: Sequence[Tool]) -> dict[str, bool]:
         readiness = await asyncio.gather(*(check(tool) for tool in tools))
     finally:
         gc.callbacks.remove(deadline.collection)
+        # A cancelled caller may leave queued work behind during a collection.
+        deadline.end_pause()
     if skipped:
         _LOGGER.warning("Tool catalog readiness deadline expired (skipped=%d)", skipped)
     return {tool.name: ready for tool, ready in zip(tools, readiness, strict=True)}
