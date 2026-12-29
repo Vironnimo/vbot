@@ -918,6 +918,7 @@ describe('StatisticsView', () => {
           top_runs.push({
             ...top_runs[0],
             session_title: 'Second participant run',
+            models: [...top_runs[0].models, 'lab/secondary'],
           });
         }
         if (report.extensions) {
@@ -953,6 +954,17 @@ describe('StatisticsView', () => {
     expect(table('statistics.usage.topRuns').textContent).toContain(
       'Second participant run',
     );
+    const filter = panel().querySelector(
+      `input[aria-label="${t('statistics.runs.filter')}"]`,
+    );
+    filter.value = 'LAB/SECONDARY';
+    filter.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const matches = table('statistics.usage.topRuns').querySelectorAll(
+      'tbody tr',
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0].textContent).toContain('Second participant run');
     buttonNamed('statistics.subview.diagnostics').click();
     await waitForCondition(() => table('statistics.compactions.recent'));
     expect(
