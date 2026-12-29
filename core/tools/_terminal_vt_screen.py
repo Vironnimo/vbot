@@ -131,7 +131,6 @@ class _EmulatorScreen(pyte.Screen):
         self._on_clear = on_clear
         self._on_clear_history = on_clear_history
         self._primary_state: dict[str, Any] | None = None
-        self._alternate_modes: set[int] = set()
         self._private_modes: set[int] = set()
         # xterm's palette is terminal-wide and survives a hard reset and buffer switches.
         self.colors = VisualColors()
@@ -156,11 +155,11 @@ class _EmulatorScreen(pyte.Screen):
         self._designations = ["B"] * 4
         self.select_charset(0)
         self.savepoints = []
+        self._alternate_savepoints: list[Savepoint] = []
         self._private_modes.clear()
         self.bracketed_paste_enabled = False
         if self._primary_state is not None:
             self._primary_state = None
-            self._alternate_modes.clear()
             self.alternate_exit_revision += 1
         self._on_clear()
 
@@ -246,9 +245,19 @@ class _EmulatorScreen(pyte.Screen):
         self.charset = level
         self.g0_charset = self.g1_charset = _CHARSETS[self._designations[level]]
 
-    @property
-    def saved_charset(self) -> str:
-        return _CHARSET_CODES[self.savepoints[-1].g0_charset] if self.savepoints else "B"
+    def saved_cursor(self, *, inactive: bool = False) -> Savepoint | None:
+        points = self.savepoints
+        if inactive:
+            points = (
+                self._primary_state["savepoints"]
+                if self._primary_state is not None
+                else self._alternate_savepoints
+            )
+        return points[-1] if points else None
+
+    def saved_charset(self, *, inactive: bool = False) -> str:
+        saved = self.saved_cursor(inactive=inactive)
+        return _CHARSET_CODES[saved.g0_charset] if saved is not None else "B"
 
     def charset_snapshot(self) -> str:
         """Designate each non-default set and make the current level active."""
@@ -263,22 +272,15 @@ class _EmulatorScreen(pyte.Screen):
     def charset_overridden(self) -> bool:
         return self.g0_charset != _CHARSETS[self._designations[self.charset]]
 
-    def inherited_charset(self) -> str:
-        """Replay a cursor restore from the other buffer, before switching back."""
-        if not self.charset_overridden or self.g0_charset == _CHARSETS[self.saved_charset]:
-            return ""
-        code = _CHARSET_CODES[self.g0_charset]
-        return f"\x1b({code}\x1b7\x1b(B{self.charset_snapshot()}\x1b8"
+    @property
+    def inherited_charset(self) -> bool:
+        """Whether the active table came from the other buffer's saved cursor."""
+        return self.charset_overridden and self.g0_charset != _CHARSETS[self.saved_charset()]
 
     def encode_restored_glyph(self, text: str) -> str:
         # Only Dutch maps to an ASCII character which would itself be
         # translated again on replay (']' -> '|' -> 'f').
         return text.replace("|", "]") if self.g0_charset == _CHARSETS["4"] else text
-
-    def _restore_charset(self) -> None:
-        # DECRC restores just the active table. The next locking shift
-        # selects from the current designations again, even at the same level.
-        self.g0_charset = self.g1_charset = _CHARSETS[self.saved_charset]
 
     @override
     def save_cursor(self) -> None:
@@ -295,7 +297,9 @@ class _EmulatorScreen(pyte.Screen):
             self.cursor = copy.copy(saved.cursor)
         else:
             self.cursor = Cursor(0, 0, self.default_char)
-        self._restore_charset()
+        # DECRC restores just the active table. The next locking shift
+        # selects from the current designations again, even at the same level.
+        self.g0_charset = self.g1_charset = _CHARSETS[self.saved_charset()]
         self.cursor.hidden = screen_modes.DECTCEM not in self.mode
         self.ensure_hbounds()
         self.ensure_vbounds()
@@ -709,15 +713,12 @@ class _EmulatorScreen(pyte.Screen):
         private = kwargs.get("private")
         alternate = _ALTERNATE_SCREEN_MODES.intersection(modes) if private else set()
         if alternate and self._primary_state is None:
-            # Unlike 47/1047, 1049 also replaces the saved primary cursor.
-            if 1049 in alternate:
-                self.save_cursor()
             self._primary_state = self._capture_state()
             self.buffer.clear()
             self.dirty.update(range(self.lines))
-            self.cursor = Cursor(0, 0, self.default_char)
-            self.cursor.hidden = screen_modes.DECTCEM not in self.mode
-            self.savepoints = []
+            # Position and pen follow the switch in both directions. Only
+            # 1049 also saves or restores the cursor around the switch.
+            self.savepoints = self._alternate_savepoints
             self.margins = None
         if private:
             if 2 in modes:
@@ -731,7 +732,6 @@ class _EmulatorScreen(pyte.Screen):
             if _FOCUS_REPORTING_MODE in modes:
                 self.focus_requests += 1
             modes = self._without_reverse_screen(modes, enable=True)
-        self._alternate_modes.update(alternate)
         super().set_mode(*modes, **kwargs)
 
     def _without_reverse_screen(self, modes: tuple[int, ...], *, enable: bool) -> tuple[int, ...]:
@@ -753,13 +753,16 @@ class _EmulatorScreen(pyte.Screen):
             if _BRACKETED_PASTE_MODE in modes:
                 self.bracketed_paste_enabled = False
             modes = self._without_reverse_screen(modes, enable=False)
-        self._alternate_modes.difference_update(alternate)
-        if alternate and not self._alternate_modes and self._primary_state is not None:
+        if alternate and self._primary_state is not None:
+            # The modes are aliases, not nested switches. In xterm the
+            # alternate buffer loses its cells but keeps its saved cursor.
+            self._private_modes.difference_update(_ALTERNATE_SCREEN_MODES)
+            self._alternate_savepoints = self.savepoints
             primary_state = self._primary_state
             self._primary_state = None
+            cursor = self.cursor
             self._restore_state(primary_state)
-            if 1049 in alternate:
-                self._restore_charset()
+            self.cursor = cursor
             self.alternate_exit_revision += 1
             super().reset_mode(*modes, **kwargs)
             self.cursor.hidden = screen_modes.DECTCEM not in self.mode

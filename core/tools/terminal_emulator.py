@@ -491,13 +491,23 @@ class TerminalEmulator:
             parts.append(content)
             if not saved.wrapped or (screen.alternate_active and saved is self._history[-1]):
                 parts.append("\r\n")
-        inherited = screen.inherited_charset() if screen.alternate_active else ""
+        inherited = screen.alternate_active and screen.inherited_charset
+        inactive = self._saved_cursor_snapshot(inactive=True)
         if screen.alternate_active:
             if self._history:
                 # Scroll history off the primary viewport before switching buffers.
                 parts.append("\r\n" * (self.rows - 1))
-            parts.append(inherited)
-            parts.append("\x1b[?1049h\x1b[2J\x1b[H")
+            # 1049h saves the current cursor. Restore the primary savepoint
+            # first so a later 1049l brings back its position and charset.
+            parts.append(inactive)
+            if inherited:
+                parts.append(screen.charset_snapshot())
+            parts.append("\x1b8\x1b[?1049h\x1b[m\x1b[2J\x1b[H")
+            if not inherited:
+                parts.append("\x1b(B")
+        elif inactive:
+            # Switching back clears the alternate cells but retains its savepoint.
+            parts.extend(("\x1b[?47h", inactive, "\x1b[?47l\x1b[m\x1b[H"))
         for mode in sorted(screen.private_modes):
             if mode in _ALTERNATE_SCREEN_MODES or mode == 6:
                 continue
@@ -537,6 +547,18 @@ class TerminalEmulator:
         parts.append(self._stream.pending_ansi)
         return "".join(parts)
 
+    def _saved_cursor_snapshot(self, *, inactive: bool = False) -> str:
+        screen = self._screen
+        point = screen.saved_cursor(inactive=inactive)
+        if point is None:
+            return ""
+        cursor = point.cursor
+        code = screen.saved_charset(inactive=inactive)
+        if not cursor.x and cursor.y <= 0 and cursor.attrs == screen.default_char and code == "B":
+            return ""
+        position = f"\x1b[{max(0, cursor.y) + 1};{cursor.x + 1}H"
+        return f"{_style_sequence(cursor.attrs)}{position}\x1b({code}\x1b7\x1b(B"
+
     def _cursor_snapshot(self) -> str:
         """Restore the state needed to continue live output after painting the cells."""
         screen = self._screen
@@ -546,24 +568,14 @@ class TerminalEmulator:
         if stops != set(range(8, self.columns, 8)):
             parts.append("\x1b[3g")
             parts.extend(f"\x1b[{x + 1}G\x1bH" for x in sorted(stops))
-        if screen.savepoints:
-            saved = screen.savepoints[-1].cursor
-            saved_set = screen.saved_charset
-            if saved.x or saved.y > 0 or saved.attrs != screen.default_char or saved_set != "B":
-                parts.append(_style_sequence(saved.attrs))
-                if saved_set != "B":
-                    parts.append(f"\x1b({saved_set}")
-                parts.append(f"\x1b[{max(0, saved.y) + 1};{saved.x + 1}H\x1b7")
-                if saved_set != "B":
-                    parts.append("\x1b(B")
+        parts.append(self._saved_cursor_snapshot())
         # A cursor restore may have selected a saved table distinct from
         # the current level's designation. Replay it before positioning.
         if screen.charset_overridden:
-            inherited = screen.inherited_charset()
-            if not inherited:
+            if not screen.inherited_charset:
                 parts.extend((screen.charset_snapshot(), "\x1b8"))
             elif not screen.alternate_active:
-                parts.extend(("\x1b[?47h", inherited, "\x1b[?47l"))
+                parts.extend(("\x1b[?47h", screen.charset_snapshot(), "\x1b8\x1b[?47l"))
         # Set the scroll region only after drawing all rows. With DECOM,
         # subsequent cursor positions are relative to its top.
         top = 0

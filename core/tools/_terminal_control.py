@@ -552,12 +552,22 @@ class _EmulatorStream(pyte.Stream):
             return
         if prefix == "?":
             handler = private_dispatch.get(final)
-            if handler is not None:
-                if final in "hl" and 3 in params:
-                    # xterm's window resizing is disabled. DECCOLM must not
-                    # resize or clear just the server's copy of the PTY grid.
-                    params = tuple(mode for mode in params if mode != 3)
+            if handler is None:
+                return
+            if final not in "hl":
                 handler(*params, private=True)
+                return
+            # Order matters when a charset reset and a cursor save share
+            # one sequence. 1048 is just a cursor operation. 1049 combines
+            # it with a buffer switch, even if that buffer is already active.
+            for mode in params:
+                if mode in (1048, 1049) and final == "h":
+                    listener.save_cursor()
+                # xterm's window resizing is disabled. Ignore DECCOLM.
+                if mode not in (3, 1048):
+                    handler(mode, private=True)
+                if mode in (1048, 1049) and final == "l":
+                    listener.restore_cursor()
             return
         if prefix:
             # Keyboard protocol and other xterm extensions (CSI > 4 ; 1 m,
