@@ -29,6 +29,7 @@ from datetime import datetime
 from typing import Any
 
 from core.model_tasks.live import live_failure, live_result_text, live_success, live_tool_withdrawn
+from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.tools.live import (
     LIVE_READ_ONLY_TOOLS,
     TARGET_VIEWS,
@@ -179,7 +180,19 @@ class LiveToolExecutor:
         """Run one canonical Live Tool call and return its Tool Result envelope."""
         result = await self._execute(name, arguments)
         if name in self._handlers and self._report is not None:
-            self._report(action_update(name, arguments, result, self._refs))
+            text = live_result_text(result)
+            named = dict.fromkeys(match.group(0) for match in _NAMED_REF.finditer(text))
+            links = [link for ref in named if (link := self._refs.link(ref)) is not None]
+            self._report(
+                action_update(
+                    name,
+                    arguments,
+                    ok=result.get("ok") is True,
+                    text=text,
+                    links=links,
+                    masker=self._output_masker() if self._output_masker else EMPTY_MASKER,
+                )
+            )
         return result
 
     async def _execute(self, name: str, arguments: JsonObject) -> JsonObject:
@@ -440,34 +453,32 @@ class LiveToolExecutor:
 
 
 def action_update(
-    tool: str, arguments: JsonObject, result: JsonObject, refs: LiveRefs
+    tool: str,
+    arguments: JsonObject,
+    *,
+    ok: bool,
+    text: str,
+    links: list[JsonObject],
+    masker: SecretMasker,
 ) -> JsonObject:
-    """The app's view of one executed Tool call.
-
-    ``{"type": "action", "tool", "arguments" (string values shortened), "ok",
-    "result" (the text the Model read, shortened), "links"}``; ``links`` hold
-    what each known ref in the result names (see :meth:`LiveRefs.link`), in
-    order of first mention.
-    """
-    text = live_result_text(result)
-    named = dict.fromkeys(match.group(0) for match in _NAMED_REF.finditer(text))
-    links = [link for ref in named if (link := refs.link(ref)) is not None]
+    """Bound the owner's activity update for either an operator or a bound call."""
     return {
         "type": "action",
         "tool": tool,
         "arguments": {
-            key: _shortened(value, _ACTION_ARGUMENT_CHARS) for key, value in arguments.items()
+            key: _shortened(value, _ACTION_ARGUMENT_CHARS, masker)
+            for key, value in arguments.items()
         },
-        "ok": result.get("ok") is True,
-        "result": _shortened(text, _ACTION_RESULT_CHARS),
+        "ok": ok,
+        "result": _shortened(text, _ACTION_RESULT_CHARS, masker),
         "links": links[:_ACTION_LINKS],
     }
 
 
-def _shortened(value: Any, limit: int) -> Any:
+def _shortened(value: Any, limit: int, masker: SecretMasker) -> Any:
     if not isinstance(value, str) or len(value) <= limit:
         return value
-    return value[: limit - 3].rstrip() + "..."
+    return masker.guard_slice(value, 0, limit - 3).rstrip() + "..."
 
 
 def _capped(items: list[str]) -> str:

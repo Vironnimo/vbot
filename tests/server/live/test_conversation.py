@@ -200,7 +200,16 @@ async def test_only_the_intended_task_enters_chat_and_outlives_hangup(
         status = await call.wire.answer(WireToolCall("c", "live_session", {"action": "status"}))
         assert "Check Windows." in status
         call.wire.push(WireToolCall("d", "live_session", {"action": "end_call"}))
-        assert (await call.frame("closed"))["reason"] == "hung_up"
+        actions = []
+        async for frame in call.owner.frames():
+            if isinstance(frame, dict) and frame["type"] == "action":
+                actions.append(frame["tool"])
+            if isinstance(frame, dict) and frame["type"] == "closed":
+                assert frame["reason"] == "hung_up"
+                break
+        else:
+            pytest.fail("Call ended without a close frame")
+        assert actions == ["live_session", "live_session", "live_session", "end_call"]
         await voice_run.wait()
         (run,) = call.state.chat_runs.active_runs()
         assert run.session_id == call.selected.id and not run.cancel_requested
@@ -294,6 +303,28 @@ async def test_lost_switch_announcement_closes_before_waiting_actions_can_run(
         assert not adapter.requests
         assert [m.content for m in call.selected.load_active()] == ["Original request"]
         assert [m.content for m in call.other.load_active()] == ["Other request"]
+
+
+async def test_native_clarification_reports_bounded_activity_without_starting_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    question = "Which " + "name " * 500 + "?"
+    adapter = StubAdapter(
+        stream_deltas=[
+            {"type": "content_delta", "text": json.dumps({"action": "clarify", "text": question})},
+            {"type": "finish", "reason": "stop"},
+        ]
+    )
+    async with _call(tmp_path, monkeypatch, adapter, native=True) as call:
+        assert await call.wire.answer(WireDelegation("a", "Ask him.")) == question
+        action = await call.frame("action")
+        assert action["tool"] == "live_session" and action["ok"]
+        assert action["arguments"]["action"] == "clarify"
+        for value, limit in ((action["arguments"]["text"], 200), (action["result"], 2000)):
+            assert 3 < len(value) <= limit and value.endswith("...")
+            assert question.startswith(value[:-3])
+        assert action["links"][0]["generation_id"] == call.selected.generation_id
+        assert [m.content for m in call.selected.load_active()] == ["Original request"]
 
 
 async def test_native_delegation_keeps_status_and_side_conversation_out_of_the_worker_run(
