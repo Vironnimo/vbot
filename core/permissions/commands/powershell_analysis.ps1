@@ -218,16 +218,14 @@ function Get-InterpolatedLoopTarget($Loops, $Word) {
     return $target
 }
 
-function Get-FeedVariable($Reference, $Feed) {
+function Get-FeedExpression($Reference, $Feed) {
     if (-not $Feed -or $Feed.index -ne 1) { return $null }
     $pipeline = $Reference.Parent
     while ($pipeline -and -not ($pipeline -is [System.Management.Automation.Language.PipelineAst] -and
         $pipeline.Extent.StartOffset -eq $Feed.id)) { $pipeline = $pipeline.Parent }
     if (-not $pipeline -or $pipeline.PipelineElements[0] -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
         $pipeline.PipelineElements[0].Redirections.Count) { return $null }
-    $source = $pipeline.PipelineElements[0].Expression
-    if ($source -is [System.Management.Automation.Language.VariableExpressionAst]) { return $source }
-    return $null
+    return $pipeline.PipelineElements[0].Expression
 }
 
 function Get-VariableDriveTest($Node) {
@@ -245,12 +243,6 @@ function Get-VariableDriveTest($Node) {
     if ($ref -isnot [System.Management.Automation.Language.VariableExpressionAst]) { return $null }
     $target = Get-LoopTarget $ref
     if (-not $target) { return $null }
-    if ($target.kind -eq 'item') {
-        $source = Get-FeedVariable $ref $target.feed
-        $list = Get-LiteralList $source
-        if (-not $list) { return $null }
-        $target = @{ kind = 'paths'; variable = $target.variable; list_variable = (Get-ReferenceName $source); arguments = @((ConvertTo-Word $list)) }
-    }
     if ($target.kind -ne 'paths') { return $null }
     foreach ($word in $target.arguments) {
         $elements = if ($null -ne $word.items) { $word.items } else { @($word) }
@@ -346,12 +338,18 @@ function Get-AssignedProducer($Use, $Name) {
         $elements[1].GetCommandName() -ne 'Select-String' -or $functions.Contains('Select-String')) { return $null }
     foreach ($element in $elements[1..($elements.Count - 1)]) {
         if ($element -isnot [System.Management.Automation.Language.CommandAst] -or $element.Redirections.Count -or
-            $element.GetCommandName() -notin 'Select-String', 'Select-Object' -or $functions.Contains($element.GetCommandName())) { return $null }
+            $element.GetCommandName() -notin 'Select-String', 'Select-Object', 'Sort-Object', 'ForEach-Object' -or
+            $functions.Contains($element.GetCommandName())) { return $null }
+        if ($element.GetCommandName() -eq 'ForEach-Object') {
+            # A formatter must not mutate the remaining array as it streams.
+            if (-not (Test-ReadOnlyEnumeration $element)) { return $null }
+            continue
+        }
         foreach ($arg in $element.CommandElements) {
             if ($arg -is [System.Management.Automation.Language.CommandParameterAst] -and -not $arg.Argument) { continue }
-            # A literal before/after pair for Select-String -Context has no expressions.
+            # Literal patterns and the before/after pair for -Context contain no expressions.
             if ($arg -is [System.Management.Automation.Language.ArrayLiteralAst] -and
-                $arg.Extent.Text -match '^[0-9]+\s*,\s*[0-9]+$') { continue }
+                ($arg.Extent.Text -match '^[0-9]+\s*,\s*[0-9]+$' -or (Get-LiteralStrings $arg))) { continue }
             if ($arg -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -and
                 $arg -isnot [System.Management.Automation.Language.ConstantExpressionAst]) { return $null }
         }
@@ -419,7 +417,7 @@ function Get-CapturedListing($Expression, $Target) {
     $variable = Get-ReferenceName $Expression
     $ref = $Expression
     if ($variable -in '_', 'psitem') {
-        $ref = Get-FeedVariable $Expression $Target.feed
+        $ref = Get-FeedExpression $Expression $Target.feed
     } elseif ($assignmentCounts[$variable] -eq 1) {
         for ($parent = $Expression.Parent; $parent; $parent = $parent.Parent) {
             if ($parent -is [System.Management.Automation.Language.ScriptBlockAst]) { break }
@@ -531,8 +529,11 @@ function Get-Feed($Ast) {
     if ($info -and $info.Name -in 'ForEach-Object', 'Where-Object') {
         try {
             $binding = [System.Management.Automation.Language.StaticParameterBinder]::BindCommand($command, $true)
-            if ($binding.BoundParameters.ContainsKey('InputObject')) { return $null }
-            foreach ($parameter in 'Begin', 'End', 'RemainingScripts') {
+            # With multiple positional scripts PowerShell can treat the first
+            # as Begin even though the static binder calls it Process.
+            if ($binding.BindingExceptions.Count -or $binding.BoundParameters.ContainsKey('InputObject') -or
+                $binding.BoundParameters.ContainsKey('RemainingScripts')) { return $null }
+            foreach ($parameter in 'Begin', 'End') {
                 $bound = $binding.BoundParameters[$parameter]
                 if ($bound -and $bound.Value -and
                     $node.Extent.StartOffset -ge $bound.Value.Extent.StartOffset -and
@@ -578,6 +579,41 @@ function Get-LiteralList($Reference) {
     return $null
 }
 
+function Get-DirectListWord($Name) {
+    # An array passed as an argument is expanded differently by native programs
+    # and cmdlets. Prove every use here and let the consumer bind each value.
+    $list = $literalLists[$Name]
+    $uses = $listUses[$Name] - 1
+    if (-not $list -or $uses -lt 1 -or $hasTrap) { return $null }
+    $statements = $list.definition.Parent.Statements
+    $index = $statements.IndexOf($list.definition)
+    for ($remaining = $uses; $remaining -gt 0; $remaining--) {
+        $statement = $statements[++$index]
+        if ($statement -isnot [System.Management.Automation.Language.PipelineAst] -or
+            $statement.Background) { return $null }
+        $cmd = $statement.PipelineElements[0]
+        if ($cmd -isnot [System.Management.Automation.Language.CommandAst] -or
+            $cmd.GetCommandName() -notin 'rg', 'rg.exe', 'Get-Content' -or $cmd.Redirections.Count -or
+            $functions.Contains($cmd.GetCommandName())) { return $null }
+        # Only adjacent native searches can reuse a list. No intervening
+        # script, alias of the array, or other computed argument can change it.
+        if ($remaining -gt 1 -and ($cmd.GetCommandName() -eq 'Get-Content' -or
+            $statement.PipelineElements.Count -ne 1)) { return $null }
+        $seen = $false
+        foreach ($arg in $cmd.CommandElements) {
+            if ($arg -is [System.Management.Automation.Language.CommandParameterAst] -and -not $arg.Argument) { continue }
+            if ($arg -is [System.Management.Automation.Language.ConstantExpressionAst]) { continue }
+            if ($seen -or $arg -isnot [System.Management.Automation.Language.VariableExpressionAst] -or
+                $arg.Splatted -or (Get-ReferenceName $arg) -ne $Name) { return $null }
+            $seen = $true
+        }
+        if (-not $seen) { return $null }
+    }
+    $word = ConvertTo-Word $list.value
+    if ($null -ne $word.items) { return $word }
+    return @{ source = $word.source; items = @($word) }
+}
+
 function Test-ReadOnlyEnumeration($Statement, [switch]$LiteralStrings) {
     $unknown = $Statement.Find({ param($n)
         # A property/index setter can change a captured value indirectly,
@@ -603,7 +639,7 @@ function Test-ReadOnlyEnumeration($Statement, [switch]$LiteralStrings) {
             return -not ($binding.BoundParameters['Process'].Value -is [System.Management.Automation.Language.ScriptBlockExpressionAst])
         }
         if ($n.GetCommandName() -eq 'git' -and $n.CommandElements[1].Value -eq 'log') { return $false }
-        $n.GetCommandName() -notin 'Get-Content', 'Get-ChildItem', 'Measure-Object', 'Test-Path', 'Select-String', 'Select-Object', 'Write-Output', 'Write-Host', 'echo', 'rg'
+        $n.GetCommandName() -notin 'Get-Content', 'Get-ChildItem', 'Measure-Object', 'Test-Path', 'Select-String', 'Select-Object', 'Out-String', 'Write-Output', 'Write-Host', 'echo', 'rg'
     }, $true)
     return -not $unknown
 }
@@ -614,7 +650,18 @@ function Get-LoopTarget($Expression) {
     if ($name -in '_', 'psitem') {
         if ($script:AssignmentCounts['_'] -or $script:AssignmentCounts['psitem']) { return $null }
         $feed = Get-Feed $Expression
-        if ($null -ne $feed) { return @{ kind = 'item'; feed = $feed; variable = $name } }
+        if ($null -ne $feed) {
+            $source = Get-FeedExpression $Expression $feed
+            $list = Get-LiteralStrings $source
+            if ($list -and (Test-ReadOnlyEnumeration $source.Parent.Parent -LiteralStrings)) {
+                return @{ kind = 'paths'; variable = $name; arguments = @((ConvertTo-Word $list)) }
+            }
+            $list = Get-LiteralList $source
+            if ($list) {
+                return @{ kind = 'paths'; variable = $name; list_variable = (Get-ReferenceName $source); arguments = @((ConvertTo-Word $list)) }
+            }
+            return @{ kind = 'item'; feed = $feed; variable = $name }
+        }
     }
     if ($script:AssignmentCounts[$name] -ne 1) { return $null }
     for ($parent = $Expression.Parent; $null -ne $parent; $parent = $parent.Parent) {
@@ -1057,7 +1104,8 @@ function Get-Analysis([string]$Text) {
         if (-not (Test-OrdinaryVariable $name) -or $assignmentCounts[$name] -ne $directCounts[$name]) { continue }
         $entry = @{ name = $name; offset = $node.Extent.EndOffset; text = $false }
         if ($node.Right -is [System.Management.Automation.Language.CommandExpressionAst] -and $node.Right.Redirections.Count -eq 0) {
-            if ($assignmentCounts[$name] -eq 1) { $entry.value = Get-ScalarWord $node.Right.Expression }
+            if ($literalLists.ContainsKey($name)) { $entry.value = Get-DirectListWord $name }
+            elseif ($assignmentCounts[$name] -eq 1) { $entry.value = Get-ScalarWord $node.Right.Expression }
             $entry.text = Test-TextExpression $node.Right.Expression
             $entry.text_from = Get-TextVariable $node.Right.Expression
         } elseif ($node.Right -is [System.Management.Automation.Language.PipelineAst] -and

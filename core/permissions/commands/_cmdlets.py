@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from core.permissions.commands import _paths
@@ -154,6 +155,43 @@ def _invalidate_variable(context: Context, name: str | None) -> None:
         context.values_unknown = True
     context.assigned.add(name)
     context.invalid_values.add(name)
+
+
+def expand_literal_lists(context: Context, script: Script) -> None:
+    """Bind directly consumed string arrays after all variable mutations are known."""
+    if context.values_unknown or context.environment_changed:
+        return
+    arrays = {
+        assignment.name: assignment.value
+        for assignment in script.assignments
+        if assignment.value is not None
+        and assignment.value.items
+        and assignment.name not in context.invalid_values
+    }
+    if not arrays:
+        return
+    for raw in script.commands:
+        if not raw.top_level or (
+            context.value_limit is not None and raw.offset > context.value_limit
+        ):
+            continue
+        for index, word in enumerate(raw.words[1:], 1):
+            if len(word.parts) != 1 or word.parts[0].kind != "variable":
+                continue
+            array = arrays.get(word.parts[0].value)
+            if array is None:
+                continue
+            if raw.binding is not None:
+                # PowerShell binds the whole array to a single path parameter.
+                for key in ("Path", "LiteralPath"):
+                    if raw.binding.bound.get(key) == word:
+                        raw.binding.bound[key] = array
+            else:
+                # A native program binds options and operands after expansion.
+                raw.words[index : index + 1] = [
+                    replace(item, glob=word.glob) for item in items(array)
+                ]
+            break
 
 
 def _provider_target(text: str) -> tuple[str, str] | None:
@@ -459,10 +497,20 @@ def file_text_output(
     ):
         return False
     for source in sources:
-        if source.target is not None and source.target.kind in ("item", "command"):
-            listing = target_listing(analysis, context, raw, source.target)
-            if listing is not None and listing.filesystem_items and listing.roots:
-                continue
+        target = source.target
+        if target is not None and target.kind in ("item", "command", "paths"):
+            listing = target_listing(
+                analysis, context, raw, target, glob="LiteralPath" not in binding.bound
+            )
+            if not (listing and listing.filesystem_items and listing.roots):
+                return False
+            if target.kind == "paths" and not all(
+                _filesystem_operand(analysis.literal_of(context, raw, path))
+                for argument in target.arguments
+                for path in items(argument)
+            ):
+                return False
+            continue
         value = analysis.literal_of(context, raw, source)
         if not _filesystem_operand(value):
             return False

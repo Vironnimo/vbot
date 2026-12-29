@@ -841,6 +841,17 @@ async def real_analyzer() -> AsyncIterator[CommandAnalyzer]:
                     "deny_rule",
                     "assigned-array-checks-interior-paths",
                 ),
+                (
+                    "'src/a','secrets/b' | ForEach-Object { "
+                    'Get-Content "./$_" | Select-String word }',
+                    "deny_rule",
+                    "searching-loop-text-keeps-every-path-check",
+                ),
+                (
+                    "$files='src/a','secrets/b'; rg word $files",
+                    "deny_rule",
+                    "direct-native-list-checks-every-path",
+                ),
                 *(
                     (
                         f"$files=@({items}); foreach ($f in $files) {{ Get-Content $f }}",
