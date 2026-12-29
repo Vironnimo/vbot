@@ -51,7 +51,8 @@ def test_cursor_reads_only_messages_appended_after_the_snapshot(manager) -> None
     assert session.load_since(replace(appended.cursor, next_seq=3)) is None
 
 
-def test_append_returns_every_record_since_the_cursor(manager) -> None:
+@pytest.mark.asyncio
+async def test_append_returns_every_record_since_the_cursor(manager) -> None:
     session = manager.create("coder", session_id="session-one")
     manager.mutate_metadata(session.address, lambda metadata: metadata.update({"other": 1}))
     session.start_run("run-one")
@@ -59,6 +60,18 @@ def test_append_returns_every_record_since_the_cursor(manager) -> None:
     initial = session.load_since()
     assert initial is not None
     manager.get(session.address).append(ChatMessage.note("written by another accessor"))
+    # Even an empty batch owes the caller the delta and its transaction checks.
+    assert await session.append_many_async([], since=initial.cursor) == session.load_since(
+        initial.cursor
+    )
+    with pytest.raises(SessionNotFoundError):
+        await session.append_many_async([], expected_generation_id="retired")
+    with pytest.raises(ChatSessionError):
+        await session.append_many_async([], accessor_input_ids=("queued",))
+    with pytest.raises(ChatSessionError):
+        await session.append_many_async(
+            [], tool_results={"call": ToolResultFacts("completed", True)}
+        )
 
     delta = session.append_many(
         [ChatMessage.assistant(model="test", content="second")],
@@ -634,8 +647,11 @@ async def test_lone_surrogates_are_stored_as_replacement_characters(manager, tmp
         tool_calls=[ToolCall(id=call_id, name="read", arguments={f"path{lone}": [lone]})],
     )
     assistant = replace(assistant, id=f"assistant-{lone}")
-    writer.append_many([ChatMessage.user(f"question {lone}"), assistant])
+    question = ChatMessage.user(f"question {lone}", cron_approval_scope="a" * 64)
+    writer.append_many([question, assistant])
     assert session.load_since().cursor.last_message_id == "assistant-\ufffd"
+    page = manager.conversation_page(session.address, expected_generation_id=session.generation_id)
+    assert page.latest_input.cron_approval_scope == question.cron_approval_scope
     writer.assistant_message_id = assistant.id
     payload = ToolResultPayload(payload_id="res_one", owner_name="mcp", payload_json=f'"{lone}"')
     writer.append_many(

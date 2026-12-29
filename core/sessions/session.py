@@ -258,9 +258,14 @@ class ChatSession:
     ) -> SessionReadBatch | None:
         if (
             not messages
+            and not tool_results
             and seen_skills is None
             and subagent_reply_target is None
+            and since is None
+            and not accessor_input_ids
+            and steering_source is None
             and not metadata_update
+            and expected_generation_id is None
         ):
             return None
         return await self._store.write_async(

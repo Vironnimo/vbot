@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
@@ -140,7 +141,12 @@ def storable(message: ChatMessage) -> tuple[ChatMessage, JsonObject]:
         return message, data
     from core.chat.messages import ChatMessage
 
-    normalized = ChatMessage.from_dict(replaced)
+    # These trusted writer-only fields intentionally never round-trip through JSON.
+    normalized = replace(
+        ChatMessage.from_dict(replaced),
+        completion_receipts=message.completion_receipts,
+        cron_approval_scope=message.cron_approval_scope,
+    )
     return normalized, normalized.to_dict()
 
 

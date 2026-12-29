@@ -91,9 +91,9 @@ class _HistoryTransactions(_StoreTransactions):
                 if state["generation_id"] != expected_generation_id:
                     raise SessionNotFoundError("The target Session was replaced")
             steering = None
+            if not messages and (accessor_input_ids or steering_source is not None):
+                raise ChatSessionError("Steered Accessor inputs require transcript messages")
             if accessor_input_ids:
-                if not messages:
-                    raise ChatSessionError("Steered Accessor inputs require transcript messages")
                 steering = _store_accessor_inputs.prepare_steering(
                     connection, address, accessor_input_ids, run_id
                 )

@@ -381,12 +381,12 @@ def append_messages(
     that Run's stream draft. An Agent takeover moves the cursor floor past
     itself, so no earlier read cursor continues across it.
     """
-    if not messages:
-        return []
     for message in messages:
         _store_codec.validate_appendable(message)
     facts = dict(tool_results or {})
     _store_codec.validate_tool_results(messages, facts)
+    if not messages:
+        return []
     state = _store_values._require_live(connection, address)
     session_key = int(state["session_key"])
     run_key = None
