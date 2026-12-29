@@ -79,6 +79,9 @@ class WorkConversation:
     ) -> None:
         self._state = state
         self._runtime = state.runtime
+        self.approvals_snapshot: Callable[[], JsonObject] = (
+            self._runtime.chat_run_manager.approvals_snapshot
+        )
         self._rpc = rpc
         self._target = target
         self._previous: WorkTarget | None = None

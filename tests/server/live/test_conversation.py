@@ -41,6 +41,7 @@ from tests.core.model_tasks.test_live import (
     FakeModelTasks,
     FakeWire,
     _opening,
+    _until,
 )
 from tests.server.rpc_test_support import JsonObject, StubAdapter, make_state
 
@@ -86,7 +87,12 @@ class _Call:
 
 @asynccontextmanager
 async def _call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, adapter: StubAdapter, *, native: bool = False
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    adapter: StubAdapter,
+    *,
+    native: bool = False,
+    pending: bool = False,
 ) -> AsyncIterator[_Call]:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.setattr(adapter, "aclose", AsyncMock(), raising=False)
@@ -99,6 +105,15 @@ async def _call(
     selected.append(ChatMessage.user("Original request"))
     other = runtime.chat_sessions.create("coder", metadata={"title": "Networking"})
     other.append(ChatMessage.user("Other request"))
+    if pending:
+        snapshot = {
+            "revision": 3,
+            "requests": [
+                {**_pin(chat), "id": f"private-{chat.id}", "run_id": f"run-{chat.id}"}
+                for chat in (selected, other)
+            ],
+        }
+        monkeypatch.setattr(runtime.chat_run_manager, "approvals_snapshot", lambda: snapshot)
     hosts = LiveToolHosts()
     register_live_tools(runtime.tools, hosts)
     model_tasks = FakeModelTasks(OPENAI_TARGET if native else XAI_TARGET)
@@ -125,6 +140,27 @@ async def _call(
         adapter.release.set()
         await state.live_calls.aclose()
         await state.chat_runs.aclose()
+
+
+async def test_approvals_already_open_on_start_and_switch_reach_the_wire_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _call(tmp_path, monkeypatch, StubAdapter(), pending=True) as call:
+
+        def notices() -> list[str]:
+            return [
+                text
+                for kind, text in call.wire.sent
+                if kind == "announce" and "approval_required" in text
+            ]
+
+        await _until(lambda: len(notices()) == 1)
+        assert await call.rpc("live.focus", {"call_id": call.wire.call_id, **_pin(call.other)}) == {
+            "ok": True
+        }
+        await _until(lambda: len(notices()) == 2)
+        assert len(set(notices())) == 2 and all("private-" not in text for text in notices())
+        assert not call.state.chat_runs.all_queued()
 
 
 async def test_only_the_intended_task_enters_chat_and_outlives_hangup(

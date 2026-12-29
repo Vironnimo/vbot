@@ -122,6 +122,7 @@ class LiveRunFeed:
         focus: Callable[[], _Target | None] | None = None,
         focus_generation: Callable[[], str] | None = None,
         validate_focus: Callable[[], Awaitable[bool]] | None = None,
+        approvals_snapshot: Callable[[], JsonObject] | None = None,
     ) -> None:
         self._events = events
         self._rpc = rpc
@@ -133,6 +134,8 @@ class LiveRunFeed:
         self._focus = focus
         self._focus_generation = focus_generation
         self._validate_focus = validate_focus
+        self._approvals_snapshot = approvals_snapshot
+        self._approval_focus: tuple[_Target | None, str | None] | None = None
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._outcomes: OrderedDict[_Target, _PendingNotice] = OrderedDict()
         self._approvals: set[str] = set()
@@ -142,6 +145,7 @@ class LiveRunFeed:
 
     def start(self) -> None:
         """Start following the bus; call once from the Event Loop."""
+        self.refresh_approvals()
         self._tasks = [
             asyncio.create_task(self._follow(), name="live-run-feed:follow"),
             asyncio.create_task(self._deliver(), name="live-run-feed:deliver"),
@@ -162,7 +166,10 @@ class LiveRunFeed:
                         if sequence > after_sequence + 1:
                             # A newer Run or cancellation may have left retention.
                             self._outcomes.clear()
-                            self._approvals.clear()
+                            if self._approvals_snapshot is not None:
+                                self._approvals_changed(self._approvals_snapshot())
+                            else:
+                                self._approvals.clear()
                         after_sequence = sequence
                     self._consider(event)
             # The bus evicted this subscriber after it lagged; resume after the
@@ -265,6 +272,13 @@ class LiveRunFeed:
         if pending.kind == "completed" and self._matches(pending):
             self._enqueue(pending)
 
+    def refresh_approvals(self) -> None:
+        """Include requests already open when the wire confirms a selection."""
+        self._approvals.clear()
+        if self._approvals_snapshot is not None and self._focus is not None:
+            self._approval_focus = self._focus(), self._generation()
+            self._approvals_changed(self._approvals_snapshot())
+
     def _approvals_changed(self, payload: JsonObject) -> None:
         revision = payload.get("revision")
         if isinstance(revision, int):
@@ -273,6 +287,10 @@ class LiveRunFeed:
             self._approval_revision = revision
         if self._focus is None or (focus := self._focus()) is None:
             self._approvals.clear()
+            return
+        # A spoken switch can resolve while its result is still in flight.
+        # The next confirmed focus will pick up any requests opened meanwhile.
+        if self._approval_focus is not None and (focus, self._generation()) != self._approval_focus:
             return
         pending = pending_approvals(payload, focus)
         for approval_id, run_id in pending.items():

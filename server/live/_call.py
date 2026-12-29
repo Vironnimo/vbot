@@ -217,6 +217,8 @@ class LiveCallEntry:
             # Taking a frame from the owner queue does not confirm its send.
             # Keep the authoritative work selection even after a successful send.
             self._work_sessions = update if update.get("work") is not None else None
+            if self._feed is not None and self._work_sessions is not None:
+                self._feed.refresh_approvals()
         elif kind == "state" and update.get("phase") == "live":
             self._start_idle_watch()
         elif kind == "activity":
@@ -252,6 +254,7 @@ class LiveCallEntry:
             focus=self.conversation.focus_key if self.conversation else None,
             focus_generation=self.conversation.focus_generation if self.conversation else None,
             validate_focus=self.conversation.validate_focus if self.conversation else None,
+            approvals_snapshot=self.conversation.approvals_snapshot if self.conversation else None,
         )
         self._feed.start()
         self._watcher = self._spawn(self._watch(call), "watch")
