@@ -437,11 +437,19 @@ def _opencode(result: ExternalSession, data: Any) -> None:
         raise ExternalHistoryError(
             "OpenCode imports require its JSON session export (info and messages)."
         )
-    info = data.get("info", {})
+    _opencode_entries(result, data.get("info", {}), ((row, row) for row in data["messages"]))
+
+
+def _opencode_entries(
+    result: ExternalSession,
+    info: dict[str, Any],
+    messages: Iterable[tuple[dict[str, Any], dict[str, Any]]],
+) -> None:
+    """Read the conversation projection and keep the original record for provenance."""
     declared_id = _session_id(None, info.get("id"))
     result.title = str(info.get("title") or result.title)
     result.cwd = _working_directory(info.get("directory"))
-    for row in data["messages"]:
+    for row, raw in messages:
         if not isinstance(row, dict):
             raise ExternalHistoryError(
                 "OpenCode export contains a non-object message. Nothing was imported."
@@ -497,7 +505,7 @@ def _opencode(result: ExternalSession, data: Any) -> None:
                 role,
                 "\n\n".join(fragments),
                 when,
-                row,
+                raw,
                 kind,
                 _message_parts(role, kind, part_kinds, fragments),
             )

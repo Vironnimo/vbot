@@ -13,7 +13,7 @@ from typing import Any
 from core.external_history.errors import ExternalHistoryError
 from core.external_history.files import (
     _lines,
-    _opencode,
+    _opencode_entries,
     _opencode_message_error,
     _require_linear_openclaw,
 )
@@ -197,7 +197,7 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                     "Export it with OpenCode and import the complete JSON export."
                 )
             messages = _opencode_messages(db, session_id, modern=modern)
-            _opencode(result, {"info": info, "messages": messages})
+            _opencode_entries(result, info, messages)
         elif source == "openclaw":
             if "transcript_events" not in names:
                 raise ExternalHistoryError(
@@ -265,9 +265,16 @@ def _damaged_openclaw() -> ExternalHistoryError:
     )
 
 
+def _opencode_record(row: sqlite3.Row) -> dict[str, Any]:
+    """Keep native columns separate from identically named JSON fields."""
+    record = {k: _value(v) for k, v in dict(row).items() if k.lower() != "data"}
+    record["data"] = json.loads(row["data"])
+    return record
+
+
 def _opencode_messages(
     db: sqlite3.Connection, session_id: str, *, modern: bool
-) -> list[dict[str, Any]]:
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
     message_table = "session_message" if modern else "message"
     part_table = "session_part" if modern else "part"
     order = "seq" if modern else "time_created, id"
@@ -278,18 +285,18 @@ def _opencode_messages(
     ).fetchone()
     scope = f" AND (session_id IS NULL OR {_id_match('session_id', 'session')})" if scoped else ""
     part_query = (
-        f'SELECT data, {"session_id" if scoped else "NULL"} AS owner FROM "{part_table}" '
+        f'SELECT {_columns(db, part_table)} FROM "{part_table}" '
         f"WHERE {_id_match('message_id')}{scope} ORDER BY {part_order}"
     )
 
-    messages: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in db.execute(
         f'SELECT {_columns(db, message_table)} FROM "{message_table}" '
         f"WHERE {_id_match('session_id')} ORDER BY {order}",
         {"id": session_id},
     ):
-        data = json.loads(row["data"])
+        record = _opencode_record(row)
+        data = record["data"].copy()
         message_id = row["id"]
         if (
             not isinstance(message_id, (str, int))
@@ -300,12 +307,12 @@ def _opencode_messages(
             raise _opencode_message_error()
         seen.add(str(message_id))
         keys = {"id": str(message_id), "session": session_id}
-        parts = []
+        raw_parts = []
         unscoped = False
         for part in db.execute(part_query, keys):
-            if part["owner"] is None:
+            if not scoped or part["session_id"] is None:
                 unscoped = True
-            parts.append(json.loads(part["data"]))
+            raw_parts.append(_opencode_record(part))
         # A part without a Session key requires a globally unique Message id.
         if (
             unscoped
@@ -317,14 +324,15 @@ def _opencode_messages(
             raise _opencode_message_error()
         data.setdefault("id", message_id)
         data.setdefault("time", {"created": row["time_created"]})
+        raw = {"message": record, "parts": raw_parts}
+        parts = [part["data"] for part in raw_parts]
         if modern:
             data.setdefault("type", row["type"])
             if parts:
                 data["content"] = parts
-            messages.append(data)
+            yield data, raw
         else:
-            messages.append({"info": data, "parts": parts})
-    return messages
+            yield {"info": data, "parts": parts}, raw
 
 
 def _hermes_block(value: Any) -> bool:
