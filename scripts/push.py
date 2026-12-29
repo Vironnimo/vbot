@@ -439,7 +439,12 @@ def run_checks(checkout: Path, log: TextIO) -> list[Step]:
             npx = shutil.which("npx") or "npx"
             record(_command_step("webui format", [npm, "run", "format:check"], webui, log))
             record(_command_step("webui lint", [npm, "run", "lint"], webui, log))
-            record(_command_step("vitest", [npx, "vitest", "run"], webui, log))
+            vitest = [npx, "vitest", "run"]
+            if linux is not None:
+                # Leave capacity for WSL and Vite's transforms. Running a jsdom
+                # worker on nearly every logical CPU can time out unrelated tests.
+                vitest.append("--maxWorkers=33%")
+            record(_command_step("vitest", vitest, webui, log))
             record(_command_step("webui build", [npm, "run", "build"], webui, log))
         if linux is not None:
             record(linux.result())
