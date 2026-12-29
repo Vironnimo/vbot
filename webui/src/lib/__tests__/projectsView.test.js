@@ -1477,6 +1477,28 @@ describe('Projects controller Team overrides', () => {
     expect(state.projectsIncomplete).toBe(true);
   });
 
+  it('keeps the Team of a newer listed repository after re-pointing', async () => {
+    const { controller, operations, state } = await loadedController();
+    const saved = { ...controller.selectedProject(), cwd: 'C:/repos/saved' };
+    const newer = { ...saved, cwd: 'C:/repos/newer' };
+    operations.setProject.mockResolvedValueOnce({
+      project: saved,
+      scan: { team: [{ agent_id: 'saved' }] },
+    });
+    operations.listProjects.mockResolvedValueOnce({ projects: [newer] });
+    operations.showProject.mockResolvedValueOnce({
+      project: newer,
+      scan: { team: [{ agent_id: 'newer' }] },
+    });
+    controller.openRePoint(controller.selectedProject());
+    state.rePointCwd = saved.cwd;
+    await controller.submitRePoint();
+    expect(controller.selectedProject().cwd).toBe(newer.cwd);
+    expect(state.activeTeam.map((member) => member.agent_id)).toEqual([
+      'newer',
+    ]);
+  });
+
   it('owns overrides and re-pointing without leaking transport details', async () => {
     const setOverride = vi.fn().mockResolvedValue({ scan: {} });
     const clearOverride = vi.fn().mockResolvedValue({ scan: {} });
