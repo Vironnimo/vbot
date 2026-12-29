@@ -628,8 +628,9 @@ def _purge_copies(store: SecretStore) -> _Purge:
         if not purge.complete:
             incomplete_sources.append("configuration_backups")
             _LOGGER.warning(
-                "Could not finish purging plaintext credential copies from configuration backups "
-                "because a backup manifest could not be read; the next start tries again"
+                "Could not finish purging plaintext credential copies from configuration backups. "
+                "Check for unreadable manifests, linked files or directories, or invalid backup "
+                "directories. vBot will retry on the next start."
             )
     with attempt("data_snapshots"):
         copies = remove_retired_document_copies(data_dir, (OAUTH_TOKEN_PATTERN,))
