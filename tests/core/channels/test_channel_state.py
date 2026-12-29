@@ -842,8 +842,17 @@ def test_owed_replies_are_sent_at_most_once_and_handed_on_by_owner(
         channel_id="tg", platform_target="-100", reply_to_message_id="9", thread_id="7"
     )
 
-    store.settle_reply("tg", "answer")
+    # The current engine relays the same Run while its recovery scan waits.
+    # Only that destination is covered by the claim, even after a restart.
+    store.owe_reply("tg", replace(answer, id="live", owner="current"))
+    store.owe_reply(
+        "tg", replace(answer, id="topic", reply_plan=replace(answer.reply_plan, thread_id="8"))
+    )
+    assert store.claim_reply("tg", "live")
+    store.settle_reply("tg", "live")
     assert store.claim_reply("tg", "answer") is False
+    assert store.claim_reply("tg", "topic")
+    store.settle_reply("tg", "topic")
     assert [reply.id for reply in store.take_pending_replies("tg", "next")[0]] == [
         "mine",
         "notice",

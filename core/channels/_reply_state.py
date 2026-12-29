@@ -183,10 +183,23 @@ class _ReplyState:
                 "UPDATE channel_pending_replies SET sending_at = ? "
                 "WHERE channel_id = ? AND reply_id = ? AND sending_at IS NULL "
                 "AND (retry_at IS NULL OR created_at >= ?) AND conversation_account IS "
-                "(SELECT conversation_account FROM channels WHERE channel_id = ?)",
+                "(SELECT conversation_account FROM channels WHERE channel_id = ?) "
+                "RETURNING run_id, platform_target, thread_id, conversation_account, "
+                "recovery_bot_id, recovery_token_env_var",
                 (sending_at, normalized_id, reply_id, cutoff, normalized_id),
-            ).rowcount
-            if claimed:
+            ).fetchone()
+            if claimed is not None:
+                if claimed["run_id"] is not None:
+                    # A delayed recovery scan can overlap a live relay of the same
+                    # Run. Claim this destination once, even across another restart.
+                    connection.execute(
+                        "DELETE FROM channel_pending_replies "
+                        "WHERE channel_id = ? AND reply_id != ? AND sending_at IS NULL "
+                        "AND run_id = ? AND platform_target = ? AND thread_id IS ? "
+                        "AND conversation_account IS ? AND recovery_bot_id IS ? "
+                        "AND recovery_token_env_var IS ?",
+                        (normalized_id, reply_id, *claimed),
+                    )
                 return True, False
             expired = connection.execute(
                 "DELETE FROM channel_pending_replies WHERE channel_id = ? AND reply_id = ? "

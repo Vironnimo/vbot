@@ -429,9 +429,9 @@ async def test_whatsapp_recovers_only_the_paired_accounts_conversation_and_repli
         await engine.stop()
 
 
-@pytest.mark.parametrize("ends_before_subscription", [False, True], ids=["running", "ended"])
+@pytest.mark.parametrize("ending", ["running", "ended", "during-scan"])
 async def test_a_run_still_running_when_its_engine_ended_is_relayed_by_the_next(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ends_before_subscription: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
     runs = _Runs(event_retention_limit=4)
     engine, sessions, _trigger, first = make_engine(tmp_path, trigger_run=runs.trigger)
@@ -454,7 +454,7 @@ async def test_a_run_still_running_when_its_engine_ended_is_relayed_by_the_next(
         _answer(run, " continuation")
 
     transport = FakeTransport()
-    if ends_before_subscription:
+    if ending == "ended":
 
         @contextlib.asynccontextmanager
         async def activity(_target: str, _thread: str | None = None) -> AsyncIterator[None]:
@@ -466,10 +466,28 @@ async def test_a_run_still_running_when_its_engine_ended_is_relayed_by_the_next(
         monkeypatch.setattr(transport, "activity_indicator", activity)
 
     engine, _sessions, _trigger, transport = make_engine(
-        tmp_path, running_run=run, transport=transport
+        tmp_path, running_run=None if ending == "during-scan" else run, transport=transport
     )
+    scanning, resume = asyncio.Event(), asyncio.Event()
+    if ending == "during-scan":
+        state = channel_state(tmp_path)
+        run_async = state.run_async
+
+        async def delay_scan(function: Any, *args: Any, **kwargs: Any) -> Any:
+            if function == state.take_pending_replies:
+                scanning.set()
+                await resume.wait()
+            return await run_async(function, *args, **kwargs)
+
+        monkeypatch.setattr(state, "run_async", delay_scan)
     engine.start()
-    if not ends_before_subscription:
+    if ending == "during-scan":
+        await scanning.wait()
+        finish()
+        # A late live relay arrived before the old reply was recovered.
+        await engine.relay_run(run, ReplyPlanFacts(engine.config.id, "12345"))
+        resume.set()
+    elif ending == "running":
         async with asyncio.timeout(5):
             while run.subscriber_count == 0:
                 await asyncio.sleep(0)
