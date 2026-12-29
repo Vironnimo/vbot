@@ -39,6 +39,7 @@ from tests.core.database.database_test_support import (
     stored_bodies,
     write_document,
 )
+from tests.directory_links import link_directory
 
 _DOCUMENTS = {
     "settings.json": '{"format_version": 1, "theme": "dark"}\n',
@@ -58,9 +59,9 @@ def _status_snapshot_ids(data_dir: Path) -> list[str]:
     return [item["snapshot_id"] for item in data_store_status(data_dir)["snapshots"]]
 
 
-@pytest.mark.parametrize("conflict", ["destination-directory", "parent-file"])
+@pytest.mark.parametrize("conflict", ["destination-directory", "parent-file", "quarantine-link"])
 def test_restore_checks_document_destinations_before_replacing_database_members(
-    data_dir: Path, conflict: str
+    data_dir: Path, tmp_path: Path, conflict: str
 ) -> None:
     snapshot = _with_documents(data_dir)
     database = open_database(notes_spec(data_dir))
@@ -73,10 +74,16 @@ def test_restore_checks_document_destinations_before_replacing_database_members(
         settings.unlink()
         settings.mkdir()
         blocker = settings / "keep.txt"
-    else:
+    elif conflict == "parent-file":
         blocker = data_dir / "agents" / "main"
         (blocker / "agent.json").unlink()
         blocker.rmdir()
+    else:
+        blocker = data_dir / "settings.json"
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        quarantine_root(data_dir).mkdir()
+        link_directory(quarantine_root(data_dir) / "json-documents", outside)
     blocker.write_text("unrelated", encoding="utf-8")
 
     for check_only in (True, False):

@@ -64,6 +64,7 @@ from tests.core.database.database_test_support import (
     snapshot_with_notes,
     stored_bodies,
 )
+from tests.directory_links import link_directory
 
 
 def _database_id(data_dir: Path, name: str = "notes") -> str:
@@ -1075,6 +1076,44 @@ def test_unregistering_releases_a_registration_whose_file_is_gone(data_dir: Path
 
     assert released.quarantine is None
     assert _registered(data_dir) == set()
+
+
+@pytest.mark.parametrize("problem", ["owner", "sidecar", "directory", "quarantine", "incidents"])
+def test_restore_checks_managed_paths_before_entering_maintenance(
+    data_dir: Path, tmp_path: Path, problem: str
+) -> None:
+    snapshot = snapshot_with_notes(data_dir, "extension", name=_EXTENSION)
+    path = notes_spec(data_dir, name=_EXTENSION).path
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if problem == "owner":
+        path.parent.rename(data_dir / "original")
+        link_directory(path.parent, outside)
+        (outside / path.name).write_bytes(b"another store")
+    elif problem == "sidecar":
+        link_directory(Path(f"{path}-wal"), outside)
+    elif problem == "directory":
+        path.unlink()
+        path.mkdir()
+        (path / "unrelated").write_bytes(b"keep")
+    else:
+        link_directory(data_dir / problem, outside)
+    original = None if problem == "directory" else path.read_bytes()
+
+    for check_only in (True, False):
+        with pytest.raises(DatabaseUnavailableError):
+            restore_data_snapshot(data_dir, snapshot, check_only=check_only)
+    if problem != "incidents":
+        with pytest.raises(DatabaseUnavailableError):
+            unregister_database(data_dir, _EXTENSION)
+    assert read_maintenance(data_dir) is None
+    assert _registered(data_dir) == {_EXTENSION}
+    if original is None:
+        assert (path / "unrelated").read_bytes() == b"keep"
+    else:
+        assert path.read_bytes() == original
+    if problem != "owner":
+        assert not list(outside.iterdir())
 
 
 @pytest.mark.parametrize("release_core", [False, True], ids=["unregister", "retire"])
