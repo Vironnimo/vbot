@@ -33,10 +33,19 @@ async def test_excel_notes_keep_their_sheet_and_cell(tmp_path: Path, programmati
             '<Relationship Id="a" Type="http://schemas.openxmlformats.org/officeDocument/'
             '2006/relationships/comments" Target="../comments/notes.xml"/></Relationships>',
         )
-    path.write_bytes(data.getvalue())
     query = {"path": path.name, "pattern": "Call first"}
-    partial = (await read(tmp_path, query, context=ctx))["data"]
-    assert partial["search_complete"] is False and "People" in partial["note"]
+    for encoding in (None, "foo-no-such", "UTF-7"):
+        damaged = BytesIO(data.getvalue())
+        if encoding:
+            with ZipFile(damaged, "a") as archive:
+                archive.writestr(
+                    "xl/comments/notes.xml",
+                    f'<?xml version="1.0" encoding="{encoding}"?><comments/>',
+                )
+        path.write_bytes(damaged.getvalue())
+        partial = (await read(tmp_path, {"path": path.name, "pattern": "Bob"}, context=ctx))["data"]
+        assert partial["search_complete"] is False and "People" in partial["note"]
+        assert "Bob\t42" in partial["content"]
     with ZipFile(data, "a") as archive:
         archive.writestr(
             "xl/comments/notes.xml",

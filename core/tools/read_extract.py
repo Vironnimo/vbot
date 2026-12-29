@@ -527,7 +527,8 @@ def _zip_member(archive: ZipFile, member: str, budget: _ExtractionBudget) -> byt
 def _parse_xml(data: bytes) -> ElementTree.Element:
     try:
         return ElementTree.fromstring(data)
-    except ElementTree.ParseError as error:
+    except (ElementTree.ParseError, LookupError, ValueError) as error:
+        # Unknown and unsupported XML encodings fail outside ParseError.
         raise ExtractionError(
             f"malformed XML: {error}", cause="the XML inside it is malformed"
         ) from error
