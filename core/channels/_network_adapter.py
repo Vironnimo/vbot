@@ -262,6 +262,10 @@ class NetworkChannelAdapter(ChannelAdapter):
         """Return the event metadata or a new record completed by the platform."""
         return file
 
+    @staticmethod
+    def valid_file_size(size: object) -> bool:
+        return size is None or (type(size) is int and size >= 0)
+
     async def download(self, file: dict[str, Any]) -> bytes:
         raise NotImplementedError
 

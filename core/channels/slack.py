@@ -156,33 +156,42 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                 "text": text,
                 "quoted": bool(event.get("thread_ts")),
                 "files": [
-                    {
-                        "id": f.get("id"),
-                        "url": f.get("url_private_download") or f.get("url_private"),
-                        "name": f.get("name"),
-                        "size": f.get("size"),
-                    }
-                    for f in event.get("files") or []
-                    if isinstance(f, dict)
+                    self._event_file(f) for f in event.get("files") or [] if isinstance(f, dict)
                 ],
             },
         )
+
+    def _event_file(self, file: dict[str, Any]) -> dict[str, Any]:
+        item = {"id": file.get("id"), "name": file.get("name")}
+        # An invalid size requires a fresh lookup, even with a download URL.
+        if self.valid_file_size(file.get("size")):
+            item["size"] = file.get("size")
+            item["url"] = file.get("url_private_download") or file.get("url_private")
+        return item
 
     @override
     async def _resolve_file(self, file: dict[str, Any]) -> dict[str, Any]:
         if file.get("url") or not file.get("id"):
             return file
         info = (await self.api("files.info", {"file": file["id"]})).get("file")
-        if not isinstance(info, dict) or info.get("id", file["id"]) != file["id"]:
+        if (
+            not isinstance(info, dict)
+            or info.get("id", file["id"]) != file["id"]
+            or not self.valid_file_size(info.get("size"))
+        ):
             raise self.invalid_response(write=False)
         url = info.get("url_private_download") or info.get("url_private")
         if not isinstance(url, str) or not url.strip():
             raise self.invalid_response(write=False)
+        size = info.get("size")
+        advertised = file.get("size")
+        if advertised is not None and (size is None or advertised > size):
+            size = advertised
         return {
             **file,
             "url": url,
             "name": info.get("name") or file.get("name"),
-            "size": info.get("size", file.get("size")),
+            "size": size,
         }
 
     @override
