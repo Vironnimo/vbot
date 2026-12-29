@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from core.providers.accounts import (
     DEFAULT_ACCOUNT_ID,
@@ -88,6 +88,7 @@ class UsageWindow:
     total_units: float | None = None
     unit: str | None = None
     unlimited: bool | None = None
+    role: Literal["primary", "secondary"] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return the JSON-serializable form of this window."""
@@ -102,6 +103,7 @@ class UsageWindow:
             "total_units": self.total_units,
             "unit": self.unit,
             "unlimited": self.unlimited,
+            **({"role": self.role} if self.role else {}),
         }
 
 

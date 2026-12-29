@@ -80,6 +80,7 @@ CREATE TABLE usage_windows (
   total_units      REAL,
   unit             TEXT,
   unlimited        INTEGER CHECK (unlimited IS NULL OR unlimited IN (0, 1)),
+  role             TEXT,
   PRIMARY KEY (sample_key, snapshot_ordinal, ordinal),
   FOREIGN KEY (sample_key, snapshot_ordinal)
     REFERENCES usage_snapshots (sample_key, ordinal) ON DELETE CASCADE
@@ -282,7 +283,7 @@ class ProviderUsageHistoryStore:
             window_rows = connection.execute(
                 "SELECT w.sample_key, w.snapshot_ordinal, w.label, w.used_percent, w.reset_at, "
                 "w.window_seconds, w.used_units, w.remaining_units, w.total_units, w.unit, "
-                "w.unlimited "
+                "w.unlimited, w.role "
                 "FROM usage_windows AS w JOIN usage_samples AS s ON s.sample_key = w.sample_key"
                 f"{where} ORDER BY w.sample_key, w.snapshot_ordinal, w.ordinal",
                 parameters,
@@ -334,6 +335,7 @@ def _insert_sample(connection: sqlite3.Connection, sample: UsageHistorySample) -
                     window["total_units"],
                     window["unit"],
                     None if unlimited is None else int(unlimited),
+                    window.get("role"),
                 )
             )
     connection.executemany(
@@ -344,8 +346,8 @@ def _insert_sample(connection: sqlite3.Connection, sample: UsageHistorySample) -
     )
     connection.executemany(
         "INSERT INTO usage_windows(sample_key, snapshot_ordinal, ordinal, label, used_percent, "
-        "reset_at, window_seconds, used_units, remaining_units, total_units, unit, unlimited) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "reset_at, window_seconds, used_units, remaining_units, total_units, unit, unlimited, "
+        "role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         window_rows,
     )
 
@@ -392,6 +394,7 @@ def _assemble_samples(
             total_units,
             unit,
             unlimited,
+            role,
         ) = row
         windows.setdefault((sample_key, snapshot_ordinal), []).append(
             {
@@ -404,6 +407,7 @@ def _assemble_samples(
                 "total_units": total_units,
                 "unit": unit,
                 "unlimited": None if unlimited is None else bool(unlimited),
+                **({"role": role} if role is not None else {}),
             }
         )
     snapshots: dict[int, list[JsonObject]] = {}
@@ -469,7 +473,10 @@ def _snapshot_from_dict(raw: Any) -> JsonObject:
 def _window_from_dict(raw: Any) -> JsonObject:
     if not isinstance(raw, dict):
         raise UsageHistoryError("usage window must be an object")
-    _require_exact_keys(raw, _WINDOW_KEYS, "usage window")
+    keys = _WINDOW_KEYS | {"role"} if "role" in raw else _WINDOW_KEYS
+    _require_exact_keys(raw, keys, "usage window")
+    if "role" in raw and raw["role"] not in ("primary", "secondary"):
+        raise UsageHistoryError("invalid usage window role")
     used_percent = _optional_number(raw["used_percent"], "used_percent")
     if used_percent is None:
         raise UsageHistoryError("used_percent must be a number")
@@ -494,6 +501,7 @@ def _window_from_dict(raw: Any) -> JsonObject:
         "total_units": _optional_number(raw["total_units"], "total_units"),
         "unit": _optional_string(raw["unit"], "unit"),
         "unlimited": unlimited,
+        **({"role": raw["role"]} if "role" in raw else {}),
     }
 
 

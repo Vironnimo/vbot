@@ -138,6 +138,45 @@
   font-variant-numeric: tabular-nums;
 }
 
+.limit-history__summary button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.limit-history__failures {
+  display: grid;
+  gap: var(--space-sm);
+  max-height: 18rem;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-body-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.limit-history__failures strong {
+  display: block;
+}
+
+.limit-history__failures,
+.limit-history__section-head p,
+.limit-intervals__identity {
+  overflow-wrap: anywhere;
+}
+
+.limit-intervals__list > p {
+  margin-top: var(--space-sm);
+  color: var(--text-med);
+  font-size: var(--fs-body-sm);
+}
+
 .limit-history__traces {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));

@@ -95,7 +95,7 @@
               row.session_title,
               row.session_id,
               agentFilterText(row.agent_id),
-              row.primary_model,
+              ...(row.models?.length ? row.models : [row.primary_model]),
               originLabel(row.origin),
             ]
               .filter(Boolean)

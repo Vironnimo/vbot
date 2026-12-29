@@ -381,6 +381,8 @@ export default Object.freeze({
   'statistics.limits.creditsAvailable': 'Credits available',
   'statistics.limits.from': 'From',
   'statistics.limits.gapDetail': 'No snapshot for {duration}',
+  'statistics.limits.primaryWindow': '{label} · Primary',
+  'statistics.limits.secondaryWindow': '{label} · Secondary',
   'statistics.limits.remainingAmount': '{remaining} of {total} remaining',
   'statistics.limits.remainingUnits': '{remaining} of {total} {unit} remaining',
   'statistics.limits.resetDetail': 'Reset: {values}',

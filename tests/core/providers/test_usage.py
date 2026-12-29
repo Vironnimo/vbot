@@ -121,12 +121,14 @@ _OPENROUTER_CREDITS = UsageCredits(enabled=True, balance=37.5, unit="USD")
                 windows=[
                     UsageWindow(
                         label="5h",
+                        role="primary",
                         used_percent=42.5,
                         reset_at=_iso(1_750_000_000),
                         window_seconds=18_000,
                     ),
                     UsageWindow(
                         label="Week",
+                        role="secondary",
                         used_percent=12.0,
                         reset_at=_iso(1_750_600_000),
                         window_seconds=604_800,
@@ -334,10 +336,13 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                 "windows": [
                     UsageWindow(
                         label=_PRIMARY_FALLBACK_LABEL,
+                        role="primary",
                         used_percent=100.0,
                         reset_at=_iso(1_750_000_000),
                     ),
-                    UsageWindow(label="Day", used_percent=0.0, window_seconds=86_400),
+                    UsageWindow(
+                        label="Day", role="secondary", used_percent=0.0, window_seconds=86_400
+                    ),
                 ]
             },
             id="openai-clamped-millisecond-reset-and-day-window",
@@ -351,7 +356,11 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                     }
                 }
             ),
-            {"windows": [UsageWindow(label="5h", used_percent=3.0, window_seconds=18_000)]},
+            {
+                "windows": [
+                    UsageWindow(label="5h", role="primary", used_percent=3.0, window_seconds=18_000)
+                ]
+            },
             id="openai-primary-window-only",
         ),
         pytest.param(
@@ -365,7 +374,9 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                 }
             ),
             {
-                "windows": [UsageWindow(label=_PRIMARY_FALLBACK_LABEL, used_percent=3.0)],
+                "windows": [
+                    UsageWindow(label=_PRIMARY_FALLBACK_LABEL, role="primary", used_percent=3.0)
+                ],
                 "credits": UsageCredits(enabled=True, balance=12.0),
                 "error": None,
             },
@@ -383,7 +394,11 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                 }
             ),
             {
-                "windows": [UsageWindow(label="0.5h", used_percent=1.0, window_seconds=1_800)],
+                "windows": [
+                    UsageWindow(
+                        label="0.5h", role="secondary", used_percent=1.0, window_seconds=1_800
+                    )
+                ],
                 "credits": UsageCredits(enabled=True, balance=0.25),
             },
             id="openai-string-credit-balance-and-sub-day-window",
@@ -397,7 +412,13 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                     }
                 }
             ),
-            {"windows": [UsageWindow(label="336h", used_percent=1.0, window_seconds=1_209_600)]},
+            {
+                "windows": [
+                    UsageWindow(
+                        label="336h", role="secondary", used_percent=1.0, window_seconds=1_209_600
+                    )
+                ]
+            },
             id="openai-two-week-window",
         ),
         pytest.param(
@@ -409,7 +430,9 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                 }
             ),
             {
-                "windows": [UsageWindow(label="Secondary limit", used_percent=1.0)],
+                "windows": [
+                    UsageWindow(label="Secondary limit", role="secondary", used_percent=1.0)
+                ],
                 "credits": UsageCredits(enabled=False, balance=0.0),
             },
             id="openai-disabled-credits-and-unlabelled-window",

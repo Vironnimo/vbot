@@ -434,7 +434,11 @@ export default Object.freeze({
   'statistics.limits.activityLoadError': 'vBot activity could not be loaded.',
   'statistics.limits.activityLoading': 'Loading vBot activity…',
   'statistics.limits.activityTruncated':
-    'Only the newest 200 overlapping Runs are shown.',
+    'Loaded the newest {count} of {total} overlapping Runs.',
+  'statistics.limits.loadedTokens': 'Tokens in loaded Runs',
+  'statistics.limits.showLoadedRuns': 'Show {count} loaded Runs',
+  'statistics.limits.failureDetails': '{count} · Details',
+  'statistics.limits.outsideRanking': 'Selected outside the top {count}',
   'statistics.limits.connections': 'Connections',
   'statistics.limits.correlationNotice':
     'These Runs overlap the observation interval. Parallel use outside vBot may also change the Subscription.',
@@ -475,12 +479,12 @@ export default Object.freeze({
   'statistics.limits.snapshots': 'Snapshots',
   'statistics.limits.toolCalls': '{count} Tool calls',
   'statistics.limits.traceAria':
-    '{provider} {window} usage history, latest {percent} percent used.',
+    '{provider} {window} usage history, latest {usage} used.',
   'statistics.limits.unavailableSamples': 'Unavailable',
   'statistics.limits.vbotActivity': 'vBot activity',
-  'statistics.limits.waitingForComparison': 'Waiting for a second snapshot',
+  'statistics.limits.waitingForComparison': 'Waiting for comparable snapshots',
   'statistics.limits.waitingForComparisonDescription':
-    'A single point establishes the baseline. Changes and correlated Runs appear after the next hourly observation.',
+    'Changes and overlapping Runs appear when two observations identify the same limit window.',
   'statistics.overview.allModels': 'All Models in Costs & tokens',
   'statistics.usage.unreported': 'Calls missing token usage',
   'statistics.usage.unreportedHint':
