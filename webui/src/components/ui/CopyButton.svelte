@@ -27,6 +27,7 @@
 
   let copied = $state(false);
   let resetTimer = null;
+  let copyAttempt = 0;
 
   // A getter builds large joined values only when the user copies them.
   let canCopy = $derived(
@@ -37,6 +38,9 @@
   let currentLabel = $derived(copied ? doneLabel : restingLabel);
 
   async function handleCopy() {
+    const attempt = ++copyAttempt;
+    clearResetTimer();
+    copied = false;
     const copyText = typeof text === 'function' ? text() : text;
     if (typeof copyText !== 'string' || !copyText) {
       return;
@@ -45,11 +49,11 @@
     try {
       await writeClipboardText(copyText);
     } catch {
-      onCopyError?.();
+      if (attempt === copyAttempt) onCopyError?.();
       return;
     }
+    if (attempt !== copyAttempt) return;
     copied = true;
-    clearResetTimer();
     resetTimer = setTimeout(() => {
       copied = false;
       resetTimer = null;
@@ -64,7 +68,10 @@
     }
   }
 
-  onDestroy(clearResetTimer);
+  onDestroy(() => {
+    copyAttempt += 1;
+    clearResetTimer();
+  });
 </script>
 
 <Button
