@@ -337,7 +337,11 @@ def test_transcribe_answers_json_or_one_terminal_progress_event(
 ) -> None:
     with _client(tmp_path, _FailingSpeech(error) if error is not None else _Speech()) as client:
         plain = client.post("/api/speech/transcribe", files=_AUDIO_FILE)
-        streamed = client.post("/api/speech/transcribe", headers=_NDJSON, files=_AUDIO_FILE)
+        streamed = client.post(
+            "/api/speech/transcribe",
+            headers=[("Accept", "*/*;q=0.1"), ("Accept", "Application/X-NDJSON; q=0.8")],
+            files=_AUDIO_FILE,
+        )
 
     events = [json.loads(line) for line in streamed.text.splitlines()]
     assert streamed.headers["content-type"].startswith("application/x-ndjson")
@@ -363,7 +367,11 @@ def test_synthesize_answers_audio_or_a_progress_stream_with_the_artifact(tmp_pat
             return await super().get_artifact_async(artifact_id)
 
     with _client(tmp_path, SavedSpeech()) as client:
-        audio = client.post("/api/speech/synthesize", json={"text": "hello"})
+        audio = client.post(
+            "/api/speech/synthesize",
+            json={"text": "hello"},
+            headers={"Accept": "application/x-ndjson;q=0, application/x-ndjson-test, audio/*"},
+        )
         streamed = client.post("/api/speech/synthesize", json={"text": "hello"}, headers=_NDJSON)
         events = [json.loads(line) for line in streamed.text.splitlines()]
         playback_event = next(event for event in events if event["type"] == "playback")

@@ -8,6 +8,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Mapping
 from compression import zstd
 from dataclasses import dataclass
 from typing import Literal
+from urllib.request import parse_http_list
 
 from core.utils.workers import BoundedWorkerPool
 from server._http_dependencies import Request, Response
@@ -32,6 +33,24 @@ class EncodingPreference:
 
 
 _IDENTITY = EncodingPreference(None, True)
+
+
+def accepts_ndjson(request: Request) -> bool:
+    """Progress streams require an explicit, nonzero opt-in, even with a wildcard."""
+    for field in request.headers.getlist("accept"):
+        for entry in parse_http_list(field.lower()):
+            media_type, *parameters = entry.split(";")
+            if media_type.strip() != "application/x-ndjson":
+                continue
+            for parameter in parameters:
+                key, _, value = parameter.partition("=")
+                if key.strip() == "q":
+                    value = value.strip()
+                    if not _QUALITY.fullmatch(value) or float(value) == 0:
+                        break
+            else:
+                return True
+    return False
 
 
 def negotiate_encoding(
