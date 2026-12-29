@@ -9,7 +9,6 @@ from collections import deque
 from typing import Any, NamedTuple, cast
 
 import pyte
-from pyte import charsets
 
 from ._terminal_cells import (
     _ansi_row,
@@ -483,6 +482,12 @@ class TerminalEmulator:
         for code, color in ((10, colors.foreground), (11, colors.background), (12, colors.cursor)):
             if color is not None:
                 parts.append(f"\x1b]{code};{color}\x1b\\")
+        # Returning to the primary buffer clears alternate cells but keeps
+        # its savepoint. Set it before painting history, since the switch
+        # moves the cursor and a later designation may override a saved set.
+        alternate_saved = self._saved_cursor_snapshot(inactive=not screen.alternate_active)
+        if alternate_saved:
+            parts.extend(("\x1b[?47h", alternate_saved, "\x1b[?47l\x1b[m\x1b[H"))
         for saved in self._history:
             content = saved.content
             if saved.wrap_padding:
@@ -492,11 +497,19 @@ class TerminalEmulator:
             parts.append(content)
             if not saved.wrapped or (screen.alternate_active and saved is self._history[-1]):
                 parts.append("\r\n")
+        inherited = screen.alternate_active and screen.inherited_charset
         if screen.alternate_active:
             if self._history:
                 # Scroll history off the primary viewport before switching buffers.
                 parts.append("\r\n" * (self.rows - 1))
-            parts.append("\x1b[?1049h\x1b[2J\x1b[H")
+            # 1049h saves the current cursor. Restore the primary savepoint
+            # first so a later 1049l brings back its position and charset.
+            parts.append(self._saved_cursor_snapshot(inactive=True))
+            if inherited:
+                parts.append(screen.charset_snapshot())
+            parts.append("\x1b8\x1b[?1049h\x1b[m\x1b[2J\x1b[H")
+            if not inherited:
+                parts.append("\x1b(B")
         for mode in sorted(screen.private_modes):
             if mode in _ALTERNATE_SCREEN_MODES or mode == 6:
                 continue
@@ -527,7 +540,7 @@ class TerminalEmulator:
                     parts.append(_style_sequence(cell))
                     active_style = style
                 if not (continues and cell.wrap_padding):
-                    parts.append(text)
+                    parts.append(screen.encode_restored_glyph(text) if inherited else text)
             if cells and cells[-1][1].bg != "default":
                 # With history, each CRLF can scroll a fresh line into view.
                 # Its unwritten cells must start with the default background.
@@ -535,6 +548,18 @@ class TerminalEmulator:
         parts.append(self._cursor_snapshot())
         parts.append(self._stream.pending_ansi)
         return "".join(parts)
+
+    def _saved_cursor_snapshot(self, *, inactive: bool = False) -> str:
+        screen = self._screen
+        point = screen.saved_cursor(inactive=inactive)
+        if point is None:
+            return ""
+        cursor = point.cursor
+        code = screen.saved_charset(inactive=inactive)
+        if not cursor.x and cursor.y <= 0 and cursor.attrs == screen.default_char and code == "B":
+            return ""
+        position = f"\x1b[{max(0, cursor.y) + 1};{cursor.x + 1}H"
+        return f"{_style_sequence(cursor.attrs)}{position}\x1b({code}\x1b7\x1b(B"
 
     def _cursor_snapshot(self) -> str:
         """Restore the state needed to continue live output after painting the cells."""
@@ -545,11 +570,15 @@ class TerminalEmulator:
         if stops != set(range(8, self.columns, 8)):
             parts.append("\x1b[3g")
             parts.extend(f"\x1b[{x + 1}G\x1bH" for x in sorted(stops))
-        if screen.savepoints:
-            saved = screen.savepoints[-1].cursor
-            if saved.x or saved.y > 0 or saved.attrs != screen.default_char:
-                parts.append(_style_sequence(saved.attrs))
-                parts.append(f"\x1b[{max(0, saved.y) + 1};{saved.x + 1}H\x1b7")
+        if not screen.alternate_active:
+            parts.append(self._saved_cursor_snapshot())
+        # A cursor restore may have selected a saved table distinct from
+        # the current level's designation. Replay it before positioning.
+        if screen.charset_overridden:
+            if not screen.inherited_charset:
+                parts.extend((screen.charset_snapshot(), "\x1b8"))
+            elif not screen.alternate_active:
+                parts.extend(("\x1b[?47h", screen.charset_snapshot(), "\x1b8\x1b[?47l"))
         # Set the scroll region only after drawing all rows. With DECOM,
         # subsequent cursor positions are relative to its top.
         top = 0
@@ -567,10 +596,17 @@ class TerminalEmulator:
             parts.append(f"\x1b[{screen.cursor_style} q")
         pen = _style_sequence(cursor.attrs) if cursor.attrs != screen.default_char else "\x1b[0m"
         row = cursor.y - top + 1
-        if cursor.x >= self.columns:
+        if cursor.x >= self.columns and screen.charset_overridden and not screen.alternate_active:
+            # The last cell may predate the restored charset, with no way
+            # to print it under that table. Carry the pending wrap back
+            # from a blank alternate buffer without touching the cell.
+            parts.extend((pen, f"\x1b[{row};{self.columns}H\x1b[?47h \x1b[?47l"))
+        elif cursor.x >= self.columns:
             # CUP clamps to the last column. Only writing the final glyph
             # puts xterm back in its pending-wrap position past that column.
             x, cell, text = _visible_cells(screen.buffer[cursor.y], self.columns, conceal=False)[-1]
+            if screen.charset_overridden:
+                text = screen.encode_restored_glyph(text)
             parts.extend((f"\x1b[{row};{x + 1}H", _style_sequence(cell), text, pen))
         else:
             parts.extend((pen, f"\x1b[{row};{cursor.x + 1}H"))
@@ -579,12 +615,8 @@ class TerminalEmulator:
         parts.append("\x1b[?25l" if cursor.hidden else "\x1b[?25h")
         # The cells hold their characters already translated, so the character
         # sets in use are designated only after them, for the output to come.
-        if screen.g0_charset == charsets.VT100_MAP:
-            parts.append("\x1b(0")
-        if screen.g1_charset == charsets.VT100_MAP:
-            parts.append("\x1b)0")
-        if screen.charset:
-            parts.append("\x0e")
+        if not screen.charset_overridden:
+            parts.append(screen.charset_snapshot())
         return "".join(parts)
 
     def _screen_row(self, number: int, palette: dict[int, str] | None) -> str:

@@ -174,7 +174,33 @@ XTERM_SCREENS = [
     pytest.param("abc\x1b[10`X", 20, "abc      X", id="column-position"),
     pytest.param("abc\x1b[?3hX\x1b[?3lY", 20, "abcXY", id="fixed-pty-width"),
     pytest.param("abc\x1b[96hX\x1b[96lY", 20, "abcXY", id="unknown-mode-is-not-deccolm"),
-    # DEC Special Graphics in G0 or, shifted out, G1.
+    # Character sets and locking shifts, checked against the WebUI's xterm.js 6.
+    *[
+        pytest.param(
+            f"\x1b{flag}{code}{shift}{text}{back} / {text}",
+            20,
+            f"{translated} / {text}",
+            id=f"charset-{level}-{code}-{text}",
+        )
+        for level, flag, shift, back in (("g0", "(", "", "\x1b(B"), ("g1", ")", "\x0e", "\x0f"))
+        for code, text, translated in (
+            ("A", "#42", "£42"),
+            ("K", "@12", "§12"),
+            ("B", "#42", "#42"),
+            ("A", "£42", "£42"),
+        )
+    ],
+    pytest.param("\x1b(A\x1b(X#\x1b%G#", 20, "£#", id="unknown-keeps-charset"),
+    pytest.param("\x1b*K\x1bn@\x1b+A\x1bo#\x1b}@\x1b|#", 20, "§£§£", id="g2-g3"),
+    pytest.param("\x1b-K\x1b~@\x1b.A\x1bn#\x1b[?2h#", 20, "§£#", id="charset-alias-reset"),
+    pytest.param("\x1b(A\x1b7\x1b(B\x1b8#\x0f#", 20, "£#", id="restore-then-shift"),
+    pytest.param("\x1b(A\x1b[?1048h\x1b(B\x1b[?1048l#42", 20, "£42", id="save-1048"),
+    pytest.param("\x1b(A\x1b7\x1b(B\x1b[?1049l#42", 20, "£42", id="restore-on-primary"),
+    pytest.param("\x1b(A\x1b[?2;1049h\x1b[?1049l#", 20, "#", id="reset-before-1049"),
+    pytest.param("\x1b[?1049h\x1b(K\x1b[?1049h\x1b(B\x1b8@", 20, "§", id="save-on-alternate"),
+    pytest.param("hello \x1b[?1049h#42", 20, "      #42", id="alternate-keeps-column"),
+    pytest.param("hello\x1b[?47h\x1b[H!\x1b[?47l#42", 20, "h#42o", id="primary-keeps-column"),
+    pytest.param("\x1b(0+-0_h", 20, "+-0_␤", id="graphics-xterm"),
     pytest.param("\x1b(0lqqk\x1b(B x", 20, "\u250c\u2500\u2500\u2510 x", id="graphics-g0"),
     pytest.param("\x1b)0a\x0elqqk\x0fb", 20, "a\u250c\u2500\u2500\u2510b", id="graphics-g1"),
     pytest.param(
@@ -834,6 +860,23 @@ def test_ansi_snapshot_reemits_alternate_screen_and_terminal_modes() -> None:
         ("\x1b[?7l1234567890", "ab"),
         ("top\x1b[2;3r\x1b[?6h\x1b[2;1Habc", "\r\nok"),
         ("abc\x1b[31m\x1b7xxxx\x1b[2;2H\x1b[m", "\x1b8!"),
+        ("#@\x1b(A#\x1b)K\x0e@", "@\x0f#"),
+        ("\x1b*K\x1b+A\x1bo#\x1b(", "B#\x1bn@"),
+        ("\x1b(A\x1b7\x1b(B", "\x1b8#\x0f#"),
+        ("\x1b(A\x1b[?1048;2h", "\x1b[?1048l#42"),
+        ("\x1b[6G\x1b(A\x1b[?1049h@", "\x1b[?1049l#42"),
+        ("\x1b[?1049h..\x1b(K\x1b7\x1b[?1049l", "\x1b[?1049h\x1b8@"),
+        ("\x1b(4\x1b7\x1b(B\x1b8" + "x" * 9 + "]", "]\x0f]"),
+        ("\x1b(A\x1b7\x1b(B\x1b8\x1b[?47h#", "#\x0f#"),
+        *[
+            (
+                f"\x1b[?47h\x1b(A\x1b7\x1b[?47l\x1b(K\x1b7\x1b(B{shift}\x1b8\x1b[?47h",
+                "\x1b[4G@\x0f@\x1b8#\x0f#",
+            )
+            for shift in ("", "\x0e")
+        ],
+        ("\x1b[?47h\x1b(A\x1b7\x1b(B\x1b8\x1b[?47l", "#\x0f#"),
+        ("123456789#\x1b[?47h\x1b[H\x1b(A\x1b7\x1b(B\x1b81234567890\x1b[?47l", "#"),
         ("abcdef\r\x1b[4h\x1b[20h", "x\nY"),
         ("a\x1b[3g\x1b[4G\x1bH\r", "\tX"),
         ("prefix\x1b[31", "mRED"),
@@ -1041,6 +1084,7 @@ def test_ansi_snapshot_rebuilds_bounded_scrollback_for_a_late_viewer() -> None:
     source = TerminalEmulator(12, 3, scrollback_lines=4)
     source.feed("".join(f"line-{index}\r\n" for index in range(8)))
     source.feed("\x1b[31mFINAL\x1b[0m")
+    source.feed("\x1b[?47h\x1b(A\x1b7\x1b[?47l")
 
     late_viewer = TerminalEmulator(12, 3, scrollback_lines=20)
     late_viewer.feed(source.ansi_snapshot())
