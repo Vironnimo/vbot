@@ -169,11 +169,24 @@ def test_a_damaged_json_document_is_marked_and_never_restored(
 
 @pytest.mark.parametrize(
     "content",
-    [*INVALID_JSON, {"manifest_version": 2}, {"manifest_version": True}, {"ordered_at": "bad"}],
-    ids=["torn-json", "integer-limit", "newer-manifest", "boolean-version", "ordering-time"],
+    [
+        *INVALID_JSON,
+        {"manifest_version": 2},
+        {"manifest_version": True},
+        {"ordered_at": "bad"},
+        None,
+    ],
+    ids=[
+        "torn-json",
+        "integer-limit",
+        "newer-manifest",
+        "boolean-version",
+        "ordering-time",
+        "dangling-link",
+    ],
 )
 def test_unreadable_manifests_keep_their_objects_and_leave_purging_incomplete(
-    data_dir: Path, content: bytes | dict[str, object]
+    data_dir: Path, content: bytes | dict[str, object] | None
 ) -> None:
     _write(data_dir, "settings.json", _settings("Europe/Berlin"))
     backup_id = _backup(data_dir)
@@ -184,7 +197,10 @@ def test_unreadable_manifests_keep_their_objects_and_leave_purging_incomplete(
         payload.update(content)
         payload["files"][".env"] = payload["files"]["settings.json"]
         content = json.dumps(payload).encode("utf-8")
-    manifest.write_bytes(content)
+    if content is None:
+        _replace_with_dangling_link(manifest)
+    else:
+        manifest.write_bytes(content)
 
     with pytest.raises(DatabaseCorruptError):
         read_config_backup(data_dir, backup_id)
@@ -193,7 +209,16 @@ def test_unreadable_manifests_keep_their_objects_and_leave_purging_incomplete(
     _write(data_dir, "settings.json", _settings("UTC"))
     _backup(data_dir, now=NOW + timedelta(minutes=5))
     assert stored <= _objects(data_dir)
-    assert manifest.read_bytes() == content
+    if content is not None:
+        assert manifest.read_bytes() == content
+
+
+def _replace_with_dangling_link(path: Path) -> None:
+    path.unlink()
+    target = path.parent / "removed"
+    target.mkdir()
+    link_directory(path, target)
+    target.rmdir()
 
 
 def test_retention_keeps_the_newest_backups_and_the_newest_of_each_hour_day_and_week(
@@ -252,7 +277,7 @@ def test_retention_keeps_the_newest_backups_and_the_newest_of_each_hour_day_and_
 
 
 def test_a_reserved_backup_outlives_retention_until_released_or_expired(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch, deny_access: Callable[[Path], None]
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Only the newest backup is retained, so each further backup drops the older one.
     monkeypatch.setattr(config_backups_module, "CONFIG_BACKUP_KEEP_LATEST", 1)
@@ -280,17 +305,38 @@ def test_a_reserved_backup_outlives_retention_until_released_or_expired(
     # A holder that died never releases its reservation; it expires.
     stale = backed_up("America/Chicago", NOW + 4 * minute)
     reserve_config_backup(data_dir, stale, now=NOW + 4 * minute)
-    paris = backed_up("Europe/Paris", NOW + 5 * minute)
+    backed_up("Europe/Paris", NOW + 5 * minute)
     assert stale in kept()
     expired = NOW + 4 * minute + config_backups_module.CONFIG_BACKUP_RESERVATION_TIME
-    rome = backed_up("Europe/Rome", expired)
+    backed_up("Europe/Rome", expired)
     assert stale not in kept()
     assert not any((config_backup_root(data_dir) / "reservations").iterdir())
 
-    # A reservation that cannot be read may name any backup: retention waits for it.
-    deny_access(reserve_config_backup(data_dir, paris, now=expired).path)
-    backed_up("Europe/Madrid", expired + minute)
-    assert rome in kept()
+
+@pytest.mark.parametrize("damage", ["permission", "dangling-link", "dangling-directory"])
+def test_unreadable_reservations_protect_every_backup(
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    damage: str,
+) -> None:
+    monkeypatch.setattr(config_backups_module, "CONFIG_BACKUP_KEEP_LATEST", 1)
+    _write(data_dir, "settings.json", _settings("Europe/Berlin"))
+    first = _backup(data_dir)
+    path = reserve_config_backup(data_dir, first, now=NOW).path
+    if damage == "permission":
+        deny_access(path)
+    elif damage == "dangling-directory":
+        target = path.parent.rename(path.parent.with_name("reserved"))
+        link_directory(path.parent, target)
+        target.rename(target.with_name("offline"))
+    else:
+        _replace_with_dangling_link(path)
+    _write(data_dir, "settings.json", _settings("UTC"))
+    second = _backup(data_dir, now=NOW + timedelta(minutes=1))
+    _write(data_dir, "settings.json", _settings("Europe/Rome"))
+    third = _backup(data_dir, now=NOW + timedelta(minutes=2))
+    assert [backup.backup_id for backup in list_config_backups(data_dir)] == [third, second, first]
 
 
 @pytest.mark.parametrize("content", INVALID_JSON, ids=["torn-json", "integer-limit"])

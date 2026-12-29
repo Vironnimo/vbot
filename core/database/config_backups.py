@@ -348,13 +348,22 @@ def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _read_backup_record(path: Path) -> bytes:
+    # A dangling record still counts as unreadable. Silently omitting it
+    # would let retention discard objects or backups it may protect.
+    status = path.lstat()
+    if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+        raise DatabaseCorruptError(f"configuration backup record {path.name} is not a regular file")
+    return path.read_bytes()
+
+
 def scan_config_backups(data_dir: Path) -> tuple[list[ConfigBackup], list[str]]:
     """Every readable backup, newest first, and the ids of unreadable manifests."""
     directory = config_backup_root(data_dir) / _BACKUPS_DIRECTORY
     backups: list[ConfigBackup] = []
     unreadable: list[str] = []
     try:
-        names = sorted(entry.name for entry in os.scandir(directory) if entry.is_file())
+        names = sorted(entry.name for entry in os.scandir(directory))
     except FileNotFoundError:
         return [], []
     except OSError as exc:
@@ -368,7 +377,7 @@ def scan_config_backups(data_dir: Path) -> tuple[list[ConfigBackup], list[str]]:
             continue
         try:
             backup, _payload = _parse_manifest(
-                (directory / name).read_bytes(), backup_id, accepts_path=accepts_path
+                _read_backup_record(directory / name), backup_id, accepts_path=accepts_path
             )
             backups.append(backup)
         except FileNotFoundError:
@@ -394,7 +403,7 @@ def read_config_backup(data_dir: Path, backup_id: str) -> ConfigBackup:
         raise ValueError(f"not a configuration backup id: {backup_id!r}")
     path = _manifest_path(config_backup_root(data_dir), backup_id)
     try:
-        raw = path.read_bytes()
+        raw = _read_backup_record(path)
     except FileNotFoundError:
         raise ValueError(f"there is no configuration backup {backup_id}") from None
     except OSError as exc:
@@ -717,13 +726,15 @@ def _reserved(root: Path, now: datetime) -> frozenset[str] | None:
     """
     directory = _reservations_path(root)
     try:
+        # A missing directory is normal before the first reservation. A
+        # disconnected directory link can hide reservations that still apply.
+        if stat_or_none(directory, follow_symlinks=False) is None:
+            return frozenset()
         names = sorted(
             entry.name
             for entry in os.scandir(directory)
             if _RESERVATION_NAME_PATTERN.fullmatch(entry.name) is not None
         )
-    except FileNotFoundError:
-        return frozenset()
     except OSError as exc:
         _unreadable_reservation(directory, exc)
         return None
@@ -731,10 +742,10 @@ def _reserved(root: Path, now: datetime) -> frozenset[str] | None:
     for name in names:
         path = directory / name
         try:
-            raw = path.read_bytes()
+            raw = _read_backup_record(path)
         except FileNotFoundError:
             continue
-        except OSError as exc:
+        except (OSError, DatabaseCorruptError) as exc:
             _unreadable_reservation(path, exc)
             return None
         parsed = _parse_reservation(raw)
@@ -772,7 +783,7 @@ def _parse_reservation(raw: bytes) -> tuple[str, datetime] | None:
     return backup_id, parse_canonical_timestamp(expires_at)
 
 
-def _unreadable_reservation(path: Path, error: OSError) -> None:
+def _unreadable_reservation(path: Path, error: OSError | DatabaseCorruptError) -> None:
     """Report a reservation that cannot be checked: it may protect any backup."""
     if _UNREADABLE_RESERVATIONS.started(path.as_posix(), str(error)):
         _LOGGER.warning(
@@ -843,7 +854,7 @@ def _purge_locked(data_dir: Path, patterns: tuple[str, ...]) -> ConfigBackupPurg
     directory = root / _BACKUPS_DIRECTORY
     current = _patterns()
     try:
-        names = sorted(entry.name for entry in os.scandir(directory) if entry.is_file())
+        names = sorted(entry.name for entry in os.scandir(directory))
     except FileNotFoundError:
         return ConfigBackupPurge()
     except OSError as exc:
@@ -855,7 +866,7 @@ def _purge_locked(data_dir: Path, patterns: tuple[str, ...]) -> ConfigBackupPurg
             continue
         manifest = directory / name
         try:
-            _backup, payload = _parse_manifest(manifest.read_bytes(), backup_id)
+            _backup, payload = _parse_manifest(_read_backup_record(manifest), backup_id)
         except FileNotFoundError:
             continue
         except OSError, DatabaseCorruptError:
