@@ -356,8 +356,12 @@ _BASE_ORDER: dict[str, tuple[str, ...]] = {
 }
 
 ASK_DETAIL = (
-    "Not translated: rules that only ask first still let the Agent act, since vBot asks "
-    "no approvals."
+    "vBot does not import this approval requirement. Its own Permission Rules may still "
+    "require approval."
+)
+APPROVAL_POLICY_DETAIL = (
+    "This setting leaves the Agent's Tools unchanged. vBot applies its own Permission Rules "
+    "and may ask for approval."
 )
 
 

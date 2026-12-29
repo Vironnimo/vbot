@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiClientError } from '../../lib/apiErrors.js';
 import { t } from '../../lib/i18n.js';
+import { loadHistory } from '../../lib/chatState.js';
 
 import {
   agentPill,
@@ -1263,8 +1264,17 @@ describe('ChatView Session settings', () => {
       sendComposerMessage('Wait for the setting');
       await settle();
       expect(rpcCalls('chat.stream')).toEqual([]);
+      const input = document.querySelector('.msg-input');
+      expect(input.value).toBe('');
+      setInputValue(input, 'Newer draft');
       write.reject(new Error('save-failure-sentinel'));
       await waitForCondition(() => footer()?.textContent.includes('Save'));
+      expect(input.value).toBe('Newer draft');
+      expect(
+        document.querySelector(
+          '[role="alert"] [aria-label="' + t('chat.copyUserMessage') + '"]',
+        ),
+      ).toBeTruthy();
       expect(pickerText('Model')).toBe(MINI);
       fail = false;
       const retry = Array.from(footer().querySelectorAll('button')).find(
@@ -1339,11 +1349,43 @@ describe('ChatView Session settings', () => {
       },
     );
 
+    it('retires a failed Model save before the replacement Session sends', async () => {
+      const write = Promise.withResolvers();
+      const base = settingsRpcMock({
+        streamHandler: () => runningRun('replacement-run'),
+      });
+      rpcMock.mockImplementation((method, params) =>
+        method === 'session.set_agent_overrides'
+          ? write.promise
+          : base(method, params),
+      );
+      await chat.mountChat();
+      const session = testChatStateRefs[0].sessions['alpha::session-1'];
+      session.historyGeneration = 'original';
+      await choose('Model', R1);
+      expect(rpcCalls('session.set_agent_overrides')).toMatchObject([
+        { remember: true, expected_generation_id: 'original' },
+      ]);
+      loadHistory(session, [], { generation: 'replacement', items: [] });
+      flushSync();
+      write.reject(new Error('old-setting-error'));
+      await settle();
+      expect(session.actionError).toBe('');
+      expect(pickerText('Model')).not.toBe(R1);
+      sendComposerMessage('Use the new Session');
+      await waitForCondition(() => rpcCalls('chat.stream').length === 1);
+      expect(rpcCalls('session.set_agent_overrides')).toHaveLength(1);
+      expect(rpcCalls('chat.stream')[0].expected_generation_id).toBe(
+        'replacement',
+      );
+    });
+
     it.each([
       ['chat.edit', 'ready'],
       ['chat.edit', 'replacement'],
       ['chat.edit', 'queued'],
       ['chat.stream', 'ready'],
+      ['chat.stream', 'replacement'],
     ])(
       'checks the Session after saving the selected Model for %s (%s)',
       async (rpc, state) => {

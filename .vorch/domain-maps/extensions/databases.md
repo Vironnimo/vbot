@@ -14,6 +14,8 @@ API 41 supplies `host.protected_data.seal(identity, content)` and `open(identity
 
 API 41's SDK helper `write_profile_assignment(database, names, write)` validates named Permission Profiles and commits the assignment on the writer's worker under the data-store operation lock. The host's offline deletion check understands the bundled Swarm and Factory stores (`archive/operations.md` -> Permission Profile references).
 
+The host rechecks registration after the worker settles, so release during handoff fails the open instead of returning a closed handle. If an open is cancelled, the host lets the operation settle and closes any handle the caller could not receive. The same registration can retry the open without losing other handles or undoing database creation and migrations.
+
 ## Startup and opening point
 
 The owner-bound host is bound only when `ExtensionRuntime.startup` fires startup handlers from the server lifespan after Runtime bootstrap (and again after a reload), so the earliest open is an `api.operations.startup` handler (the Swarm Extension opens there). Safe startup modes (`--verification-only`, test instances) load no Extensions (`core/runtime/_extension_wiring.py`) and fire no startup handlers, so an updater's candidate verification never opens, migrates or auto-restores an Extension database, and an Extension open failure never triggers the automatic data rollback. Startup handlers are fail-open: an open failure is logged as the handler's error and the server still starts healthy, with that Extension lacking its database.

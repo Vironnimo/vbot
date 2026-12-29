@@ -9,9 +9,7 @@ from typing import Any
 
 from core.recall._passage_catalog import (
     VIEWED_BY_SESSIONS,
-    Candidates,
     StoredPassage,
-    candidate_refs,
     passage_columns,
     refs_parameter,
     reported_sessions,
@@ -57,7 +55,7 @@ def literal_query(request: RecallSearchRequest) -> LiteralQuery | None:
 def _matching_passages(
     connection: sqlite3.Connection,
     request: RecallSearchRequest,
-    candidates: Candidates,
+    refs: dict[int, tuple[str, int]],
     query: LiteralQuery,
     wanted: int,
 ) -> list[tuple[StoredPassage, str, float]]:
@@ -69,7 +67,6 @@ def _matching_passages(
     Session it is reported for.
     """
 
-    refs = candidate_refs(connection, candidates)
     if not refs:
         return []
     bounds, bound_parameters = time_bounds(

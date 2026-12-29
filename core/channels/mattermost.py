@@ -75,7 +75,11 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
         if not target.isalnum():
             raise ChannelError("Mattermost target must be a channel id")
         channel = await self.api("GET", f"/channels/{quote(target, safe='')}")
-        if not isinstance(channel, dict) or channel.get("type") not in ("D", "G", "O", "P"):
+        if (
+            not isinstance(channel, dict)
+            or channel.get("id", target) != target
+            or channel.get("type") not in ("D", "G", "O", "P")
+        ):
             raise self.invalid_response(write=False)
         peer = target
         if channel["type"] == "D":
@@ -140,14 +144,18 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
     @override
     async def _resolve_file(self, file: dict[str, Any]) -> dict[str, Any]:
         info = await self.api("GET", f"/files/{quote(file['id'], safe='')}/info")
-        if not isinstance(info, dict):
+        if (
+            not isinstance(info, dict)
+            or info.get("id", file["id"]) != file["id"]
+            or not self.valid_file_size(info.get("size"))
+        ):
             raise self.invalid_response(write=False)
         return {"id": file["id"], "name": info.get("name"), "size": info.get("size")}
 
     @override
     async def download(self, file: dict[str, Any]) -> bytes:
         return await self.read_download(
-            f"{self._base}/files/{quote(file['id'], safe='')}", self._headers
+            f"{self._base}/files/{quote(file['id'], safe='')}", self._headers, file.get("size")
         )
 
     @override

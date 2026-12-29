@@ -206,8 +206,16 @@ async def test_canonical_read_failure_preserves_the_embedding_projection(
 
     # Failure to decode one changed Session is local to it. Its old stamp
     # stays available for repair, while siblings and other Agents catch up.
-    stored_version = (await index.list_indexed_sessions("coder"))["stored"]
     stored = sessions.get(SessionAddress(None, "coder", "stored"))
+    # A search queued a Passage before this address was reused. The old
+    # generation's waiting text cannot be sent on the new generation's behalf.
+    stored.append(ChatMessage.user("withdrawn fruit", timestamp=timestamp(3)))
+    scope = (await sessions.run_async(_index_scopes, sessions))[(None, "coder")]
+    await index.refresh(sessions, "coder", None, scope)
+    stored_version = (await index.list_indexed_sessions("coder"))["stored"]
+    sessions.delete(stored.address)
+    stored = sessions.create("coder", session_id="stored")
+    stored.append(ChatMessage.user("banana fruit", timestamp=timestamp(1)))
     stored.append(ChatMessage.user("apple fruit", timestamp=timestamp(2)))
     reasoning = ChatMessage.assistant(
         model="fixture",
@@ -231,6 +239,8 @@ async def test_canonical_read_failure_preserves_the_embedding_projection(
     try:
         await indexer.run_pass()
         assert (await index.counts()).indexed == 3
+        assert (await index.counts()).waiting == 1
+        assert "withdrawn fruit" not in embeddings.document_inputs
         assert (await index.list_indexed_sessions("coder"))["stored"] == stored_version
         assert set(await index.list_indexed_sessions("writer")) == {"draft"}
     finally:
@@ -242,6 +252,8 @@ async def test_canonical_read_failure_preserves_the_embedding_projection(
             connection.commit()
     await indexer.run_pass()
     assert (await index.counts()).indexed == 4
+    assert "withdrawn fruit" not in embeddings.document_inputs
+    assert (await index.counts()).waiting == 0
 
 
 @pytest.mark.parametrize(
@@ -630,24 +642,43 @@ async def test_pass_indexes_recall_visible_sessions_rereads_changed_ones_and_evi
     assert (await indexer.status()).indexed == 2
 
 
-async def test_pass_preserves_scopes_indexed_while_it_reads_catalog_stamps(
-    index: PassageIndex, sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("withdrawn", [False, True])
+async def test_pass_checks_scopes_indexed_while_it_reads_catalog_stamps(
+    index: PassageIndex,
+    sessions: ChatSessionManager,
+    monkeypatch: pytest.MonkeyPatch,
+    withdrawn: bool,
 ) -> None:
-    indexer = _indexer(index, sessions, _Embeddings())
+    embeddings = _Embeddings()
+    indexer = _indexer(index, sessions, embeddings)
     read_stamps = index._stamps
 
-    async def add_scope_before_stamps(*args: Any) -> Any:
+    async def concurrent_search(*args: Any) -> Any:
         monkeypatch.setattr(index, "_stamps", read_stamps)
+        if withdrawn:
+            before = await read_stamps(*args)
         recent = sessions.create("writer", session_id="recent")
         recent.append(ChatMessage.user("recent document"))
         scope = (await sessions.run_async(_index_scopes, sessions))[(None, "writer")]
         await index.refresh(sessions, "writer", None, scope)
+        if withdrawn:
+            # The search inserted a stamp the pass never saw. Its Session is
+            # gone before the pass selects which documents it may embed.
+            sessions.delete(recent.address)
+            return before
         return await read_stamps(*args)
 
-    monkeypatch.setattr(index, "_stamps", add_scope_before_stamps)
+    monkeypatch.setattr(index, "_stamps", concurrent_search)
 
     await indexer.run_pass()
 
+    if withdrawn:
+        assert not embeddings.document_inputs
+        assert (await indexer.status()).last_completed_at is None
+        await indexer.run_pass()
+        assert not embeddings.document_inputs
+        assert await index.indexed_scopes() == set()
+        return
     assert await index.indexed_scopes() == {(None, "writer")}
     assert (await indexer.status()).indexed == 1
 

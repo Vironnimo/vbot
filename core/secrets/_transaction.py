@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -34,6 +36,11 @@ class SecretEntryUnavailableError(SecretStoreError):
     """One stored entry does not decrypt (damaged or altered)."""
 
 
+def _entry_revision(sealed: Any) -> str:
+    """Identify a sealed entry across retries, even when it cannot be opened."""
+    return hashlib.sha256(json.dumps(sealed, sort_keys=True).encode()).hexdigest()
+
+
 class SecretTransaction:
     """A change of one store, applied by :meth:`SecretStore.update` as one write."""
 
@@ -59,6 +66,10 @@ class SecretTransaction:
     def names(self, section: Section) -> tuple[str, ...]:
         """Every stored name of ``section``, damaged entries included."""
         return tuple(sorted(self._entries(section)))
+
+    def entry_revision(self, section: Section, name: str) -> str:
+        """The revision of this entry under the write lock."""
+        return _entry_revision(self._entries(section)[name])
 
     def get(self, section: Section, name: str) -> str | None:
         """The value of one entry; :class:`SecretEntryUnavailableError` when damaged."""
@@ -150,12 +161,16 @@ def _damaged_entry(section: Section, name: str) -> SecretEntryUnavailableError:
 
 
 def _entry_for_log(section: Section, name: str) -> str:
+    return f"{section}/{entry_name_for_log(section, name)}"
+
+
+def entry_name_for_log(section: Section, name: str) -> str:
     """Keep the exact entry in status, omit Provider Account ids from errors and logs."""
     if section in (CREDENTIALS, OAUTH_TOKENS):
         base, separator, _ = name.partition("__" if section == CREDENTIALS else "--")
         if separator:
             name = f"{base}{separator}[redacted]"
-    return f"{section}/{name}"
+    return name
 
 
 def _check_name(name: str) -> None:

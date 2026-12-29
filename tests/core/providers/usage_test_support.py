@@ -201,6 +201,7 @@ PROVIDER_CONFIGS: dict[str, ProviderConfig] = {
         name="OpenRouter",
         adapter="openrouter",
         base_url="https://openrouter.ai/api/v1",
+        extra_headers={"X-OpenRouter-Title": "vBot"},
         connections=[_api_key_connection("OPENROUTER_API_KEY")],
     ),
     "opencode-go": ProviderConfig(

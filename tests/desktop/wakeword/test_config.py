@@ -390,7 +390,11 @@ def test_apply_changes_merges_sensitivities_and_phrase_actions() -> None:
                 "target_agent_id": "main",
                 "phrase_actions": {
                     "builtin/okay_nabu": {"type": "live_voice", "mode": "start"},
-                    " builtin/okay_nabu": {"type": "live_voice", "mode": "toggle"},
+                    " builtin/okay_nabu": {
+                        "type": "live_voice",
+                        "mode": "toggle",
+                        "future": {"keep": True},
+                    },
                     "custom/deleted": {"type": "command"},
                     "custom/deleted ": {"type": "command", "agent_id": "old"},
                     "builtin/hey_nabu": {"type": "command", "agent_id": "coder"},
@@ -417,7 +421,11 @@ def test_apply_changes_merges_sensitivities_and_phrase_actions() -> None:
         SERVER: {
             "target_agent_id": "main",
             "phrase_actions": {
-                "builtin/okay_nabu": {"type": "command", "session_behavior": "new"},
+                "builtin/okay_nabu": {
+                    "type": "command",
+                    "session_behavior": "new",
+                    "future": {"keep": True},
+                },
                 "builtin/hey_nabu": {"type": "command", "agent_id": "coder"},
             },
         },

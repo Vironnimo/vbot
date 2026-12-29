@@ -232,6 +232,13 @@ def remove_database_files(path: Path) -> None:
             candidate.unlink()
 
 
+def require_empty_copy_destination(destination: Path) -> None:
+    """Leave all existing entries alone, including sidecars and dangling links."""
+    for path in database_files(destination):
+        if exists_strict(path, follow_symlinks=False):
+            raise FileExistsError(f"database copy destination already exists: {path}")
+
+
 def copy_database(
     source: sqlite3.Connection,
     destination: Path,
@@ -253,9 +260,7 @@ def copy_database(
     destination = Path(destination)
     # A file that cannot be checked counts as present: the failure cleanup below
     # would otherwise delete it.
-    existing = [path for path in database_files(destination) if exists_strict(path)]
-    if existing:
-        raise FileExistsError(f"database copy destination already exists: {existing[0]}")
+    require_empty_copy_destination(destination)
     if cancelled is not None:
         source.set_progress_handler(lambda: int(cancelled()), _COPY_PROGRESS_OPCODES)
     try:

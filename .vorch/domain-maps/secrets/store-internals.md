@@ -10,6 +10,8 @@ Read when changing the Secret Store's encryption, key protection and lookup, rea
 
 `status()` distinguishes the location found, the locations this process searches (`key_locations`) and the default for a new key (`new_key_location`). `validate_secret_store_file` also checks key availability and damaged entries for `doctor config`.
 
+For a conditional deletion, capture `entry_revisions(section)` before waiting for write admission. Compare each name with `SecretTransaction.entry_revision` under the write lock. The revision identifies the sealed entry, including a damaged one. Custom Provider cleanup uses it to spare credentials added or replaced before a retry (`providers/connections.md`).
+
 ## Encryption
 
 A sealed entry is `base64(nonce || ciphertext || tag)`, AES-256-GCM with a fresh 96-bit nonce per write; the associated data is `vbot-secret-store/1`, store id, key id, section and name, so a ciphertext copied to another name, section, store or key does not open (`_crypto.py`). Entry names match `ENTRY_NAME_PATTERN`. Values are UTF-8 strings.

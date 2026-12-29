@@ -39,6 +39,7 @@ from core.database.config_backups import (
     _data_path,
     _is_damaged,
     _object_path,
+    _read_backup_file,
     _write_reservation,
     config_backup_root,
     list_config_backups,
@@ -366,7 +367,7 @@ def _restore_problem(
 
 def _verified_object(root: Path, backup_id: str, item: ConfigFile) -> bytes:
     try:
-        content = _object_path(root, item.sha256).read_bytes()
+        content = _read_backup_file(_object_path(root, item.sha256))
     except FileNotFoundError:
         raise DatabaseCorruptError(
             f"configuration backup {backup_id}: the copy of {item.path} is missing"

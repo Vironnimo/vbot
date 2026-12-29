@@ -20,6 +20,7 @@ _MINIMUM_SIZE = 2048
 _WORKER_THRESHOLD = 16 * 1024
 _WORKERS = BoundedWorkerPool(name="http-compression", max_workers=2)
 _QUALITY = re.compile(r"(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)", re.ASCII)
+_QUOTED_VALUE = re.compile(r'"(?:[^"\\]|\\.)*"?')
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,26 @@ class EncodingPreference:
 
 
 _IDENTITY = EncodingPreference(None, True)
+
+
+def accepts_ndjson(request: Request) -> bool:
+    """Progress streams require an explicit, nonzero opt-in, even with a wildcard."""
+    for field in request.headers.getlist("accept"):
+        # Quoted parameter values can contain both separators, even an
+        # apparent ";q=0". Leave quotes so a quoted quality stays invalid.
+        for entry in _QUOTED_VALUE.sub('""', field.lower()).split(","):
+            media_type, *parameters = entry.split(";")
+            if media_type.strip() != "application/x-ndjson":
+                continue
+            for parameter in parameters:
+                key, _, value = parameter.partition("=")
+                if key.strip() == "q":
+                    value = value.strip()
+                    if not _QUALITY.fullmatch(value) or float(value) == 0:
+                        break
+            else:
+                return True
+    return False
 
 
 def negotiate_encoding(

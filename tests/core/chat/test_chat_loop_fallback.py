@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import random
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast, override
@@ -21,15 +22,21 @@ from core.chat._request_history import _restore_in_run_tool_result_content
 from core.chat._tool_epoch import tool_change_from_note
 from core.chat.errors import ModelAccessError
 from core.chat.messages import ChatMessage, ModelFallback, ToolCall
+from core.chat.recovery import FALLBACK_TARGET_ATTEMPTS
 from core.model_tasks import TASK_IMAGE_UNDERSTANDING
 from core.providers.account_catalogs import ModelAccountRoutes
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.providers.errors import (
+    NetworkError,
     ProviderAuthError,
+    ProviderContextOverflowError,
+    ProviderImageLimitError,
     ProviderPartialResponseError,
     ProviderRateLimitError,
+    ProviderRequestTooLargeError,
     ProviderTimeoutError,
     ProviderUsageLimitError,
+    classify_in_band_provider_error,
 )
 from core.runs import (
     ERROR_MESSAGE_PERSISTED_EVENT,
@@ -281,8 +288,11 @@ async def test_rate_limit_without_a_fallback_fails_the_run_after_same_model_reco
         ProviderError("Provider error: insufficient_quota", retryable=False),
         ProviderError("Permission denied: the billing account does not exist", retryable=False),
         ProviderUsageLimitError("Subscription usage limit reached; it resets at 18:00 UTC"),
+        classify_in_band_provider_error(
+            {"code": "organization_usage_limit_exceeded", "message": "You reached your limit."}
+        ),
     ],
-    ids=["auth", "billing", "missing-billing-account", "usage-limit"],
+    ids=["auth", "billing", "missing-billing-account", "usage-limit", "organization-quota"],
 )
 async def test_account_scoped_failure_advances_only_to_another_connection(
     tmp_path: Path, failure: ProviderError, monkeypatch: pytest.MonkeyPatch
@@ -366,6 +376,15 @@ async def test_only_account_waits_for_reset_until_credentials_change(
     [
         ProviderError("context_length_exceeded", retryable=False),
         ProviderError("Previous response id does not exist", retryable=False),
+        ProviderContextOverflowError("Input exceeds the context window for this billing tier"),
+        ProviderImageLimitError(10, "Maximum of 10 images for this billing tier"),
+        ProviderRequestTooLargeError(detail="Request too large for this billing tier"),
+        classify_in_band_provider_error(
+            {"code": "content_policy_violation", "message": "Refused for this billing tier"}
+        ),
+        classify_in_band_provider_error(
+            {"code": "token_limit_exceeded", "message": "Too long for this billing tier"}
+        ),
         ProviderPartialResponseError("model not found"),
         ProviderPartialResponseError("insufficient credits"),
     ],
@@ -377,7 +396,7 @@ async def test_failure_no_route_can_fix_never_advances_the_fallback_chain(
     fallback = StubAdapter([{"content": "Should not be used", "tool_calls": None}])
     runtime = _fallback_runtime(tmp_path, primary, fallback)
 
-    with pytest.raises(ProviderError, match=str(failure)):
+    with pytest.raises(ProviderError, match=re.escape(str(failure))):
         await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
 
     run = last_run(runtime)
@@ -487,9 +506,20 @@ class _RecordingAdapter(StubAdapter):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [None, "Partial answer"], ids=["reasoning", "with-answer"])
+@pytest.mark.parametrize(
+    ("answer", "candidate_failures"),
+    [
+        (None, [ProviderRateLimitError("first resort limited")]),
+        ("Partial answer", [ProviderRateLimitError("first resort limited")]),
+        ("Partial answer", [NetworkError("offline") for _ in range(FALLBACK_TARGET_ATTEMPTS)]),
+    ],
+    ids=["reasoning", "with-answer", "next-route-exhausts-retries"],
+)
 async def test_fallback_chain_skips_unresolvable_candidates_and_cascades_in_order(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str | None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str | None,
+    candidate_failures: list[Exception],
 ) -> None:
     reminder = "test-owned output-integrity reminder"
     monkeypatch.setattr("core.chat._run_execution.OUTPUT_INTEGRITY_RECOVERY_NOTE", reminder)
@@ -504,7 +534,7 @@ async def test_fallback_chain_skips_unresolvable_candidates_and_cascades_in_orde
     # Both eligible candidates share anthropic:api-key, so one adapter serves them in order.
     candidates = _RecordingAdapter(
         [
-            ProviderRateLimitError("first resort limited"),
+            *candidate_failures,
             {"content": "Recovered", "tool_calls": None},
         ]
     )
@@ -547,7 +577,9 @@ async def test_fallback_chain_skips_unresolvable_candidates_and_cascades_in_orde
     assert "Switched to anthropic/first-resort::api-key" in str(messages[2].content)
     assert messages[3].content == reminder
     assert "Switched to anthropic/last-resort::api-key" in str(messages[4].content)
-    assert candidates.served_model_ids == ["first-resort", "last-resort"]
+    assert candidates.served_model_ids == ["first-resort"] * len(candidate_failures) + [
+        "last-resort"
+    ]
     # The second failure had no output. Both candidates see the same partial
     # and one reminder, with no copy of the primary's native state.
     for request in candidates.requests:

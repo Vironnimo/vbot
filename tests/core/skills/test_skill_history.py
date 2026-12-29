@@ -884,6 +884,38 @@ def test_archived_skill_follows_later_merges_to_the_skill_holding_it(
     ]
 
 
+def test_linked_package_keeps_a_distinct_name_without_inheriting_target_history(
+    service: SkillAuthoringService, root: Path
+) -> None:
+    previous = root / "previous"
+    previous.mkdir(parents=True)
+    (previous / "SKILL.md").write_text(skill_document("guide"), encoding="utf-8")
+    archived = service.delete(root, "guide", writer=HUMAN_WRITER)
+    assert archived.revision is not None
+
+    # A document without a declared name loads once under each folder's name.
+    target = root / "guide"
+    target.mkdir()
+    (target / "SKILL.md").write_text("---\ndescription: Demo.\n---\nGuide.\n", encoding="utf-8")
+    service.create(root, "notes", skill_document("notes"), writer=HUMAN_WRITER)
+    service.delete(root, "notes", writer=HUMAN_WRITER, absorbed_into="guide")
+    link_directory(root / "other", target)
+
+    assert service.record(root, "other") is None
+    assert service.history(root, "other") == []
+    with pytest.raises(SkillAuthoringError):
+        service.set_pinned(root, "other", True, writer=HUMAN_WRITER)
+    assert not service.records(root)["guide"].pinned
+    entry = service.archived_skill(root, "notes")
+    assert entry is not None and entry.holder == "guide"
+
+    # Both names still count when checking a restore before it starts.
+    for attempt in (service.check_revert, service.revert):
+        with pytest.raises(SkillAuthoringError):
+            attempt(root, [archived.revision], writer=HUMAN_WRITER)
+        assert not (root.parent / "skill-revert.json").exists()
+
+
 @pytest.mark.parametrize("folder", ["original", "other.package"])
 def test_archived_holder_follows_the_original_package_when_its_name_is_reused(
     service: SkillAuthoringService, root: Path, folder: str

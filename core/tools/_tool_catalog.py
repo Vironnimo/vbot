@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, cast
 
@@ -72,10 +73,11 @@ class _ToolCatalog:
     """The registry's copy-on-write registrations and Definition Profiles."""
 
     def __init__(self) -> None:
-        # Prompt assembly reads the registry from worker threads while the loop
-        # registers Extension and MCP Tools. Mutations therefore publish a new
-        # dict instead of changing the current one, so a reader iterating a
-        # snapshot never sees it change size.
+        # Readers iterate immutable snapshots. Workers publishing live Extension
+        # catalogs and the loop removing static registrations must also serialize
+        # writes. ExtensionOperations holds this same lock while checking ownership.
+        # A synchronous change listener can reenter and retire a catalog.
+        self.publication_lock = threading.RLock()
         self._tools: dict[str, Tool] = {}
         self.revision = 0
         self._change_listeners: tuple[Callable[[], None], ...] = ()
@@ -201,8 +203,14 @@ class _ToolCatalog:
             announce_changes=cast(tuple[str, ...], announce_changes),
             secret_sinks=dict(secret_sinks or {}),
         )
-        self._tools = {**self._tools, name: tool}
-        self._changed()
+        # Schema compilation above can overlap another registration or removal.
+        with self.publication_lock:
+            if name in self._tools:
+                raise DuplicateToolError(f"Tool already registered: {name}")
+            if family is not None and self._families.get(family) is not family_definition:
+                raise ValueError(f"Tool family is not registered: {family}")
+            self._tools = {**self._tools, name: tool}
+            self._changed()
         return tool
 
     def add_change_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -212,12 +220,14 @@ class _ToolCatalog:
         cannot reach an Agent first. A failing listener is logged and never fails
         the registration.
         """
-        self._change_listeners = (*self._change_listeners, listener)
+        with self.publication_lock:
+            self._change_listeners = (*self._change_listeners, listener)
 
         def remove() -> None:
-            self._change_listeners = tuple(
-                item for item in self._change_listeners if item is not listener
-            )
+            with self.publication_lock:
+                self._change_listeners = tuple(
+                    item for item in self._change_listeners if item is not listener
+                )
 
         return remove
 
@@ -226,7 +236,9 @@ class _ToolCatalog:
         for listener in self._change_listeners:
             try:
                 listener()
-            except Exception:
+            except Exception, SystemExit, asyncio.CancelledError:
+                # Publication has committed. A listener cannot roll back just
+                # the Extension's ownership or prevent the next listener.
                 _LOGGER.exception("A Tool registry change listener failed")
 
     def register_family(
@@ -238,21 +250,25 @@ class _ToolCatalog:
     ) -> ToolFamily:
         """Register presentation metadata for Tools that share one family."""
         family = ToolFamily(id=family_id, label=label, extension=extension)
-        if family.id in self._families:
-            raise ValueError(f"Tool family already registered: {family.id}")
-        self._families = {**self._families, family.id: family}
+        with self.publication_lock:
+            if family.id in self._families:
+                raise ValueError(f"Tool family already registered: {family.id}")
+            self._families = {**self._families, family.id: family}
         return family
 
     def unregister_family(self, family_id: str, *, extension: str | None = None) -> None:
         """Remove an Extension-owned family after its Tools are removed."""
         if extension is None:
             return
-        family = self._families.get(family_id)
-        if family is None or family.extension != extension:
-            return
-        if any(tool.family == family_id for tool in self._tools.values()):
-            return
-        self._families = {key: value for key, value in self._families.items() if key != family_id}
+        with self.publication_lock:
+            family = self._families.get(family_id)
+            if family is None or family.extension != extension:
+                return
+            if any(tool.family == family_id for tool in self._tools.values()):
+                return
+            self._families = {
+                key: value for key, value in self._families.items() if key != family_id
+            }
 
     def get_family(self, family_id: str) -> ToolFamily:
         """Return one registered family definition."""
@@ -271,31 +287,33 @@ class _ToolCatalog:
     def replace_owned_tools(self, previous: Sequence[Tool], candidates: Sequence[Tool]) -> None:
         """Atomically publish validated Tools, checking exact previous ownership."""
         owned = {tool.name: tool for tool in previous}
-        for tool in candidates:
-            existing = self._tools.get(tool.name)
-            if (
-                existing is not None and existing is not owned.get(tool.name)
-            ) or reserved_model_name(tool.name):
-                # A reserved name is how the Model already sees another Tool.
-                raise DuplicateToolError(f"Tool already registered: {tool.name}")
-            if existing is not None:
-                tool._continue_publication(existing)
-        tools = dict(self._tools)
         replacements = {tool.name: tool for tool in candidates}
-        for name, tool in owned.items():
-            if tools.get(name) is tool:
-                retire_tool_readiness(tool, replacements.get(name))
-                del tools[name]
-        tools.update(replacements)
-        self._tools = tools
-        self._changed()
+        with self.publication_lock:
+            for tool in replacements.values():
+                existing = self._tools.get(tool.name)
+                if (
+                    existing is not None and existing is not owned.get(tool.name)
+                ) or reserved_model_name(tool.name):
+                    # A reserved name is how the Model already sees another Tool.
+                    raise DuplicateToolError(f"Tool already registered: {tool.name}")
+                if existing is not None:
+                    tool._continue_publication(existing)
+            tools = dict(self._tools)
+            for name, tool in owned.items():
+                if tools.get(name) is tool:
+                    retire_tool_readiness(tool, replacements.get(name))
+                    del tools[name]
+            tools.update(replacements)
+            self._tools = tools
+            self._changed()
 
     def unregister(self, name: str) -> None:
         """Remove a registered tool when it exists."""
-        if name in self._tools:
-            retire_tool_readiness(self._tools[name])
-            self._tools = {key: tool for key, tool in self._tools.items() if key != name}
-            self._changed()
+        with self.publication_lock:
+            if name in self._tools:
+                retire_tool_readiness(self._tools[name])
+                self._tools = {key: tool for key, tool in self._tools.items() if key != name}
+                self._changed()
 
     def schema_fingerprint(self, name: str) -> str:
         """Return the deterministic canonical schema fingerprint for a Tool."""

@@ -226,6 +226,10 @@ def context_overflow_error(
         return ProviderContextOverflowError(detail)
     if classifier is not None and classifier not in _GENERIC_REQUEST_ERROR_CODES:
         return None
+    return _context_overflow_from_detail(detail, _request_error_codes(detail))
+
+
+def _request_error_codes(detail: str) -> list[str]:
     start = detail.find("{")
     payload: Any = None
     if start >= 0:
@@ -236,7 +240,7 @@ def context_overflow_error(
         if isinstance(error, Mapping):
             metadata = error.get("metadata")
             metadata = metadata if isinstance(metadata, Mapping) else {}
-            codes = [
+            return [
                 value
                 for value in (
                     metadata.get("error_type"),
@@ -246,10 +250,16 @@ def context_overflow_error(
                 )
                 if isinstance(value, str)
             ]
-            if any(code in _CONTEXT_OVERFLOW_CODES for code in codes):
-                return ProviderContextOverflowError(detail)
-            if any(code not in _GENERIC_REQUEST_ERROR_CODES for code in codes):
-                return None
+    return []
+
+
+def _context_overflow_from_detail(
+    detail: str, codes: list[str]
+) -> ProviderContextOverflowError | None:
+    if any(code in _CONTEXT_OVERFLOW_CODES for code in codes):
+        return ProviderContextOverflowError(detail)
+    if any(code not in _GENERIC_REQUEST_ERROR_CODES for code in codes):
+        return None
     if _CONTEXT_OVERFLOW_TEXT.search(detail):
         return ProviderContextOverflowError(detail)
     return None
@@ -436,29 +446,54 @@ USAGE_LIMIT_ERROR_TYPE = "usage_limit_reached"
 # caller opts in via ``lenient_unknown``. The quota, spend, prompt and policy
 # codes are the ones OpenAI's Codex client stops on instead of retrying
 # (``openai/codex`` ``codex-api/src/sse/responses_error.rs``, read 2026-09-29).
-IN_BAND_FATAL_ERROR_CODES = frozenset(
+_REQUEST_FAILURE_CODES = frozenset(
     {
         "context_length_exceeded",
         "max_tokens_exceeded",
         "token_limit_exceeded",
         "string_too_long",
-        "payment_required",
-        "permission_denied",
         "content_policy_violation",
         "refusal",
-        "billing_error",
-        "conflict_error",
-        "invalid_request_error",
-        "not_found_error",
-        "permission_error",
         "request_too_large",
-        *QUOTA_EXHAUSTED_ERROR_CODES,
         "invalid_prompt",
         "cyber_policy",
         "bio_policy",
         "misalignment_policy_violation",
     }
 )
+_ACCOUNT_FAILURE_CODES = QUOTA_EXHAUSTED_ERROR_CODES | {
+    "payment_required",
+    "billing_error",
+    "permission_denied",
+    "permission_error",
+}
+IN_BAND_FATAL_ERROR_CODES = (
+    _REQUEST_FAILURE_CODES
+    | _ACCOUNT_FAILURE_CODES
+    | {"conflict_error", "invalid_request_error", "not_found_error"}
+)
+
+
+def _rejection_scope(*codes: str | None) -> Literal["request", "connection"] | None:
+    # Specific codes outrank a message that mentions a billing tier or
+    # omits any reference to the Account.
+    if not _REQUEST_FAILURE_CODES.isdisjoint(codes):
+        return "request"
+    if not _ACCOUNT_FAILURE_CODES.isdisjoint(codes):
+        return "connection"
+    return None
+
+
+def http_request_rejection(detail: str) -> ProviderError | None:
+    """Classify known HTTP 400/422 rejections from the same codes as streams."""
+    codes = _request_error_codes(detail)
+    if overflow := _context_overflow_from_detail(detail, codes):
+        return overflow
+    if scope := _rejection_scope(*codes):
+        error = ProviderError(f"Provider error: {detail}", retryable=False)
+        error.fallback_scope = scope
+        return error
+    return None
 
 
 def _first_non_empty_string(*values: Any) -> str | None:
@@ -574,6 +609,8 @@ def classify_in_band_error_type(
 
     def _build(retryable: bool) -> ProviderError:
         provider_error = ProviderError(message, retryable=retryable)
+        if not retryable:
+            provider_error.fallback_scope = _rejection_scope(classifier)
         if (
             classifier in {"invalid_request_error", "invalid_argument", "invalid_request"}
             and numeric_code is None
@@ -709,5 +746,8 @@ def _reported_reset(
 def _finite_number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
     return number if math.isfinite(number) else None

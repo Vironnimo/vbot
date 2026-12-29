@@ -21,7 +21,7 @@ from core.statistics._rollup_schema import ROLLUP_SCHEMA
 # version. Bump it when the fact or aggregate tables or the meaning of their
 # rows change; the kernel adds a new table empty, so a new aggregate needs a
 # bump to be filled.
-_PROJECTION_VERSION = 25
+_PROJECTION_VERSION = 26
 
 
 SESSION_FACT_TABLES = (

@@ -87,7 +87,7 @@ class AccountCatalogs:
                             entry = (data["credential"], frozenset(ids))
                 except FileNotFoundError:
                     pass
-                except (ValueError, OSError) as error:
+                except (ValueError, RecursionError, OSError) as error:
                     kind = type(error).__name__
                     if self._read_failures.started(account, kind):
                         _LOGGER.warning(

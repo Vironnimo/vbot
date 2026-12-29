@@ -125,8 +125,26 @@ class _SubAgents:
     callbacks: Callbacks = field(default_factory=list)
     moved_callbacks: Callbacks = field(default_factory=list)
 
-    def link(self, child: SessionAddress, parent: SessionAddress, reply_target: str) -> None:
-        self.links[child] = SubAgentLink(child.session_id, child, parent, "", reply_target)
+    def link(
+        self,
+        child: SessionAddress,
+        parent: SessionAddress,
+        reply_target: str,
+        *,
+        generation_id: str | None = None,
+    ) -> None:
+        self.links[child] = SubAgentLink(
+            child.session_id, child, parent, "", reply_target, generation_id=generation_id
+        )
+
+    def live_generations(self) -> _SubAgents:
+        return self
+
+    def lookup(self, addresses: Sequence[SessionAddress]) -> tuple[str | None, ...]:
+        return tuple(
+            link.generation_id if (link := self.links.get(address)) else None
+            for address in addresses
+        )
 
     def add_moved_callback(
         self, callback: Callable[[SessionAddress, SessionAddress], None]
@@ -147,7 +165,9 @@ class _SubAgents:
     ) -> Callable[[], None]:
         return _subscribe(self.callbacks, callback)
 
-    def forwarding_pending(self, address: SessionAddress) -> bool:
+    def forwarding_pending(
+        self, address: SessionAddress, *, generation_id: str | None = None
+    ) -> bool:
         return address in self.forwarding
 
     async def parent_link(self, address: SessionAddress) -> SubAgentLink | None:
@@ -189,7 +209,12 @@ class _World:
     gates: dict[str, asyncio.Event] = field(default_factory=dict)
 
     async def start(
-        self, address: SessionAddress, *, contributes: bool = True, publish: bool = True
+        self,
+        address: SessionAddress,
+        *,
+        contributes: bool = True,
+        publish: bool = True,
+        generation_id: str | None = None,
     ) -> Run:
         gate = asyncio.Event()
 
@@ -198,7 +223,12 @@ class _World:
             return "done"
 
         run = await self.runs.start(
-            address, execute, admission=RunAdmission(contributes_to_agent_activity=contributes)
+            address,
+            execute,
+            admission=RunAdmission(
+                contributes_to_agent_activity=contributes,
+                expected_session_generation_id=generation_id,
+            ),
         )
         self.gates[run.id] = gate
         if publish:
@@ -372,6 +402,34 @@ async def test_a_run_inside_the_settle_period_continues_the_span(
 
 def _work_started_at(run: Run) -> object:
     return run.events[-1].payload["timing"].get("work_started_at")
+
+
+@pytest.mark.parametrize(
+    ("immediate", "expected_generation"),
+    [(False, "replacement"), (True, "replacement"), (False, None)],
+)
+async def test_a_reused_address_starts_a_fresh_span_and_follows_its_new_parent(
+    world: _World, immediate: bool, expected_generation: str | None
+) -> None:
+    world.subagents.link(CHILD, PARENT, "parent")
+    first = await world.start(CHILD, generation_id="old")
+    world.clock.seconds = 10
+    await world.finish(first)
+
+    world.clock.seconds = 11
+    new_start = world.clock.now()
+    world.subagents.link(CHILD, DIRECT, "parent", generation_id="replacement")
+    second = await world.start(CHILD, generation_id=expected_generation, publish=not immediate)
+    if immediate:
+        await world.finish(second)
+    assert world.activity.state(CHILD) == SessionActivityState("working", new_start)
+    assert world.activity.state(DIRECT).waiting_for == WaitingFor(subagents=1)
+    assert world.states(CHILD) == ["working", "working"]
+    await world.clock.settle()
+    assert world.activity.state(PARENT) == IDLE
+    if not immediate:
+        await world.finish(second)
+    assert _work_started_at(second) == format_canonical_timestamp(new_start)
 
 
 @pytest.mark.parametrize("removal", ["remove", "clear", "steer", "abandon"])

@@ -91,6 +91,8 @@ A Tool's `ToolPromptBlockRegistry` block renders only when the Tool is effective
 
 ## Catalog publication
 
+The ToolRegistry owns one reentrant publication lock for all writers. Static Tool removal during live disable and worker publication of a live Extension catalog must use the same lock, or either can restore the other's old snapshot. Stage schemas before locking. Synchronous change listeners can retire an owner in the same call, so its catalogs must already match the published Tools and retire together.
+
 The registry is read from worker threads (prompt assembly) while the loop registers and removes Tools, so every ToolRegistry mutation publishes a new Tool and family dict instead of changing the current one; keep that copy-on-write rule when adding a mutation, or a listing in progress fails with "dictionary changed size during iteration". Live Extension catalogs publish atomically through `ExtensionOperations.replace_tools`; a ToolRegistry revision change makes a running Run compare the live catalog with its prompt epoch's Tool pin at the next request boundary and announce the difference as System Reminders, while the Tool list itself stays pinned until Compaction (`chat/request-building.md` -> Tool catalog per prompt epoch). Removing a catalog retires its authority. Definition-profile context carries the resolved Agent/Project identity, personal Memory mode and Agent Project Memory switch. A Workspace-less Agent has no personal scope. The Working Project and loaded Project Context are not profile inputs. See `extensions/mcp.md` for connection opt-ins and remote schema changes.
 
 ## Tool changes

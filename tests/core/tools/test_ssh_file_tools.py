@@ -334,6 +334,13 @@ async def test_ssh_ancestors_and_links_preserve_target_identity(tmp_path, monkey
     assert root["error"]["code"] == "not_a_file"
     host.client.remove.assert_not_called()
 
+    # A cyclic link is unreadable as content but still has a removable entry.
+    host.client.remove.side_effect = host.links.pop
+    deleted = await invoke(
+        "apply_patch", {"patch": "*** Begin Patch\n*** Delete File: cycle\n*** End Patch"}
+    )
+    assert deleted["ok"] and "/C:/Repo/cycle" not in host.links
+
     host.client.mkdir.side_effect = PermissionError(errno.EACCES, "permission denied")
     denied = await invoke("write", {"path": "denied/new", "content": "wrong"})
     assert denied["error"]["code"] == "file_write_error"

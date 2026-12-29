@@ -14,7 +14,7 @@ import contextlib
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
-from weakref import WeakValueDictionary
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from core.automation import _goal_commands as _commands
 from core.automation._goal_commands import (
@@ -154,6 +154,9 @@ class GoalService:
         self._deferred: dict[SessionAddress, asyncio.Task[None]] = {}
         self._pending_decisions: dict[SessionAddress, Run] = {}
         self._latest_runs: WeakValueDictionary[SessionAddress, Run] = WeakValueDictionary()
+        # An internal Queue successor can own continuation before a completed
+        # user reply had a chance to reactivate a blocked goal.
+        self._pending_replies: WeakKeyDictionary[Run, tuple[str, str | None]] = WeakKeyDictionary()
         self._tasks: set[asyncio.Task[Any]] = set()
         self._unobserve: Callable[[], None] | None = None
         self._closed = False
@@ -301,6 +304,8 @@ class GoalService:
             raise NoGoalError(address.session_id)
         changed = outcome.get("changed", False)
         if changed:
+            if current := self._latest_runs.get(address):
+                self._pending_replies.pop(current, None)
             self._notify(address)
         return GoalUpdate(status=status, changed=changed)
 
@@ -451,8 +456,21 @@ class GoalService:
 
     # -- Run observation -----------------------------------------------------------
 
+    def _take_reply(self, run: Run) -> str | None:
+        """Resolve inherited replies only once this Run's generation is final."""
+        reply = self._pending_replies.pop(run, None)
+        if reply is None:
+            return None
+        reply_id, generation = reply
+        if reply_id != run.id and generation != run.session_generation_id:
+            return None
+        return reply_id
+
     def _run_started(self, run: Run) -> None:
         address = _address(run)
+        previous = self._latest_runs.get(address)
+        if previous is not None and (reply_id := self._take_reply(previous)):
+            self._pending_replies[run] = (reply_id, previous.session_generation_id)
         self._latest_runs[address] = run
         # A later message supersedes a continuation, never an outstanding failure pause.
         pending = self._pending_decisions.get(address)
@@ -460,11 +478,17 @@ class GoalService:
             self._cancel_deferred(address)
 
         async def finished(status: RunStatus) -> None:
+            if self._closed:
+                return
             # Reserve a failure before the Session is released. A new goal can
             # supersede it even before the first metadata read; queued work cannot.
             failure = status != RunStatus.COMPLETED
-            if failure and not self._closed:
+            if failure:
+                self._pending_replies.pop(run, None)
                 self._pending_decisions.setdefault(address, run)
+            elif run.run_kind in (RunKind.USER, RunKind.CHANNEL) and not run.internal:
+                # Terminal History may supply the generation after this observer.
+                self._pending_replies[run] = (run.id, None)
             self._spawn(lambda: self._after_run(run, pending_required=failure))
 
         run.add_completion_observer(finished)
@@ -475,8 +499,20 @@ class GoalService:
         with contextlib.suppress(Exception):
             await run.wait()
         status = run.status
-        generation_id = run.expected_session_generation_id
+        generation_id = run.session_generation_id
         expected_pending = run if pending_required else None
+        # An old failure can reserve this address through a storage outage.
+        # Once the latest Run's generation is known it owns its own decision.
+        pending = self._pending_decisions.get(address)
+        if (
+            pending is not None
+            and generation_id is not None
+            and pending.session_generation_id not in (None, generation_id)
+            and self._latest_runs.get(address) is run
+        ):
+            self._cancel_deferred(address)
+            if pending_required:
+                self._pending_decisions[address] = run
         try:
             await self._restarts.finish(address)
             async with self._lock(address):
@@ -486,7 +522,8 @@ class GoalService:
                 if pending_required and generation_id is not None:
                     session = await self._sessions.get_async(address)
                     if session.generation_id != generation_id:
-                        self._cancel_deferred(address)
+                        if self._pending_decisions.get(address) is run:
+                            self._cancel_deferred(address)
                         return
                 goal = await self.goal(address)
                 if self._pending_decisions.get(address) is not expected_pending:
@@ -519,6 +556,7 @@ class GoalService:
         if pending_required:
             self._pending_decisions.pop(address, None)
         if goal is None or self._closed:
+            self._pending_replies.pop(run, None)
             return
         if _set_by_agent(run, goal):
             # The Agent's update_goal in this Run; its row follows the Run.
@@ -532,14 +570,26 @@ class GoalService:
                 await self._pause(address, "stop", expected=goal, generation_id=generation_id)
             return
         if status != RunStatus.COMPLETED:
-            await self._pause(address, "run_failed", expected=goal, generation_id=generation_id)
-            return
-        if self._latest_runs.get(address) is not run:
-            return
-        if goal["status"] == "blocked":
-            if not _reactivates(run, goal):
+            if goal["status"] != "blocked":
+                await self._pause(address, "run_failed", expected=goal, generation_id=generation_id)
                 return
-            if not await self._reactivate(address, generation_id=generation_id):
+            # A failure cannot pause an already blocked goal. A reply can
+            # have finished while this failure reserved the decision.
+            successor = self._latest_runs.get(address)
+            if (
+                successor is None
+                or successor.status != RunStatus.COMPLETED
+                or successor.session_generation_id != generation_id
+            ):
+                return
+            run = successor
+        elif self._latest_runs.get(address) is not run:
+            return
+        reply_id = self._take_reply(run)
+        if goal["status"] == "blocked":
+            if reply_id is None or goal.get("status_run_id") == reply_id:
+                return
+            if not await self._reactivate(address, expected=goal, generation_id=generation_id):
                 return
             goal = {**goal, "status": "active", "turns": 0}
         if goal["status"] != "active":
@@ -549,13 +599,15 @@ class GoalService:
             return
         await self._continue(address, ended=run, generation_id=generation_id)
 
-    async def _reactivate(self, address: SessionAddress, *, generation_id: str | None) -> bool:
+    async def _reactivate(
+        self, address: SessionAddress, *, expected: dict[str, Any], generation_id: str | None
+    ) -> bool:
         """The user answered a blocked goal: it is active again with a new count."""
         changed: dict[str, bool] = {}
 
         def mutate(metadata: dict[str, Any]) -> None:
             current = _goal(metadata.get(SESSION_GOAL_META_KEY))
-            if current is None or current["status"] != "blocked":
+            if current is None or current != expected:
                 return
             active = {**current, "status": "active", "turns": 0, "updated_at": _now()}
             active.pop("status_run_id", None)
@@ -893,15 +945,6 @@ def _set_by_agent(run: Run, goal: dict[str, Any]) -> bool:
         return False
     return goal["status"] in ("complete", "blocked") or (
         goal["status"] == "paused" and goal.get("pause_reason") == "agent"
-    )
-
-
-def _reactivates(run: Run, goal: dict[str, Any]) -> bool:
-    """A user or Channel message answered the blocked goal, not the Run that blocked it."""
-    return (
-        run.run_kind in (RunKind.USER, RunKind.CHANNEL)
-        and not run.internal
-        and goal.get("status_run_id") != run.id
     )
 
 

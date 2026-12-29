@@ -258,16 +258,24 @@ def test_list_skips_invalid_agent_without_hiding_valid_agents(
     assert caplog.records
 
 
-@pytest.mark.parametrize("damage", [b"{", b'{"format_version": 1, "id": 3}'])
+@pytest.mark.parametrize(
+    "damage", [b"{", b'{"format_version": 1, "id": 3}', pytest.param(None, id="directory")]
+)
 def test_roster_preserves_an_invalid_members_slot_until_repair(
-    store: AgentStore, damage: bytes
+    store: AgentStore, damage: bytes | None
 ) -> None:
     for agent_id in ("gamma", "alpha", "beta"):
         store.create(agent_id)
     roster = store.personal_roster()
     config = agent_path(store, "alpha")
     original = config.read_bytes()
-    config.write_bytes(damage)
+    if damage is None:
+        config.unlink()
+        config.mkdir()
+        with pytest.raises(OSError):
+            store.get("alpha")
+    else:
+        config.write_bytes(damage)
 
     partial = store.personal_roster()
     assert [agent.id for agent in partial.agents] == ["gamma", "beta"]
@@ -275,6 +283,8 @@ def test_roster_preserves_an_invalid_members_slot_until_repair(
     with pytest.raises(AgentError):
         store.reorder(["beta", "gamma"], expected_revision=partial.order_revision)
 
+    if damage is None:
+        config.rmdir()
     config.write_bytes(original)
     repaired = store.personal_roster()
     assert repaired.complete and repaired.order_revision == roster.order_revision
@@ -993,7 +1003,10 @@ def test_reorder_rejects_a_conflict_without_changing_order(
     assert [agent.id for agent in store.list()] == expected
 
 
-def test_agent_update_keeps_unknown_fields_of_every_modeled_level(store: AgentStore) -> None:
+@pytest.mark.parametrize("loading", [{"on_demand": True}, {}])
+def test_agent_update_keeps_unknown_fields_of_every_modeled_level(
+    store: AgentStore, loading: dict[str, bool]
+) -> None:
     store.create("coder", "Coder")
     rewrite(
         store,
@@ -1012,7 +1025,7 @@ def test_agent_update_keeps_unknown_fields_of_every_modeled_level(store: AgentSt
             "strategy": {"type": "continuation"},
             "future_policy": 6,
         },
-        tool_loading={"on_demand": True, "future_loading": 7},
+        tool_loading={**loading, "future_loading": 7},
     )
 
     loaded = store.get("coder")
@@ -1021,7 +1034,7 @@ def test_agent_update_keeps_unknown_fields_of_every_modeled_level(store: AgentSt
     assert loaded.tools["bash"] == {"allowed_env": ["HOME"]}
     assert loaded.compaction_policy is not None
     assert "future_policy" not in loaded.compaction_policy
-    assert loaded.tool_loading == {"on_demand": True}
+    assert loaded.tool_loading == (loading or None)
     rewritten = persisted(store, "coder")
     assert rewritten["format_version"] == 1
     assert rewritten["name"] == "Renamed"
@@ -1033,7 +1046,9 @@ def test_agent_update_keeps_unknown_fields_of_every_modeled_level(store: AgentSt
     assert rewritten["tools"]["custom"] == {"anything": 4}
     assert rewritten["compaction_policy"]["future_policy"] == 6
     assert rewritten["compaction_policy"]["trigger"]["future_trigger"] == 5
-    assert rewritten["tool_loading"] == {"on_demand": True, "future_loading": 7}
+    assert rewritten["tool_loading"] == {**loading, "future_loading": 7}
+    store.update("coder", tool_loading={})
+    assert "tool_loading" not in persisted(store, "coder")
 
 
 @pytest.mark.parametrize(

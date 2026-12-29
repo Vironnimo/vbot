@@ -148,7 +148,7 @@ def test_tool_access_and_skills_follow_the_shared_default_until_the_agent_sets_i
 
 
 def test_migrate_inherited_access_and_apply_access_defaults(
-    tmp_path: Path, template_dir: Path
+    tmp_path: Path, template_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     defaults: dict[str, Any] = {
         "tool_access": {"mode": "selected", "allowed": ["read", "bash"]},
@@ -161,9 +161,21 @@ def test_migrate_inherited_access_and_apply_access_defaults(
     store.create("explicit", "Explicit", tool_access={"mode": "all"}, allowed_skills=["*"])
     store.create("legacy", "Legacy")
     rewrite(store, "legacy", "tool_access", "allowed_skills")
+    store.create("broken", "Broken")
+    rewrite(store, "broken", "tool_access", "allowed_skills", workspace="~")
+    original = persisted(store, "broken")
+    expand = Path.expanduser
+
+    def missing_home(path: Path) -> Path:
+        if path == Path("~"):
+            raise RuntimeError("Cannot determine home directory")
+        return expand(path)
+
+    monkeypatch.setattr(Path, "expanduser", missing_home)
 
     # One-time migration materializes the current effective defaults and is idempotent.
     assert store.migrate_inherited_access() == ("legacy",)
+    assert persisted(store, "broken") == original
     assert persisted(store, "legacy")["tool_access"] == {
         "mode": "selected",
         "allowed": ["read", "bash"],

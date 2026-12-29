@@ -187,7 +187,14 @@ class FilePinnedMemoryBackend:
             raise MemoryError("Invalid Memory source name")
         with self._mutation_lock(path, writer):
             before = self._read_synced(path, validated_scope, writer)
-            after = [*before, *(value for value in normalized if value not in before)]
+            positions: dict[str, int] = {}
+            for position, value in enumerate(before, 1):
+                positions.setdefault(value, position)
+            after = list(before)
+            for value in normalized:
+                if value not in positions:
+                    after.append(value)
+                    positions[value] = len(after)
             _enforce_scope_budget(validated_scope, after, _total(before))
             source_path = None
             if source_document is not None:
@@ -206,7 +213,13 @@ class FilePinnedMemoryBackend:
                 else None
             )
             entries = tuple(
-                MemoryEntry(after.index(value) + 1, validated_scope, value, revision)
+                MemoryEntry(
+                    positions[value],
+                    validated_scope,
+                    value,
+                    revision if positions[value] > len(before) else None,
+                    unchanged=positions[value] <= len(before),
+                )
                 for value in normalized
             )
             return MemoryImportResult(entries, source_path)

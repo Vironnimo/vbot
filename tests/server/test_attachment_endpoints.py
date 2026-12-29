@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import os
@@ -103,6 +104,58 @@ def test_upload_returns_sniffed_metadata_and_serves_original_bytes(
     assert store.reads_on_event_loop == [False, False, False]
 
 
+def test_attachment_ranges_are_served_from_the_validated_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AttachmentStore(tmp_path / "data")
+    record = store.store("sample.txt", b"abcdefgh")
+    url = f"/api/attachments/{record.id}"
+    with _client(tmp_path, store) as client:
+        full = client.get(url)
+        suffix = client.get(url, headers={"Range": "bytes=-10"})
+        assert suffix.status_code == 206 and suffix.content == full.content
+        assert suffix.headers["content-range"] == "bytes 0-7/8"
+        mixed = client.get(url, headers={"Range": "bytes=0-1,8-"})
+        assert mixed.status_code == 206 and mixed.content == b"ab"
+        for unsatisfiable in ("8-", "-0"):
+            refusal = client.get(url, headers={"Range": f"bytes={unsatisfiable}"})
+            assert refusal.status_code == 416 and refusal.headers["content-range"] == "bytes */8"
+        for invalid in ("4-3", "8-2,2-4", "+1-2", "0_1-"):
+            assert client.get(url, headers={"Range": f"bytes={invalid}"}).status_code == 400
+        long_suffix = client.get(url, headers={"Range": "bytes=-" + "9" * 4400})
+        assert long_suffix.status_code == 206 and long_suffix.content == full.content
+        parts = client.get(url, headers={"Range": "bytes=0-1,4-5"})
+        assert parts.status_code == 206
+        assert int(parts.headers["content-length"]) == len(parts.content)
+        assert b"Content-Range: bytes 0-1/8\r\n\r\nab\r\n" in parts.content
+        assert b"Content-Range: bytes 4-5/8\r\n\r\nef\r\n" in parts.content
+        resume = {"Range": "bytes=4-", "If-Range": full.headers["etag"]}
+        assert client.get(url, headers=resume).content == b"efgh"
+
+        # An in-place restore can preserve file id, size and modification time.
+        path = Path(record.file_path)
+        status = path.stat()
+        path.write_bytes(b"ABCDEFGH")
+        os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns))
+        restored = client.get(url, headers=resume)
+        assert restored.status_code == 200 and restored.content == b"ABCDEFGH"
+        assert restored.headers["etag"] != full.headers["etag"]
+
+        # Replace the blob after lookup, before the response opens it.
+        lookup = store.get_for_download
+
+        async def replaced(attachment_id: str) -> tuple[AttachmentRecord, stat_result]:
+            result = await lookup(attachment_id)
+            replacement = tmp_path / "replacement.txt"
+            replacement.write_bytes(b"12345678")
+            replacement.replace(record.file_path)
+            return result
+
+        monkeypatch.setattr(store, "get_for_download", replaced)
+        stale = client.get(url, headers=resume)
+        assert stale.status_code == 404 and stale.headers["cache-control"] == "no-store"
+
+
 @pytest.mark.parametrize("media_type", ["image/png", "image/jpeg"])
 def test_attachment_previews_preserve_shape_orientation_and_original(
     tmp_path: Path, media_type: str
@@ -129,9 +182,6 @@ def test_attachment_previews_preserve_shape_orientation_and_original(
         assert full.content == original
         assert full.headers["content-type"] == media_type
         assert full.headers["content-disposition"].startswith("inline;")
-        # Original downloads still support partial retrieval.
-        partial = client.get(url, headers={"Range": "bytes=0-15"})
-        assert partial.status_code == 206 and partial.content == original[:16]
         bounded_range = client.get(f"{url}?w=320&fallback=false", headers={"Range": "bytes=0-15"})
         assert bounded_range.status_code == 206 and bounded_range.content == original[:16]
         assert bounded_range.history[0].headers["location"] == url
@@ -236,13 +286,23 @@ def test_attachment_preview_rejects_unsupported_or_repeated_widths(
 
 
 @pytest.mark.parametrize(
-    "variant", ["text", "animated", "malformed", "too_many_pixels", "too_many_bytes"]
+    "variant",
+    ["text", "animated", "tiny_grayscale", "malformed", "too_many_pixels", "too_many_bytes"],
 )
 def test_unconvertible_attachment_previews_share_one_original_cache_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str
 ) -> None:
     if variant == "text":
         filename, data = "note.txt", b"sample text " * 400
+    elif variant == "tiny_grayscale":
+        # Two packed 2-bit samples, a transparent gray (1) and opaque white (3).
+        filename, data = (
+            "tiny.png",
+            base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABAgAAAACb+Tj3AAAAAnRSTlMAAQGU/a4A"
+                "AAAKSURBVHicYygAAAByAHE7v4YDAAAAAElFTkSuQmCC"
+            ),
+        )
     elif variant == "malformed":
         filename, data = "bad.jpg", _JPEG * 160
     else:
@@ -274,12 +334,14 @@ def test_unconvertible_attachment_previews_share_one_original_cache_entry(
             assert fallback.headers["cache-control"] == "no-store"
             bounded = client.get(f"{original}?w={width}&fallback=false", follow_redirects=False)
             assert "location" not in bounded.headers
-            if variant == "animated":
+            if variant in {"animated", "tiny_grayscale"}:
                 assert (
                     bounded.status_code == 200 and bounded.headers["content-type"] == "image/webp"
                 )
                 with Image.open(io.BytesIO(bounded.content)) as preview:
                     assert not getattr(preview, "is_animated", False)
+                    if variant == "tiny_grayscale":
+                        assert preview.convert("RGBA").getchannel("A").tobytes() == b"\x00\xff"
             else:
                 assert bounded.status_code == 204 and not bounded.content
                 assert bounded.headers["cache-control"] == "no-store"

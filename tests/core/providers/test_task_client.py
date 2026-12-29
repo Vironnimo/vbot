@@ -369,6 +369,7 @@ _IN_FLIGHT_BUDGET = {
 _VERIFIED_503_POLICY = TaskRequestRetryPolicy(
     replay_safe=False, verified_safe_retry_status_codes=frozenset({503})
 )
+_DEEPLY_NESTED_JSON = b"[" * 20_000 + b"]" * 20_000
 
 
 @pytest.mark.parametrize(
@@ -389,6 +390,38 @@ _VERIFIED_503_POLICY = TaskRequestRetryPolicy(
             None,
             "connection refused",
             id="replay-safe-connection-failure-is-network-error",
+        ),
+        pytest.param(
+            [httpx.Response(307, headers={"Location": "/other"}, json=_OK)],
+            NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
+            ProviderError,
+            1,
+            "307",
+            id="redirect-body-is-not-a-task-result",
+        ),
+        pytest.param(
+            [httpx.Response(403, content=_DEEPLY_NESTED_JSON)],
+            DEFAULT_TASK_REQUEST_RETRY_POLICY,
+            ProviderAuthError,
+            1,
+            "403",
+            id="invalid-error-json-preserves-status",
+        ),
+        pytest.param(
+            [httpx.Response(200, content=_DEEPLY_NESTED_JSON)],
+            NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
+            ProviderOutcomeUnknownError,
+            1,
+            None,
+            id="non-idempotent-json-nesting-limit",
+        ),
+        pytest.param(
+            httpx.DecodingError("invalid compression"),
+            NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
+            ProviderOutcomeUnknownError,
+            1,
+            None,
+            id="non-idempotent-undecodable-body",
         ),
         pytest.param(
             [httpx.Response(400, text="bad request")],
@@ -559,14 +592,18 @@ async def test_post_retries_only_what_its_policy_proves_safe(
     client = _counting_client()
 
     async def post() -> Any:
-        return await client.post_and_parse(
-            "/things",
-            timeout=5.0,
-            parse=_json,
-            consume=_consume_json if streaming else None,
-            json={"prompt": "p"},
-            retry_policy=retry_policy,
-        )
+        async with client.http_client(5.0) as http_client:
+            # A borrowed client's redirect defaults cannot authorize replay.
+            http_client.follow_redirects = True
+            return await client.post_and_parse(
+                "/things",
+                timeout=5.0,
+                parse=_json,
+                consume=_consume_json if streaming else None,
+                json={"prompt": "p"},
+                retry_policy=retry_policy,
+                http_client=http_client,
+            )
 
     if isinstance(expected, type):
         with pytest.raises(expected) as raised:
@@ -574,7 +611,8 @@ async def test_post_retries_only_what_its_policy_proves_safe(
         error = raised.value
         assert isinstance(error, NetworkError | ProviderError)
         assert error.retryable is (expected is NetworkError)
-        assert detail is not None and detail in str(error)
+        if detail is not None:
+            assert detail in str(error)
         assert "private-credential" not in "".join(traceback.format_exception(error))
         assert isinstance(error, ProviderContentRefusedError) is (
             expected is ProviderContentRefusedError

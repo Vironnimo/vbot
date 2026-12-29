@@ -3,22 +3,38 @@
   import TextField from '../ui/TextField.svelte';
   import TextArea from '../ui/TextArea.svelte';
   import { t } from '$lib/i18n.js';
+  import { isPlainObject } from '$lib/values.js';
   import Toggle from '../ui/Toggle.svelte';
   import ChannelPlatformSettings from './ChannelPlatformSettings.svelte';
 
-  let { schema = {}, value = {}, disabled = false, onChange } = $props();
+  let {
+    schema = {},
+    value = {},
+    present = true,
+    disabled: locked = false,
+    onChange,
+  } = $props();
   const uid = $props.id();
   const properties = $derived(Object.entries(schema.properties ?? {}));
+  // Spreading an unfinished JSON string into a field edit would replace
+  // the settings with one property per character. Keep the JSON editable.
+  const disabled = $derived(locked || !isPlainObject(value));
+  // Keep the spelling of a focused number or JSON draft, even when the
+  // parsed value is already valid. A null key is the whole object.
+  let draft = $state(null);
 
-  function jsonValue(text) {
+  function jsonValue(key, text) {
+    draft = { key, text };
     try {
-      return JSON.parse(text);
+      const parsed = JSON.parse(text);
+      return key === null && !isPlainObject(parsed) ? text : parsed;
     } catch {
       return text;
     }
   }
 
-  function jsonText(current, fallback) {
+  function jsonText(key, current, fallback) {
+    if (draft?.key === key) return draft.text;
     return typeof current === 'string'
       ? current
       : JSON.stringify(current ?? fallback, null, 2);
@@ -31,23 +47,25 @@
     onChange(updated);
   }
 
-  function scalarValue(field, text) {
-    if (field.type === 'number' || field.type === 'integer') {
-      if (!text.trim()) return undefined;
-      const number = Number(text.replace(',', '.'));
-      return Number.isFinite(number) ? number : text;
-    }
-    return text;
+  function setNumber(key, text) {
+    draft = { key, text };
+    const number = Number(text.replace(',', '.'));
+    setField(
+      key,
+      !text.trim() ? undefined : Number.isFinite(number) ? number : text,
+    );
   }
 </script>
 
 {#each properties as [key, field] (key)}
   {@const label = field.title || key}
+  {@const required = present && (schema.required?.includes(key) ?? false)}
   {#if field.type === 'object'}
     <fieldset {disabled}>
       <legend>{label}</legend>
       <ChannelPlatformSettings
         schema={field}
+        present={required || Object.hasOwn(value, key)}
         value={value[key] ?? {}}
         {disabled}
         onChange={(next) => setField(key, next)}
@@ -77,12 +95,17 @@
         {:else if field.type === 'array' || !['string', 'number', 'integer', 'boolean'].includes(field.type)}
           <TextArea
             id={`${uid}-${key}`}
-            value={jsonText(value[key], field.type === 'array' ? [] : null)}
+            value={jsonText(
+              key,
+              value[key],
+              field.type === 'array' ? [] : null,
+            )}
             ariaLabel={label}
             code
             rows={3}
             {disabled}
-            onInput={(next) => setField(key, jsonValue(next))}
+            onInput={(next) => setField(key, jsonValue(key, next))}
+            onblur={() => (draft = null)}
           />
         {:else if field.type === 'boolean'}
           <Toggle
@@ -92,6 +115,17 @@
             {disabled}
             onChange={(next) => setField(key, next)}
           />
+        {:else if field.type === 'number' || field.type === 'integer'}
+          <TextField
+            id={`${uid}-${key}`}
+            value={draft?.key === key ? draft.text : String(value[key] ?? '')}
+            inputmode="decimal"
+            ariaLabel={label}
+            {required}
+            {disabled}
+            onInput={(next) => setNumber(key, next)}
+            onblur={() => (draft = null)}
+          />
         {:else}
           <TextField
             id={`${uid}-${key}`}
@@ -99,9 +133,9 @@
               ? value[key].join(', ')
               : String(value[key] ?? '')}
             ariaLabel={label}
-            required={schema.required?.includes(key) ?? false}
+            {required}
             {disabled}
-            onInput={(next) => setField(key, scalarValue(field, next))}
+            onInput={(next) => setField(key, next)}
           />
         {/if}
       </div>
@@ -113,12 +147,13 @@
   <details>
     <summary>{t('settings.title')} (JSON)</summary>
     <TextArea
-      value={jsonText(value, {})}
+      value={jsonText(null, value, {})}
       ariaLabel={`${t('settings.title')} (JSON)`}
       code
       rows={5}
-      {disabled}
-      onInput={(next) => onChange(jsonValue(next))}
+      disabled={locked}
+      onInput={(next) => onChange(jsonValue(null, next))}
+      onblur={() => (draft = null)}
     />
   </details>
 {/if}

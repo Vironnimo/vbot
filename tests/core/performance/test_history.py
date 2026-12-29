@@ -235,6 +235,15 @@ async def test_history_anchors_backwards_windows_at_close(
     assert legacy["started_at"] == legacy["ended_at"] == DAY.isoformat()
     assert legacy["clock_reversed_from"] == (DAY + timedelta(minutes=20)).isoformat()
     assert not (await reader.history(since=DAY + timedelta(seconds=1)))["windows"]
+    # A later append can close earlier on the same day. Select by close
+    # time before applying the limit, retaining append order for ties.
+    later = _window(DAY + timedelta(minutes=30))
+    _append(directory, later)
+    _append(directory, _window(DAY + timedelta(minutes=5), minutes=-5))
+    latest = (await reader.history(limit=2))["windows"]
+    assert latest[0]["clock_reversed_from"] == (DAY + timedelta(minutes=5)).isoformat()
+    assert latest[1] == later
+    assert (await reader.history(limit=1))["windows"] == [later]
     await reader.aclose()
 
 

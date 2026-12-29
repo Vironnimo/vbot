@@ -47,6 +47,25 @@ class SharedPackages:
                     return True
         return False
 
+    def owned(
+        self,
+        owner_id: str,
+        environment: dict[str, str],
+        *,
+        scan: SkillScan | None = None,
+        disabled: frozenset[tuple[Path, str]] = frozenset(),
+    ) -> dict[str, Path]:
+        """Only a child package can be shared, never the whole private home."""
+        root = self._runtime.agent_skills_dir(owner_id)
+        registry = SkillRegistry.load(
+            root, environment=environment, scan=scan, excluded_packages=disabled
+        )
+        return {
+            skill.name: package
+            for skill in registry.list_all()
+            if (package := skill.scanned_directory) is not None and package.parent == root
+        }
+
     def resolve(self, receiver_agent_id: str, names: Iterable[str]) -> dict[str, Path]:
         """Resolve named shared packages with at most one scan of each owner.
 
@@ -73,22 +92,11 @@ class SharedPackages:
             ]
             if not candidates or not self._runtime._agents.exists(owner_id):
                 continue
-            owner_root = self._runtime.agent_skills_dir(owner_id)
-            registry = SkillRegistry.load(
-                owner_root,
-                environment=environment,
-                excluded_packages=disabled,
-            )
+            owned = self.owned(owner_id, environment, disabled=disabled)
             for name in candidates:
-                try:
-                    skill = registry.get(name)
-                except KeyError:
-                    continue
-                # The document path has already followed links. Keep the
-                # original entry so authoring checks it in the winning home.
-                assert skill.package_ref is not None
-                packages[name] = owner_root / skill.package_ref.name
-                unresolved.remove(name)
+                if name in owned:
+                    packages[name] = owned[name]
+                    unresolved.remove(name)
             if not unresolved:
                 break
         return packages
@@ -130,19 +138,14 @@ class SharedPackages:
                     )
                 continue
             self._stale_shared.ended(("owner", owner_id))
-            owner_root = self._runtime.agent_skills_dir(owner_id)
-            owner_registry: SkillRegistry | None = None
+            owned: dict[str, Path] | None = None
             for name, receivers in sorted(skills.items()):
                 if receiver_agent_id not in receivers:
                     continue
-                if owner_registry is None:
-                    owner_registry = SkillRegistry.load(
-                        owner_root, environment=environment, scan=scan
-                    )
+                if owned is None:
+                    owned = self.owned(owner_id, environment, scan=scan)
                 entry = ("skill", owner_id, name)
-                try:
-                    skill = owner_registry.get(name)
-                except KeyError:
+                if name not in owned:
                     if self._stale_shared.started(entry) and self._runtime._logger is not None:
                         self._runtime._logger.warning(
                             "Ignored shared skill without a private package (owner=%s skill=%s)",
@@ -151,8 +154,7 @@ class SharedPackages:
                         )
                     continue
                 self._stale_shared.ended(entry)
-                assert skill.package_ref is not None
-                directories.append(owner_root / skill.package_ref.name)
+                directories.append(owned[name])
         return directories
 
     def guard_reads(self, registry: SkillRegistry, agent_id: str, policy: SkillPolicy) -> None:
@@ -177,7 +179,7 @@ class SharedPackages:
         protection: dict[str, str] = {}
         own_root = self._runtime.agent_skills_dir(agent_id)
         own_packages = {
-            skill.name: skill.path.parent
+            skill.name: skill.scanned_directory
             for skill in SkillRegistry.load(
                 own_root,
                 environment=environment,
@@ -188,6 +190,8 @@ class SharedPackages:
         for name in names:
             home = own_root
             package = own_packages.get(name)
+            if package == own_root:
+                continue
             if package is None:
                 package = shared_packages.get(name)
                 if package is None:

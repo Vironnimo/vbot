@@ -289,7 +289,10 @@ async def test_failed_attachment_preserves_caption_and_other_file(
 
     h = make_adapter(tmp_path, "slack", http=files)
     incoming = event("slack", text="keep this caption")
-    incoming["files"] = [{"id": key} for key in metadata] if lookup else list(metadata.values())
+    # An event with an invalid size must use files.info even if it has a URL.
+    incoming["files"] = (
+        [{"id": "BIG"}, {**metadata["SMALL"], "size": -1}] if lookup else list(metadata.values())
+    )
     try:
         await h.adapter.handle_event(incoming)
         await h.drain()
@@ -318,10 +321,18 @@ async def test_file_reads_retry_invalid_metadata_and_require_the_whole_file(
         path = request.url.path
         if path.endswith(("/files.info", "/F1/info")):
             reads.append("info")
+            # Slack's event already announced four bytes. The second
+            # source cannot lower or erase that minimum.
+            size = 4 if platform == "mattermost" else (None if recover else 2)
             info = (
                 []
                 if len(reads) == 1
-                else {"name": "order.txt", "url_private": "https://files.slack.com/F1"}
+                else {
+                    "id": "F2" if len(reads) == 2 else "F1",
+                    "name": "order.txt",
+                    "url_private": "https://files.slack.com/F1",
+                    "size": "4" if len(reads) == 3 else size,
+                }
             )
             if platform == "slack":
                 return httpx.Response(200, json={"ok": True, "file": info})
@@ -329,7 +340,9 @@ async def test_file_reads_retry_invalid_metadata_and_require_the_whole_file(
         if path.endswith("/F1"):
             assert "range" not in request.headers
             reads.append("download")
-            complete = recover and reads.count("download") > 1
+            if reads.count("download") == 1:
+                return httpx.Response(200, content=b"000")
+            complete = recover and reads.count("download") > 2
             return httpx.Response(
                 206,
                 headers={"Content-Range": "bytes 0-3/4" if complete else "bytes 1-3/4"},
@@ -340,7 +353,7 @@ async def test_file_reads_retry_invalid_metadata_and_require_the_whole_file(
     h = make_adapter(tmp_path, platform, http=files)
     incoming = event(platform)
     if platform == "slack":
-        incoming["files"] = [{"id": "F1"}]
+        incoming["files"] = [{"id": "F1", "size": 4}]
     else:
         incoming["post"] = {**json.loads(incoming["post"]), "file_ids": ["F1"]}
     try:
@@ -351,7 +364,7 @@ async def test_file_reads_retry_invalid_metadata_and_require_the_whole_file(
         assert h.trigger.await_args is not None
         caption, item = h.trigger.await_args.args[1]
         assert caption == TextBlock(type="text", text="hello")
-        assert reads == ["info", "info"] + ["download"] * (2 if recover else 4)
+        assert reads == ["info"] * 4 + ["download"] * (3 if recover else 4)
         if recover:
             assert item.filename == "order.txt"
             assert (

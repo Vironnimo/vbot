@@ -266,7 +266,10 @@ class DiscordChannelAdapter(ChannelAdapter):
         if message_id is None or not callable(fetch_message):
             return None
         try:
-            return await fetch_message(int(message_id))
+            original = await fetch_message(int(message_id))
+            return _matching_reply(
+                original, message.reference, _snowflake_string(message.channel.id)
+            )
         except Exception as error:
             _LOGGER.debug(
                 "Discord replied-to message unavailable (channel=%s error_type=%s)",
@@ -280,7 +283,9 @@ class DiscordChannelAdapter(ChannelAdapter):
         reference = _local_reply(raw_message)
         if reference is None:
             return None
-        replied_message = _cached_reply(reference) or await self._fetch_reply(raw_message)
+        replied_message = _cached_reply(
+            reference, _snowflake_string(raw_message.channel.id)
+        ) or await self._fetch_reply(raw_message)
         user_id = _message_author_id(replied_message)
         if user_id is None:
             return QuotedMessageFacts(
@@ -387,7 +392,7 @@ class DiscordChannelAdapter(ChannelAdapter):
                 if quote:
                     rendered = f"{rendered}\n{quote}" if rendered else quote
             elif reference is not None:
-                replied = _cached_reply(reference)
+                replied = _cached_reply(reference, conversation.chat_id)
                 bot_id = self._effective_bot_id()
                 if (
                     replied is None
@@ -447,17 +452,9 @@ class DiscordChannelAdapter(ChannelAdapter):
         """Only quote text Discord already supplied for this exact DM reply."""
         from core.chat.wire_shaping import quote_external_value
 
-        original = _cached_reply(reference)
+        original = _cached_reply(reference, conversation.chat_id)
         author_id = _message_author_id(original)
-        message_id = _snowflake_string(getattr(reference, "message_id", None))
-        channel = getattr(original, "channel", None)
-        if (
-            author_id is None
-            or message_id is None
-            or _snowflake_string(getattr(original, "id", None)) != message_id
-            or _snowflake_string(getattr(channel, "id", None)) != conversation.chat_id
-            or _is_guild_message(original)
-        ):
+        if author_id is None or _is_guild_message(original):
             return None
         # Check the raw poll fields. Escaping a newline to JSON can hide
         # the word boundary before a key, or a Command at the start.
@@ -819,11 +816,25 @@ def _local_reply(message: Any) -> Any:
     return reference
 
 
-def _cached_reply(reference: Any) -> Any:
-    resolved = getattr(reference, "resolved", None)
-    if _message_author_id(resolved) is not None:
-        return resolved
-    return getattr(reference, "cached_message", None)
+def _matching_reply(original: Any, reference: Any, chat_id: str | None) -> Any:
+    """Only the referenced post in this chat can supply a quote or address the bot."""
+    message_id = _snowflake_string(getattr(reference, "message_id", None))
+    channel = getattr(original, "channel", None)
+    if (
+        chat_id is None
+        or message_id is None
+        or _snowflake_string(getattr(original, "id", None)) != message_id
+        or _snowflake_string(getattr(channel, "id", None)) != chat_id
+        or _message_author_id(original) is None
+    ):
+        return None
+    return original
+
+
+def _cached_reply(reference: Any, chat_id: str | None) -> Any:
+    return _matching_reply(
+        getattr(reference, "resolved", None), reference, chat_id
+    ) or _matching_reply(getattr(reference, "cached_message", None), reference, chat_id)
 
 
 def _observed_message_body(message: Any) -> str | None:

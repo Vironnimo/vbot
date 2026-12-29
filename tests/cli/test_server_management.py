@@ -288,6 +288,22 @@ def test_start_server_never_spawns_a_duplicate_next_to_a_busy_listener(
     assert result.health.unresponsive is (not ok)
 
 
+def test_start_server_leaves_a_concurrently_created_data_directory_untouched(
+    instance: ServerInstance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    initialize = server_management.initialize_data_directory
+
+    def create_first(root: Path, **kwargs: Any) -> object:
+        root.mkdir()
+        return initialize(root, **kwargs)
+
+    monkeypatch.setattr(server_management, "initialize_data_directory", create_first)
+    answer_health(monkeypatch)  # No probe or spawn after losing root creation.
+    with pytest.raises(FileExistsError):
+        start_server(instance)
+    assert list(instance.data_dir.iterdir()) == []
+
+
 @pytest.mark.parametrize("data_dir_exists", [False, True], ids=["missing-root", "existing-root"])
 @pytest.mark.parametrize("launcher", [False, True], ids=["direct-interpreter", "venv-launcher"])
 def test_start_server_waits_for_health_and_logs_its_lifecycle(
@@ -812,11 +828,12 @@ def test_stop_server_finishes_only_the_recorded_process_while_no_listener_answer
 
 
 @pytest.mark.parametrize(
-    ("patient", "control", "cooperative", "ok", "message", "calls"),
+    ("patient", "control", "listener_pid", "cooperative", "ok", "message", "calls"),
     [
         pytest.param(
             httpx.Response(200, json={"status": "ok"}),
             True,
+            456,
             True,
             True,
             "stopped",
@@ -824,11 +841,19 @@ def test_stop_server_finishes_only_the_recorded_process_while_no_listener_answer
             id="late-answer-shuts-down-cooperatively",
         ),
         pytest.param(
-            None, True, True, True, "stopped", [("wait", 2.0)], id="unresponsive-is-asked-first"
+            None,
+            True,
+            456,
+            True,
+            True,
+            "stopped",
+            [("wait", 2.0)],
+            id="unresponsive-is-asked-first",
         ),
         pytest.param(
             None,
             True,
+            456,
             False,
             True,
             "stopped",
@@ -836,7 +861,17 @@ def test_stop_server_finishes_only_the_recorded_process_while_no_listener_answer
             id="unresponsive-refusal-terminates-before-any-kill",
         ),
         pytest.param(
-            None, False, False, False, UNRESPONSIVE_LISTENER_MESSAGE, [], id="unrecorded-is-left"
+            None,
+            False,
+            456,
+            False,
+            False,
+            UNRESPONSIVE_LISTENER_MESSAGE,
+            [],
+            id="unrecorded-is-left",
+        ),
+        pytest.param(
+            None, True, 789, False, False, UNRESPONSIVE_LISTENER_MESSAGE, [], id="other-listener"
         ),
     ],
 )
@@ -845,6 +880,7 @@ def test_stop_server_asks_a_busy_listener_to_shut_down_instead_of_killing_it(
     monkeypatch: pytest.MonkeyPatch,
     patient: httpx.Response | None,
     control: bool,
+    listener_pid: int,
     cooperative: bool,
     ok: bool,
     message: str,
@@ -861,15 +897,17 @@ def test_stop_server_asks_a_busy_listener_to_shut_down_instead_of_killing_it(
 
     script_busy_listener(monkeypatch, instance, patient)
     record = SimpleNamespace(pid=456, process_create_time=1000.25) if control else None
+    listener = process if listener_pid == process.pid else FakeProcess(pid=listener_pid)
     monkeypatch.setattr(server_management, "read_server_control", lambda *_args: record)
     monkeypatch.setattr(server_management.psutil, "Process", lambda _pid: process)
-    monkeypatch.setattr(server_management, "find_listening_process", lambda _instance: process)
+    monkeypatch.setattr(server_management, "find_listening_process", lambda _instance: listener)
     monkeypatch.setattr(server_management, "_request_cooperative_shutdown", request_shutdown)
 
     result = stop_server(instance, shutdown_timeout_seconds=2.0)
 
     assert (result.ok, result.message, result.forced) == (ok, message, False)
     assert process.calls == calls
+    assert listener.calls == calls
     assert requested == ([456] if ok else [])
 
 
@@ -988,17 +1026,27 @@ def test_restart_server_stops_then_starts_an_unmanaged_server(
     def stop(target: ServerInstance) -> CommandResult:
         calls.append("stop")
         stopped = "stopped" if stop_ok else "port occupied by non-vBot process"
-        return CommandResult(ok=stop_ok, message=stopped, instance=target)
+        return CommandResult(ok=stop_ok, message=stopped, instance=target, forced=stop_ok)
 
     def start(target: ServerInstance) -> CommandResult:
         calls.append("start")
         started = "started" if start_ok else "server readiness timed out"
-        return CommandResult(ok=start_ok, message=started, instance=target, process_id=7)
+        return CommandResult(
+            ok=start_ok,
+            message=started,
+            instance=target,
+            process_id=7,
+            recovery_report=None if start_ok else target.data_dir / "report.md",
+        )
 
     result = restart_server(instance, stop=stop, start=start)
 
     assert (result.ok, result.message) == (ok, message)
     assert calls == events
+    assert result.forced is stop_ok
+    if not start_ok:
+        assert result.recovery_report == instance.data_dir / "report.md"
+        assert result.process_id == 7
 
 
 def test_schedule_server_restart_detaches_exact_target_and_strips_run_context(

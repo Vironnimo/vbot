@@ -9,10 +9,12 @@ import sqlite3
 from pathlib import Path
 from threading import get_ident
 from typing import Any, override
+from unittest.mock import AsyncMock
 
 import pytest
 
 from core.chat.messages import ChatMessage
+from core.providers.errors import NetworkError
 from core.providers.reasoning import REASONING_REPLAY_FULL_HISTORY
 from core.runs import (
     ASSISTANT_OUTPUT_DELTA_EVENT,
@@ -34,13 +36,18 @@ from tests.core.chat.chat_loop_support import (
     persisted_roles,
     session_address,
 )
+from tests.core.chat.usage_recorder_support import RecordingUsageRecorder
 
 
 class CompletedStreamingStubAdapter(StubAdapter):
     """Finish a visible stream, then let the test choose its cancellation boundary."""
 
     def __init__(
-        self, *, deltas: list[JsonObject] | None = None, finish_reason: str = "stop"
+        self,
+        *,
+        deltas: list[JsonObject] | None = None,
+        finish_reason: str = "stop",
+        final_answer: str | None = None,
     ) -> None:
         super().__init__([])
         self.finish_emitted = asyncio.Event()
@@ -48,6 +55,7 @@ class CompletedStreamingStubAdapter(StubAdapter):
         self.closed = False
         self.deltas = deltas or [{"type": "content_delta", "text": "Complete answer"}]
         self.finish_reason = finish_reason
+        self.final_answer = final_answer
 
     @override
     async def stream(
@@ -60,7 +68,7 @@ class CompletedStreamingStubAdapter(StubAdapter):
         del messages, model_id, kwargs
         for delta in self.deltas:
             yield delta
-        yield {"type": "finish", "reason": self.finish_reason}
+        yield {"type": "finish", "reason": self.finish_reason, "final_answer": self.final_answer}
         self.finish_emitted.set()
         await self.release_stream.wait()
 
@@ -100,6 +108,7 @@ async def test_user_cancel_after_visible_stream_closes_the_adapter_and_keeps_the
             finish_reason="output_truncated" if finish_case == "truncated" else "stop",
         )
         cancellation_boundary = adapter.finish_emitted
+    adapter.aclose = AsyncMock(wraps=adapter.aclose)
     runtime = stream_runtime(tmp_path, adapter)
     runtime.chat_sessions.create("coder", session_id="session-one")
 
@@ -114,6 +123,7 @@ async def test_user_cancel_after_visible_stream_closes_the_adapter_and_keeps_the
         await run.wait()
 
     messages = history(runtime)
+    adapter.aclose.assert_awaited_once()
     assert adapter.closed is True
     assert run.status == RunStatus.CANCELLED
     [terminal_log] = [
@@ -155,13 +165,22 @@ async def test_user_cancel_after_visible_stream_closes_the_adapter_and_keeps_the
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel_boundary", ["stream_close", "consumer_close", "persistence"])
+@pytest.mark.parametrize(
+    "cancel_boundary", ["stream_close", "final_snapshot", "consumer_close", "persistence"]
+)
 async def test_user_cancel_after_complete_stream_preserves_answer(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     cancel_boundary: str,
 ) -> None:
-    adapter = CompletedStreamingStubAdapter()
+    adapter = (
+        CompletedStreamingStubAdapter(
+            deltas=[{"type": "reasoning_delta", "text": "Thinking"}],
+            final_answer="Complete answer",
+        )
+        if cancel_boundary == "final_snapshot"
+        else CompletedStreamingStubAdapter()
+    )
     closing = asyncio.Event()
     release_close = asyncio.Event()
     if cancel_boundary == "consumer_close":
@@ -253,11 +272,24 @@ async def test_user_cancel_after_complete_stream_preserves_answer(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wrapped_stop", [False, True])
 async def test_user_cancel_keeps_interrupted_reasoning_out_of_later_requests(
-    tmp_path: Path,
+    tmp_path: Path, wrapped_stop: bool
 ) -> None:
-    adapter = BlockingReasoningStreamingStubAdapter()
+    class Adapter(BlockingReasoningStreamingStubAdapter):
+        @override
+        async def stream(self, messages, **kwargs):
+            try:
+                async for delta in super().stream(messages, **kwargs):
+                    yield delta
+            except asyncio.CancelledError:
+                if wrapped_stop:
+                    raise NetworkError("transport aborted") from None
+                raise
+
+    adapter = Adapter()
     runtime = stream_runtime(tmp_path, adapter)
+    recorder = runtime.usage_recorder = RecordingUsageRecorder()
     runtime.chat_sessions.create("coder", session_id="session-one")
 
     run = await build_chat_loop(runtime).start_run("coder", "Hi", session_id="session-one")
@@ -271,6 +303,7 @@ async def test_user_cancel_keeps_interrupted_reasoning_out_of_later_requests(
 
     messages = history(runtime)
     assert run.status == RunStatus.CANCELLED
+    assert [call["status"] for call in recorder.calls] == ["cancelled"]
     assert persisted_roles(messages) == ["user", "assistant"]
     assert messages[1].content is None
     assert messages[1].reasoning == "Thinking hard."

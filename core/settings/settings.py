@@ -496,6 +496,8 @@ def _parse_appearance_update(appearance: Any) -> JsonObject:
 
 
 def _parse_skills_update(skills: Any) -> JsonObject:
+    from core.settings.normalizers import is_absolute_or_home_relative_path
+
     if not isinstance(skills, dict):
         raise SettingsValidationError("params.skills must be an object")
 
@@ -510,6 +512,11 @@ def _parse_skills_update(skills: Any) -> JsonObject:
         isinstance(directory, str) for directory in directories
     ):
         raise SettingsValidationError("params.skills.directories must be a list of strings")
+    for index, directory in enumerate(directories):
+        if not is_absolute_or_home_relative_path(directory.strip()):
+            raise SettingsValidationError(
+                f"params.skills.directories[{index}] must be an absolute or home-relative path"
+            )
 
     return {"directories": list(directories)}
 

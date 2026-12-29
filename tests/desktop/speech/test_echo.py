@@ -13,6 +13,7 @@ import time
 import types
 from collections.abc import Callable, Iterator
 from typing import Any
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -576,7 +577,9 @@ def test_reset_forgets_held_audio_but_keeps_the_canceller(harness: Harness) -> N
     assert not harness.processor.closed
 
 
-def test_close_releases_everything_and_open_starts_again(harness: Harness) -> None:
+def test_close_releases_everything_and_open_starts_again(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
     loopback = harness.loopback
     assert loopback is not None
     harness.open()
@@ -597,6 +600,14 @@ def test_close_releases_everything_and_open_starts_again(harness: Harness) -> No
     assert harness.stage.state == STATE_ACTIVE
     output = harness.process(noise(16000, seed=18), 10 * RATE)
     assert len(output) + len(harness.stage.flush()) == RATE
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reference.ReferenceMonitor, "start", Mock(side_effect=RuntimeError()))
+        with pytest.raises(RuntimeError):
+            harness.stage.open(RATE)
+    harness.stage.close()
+    assert len(harness.processors) == 3
+    assert all(processor.closed for processor in harness.processors)
 
 
 def test_late_blocks_from_a_replaced_stream_are_ignored(harness: Harness) -> None:

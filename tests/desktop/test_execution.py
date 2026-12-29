@@ -84,7 +84,8 @@ class Authorization:
 class Capability:
     read_only_operations = frozenset({"read", "status"})
 
-    def __init__(self) -> None:
+    def __init__(self, emit: EventSink | None = None) -> None:
+        self.emit = emit
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.active_count = 0
         self.disconnects = 0
@@ -194,8 +195,8 @@ def make_sharing(
     connection = Connections()
     handlers: list[Capability] = []
 
-    def factory(_emit: Any) -> Capability:
-        handler = Capability()
+    def factory(emit: EventSink) -> Capability:
+        handler = Capability(emit)
         handlers.append(handler)
         return handler
 
@@ -264,6 +265,19 @@ async def test_only_bundled_wakeword_routing_connects_without_sharing(tmp_path: 
     replacement = desktop(DesktopExtensionCatalog({routing: local}))
     replacement.set_server_url(url)
     assert replacement.status()["capabilities"] == {routing: False}
+
+
+def test_sharing_start_failure_allows_retry_and_clean_shutdown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sharing, _, _ = make_sharing(tmp_path)
+    start = Mock(side_effect=RuntimeError("no worker"))
+    monkeypatch.setattr(threading.Thread, "start", start)
+    for _ in range(2):
+        sharing.start()
+        assert sharing.status()["error_code"] == "computer_execution_failed"
+    assert start.call_count == 2
+    sharing.close()
 
 
 def test_grants_and_private_identity_belong_to_one_server(tmp_path: Path) -> None:
@@ -432,7 +446,9 @@ async def test_desktop_sends_binary_results_only_after_welcome_opt_in(
         await asyncio.wait_for(running, timeout=2)
 
 
-@pytest.mark.parametrize("transition", ["reconnect", "switch", "restart"])
+@pytest.mark.parametrize(
+    "transition", ["reconnect", "switch", "switch_back", "regrant", "remove_regrant", "restart"]
+)
 @pytest.mark.parametrize("capability", ["terminal", "printer"])
 @pytest.mark.asyncio
 async def test_a_native_lifetime_survives_only_a_reconnect_to_the_same_server(
@@ -449,7 +465,36 @@ async def test_a_native_lifetime_survives_only_a_reconnect_to_the_same_server(
         assert (await first.call("start-one", "start", capability))["ok"] is True
         next_instance = "server-two" if transition == "restart" else "server-one"
         second = await connections.add(next_instance)
-        if transition == "switch":
+        if transition == "switch_back":
+            # Both changes commit before the worker can observe the intermediate state.
+            sharing.set_server_url("https://two.example/")
+            sharing.set_server_url(first_url)
+        elif transition == "regrant":
+
+            def regrant() -> None:
+                sharing.update(
+                    {capability: False}, expected_server=first_url, confirm=lambda *_: True
+                )
+                sharing.update({capability: True}, expected_server=first_url)
+
+            # Revoke after the event is queued but before its send Task runs.
+            emit = handlers[0].emit
+            assert emit is not None
+            emit("queued", {})
+            asyncio.get_running_loop().call_soon(regrant)
+        elif transition == "remove_regrant":
+            # A separate sign-in removal can fail after the settings write,
+            # leaving the original Computer identity in place.
+            path = tmp_path / "settings.json"
+            origin = first_url.rstrip("/")
+            servers.add_server(origin, None, settings_file=path)
+            with sharing.removing_server(origin, lambda *_: True):
+                assert servers.remove_server(origin, None, settings_file=path)
+            emit = handlers[0].emit
+            assert emit is not None
+            emit("revoked", {})
+            sharing.update({capability: True}, expected_server=first_url)
+        elif transition == "switch":
             sharing.set_server_url("https://two.example/")
             sharing.update({capability: True}, expected_server="https://two.example/")
         else:
@@ -469,7 +514,10 @@ async def test_a_native_lifetime_survives_only_a_reconnect_to_the_same_server(
             assert handlers[0].closed is False
         else:
             assert len(handlers) == 2
-            assert next_hello["instance_id"] != hello["instance_id"]
+            # A re-grant retires only the revoked handler, not the whole scope.
+            same_scope = transition in {"regrant", "remove_regrant"}
+            assert (next_hello["instance_id"] == hello["instance_id"]) == same_scope
+            assert first.outgoing.empty()
             assert handlers[0].closed is True
             assert handlers[1].active_count == 0
         assert handlers[0].disconnects >= 1
@@ -1083,6 +1131,7 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
     broken = True
     healthy = Capability()
     attempted: list[Capability] = []
+    sinks: list[EventSink] = []
     published: list[Mapping[str, Any]] = []
     connections = Connections()
 
@@ -1100,7 +1149,8 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
                 raise OSError("private cleanup details")
             await super().close()
 
-    def custom_factory(_emit: Any) -> execution.ExecutionHandler:
+    def custom_factory(emit: EventSink) -> execution.ExecutionHandler:
+        sinks.append(emit)
         if broken and failure == "factory":
             raise ModuleNotFoundError("private import details")
         if broken and failure == "invalid_handler":
@@ -1155,6 +1205,9 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
         assert hello["capabilities"] == ["terminal", "z_custom"]
         assert all(handler.closed for handler in attempted[:-1])
         assert (await recovered.call("recovered", "status", "z_custom"))["ok"] is True
+        sinks[0]("stale", {})
+        sinks[-1]("current", {})
+        assert (await asyncio.wait_for(recovered.outgoing.get(), timeout=2))["event"] == "current"
         assert (await recovered.call("still_retained", "status"))["result"]["count"] == 1
         assert sharing.status()["capability_errors"] == {}
         assert not healthy.closed

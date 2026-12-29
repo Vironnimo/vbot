@@ -25,6 +25,7 @@ from core.permissions import PermissionBoundary
 from core.runs import RunKind
 from core.runtime.runtime import Runtime
 from core.skills import SkillWriter
+from core.skills.authoring import HUMAN_WRITER, SkillAuthoringError
 from core.skills.policy import SkillPackageRef
 from core.skills.skill_validator import ValidationResult
 from core.skills.skills import (
@@ -360,6 +361,38 @@ def test_shared_skill_reaches_only_its_receivers_as_their_own_skill(
     own_group = catalog.catalog_text.split("Your own skills:\n", 1)[1]
     own_group = own_group.split("</available_skills>", 1)[0]
     assert "- deploy: Shared playbook." in own_group
+
+
+def test_sharing_a_package_at_the_home_root_never_selects_a_child(runtime: Runtime) -> None:
+    runtime.agents.create("receiver")
+    home = runtime.agent_skills_dir("main")
+    write_skill(home, home.name, "Unshared child with the home's directory name.")
+    authoring = runtime.skill_authoring
+    authoring.set_pinned(home, home.name, True, writer=HUMAN_WRITER)
+    document = home / "SKILL.md"
+    document.write_text("---\nname: deploy\ndescription: Shared.\n---\nSteps.\n", encoding="utf-8")
+    runtime.skill_policy.set_shared("main", "deploy", shared=True, receivers=["receiver"])
+    runtime.invalidate_agent_skills("main")
+
+    registry = runtime.skills_for(None, "receiver")
+    assert not {home.name, "deploy"} & _names(registry)
+    assert not runtime.agent_owns_private_skill("main", "deploy")
+    assert runtime.skills_for(None, "main").get("deploy").path == document.resolve()
+    assert authoring.record(home, "deploy") is None
+    assert not authoring.history(home, "deploy")
+    with pytest.raises(SkillAuthoringError):
+        authoring.set_pinned(home, "deploy", False, writer=HUMAN_WRITER)
+    assert authoring.records(home)[home.name].pinned
+    assert not runtime.background_skill_protection("main", ["deploy"])
+
+    inventory = runtime.skill_inventory()
+    assert inventory["stale_shared"] == [{"agent_id": "main", "name": "deploy"}]
+    [entry] = [row for row in inventory["skills"] if row["owner_id"] == "main"]
+    assert entry["editable_scope"] is None and not entry["pinned"] and not entry["shared"]
+    runtime.set_skill_package_disabled(entry["id"], disabled=True)
+    runtime.invalidate_agent_skills("main")
+    for agent in ("main", "receiver"):
+        assert "deploy" not in _names(runtime.skills_for(None, agent))
 
 
 def test_a_stale_shared_entry_warns_once_until_it_resolves_not_per_registry_build(
@@ -1358,6 +1391,8 @@ def test_inventory_follows_the_activated_package_through_links(
     assert private["uses"] == 1 and entries["my.package", None]["uses"] == 0
     assert entries["my.package", "main"]["created_at"] is not None
     assert private["created_at"] is None
+    runtime.skill_authoring.set_pinned(home, "other", True, writer=HUMAN_WRITER)
+    assert runtime.background_skill_protection("main", ["other", "deploy"]) == {"other": "pinned"}
     [agent] = inventory["agents"]
     grant = next(row for row in agent["skills"] if row["name"] == "deploy")
     assert (grant["own"], grant["grant"], grant["package_id"]) == (True, "own", private["id"])

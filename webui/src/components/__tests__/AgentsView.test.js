@@ -1014,7 +1014,8 @@ describe('AgentsView', () => {
     rpcMock.mockImplementation(
       createAgentsRpcMock({ soul: '# Alpha\n\nCalm and precise.\n', souls }),
     );
-    mountedComponent = mount(AgentsView, { target: document.body });
+    const props = reactiveProps({ agentsRefreshToken: 0 });
+    mountedComponent = mount(AgentsView, { target: document.body, props });
     flushSync();
 
     const soulRow = () => document.body.querySelector('.agent-soul');
@@ -1022,11 +1023,18 @@ describe('AgentsView', () => {
     await waitForCondition(() => stats()?.textContent.includes('3 lines'), 100);
 
     const editSoul = async () => {
-      soulRow().querySelector('button:not(.info-hint)').click();
+      const reads = () =>
+        rpcMock.mock.calls.filter(([method]) => method === 'agent.soul.get')
+          .length;
+      const before = reads();
+      const edit = soulRow().querySelector('button:not(.info-hint)');
+      edit.click();
+      edit.click();
       await waitForCondition(
         () => document.getElementById('agent-soul-content'),
         100,
       );
+      expect(reads()).toBe(before + 1);
     };
     const save = () =>
       getDialog(t('agents.soul.editorTitle', { name: 'Alpha' }))
@@ -1055,6 +1063,17 @@ describe('AgentsView', () => {
     save();
     await waitForCondition(() => hasButton(t('agents.soul.conflictLoad')), 100);
     expect(souls.get('alpha').content).toBe('Written by Alpha.');
+    expect(stats().textContent).toContain('1 line');
+    // A shortcut cannot resubmit a stale revision during conflict resolution.
+    const beforeShortcut = rpcMock.mock.calls.length;
+    document.getElementById('agent-soul-content').dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 's',
+        ctrlKey: true,
+        bubbles: true,
+      }),
+    );
+    expect(rpcMock.mock.calls).toHaveLength(beforeShortcut);
 
     getButton(t('agents.soul.conflictLoad')).click();
     flushSync();
@@ -1062,10 +1081,23 @@ describe('AgentsView', () => {
       'Written by Alpha.',
     );
     expect(hasButton(t('agents.soul.conflictLoad'))).toBe(false);
+
+    // An outside change while the sheet is open refreshes the row on close.
+    souls.set('alpha', { content: 'Later\nversion', revision: 'r10' });
+    props.agentsRefreshToken++;
+    await flushAsyncUpdates();
+    expect(textInputValue('agent-soul-content')).toBe('Written by Alpha.');
+    getDialog(t('agents.soul.editorTitle', { name: 'Alpha' }))
+      .querySelector('.modal-footer .btn-secondary')
+      .click();
+    await waitForCondition(() => stats().textContent.includes('2 lines'), 100);
   });
 
   it('opens Add as a compact modal and sends selected create payload', async () => {
-    const agents = [baseAgent()];
+    const agents = [
+      baseAgent(),
+      { ...baseAgent(), id: 'charlie', name: 'Charlie' },
+    ];
 
     rpcMock.mockImplementation(
       createAgentsRpcMock({
@@ -1126,8 +1158,11 @@ describe('AgentsView', () => {
     expect(ownerTrigger.getAttribute('aria-labelledby')).toContain(
       'agent-create-owner-label',
     );
+    openSimpleDropdown('agent-create-owner');
+    selectSimpleOption('agent-create-owner', 'Charlie');
     openSimpleDropdown('agent-create-placement');
-    selectSimpleOption('agent-create-placement', t('agents.placement.chat'));
+    selectSimpleOption('agent-create-placement', t('agents.placement.private'));
+    expect(ownerTrigger.textContent).toContain('Charlie');
 
     // Sampling stays with the inherited values; it is set in the editor.
     expect(modal.querySelector('input[inputmode="decimal"]')).toBeNull();
@@ -1154,6 +1189,9 @@ describe('AgentsView', () => {
     modal
       .querySelector('form')
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    flushSync();
+    expect(placementTrigger.disabled).toBe(true);
+    expect(ownerTrigger.disabled).toBe(true);
     await waitForCondition(
       () => rpcMock.mock.calls.some((call) => call[0] === 'agent.create'),
       100,
@@ -1165,6 +1203,7 @@ describe('AgentsView', () => {
     expect(createCall[1]).toMatchObject({
       id: 'bravo',
       name: 'Bravo',
+      placement: { kind: 'private', owner_id: 'charlie' },
       model: 'openai/gpt-5.2::api-key',
       thinking_effort: 'high',
     });

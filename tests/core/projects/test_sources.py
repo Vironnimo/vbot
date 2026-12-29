@@ -155,7 +155,7 @@ NO_SHELL = ALL_TOOLS - {"bash", "terminal"}
             "---\npermission:\n  bash:\n    '*': allow\n    'git push*': deny\n"
             "  edit: ask\n  todowrite: deny\n---\nReview.",
             ALL_TOOLS,
-            # vBot does not ask before edits, so the report flags the dropped approval.
+            # OpenCode's approval requirement is dropped. vBot checks its own rules.
             "limited",
         ),
         # Deny patterns alone keep everything else the shell may run.
@@ -422,6 +422,20 @@ _DRIVE_DATA = "C:/data/**" if sys.platform == "win32" else "/c/data/**"
             },
             set(),
             id="codex-permission-profile",
+        ),
+        pytest.param(
+            {
+                ".codex/agents/reviewer.toml": 'name = "reviewer"\ndefault_permissions = "team"\n'
+                '[permissions.base]\nextends = ":danger-full-access"\n'
+                "[permissions.base.network]\nenabled = false\n"
+                '[permissions.base.filesystem]\n"/private" = "deny"\n'
+                '[permissions.team]\nextends = "base"\n'
+                '[permissions.team.filesystem]\n"/team" = "deny"\n'
+            },
+            "codex",
+            {"deny": ["Read(/private)", "Read(/team)"]},
+            {"permissions.base.network"},
+            id="codex-full-access-parent-with-deny",
         ),
         pytest.param(
             {

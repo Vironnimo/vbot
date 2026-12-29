@@ -28,6 +28,7 @@ from core.sessions._types import (
     SessionToolResultText,
     ToolResultFacts,
 )
+from core.sessions.errors import SessionNotFoundError
 from core.sessions.history import (
     _skill_context_note_content,
     current_skill_activation_contents,
@@ -36,6 +37,7 @@ from core.sessions.history import (
 )
 from core.sessions.store import SessionStore
 from core.skills.policy import SkillPackageRef
+from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogates
 from core.utils.timestamps import utc_now_timestamp
 
 if TYPE_CHECKING:
@@ -52,6 +54,7 @@ class _SessionBuffers:
     activated_skill_packages: dict[str, SkillPackageRef | None] = field(default_factory=dict)
     activated_skill_cache_loaded: bool = False
     lock: threading.RLock = field(default_factory=threading.RLock)
+    activation_write_lock: threading.RLock = field(default_factory=threading.RLock)
 
 
 class ChatSession:
@@ -126,7 +129,11 @@ class ChatSession:
         expected_generation_id: str | None = None,
     ) -> SessionReadBatch | None:
         """Append *messages*; see ``SessionStore.append_messages`` for the options."""
-        delta = self._store.append_messages(
+        if self.generation_id is not None:
+            if expected_generation_id is not None and expected_generation_id != self.generation_id:
+                raise SessionNotFoundError("The target Session was replaced")
+            expected_generation_id = self.generation_id
+        return self._store.append_messages(
             self.address,
             messages,
             run_id=self.run_id,
@@ -139,9 +146,8 @@ class ChatSession:
             steering_source=steering_source,
             metadata_update=metadata_update,
             expected_generation_id=expected_generation_id,
+            on_append=lambda: self._appended(messages),
         )
-        self._appended(messages)
-        return delta
 
     def commit_compaction(
         self,
@@ -157,6 +163,8 @@ class ChatSession:
         affinity stays. Returns the entries after *since*, or ``None`` (nothing
         written) when another writer advanced the Session first.
         """
+        if self.generation_id is not None and since.generation_id != self.generation_id:
+            return None
         committed = self._store.commit_compaction(
             self.address, checkpoint, since=since, epoch=epoch, run_id=self.run_id
         )
@@ -179,7 +187,9 @@ class ChatSession:
     async def start_prompt_epoch_async(self, epoch: PromptEpoch) -> None:
         """Start a prompt epoch without a checkpoint; see ``SessionStore.start_prompt_epoch``."""
         await self._store.write_async(
-            lambda: self._store.start_prompt_epoch(self.address, epoch),
+            lambda: self._store.start_prompt_epoch(
+                self.address, epoch, expected_generation_id=self.generation_id
+            ),
             patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )
 
@@ -197,6 +207,7 @@ class ChatSession:
         """
         result = self._store.apply_edit(
             self.address,
+            expected_generation_id=self.generation_id,
             target_message_id=target_message_id,
             messages=messages,
             run_id=self.run_id,
@@ -256,13 +267,6 @@ class ChatSession:
         assistant_message_id: str | None = None,
         expected_generation_id: str | None = None,
     ) -> SessionReadBatch | None:
-        if (
-            not messages
-            and seen_skills is None
-            and subagent_reply_target is None
-            and not metadata_update
-        ):
-            return None
         return await self._store.write_async(
             lambda: self.append_many(
                 list(messages),
@@ -283,7 +287,9 @@ class ChatSession:
         """Store the bound running Run's change statistics so far."""
         run_id = self._require_run_id("Change statistics")
         await self._store.write_async(
-            lambda: self._store.execution.record_run_changes(self.address, run_id, change_stats)
+            lambda: self._store.execution.record_run_changes(
+                self.address, run_id, change_stats, expected_generation_id=self.generation_id
+            )
         )
 
     async def append_stream_draft_async(
@@ -305,6 +311,7 @@ class ChatSession:
             lambda: self._store.execution.append_stream_draft(
                 self.address,
                 run_id,
+                expected_generation_id=self.generation_id,
                 model=model,
                 reasoning_delta=reasoning_delta,
                 content_delta=content_delta,
@@ -316,7 +323,9 @@ class ChatSession:
         """Delete the bound running Run's stream draft, whose Model step starts over."""
         run_id = self._require_run_id("A stream draft")
         await self._store.write_async(
-            lambda: self._store.execution.discard_stream_draft(self.address, run_id)
+            lambda: self._store.execution.discard_stream_draft(
+                self.address, run_id, expected_generation_id=self.generation_id
+            )
         )
 
     def _require_run_id(self, subject: str) -> str:
@@ -353,10 +362,12 @@ class ChatSession:
                 ]
 
     def flush_deferred_notes(self) -> None:
-        self.append_many(self._take_deferred_notes())
+        if notes := self._take_deferred_notes():
+            self.append_many(notes)
 
     async def flush_deferred_notes_async(self) -> None:
-        await self.append_many_async(self._take_deferred_notes())
+        if notes := self._take_deferred_notes():
+            await self.append_many_async(notes)
 
     def add_note(
         self,
@@ -415,7 +426,9 @@ class ChatSession:
 
     def _ensure_skill_cache_locked(self) -> None:
         if not self._buffers.activated_skill_cache_loaded:
-            messages = self._store.current_skill_activation_messages(self.address)
+            messages = self._store.current_skill_activation_messages(
+                self.address, self.generation_id
+            )
             self._buffers.activated_skill_contents = skill_activation_contents(messages)
             self._buffers.activated_skill_packages = skill_activation_packages(messages)
             self._buffers.activated_skill_cache_loaded = True
@@ -426,19 +439,23 @@ class ChatSession:
             self._ensure_skill_cache_locked()
             return dict(self._buffers.activated_skill_packages)
 
+    def _skill_active_locked(
+        self, name: str, content: str, package: SkillPackageRef | None
+    ) -> bool:
+        self._ensure_skill_cache_locked()
+        return (
+            self._buffers.activated_skill_contents.get(name) == content
+            and self._buffers.activated_skill_packages.get(name) == package
+        )
+
     def register_skill_activation(
         self, name: str, content: str, package: SkillPackageRef | None = None
     ) -> bool:
         with self._buffers.lock:
-            self._ensure_skill_cache_locked()
-            if (
-                self._buffers.activated_skill_contents.get(name) == content
-                and self._buffers.activated_skill_packages.get(name) == package
-            ):
+            if self._skill_active_locked(name, content, package):
                 return False
             self._buffers.activated_skill_contents[name] = content
             self._buffers.activated_skill_packages[name] = package
-            self._buffers.activated_skill_cache_loaded = True
             return True
 
     def activate_skill_context(
@@ -449,13 +466,28 @@ class ChatSession:
         content = data.get("activation_content")
         if not isinstance(content, str) or not content:
             raise ChatSessionError("skill activation context must be a non-empty string")
-        if not self.register_skill_activation(name, content, package):
-            return False
-        self.append(
-            replace(
-                ChatMessage.note(_skill_context_note_content(name, content)), skill_package=package
-            )
+        # Deduplicate against the same values a cold cache sees after storage.
+        name = replace_lone_surrogates(name)
+        content = replace_lone_surrogates(content)
+        if package is not None:
+            package = SkillPackageRef.from_dict(without_lone_surrogates(package.to_dict()))
+        note = replace(
+            ChatMessage.note(_skill_context_note_content(name, content)), skill_package=package
         )
+        # Serialize triggered activations without blocking other buffer users.
+        # In-flight Notes cannot grant a package or suppress another registration.
+        with self._buffers.activation_write_lock:
+            with self._buffers.lock:
+                if self._skill_active_locked(name, content, package):
+                    return False
+                contents = self._buffers.activated_skill_contents
+                packages = self._buffers.activated_skill_packages
+                previous = contents.get(name), packages.get(name)
+            self.append(note)
+            # Keep intervening registrations and a checkpoint's new dictionaries.
+            with self._buffers.lock:
+                if (contents.get(name), packages.get(name)) == previous:
+                    contents[name], packages[name] = content, package
         return True
 
     def activated_skill_contents(self, messages: list[ChatMessage] | None = None) -> dict[str, str]:
@@ -689,4 +721,4 @@ class ChatSession:
         )
 
     def delete(self) -> None:
-        self._store.delete(self.address)
+        self._store.delete(self.address, expected_generation_id=self.generation_id)

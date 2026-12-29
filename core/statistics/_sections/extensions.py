@@ -2,7 +2,7 @@
 
 Runs, Tool calls and errors are the Session's own; requests are the ledger's
 at the Session's address, in the report ``Totals`` shape. ``last_activity`` is
-the latest in-window record, Tool start or request. Owners are sorted by name; groups
+the latest in-window record, Run start, Tool start or request. Owners are sorted by name; groups
 most recently active first, capped at ``TOP_EXTENSION_GROUPS``.
 """
 
@@ -151,9 +151,9 @@ def _fill(context: ReportContext, participants: dict[int, _Activity]) -> None:
     context.sessions_table  # noqa: B018 - loads the Session address ids.
     by_address = {context.session_addresses[key]: key for key in participants}
     in_window = context.instant_condition
-    for session_key, status, count in context.query(
+    for session_key, status, count, latest_start in context.query(
         f"""
-        SELECT r.session_key, r.status, COUNT(*) FROM agg_runs r
+        SELECT r.session_key, r.status, COUNT(*), MAX(r.start_instant) FROM agg_runs r
         WHERE r.origin = 'extension' AND {in_window("r.start_instant")}
         GROUP BY r.session_key, r.status
         """
@@ -161,6 +161,7 @@ def _fill(context: ReportContext, participants: dict[int, _Activity]) -> None:
         target = participants.get(session_key)
         if target is not None:
             target.statuses[status] = target.statuses.get(status, 0) + count
+            target.seen(latest_start)
     for session_key, calls in context.query(
         f"""
         SELECT t.session_key, SUM(t.calls) FROM {context.aggregate("agg_tools")} t

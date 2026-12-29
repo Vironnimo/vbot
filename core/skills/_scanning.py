@@ -32,6 +32,7 @@ class SkillDiagnostic:
     # Keep the scanned directory even when a duplicate declaration is rejected
     # and its resolved document is shared with the winning package.
     package_ref: SkillPackageRef | None = None
+    scanned_directory: Path | None = None
 
 
 def _skill_directories(root: Path) -> tuple[Path, ...]:
@@ -81,16 +82,15 @@ class RegistryScan:
             skill_directories = self._scan.directories(skills_dir)
             if not skill_directories:
                 return
-            # A configured folder is its own policy location, even when it points
-            # directly to a package. Individually selected shared and bundled
-            # packages are disabled in their containing home.
+            # A whole home can itself contain SKILL.md. Individually selected
+            # shared and bundled packages also inherit their containing home's
+            # exclusions. Configured folders always carry their own location.
             configured_folder = package_source is not None and package_source[0] == "folder"
-            home = skills_dir
+            homes: tuple[Path, ...] = (self._scan.resolve(skills_dir),)
             if skill_directories == (skills_dir,) and not configured_folder:
-                home = skills_dir.parent
-            home = self._scan.resolve(home)
+                homes += (self._scan.resolve(skills_dir.parent),)
             if package_source is None or package_source == ("folder", None):
-                package_source = ("folder", self._scan.resolve(skills_dir).as_posix())
+                package_source = ("folder", homes[0].as_posix())
         except OSError as exc:
             warnings = [f"Cannot scan skill directory {skills_dir}: {exc}"]
             self._report(
@@ -105,16 +105,16 @@ class RegistryScan:
             return
 
         for skill_dir in skill_directories:
-            self._load_directory(skill_dir, home, origin, package_source)
+            self._load_directory(skill_dir, homes, origin, package_source)
 
     def _load_directory(
         self,
         skill_dir: Path,
-        home: Path,
+        homes: tuple[Path, ...],
         origin: str | None,
         package_source: tuple[str, str | None],
     ) -> None:
-        """Read one skill package directory (in the resolved ``home``) into the load state."""
+        """Read one skill package directory into the load state."""
         skill_file = skill_dir / SKILL_FILENAME
         source, location = package_source
         package = SkillPackageRef(source, skill_dir.name, location)
@@ -131,7 +131,9 @@ class RegistryScan:
         else:
             if skill is not None:
                 self._add_package(
-                    replace(skill, origin=origin, package_ref=package), home, result.warnings
+                    replace(skill, origin=origin, package_ref=package, scanned_directory=skill_dir),
+                    homes,
+                    result.warnings,
                 )
                 return
             warnings = result.warnings
@@ -143,12 +145,15 @@ class RegistryScan:
                 warnings=warnings,
                 loadable=False,
                 package_ref=package,
+                scanned_directory=skill_dir,
             )
         )
 
-    def _add_package(self, skill: SkillMetadata, home: Path, warnings: list[str]) -> None:
+    def _add_package(
+        self, skill: SkillMetadata, homes: tuple[Path, ...], warnings: list[str]
+    ) -> None:
         # Match the resolved home even when the selected package itself is a link.
-        if (home, skill.name) in self._excluded:
+        if any((home, skill.name) in self._excluded for home in homes):
             self.skipped.setdefault(skill.name, skill)
             return
         duplicate = skill.name in self.skills
@@ -170,5 +175,6 @@ class RegistryScan:
                 warnings=warnings,
                 loadable=not duplicate,
                 package_ref=skill.package_ref,
+                scanned_directory=skill.scanned_directory,
             )
         )

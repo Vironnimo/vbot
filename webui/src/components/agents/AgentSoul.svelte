@@ -34,6 +34,7 @@
   // `{content, revision, path, prompt_limit_bytes}` as the server sent it.
   let soul = $state(null);
   let loadError = $state('');
+  let opening = $state(false);
   let editorOpen = $state(false);
   let draft = $state('');
   // The saved text and revision the draft started from.
@@ -46,6 +47,7 @@
   let conflict = $state(null);
   let confirmDiscard = $state(false);
   let loadGeneration = 0;
+  let refreshAfterClose = false;
   let hasContent = $derived(Boolean(soul?.content.trim()));
 
   let savedStats = $derived(soulStats(soul?.content));
@@ -64,8 +66,9 @@
     void agentId;
     void refreshKey;
     untrack(() => {
-      // An open editor keeps its draft; it re-reads when it opens again.
-      if (!editorOpen) void load();
+      // Refresh the row without replacing the open draft or its revision.
+      if (editorOpen) refreshAfterClose = true;
+      else void load();
     });
   });
 
@@ -80,16 +83,25 @@
       );
       if (generation !== loadGeneration) return;
       soul = result;
+      // Only the latest read can start a draft, including a roster refresh
+      // that superseded the read started by Edit.
+      if (opening) startDraft();
     } catch (error) {
       if (generation !== loadGeneration) return;
       soul = null;
       loadError = error?.message || t('errors.generic');
+    } finally {
+      if (generation === loadGeneration) opening = false;
     }
   }
 
-  async function openEditor() {
-    await load();
-    if (!soul) return;
+  function openEditor() {
+    if (opening || editorOpen) return;
+    opening = true;
+    void load();
+  }
+
+  function startDraft() {
     draft = normalizeSoulText(soul.content);
     baseline = draft;
     baseRevision = soul.revision;
@@ -104,6 +116,10 @@
     confirmDiscard = false;
     conflict = null;
     saveError = '';
+    if (refreshAfterClose) {
+      refreshAfterClose = false;
+      void load();
+    }
   }
 
   function requestClose() {
@@ -116,7 +132,7 @@
   }
 
   async function save({ overwrite = false } = {}) {
-    if (saving || (!dirty && !overwrite)) return;
+    if (saving || (!overwrite && (!dirty || conflict))) return;
     saving = true;
     saveError = '';
     try {
@@ -135,6 +151,8 @@
           content: normalizeSoulText(current.content),
           revision: current.revision,
         };
+        // Discarding our edits must also leave the saved row up to date.
+        soul = { ...soul, ...conflict };
       } else {
         saveError = error?.message || t('errors.generic');
       }
@@ -149,7 +167,7 @@
     draft = conflict.content;
     baseline = conflict.content;
     baseRevision = conflict.revision;
-    soul = { ...soul, content: conflict.content, revision: conflict.revision };
+    saveError = '';
     conflict = null;
   }
 
@@ -200,6 +218,7 @@
       <Button
         variant="secondary"
         aria-describedby="agent-soul-label"
+        disabled={opening}
         onClick={openEditor}
       >
         {hasContent ? t('agents.soul.edit') : t('agents.soul.write')}
@@ -223,7 +242,11 @@
             <Banner variant="warn" role="alert">
               {t('agents.soul.conflict')}
               <div class="agent-soul-editor__banner-actions">
-                <Button variant="secondary" onClick={takeCurrentVersion}>
+                <Button
+                  variant="secondary"
+                  disabled={saving}
+                  onClick={takeCurrentVersion}
+                >
                   {t('agents.soul.conflictLoad')}
                 </Button>
                 <Button

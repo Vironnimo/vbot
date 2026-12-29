@@ -14,6 +14,7 @@ from core.sessions._types import (
     SessionToolInvocationBatch,
 )
 from core.sessions.errors import SessionNotFoundError
+from core.utils.surrogates import replace_lone_surrogates
 
 
 def _revision(connection: sqlite3.Connection, session_key: int) -> int:
@@ -48,14 +49,16 @@ def start_many(
     results: list[int | Exception] = []
     for call_id, name, started_at in calls:
         try:
+            if not isinstance(call_id, str) or not isinstance(name, str):
+                raise ChatSessionError("Tool invocation id and name must be text")
             cursor = connection.execute(
                 "INSERT INTO tool_invocations (session_key, run_key, call_id, name, started_at, "
                 "status, source_revision) VALUES (?, ?, ?, ?, ?, 'running', ?)",
                 (
                     session_key,
                     int(run[0]),
-                    call_id,
-                    name,
+                    replace_lone_surrogates(call_id),
+                    replace_lone_surrogates(name),
                     _store_values._timestamp(started_at, "Tool start"),
                     revision,
                 ),
@@ -209,7 +212,8 @@ def _outcome_evidence(content: str | None) -> tuple[bool | None, str | None]:
         return None, None
     if result["ok"]:
         return True, None
-    return False, result["error"]["code"]
+    # A JSON escape can introduce a surrogate even in valid stored UTF-8.
+    return False, replace_lone_surrogates(result["error"]["code"])
 
 
 def backfill(connection: sqlite3.Connection) -> None:

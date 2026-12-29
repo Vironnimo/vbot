@@ -567,36 +567,47 @@ async def test_missing_output_is_estimated_beside_reported_reasoning(tmp_path: P
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("measured_input", "report", "estimation_bias", "install", "input_limit", "fits"),
+    ("measured_input", "report", "estimation_bias", "install", "window", "input_limit", "fits"),
     [
-        (950, "x" * 400, 0, False, None, False),
+        (950, "x" * 400, 0, False, 1_000, None, False),
         # An enabled Tool leaves the pinned Tool list, and so the measurement, valid.
-        (950, "x" * 400, 0, True, None, False),
-        (300, "", 0, False, None, True),
-        (300, "", 2_000, False, None, True),
+        (950, "x" * 400, 0, True, 1_000, None, False),
+        (300, "", 0, False, 1_000, None, True),
+        (300, "", 2_000, False, 1_000, None, True),
         # A Provider-reported input limit below the window is the Context capacity.
-        (300, "", 0, False, 250, False),
+        (300, "", 0, False, 1_000, 250, False),
+        (300, "", 0, False, None, 250, False),
+        # The same 500 input tokens fit an input limit but fill a 500-token window.
+        (400, "", None, False, 1_000, 500, True),
+        (400, "", None, False, 500, None, False),
     ],
     ids=[
         "measured-fills-window",
         "measured-fills-window-after-tool-install",
         "measured-below-window",
         "biased-estimate-below-window",
-        "measured-fills-the-input-limit",
+        "measured-exceeds-input-limit",
+        "measured-exceeds-input-limit-without-window",
+        "measured-exactly-at-input-limit",
+        "measured-exactly-at-window",
     ],
 )
 async def test_measured_context_decides_whether_the_next_request_fits_the_capacity(
     tmp_path: Path,
     measured_input: int,
     report: str,
-    estimation_bias: int,
+    estimation_bias: int | None,
     install: bool,
+    window: int | None,
     input_limit: int | None,
     fits: bool,
 ) -> None:
     class BiasedAdapter(StubAdapter):
         @override
         def estimate_request_input_tokens(self, messages, *, model_id, tools=None):
+            if estimation_bias is None:
+                # Pin the Tool round's delta to 100 tokens for the two boundary cases.
+                return 200 if any(message["role"] == "tool" for message in messages) else 100
             return estimation_bias + estimate_request_input_tokens(messages, tools)[0]
 
         @override
@@ -610,7 +621,7 @@ async def test_measured_context_decides_whether_the_next_request_fits_the_capaci
         tmp_path,
         adapter,
         tools=_weather_tools(report, install=install),
-        models=StubModels({("openai", "gpt-4.1"): 1_000}),
+        models=StubModels({("openai", "gpt-4.1"): window} if window is not None else {}),
     )
     loop = build_chat_loop(runtime)
 
@@ -743,15 +754,41 @@ async def test_empty_or_restarted_attempt_keeps_reported_usage_and_links_saved_s
 
 
 @pytest.mark.asyncio
-async def test_cancel_before_visible_output_keeps_reported_counters(tmp_path: Path) -> None:
+@pytest.mark.parametrize("report", ["before-stop", "on-stop", "plain-on-stop", "failure-on-stop"])
+async def test_cancel_before_visible_output_keeps_reported_counters(
+    tmp_path: Path, report: str
+) -> None:
     waiting = asyncio.Event()
+    usage = {"input_tokens": 42, "reported_cost_usd": 0.02}
+    plain = report in {"plain-on-stop", "failure-on-stop"}
+
+    async def wait_for_stop() -> None:
+        waiting.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.Event().wait()
 
     class UsageThenWaitAdapter(StubAdapter):
         @override
         async def stream(self, messages, **kwargs):
-            yield {"type": "usage", "input_tokens": 42}
-            waiting.set()
-            await asyncio.Event().wait()
+            if plain:
+                raise ProviderStreamingUnsupportedError("no stream")
+            if report == "before-stop":
+                yield {"type": "usage", **usage}
+                waiting.set()
+                await asyncio.Event().wait()
+            else:
+                await wait_for_stop()
+                yield {"type": "usage", **usage}
+                yield {"type": "content_delta", "text": "Late answer"}
+
+        @override
+        async def send(self, messages, **kwargs):
+            await wait_for_stop()
+            if report == "failure-on-stop":
+                failure = NetworkError("cancelled transport")
+                failure.failure_usage = usage
+                raise failure
+            return {"content": "Late answer", "usage": usage}
 
     runtime = _runtime(tmp_path, UsageThenWaitAdapter([]))
     runtime.chat_sessions.create("coder", session_id="session-one")
@@ -762,9 +799,10 @@ async def test_cancel_before_visible_output_keeps_reported_counters(tmp_path: Pa
     with pytest.raises(RunCancelledError):
         await run.wait()
 
-    [call] = recorder.calls
+    *refused, call = recorder.calls
+    assert [row["status"] for row in refused] == (["failed"] if plain else [])
     assert call["status"] == "cancelled"
-    assert call["usage"] == {"input_tokens": 42, "usage_call_id": call["id"]}
+    assert call["usage"] == {**usage, "usage_call_id": call["id"]}
     assert all(message.role != "assistant" for message in history(runtime))
 
 

@@ -176,6 +176,22 @@ def _text_entry(row: sqlite3.Row, width: int) -> JsonObject:
     }
 
 
+def _json_text(source: str, path: str, width: int) -> str:
+    """Slice only text fields, including escaped NULs and lone surrogates."""
+    return (
+        f"CASE WHEN json_type({source}, '{path}') = 'text' THEN "
+        f"session_slice(CAST(json_extract({source}, '{path}') AS BLOB), 0, {width}) END"
+    )
+
+
+def _json_integer(source: str, path: str) -> str:
+    """Open Tool data can hold an arbitrarily large string or object at a numeric key."""
+    return (
+        f"CASE WHEN json_type({source}, '{path}') = 'integer' "
+        f"THEN json_extract({source}, '{path}') END"
+    )
+
+
 def _entry(
     connection: sqlite3.Connection,
     row: sqlite3.Row,
@@ -198,19 +214,18 @@ def _entry(
             "FROM tool_calls c LEFT JOIN tool_call_payloads p ON p.call_key=c.call_key "
             "LEFT JOIN entry_text t ON t.entry_key=c.result_entry_key WHERE c.result_entry_key=?) "
             "SELECT call_key, name, status, "
-            "COALESCE(result_ok, CASE WHEN json_valid(content) "
-            "THEN json_extract(content, '$.ok') END) AS result_ok, "
-            "error_code, duration_ms, "
-            "substr(json_extract(display_json, '$.summary'), 1, 401) AS summary, "
+            "COALESCE(result_ok, CASE json_type(result, '$.ok') "
+            "WHEN 'true' THEN 1 WHEN 'false' THEN 0 END) AS result_ok, "
+            "session_slice(error_code, 0, 201) AS error_code, duration_ms, "
+            f"{_json_text('display_json', '$.summary', 401)} AS summary, "
             f"substr(arguments_json, {offset + 1}, {width + 1}) AS arguments, "
-            "substr(CASE WHEN json_valid(content) THEN "
-            "json_extract(content, '$.error.message') END, 1, 601) AS error, "
-            "CASE WHEN json_valid(content) THEN "
-            "json_extract(content, '$.data.exit_code') END AS exit_code, "
-            "substr(CASE WHEN json_valid(content) THEN "
-            "json_extract(content, '$.data.status') END, 1, 101) AS result_status, "
-            "substr(CASE WHEN json_valid(content) THEN "
-            "json_extract(content, '$.data.command_id') END, 1, 201) AS command_id FROM payload",
+            f"{_json_text('result', '$.error.message', 601)} AS error, "
+            f"{_json_integer('result', '$.data.exit_code')} AS exit_code, "
+            f"{_json_text('result', '$.data.status', 101)} AS result_status, "
+            f"{_json_text('result', '$.data.command_id', 201)} AS command_id "
+            "FROM (SELECT call_key, name, status, result_ok, error_code, duration_ms, "
+            "arguments_json, display_json, "
+            "CASE WHEN json_valid(content) THEN content END AS result FROM payload)",
             (key,),
         ).fetchone()
         if call is not None:
@@ -233,14 +248,18 @@ def _entry(
                 action_truncated=len(action) > action_width,
             )
             changes = connection.execute(
-                "SELECT substr(json_extract(f.value, '$.path'), 1, 201) AS path, "
-                "json_extract(f.value, '$.change') AS change, "
-                "json_extract(f.value, '$.added') AS added, "
-                "json_extract(f.value, '$.removed') AS removed "
+                f"SELECT {_json_text('f.value', '$.path', 201)} AS path, "
+                f"{_json_text('f.value', '$.change', 101)} AS change, "
+                f"{_json_integer('f.value', '$.added')} AS added, "
+                f"{_json_integer('f.value', '$.removed')} AS removed "
                 "FROM tool_call_payloads p, "
                 "json_each(session_text(p.display_json, p.display_json_zstd), '$.details') d, "
-                "json_each(d.value, '$.files') f WHERE p.call_key=? "
-                "AND json_extract(d.value, '$.type')='file_changes' LIMIT 11",
+                # json_each returns strings as bare text, not JSON for another
+                # json_extract. Skip non-object details and file records.
+                "json_each(CASE WHEN d.type <> 'object' THEN NULL "
+                "WHEN json_extract(d.value, '$.type')='file_changes' THEN d.value END, "
+                "'$.files') f "
+                "WHERE p.call_key=? AND f.type='object' LIMIT 11",
                 (call["call_key"],),
             ).fetchall()
             item["file_changes"] = [

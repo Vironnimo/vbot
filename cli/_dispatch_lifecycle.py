@@ -9,9 +9,11 @@ from cli._output import (
     FAILURE_EXIT_CODE,
     SUCCESS_EXIT_CODE,
     print_server_command_start,
+    print_settings_recovery,
 )
 from cli._server_target import CommandResult, ServerInstance
 from core.utils.config import DEFAULT_HOST, Config, checkout_data_dir, resolve_port
+from core.utils.errors import ConfigError
 
 
 def _launch_desktop(argv: Sequence[str]) -> None:
@@ -141,14 +143,21 @@ def dispatch_server_command(
         return stop(instance)
     if args.command == "restart":
         from cli._progress import operation_progress
+        from cli.server_management import start_after_stop
+
+        def resolve_again() -> ServerInstance:
+            try:
+                return target()
+            except ConfigError:
+                print_settings_recovery(args)
+                raise
+
+        def start_again(resolved: ServerInstance) -> CommandResult:
+            operation_progress("Starting the server and checking its health")
+            return start(resolved)
 
         operation_progress("Stopping the current server")
-        stop_result = stop(instance)
-        if not stop_result.ok:
-            return stop_result
-        restarted_instance = target()
-        operation_progress("Starting the server and checking its health")
-        return start(restarted_instance)
+        return start_after_stop(stop(instance), start_again, resolve=resolve_again)
     if args.command == "status":
         return status(instance)
     raise ValueError(f"Unsupported server command: {args.command}")

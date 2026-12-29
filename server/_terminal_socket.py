@@ -123,6 +123,8 @@ async def _apply(
         return None
     if kind == "resize":
         request = message.get("request")
+        if isinstance(request, bool) or not isinstance(request, int):
+            return {"type": "protocol_error", "message": "Resize request must be an integer"}
         columns = message.get("columns")
         rows = message.get("rows")
         try:

@@ -329,8 +329,8 @@ export function createChannelsSettings(context) {
       entry.kind === 'group'
         ? t('settings.channels.denied.group')
         : t('settings.channels.denied.direct');
-    const namePart = entry.display_name ? `${entry.display_name} Â· ` : '';
-    return `${namePart}${kindLabel} Â· ID ${entry.chat_id}`;
+    const namePart = entry.display_name ? `${entry.display_name} · ` : '';
+    return `${namePart}${kindLabel} · ID ${entry.chat_id}`;
   }
 
   function deleteChannel(channel) {

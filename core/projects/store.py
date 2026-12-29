@@ -21,13 +21,13 @@ from __future__ import annotations
 
 import builtins
 import os
-import shutil
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
     contextmanager,
     nullcontext,
+    suppress,
 )
 from dataclasses import replace
 from pathlib import Path
@@ -69,7 +69,7 @@ from core.settings import (
 )
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_bytes
-from core.utils.file_status import is_dir_strict, is_file_strict
+from core.utils.file_status import is_dir_strict
 from core.utils.ids import has_id_entry, is_reserved_name, reserved_name_message
 from core.utils.logging import get_logger
 from core.utils.timestamps import utc_now_timestamp
@@ -222,15 +222,20 @@ class ProjectStore:
             self._publication(project.project_id),
         ):
             project_dir = self._project_dir(project.project_id)
-            if project_dir.exists():
-                raise ProjectAlreadyExistsError(f"Project already exists: {project.project_id}")
-
-            project_dir.mkdir(parents=True)
+            duplicate = f"Project already exists: {project.project_id}"
             try:
-                self._write_project(project)
+                project_dir.mkdir(parents=True)
+            except FileExistsError as error:
+                raise ProjectAlreadyExistsError(duplicate) from error
+            try:
+                self._write_project(project, replace_existing=False)
+            except FileExistsError as error:
+                raise ProjectAlreadyExistsError(duplicate) from error
             except Exception:
-                with document_change(project_dir):
-                    shutil.rmtree(project_dir)
+                # The atomic writer removes its temporary file. Keep anything an
+                # outside writer placed in the Anchor during publication.
+                with document_change(project_dir), suppress(OSError):
+                    project_dir.rmdir()
                 raise
             return project
 
@@ -793,8 +798,6 @@ class ProjectStore:
     def _session_manager(self) -> ChatSessionManager:
         with self._write_lock:
             if self._sessions is None:
-                from contextlib import suppress
-
                 from core.sessions import ChatSessionManager
                 from core.storage.layout import initialize_data_directory
 
@@ -857,7 +860,7 @@ class ProjectStore:
         if project_dir is None:
             return None
         config_path = project_dir / _PROJECT_CONFIG_FILENAME
-        return config_path if is_file_strict(config_path) else None
+        return config_path if self._documents.present(config_path) else None
 
     def _reject_duplicate_cwd(
         self,
@@ -875,12 +878,17 @@ class ProjectStore:
                     f"A project already points at this folder: {existing.project_id}"
                 )
 
-    def _write_project(self, project: Project) -> None:
+    def _write_project(self, project: Project, *, replace_existing: bool = True) -> None:
         """Write one Anchor config inside an admitted change (``_change``); it never waits."""
         config_path = self._config_path(project.project_id)
         try:
             with self._publication(project.project_id), document_change(config_path, wait=False):
-                write_json_document(config_path, project.to_dict(), project_format())
+                write_json_document(
+                    config_path,
+                    project.to_dict(),
+                    project_format(),
+                    replace_existing=replace_existing,
+                )
         except JsonDocumentWriteError as error:
             raise ProjectError(str(error)) from error
 

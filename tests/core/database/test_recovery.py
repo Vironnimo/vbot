@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -63,6 +64,7 @@ from tests.core.database.database_test_support import (
     snapshot_with_notes,
     stored_bodies,
 )
+from tests.directory_links import link_directory
 
 
 def _database_id(data_dir: Path, name: str = "notes") -> str:
@@ -800,7 +802,16 @@ def test_operator_restore_checks_the_request_and_every_selected_member_first(
     with pytest.raises(ValueError, match="every member"):
         restore_data_snapshot(data_dir, snapshot, names=["notes"], retire_unlisted=True)
 
+    def other_generation(payload: dict[str, Any]) -> None:
+        payload["databases"]["notes"]["format_generation"] = 2
+
+    rewrite_marker(data_dir, other_generation)
+    for check_only in (True, False):
+        with pytest.raises(DatabaseFormatError):
+            restore_data_snapshot(data_dir, snapshot, check_only=check_only)
+
     def replaced(payload: dict[str, Any]) -> None:
+        payload["databases"]["notes"]["format_generation"] = 1
         payload["databases"]["notes"]["database_id"] = "f" * 32
 
     rewrite_marker(data_dir, replaced)
@@ -1067,6 +1078,44 @@ def test_unregistering_releases_a_registration_whose_file_is_gone(data_dir: Path
     assert _registered(data_dir) == set()
 
 
+@pytest.mark.parametrize("problem", ["owner", "sidecar", "directory", "quarantine", "incidents"])
+def test_restore_checks_managed_paths_before_entering_maintenance(
+    data_dir: Path, tmp_path: Path, problem: str
+) -> None:
+    snapshot = snapshot_with_notes(data_dir, "extension", name=_EXTENSION)
+    path = notes_spec(data_dir, name=_EXTENSION).path
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if problem == "owner":
+        path.parent.rename(data_dir / "original")
+        link_directory(path.parent, outside)
+        (outside / path.name).write_bytes(b"another store")
+    elif problem == "sidecar":
+        link_directory(Path(f"{path}-wal"), outside)
+    elif problem == "directory":
+        path.unlink()
+        path.mkdir()
+        (path / "unrelated").write_bytes(b"keep")
+    else:
+        link_directory(data_dir / problem, outside)
+    original = None if problem == "directory" else path.read_bytes()
+
+    for check_only in (True, False):
+        with pytest.raises(DatabaseUnavailableError):
+            restore_data_snapshot(data_dir, snapshot, check_only=check_only)
+    if problem != "incidents":
+        with pytest.raises(DatabaseUnavailableError):
+            unregister_database(data_dir, _EXTENSION)
+    assert read_maintenance(data_dir) is None
+    assert _registered(data_dir) == {_EXTENSION}
+    if original is None:
+        assert (path / "unrelated").read_bytes() == b"keep"
+    else:
+        assert path.read_bytes() == original
+    if problem != "owner":
+        assert not list(outside.iterdir())
+
+
 @pytest.mark.parametrize("release_core", [False, True], ids=["unregister", "retire"])
 @pytest.mark.parametrize("guard_after_precheck", [False, True], ids=["guard-present", "guard-late"])
 def test_unregistering_is_refused_for_core_unknown_open_or_maintenance(
@@ -1228,4 +1277,29 @@ def test_restoring_an_unregistered_member_registers_it_again(data_dir: Path) -> 
     assert restored.registered == (_EXTENSION,)
     assert _database_id(data_dir, _EXTENSION) == database_id
     assert stored_bodies(notes_spec(data_dir, name=_EXTENSION)) == ["extension"]
+    assert read_maintenance(data_dir) is None
+
+
+def test_restoring_an_unregistered_member_cannot_publish_an_invalid_marker(data_dir: Path) -> None:
+    snapshot = snapshot_with_notes(data_dir, "extension", name=_EXTENSION)
+    unregister_database(data_dir, _EXTENSION)
+    # A consistent copy and manifest still need a generation the marker accepts.
+    member = snapshot / f"{_EXTENSION}.db"
+    raw_execute(
+        member,
+        "PRAGMA user_version=0",
+        "UPDATE kernel_meta SET value='0' WHERE key='format_generation'",
+    )
+
+    def invalid_generation(payload: dict[str, Any]) -> None:
+        payload["members"][_EXTENSION].update(
+            format_generation=0, sha256=hashlib.sha256(member.read_bytes()).hexdigest()
+        )
+
+    rewrite_manifest(snapshot, invalid_generation)
+    for check_only in (True, False):
+        with pytest.raises(DatabaseCorruptError):
+            restore_data_snapshot(data_dir, snapshot, check_only=check_only)
+    assert _registered(data_dir) == set()
+    assert not notes_spec(data_dir, name=_EXTENSION).path.exists()
     assert read_maintenance(data_dir) is None

@@ -513,9 +513,27 @@ async def test_partial_webhook_fire_schedules_committed_runs_before_retry(
     ]
 
 
-def test_condense_non_dict_and_unknown_dict_body() -> None:
+def test_condense_bounds_webhook_fields_and_falls_back_to_the_raw_body() -> None:
     assert condense({"x-custom-event": "ping"}, "hello") == {"event": "ping", "body": "hello"}
     assert condense({}, {"foo": "bar"}) == {"body": '{"foo": "bar"}'}
+    long = "x" * 4001
+    request = condense(
+        {"x-custom-event": long},
+        {
+            "pull_request": {
+                "head": {"ref": long},
+                "base": {"ref": long},
+                "title": long[:4000],
+                "body": {"text": long},
+                "number": 7,
+            }
+        },
+    )
+    pr = request["pull_request"]
+    assert pr["number"] == 7
+    assert pr["title"] == long[:4000]
+    assert request["event"] == pr["head"] == pr["base"] == long[:3998] + " …"
+    assert len(pr["body"]) == 4000 and pr["body"].endswith(" …")
 
 
 @pytest.mark.asyncio

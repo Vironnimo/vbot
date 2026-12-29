@@ -374,6 +374,15 @@ async def test_fetch_catalog_reads_the_public_endpoint() -> None:
     "response",
     [
         pytest.param(httpx.Response(200, content=b"<html>Outage</html>"), id="html"),
+        pytest.param(
+            httpx.Response(307, headers={"Location": "/other"}, json=_raw_catalog()), id="redirect"
+        ),
+        pytest.param(
+            httpx.Response(
+                200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(b"broken")
+            ),
+            id="corrupt-compression",
+        ),
         pytest.param(httpx.Response(200, json={"models": {"x/y": {}}}), id="missing-providers"),
         pytest.param(
             httpx.Response(
@@ -386,8 +395,11 @@ async def test_fetch_catalog_reads_the_public_endpoint() -> None:
 )
 async def test_fetch_catalog_aborts_on_a_diverged_shape(response: httpx.Response) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == MODELS_DEV_CATALOG_URL
         return response
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    ) as client:
         with pytest.raises(ModelsDevError):
             await fetch_catalog(client=client)

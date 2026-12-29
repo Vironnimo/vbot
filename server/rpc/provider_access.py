@@ -96,11 +96,17 @@ def _provider_connection(runtime: Any, provider_id: str, connection_id: str) -> 
     local_connection_id, _account_id = split_connection_id(provider_id, connection_id)
     get_connection = getattr(provider, "get_connection", None)
     if callable(get_connection):
-        return get_connection(local_connection_id)
-    for connection in provider.connections:
-        if getattr(connection, "id", "") == local_connection_id:
-            return connection
-    raise ConfigError(f"Unknown connection id '{connection_id}' for provider '{provider_id}'")
+        try:
+            return get_connection(local_connection_id)
+        except KeyError:
+            pass
+    else:
+        for connection in provider.connections:
+            if getattr(connection, "id", "") == local_connection_id:
+                return connection
+    raise ConfigError(
+        f"Unknown connection id '{provider_id}:{local_connection_id}' for provider '{provider_id}'"
+    )
 
 
 def _provider(runtime: Any, provider_id: str) -> Any:

@@ -37,20 +37,28 @@ describe('autosave input boundaries', () => {
     form.action.destroy();
   });
 
-  it('waits for composition to finish and a full idle interval', async () => {
-    const form = editor();
-    form.input.dispatchEvent(new Event('compositionstart'));
-    form.scheduleRun();
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(form.save).not.toHaveBeenCalled();
-    form.input.dispatchEvent(new Event('compositionend'));
-    await vi.advanceTimersByTimeAsync(799);
-    expect(form.save).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(form.save).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(form.input);
-    form.action.destroy();
-  });
+  it.each([
+    [790, false],
+    [2000, false],
+    [2000, true],
+  ])(
+    'waits a full idle interval after %i ms of composition (blur %s)',
+    async (duration, blur) => {
+      const form = editor();
+      form.input.dispatchEvent(new Event('compositionstart'));
+      form.scheduleRun();
+      await vi.advanceTimersByTimeAsync(duration);
+      expect(form.save).not.toHaveBeenCalled();
+      form.input.dispatchEvent(new Event('compositionend'));
+      if (blur) form.input.blur();
+      await vi.advanceTimersByTimeAsync(799);
+      expect(form.save).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(form.save).toHaveBeenCalledOnce();
+      if (!blur) expect(document.activeElement).toBe(form.input);
+      form.action.destroy();
+    },
+  );
 
   it('cancels blur listeners on disposal or an explicit save', async () => {
     const form = editor('number');

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ssl
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from unittest.mock import Mock
@@ -21,6 +22,11 @@ def test_shared_context_keeps_verification_ignores_environment_and_builds_once(
     monkeypatch.setattr(_http, "_context", None)
     create = Mock(wraps=httpx.create_ssl_context)
     monkeypatch.setattr(httpx, "create_ssl_context", create)
+
+    # A failed optional warm-up leaves startup and lazy HTTP initialization available.
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError()))
+        _http.prewarm_outbound_http()
 
     plain = _http.ssl_context_for("http://127.0.0.1/")
     assert plain.verify_mode == ssl.CERT_REQUIRED and plain.check_hostname

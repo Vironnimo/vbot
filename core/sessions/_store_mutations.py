@@ -381,12 +381,12 @@ def append_messages(
     that Run's stream draft. An Agent takeover moves the cursor floor past
     itself, so no earlier read cursor continues across it.
     """
-    if not messages:
-        return []
     for message in messages:
         _store_codec.validate_appendable(message)
     facts = dict(tool_results or {})
     _store_codec.validate_tool_results(messages, facts)
+    if not messages:
+        return []
     state = _store_values._require_live(connection, address)
     session_key = int(state["session_key"])
     run_key = None
@@ -402,7 +402,10 @@ def append_messages(
     floor = int(state["cursor_floor_seq"])
     keys: list[int] = []
     reply_target = _store_values.subagent_reply_target(state)
-    for message in messages:
+    for original in messages:
+        message, serialized = _store_codec.storable(
+            replace(original, subagent_reply_target=reply_target)
+        )
         for receipt in message.completion_receipts:
             if receipt.startswith("subagent:"):
                 connection.execute(
@@ -415,9 +418,6 @@ def append_messages(
                     "(SELECT run_key FROM runs WHERE session_key = ?) AND delivered = 0",
                     (receipt.removeprefix("video:"), session_key),
                 )
-        message, serialized = _store_codec.storable(
-            replace(message, subagent_reply_target=reply_target)
-        )
         entry_key, _ = _store_codec.insert_entry(
             connection, session_key, seq, message, serialized, run_key=run_key
         )
@@ -429,7 +429,7 @@ def append_messages(
                 message,
                 run_key=run_key,
                 assistant_message_id=assistant_message_id,
-                facts=facts.get(str(message.tool_call_id)),
+                facts=facts.get(str(original.tool_call_id)),
             )
         elif message.role == "agent_takeover":
             floor = seq + 1
@@ -439,7 +439,8 @@ def append_messages(
         message.role == "assistant" and not message.programmatic for message in messages
     ):
         connection.execute("DELETE FROM run_stream_drafts WHERE run_key = ?", (run_key,))
-    last = messages[-1]
+    # The cursor must anchor the stored id, including any Unicode repairs.
+    last = message
     connection.execute(
         "UPDATE sessions SET next_seq = ?, last_activity_at = ?, last_entry_id = ?, "
         "cursor_floor_seq = ?, history_revision = history_revision + 1, "
@@ -566,9 +567,16 @@ def discard_unused(
     return True
 
 
-def delete(connection: sqlite3.Connection, address: SessionAddress) -> None:
+def delete(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    *,
+    expected_generation_id: str | None = None,
+) -> None:
     """Delete one live Session after its idle live review forks, newest first."""
-    state = _store_values._require_live(connection, address)
+    state = _store_values._require_live(
+        connection, address, expected_generation_id=expected_generation_id
+    )
     _store_values._reject_owner_managed_mutation(connection, state)
     session_key = int(state["session_key"])
     for row in reversed(review_forks(connection, session_key, idle=True)):

@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Any
 
 # A module import: ``core.json_documents`` imports the kernel's snapshot freeze in turn.
 import core.json_documents as json_documents
-from core.database._files import file_digest_and_mode, fsync_dir
+from core.database._files import directories_present, file_digest_and_mode, fsync_dir
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseUnavailableError,
@@ -62,7 +62,7 @@ from core.database.marker import (
 )
 from core.database.snapshot_barrier import capture_members
 from core.utils.atomic import atomic_write_text
-from core.utils.file_status import is_link_status, stat_or_none
+from core.utils.file_status import is_link_status
 from core.utils.log_conditions import LoggedConditions
 from core.utils.timestamps import (
     format_canonical_timestamp,
@@ -179,8 +179,8 @@ class ConfigBackup:
 class ConfigBackupPurge:
     """What :func:`purge_config_backup_files` removed.
 
-    ``complete`` is false while a manifest could not be read: it may reference
-    a purged content, so no content was deleted and the purge must be repeated.
+    ``complete`` is false when a manifest could not be read or a link hides
+    objects. An unreadable manifest can own any object, so all objects stay.
     """
 
     removed_entries: int = 0
@@ -203,7 +203,8 @@ class ConfigBackupReservation:
     def release(self) -> None:
         """End the reservation; one that cannot be removed expires instead."""
         try:
-            self.path.unlink(missing_ok=True)
+            if directories_present(self.path.parent.parent, self.path.parent):
+                self.path.unlink(missing_ok=True)
         except OSError as exc:
             _LOGGER.warning(
                 "Configuration backup reservation cannot be removed; it expires at %s: %s",
@@ -245,7 +246,10 @@ def _data_path(data_dir: Path, path: str) -> Path:
 
 
 def _object_path(root: Path, digest: str) -> Path:
-    return root / _OBJECTS_DIRECTORY / digest[:2] / digest
+    objects = root / _OBJECTS_DIRECTORY
+    bucket = objects / digest[:2]
+    directories_present(root, objects, bucket)
+    return bucket / digest
 
 
 def _manifest_path(root: Path, backup_id: str) -> Path:
@@ -348,15 +352,24 @@ def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _read_backup_file(path: Path) -> bytes:
+    # A dangling record still counts as unreadable. Silently omitting it
+    # would let retention discard objects or backups it may protect.
+    status = path.lstat()
+    if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+        raise DatabaseCorruptError(f"configuration backup entry {path.name} is not a regular file")
+    return path.read_bytes()
+
+
 def scan_config_backups(data_dir: Path) -> tuple[list[ConfigBackup], list[str]]:
     """Every readable backup, newest first, and the ids of unreadable manifests."""
     directory = config_backup_root(data_dir) / _BACKUPS_DIRECTORY
     backups: list[ConfigBackup] = []
     unreadable: list[str] = []
     try:
-        names = sorted(entry.name for entry in os.scandir(directory) if entry.is_file())
-    except FileNotFoundError:
-        return [], []
+        if not directories_present(directory.parent, directory):
+            return [], []
+        names = sorted(entry.name for entry in os.scandir(directory))
     except OSError as exc:
         raise DatabaseUnavailableError("the configuration backups cannot be listed") from exc
     # Most manifests repeat the same paths. Share only the pattern decision
@@ -368,7 +381,7 @@ def scan_config_backups(data_dir: Path) -> tuple[list[ConfigBackup], list[str]]:
             continue
         try:
             backup, _payload = _parse_manifest(
-                (directory / name).read_bytes(), backup_id, accepts_path=accepts_path
+                _read_backup_file(directory / name), backup_id, accepts_path=accepts_path
             )
             backups.append(backup)
         except FileNotFoundError:
@@ -394,7 +407,8 @@ def read_config_backup(data_dir: Path, backup_id: str) -> ConfigBackup:
         raise ValueError(f"not a configuration backup id: {backup_id!r}")
     path = _manifest_path(config_backup_root(data_dir), backup_id)
     try:
-        raw = path.read_bytes()
+        directories_present(path.parent.parent, path.parent)
+        raw = _read_backup_file(path)
     except FileNotFoundError:
         raise ValueError(f"there is no configuration backup {backup_id}") from None
     except OSError as exc:
@@ -512,10 +526,10 @@ def _capture_config_backup_locked(
         for path, (content, mode) in contents.items()
     }
     root = config_backup_root(data_dir)
-    # Stored first, so an object altered on disk is repaired even when nothing changed.
+    backups, unreadable = scan_config_backups(data_dir)
+    # Repair altered objects even when nothing changed since the newest backup.
     for path, (content, _mode) in sorted(contents.items()):
         _store_object(root, files[path].sha256, content)
-    backups, unreadable = scan_config_backups(data_dir)
     moment = datetime.now(UTC) if now is None else now
     if backups and backups[0].files == files:
         # A previous capture may have published its manifest before retention failed.
@@ -617,7 +631,7 @@ def _store_object(root: Path, digest: str, content: bytes) -> None:
     """
     target = _object_path(root, digest)
     try:
-        if hashlib.sha256(target.read_bytes()).hexdigest() == digest:
+        if hashlib.sha256(_read_backup_file(target)).hexdigest() == digest:
             return
     except FileNotFoundError:
         pass
@@ -698,6 +712,10 @@ def _prune(
 def _write_reservation(root: Path, backup_id: str, now: datetime) -> ConfigBackupReservation:
     """Write a reservation of ``backup_id``; the caller holds the operation lock."""
     directory = _reservations_path(root)
+    try:
+        directories_present(root, directory)
+    except OSError as exc:
+        raise DatabaseUnavailableError("backup reservation directory is unavailable") from exc
     directory.mkdir(parents=True, exist_ok=True)
     reservation = ConfigBackupReservation(
         backup_id=backup_id,
@@ -717,13 +735,15 @@ def _reserved(root: Path, now: datetime) -> frozenset[str] | None:
     """
     directory = _reservations_path(root)
     try:
+        # A missing directory is normal before the first reservation. A
+        # disconnected directory link can hide reservations that still apply.
+        if not directories_present(root, directory):
+            return frozenset()
         names = sorted(
             entry.name
             for entry in os.scandir(directory)
             if _RESERVATION_NAME_PATTERN.fullmatch(entry.name) is not None
         )
-    except FileNotFoundError:
-        return frozenset()
     except OSError as exc:
         _unreadable_reservation(directory, exc)
         return None
@@ -731,10 +751,10 @@ def _reserved(root: Path, now: datetime) -> frozenset[str] | None:
     for name in names:
         path = directory / name
         try:
-            raw = path.read_bytes()
+            raw = _read_backup_file(path)
         except FileNotFoundError:
             continue
-        except OSError as exc:
+        except (OSError, DatabaseCorruptError) as exc:
             _unreadable_reservation(path, exc)
             return None
         parsed = _parse_reservation(raw)
@@ -772,7 +792,7 @@ def _parse_reservation(raw: bytes) -> tuple[str, datetime] | None:
     return backup_id, parse_canonical_timestamp(expires_at)
 
 
-def _unreadable_reservation(path: Path, error: OSError) -> None:
+def _unreadable_reservation(path: Path, error: OSError | DatabaseCorruptError) -> None:
     """Report a reservation that cannot be checked: it may protect any backup."""
     if _UNREADABLE_RESERVATIONS.started(path.as_posix(), str(error)):
         _LOGGER.warning(
@@ -782,32 +802,31 @@ def _unreadable_reservation(path: Path, error: OSError) -> None:
         )
 
 
-def _delete_unreferenced_objects(root: Path, referenced: set[str]) -> None:
+def _delete_unreferenced_objects(root: Path, referenced: set[str]) -> bool:
+    """Report incomplete cleanup if a link can conceal retired objects."""
     objects = root / _OBJECTS_DIRECTORY
-    for path in (root, objects):
-        status = stat_or_none(path, follow_symlinks=False)
-        if status is None or is_link_status(status) or not stat.S_ISDIR(status.st_mode):
-            return
     try:
-        with os.scandir(objects) as listing:
-            directories = [
-                entry
-                for entry in listing
-                if not is_link_status(entry.stat(follow_symlinks=False))
-                and entry.is_dir(follow_symlinks=False)
-            ]
-    except FileNotFoundError:
-        return
-    for directory in directories:
-        with os.scandir(directory.path) as entries:
-            for entry in entries:
-                status = entry.stat(follow_symlinks=False)
-                if (
-                    entry.name not in referenced
-                    and not is_link_status(status)
-                    and stat.S_ISREG(status.st_mode)
-                ):
-                    Path(entry.path).unlink(missing_ok=True)
+        if not directories_present(root, objects):
+            return True
+    except NotADirectoryError:
+        return False
+    complete = True
+    with os.scandir(objects) as listing:
+        for directory in listing:
+            status = directory.stat(follow_symlinks=False)
+            if is_link_status(status):
+                complete = False
+                continue
+            if not stat.S_ISDIR(status.st_mode):
+                continue
+            with os.scandir(directory.path) as entries:
+                for entry in entries:
+                    status = entry.stat(follow_symlinks=False)
+                    if is_link_status(status):
+                        complete = False
+                    elif entry.name not in referenced and stat.S_ISREG(status.st_mode):
+                        Path(entry.path).unlink(missing_ok=True)
+    return complete
 
 
 def purge_config_backup_files(data_dir: Path, patterns: Iterable[str]) -> ConfigBackupPurge:
@@ -843,9 +862,11 @@ def _purge_locked(data_dir: Path, patterns: tuple[str, ...]) -> ConfigBackupPurg
     directory = root / _BACKUPS_DIRECTORY
     current = _patterns()
     try:
-        names = sorted(entry.name for entry in os.scandir(directory) if entry.is_file())
-    except FileNotFoundError:
-        return ConfigBackupPurge()
+        if not directories_present(root, directory):
+            return ConfigBackupPurge()
+        names = sorted(entry.name for entry in os.scandir(directory))
+    except NotADirectoryError:
+        return ConfigBackupPurge(complete=False)
     except OSError as exc:
         raise DatabaseUnavailableError("the configuration backups cannot be listed") from exc
     removed = rewritten = unreadable = 0
@@ -855,7 +876,7 @@ def _purge_locked(data_dir: Path, patterns: tuple[str, ...]) -> ConfigBackupPurg
             continue
         manifest = directory / name
         try:
-            _backup, payload = _parse_manifest(manifest.read_bytes(), backup_id)
+            _backup, payload = _parse_manifest(_read_backup_file(manifest), backup_id)
         except FileNotFoundError:
             continue
         except OSError, DatabaseCorruptError:
@@ -881,7 +902,7 @@ def _purge_locked(data_dir: Path, patterns: tuple[str, ...]) -> ConfigBackupPurg
     backups, still_unreadable = scan_config_backups(data_dir)
     complete = unreadable == 0 and not still_unreadable
     if complete:
-        _delete_unreferenced_objects(
+        complete = _delete_unreferenced_objects(
             root, {digest for backup in backups for digest in backup.objects()}
         )
     if removed or not complete:

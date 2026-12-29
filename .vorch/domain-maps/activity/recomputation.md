@@ -15,6 +15,8 @@ Run installation, finish, Queue membership, command changes, held results and fo
 
 Cache a followed Session's Parent until the Session is idle with nothing left to forward. Re-read candidate links on each wake check. A child answering the Parent counts while published non-idle, active, queued or still forwarding. For a child redirected to the user, check whether it still owes a previously committed Parent answer. A known child's change during a link or answer read invalidates the entire publication check, even during idle confirmation and even without a visible state change.
 
+When a new Run identifies a different Session generation at the same address, retire the old settle period and cached Parent. For admission without a generation precondition use Sessions' in-memory live generations at start, since terminal persistence already needs the span start. The replacement starts a fresh work span even immediately after the earlier Run. A move preserves the generation and its span.
+
 A Run ending before the first worker pass can still publish `working` for the settle period. At `IDLE_SETTLE_SECONDS`, if any other active entry's Parent is still unknown, check the durable subtree before confirming idle. A slow first Parent lookup can outlast the settle period. Schedule a recheck for work found only through that subtree, since an idle intermediate child may never publish a change. A storage failure defers confirmation.
 
 ## Fresh reads

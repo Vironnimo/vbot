@@ -270,6 +270,18 @@ async def test_private_catalog_selects_per_account_and_survives_an_offline_resta
     runtime.close_wire_observations()
 
 
+def test_private_catalog_can_replace_a_damaged_membership(tmp_path: Path) -> None:
+    account = Account("opencode-zen", "api-key", "private_slot")
+    credential = credential_fingerprint("test-key")
+    model_ids = frozenset({"model"})
+    AccountCatalogs(tmp_path).replace(account, credential, model_ids)
+    next(tmp_path.rglob("*.json")).write_text("[" * 25000 + "]" * 25000, encoding="utf-8")
+    catalog = AccountCatalogs(tmp_path)
+    assert catalog.get(account, credential) is None
+    assert catalog.replace(account, credential, model_ids)
+    assert AccountCatalogs(tmp_path).get(account, credential) == model_ids
+
+
 def test_private_catalog_retries_unreadable_membership_without_logging_account(
     tmp_path: Path,
     deny_access,

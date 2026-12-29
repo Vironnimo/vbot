@@ -32,7 +32,9 @@ from core.sessions import (
     SESSION_WORKING_PROJECT_META_KEY,
     ArchiveScope,
     ChatSessionManager,
+    PromptEpoch,
     SessionAddress,
+    SessionNotFoundError,
     SessionTakeover,
 )
 from tests.core.sessions.history_fixtures import admit_run, settle_run
@@ -231,7 +233,17 @@ def test_a_session_works_in_the_project_it_was_created_with(manager) -> None:
             )
     with pytest.raises(ChatSessionError):
         manager.create("coder", working_project_id="alpha", ssh_directory=remote)
-    target = _address("builder", standalone.session_id, "team")
+
+
+@pytest.mark.parametrize("source_kind", ["standalone", "archived-project", "same-project"])
+def test_ssh_grants_and_context_follow_only_the_same_working_project(manager, source_kind) -> None:
+    remote = SshDirectory("devbox", "/srv/shop")
+    parent_session = manager.create("coder")
+    if source_kind == "standalone":
+        source = manager.create("coder", ssh_directory=remote).address
+    else:
+        source = manager.create("coder", working_project_id="team").address
+    target = _address("builder", source.session_id, "team")
     grant = {
         "computer_id": remote.computer_id,
         "allowed_computer_ids": [remote.computer_id],
@@ -240,23 +252,33 @@ def test_a_session_works_in_the_project_it_was_created_with(manager) -> None:
     parent = {
         "id": "sub_bound",
         "agent_id": "coder",
-        "session_id": created[0].id,
+        "session_id": parent_session.id,
         "project_id": None,
     }
     manager.mutate_metadata(
-        standalone, lambda value: value.update(execution=grant, subagent_parent=parent)
+        source, lambda value: value.update(execution=grant, subagent_parent=parent)
     )
-    fork = asyncio.run(
-        manager.fork(standalone, target_agent_id="builder", target_project_id="team")
-    )
+    pin = {"text": "original instructions", "working_project_id": "team"}
+    if source_kind != "standalone":
+        manager.ensure_prompt_pin(source, PINNED_WORKING_PROJECT_CONTEXT_SLOT, pin, bool)
+    if source_kind == "archived-project":
+        ledger = manager.archive_ledger
+        entry = ledger.begin(ARCHIVE_KIND_PROJECT, subject_id="team", project_id="team")
+        ledger.commit_scope(entry.entry_key, ArchiveScope(project_id="team"))
+    fork = asyncio.run(manager.fork(source, target_agent_id="builder", target_project_id="team"))
     assert manager.working_project(fork.address).project_id == "team"
     assert manager.metadata_value(fork.address, "execution") is None
-    with pytest.raises(ChatSessionError, match="linked Sub-Agent"):
-        asyncio.run(manager.move(standalone, target))
-    assert manager.metadata_value(standalone, "execution") == grant
-    manager.mutate_metadata(standalone, lambda value: value.pop("subagent_parent"))
-    asyncio.run(manager.move(standalone, target))
-    assert manager.metadata_value(target, "execution") is None
+    same_project = source_kind == "same-project"
+    expected_pin = pin if same_project else None
+    assert manager.prompt_pin(fork.address, PINNED_WORKING_PROJECT_CONTEXT_SLOT) == expected_pin
+    if not same_project:
+        with pytest.raises(ChatSessionError, match="linked Sub-Agent"):
+            asyncio.run(manager.move(source, target))
+        assert manager.metadata_value(source, "execution") == grant
+        manager.mutate_metadata(source, lambda value: value.pop("subagent_parent"))
+    asyncio.run(manager.move(source, target))
+    assert manager.metadata_value(target, "execution") == (grant if same_project else None)
+    assert manager.prompt_pin(target, PINNED_WORKING_PROJECT_CONTEXT_SLOT) == expected_pin
     assert manager.working_project(target).ssh_directory is None
 
 
@@ -573,7 +595,22 @@ def test_archived_address_can_start_a_fresh_generation(manager, pending: bool) -
         manager.archive_ledger.update_facts(ref.entry_key, {"session_secrets_pending": False})
 
     replacement = manager.get_or_create(address)
-    replacement.append(ChatMessage.user("new"))
+    new = ChatMessage.user("new")
+    replacement.append(new)
+
+    # The old handle cannot alter a replacement at its former address.
+    with pytest.raises(SessionNotFoundError):
+        original.append(ChatMessage.user("late"))
+    with pytest.raises(SessionNotFoundError):
+        asyncio.run(original.append_many_async([]))
+    with pytest.raises(SessionNotFoundError):
+        original.activated_skill_contents()
+    with pytest.raises(SessionNotFoundError):
+        original.apply_edit(new.id, [ChatMessage.user("late edit")])
+    with pytest.raises(SessionNotFoundError):
+        asyncio.run(original.start_prompt_epoch_async(PromptEpoch(pins={}, seen_skills=("late",))))
+    with pytest.raises(SessionNotFoundError):
+        original.delete()
 
     assert [message.content for message in replacement.load()] == ["new"]
     assert replacement.load_since(original_cursor) is None

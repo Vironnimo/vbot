@@ -358,7 +358,7 @@ def _permission_rules(agent: AgentProfile, layers: tuple[dict[str, Any], ...]) -
     later allow exceptions narrows the base to those exceptions (commands or hosts
     listed, writes to the Scratch Area plus the exceptions, reads to the Work
     Area plus the exceptions). ``external_directory: deny`` keeps the Agent in its
-    Work Area. ``ask`` counts as allowed: vBot asks no approvals.
+    Work Area. ``ask`` counts as allowed for translation. vBot checks approval separately.
     """
     draft = RuleDraft()
     for name, (kind, keys) in _RULE_PERMISSIONS.items():

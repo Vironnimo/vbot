@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -941,6 +942,40 @@ async def test_removing_second_steer_during_first_append_does_not_deliver_it(
         await manager.aclose()
 
 
+async def test_steering_skips_parked_input_after_an_owner_change() -> None:
+    manager = ChatRunManager()
+    execute, _release = held()
+    owner = RunExecutionOwner("swarm", "group", "member", "gen", "epoch")
+    admission = RunAdmission(owner=owner, expected_session_generation_id="gen")
+    run = await manager.start(SESSION, execute, admission=admission)
+
+    async def defer(_owner: RunExecutionOwner) -> None:
+        return None
+
+    async def append(item: QueuedRunItem) -> bool:
+        assert item is first
+        await manager.bind_owned_inputs(SESSION, replace(owner, epoch=""))
+        return False
+
+    try:
+        first, second = [
+            await manager.enqueue(
+                SESSION,
+                execute,
+                steerable=True,
+                steering=True,
+                admission=replace(admission, accessor_input_id=name, reserve_start=defer),
+            )
+            for name in ("first", "second")
+        ]
+        assert manager.pending_steering(run) == [first, second]
+        assert not await manager.deliver_steering(run, append)
+        assert manager.pending_steering(run) == []
+        assert all(item.parked and not item.future.done() for item in (first, second))
+    finally:
+        await manager.aclose()
+
+
 async def test_selected_input_no_run_took_starts_first_in_queue_order() -> None:
     manager = ChatRunManager()
     active_execute, active_release = held("active")
@@ -958,6 +993,7 @@ async def test_selected_input_no_run_took_starts_first_in_queue_order() -> None:
         successor = await asyncio.wait_for(first.future, timeout=1)
         queued = manager.list_queued("coder", "session-one", project_id=None)
         assert [item.display_content for item in queued] == ["second", "ordinary"]
+        assert manager.pending_steering(active_run) == []
         assert manager.pending_steering(successor) == [second]
         assert not ordinary.steering
     finally:

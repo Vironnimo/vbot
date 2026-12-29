@@ -289,9 +289,11 @@ class SubAgentTreeControl:
                 )
                 is not None
             )
-            background = any(
-                is_working(runtime, child) or self._forwarding.pending(child) for child in below
-            ) or any(self._pending_wakes(owner) for owner in tree)
+            background = (
+                any(is_working(runtime, child) for child in below)
+                or bool(self._forwarding.pending_in(links))
+                or any(self._pending_wakes(owner) for owner in tree)
+            )
             commands = runtime.command_manager
             if commands is not None:
                 background |= bool(commands.busy_addresses() & below) or any(
@@ -617,29 +619,16 @@ class SubAgentTreeControl:
         async with self._admission_lock:
             below = await self._reserve_descendants(root, reservations)
             addresses = [root, *(link.session for link in below)]
-            silenced_generations = {link.session: link.generation_id for link in below}
-            if silence_root is not None:
-                silenced_generations[root] = silence_root.generation_id
+            silenced_links = below if silence_root is None else [silence_root, *below]
             stopped += await manager.clear_queued_many(
                 [address for address in addresses if address != root or clear_root_queue]
             )
-            for followed in self._forwarding.followed_runs():
-                followed_address = SessionAddress(
-                    followed.project_id, followed.agent_id, followed.session_id
-                )
-                if followed_address not in silenced_generations or not self._forwarding.silence(
-                    followed.id
-                ):
+            for followed, link in self._forwarding.pending_in(silenced_links):
+                if not self._forwarding.silence(followed.id):
                     continue
                 stopped += followed.status != RunStatus.RUNNING
-                # Admission can omit the generation check. The captured link still
-                # identifies the exact Session whose pending answer must be retired.
-                generation = (
-                    followed.expected_session_generation_id
-                    or silenced_generations[followed_address]
-                )
-                if generation and followed.execution_owner is None:
-                    handoffs.append((generation, followed.id))
+                if link.generation_id and followed.execution_owner is None:
+                    handoffs.append((link.generation_id, followed.id))
             for address in addresses:
                 run = manager.active_run(
                     agent_id=address.agent_id,

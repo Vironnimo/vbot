@@ -249,14 +249,14 @@ async def test_once_job_arms_for_next_startup_and_completes(
     write_document = cron_module.write_json_document
     failed_write = False
 
-    def write(path: Path, payload: Any, schema: Any) -> None:
+    def write(path: Path, payload: Any, schema: Any, **kwargs: Any) -> None:
         nonlocal failed_write
         job = payload["jobs"][0]
         stage = "terminal" if job.get("last_outcome") else "run_references"
         if job.get("last_run_id") and stage == failed_save and not failed_write:
             failed_write = True
             raise OSError("Temporary disk error")
-        write_document(path, payload, schema)
+        write_document(path, payload, schema, **kwargs)
 
     monkeypatch.setattr(cron_module, "write_json_document", write)
     second.startup.activate()
@@ -696,10 +696,10 @@ async def test_once_job_retries_only_when_its_claim_was_not_admitted(
 
             write_document = cron_module.write_json_document
 
-            def fail_after_admission(path: Path, body: Any, schema: Any) -> str:
+            def fail_after_admission(path: Path, body: Any, schema: Any, **kwargs: Any) -> str:
                 if body["jobs"][0].get("last_run_id"):
                     raise OSError("Storage unavailable after Run admission")
-                return write_document(path, body, schema)
+                return write_document(path, body, schema, **kwargs)
 
             with monkeypatch.context() as crash:
                 crash.setattr(trigger, "trigger_run", admit_work)

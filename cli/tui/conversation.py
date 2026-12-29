@@ -92,7 +92,7 @@ class ConversationController:
                 raise
         agent = self.initial_agent
         if agent is None:
-            if self.initial_ssh is not None:
+            if self.initial_ssh is not None or self.initial_project is not None:
                 available = [entry for entry in self.roster if "@" not in entry[1]]
                 complete = self._agents_complete
             else:

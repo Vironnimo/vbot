@@ -1221,6 +1221,8 @@ export default Object.freeze({
   'settings.providers.custom.deleted': 'Custom Provider deleted.',
   'settings.providers.custom.deleteError':
     'Custom Provider could not be deleted.',
+  'settings.providers.custom.deleteConflict':
+    'This Custom Provider changed elsewhere. Review the current version before deleting it.',
   'settings.providers.custom.deleteTitle': 'Delete custom provider “{name}”?',
   'settings.providers.custom.deleteBody':
     'Its stored API keys are removed too. Model references to it stay but become unavailable.',

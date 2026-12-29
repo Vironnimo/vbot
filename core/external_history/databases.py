@@ -290,6 +290,7 @@ def _opencode_messages(
     )
 
     seen: set[str] = set()
+    matched_parts = 0
     for row in db.execute(
         f'SELECT {_columns(db, message_table)} FROM "{message_table}" '
         f"WHERE {_id_match('session_id')} ORDER BY {order}",
@@ -312,6 +313,8 @@ def _opencode_messages(
         for part in db.execute(part_query, keys):
             if not scoped or part["session_id"] is None:
                 unscoped = True
+            else:
+                matched_parts += 1
             raw_parts.append(_opencode_record(part))
         # A part without a Session key requires a globally unique Message id.
         if (
@@ -333,6 +336,16 @@ def _opencode_messages(
             yield data, raw
         else:
             yield {"info": data, "parts": parts}, raw
+
+    # A part explicitly owned by the selected Session can outlive its
+    # Message. Per-Message reads alone would silently omit that content.
+    if scoped:
+        (expected_parts,) = db.execute(
+            f'SELECT COUNT(*) FROM "{part_table}" WHERE {_id_match("session_id")}',
+            {"id": session_id},
+        ).fetchone()
+        if matched_parts != expected_parts:
+            raise _opencode_message_error()
 
 
 def _hermes_block(value: Any) -> bool:
@@ -398,7 +411,7 @@ def _hermes_display_rows(db: sqlite3.Connection, info: dict[str, Any]) -> list[d
         for row in db.execute(
             f"SELECT {_columns(db, 'messages')} FROM messages "
             f"WHERE {_id_match('session_id')} ORDER BY id",
-            {"id": info["id"]},
+            {"id": str(info["id"])},
         )
     ]
     visible = []

@@ -1,6 +1,9 @@
 <script>
   import { t } from '$lib/i18n.js';
-  import { CHANNEL_FORM_MODE_CREATE } from '$lib/settingsView.js';
+  import {
+    CHANNEL_FORM_MODE_CREATE,
+    CHANNEL_PLATFORMS,
+  } from '$lib/settingsView.js';
   import DisclosureRow from '../ui/DisclosureRow.svelte';
   import Banner from '../ui/Banner.svelte';
   import InfoHint from '../ui/InfoHint.svelte';
@@ -30,6 +33,7 @@
   } = $props();
   const uid = $props.id();
   let creating = $derived(channelFormMode === CHANNEL_FORM_MODE_CREATE);
+  let creatingBusy = $derived(creating && channelBusy);
   let manual = $state(false);
   let telegram = $derived(channelFormValues.platform === 'telegram');
   let email = $derived(channelFormValues.platform === 'email');
@@ -72,7 +76,7 @@
         value={channelFormValues.platform}
         options={channelPlatformOptions}
         ariaLabel={t('settings.channels.platform')}
-        disabled={channelBusy && creating}
+        disabled={creatingBusy}
         triggerClass="settings-view__dropdown"
         listClass="settings-view__thinking-list"
         onValueChange={(value) => setChannelFormField('platform', value)}
@@ -97,7 +101,7 @@
           ? t('settings.channels.agent.placeholder')
           : t('settings.channels.agent.none')}
         ariaLabel={t('settings.channels.agent')}
-        disabled={channelAgents.length === 0}
+        disabled={creatingBusy || channelAgents.length === 0}
         triggerClass="settings-view__dropdown"
         listClass="settings-view__thinking-list"
         onValueChange={(value) => setChannelFormField('agent_id', value)}
@@ -115,7 +119,7 @@
     grants={channelFormValues.telegram_grants}
     available={telegramGrantsAvailable}
     basis={telegramGrantsBasis}
-    disabled={channelBusy && creating}
+    disabled={creatingBusy}
     onChange={(grants) => setChannelFormField('telegram_grants', grants)}
   />
 {/snippet}
@@ -169,7 +173,7 @@
         id="channel-allowed-chat-ids-input"
         code
         value={channelFormValues.allowed_chat_ids}
-        disabled={channelBusy && creating}
+        disabled={creatingBusy}
         placeholder={email
           ? 'you@example.com'
           : t('settings.channels.allowed_chat_ids.placeholder')}
@@ -202,7 +206,7 @@
           checked={channelFormValues.mailbox_access}
           disabled={(!mailboxGrantAvailable &&
             !channelFormValues.mailbox_access) ||
-            (channelBusy && creating)}
+            creatingBusy}
           ariaLabel={t('settings.channels.email.mailbox_access')}
           aria-describedby={`${uid}-mailbox-access-description`}
           onChange={(next) => setChannelFormField('mailbox_access', next)}
@@ -224,7 +228,7 @@
         value={channelFormValues.dm_scope}
         options={channelDmScopeOptions}
         ariaLabel={t('settings.channels.dm_scope')}
-        disabled={channelBusy && creating}
+        disabled={creatingBusy}
         triggerClass="settings-view__dropdown"
         listClass="settings-view__thinking-list"
         onValueChange={(value) => setChannelFormField('dm_scope', value)}
@@ -244,6 +248,7 @@
           id="channel-server-url-input"
           code
           required
+          disabled={creatingBusy}
           placeholder="https://chat.example.org"
           value={channelFormValues.server_url}
           ariaLabel={t('settings.channels.server_url')}
@@ -278,6 +283,7 @@
           {#if field === 'email_folders'}
             <TextArea
               id={`channel-${field}-input`}
+              disabled={creatingBusy}
               code
               rows={3}
               spellcheck={false}
@@ -289,6 +295,7 @@
           {:else}
             <TextField
               id={`channel-${field}-input`}
+              disabled={creatingBusy}
               code
               required={field === 'email_address' || field.endsWith('_host')}
               inputmode={field.endsWith('_port') ? 'numeric' : undefined}
@@ -311,6 +318,7 @@
       <div class="s-row-control">
         <Dropdown
           id="channel-smtp-security-select"
+          disabled={creatingBusy}
           value={channelFormValues.smtp_security}
           options={channelSmtpSecurityOptions}
           ariaLabel={t('settings.channels.email.smtp_security')}
@@ -335,6 +343,7 @@
       <div class="s-row-control">
         <Toggle
           checked={channelFormValues.require_sender_authentication}
+          disabled={creatingBusy}
           ariaLabel={t('settings.channels.email.require_sender_authentication')}
           onChange={(next) =>
             setChannelFormField('require_sender_authentication', next)}
@@ -362,8 +371,8 @@
           id="channel-token-env-input"
           code
           value={channelFormValues.token_env_var}
-          required
-          disabled={channelBusy && creating}
+          required={CHANNEL_PLATFORMS.includes(channelFormValues.platform)}
+          disabled={creatingBusy}
           ariaLabel={t('settings.channels.token_env_var')}
           onInput={(next) => setChannelFormField('token_env_var', next)}
         />
@@ -384,6 +393,7 @@
           id="channel-app-token-env-input"
           code
           required
+          disabled={creatingBusy}
           value={channelFormValues.app_token_env_var}
           ariaLabel={t('settings.channels.app_token_env')}
           onInput={(next) => setChannelFormField('app_token_env_var', next)}
@@ -394,7 +404,7 @@
   <ChannelPlatformSettings
     schema={channelSettingsSchema}
     value={channelFormValues.settings ?? {}}
-    disabled={channelBusy && creating}
+    disabled={creatingBusy}
     onChange={(next) => setChannelFormField('settings', next)}
   />
 {/snippet}

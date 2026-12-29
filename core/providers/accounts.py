@@ -68,6 +68,7 @@ def derive_credential_key(base_key: str, account_id: str) -> str:
 def account_id_from_credential_key(base_key: str, env_key: str) -> str | None:
     """Return the account id encoded in *env_key*, or ``None`` when unrelated.
 
+    Compare the base key under the host's credential naming rules.
     The base key itself maps to the default account. ``BASE__<SUFFIX>``
     maps to the lowercased suffix when that suffix is a valid account id.
     A ``BASE__DEFAULT`` key maps to ``None`` — the default account's only
@@ -75,8 +76,12 @@ def account_id_from_credential_key(base_key: str, env_key: str) -> str | None:
     keep the mapping unambiguous.
     """
 
+    from core.secrets import credential_name_key
+
     if not base_key:
         return None
+    base_key = credential_name_key(base_key)
+    env_key = credential_name_key(env_key)
     if env_key == base_key:
         return DEFAULT_ACCOUNT_ID
 

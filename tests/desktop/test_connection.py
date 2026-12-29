@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -290,6 +291,17 @@ def test_a_launch_connect_waits_for_an_unreachable_server_and_connects_like_a_fi
     assert controller.active_target() == PI
     # One line when the wait starts and one when it ends, none per attempt.
     assert _connection_log_levels(caplog) == ["INFO", "INFO"]
+
+
+def test_a_failed_launch_worker_shows_the_probe_error_and_allows_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, window, _ = _controller(tmp_path, PROBE_SERVER_UNREACHABLE)
+    monkeypatch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("no worker")))
+    controller.launch_connect(*PI)
+    controller.close()
+    assert _waiting_state(window.loaded_html[-1]) is None
+    assert 'role="alert"' in window.loaded_html[-1]
 
 
 def test_a_launch_connect_shows_the_unreachable_error_once_the_wait_runs_out(
@@ -852,6 +864,18 @@ def test_a_sign_in_the_server_refuses_shows_why(
     assert rig.controller.active_server_url() is None
 
 
+def test_failed_pairing_worker_does_not_offer_an_unmonitored_code(
+    rig: SignInRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.controller.launch_connect(CLOUD_HOST, None)
+    monkeypatch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("no worker")))
+    prepared = rig.controller.start_pairing(CLOUD_HOST, 443)
+    assert prepared.status == "sign_in_failed"
+    assert prepared.pairing is None
+    assert not rig.controller.cancel_pairing()
+    rig.controller.close()
+
+
 def test_a_launch_connect_without_a_sign_in_offers_pairing_and_connects_once_approved(
     rig: SignInRig,
 ) -> None:
@@ -1002,7 +1026,9 @@ def test_a_cancelled_pairing_leaves_the_window_alone(rig: SignInRig, approved: b
     assert rig.window.loaded_urls == []
 
 
-@pytest.mark.parametrize("recovery", ["current", "new_connect", "during_connect", "closed"])
+@pytest.mark.parametrize(
+    "recovery", ["current", "retry", "new_connect", "during_connect", "closed"]
+)
 def test_a_lost_sign_in_offers_pairing_in_the_window_once(
     rig: SignInRig, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, recovery: str
 ) -> None:
@@ -1038,6 +1064,11 @@ def test_a_lost_sign_in_offers_pairing_in_the_window_once(
                 rig.probe = probe_during_refusal
                 assert rig.controller.prepare_connect(*NAS).status == PROBE_WEBUI_AVAILABLE
             else:
+                if recovery == "retry":
+                    with monkeypatch.context() as patch:
+                        patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError()))
+                        refuse_sign_in()
+                    assert not entered.is_set()
                 refuse_sign_in()
                 assert entered.wait(5)
             if recovery == "new_connect":
@@ -1054,7 +1085,7 @@ def test_a_lost_sign_in_offers_pairing_in_the_window_once(
         rig.access.rejected(CLOUD.url, None)
     rig.controller.close()
 
-    if recovery == "current":
+    if recovery in {"current", "retry"}:
         [page] = rig.window.loaded_html
         assert CLOUD_OFFER in page
     else:

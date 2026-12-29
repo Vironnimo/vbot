@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections import deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from core.utils.ids import new_id
@@ -40,6 +40,7 @@ class ExecutionScope:
     catalog_revision: int = 0
     handlers: dict[str, ExecutionHandler] = field(default_factory=dict)
     ready: set[str] = field(default_factory=set)
+    revoked: set[str] = field(default_factory=set)
     declarations: dict[str, NativeCapability] = field(default_factory=dict)
     retiring: dict[str, tuple[ExecutionHandler, NativeCapability]] = field(default_factory=dict)
     retirement_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
@@ -55,6 +56,7 @@ class ExecutionScope:
         declarations: dict[str, NativeCapability],
         enabled: set[str],
         *,
+        revoked: set[str],
         voice: VoiceController | None,
         emit_event: Callable[[ExecutionScope, str, NativeCapability, str, dict[str, Any]], None],
         retirement_timeout: float,
@@ -64,7 +66,8 @@ class ExecutionScope:
         retired = {
             name
             for name in self.handlers
-            if name not in enabled
+            if name in revoked
+            or name not in enabled
             or self.declarations[name].identity != declarations[name].identity
         }
         self._start_retirements(retired)
@@ -92,7 +95,9 @@ class ExecutionScope:
             try:
                 handler = self.handlers.get(capability)
                 if handler is None:
-                    declaration = declarations[capability]
+                    # The event sink is fenced by object identity. A retry can
+                    # create a new handler from the very same catalog entry.
+                    declaration = replace(declarations[capability])
 
                     def emit(
                         event: str,

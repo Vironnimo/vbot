@@ -236,7 +236,7 @@ async def test_operator_controls_same_live_session_and_changed_callbacks(
     killed = await manager.kill_for_operator(terminal_id)
     assert killed["state"] == "exited"
     assert manager.list_for_operator()[0]["state"] == "exited"
-    forgotten = manager.forget_for_operator(terminal_id)
+    forgotten = await manager.forget_for_operator(terminal_id)
     assert forgotten["state"] == "exited"
     assert manager.list_for_operator() == []
     assert changed.count(terminal_id) >= 5
@@ -532,6 +532,8 @@ async def test_finished_operator_history_expires_with_a_catalog_change(tmp_path:
         changed: list[str] = []
         manager.add_changed_callback(changed.append)
         started = await spawn(manager, tmp_path)
+        group_id = (await manager.create_group_for_operator("Work"))["group_id"]
+        await manager.move_for_operator(started.terminal_id, group_id)
         await manager.kill_for_operator(started.terminal_id)
         changed.clear()
 
@@ -541,6 +543,7 @@ async def test_finished_operator_history_expires_with_a_catalog_change(tmp_path:
 
         await eventually(expired)
         assert changed == [started.terminal_id]
+        assert manager.list_groups_for_operator()[0]["order"] == []
     finally:
         await manager.aclose()
 
@@ -753,7 +756,7 @@ async def test_call_names_are_unique_first_names_that_avoid_agent_names(tmp_path
         await manager.kill_for_operator(first)
         # A finished Terminal keeps its name until it is forgotten.
         third = await _spawn_manual(manager, tmp_path)
-        manager.forget_for_operator(first)
+        await manager.forget_for_operator(first)
         fourth = await _spawn_manual(manager, tmp_path)
         names = {item["terminal_id"]: item["call_name"] for item in manager.list_for_operator()}
         assert (names[third], names[fourth]) == ("David", "Ben")
@@ -779,11 +782,20 @@ async def test_a_pin_moves_a_terminal_to_another_view_until_it_is_lifted(
             True,
         )
         assert manager.list_groups_for_operator()[0]["order"] == [terminal_id]
-        other = "session:project-a/agent-b/other"
+        other = "session:project-a/agent-a/other"
+        existing = await _spawn_agent(manager, tmp_path, "other")
         assert (await manager.move_for_operator(terminal_id, other))["group_id"] == other
+        assert [item["terminal_id"] for item in manager.list_for_operator()] == [
+            existing,
+            terminal_id,
+        ]
+        orders = {group["group_id"]: group["order"] for group in manager.list_groups_for_operator()}
+        assert orders == {other: [existing, terminal_id], group_id: []}
 
         lifted = await manager.move_for_operator(terminal_id, None)
         assert (lifted["group_id"], lifted["pinned"]) == (home, False)
+        orders = {group["group_id"]: group["order"] for group in manager.list_groups_for_operator()}
+        assert orders[other] == [existing]
         with pytest.raises(TerminalNotFoundError):
             await manager.move_for_operator(terminal_id, "grp_missing")
         with pytest.raises(TerminalNotFoundError):
@@ -793,7 +805,10 @@ async def test_a_pin_moves_a_terminal_to_another_view_until_it_is_lifted(
 
 
 @pytest.mark.asyncio
-async def test_group_order_is_persisted_and_new_terminals_append(tmp_path: Path) -> None:
+@pytest.mark.parametrize("remove", ["unpin", "forget"])
+async def test_group_order_is_persisted_and_new_terminals_append(
+    tmp_path: Path, remove: str
+) -> None:
     groups_path = tmp_path / "terminals" / "groups.json"
     manager = _manager(groups_path=groups_path, data_dir=tmp_path)
     manager.start()
@@ -811,13 +826,19 @@ async def test_group_order_is_persisted_and_new_terminals_append(tmp_path: Path)
 
         with pytest.raises(TerminalManagerError, match="do not belong"):
             await manager.set_group_order_for_operator(group_id, ["other-terminal"])
+        if remove == "unpin":
+            await manager.move_for_operator(third, None)
+        else:
+            await manager.kill_for_operator(third)
+            await manager.forget_for_operator(third)
+        assert manager.list_groups_for_operator()[0]["order"] == [second, first]
     finally:
         await manager.aclose()
 
     reloaded = TerminalManager(
         groups_path=groups_path, data_dir=tmp_path, sweep_interval_seconds=3600
     )
-    assert reloaded.list_groups_for_operator()[0]["order"] == [second, first, third]
+    assert reloaded.list_groups_for_operator()[0]["order"] == [second, first]
 
 
 @pytest.mark.asyncio

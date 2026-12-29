@@ -435,7 +435,7 @@ def test_scoped_skill_registries_stay_cached_until_their_sources_are_invalidated
 
 
 def test_global_skill_sources_follow_the_documented_precedence(
-    config: Config, tmp_path: Path
+    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Global precedence: <data_dir>/skills > skill_directories > Extension Skills,
     # and every global source outranks a same-named bundled Skill.
@@ -453,10 +453,19 @@ def test_global_skill_sources_follow_the_documented_precedence(
     write_skill(data_dir / "skills", "mine", "My own global skill.")
     # A disabled Extension is never imported, so its bundled Skill stays out.
     write_extension_with_skill(data_dir, "ext-off", "off-skill", "From a disabled extension.")
+    configured_folder = f"  {extra}  "
+    original_expand = Path.expanduser
+
+    def expand(path: Path) -> Path:
+        if path == Path("~/offline"):
+            raise RuntimeError("Home unavailable")
+        return original_expand(path)
+
+    monkeypatch.setattr(Path, "expanduser", expand)
     write_settings(
         data_dir,
         {
-            "skill_directories": [str(direct_package), str(extra)],
+            "skill_directories": ["  ~/offline  ", str(direct_package), configured_folder],
             "extensions": {"disabled": ["ext-off"]},
         },
     )
@@ -510,6 +519,10 @@ def test_global_skill_sources_follow_the_documented_precedence(
             )
         runtime.reload_skills()
         assert runtime.skills.get("weather").description == "From skill_directories."
+        assert (
+            SkillPackageRef("folder", "shared", configured_folder)
+            in runtime.skill_policy.load().disabled_packages
+        )
         assert runtime.skills.get("shared").description == "Ext."
         assert runtime.skills.get("pdf").origin == "bundled"
 

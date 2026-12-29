@@ -158,7 +158,7 @@ class VectorRecallBackend(CanonicalSessionRecallBackend):
             hits=await self.sessions.run_async(highlight_literal_hits, page.hits, request),
             snapshot_id=snapshot_id,
             degraded=True,
-            degradation_reason=LITERAL_ONLY_REASON,
+            degradation_reason=None if page.degraded else LITERAL_ONLY_REASON,
         )
 
     async def prepare_search(
@@ -280,6 +280,8 @@ class VectorRecallBackend(CanonicalSessionRecallBackend):
             recover=False,
         )
         snapshot_id = f"{prepared.snapshot_id}.{result.generation}.{result.pending}"
+        if result.missing_snapshot:
+            snapshot_id += f".{result.missing_snapshot}"
         self._check_snapshot(request, snapshot_id)
         if result.pending and self._on_waiting is not None:
             self._on_waiting()
@@ -317,8 +319,10 @@ class VectorRecallBackend(CanonicalSessionRecallBackend):
                 len(ranked) > offset + len(page_hits) or (result.truncated and bool(page_hits))
             ),
             total_candidate_sessions=len(candidates.creation_orders),
-            degraded=result.pending > 0,
-            degradation_reason=SEMANTIC_PARTIAL_REASON if result.pending > 0 else None,
+            degraded=bool(result.pending or result.missing_snapshot),
+            degradation_reason=(
+                SEMANTIC_PARTIAL_REASON if result.pending and not result.missing_snapshot else None
+            ),
         )
 
     async def _semantic_operation[T](

@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, override
+from unittest.mock import Mock
 
 import psutil  # type: ignore[import-untyped]
 import pytest
@@ -261,7 +262,7 @@ def harnesses(tmp_path: Path) -> Iterator[Callable[..., Harness]]:
 
 
 def test_a_newer_active_version_makes_the_desktop_pending(
-    harnesses: Callable[..., Harness],
+    harnesses: Callable[..., Harness], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     harness = harnesses()
 
@@ -272,7 +273,13 @@ def test_a_newer_active_version_makes_the_desktop_pending(
     assert raised.value.error_code == "no_update_pending"
 
     harness.activate("v2")
-    harness.restart.check()
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError()))
+        harness.restart.start()
+    requested = threading.Event()
+    harness.page.then = requested.set
+    harness.restart.start()
+    assert requested.wait(2)
 
     assert harness.restart.status()["pending"] is True
     assert harness.page.updates == [{"pending": True, "restarting": False, "failed": False}]
@@ -355,14 +362,23 @@ class ExpiringProcess(FakeProcess):
         return None
 
 
-@pytest.mark.parametrize("failure", ["exit-code", "timeout", "close-window"])
+@pytest.mark.parametrize("failure", ["thread-start", "exit-code", "timeout", "close-window"])
 def test_a_failed_handoff_keeps_the_window_and_retries_after_a_growing_delay(
-    harnesses: Callable[..., Harness], failure: str
+    harnesses: Callable[..., Harness], failure: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     harness = harnesses(close_error=failure == "close-window", page=FakePage(deferred=True))
     harness.activate("v2")
     harness.restart.check()
-    if failure == "exit-code":
+    if failure == "thread-start":
+        original_start = threading.Thread.start
+
+        def start(thread: threading.Thread) -> None:
+            if thread.name == "vbot-desktop-handoff":
+                raise RuntimeError("worker unavailable")
+            original_start(thread)
+
+        monkeypatch.setattr(threading.Thread, "start", start)
+    elif failure == "exit-code":
         harness.process = FakeProcess(1)
     elif failure == "timeout":
         harness.process = ExpiringProcess(harness)
@@ -377,7 +393,10 @@ def test_a_failed_handoff_keeps_the_window_and_retries_after_a_growing_delay(
             assert request is not None and harness.restart.accept_handoff(request["nonce"])
         harness.wait_for_status(restarting=False, failed=True)
 
-        assert harness.process.releases[-1] is False
+        if failure == "thread-start":
+            assert not harness.spawned
+        else:
+            assert harness.process.releases[-1] is False
         assert harness.released_fence.is_set()
         assert not harness.closed.is_set()
         assert not (harness.config / restart.RESTART_REQUEST_FILE_NAME).exists()

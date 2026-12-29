@@ -443,10 +443,13 @@ class DesktopRestart:
         with self._lock:
             if self._thread is not None or self._stop.is_set():
                 return
-            self._thread = threading.Thread(
-                target=self._watch, name="vbot-desktop-restart", daemon=True
-            )
-            self._thread.start()
+            thread = threading.Thread(target=self._watch, name="vbot-desktop-restart", daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:
+                logger.exception("Desktop update watcher could not start")
+                return
+            self._thread = thread
 
     def window_closing(self) -> bool:
         """Called on the GUI thread once the window has accepted a close."""
@@ -619,15 +622,19 @@ class DesktopRestart:
             self._restarting, self._failed = True, False
             self._nonce = secrets.token_hex(16)
             nonce = self._nonce
+            attempted_version = self._active_version
             self._handoff.clear()
             status = self._status_locked()
         self._page.publish_update(status)
-        threading.Thread(
-            target=self._hand_over,
-            args=(nonce, reason),
-            name="vbot-desktop-handoff",
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=self._hand_over,
+                args=(nonce, reason),
+                name="vbot-desktop-handoff",
+                daemon=True,
+            ).start()
+        except RuntimeError as exc:
+            self._fail(nonce, attempted_version, "the handoff worker could not start", error=exc)
 
     def _hand_over(self, nonce: str, reason: str) -> None:
         request = RestartRequest(

@@ -204,8 +204,10 @@ class EchoStagePool:
         with self._condition:
             if self._idle is not None or self._creating or self._unavailable:
                 return
+            # The factory publishes under this same condition. A failed start
+            # must leave the next listener free to try again.
+            threading.Thread(target=self._create, name="vbot-echo-init", daemon=True).start()
             self._creating = True
-        threading.Thread(target=self._create, name="vbot-echo-init", daemon=True).start()
 
     def acquire(self, timeout: float = 0.0) -> EchoStage | None:
         """Lend a closed stage, waiting up to ``timeout`` seconds for one being created.
@@ -498,7 +500,11 @@ class AudioCapture:
         if self._thread is not None:
             return
         self._thread = threading.Thread(target=self._run, name="vbot-mic-capture", daemon=True)
-        self._thread.start()
+        try:
+            self._thread.start()
+        except RuntimeError:
+            self._thread = None
+            raise
 
     def join(self, timeout: float) -> bool:
         """Wait for the capture thread after ``stop_event``; ``True`` once it ended."""

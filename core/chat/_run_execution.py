@@ -486,9 +486,9 @@ class RunExecution:
             finally:
                 # Deferred notes left by a failed input append still persist, and
                 # an unrecorded Skill note carries its seen-Skill change along.
-                await session.append_many_async(
-                    session.take_deferred_notes(), seen_skills=record_seen_skills
-                )
+                remaining_notes = session.take_deferred_notes()
+                if remaining_notes or record_seen_skills is not None:
+                    await session.append_many_async(remaining_notes, seen_skills=record_seen_skills)
             ordinary_chat = (
                 request.temporary_binding is None
                 and request.temporary_parent_binding is None

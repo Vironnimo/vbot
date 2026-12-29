@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import logging
+import weakref
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -331,6 +334,54 @@ async def test_observers_coalesce_scope_and_release_before_late_delivery(tmp_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retire_before", ["observer", "on_error"])
+async def test_observer_rechecks_registration_when_its_callback_starts(
+    monkeypatch: pytest.MonkeyPatch, retire_before: str
+) -> None:
+    catalog = ExtensionServiceCatalog()
+    identity = ExtensionRegistrationIdentity("fixture", "one")
+    current = True
+    calls: list[str] = []
+
+    def require_current() -> None:
+        if not current:
+            raise ValueError("retired")
+
+    async def observer(_event: dict[str, Any]) -> None:
+        calls.append("observer")
+        raise RuntimeError("test failure")
+
+    async def on_error(_diagnostic: dict[str, Any]) -> None:
+        calls.append("on_error")
+
+    async def wait(tasks: set[asyncio.Task[Any]], *, timeout: float) -> Any:
+        nonlocal current
+        # The callback task is queued, but its handler has not started.
+        if retire_before == "observer" or calls:
+            current = False
+        return await asyncio.wait(tasks, timeout=timeout)
+
+    monkeypatch.setattr(extension_callbacks, "_wait", wait)
+    subscription = catalog.for_owner(identity, require_current).subscribe(
+        ["runs"], observer, on_error=on_error
+    )
+    try:
+        catalog.publish("runs")
+        await asyncio.sleep(0)  # Start the observer's drain task.
+        await asyncio.gather(
+            *(
+                task
+                for task in asyncio.all_tasks()
+                if task.get_name() == "extension-observer:fixture"
+            )
+        )
+        assert calls == ([] if retire_before == "observer" else ["observer"])
+        assert subscription.status["state"] == "closed"
+    finally:
+        catalog.close()
+
+
+@pytest.mark.asyncio
 async def test_observer_failure_is_observable_and_recovers_without_blocking_other_owners() -> None:
     previous_tasks = asyncio.all_tasks()
     catalog = ExtensionServiceCatalog()
@@ -341,10 +392,12 @@ async def test_observer_failure_is_observable_and_recovers_without_blocking_othe
     one = ExtensionRegistrationIdentity("one", "one")
     two = ExtensionRegistrationIdentity("two", "one")
 
-    async def sometimes_failed(_event: dict[str, Any]) -> None:
+    async def sometimes_failed(event: dict[str, Any]) -> None:
         nonlocal calls
         calls += 1
         if calls <= 2:
+            # The callback's mutable input cannot rewrite delivery diagnostics.
+            event.update(kind="modified", revision=-1)
             raise RuntimeError("private-error-value")
 
     async def on_error(diagnostic: dict[str, Any]) -> None:
@@ -483,7 +536,10 @@ async def test_timeout_retains_latest_invalidation_until_callback_settles(
 
 
 @pytest.mark.asyncio
-async def test_observer_can_retire_its_own_registration_without_cancelling_its_outcome() -> None:
+@pytest.mark.parametrize("fail_after_release", [False, True])
+async def test_observer_can_retire_its_own_registration_without_cancelling_its_outcome(
+    caplog: pytest.LogCaptureFixture, fail_after_release: bool
+) -> None:
     catalog = ExtensionServiceCatalog()
     identity = ExtensionRegistrationIdentity("self-retiring", "one")
     finished = asyncio.Event()
@@ -493,10 +549,25 @@ async def test_observer_can_retire_its_own_registration_without_cancelling_its_o
         await catalog.release_owner(identity)
         received.append(event)
         finished.set()
+        if fail_after_release:
+            raise RuntimeError("failed after releasing the owner")
 
+    callback = weakref.ref(retire)
     catalog.for_owner(identity, lambda: None).subscribe(["sessions"], retire)
-    catalog.publish("sessions")
-    await finished.wait()
+    del retire
+    # Keep the test logger from retaining the failed callback's traceback.
+    with caplog.at_level(logging.CRITICAL, logger="vbot.extensions.services"):
+        catalog.publish("sessions")
+        await finished.wait()
+        await asyncio.gather(
+            *(
+                task
+                for task in asyncio.all_tasks()
+                if task.get_name() == "extension-observer:self-retiring"
+            )
+        )
     catalog.publish("sessions")
     assert received == [{"kind": "sessions", "revision": 1}]
+    gc.collect()
+    assert callback() is None
     catalog.close()

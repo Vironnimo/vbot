@@ -7,7 +7,7 @@ import threading
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from functools import wraps
-from typing import Any
+from typing import Any, override
 
 import pytest
 
@@ -96,6 +96,7 @@ _OPENROUTER_CAP_WINDOW = UsageWindow(
     unit="USD",
 )
 _OPENROUTER_CREDITS = UsageCredits(enabled=True, balance=37.5, unit="USD")
+_OPENROUTER_HEADERS = {"Authorization": "Bearer or-secret", "X-OpenRouter-Title": "vBot"}
 
 
 @pytest.mark.parametrize(
@@ -240,8 +241,8 @@ _OPENROUTER_CREDITS = UsageCredits(enabled=True, balance=37.5, unit="USD")
         pytest.param(
             "openrouter",
             [
-                ("https://openrouter.ai/api/v1/credits", {"Authorization": "Bearer or-secret"}),
-                ("https://openrouter.ai/api/v1/key", {"Authorization": "Bearer or-secret"}),
+                ("https://openrouter.ai/api/v1/credits", _OPENROUTER_HEADERS),
+                ("https://openrouter.ai/api/v1/key", _OPENROUTER_HEADERS),
             ],
             ProviderUsageSnapshot(
                 connection="openrouter:api-key",
@@ -699,6 +700,18 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
             {"error": "HTTP 500"},
             id="openrouter-credits-failure",
         ),
+        pytest.param(
+            "openrouter",
+            FakeResponse(payload={"data": {"total_credits": 1e308, "total_usage": -1e308}}),
+            _UNSUPPORTED_SHAPE,
+            id="openrouter-unrepresentable-balance",
+        ),
+        pytest.param(
+            "openrouter",
+            FakeResponse(307, OPENROUTER_CREDITS_BODY),
+            {"error": "HTTP 307"},
+            id="openrouter-redirect-is-not-a-balance",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -936,6 +949,21 @@ async def test_report_caches_each_snapshot_until_its_ttl(
 
     assert cached.to_dict()["providers"] == first_snapshot
     assert len(transport.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_openrouter_keeps_the_balance_when_the_optional_key_probe_times_out() -> None:
+    class KeyTimeout(FakeTransport):
+        @override
+        async def get(
+            self, url: str, *, headers: Any, timeout: float, params: Any = None
+        ) -> FakeResponse:
+            if url.endswith("/key"):
+                raise TimeoutError
+            return await super().get(url, headers=headers, timeout=timeout, params=params)
+
+    [snapshot] = (await _report(KeyTimeout(USAGE_RESPONSES), "openrouter")).providers
+    assert snapshot.credits == _OPENROUTER_CREDITS and not snapshot.windows and not snapshot.error
 
 
 @pytest.mark.parametrize("status", [429, 503])

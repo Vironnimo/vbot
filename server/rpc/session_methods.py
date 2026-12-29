@@ -120,16 +120,19 @@ async def _set_session_agent_overrides(state: Any, params: JsonObject) -> JsonOb
         if "expected_generation_id" in params
         else None
     )
-    if remember and (expected_model is not None or expected_generation_id is not None):
+    if remember and expected_model is not None:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST,
-            "expected_model and expected_generation_id require a Session-only change.",
+            "expected_model requires a Session-only change.",
         )
     await require_user_managed_session(state, address)
     try:
         if remember:
             overrides = await state.runtime.chat_sessions.run_async(
-                state.runtime.agent_resolver.remember_session_settings, address, changes
+                state.runtime.agent_resolver.remember_session_settings,
+                address,
+                changes,
+                expected_generation_id=expected_generation_id,
             )
         else:
             overrides = await state.runtime.agent_resolver.update_session_overrides_async(

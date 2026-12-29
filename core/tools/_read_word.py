@@ -229,9 +229,17 @@ class PageReference:
     conditional: bool
 
 
-def page_references(root: Element, settings: Element | None) -> Iterator[PageReference]:
+def document_body(root: Element) -> Element | None:
+    """Select the body in the same Word namespace the paragraph reader uses."""
+    for namespace in (_STRICT, _TRANSITIONAL):
+        if root.tag == namespace + "document":
+            return root.find(namespace + "body")
+    return None
+
+
+def page_references(body: Element, settings: Element | None) -> Iterator[PageReference]:
     """Resolve section inheritance before deciding which variants are enabled."""
-    w = _STRICT if root.tag.startswith(_STRICT) else _TRANSITIONAL
+    w = _STRICT if body.tag.startswith(_STRICT) else _TRANSITIONAL
 
     def enabled(owner: Element | None, name: str) -> bool:
         flag = owner.find(w + name) if owner is not None else None
@@ -244,10 +252,10 @@ def page_references(root: Element, settings: Element | None) -> Iterator[PageRef
     # Do not follow the old properties under sectPrChange or pPrChange.
     sections = [
         section
-        for p in _current_paragraphs(root, w)
+        for p in _current_paragraphs(body, w)
         if (section := p.find(f"{w}pPr/{w}sectPr")) is not None
     ]
-    sections.extend(root.findall(f"{w}body/{w}sectPr"))
+    sections.extend(body.findall(w + "sectPr"))
     for index, section in enumerate(sections, 1):
         first = enabled(section, "titlePg")
         for node in section:

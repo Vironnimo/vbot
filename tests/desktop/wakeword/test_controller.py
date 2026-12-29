@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, override
+from unittest.mock import Mock
 
 import httpx
 import numpy as np
@@ -1224,12 +1225,13 @@ def test_an_active_phrase_whose_model_is_gone_can_still_be_removed(
     assert [phrase["model_id"] for phrase in status["phrases"]] == [OKAY]
 
 
-@pytest.mark.parametrize("checking", [False, True], ids=["ready", "check-in-flight"])
+@pytest.mark.parametrize("readiness", ["ready", "check-in-flight", "worker-start-failed"])
 def test_a_routing_change_applies_without_reopening_the_microphone(
     voice_rig: Callable[..., Rig],
     monkeypatch: pytest.MonkeyPatch,
-    checking: bool,
+    readiness: str,
 ) -> None:
+    checking = readiness == "check-in-flight"
     entered = threading.Event()
     release = threading.Event()
     calls: list[None] = []
@@ -1244,22 +1246,30 @@ def test_a_routing_change_applies_without_reopening_the_microphone(
 
     if checking:
         monkeypatch.setattr(VoiceServerClient, "speech_readiness", check)
+    before = set(threading.enumerate())
     rig = voice_rig()
     try:
         if checking:
             wait_until(entered.is_set)
         else:
             rig.wait_ready()
-        status = rig.voice.update_config({"default_session_behavior": "new"})
+        with monkeypatch.context() as patch:
+            if readiness == "worker-start-failed":
+                wait_until(lambda: "vbot-voice-readiness" not in _voice_threads(before))
+                patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError()))
+            status = rig.voice.update_config({"default_session_behavior": "new"})
     finally:
         release.set()
     if checking:
         wait_until(lambda: len(calls) >= 2, message="routing did not repeat the in-flight check")
+    if readiness == "worker-start-failed":
+        assert status["phrases"][0]["problem"] == "speech_to_text_readiness_failed"
     rig.wait_ready()
     rig.say_command()
     sent = rig.sink.wait_for_event("sent")
 
     assert status["default_session_behavior"] == "new"
+    assert rig.voice.status()["phrases"][0]["problem"] is None
     # The command goes out for a new Session, which the server creates with it.
     assert "new_session" in rig.server.sent[-1]
     assert sent["session_id"] == "s-new"
@@ -1363,20 +1373,43 @@ def test_microphone_loss_and_recovery_are_announced(voice_rig: Callable[..., Rig
     rig.sink.wait_for_event("sent")
 
 
-def test_an_engine_that_cannot_start_is_an_error_until_a_retry(
-    voice_rig: Callable[..., Rig],
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "engine",
+        "vbot-voice-start",
+        "vbot-echo-init",
+        "vbot-mic-capture",
+        "vbot-voice-detection",
+        "vbot-voice-readiness",
+    ],
+)
+def test_a_listener_that_cannot_start_is_an_error_until_a_retry(
+    voice_rig: Callable[..., Rig], monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    rig = voice_rig(start=False)
-    rig.fail_engine_start = True
-    rig.voice.start()
+    echo = failure == "vbot-echo-init"
+    rig = voice_rig(start=False, settings={"echo_cancellation": echo}, echo_factory=FakeEchoStage)
+    rig.fail_engine_start = failure == "engine"
+    code = "engine_start_failed" if rig.fail_engine_start else "pipeline_failed"
+    original_start = threading.Thread.start
 
-    rig.wait_state("error", "engine_start_failed")
-    error = rig.sink.wait_for_event("error")
+    def start(thread: threading.Thread) -> None:
+        if thread.name == failure:
+            raise RuntimeError("worker unavailable")
+        original_start(thread)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", start)
+        rig.voice.start()
+        rig.wait_state("error", code)
+        error = rig.sink.wait_for_event("error")
     rig.fail_engine_start = False
     rig.voice.retry()
 
-    rig.wait_state("listening")
-    assert error["error_code"] == "engine_start_failed"
+    status = rig.wait_state("listening")
+    if echo:
+        assert status["echo_cancellation"]["state"] == "active"
+    assert error["error_code"] == code
 
 
 def test_retry_refreshes_the_devices_while_no_microphone_stream_is_open(

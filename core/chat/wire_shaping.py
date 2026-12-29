@@ -439,7 +439,7 @@ def _history_request_parts(
     """
     pending_notes: list[ChatMessage] = []
     deferred_until_after_tools: list[ChatMessage] = []
-    # The Run's latest Assistant or Tool entry; Runs of a Session never overlap.
+    # A delivered Steer can reopen a Run after an otherwise final answer.
     run_last_turn: ChatMessage | None = None
     run_error_sent = False
 
@@ -463,7 +463,7 @@ def _history_request_parts(
             run_error_sent = False
             continue
 
-        if message.role in {"assistant", "tool"}:
+        if message.role in {"user", "assistant", "tool"}:
             run_last_turn = message
 
         if message.role == "agent_takeover":

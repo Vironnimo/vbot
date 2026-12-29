@@ -262,13 +262,21 @@ class NetworkChannelAdapter(ChannelAdapter):
         """Return the event metadata or a new record completed by the platform."""
         return file
 
+    @staticmethod
+    def valid_file_size(size: object) -> bool:
+        return size is None or (type(size) is int and size >= 0)
+
     async def download(self, file: dict[str, Any]) -> bytes:
         raise NotImplementedError
 
-    async def read_download(self, url: str, headers: dict[str, str]) -> bytes:
-        return await retry_async(self._stream_download, url, headers)
+    async def read_download(
+        self, url: str, headers: dict[str, str], file_size: int | None
+    ) -> bytes:
+        return await retry_async(self._stream_download, url, headers, file_size)
 
-    async def _stream_download(self, url: str, headers: dict[str, str]) -> bytes:
+    async def _stream_download(
+        self, url: str, headers: dict[str, str], file_size: int | None
+    ) -> bytes:
         if self._attachment_store is None:
             raise ChannelError("Attachment storage is unavailable")
         try:
@@ -279,6 +287,9 @@ class NetworkChannelAdapter(ChannelAdapter):
                 async for chunk in response.aiter_bytes():
                     self._attachment_store.ensure_within_limit(chunks.tell() + len(chunk))
                     chunks.write(chunk)
+                # The platform advertises decoded file bytes, even on a 200 response.
+                if file_size is not None and chunks.tell() < file_size:
+                    raise self.invalid_response(write=False)
                 if expected is not None:
                     # A range counts encoded bytes, before httpx decompresses them.
                     received = response.num_bytes_downloaded or chunks.tell()

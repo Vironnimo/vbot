@@ -674,16 +674,22 @@ async def test_a_command_that_ended_before_moving_to_the_background_delivers_not
 
 
 @pytest.mark.asyncio
-async def test_scope_close_withdraws_results_not_yet_handed_over(harness: Harness) -> None:
-    running_id, _running = await harness.launch()
-    ended_id, ended = await harness.launch()
+@pytest.mark.parametrize("execution_owner", [None, GROUP], ids=["session", "execution_group"])
+async def test_scope_close_withdraws_results_not_yet_handed_over(
+    harness: Harness, execution_owner: RunExecutionOwner | None
+) -> None:
+    running_id, _running = await harness.launch(execution_owner=execution_owner)
+    ended_id, ended = await harness.launch(execution_owner=execution_owner)
     for command_id in (running_id, ended_id):
         harness.manager.to_background(command_id, deliver=True)
     ended.exit(0)
     await harness.finish(ended_id)
     assert len(harness.sink.submissions) == 1
 
-    assert await harness.manager.close_scope(OWNER) == 1
+    if execution_owner is None:
+        assert await harness.manager.close_scope(OWNER) == 1
+    else:
+        await harness.manager.close_execution_group(GROUP.extension, GROUP.group_id, GROUP.epoch)
 
     assert harness.manager.report(running_id).stop_reason == "scope"
     assert len(harness.sink.submissions) == 1

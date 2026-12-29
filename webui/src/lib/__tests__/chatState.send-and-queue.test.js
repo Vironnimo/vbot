@@ -1150,6 +1150,44 @@ describe('Queue', () => {
     expect(runStream.attachRunStream).not.toHaveBeenCalled();
   });
 
+  it.each(['steerQueued', 'removeQueued', 'updateQueued'])(
+    'ignores an old %s refusal during a replacement Session Steer',
+    async (operation) => {
+      const old = deferred();
+      const current = deferred();
+      const change = vi
+        .fn()
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(current.promise);
+      const { chatState, controller, listQueue } = setupController({
+        operationOverrides: {
+          steerQueueItem: change,
+          updateQueueItem: change,
+          removeFromQueue: change,
+        },
+      });
+      const session = ensureSessionState(chatState, 'alpha', 'one');
+      loadHistory(session, [], { items: [], generation: 'old' });
+      startRun(session, { run_id: 'early' });
+      session.queue = [{ id: 'old', content: 'First', steerable: true }];
+      const pending = controller[operation](session, 'old', 'Edited');
+      const message = { id: 'fresh', role: 'user', content: 'New turn' };
+      loadHistory(session, [message], { items: [], generation: 'new' });
+      startRun(session, { run_id: 'later' });
+      session.queue = [{ id: 'new', content: 'Second', steerable: true }];
+      const steering = controller.steerQueued(session, 'new');
+      expect(session.steeringRequests).toEqual(['new']);
+      old.reject(new Error('old-error'));
+      expect(await pending).toBe(false);
+      expect(session.actionError).toBe('');
+      expect(listQueue).not.toHaveBeenCalled();
+      expect(session.steeringRequests).toEqual(['new']);
+      expect(session.messages).toEqual([message]);
+      current.resolve({});
+      expect(await steering).toBe(true);
+    },
+  );
+
   it('applies each connection snapshot object only once', () => {
     const { controller, runStream } = setupController();
     const snapshot = { active_runs: [] };

@@ -25,6 +25,7 @@ from core.settings.normalizers import extra_extension_directories, normalize_deb
 from core.settings.settings import effective_timezone_name
 from core.skills._global_scanning import PreparedGlobalSkills
 from core.tools import register_skill_manage_tool, register_skill_tool
+from core.utils.errors import ConfigError
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool, SharedRefresh, settle_before_cancelling
 
@@ -49,7 +50,8 @@ class SettingsChangeEffects:
     Skill inventory may differ. ``agents_changed``: the shared Agent defaults
     (``defaults.agent``, the default Permission Rules included) changed, so
     every Agent's effective configuration may differ. ``model_favorites_changed``:
-    the favorite Models changed, so open Model pickers may differ. The error
+    the favorite Models changed, so open Model pickers may differ.
+    ``setup_changed``: saved Agent defaults changed shared first-setup progress. The error
     carries the first failed live effect so the caller can report it after
     publishing the successful invalidations.
     """
@@ -58,6 +60,7 @@ class SettingsChangeEffects:
     skills_changed: bool = False
     agents_changed: bool = False
     model_favorites_changed: bool = False
+    setup_changed: bool = False
     error: Exception | None = None
 
 
@@ -264,10 +267,18 @@ async def apply_settings_change(
         # Provider traffic capture is a privacy-relevant mode an operator must see.
         _LOGGER.info("Debug Mode %s", "enabled" if debug_enabled else "disabled")
 
+    setup_changed = False
+
+    async def observe_defaults() -> None:
+        nonlocal setup_changed
+        setup_changed = await runtime.chat_sessions.run_async(
+            observe_setup, runtime, actor="settings"
+        )
+
     agents_changed = await apply_effect(
         "defaults.agent",
         _agent_defaults(previous) != _agent_defaults(current),
-        lambda: runtime.chat_sessions.run_async(observe_setup, runtime, actor="settings"),
+        observe_defaults,
     )
     if not still_current():
         return SettingsChangeEffects()
@@ -276,6 +287,7 @@ async def apply_settings_change(
         skills_changed=extension_catalog_changed or skills_changed,
         agents_changed=agents_changed,
         model_favorites_changed=previous.get("model_favorites") != current.get("model_favorites"),
+        setup_changed=setup_changed,
         error=errors[0] if errors else None,
     )
 
@@ -313,16 +325,21 @@ async def reload_skills_async(runtime: Runtime, *, only_if_changed: bool = False
     reloads = runtime._skill_reloads
     if reloads is None:
         reloads = runtime._skill_reloads = SharedRefresh(
-            partial(_rescan_skills, runtime), name="skill-reload"
+            partial(_rescan_skills, runtime, runtime._startup_id), name="skill-reload"
         )
     await reloads.run()
 
 
-async def _rescan_skills(runtime: Runtime) -> None:
+async def _rescan_skills(runtime: Runtime, startup_id: str | None) -> None:
+    # A follow-up scan can still be queued behind a worker from a previous start.
+    if not runtime._started or runtime._startup_id != startup_id:
+        return
     owner = runtime._skill_operations()
     generation = runtime._skill_reload_generation = object()
     credential_snapshot = runtime._fallback_environment
     prepared = await _RUNTIME_WORKERS.run(owner.load_global_registry)
+    if not runtime._started or generation is not runtime._skill_reload_generation:
+        return
     skills = prepared.registry
     if credential_snapshot is not runtime._fallback_environment:
         # A credential reload updates held registries while the scan runs.
@@ -490,7 +507,13 @@ class CredentialReloads:
         from core.providers.accounts import account_id_from_credential_key
 
         for provider_id in registry.list_ids():
-            for connection in registry.get(provider_id).connections:
+            try:
+                provider = registry.get(provider_id)
+            except KeyError, ConfigError:
+                # A Custom Provider or Extension can retire after a worker
+                # listed it. The remaining Accounts still need their updates.
+                continue
+            for connection in provider.connections:
                 for key in keys:
                     if account := account_id_from_credential_key(
                         connection.auth.credential_key, key
@@ -577,42 +600,60 @@ def reload_custom_providers(runtime: Runtime) -> None:
     """Reload Settings-owned Provider, Model and wire profile overlays in place."""
 
     runtime._ensure_started()
-    with runtime._provider_operations().model_configuration_publication():
-        runtime._provider_reload_generation = object()
+    provider_runtime = runtime._provider_operations()
+    storage, providers, models = runtime.storage, runtime.providers, runtime.models
+    with provider_runtime.model_configuration_publication():
+        if not runtime._started or provider_runtime is not runtime._provider_runtime:
+            return
+        generation = runtime._provider_reload_generation = object()
         resources_path = _resolve_resources_path(runtime.config)
-        custom_providers = runtime.storage.load_custom_providers_settings()
-        runtime.providers.reload(
+        custom_providers = storage.load_custom_providers_settings()
+        if not runtime._started or generation is not runtime._provider_reload_generation:
+            return
+        providers.reload(
             resources_path,
             custom_providers=custom_providers,
             tolerate_invalid=True,
         )
-        runtime.models.reload(
+        if not runtime._started or generation is not runtime._provider_reload_generation:
+            return
+        models.reload(
             resources_path,
-            runtime_models_dir=runtime.storage.layout.models,
+            runtime_models_dir=storage.layout.models,
             custom_providers=custom_providers,
         )
-        runtime._provider_operations().reload_custom_wire_profiles(custom_providers)
+        if runtime._started and generation is runtime._provider_reload_generation:
+            provider_runtime.reload_custom_wire_profiles(custom_providers)
 
 
 async def reload_custom_providers_async(runtime: Runtime) -> None:
     """Read persisted Provider overlays off-loop and publish registries on the caller."""
     runtime._ensure_started()
-    generation = runtime._provider_reload_generation = object()
     storage, providers, models = runtime.storage, runtime.providers, runtime.models
     provider_runtime = runtime._provider_operations()
     resources_path = _resolve_resources_path(runtime.config)
     async with provider_runtime.model_configuration_publication_async():
+        # A cancelled waiter must not supersede a publication already in progress.
+        if not runtime._started or provider_runtime is not runtime._provider_runtime:
+            return
+        generation = runtime._provider_reload_generation = object()
         custom = await _RUNTIME_WORKERS.run(storage.load_custom_providers_settings)
-        if not runtime._started or generation is not runtime._provider_reload_generation:
-            return
-        await providers.reload_async(resources_path, custom_providers=custom, tolerate_invalid=True)
-        if not runtime._started or generation is not runtime._provider_reload_generation:
-            return
-        await models.reload_async(
-            resources_path, runtime_models_dir=storage.layout.models, custom_providers=custom
-        )
-        if runtime._started and generation is runtime._provider_reload_generation:
-            provider_runtime.reload_custom_wire_profiles(custom)
+
+        async def publish() -> None:
+            if not runtime._started or generation is not runtime._provider_reload_generation:
+                return
+            await providers.reload_async(
+                resources_path, custom_providers=custom, tolerate_invalid=True
+            )
+            if not runtime._started or generation is not runtime._provider_reload_generation:
+                return
+            await models.reload_async(
+                resources_path, runtime_models_dir=storage.layout.models, custom_providers=custom
+            )
+            if runtime._started and generation is runtime._provider_reload_generation:
+                provider_runtime.reload_custom_wire_profiles(custom)
+
+        await settle_before_cancelling(publish())
 
 
 def reload_keep_awake(runtime: Runtime, settings: Mapping[str, Any] | None = None) -> None:

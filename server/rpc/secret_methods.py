@@ -9,8 +9,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from core.secrets import CREDENTIALS
+from core.secrets import CREDENTIALS, SecretStoreError, entry_name_for_log
 from core.storage.storage import ENV_KEY_PATTERN
+from core.utils.atomic import AtomicWriteSyncError
 from core.utils.workers import BoundedWorkerPool
 from server.events import RESOURCE_KIND_DATA_STORE, RESOURCE_KIND_PROVIDERS
 from server.rpc._mutations import serialized_mutation, serialized_read
@@ -94,17 +95,14 @@ async def _set_credential(state: Any, params: JsonObject) -> JsonObject:
     value = _credential_value(params)
     runtime = state.runtime
     try:
-        changed = await _SECRET_WORKERS.run(runtime.storage.set_data_dir_credential, name, value)
-        if changed:
-            await runtime.reload_environment_credentials_async()
+        changed = await _change_credential(state, name, value)
         result = _credential_state(runtime, name)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     if changed:
-        _publish(state)
         _LOGGER.info(
             "Data-directory credential saved (name=%s effective_source=%s)",
-            name,
+            entry_name_for_log(CREDENTIALS, name),
             result["source"],
         )
     return {**result, "changed": changed}
@@ -115,20 +113,44 @@ async def _unset_credential(state: Any, params: JsonObject) -> JsonObject:
     name = _credential_name(params)
     runtime = state.runtime
     try:
-        removed = await _SECRET_WORKERS.run(runtime.storage.remove_data_dir_credential, name)
-        if removed:
-            await runtime.reload_environment_credentials_async()
+        removed = await _change_credential(state, name, None)
         result = _credential_state(runtime, name)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     if removed:
-        _publish(state)
         _LOGGER.info(
             "Data-directory credential removed (name=%s effective_source=%s)",
-            name,
+            entry_name_for_log(CREDENTIALS, name),
             result["source"],
         )
     return {**result, "removed": removed}
+
+
+async def _change_credential(state: Any, name: str, value: str | None) -> bool:
+    runtime = state.runtime
+    sync_error = None
+    try:
+        if value is None:
+            changed = await _SECRET_WORKERS.run(runtime.storage.remove_data_dir_credential, name)
+        else:
+            changed = await _SECRET_WORKERS.run(
+                runtime.storage.set_data_dir_credential, name, value
+            )
+    except SecretStoreError as error:
+        if not isinstance(error.__cause__, AtomicWriteSyncError):
+            raise
+        changed = True
+        sync_error = error
+    # A retry after a failed reload sees an unchanged file. The resolver
+    # still needs the current snapshot before we can report live status.
+    if changed or getattr(state, "_credential_reload_pending", False):
+        state._credential_reload_pending = True
+        await runtime.reload_environment_credentials_async()
+        _publish(state)
+        state._credential_reload_pending = False
+    if sync_error is not None:
+        raise sync_error
+    return bool(changed)
 
 
 def _publish(state: Any) -> None:

@@ -253,11 +253,23 @@ async def test_group_mention_triggers_shared_run_with_sender(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("author", "cached", "addresses_bot"),
-    [(999, True, True), (999, False, True), (77, False, False), (None, False, False)],
+    ("author", "cached", "original_chat", "original_id", "addresses_bot"),
+    [
+        (999, True, 100, 199, True),
+        (999, False, 100, 199, True),
+        (77, False, 100, 199, False),
+        (None, False, 100, 199, False),
+        (999, True, 101, 199, False),
+        (999, False, 100, 198, False),
+    ],
 )
 async def test_group_reply_only_addresses_the_referenced_bot(
-    tmp_path: Path, author: int | None, cached: bool, addresses_bot: bool
+    tmp_path: Path,
+    author: int | None,
+    cached: bool,
+    original_chat: int,
+    original_id: int,
+    addresses_bot: bool,
 ) -> None:
     channel = FakeChannel(100, guild=SimpleNamespace(id=1))
     h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
@@ -265,7 +277,11 @@ async def test_group_reply_only_addresses_the_referenced_bot(
     original = None
     if author is not None:
         original = make_message(
-            channel, message_id=199, author_id=author, content="Plan", attachments=[attachment]
+            FakeChannel(original_chat, guild=channel.guild),
+            message_id=original_id,
+            author_id=author,
+            content="Plan",
+            attachments=[attachment],
         )
         channel.fetch_message.side_effect = None
         channel.fetch_message.return_value = original
@@ -279,7 +295,7 @@ async def test_group_reply_only_addresses_the_referenced_bot(
             )
         )
         await h.drain()
-        if cached:
+        if cached and original_chat == 100 and original_id == 199:
             channel.fetch_message.assert_not_awaited()
         else:
             channel.fetch_message.assert_awaited_once_with(199)

@@ -80,8 +80,14 @@ def _parse_range(text: str, *, tz: tzinfo) -> tuple[datetime, datetime]:
 
 
 def _parse_range_bound(text: str, *, tz: tzinfo, is_end: bool) -> datetime:
-    if looks_like_date(text):
-        local_midnight = datetime.combine(_parse_date(text), time.min).replace(tzinfo=tz)
+    # datetime.fromisoformat also accepts compact dates as midnight. Keep the
+    # inclusive last day for every accepted date spelling, unlike a time at 00:00.
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        pass
+    else:
+        local_midnight = datetime.combine(day, time.min).replace(tzinfo=tz)
         return local_midnight + timedelta(days=1) if is_end else local_midnight
     try:
         parsed = parse_schedule_datetime(text)
@@ -136,7 +142,8 @@ def _parse_month(text: str) -> tuple[int, int]:
         raise CalendarValidationError(
             f"cannot parse when month {text!r}; use one of: {WHEN_GRAMMAR}"
         ) from error
-    if not 1 <= month <= 12:
+    # int accepts separators such as '20_6', silently selecting the year 206.
+    if not year_text.isdecimal() or not 1 <= month <= 12:
         raise CalendarValidationError(
             f"cannot parse when month {text!r}; use one of: {WHEN_GRAMMAR}"
         )

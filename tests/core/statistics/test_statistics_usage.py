@@ -878,7 +878,11 @@ def test_compaction_usage_and_context_are_counted_once(
             _assistant(
                 model="test/m",
                 at=BASE + timedelta(hours=1),
-                usage={"input_tokens": 330, "output_tokens": 10},
+                usage={
+                    "input_tokens": 650,
+                    "output_tokens": 10,
+                    "last_request_usage": {"input_tokens": 330},
+                },
             ),
             second,
             _assistant(
@@ -899,7 +903,7 @@ def test_compaction_usage_and_context_are_counted_once(
 
     totals = report["usage"]["totals"]
     assert totals["calls"] == 3
-    assert (totals["input_tokens"], totals["estimated_input_tokens"]) == (1590, 460)
+    assert (totals["input_tokens"], totals["estimated_input_tokens"]) == (1910, 460)
     kinds = _rows(report["usage"], "kind")
     assert (kinds["chat"]["calls"], kinds["compaction"]["calls"]) == (2, 1)
     assert kinds["compaction"]["reported_cost_usd"] == 0.004

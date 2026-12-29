@@ -795,7 +795,9 @@ class AgentStore:
         the stored ``main`` tree for ``MAIN``; that different id names no Agent.
         """
         agent_path = self._agent_path(agent_id)
-        if not has_id_entry(agent_path.parent.parent, agent_id) or not agent_path.is_file():
+        if not has_id_entry(agent_path.parent.parent, agent_id) or not self._documents.present(
+            agent_path
+        ):
             return None
         return agent_path
 

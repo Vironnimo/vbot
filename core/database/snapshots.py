@@ -47,7 +47,11 @@ from core.database._documents import (
     sync_documents,
     verify_documents,
 )
-from core.database._files import fsync_dir, fsync_file
+from core.database._files import directories_present, fsync_dir, fsync_file
+from core.database._snapshot_manifest import (
+    _SNAPSHOT_ID_PATTERN,
+    _write_manifest,
+)
 from core.database._snapshot_manifest import (
     MANIFEST_VERSION as MANIFEST_VERSION,
 )
@@ -62,9 +66,6 @@ from core.database._snapshot_manifest import (
 )
 from core.database._snapshot_manifest import (
     SnapshotMember as SnapshotMember,
-)
-from core.database._snapshot_manifest import (
-    _write_manifest,
 )
 from core.database._snapshot_manifest import (
     member_file_name as member_file_name,
@@ -172,6 +173,7 @@ def _record_snapshot_health(
         "observed_at": utc_now_timestamp(),
     }
     with suppress(OSError):
+        directories_present(snapshot_root(data_dir))
         atomic_write_text(
             _health_path(data_dir), json.dumps(payload, indent=2, sort_keys=True) + "\n"
         )
@@ -189,6 +191,7 @@ def _record_snapshot_health(
 def read_snapshot_health(data_dir: Path) -> dict[str, Any]:
     """Return the durable outcome of the latest snapshot attempt."""
     try:
+        directories_present(snapshot_root(data_dir))
         payload = json.loads(_health_path(data_dir).read_text(encoding="utf-8"))
     except OSError, ValueError, RecursionError:
         return {"state": "unknown", "reason": None, "snapshot_id": None, "observed_at": None}
@@ -222,7 +225,7 @@ def _published_children(data_dir: Path) -> list[Path]:
     root = snapshot_root(data_dir)
     published: list[Path] = []
     try:
-        if not stat.S_ISDIR(root.stat().st_mode):
+        if not directories_present(root):
             return []
         for child in root.iterdir():
             if child.name.startswith("."):
@@ -233,8 +236,6 @@ def _published_children(data_dir: Path) -> list[Path]:
                 continue
             if stat.S_ISDIR(status.st_mode) and not is_link_status(status):
                 published.append(child)
-    except FileNotFoundError:
-        return []
     except OSError as exc:
         raise DatabaseUnavailableError("snapshot inventory is unavailable") from exc
     return published
@@ -260,10 +261,11 @@ def read_retained_snapshot_members[Result](
     with operation_lock(data_dir):
         if list_raw_update_checkpoints(data_dir):
             raise DatabaseUnavailableError("an update checkpoint is waiting for finalization")
+        root = snapshot_root(data_dir)
         try:
-            children = list(snapshot_root(data_dir).iterdir())
-        except FileNotFoundError:
-            return results
+            if not directories_present(root):
+                return results
+            children = list(root.iterdir())
         except OSError as exc:
             raise DatabaseUnavailableError("snapshot inventory is unavailable") from exc
         for child in children:
@@ -272,6 +274,8 @@ def read_retained_snapshot_members[Result](
             try:
                 status = child.lstat()
                 if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+                    if _SNAPSHOT_ID_PATTERN.fullmatch(child.name):
+                        raise DatabaseCorruptError("retained snapshot directory is invalid")
                     continue
                 manifest = read_manifest(data_dir, child)
                 if manifest is None:
@@ -282,6 +286,8 @@ def read_retained_snapshot_members[Result](
                 path = member_path(child, member)
                 if path is None:
                     raise DatabaseCorruptError(f"retained snapshot member {name} is missing")
+                if path.stat().st_size != member.file_size:
+                    raise DatabaseCorruptError(f"retained snapshot member {name} has changed")
                 with closing(sqlite3.connect(readonly_sqlite_uri(path), uri=True)) as connection:
                     connection.row_factory = sqlite3.Row
                     identity = dict(connection.execute("SELECT key, value FROM kernel_meta"))
@@ -294,6 +300,7 @@ def read_retained_snapshot_members[Result](
                     if (
                         identity.get("database_name") != name
                         or identity.get("database_id") != member.database_id
+                        or identity.get("format_generation") != str(member.format_generation)
                         or int(connection.execute("PRAGMA application_id").fetchone()[0])
                         != member.application_id
                         or int(connection.execute("PRAGMA user_version").fetchone()[0])

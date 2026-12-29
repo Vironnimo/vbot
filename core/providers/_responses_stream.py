@@ -23,6 +23,7 @@ from core.providers._responses_values import (
     RESPONSES_INCOMPLETE_EVENTS,
     _joined_or_none,
 )
+from core.providers._tool_calls import defer_tool_calls
 from core.providers._wire_attempt_usage import FailureUsageDelta
 from core.providers.errors import NetworkError, ProviderError
 from core.providers.http import (
@@ -145,9 +146,7 @@ def normalize_responses_stream_event(
     if defer_calls or (state.tool_calls and state.completed_response is not None):
         # A later fragment cannot confirm an explicitly unfinished Call.
         # Fragments from a terminal snapshot must also wait for its outcome.
-        for delta in deltas:
-            if delta["type"] in {"tool_call_delta", "content_delta", "reasoning_delta"}:
-                delta["defer_tool_calls"] = True
+        defer_tool_calls(deltas)
     if any(delta["type"] != "reasoning_meta" for delta in deltas):
         held, state.held_reasoning_meta = state.held_reasoning_meta, []
         state.silent_reasoning_items = 0

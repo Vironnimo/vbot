@@ -42,6 +42,8 @@ For a new child the Tool returns after first-Run admission, without waiting for 
 
 ## Cancellation admission
 
+Acquire the Agent reference lock for a guarded start before the coordinator's admission lock. Archive holds the reference lock while waiting for a Session write lock, and answer forwarding can hold that write lock while waiting for admission. Release the reference lock after Run admission, before activity file work.
+
 Both `stop_tree` and `stop_subagent` take the admission lock while reading the complete subtree and signalling every affected Run, so an in-flight child start is included and every affected Run receives cancellation before cleanup is awaited. They release the lock before awaiting terminal and command shutdown or Run completion. `run` and `send` recheck the calling Run's cancellation under that lock before starting or enqueueing work; a cancelled `send` changes no stored overrides. Past that check the call completes and returns its result even when the calling Run is cancelled meanwhile (`finish_despite_cancel`), so the Parent keeps the Tool result of a Sub-Agent that started or a message that was sent and never repeats the work (`test_a_call_cancelled_once_its_work_began_still_returns_its_result`).
 
 ## Limits

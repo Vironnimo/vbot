@@ -356,11 +356,19 @@ class ReportContext:
         # Several execution groups can share an ordinary Session. Prefer a
         # saved title from its own requests, then a stable group order. Unit
         # keys instead follow ledger revisions and can change on rebuild.
+        # A correction can move a request between units. Select the last
+        # titled request still in each unit, skipping units left empty.
         for key, project, agent, session_id, owner, title, generation in self.connection.execute(
-            "SELECT session_key, project_id, agent_id, session_id, "
-            "actor_owner_name, session_title, session_generation_id "
-            "FROM stat_usage_units ORDER BY project_id, agent_id, session_id, owner_name, "
-            "group_id, session_generation_id, actor_owner_name"
+            """
+            SELECT u.session_key, u.project_id, u.agent_id, u.session_id,
+                u.actor_owner_name, r.session_title, u.session_generation_id
+            FROM stat_usage_units u CROSS JOIN stat_usage_records r ON r.seq = (
+                SELECT seq FROM stat_usage_records WHERE session_key = u.session_key
+                ORDER BY title_revision DESC LIMIT 1
+            )
+            ORDER BY u.project_id, u.agent_id, u.session_id, u.owner_name,
+                u.group_id, u.session_generation_id, u.actor_owner_name
+            """
         ):
             address: int | None = None
             live = self._live_generations.get(generation)

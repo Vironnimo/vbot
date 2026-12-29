@@ -1404,7 +1404,12 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
         ("strict.docx", docx_bytes(_DOCX_BODY, strict=True), _WORD),
         (
             "other.docx",
-            docx_bytes(_DOCX_BODY, main_part="word/main.xml", target="/word/main.xml"),
+            docx_bytes(
+                f"<w:body>{_DOCX_BODY}</w:body><w:p><w:r><w:t>Outside</w:t></w:r></w:p>",
+                wrap_body=False,
+                main_part="word/main.xml",
+                target="/word/main.xml",
+            ),
             _WORD,
         ),
         (
@@ -1668,6 +1673,8 @@ async def test_workbook_partial_reads_identify_missing_sheets_and_unresolved_cel
     tmp_path: Path,
     programmatic: bool,
 ) -> None:
+    from zipfile import ZipFile
+
     path = tmp_path / "partial.xlsx"
     extra = (
         '<row r="3"><c t="s"><v>-1</v></c><c t="s"><v>-2</v></c>'
@@ -1704,9 +1711,20 @@ async def test_workbook_partial_reads_identify_missing_sheets_and_unresolved_cel
         assert ("Bob\t42" in search["data"]["content"]) == (pattern == "Bob")
         if programmatic and pattern == "South":
             assert search["data"]["content"] == ""
-    path.write_bytes(xlsx_bytes(worksheet_target="worksheets/missing.xml"))
+    for workbook in (
+        xlsx_bytes(worksheet_target="worksheets/missing.xml"),
+        xlsx_bytes(worksheet_target="sharedStrings.xml"),
+        xlsx_bytes(worksheet_mode="External"),
+    ):
+        path.write_bytes(workbook)
+        failed = await read(tmp_path, {"path": path.name, "pattern": "Bob"}, context=ctx)
+        assert "People" in failure(failed, "document_unreadable")
+    # An orphaned worksheet cannot supply results for an empty workbook.
+    path.write_bytes(xlsx_bytes(worksheet_target=None))
+    with ZipFile(path, "a") as archive:
+        archive.writestr("xl/workbook.xml", "<workbook/>")
     failed = await read(tmp_path, {"path": path.name, "pattern": "Bob"}, context=ctx)
-    assert "People" in failure(failed, "document_unreadable")
+    failure(failed, "document_unreadable")
 
 
 @pytest.mark.asyncio
@@ -1775,11 +1793,22 @@ async def test_plain_text_with_a_document_extension_is_read_as_text(
         ("broken.pdf", b"%PDF-1.4 not really a pdf body", "end-of-file marker"),
         ("broken.docx", b"PK\x03\x04 not really a zip \x00 body", "ZIP package"),
         ("missing.docx", docx_bytes(_DOCX_BODY, target="missing.xml"), "document body"),
+        ("misdirected.docx", docx_bytes(_DOCX_BODY, target="_rels/.rels"), "document body"),
+        ("wrong-body.docx", docx_bytes("<body/>", wrap_body=False), "document body"),
         ("locked.docx", unreadable_docx(encrypted=True), "password"),
         ("unsupported.docx", unreadable_docx(encrypted=False), "ZIP"),
         ("locked.pdf", _locked_pdf(), "protected by a password"),
     ],
-    ids=["pdf", "docx", "missing_docx_target", "password_docx", "compression_docx", "password_pdf"],
+    ids=[
+        "pdf",
+        "docx",
+        "missing_docx_target",
+        "wrong_docx_target",
+        "wrong_docx_body",
+        "password_docx",
+        "compression_docx",
+        "password_pdf",
+    ],
 )
 async def test_documents_whose_text_cannot_be_extracted_fail(
     tmp_path: Path, name: str, raw: bytes, problem: str

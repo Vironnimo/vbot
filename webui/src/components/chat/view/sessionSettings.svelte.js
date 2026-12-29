@@ -43,18 +43,34 @@ export function createSessionSettings(context) {
   let saving = $state({});
   const saves = new SvelteMap();
   const autosave = useAutosaveContext();
+  const epochFor = (key) => context.sessionForKey(key)?.generationEpoch ?? 0;
   onDestroy(() => {
     for (const save of saves.values()) save.unregister();
+  });
+
+  // A failed save can outlive its Session. Retire it before the replacement
+  // can flush it, even if this Chat area is displaying another Session.
+  $effect.pre(() => {
+    for (const [key, owner] of saves) {
+      if (owner.current()) continue;
+      owner.unregister();
+      saves.delete(key);
+      delete unsaved[key];
+      delete saving[key];
+      delete overrideWrites[key];
+    }
   });
 
   function saveFor(key) {
     if (saves.has(key)) return saves.get(key).participant;
     // The owner follows an Agent rename even while its write is in flight.
-    const owner = { key };
+    const epoch = epochFor(key);
+    const owner = { key, current: () => epochFor(owner.key) === epoch };
     const participant = createAutosaveParticipant({
-      getSnapshot: () => unsaved[owner.key],
-      hasChanges: () => Boolean(unsaved[owner.key]),
+      getSnapshot: () => (owner.current() ? unsaved[owner.key] : undefined),
+      hasChanges: () => owner.current() && Boolean(unsaved[owner.key]),
       save: async () => {
+        if (!owner.current()) return false;
         const entry = unsaved[owner.key];
         if (!entry) return true;
         saving = { ...saving, [owner.key]: true };
@@ -69,6 +85,7 @@ export function createSessionSettings(context) {
                 ...sessionAccess,
               });
             } catch (error) {
+              if (!owner.current()) return false;
               // A lost reply may follow a successful write. Consent to remove
               // inherited limits cannot be replayed after a parent restores them.
               if (
@@ -80,6 +97,7 @@ export function createSessionSettings(context) {
               rowRevision += 1;
               return false;
             }
+            if (!owner.current()) return false;
             acknowledge(owner.key, { sessionAccess });
             rowRevision += 1;
           }
@@ -88,8 +106,9 @@ export function createSessionSettings(context) {
               shown,
               { permission_profile: agentAccess.profile },
               () => acknowledge(owner.key, { agentAccess }),
+              owner.current,
             );
-            if (!saved) return false;
+            if (!saved || !owner.current()) return false;
           }
           if (Object.keys(changes).length) {
             const saved =
@@ -97,14 +116,12 @@ export function createSessionSettings(context) {
                 ? await writeDefaults(shown, changes, () =>
                     acknowledge(owner.key, changes),
                   )
-                : await writeOverrides(shown, changes);
+                : await writeOverrides(shown, changes, owner.current);
             if (!saved) return false;
           }
           return true;
         } finally {
-          const next = { ...saving };
-          delete next[owner.key];
-          saving = next;
+          if (owner.current()) delete saving[owner.key];
         }
       },
     });
@@ -115,6 +132,8 @@ export function createSessionSettings(context) {
   }
 
   function remember(shown, changes) {
+    if (shown.kind === 'session' && shown.epoch !== epochFor(shown.key))
+      return false;
     unsaved = {
       ...unsaved,
       [shown.key]: {
@@ -139,7 +158,12 @@ export function createSessionSettings(context) {
     unsaved = next;
   }
 
-  async function writeDefaults(shown, changes, onWritten) {
+  async function writeDefaults(
+    shown,
+    changes,
+    onWritten,
+    current = () => true,
+  ) {
     const { agentId, projectId } = parseAgentAddress(shown.agentAddress);
     try {
       if (projectId) {
@@ -156,10 +180,12 @@ export function createSessionSettings(context) {
             : {}),
         });
       }
+      if (!current()) return false;
       onWritten();
       await context.refreshAgentDefaults(shown.agentAddress);
       return true;
     } catch (error) {
+      if (!current()) return false;
       context.onError(
         `${t('chat.sessionSettings.saveError')} ${error?.message ?? ''}`.trim(),
         shown.key,
@@ -176,6 +202,11 @@ export function createSessionSettings(context) {
   // until a Session read succeeds; only a successfully read legacy row gets
   // the server default.
   let rows = $state({});
+  function rowFor(key, epoch) {
+    const cached = rows[key];
+    return (cached?.epoch ?? 0) === epoch ? cached : null;
+  }
+
   let catalog = $state.raw(null);
   let catalogFailed = $state(false);
   let requestedCatalogToken = null;
@@ -227,6 +258,7 @@ export function createSessionSettings(context) {
     return {
       kind: 'session',
       key: `${agentAddress}::${sessionId}`,
+      epoch: context.target.activeSessionState?.generationEpoch ?? 0,
       agentAddress,
       sessionId,
     };
@@ -239,7 +271,7 @@ export function createSessionSettings(context) {
     }
     const defaults = agentDefaults(shown.agentAddress);
     const { projectId: teamProjectId } = parseAgentAddress(shown.agentAddress);
-    const revision = `${context.agentsRefreshToken}:${context.sessionsRefreshToken}:${rowRevision}`;
+    const revision = `${context.agentsRefreshToken}:${context.sessionsRefreshToken}:${rowRevision}:${shown.epoch ?? 0}`;
     const base = {
       key: shown.key,
       kind: shown.kind,
@@ -323,7 +355,7 @@ export function createSessionSettings(context) {
         ),
       };
     }
-    const row = rows[shown.key];
+    const row = rowFor(shown.key, shown.epoch);
     const usesSsh = Boolean(
       row?.sshDirectory ||
       projectUsesSsh(teamProjectId || row?.workingProjectId),
@@ -477,7 +509,7 @@ export function createSessionSettings(context) {
     const defaults = shown ? agentDefaults(shown.agentAddress) : null;
     const requestKey =
       shown?.kind === 'session'
-        ? `${shown.key}::${context.sessionsRefreshToken}::${rowRevision}::${JSON.stringify([defaults.model, defaults.thinkingEffort])}`
+        ? `${shown.key}::${shown.epoch}::${context.sessionsRefreshToken}::${rowRevision}::${JSON.stringify([defaults.model, defaults.thinkingEffort])}`
         : '';
     untrack(() => {
       if (!requestKey) {
@@ -509,6 +541,7 @@ export function createSessionSettings(context) {
       if (
         requestKey !== requestedRowKey ||
         requestVersion !== rowRequestVersion ||
+        shown.epoch !== epochFor(shown.key) ||
         writingAtStart ||
         revisionAtStart !== writes.revision
       ) {
@@ -526,6 +559,7 @@ export function createSessionSettings(context) {
       rows = {
         ...rows,
         [shown.key]: {
+          epoch: shown.epoch,
           isPersonalChat: session.is_personal_chat === true,
           workingProjectId: text(session.working_project_id) || null,
           sshDirectory: session.ssh_directory ?? null,
@@ -549,7 +583,7 @@ export function createSessionSettings(context) {
   }
 
   // `changes` maps override fields to a value, or '' to clear it.
-  async function writeOverrides(shown, changes) {
+  async function writeOverrides(shown, changes, currentGeneration) {
     const key = shown.key;
     const writes = writesFor(key);
     const { fast_mode: fastMode, execution, ...overrides } = changes;
@@ -561,7 +595,11 @@ export function createSessionSettings(context) {
     function accept(submitted, patch) {
       rows = {
         ...rows,
-        [writes.key]: { ...rows[writes.key], ...patch },
+        [writes.key]: {
+          ...rowFor(writes.key, shown.epoch),
+          epoch: shown.epoch,
+          ...patch,
+        },
       };
       acknowledge(writes.key, submitted);
     }
@@ -573,10 +611,16 @@ export function createSessionSettings(context) {
           shown.agentAddress,
           shown.sessionId,
           request,
-          { remember: true },
+          {
+            remember: true,
+            expectedGenerationId: context.sessionForKey(writes.key)
+              ?.historyGeneration,
+          },
         );
+        if (!currentGeneration()) return false;
         accept(overrides, { overrides: result.agent_overrides });
         await context.refreshAgentDefaults(shown.agentAddress);
+        if (!currentGeneration()) return false;
       }
       if (fastMode !== undefined) {
         await context.chatController.setSessionFastMode(
@@ -584,6 +628,7 @@ export function createSessionSettings(context) {
           shown.sessionId,
           fastMode,
         );
+        if (!currentGeneration()) return false;
         accept({ fast_mode: fastMode }, { fastMode });
       }
       if (execution !== undefined) {
@@ -592,6 +637,7 @@ export function createSessionSettings(context) {
           shown.sessionId,
           execution,
         );
+        if (!currentGeneration()) return false;
         accept(
           { execution },
           { execution: normalizeExecution(result.execution) },
@@ -599,6 +645,7 @@ export function createSessionSettings(context) {
       }
       return true;
     } catch (error) {
+      if (!currentGeneration()) return false;
       context.onError(
         `${t('chat.sessionSettings.saveError')} ${error?.message ?? ''}`.trim(),
         writes.key,
@@ -607,7 +654,11 @@ export function createSessionSettings(context) {
     } finally {
       writes.revision += 1;
       writes.active -= 1;
-      if (writes.active === 0 && current?.key === writes.key) {
+      if (
+        currentGeneration() &&
+        writes.active === 0 &&
+        current?.key === writes.key
+      ) {
         // Recover any initial/invalidation read dropped while writing.
         rowRevision += 1;
       }

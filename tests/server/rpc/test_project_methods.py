@@ -717,9 +717,9 @@ async def test_project_requests_scan_and_write_off_the_event_loop(
         release.wait(timeout=5)
         return scan_project_report(*args, **kwargs)
 
-    def recorded_write(project: Any) -> None:
+    def recorded_write(project: Any, **kwargs: Any) -> None:
         write_threads.append(threading.get_ident())
-        write_project(project)
+        write_project(project, **kwargs)
 
     resolver.scan_project_report = blocked_scan
     projects._write_project = recorded_write

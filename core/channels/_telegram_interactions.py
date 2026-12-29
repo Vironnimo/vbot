@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Any
 from weakref import WeakValueDictionary
 
-from core.channels.adapter import ConversationFacts
+from core.channels.adapter import ConversationFacts, parse_bound_run_callback_data
 from core.channels.checklist import same_checklist, toggled_checklist_buttons
 from core.channels.config import ChannelError
 from core.channels.engine import ChannelConversationEngine
@@ -191,9 +191,10 @@ class TelegramInteractions:
             with contextlib.suppress(ChannelError):
                 await responder.answer(answer_text, alert=answer_alert)
             if close_keyboard:
-                # Done can be the first tap. Block an already queued item tap
-                # even when no previous edit created a cache entry.
-                if any(
+                # A plain Extension Run button has no durable one-shot binding.
+                # Ignore overlapping taps after admission, just as for Done on
+                # a checklist that has not yet been edited.
+                if parse_bound_run_callback_data(data) is None or any(
                     button.data.startswith(f"{CHECKLIST_PREFIX}:")
                     for row in snapshot
                     for button in row

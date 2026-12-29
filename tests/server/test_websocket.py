@@ -381,7 +381,7 @@ class StubTerminalWebsocketManager:
         return unsubscribe
 
     def watch_for_operator(self, terminal_id: str) -> AsyncIterator[dict[str, Any]]:
-        if terminal_id == "missing":
+        if terminal_id.startswith("missing"):
             raise TerminalNotFoundError(f"Terminal Session not found: {terminal_id}")
         return self._frames(terminal_id)
 
@@ -475,6 +475,9 @@ def test_terminal_websocket_applies_operator_requests_in_order_and_answers_them(
         client.websocket_connect("/ws/terminals/term-1") as websocket,
     ):
         assert websocket.receive_json()["type"] == "terminal_ready"
+        for fields in ({}, {"request": True}):
+            websocket.send_json({"type": "resize", "columns": 85, "rows": 23, **fields})
+            assert websocket.receive_json()["type"] == "protocol_error"
         websocket.send_json({"type": "input", "data": "ls"})
         websocket.send_json({"type": "resize", "request": 1, "columns": 100, "rows": 30})
         websocket.send_json({"type": "input", "request": 3, "data": "closed"})
@@ -511,12 +514,13 @@ def test_terminal_websocket_closes_cleanly_when_subscription_setup_fails(
 
     with (
         TestClient(app) as client,
-        client.websocket_connect("/ws/terminals/missing") as websocket,
+        client.websocket_connect("/ws/terminals/missing" + "x" * 128) as websocket,
         pytest.raises(WebSocketDisconnect) as exc_info,
     ):
         websocket.receive_json()
 
     assert exc_info.value.code == 1008
+    assert len(exc_info.value.reason.encode("utf-8")) <= 123
 
 
 @pytest.mark.asyncio

@@ -318,45 +318,69 @@ describe("App's Run event feed", () => {
     ]);
   });
 
-  it('starts again from current state once deferred events left the feed', async () => {
-    const runEvents = createRunEventFeed({ capacity: 2 });
-    const listSessionActivity = vi.fn(async () => ({ agents: [] }));
-    const loadReflectionRuns = vi.fn(async () => ({ reflection_runs: [] }));
-    const { chatState, controller, listQueue, runStream } = setupController({
-      runEvents,
-      isDisplayedSession: (agentId, sessionId) =>
-        agentId === 'alpha' && sessionId === 'shown',
-      operationOverrides: { listSessionActivity, loadReflectionRuns },
-    });
-    controller.syncAgentActivity(['alpha'], 'full');
-    await vi.waitFor(() => expect(listSessionActivity).toHaveBeenCalledOnce());
-    ensureSessionState(chatState, 'alpha', 'shown');
-    ensureSessionState(chatState, 'worker', 'quiet');
-    const events = ['one', 'two', 'three'].map((runId) =>
-      started(runId, 'worker', runId),
-    );
-    events.forEach((event) => runEvents.append(event));
+  it.each([false, true])(
+    'recovers lost deferred events from current state (reconnecting: %s)',
+    async (reconnecting) => {
+      const runEvents = createRunEventFeed({ capacity: 2 });
+      const listSessionActivity = vi.fn(async () => ({ agents: [] }));
+      const loadReflectionRuns = vi.fn(async () => ({ reflection_runs: [] }));
+      const loadChatHistory = vi.fn(async () => ({
+        messages: [{ role: 'user', content: 'Missed turn', id: 'missed' }],
+        items: [],
+      }));
+      const { chatState, controller, listQueue, runStream } = setupController({
+        runEvents,
+        isDisplayedSession: (agentId, sessionId) =>
+          agentId === 'alpha' && sessionId === 'shown',
+        operationOverrides: {
+          listSessionActivity,
+          loadReflectionRuns,
+          loadChatHistory,
+        },
+      });
+      controller.syncAgentActivity(['alpha'], 'full');
+      await vi.waitFor(() =>
+        expect(listSessionActivity).toHaveBeenCalledOnce(),
+      );
+      const shown = ensureSessionState(chatState, 'alpha', 'shown');
+      shown.historyAfter = 'before-gap';
+      ensureSessionState(chatState, 'worker', 'quiet');
+      const events = ['one', 'two', 'three'].map((runId) =>
+        started(runId, 'worker', runId),
+      );
+      events.forEach((event) => runEvents.append(event));
 
-    controller.handleRunEvents();
+      if (reconnecting)
+        controller.applyConnectionSnapshot({
+          active_runs: runEvents.activeRuns,
+        });
+      else controller.handleRunEvents();
 
-    // The events still held apply in order; current state covers the lost one.
-    expect(runStream.handleServerEvent.mock.calls).toEqual([
-      [events[1]],
-      [events[2]],
-    ]);
-    expect(runStream.applyConnectionSnapshot).toHaveBeenCalledExactlyOnceWith({
-      active_runs: runEvents.activeRuns,
-    });
-    expect(listQueue).toHaveBeenCalledExactlyOnceWith('alpha', 'shown');
-    expect(loadReflectionRuns).toHaveBeenCalledExactlyOnceWith({
-      agent_id: 'alpha',
-      session_id: 'shown',
-    });
-    await vi.waitFor(() =>
-      expect(listSessionActivity).toHaveBeenCalledTimes(2),
-    );
-    expect(listSessionActivity).toHaveBeenLastCalledWith(['alpha']);
-  });
+      // The events still held apply in order; current state covers the lost one.
+      expect(runStream.handleServerEvent.mock.calls).toEqual([
+        [events[1]],
+        [events[2]],
+      ]);
+      expect(runStream.applyConnectionSnapshot).toHaveBeenCalledExactlyOnceWith(
+        {
+          active_runs: runEvents.activeRuns,
+        },
+      );
+      expect(listQueue).toHaveBeenCalledExactlyOnceWith('alpha', 'shown');
+      expect(loadChatHistory).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ session_id: 'shown', after: 'before-gap' }),
+      );
+      expect(loadReflectionRuns).toHaveBeenCalledExactlyOnceWith({
+        agent_id: 'alpha',
+        session_id: 'shown',
+      });
+      await vi.waitFor(() =>
+        expect(listSessionActivity).toHaveBeenCalledTimes(2),
+      );
+      expect(listSessionActivity).toHaveBeenLastCalledWith(['alpha']);
+      expect(shown.messages.at(-1)?.id).toBe('missed');
+    },
+  );
 });
 
 describe('project addressing', () => {

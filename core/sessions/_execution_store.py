@@ -213,30 +213,46 @@ class SessionExecutionStore:
         )
 
     def record_run_changes(
-        self, address: SessionAddress, run_id: str, change_stats: JsonObject
+        self,
+        address: SessionAddress,
+        run_id: str,
+        change_stats: JsonObject,
+        *,
+        expected_generation_id: str | None = None,
     ) -> None:
         """Store a running Run's change statistics so far; its completion replaces them."""
         self._store._execute_write(
             lambda connection: _store_runs.record_run_changes(
-                connection, address, run_id, change_stats
+                connection, address, run_id, change_stats, expected_generation_id
             )
         )
 
     def record_approval_wait(
-        self, address: SessionAddress, run_id: str, request_id: str, wait: JsonObject | None
+        self,
+        address: SessionAddress,
+        run_id: str,
+        request_id: str,
+        wait: JsonObject | None,
+        *,
+        expected_generation_id: str | None = None,
     ) -> None:
         self._store._execute_write(
             lambda connection: _store_runs.record_approval_wait(
-                connection, address, run_id, request_id, wait
+                connection, address, run_id, request_id, wait, expected_generation_id
             )
         )
 
     def record_refused_approval(
-        self, address: SessionAddress, run_id: str, refused: JsonObject
+        self,
+        address: SessionAddress,
+        run_id: str,
+        refused: JsonObject,
+        *,
+        expected_generation_id: str | None = None,
     ) -> None:
         self._store._execute_write(
             lambda connection: _store_runs.record_refused_approval(
-                connection, address, run_id, refused
+                connection, address, run_id, refused, expected_generation_id
             )
         )
 
@@ -296,6 +312,7 @@ class SessionExecutionStore:
         address: SessionAddress,
         run_id: str,
         *,
+        expected_generation_id: str | None = None,
         model: str,
         reasoning_delta: str,
         content_delta: str,
@@ -307,6 +324,7 @@ class SessionExecutionStore:
                 connection,
                 address,
                 run_id,
+                expected_generation_id,
                 model=model,
                 reasoning_delta=reasoning_delta,
                 content_delta=content_delta,
@@ -314,10 +332,14 @@ class SessionExecutionStore:
             )
         )
 
-    def discard_stream_draft(self, address: SessionAddress, run_id: str) -> None:
+    def discard_stream_draft(
+        self, address: SessionAddress, run_id: str, *, expected_generation_id: str | None = None
+    ) -> None:
         """Delete a running Run's stream draft, whose Model step starts over."""
         self._store._execute_write(
-            lambda connection: _store_runs.discard_stream_draft(connection, address, run_id)
+            lambda connection: _store_runs.discard_stream_draft(
+                connection, address, run_id, expected_generation_id
+            )
         )
 
     def recover_interrupted_runs(self) -> tuple[RecoveredRun, ...]:

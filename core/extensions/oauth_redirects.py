@@ -34,6 +34,20 @@ def _settle(future: asyncio.Future[dict[str, str]], params: dict[str, str] | Non
         future.set_result(params)
 
 
+def _schedule(future: asyncio.Future[dict[str, str]], params: dict[str, str] | None) -> bool:
+    """A stopped sign-in has no receiver, even if discard hasn't run yet."""
+    if future.done():
+        return False
+    loop = future.get_loop()
+    try:
+        loop.call_soon_threadsafe(_settle, future, params)
+    except RuntimeError:
+        if loop.is_closed():
+            return False
+        raise
+    return True
+
+
 class OAuthRedirects:
     """Pending sign-ins by OAuth ``state``, completed by the server's callback route."""
 
@@ -65,9 +79,9 @@ class OAuthRedirects:
         future: asyncio.Future[dict[str, str]] = asyncio.get_running_loop().create_future()
         with self._lock:
             now = self._clock()
-            for stale in [key for key, (_, deadline) in self._pending.items() if deadline < now]:
+            for stale in [key for key, (_, deadline) in self._pending.items() if deadline <= now]:
                 pending, _ = self._pending.pop(stale)
-                pending.get_loop().call_soon_threadsafe(_settle, pending, None)
+                _schedule(pending, None)
             if state in self._pending:
                 raise ValueError("This OAuth state is already awaited")
             self._pending[state] = (future, now + self._ttl)
@@ -78,7 +92,7 @@ class OAuthRedirects:
         with self._lock:
             entry = self._pending.pop(state, None)
         if entry is not None:
-            entry[0].get_loop().call_soon_threadsafe(_settle, entry[0], None)
+            _schedule(entry[0], None)
 
     def deliver(self, params: Mapping[str, str]) -> bool:
         """Complete the sign-in awaiting ``params["state"]``; ``False`` when none matches."""
@@ -87,9 +101,8 @@ class OAuthRedirects:
             return False
         with self._lock:
             entry = self._pending.pop(state, None)
-            expired = entry is not None and entry[1] < self._clock()
+            expired = entry is not None and entry[1] <= self._clock()
         if entry is None:
             return False
-        future = entry[0]
-        future.get_loop().call_soon_threadsafe(_settle, future, None if expired else dict(params))
-        return not expired
+        scheduled = _schedule(entry[0], None if expired else dict(params))
+        return scheduled and not expired

@@ -172,6 +172,7 @@ class ProviderMusicClient(ProviderTaskClient):
                     await response.aread()
                     if observer is not None:
                         usage.update(await self._observe_response_usage(response) or {})
+                if not response.is_success:
                     classify_task_response_for_retry_policy(
                         response,
                         retry_policy=NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
@@ -180,7 +181,7 @@ class ProviderMusicClient(ProviderTaskClient):
                         classify_status=self._classify_status,
                     )
                 yield response
-            except httpx.TransportError as exc:
+            except (httpx.TransportError, httpx.DecodingError) as exc:
                 status = "failed"
                 failure = classify_task_transport_error(
                     exc,

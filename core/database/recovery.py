@@ -53,7 +53,7 @@ from core.database._documents import (
     restore_documents,
     verify_documents,
 )
-from core.database._files import directory_sync_order, fsync_dir, fsync_file
+from core.database._files import directories_present, directory_sync_order, fsync_dir, fsync_file
 from core.database._incidents import (
     INCIDENT_ROOT_NAME as INCIDENT_ROOT_NAME,
 )
@@ -119,7 +119,7 @@ from core.database.spec import (
     is_extension_database_name,
     validate_database_name,
 )
-from core.utils.file_status import exists_strict, is_link_status
+from core.utils.file_status import exists_strict, is_link_status, stat_or_none
 from core.utils.timestamps import utc_now_timestamp
 from core.utils.tree_move import remove_tree
 
@@ -200,6 +200,8 @@ def quarantine_batches(data_dir: Path, name: str) -> tuple[Path, ...]:
     quarantine cannot be listed; a missing one holds no batch.
     """
     root = quarantine_root(data_dir) / name
+    if not directories_present(root.parent, root):
+        return ()
     try:
         with os.scandir(root) as entries:
             found = [
@@ -218,9 +220,39 @@ def _new_quarantine_path(data_dir: Path, name: str) -> Path:
     return quarantine_root(data_dir) / name / f"{stamp}-{uuid.uuid4().hex[:8]}"
 
 
+def _check_quarantine_destination(data_dir: Path, name: str) -> None:
+    root = quarantine_root(data_dir)
+    try:
+        directories_present(root, root / name)
+    except OSError as exc:
+        raise DatabaseUnavailableError(f"the {name} quarantine is unavailable") from exc
+
+
 def _bundle(path: Path) -> list[Path]:
     """The files of a database bundle; raises ``OSError`` when one cannot be checked."""
-    return [member for member in database_files(path) if exists_strict(member)]
+    members: list[Path] = []
+    for member in database_files(path):
+        status = stat_or_none(member, follow_symlinks=False)
+        if status is None:
+            continue
+        if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+            raise OSError(f"database bundle entry is not a regular file: {member}")
+        members.append(member)
+    return members
+
+
+def _checked_bundle(data_dir: Path, name: str) -> list[Path]:
+    """Validate both ends of a move before staging a restore or releasing a database."""
+    path = canonical_database_path(data_dir, name)
+    try:
+        if is_extension_database_name(name):
+            directories_present(path.parent.parent, path.parent)
+        members = _bundle(path)
+    except OSError as exc:
+        raise DatabaseUnavailableError(f"the {name} database bundle is unavailable") from exc
+    if members:
+        _check_quarantine_destination(data_dir, name)
+    return members
 
 
 def _holds_bundle(path: Path) -> bool:
@@ -232,13 +264,10 @@ def _holds_bundle(path: Path) -> bool:
 
 
 def _quarantine_bundle(
-    data_dir: Path, name: str, path: Path, *, destination: Path | None = None
+    data_dir: Path, name: str, *, destination: Path | None = None
 ) -> QuarantineResult:
     """Move a complete bundle, or roll back every member on the first failure."""
-    try:
-        members = _bundle(path)
-    except OSError as exc:
-        return QuarantineResult("failed", reason=str(exc))
+    members = _checked_bundle(data_dir, name)
     if not members:
         return QuarantineResult("no_bundle")
     batch = destination or _new_quarantine_path(data_dir, name)
@@ -256,7 +285,7 @@ def _quarantine_bundle(
             os.replace(member, target)
             moved.append((member, target))
         fsync_dir(batch)
-        fsync_dir(path.parent)
+        fsync_dir(members[0].parent)
     except OSError as exc:
         rollback_errors: list[str] = []
         for original, target in reversed(moved):
@@ -432,7 +461,7 @@ def _install_member(
             fsync_dir(directory)
         quarantine_path = _new_quarantine_path(data_dir, name) if _bundle(target) else None
         before_replace(quarantine_path)
-        quarantine = _quarantine_bundle(data_dir, name, target, destination=quarantine_path)
+        quarantine = _quarantine_bundle(data_dir, name, destination=quarantine_path)
         if quarantine.had_bundle and not quarantine.succeeded:
             raise DatabaseUnavailableError(quarantine.reason or f"{name} quarantine failed")
         os.replace(temporary, target)
@@ -471,6 +500,7 @@ def _restore_member_locked(
     Returns the completed incident, or ``None`` when this member was not restored.
     """
     target = canonical_database_path(data_dir, name)
+    _checked_bundle(data_dir, name)
     if has_live_connection(target):
         return None
     source = member_path(snapshot_dir, member)
@@ -745,7 +775,9 @@ def _restore_data_snapshot_locked(
         entry = marker.databases.get(name)
         if entry is None:
             registered.append(name)
-        elif entry.database_id != member.database_id:
+        elif entry != MarkerEntry(member.database_id, member.format_generation):
+            # Restoring a registered member keeps its marker. A different
+            # generation would leave the installed file impossible to open.
             raise DatabaseFormatError(
                 f"snapshot member {name} does not belong to this data directory's {name} database"
             )
@@ -753,18 +785,23 @@ def _restore_data_snapshot_locked(
         source = member_path(snapshot_dir, member)
         if source is None or not _member_compatible(source, known_specs.get(name)):
             raise DatabaseFormatError(f"snapshot member {name} cannot be opened by this vBot")
+        read_incident(data_dir, name)
+        _checked_bundle(data_dir, name)
     document_members = manifest.documents if documents else None
     document_plan: DocumentRestore | None = None
     verified_documents: dict[str, tuple[str, int]] = {}
     if document_members is not None:
         verified_documents = verify_documents(snapshot_dir, document_members)
         document_plan = plan_document_restore(data_dir, verified_documents)
+        if document_plan.changed:
+            _check_quarantine_destination(data_dir, DOCUMENT_QUARANTINE_NAME)
     retired = (
         tuple(sorted(name for name in marker.databases if name not in manifest.members))
         if retire_unlisted
         else ()
     )
     for name in retired:
+        _checked_bundle(data_dir, name)
         if has_live_connection(canonical_database_path(data_dir, name)):
             raise DatabaseUnavailableError(f"the {name} database is open; it cannot be retired")
     if check_only:
@@ -949,7 +986,7 @@ def _retire_databases_locked(data_dir: Path, names: Iterable[str]) -> dict[str, 
     names = tuple(names)
     quarantined: dict[str, Path | None] = {}
     for name in names:
-        result = _quarantine_bundle(data_dir, name, canonical_database_path(data_dir, name))
+        result = _quarantine_bundle(data_dir, name)
         if result.had_bundle and not result.succeeded:
             raise DatabaseUnavailableError(
                 result.reason or f"the {name} database could not be moved to quarantine"

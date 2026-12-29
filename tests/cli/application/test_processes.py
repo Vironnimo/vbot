@@ -175,19 +175,40 @@ def test_server_start_keeps_only_process_output_in_a_bounded_startup_log(
 
 
 @pytest.mark.parametrize(
-    ("health", "server", "ok"),
+    ("health", "server", "ok", "diagnosis"),
     [
-        pytest.param(_VBOT, {}, True, id="already-running"),
-        pytest.param(_BUSY, {}, False, id="busy-event-loop"),
-        pytest.param(_VBOT, {"version_id": "rel_other"}, False, id="other-version"),
+        pytest.param(_VBOT, {}, True, "running: yes", id="already-running"),
+        pytest.param(_BUSY, {}, False, "running: unknown", id="busy-event-loop"),
+        pytest.param(
+            _BUSY, {"recorded": lambda: False}, False, "running: unknown", id="silent-listener"
+        ),
+        pytest.param(
+            _VBOT, {"recorded": lambda: False}, False, "running: no", id="other-data-directory"
+        ),
+        pytest.param(
+            HealthProbeResult(reachable=True, is_vbot=False),
+            {"recorded": lambda: False},
+            False,
+            f"conflict: {server_management.NON_VBOT_LISTENER_MESSAGE}",
+            id="non-vbot-listener",
+        ),
+        pytest.param(
+            _VBOT,
+            {"version_id": "rel_other"},
+            False,
+            f"result: {processes.OCCUPIED_MESSAGE}",
+            id="other-version",
+        ),
     ],
 )
 def test_server_start_never_spawns_next_to_an_existing_server(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     health: HealthProbeResult,
     server: dict,
     ok: bool,
+    diagnosis: str,
 ) -> None:
     from cli._output import print_command_result
 
@@ -204,6 +225,7 @@ def test_server_start_never_spawns_next_to_an_existing_server(
     assert result.health is health
     assert (result.webui is not None) is ok
     print_command_result("start", result)
+    assert diagnosis in capsys.readouterr().out.splitlines()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows tray recovery")
@@ -386,13 +408,19 @@ def test_cli_start_or_restart_hands_a_confined_caller_to_the_running_tray(
         calls.append(f"tray:{requested}")
         if route == "tray-declines":
             return None
-        return {"state": "done", "ok": True, "message": "restarted", "process_id": 77}
+        return {
+            "state": "done",
+            "ok": True,
+            "message": "restarted",
+            "process_id": 77,
+            "forced": True,
+        }
 
     def local(name: str) -> Callable[..., server_management.CommandResult]:
         def run(target: Installation, **_kwargs: object) -> server_management.CommandResult:
             calls.append(name)
             return server_management.CommandResult(
-                ok=True, message=name, instance=processes.target(target)
+                ok=True, message=name, instance=processes.target(target), forced=name == "stop"
             )
 
         return run
@@ -406,6 +434,7 @@ def test_cli_start_or_restart_hands_a_confined_caller_to_the_running_tray(
     result = processes.start_or_restart(install, command)
 
     assert result.ok
+    assert result.forced is (command == "restart")
     if route == "tray-answers":
         assert calls == ["tray:restart"]
         assert (result.message, result.process_id) == ("restarted", 77)

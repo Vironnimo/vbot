@@ -18,6 +18,7 @@ from core.database import (
     DatabaseFormatError,
     DatabaseUnavailableError,
     MarkerEntry,
+    active_incidents,
     begin_maintenance,
     create_data_snapshot,
     finish_maintenance,
@@ -44,6 +45,7 @@ from tests.core.database.database_test_support import (
     snapshot_with_notes,
     stored_bodies,
 )
+from tests.directory_links import link_directory
 
 
 def _marker_payload(data_dir: Path) -> dict[str, Any]:
@@ -153,6 +155,28 @@ def test_an_existing_root_without_a_marker_is_refused_untouched(tmp_path: Path) 
     assert refused.value.data_dir == root.resolve()
     assert str(refused.value).endswith(older_format_hint())
     assert list(root.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "record", [MARKER_FILE_NAME, MAINTENANCE_GUARD_FILE_NAME, "incidents/notes.json", "incidents"]
+)
+def test_canonical_open_cannot_ignore_a_record_whose_target_is_missing(
+    data_dir: Path, record: str
+) -> None:
+    path = data_dir / record
+    path.parent.mkdir(exist_ok=True)
+    path.unlink(missing_ok=True)
+    target = data_dir / "removed"
+    target.mkdir()
+    link_directory(path, target)
+    target.rmdir()
+
+    with pytest.raises(DatabaseUnavailableError):
+        open_database(notes_spec(data_dir)).close()
+    assert not notes_spec(data_dir).path.exists()
+    if record.startswith("incidents"):
+        with pytest.raises(DatabaseUnavailableError):
+            active_incidents(data_dir)
 
 
 def test_a_canonical_database_must_sit_at_its_canonical_path(data_dir: Path) -> None:

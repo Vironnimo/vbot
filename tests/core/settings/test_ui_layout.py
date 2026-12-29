@@ -61,12 +61,20 @@ def test_ui_layout_is_validated_at_section_path_and_raw_boundaries(layout: Any) 
     )
 
 
-def test_ui_layout_rejects_excessive_depth_without_unbounded_recursion() -> None:
+@pytest.mark.parametrize("depth", [34, 610], ids=["layout-limit", "copy-limit"])
+def test_ui_layout_rejects_excessive_depth_without_unbounded_recursion(depth: int) -> None:
     layout: dict[str, Any] = {}
     cursor = layout
-    for _ in range(34):
+    for _ in range(depth):
         nested: dict[str, Any] = {}
         cursor["future"] = nested
         cursor = nested
     with pytest.raises(SettingsValidationError):
         parse_settings_update({"appearance": {"ui_layout": layout}})
+    with pytest.raises(SettingsPathError):
+        apply_settings_patch(
+            {},
+            parse_patch_operations(
+                [{"op": "set", "path": "appearance.ui_layout", "value": layout}]
+            ),
+        )

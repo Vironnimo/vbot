@@ -84,7 +84,7 @@ def test_open_creates_a_registered_canonical_database_once(databases, data_dir) 
 
 
 def test_release_closes_the_owner_handles_and_a_new_registration_reopens(
-    databases, data_dir
+    databases, data_dir, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     first_owner, other_owner = _identity(), _identity("other_ext")
     first = asyncio.run(databases.open(first_owner, "notes", SCHEMA))
@@ -96,7 +96,21 @@ def test_release_closes_the_owner_handles_and_a_new_registration_reopens(
     with pytest.raises(ValueError):
         databases.protection(other_owner, store).open("row", sealed)
 
-    asyncio.run(databases.release(first_owner))
+    # The worker has published a second handle, but the Extension's open
+    # coroutine has not resumed to return it when its registration retires.
+    settle = databases_module.settle_before_cancelling
+
+    async def release_before_return(work):
+        result = await settle(work)
+        if isinstance(result, Database):
+            await databases.release(first_owner)
+            assert result.is_closed()
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(databases_module, "settle_before_cancelling", release_before_return)
+        with pytest.raises(ExtensionUnavailableError):
+            asyncio.run(databases.open(first_owner, "late", SCHEMA))
 
     assert first.is_closed()
     assert not other.is_closed()
@@ -123,6 +137,42 @@ def test_close_closes_every_handle_and_refuses_later_opens(databases) -> None:
     with pytest.raises(ExtensionUnavailableError):
         asyncio.run(databases.open(_identity("late_ext"), "notes", SCHEMA))
     asyncio.run(databases.release(_identity()))  # a late release stays harmless
+
+
+@pytest.mark.asyncio
+async def test_cancelled_open_releases_only_the_unclaimed_handle(
+    databases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = _identity()
+    existing = await databases.open(owner, "current", SCHEMA)
+    opening = asyncio.Event()
+    resume = threading.Event()
+    opened: list[Database] = []
+    loop = asyncio.get_running_loop()
+    real_open = databases_module.open_database
+
+    def delayed_open(spec):
+        database = real_open(spec)
+        opened.append(database)
+        loop.call_soon_threadsafe(opening.set)
+        assert resume.wait(5)
+        return database
+
+    with monkeypatch.context() as patch:
+        patch.setattr(databases_module, "open_database", delayed_open)
+        attempt = asyncio.create_task(databases.open(owner, "notes", SCHEMA))
+        try:
+            await asyncio.wait_for(opening.wait(), 2)
+            attempt.cancel()
+        finally:
+            resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await attempt
+
+    assert opened[0].is_closed()
+    assert databases.open_databases() == (existing,)
+    retry = await databases.open(owner, "notes", SCHEMA)
+    assert retry.database_id == opened[0].database_id
 
 
 @pytest.mark.asyncio

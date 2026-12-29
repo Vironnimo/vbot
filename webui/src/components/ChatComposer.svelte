@@ -146,6 +146,7 @@
       return historyKey;
     },
     submit: () => submission.submit(),
+    noteDraftEdit: (key) => submission.noteDraftEdit(key),
   });
   const submission = createComposerSubmission({
     media,
@@ -200,7 +201,7 @@
       return input.recalled;
     },
     resetInputHistory: input.resetInputHistory,
-    refreshMovedDraft: input.refreshMovedDraft,
+    refreshDraft: input.refreshDraft,
   });
 
   // A phone's field is too narrow for the full sentence.

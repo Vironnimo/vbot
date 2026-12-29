@@ -57,6 +57,14 @@ NON_VBOT_LISTENER_MESSAGE = "port occupied by non-vBot process"
 # record does not name it: it belongs to another data directory and is left running.
 UNRECORDED_SERVER_MESSAGE = "port occupied by a vBot server of another data directory"
 
+# A local listener holds the target port but never answered `/health`, so it is
+# neither confirmed as vBot nor known to be foreign.
+UNRESPONSIVE_LISTENER_MESSAGE = "port occupied by unresponsive process"
+
+# The control record names a live server process for the target, but the target does
+# not answer `/health`: the server is busy, still starting or already stopping.
+UNRESPONSIVE_SERVER_MESSAGE = "the server process is running but does not answer its health check"
+
 
 @dataclass(frozen=True)
 class ServerInstance:

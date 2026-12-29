@@ -16,8 +16,9 @@ from pathlib import Path
 
 from core.tools._patch_syntax import _PatchError, quoted
 from core.tools._ssh_files import FileStamp, FileTarget, SshFile, SshFiles, content_stamp
-from core.tools._tool_context import PathResolveAccess, UnusablePathError, is_link_entry
+from core.tools._tool_paths import NulPathError, PathResolveAccess, UnusablePathError
 from core.tools.tools import ToolContext
+from core.utils.file_status import is_link_status
 
 
 @dataclass(frozen=True)
@@ -52,7 +53,7 @@ def _snapshot(path: FileTarget) -> _Snapshot:
         info = path.lstat()
     except FileNotFoundError:
         return _ABSENT
-    if is_link_entry(path):
+    if is_link_status(info):
         return _Snapshot(None, link=os.readlink(path))
     if not stat.S_ISREG(info.st_mode):
         raise _PatchError(
@@ -85,37 +86,39 @@ def _resolve(
         if context.ssh_directory is not None:
             raise RuntimeError("The SSH file connection is unavailable.")
         return context.resolve_path(path, access=access, follow_final_link=follow_final_link)
+    except NulPathError as error:
+        raise _PatchError("invalid_path", template="nul_path", where=quoted(path)) from error
     except UnusablePathError as error:
         raise _PatchError("invalid_path", path=path, reason=error.reason) from error
     except (ValueError, OSError, RuntimeError) as error:
         raise _PatchError("invalid_path", path=path, reason=str(error)) from error
 
 
-def _entry_path(
-    context: ToolContext,
-    name: str,
-    content: FileTarget,
-    *,
-    destination: bool,
-    ssh: SshFiles | None = None,
-) -> FileTarget:
-    """Return the entry a Delete/Move names instead of the file behind a final link.
-
-    A move destination keeps its requested final-name spelling, so a rename that
-    only changes letter case still names a different entry on Windows.
-    """
-    entry = _resolve(context, name, access="write", follow_final_link=False, ssh=ssh)
-    linked = entry.is_link() if isinstance(entry, SshFile) else is_link_entry(entry)
-    return entry if destination or linked else content
-
-
-def _renames_entry(source: FileTarget, destination: FileTarget, snapshot: _Snapshot) -> bool:
-    """Return whether a move must rename the entry instead of copying content.
+def _rename_source(
+    source: FileTarget, destination: FileTarget | None, snapshot: _Snapshot
+) -> FileTarget | None:
+    """Return the entry to rename in place, if copying content will not work.
 
     A link moves as itself. A destination naming the same entry with another
     spelling (a case-only rename on Windows) cannot be copied onto its source.
     """
-    return snapshot.link is not None or (source == destination and source.name != destination.name)
+    if destination is None:
+        return None
+    if snapshot.link is not None:
+        return source
+    if source != destination:
+        return None
+    if isinstance(source, Path) and os.name == "nt" and snapshot.exists:
+        # Both arguments can use the desired case even when the entry still
+        # has its old spelling. Only accept a spelling of the very same entry.
+        stored = source.resolve(strict=True)
+        if (
+            source == stored
+            and source.name != stored.name
+            and os.path.samestat(source.lstat(), stored.lstat())
+        ):
+            source = stored
+    return source if source.name != destination.name else None
 
 
 def _rename_entry(

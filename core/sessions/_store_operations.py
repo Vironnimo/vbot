@@ -64,13 +64,20 @@ def commit_compaction(
 
 
 def start_prompt_epoch(
-    connection: sqlite3.Connection, address: SessionAddress, epoch: PromptEpoch
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    epoch: PromptEpoch,
+    *,
+    expected_generation_id: str | None = None,
 ) -> None:
     """Replace the live Session's prompt pins and seen Skills with *epoch*'s.
 
     History stays unchanged; the prompt-cache affinity id stays as well.
     """
-    session_key = int(_store_values._require_live(connection, address)["session_key"])
+    state = _store_values._require_live(
+        connection, address, expected_generation_id=expected_generation_id
+    )
+    session_key = int(state["session_key"])
     _store_prompts.replace_pins(connection, session_key, epoch.pins)
     if epoch.seen_skills is not None:
         _store_prompts.replace_seen_skills(connection, session_key, epoch.seen_skills)
@@ -107,6 +114,7 @@ def apply_edit(
     messages: Sequence[ChatMessage],
     run_id: str | None,
     seen_skills: SeenSkillsUpdate | None = None,
+    expected_generation_id: str | None = None,
 ) -> _store_history.HistoryDelta:
     """Replace history from one User message on, in one transaction.
 
@@ -123,7 +131,9 @@ def apply_edit(
         raise ChatSessionError("a history edit appends its replacement User message")
     for message in messages:
         _store_codec.validate_appendable(message)
-    state, ranges = _store_history.current_view(connection, address)
+    state, ranges = _store_history.current_view(
+        connection, address, expected_generation_id=expected_generation_id
+    )
     session_key = int(state["session_key"])
     target = _edit_target(connection, ranges, target_message_id)
     followup_title = json.loads(state["metadata_json"]).get(SESSION_TITLE_FOLLOWUP_KEY) is True

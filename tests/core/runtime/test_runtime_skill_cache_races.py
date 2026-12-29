@@ -187,8 +187,10 @@ async def test_skill_scan_cannot_publish_across_runtime_shutdown(
     older = asyncio.create_task(
         runtime.apply_settings_change(previous, current, refresh_sections=("skills",))
     )
+    queued: asyncio.Task[None] | None = None
     try:
         await asyncio.wait_for(entered.wait(), 5)
+        queued = asyncio.create_task(runtime.reload_skills_async(), eager_start=True)
         runtime.skill_policy.set_package_disabled(RELOADED_PACKAGE, disabled=True)
         runtime.storage.update_settings_sections({"server": {"timezone": "Europe/Berlin"}})
         if shutdown == "stop":
@@ -198,8 +200,9 @@ async def test_skill_scan_cannot_publish_across_runtime_shutdown(
         if restart:
             runtime.start()
             latest = runtime.skills
+            write_skill(runtime.global_skills_dir, "new-after-restart", "Unscanned fixture.")
         release.set()
-        await asyncio.wait_for(older, 5)
+        await asyncio.wait_for(asyncio.gather(older, queued), 5)
         timezone_reload.assert_not_called()
         if restart:
             assert runtime.skills is latest
@@ -210,7 +213,7 @@ async def test_skill_scan_cannot_publish_across_runtime_shutdown(
                 runtime.skills  # noqa: B018 - the stopped Runtime published nothing.
     finally:
         release.set()
-        await asyncio.gather(older, return_exceptions=True)
+        await asyncio.gather(older, *([queued] if queued else []), return_exceptions=True)
         await runtime.aclose()
 
 

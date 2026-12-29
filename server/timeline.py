@@ -864,10 +864,14 @@ async def sse_timeline(
     independently of raw Run-event retention. An attached stream holds the
     projection through completion even after Run releases its reference.
     """
+    if shutdown_event is not None and shutdown_event.is_set():
+        return
     projection = run.timeline
     previous = capture_run_timeline(run, projection)
     if previous is None:
         initial = await _timeline_snapshot(state, run, child_limit=child_limit)
+        if shutdown_event is not None and shutdown_event.is_set():
+            return
     else:
         previous.update(
             timeline_version=TIMELINE_VERSION, history_generation=run.expected_session_generation_id
@@ -933,6 +937,8 @@ async def sse_timeline(
             remaining = next_frame_at - monotonic()
             if remaining > 0 and run.status == RunStatus.RUNNING:
                 await _wait_for_batch(run, remaining)
+            if shutdown_event is not None and shutdown_event.is_set():
+                return
             narrow_update = cursor.update(run, projection)
             if narrow_update is None:
                 current = capture_run_timeline(run, projection)

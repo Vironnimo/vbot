@@ -45,16 +45,24 @@ export function createComposerInput(context) {
     navWorkingCopies = {};
   }
 
-  function refreshMovedDraft(toKey) {
-    if (
-      context.draftKey === toKey &&
-      lastDraftKey === toKey &&
-      (content !== getDraft(toKey) ||
-        !sameDraftFiles(selectedFiles, getDraftFiles(toKey)))
-    ) {
-      restoreDraft(toKey);
-      tick().then(resizeInput);
+  // A send preview temporarily blanks the live slot without changing its
+  // saved draft. A refusal can arrive while a history entry is being edited.
+  function refreshDraft(key, refused) {
+    if (context.draftKey !== key || lastDraftKey !== key) return;
+    const text = getDraft(key);
+    const files = getDraftFiles(key);
+    const origin = refused?.content === text ? refused.inputOrigin : '';
+    if (historyCursor !== -1) {
+      if (!navWorkingCopies[-1]?.content)
+        navWorkingCopies[-1] = { content: text, inputOrigin: origin, files };
+      return;
     }
+    if (refused && content) return;
+    if (content === text && sameDraftFiles(selectedFiles, files)) return;
+    content = text;
+    selectedFiles = files;
+    inputOrigin = origin;
+    tick().then(resizeInput);
   }
 
   // Each edit already saved the outgoing draft. Swap in the new draft
@@ -79,11 +87,13 @@ export function createComposerInput(context) {
 
   $effect(() =>
     subscribeDraft(context.draftKey, (value, previous, files) => {
+      if (value) context.noteDraftEdit(context.draftKey);
       // A recalled entry (or an unpersisted Secret) belongs to the input
       // editing it. Its live-draft slot still follows the shared draft.
-      if (navWorkingCopies[-1]?.content === previous)
+      const live = navWorkingCopies[-1];
+      if (live && (!live.content || live.content === previous))
         navWorkingCopies[-1] = { content: value, inputOrigin: '', files };
-      if (historyCursor !== -1 || content !== previous) return;
+      if (historyCursor !== -1 || (content && content !== previous)) return;
       if (content === value && sameDraftFiles(selectedFiles, files)) return;
       content = value;
       selectedFiles = files;
@@ -200,6 +210,7 @@ export function createComposerInput(context) {
 
     stashSlot();
     if (historyCursor === -1) {
+      context.noteDraftEdit(context.draftKey);
       setDraft(context.draftKey, content, selectedFiles);
     }
   };
@@ -249,9 +260,8 @@ export function createComposerInput(context) {
     picker.activeSkillIndex = 0;
     // Don't auto-open the skill popup from recalled text that begins with `/`.
     picker._triggerClosed = true;
-    if (historyCursor === -1) {
-      setDraft(context.draftKey, content, selectedFiles);
-    }
+    // Navigation is a read. An empty preview slot must never delete the
+    // saved draft while admission is still pending.
     tick().then(() => {
       if (!inputElement) {
         return;
@@ -422,7 +432,7 @@ export function createComposerInput(context) {
     },
     appendShare,
     resetInputHistory,
-    refreshMovedDraft,
+    refreshDraft,
     noteContentEdited,
     keepFileAsText,
     insertTranscript,

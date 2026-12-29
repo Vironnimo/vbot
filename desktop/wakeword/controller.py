@@ -24,6 +24,7 @@ from desktop._windows import url_origin
 from desktop.speech.cues import CuePlayer
 from desktop.speech.destination import SpeechDestination
 from desktop.speech.server_client import (
+    ERROR_SPEECH_TO_TEXT_READINESS_FAILED,
     ServerAuthorization,
 )
 from desktop.wakeword import contracts as voice
@@ -535,8 +536,16 @@ class VoiceController:
             name="vbot-voice-start" if should_run else "vbot-voice-stop",
             daemon=True,
         )
+        try:
+            thread.start()
+        except RuntimeError:
+            # The old generation is already stopped. Keep its resources
+            # owned for the next transition or close() to finish releasing.
+            self._session = session
+            self._fatal_error = fatal_error or voice.ERROR_PIPELINE_FAILED
+            logger.exception("Voice transition worker could not start")
+            return
         self._transition_thread = thread
-        thread.start()
 
     def _end_recording_locked(self) -> None:
         if self._recording is not None:
@@ -707,11 +716,12 @@ class VoiceController:
                     )
                     self._commit_locked()
                     return
+                if problem is None and self._readiness_stale_locked():
+                    self._request_readiness_locked(session)
+                    problem = self._readiness.problem(action)
                 if problem is not None:
                     assert session.readiness is not None
                     recheck = partial(session.readiness.recheck, action, timeout=5.0)
-                elif self._readiness_stale_locked():
-                    self._request_readiness_locked(session)
                 recording = voice._Recording(
                     command_id=f"c{next(self._command_ids)}",
                     model_id=model_id,
@@ -789,6 +799,7 @@ class VoiceController:
     def _request_readiness_locked(self, session: listener.ListenerSession) -> None:
         if session.client is None or session.stop_event.is_set():
             return
+        initial = session.readiness is None
         if session.readiness is None:
             session.readiness = ReadinessWorker(
                 session.client,
@@ -804,7 +815,15 @@ class VoiceController:
                 CommandAction,
             )
         ]
-        session.readiness.request(actions)
+        try:
+            session.readiness.request(actions)
+        except RuntimeError:
+            if initial:
+                raise  # Listener startup owns the fatal error and its cleanup.
+            # Routing edits have already committed. Keep listening and require
+            # a fresh check before uploading the next command.
+            logger.exception("Voice readiness worker could not restart")
+            self._readiness = ReadinessResult(speech_problem=ERROR_SPEECH_TO_TEXT_READINESS_FAILED)
 
     def _on_readiness(self, session: listener.ListenerSession, result: ReadinessResult) -> None:
         with self._lock:

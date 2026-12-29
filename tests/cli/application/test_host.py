@@ -447,12 +447,18 @@ def test_tray_runs_a_handed_server_request_once_and_reports_its_result(
 
     monkeypatch.setattr(host, "exclusive", lock)
     monkeypatch.setattr(
-        host.processes, "stop", lambda _install, **_kwargs: SimpleNamespace(ok=True)
+        host.processes,
+        "stop",
+        lambda current, **_kwargs: host.CommandResult(
+            True, "stopped", host.processes.target(current), forced=True
+        ),
     )
     monkeypatch.setattr(
         host.processes,
         "start",
-        lambda _install: SimpleNamespace(ok=True, message="started", process_id=55),
+        lambda current: host.CommandResult(
+            True, "started", host.processes.target(current), process_id=55
+        ),
     )
     (install.root / host.operations.DISPATCH_REQUEST).write_text(
         json.dumps({"schema_version": 1, "server": "restart", "request": request_id}),
@@ -479,20 +485,47 @@ def test_tray_runs_a_handed_server_request_once_and_reports_its_result(
     facade.answer_server_request(request)
     answer = json.loads(result_file.read_text(encoding="utf-8"))
     assert (answer["state"], answer["ok"], answer["process_id"]) == ("done", True, 55)
+    assert answer["forced"] is True
 
     report = tmp_path / "data" / "recovery-reports" / "report.md"
     monkeypatch.setattr(
         host.processes,
         "start",
-        lambda _install: SimpleNamespace(ok=False, message="occupied", recovery_report=report),
+        lambda current: host.CommandResult(
+            False, "failed", host.processes.target(current), process_id=56, recovery_report=report
+        ),
     )
-    with pytest.raises(ApplicationError, match="occupied"):
+    with pytest.raises(ApplicationError, match="failed"):
         facade.answer_server_request(request)
     answer = json.loads(result_file.read_text(encoding="utf-8"))
     assert (answer["state"], answer["ok"]) == ("done", False)
-    assert "occupied" in answer["message"]
+    assert answer["process_id"] == 56 and "failed" in answer["message"]
     # The requester and the tray menu both point the user at the failed start's report.
     assert answer["recovery_report"] == str(report)
+    assert answer["forced"] is True
+    assert facade.state().recovery_report == str(report)
+
+    def fail_launch(_install: Installation) -> host.CommandResult:
+        raise OSError("launch failed")
+
+    monkeypatch.setattr(host.processes, "start", fail_launch)
+    with pytest.raises(ApplicationError, match="launch failed"):
+        facade.answer_server_request(request)
+    answer = json.loads(result_file.read_text(encoding="utf-8"))
+    assert answer["forced"] is True
+    assert answer["recovery_report"] is None and answer["process_id"] is None
+
+    monkeypatch.setattr(
+        host.processes,
+        "stop",
+        lambda current, **_kwargs: host.CommandResult(
+            False, "stop failed", host.processes.target(current)
+        ),
+    )
+    with pytest.raises(ApplicationError):
+        facade.answer_server_request(request)
+    answer = json.loads(result_file.read_text(encoding="utf-8"))
+    assert answer["recovery_report"] is None and answer["forced"] is False
     assert facade.state().recovery_report == str(report)
 
 
@@ -612,7 +645,9 @@ def test_lifecycle_actions_hold_operation_lock_and_raise_for_failed_result(
 
     monkeypatch.setattr(host, "exclusive", lock)
     monkeypatch.setattr(
-        host.processes, "start", lambda _install: SimpleNamespace(ok=False, message="occupied")
+        host.processes,
+        "start",
+        lambda current: host.CommandResult(False, "occupied", host.processes.target(current)),
     )
     with pytest.raises(ApplicationError, match="occupied"):
         facade.start_server()
@@ -625,11 +660,11 @@ def test_lifecycle_actions_hold_operation_lock_and_raise_for_failed_result(
 
     def record_start(current):
         calls.append(f"start:{current.server_host}")
-        return SimpleNamespace(ok=True)
+        return host.CommandResult(True, "started", host.processes.target(current))
 
     def record_stop(current, *, initiator):
         calls.append(f"{initiator}:{current.server_host}")
-        return SimpleNamespace(ok=True)
+        return host.CommandResult(True, "stopped", host.processes.target(current))
 
     monkeypatch.setattr(host.processes, "stop", record_stop)
     monkeypatch.setattr(host.processes, "start", record_start)

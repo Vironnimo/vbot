@@ -457,6 +457,30 @@ def test_tool_calls_are_taken_in_order_once_the_stream_moves_past_them(explicit_
     assert accumulator.finalize_assistant_fields().tool_calls == [read, write, search]
 
 
+@pytest.mark.parametrize("late_call", [False, True], ids=["conflicting-finish", "extra-call"])
+def test_a_second_finish_cannot_authorize_pending_or_late_calls(late_call: bool) -> None:
+    accumulator = _accumulate(
+        _tool_delta("{}", name="first", slot=0),
+        _tool_delta("{}", name="second", slot=1),
+    )
+    [first] = accumulator.take_completed_tool_calls()
+    reason = "tool_calls" if late_call else "content_filtered"
+    accumulator.add_delta({"type": "finish", "reason": reason})
+    if late_call:
+        [second] = accumulator.take_completed_tool_calls()
+        assert second["name"] == "second"
+        accumulator.add_delta(_tool_delta("{}", name="late", slot=2, defer_tool_calls=True))
+        assert not accumulator.take_completed_tool_calls()
+    accumulator.add_delta({"type": "finish", "reason": "tool_calls"})
+    assert not accumulator.take_completed_tool_calls()
+    fields = accumulator.finalize_assistant_fields()
+    assert fields.finish_reason == "unknown"
+    assert fields.tool_calls and fields.tool_calls[0] == first
+    assert [call["name"] for call in fields.tool_calls] == (
+        ["first", "second", "late"] if late_call else ["first", "second"]
+    )
+
+
 def test_reasoning_meta_merges_without_a_public_delta() -> None:
     accumulator = StreamingAccumulator()
 
@@ -802,11 +826,28 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _COMPLETED_RESPONSE_REQUESTS = {
     "core/chat/streaming.py": "stream_model_response: the Provider refused to stream",
     "core/chat/request_runner.py": "Chat fallback: the Provider refused to stream",
+    "core/compaction/_model_request.py": "Compaction fallback: the Provider refused to stream",
 }
 
 
+def _passes_model_request(call: ast.Call) -> bool:
+    keywords = {keyword.arg for keyword in call.keywords}
+    if "model_id" in keywords:
+        return True
+    # Compaction forwards model_id in **options. Channel and transport
+    # sends can unpack options too, so also require the messages argument.
+    return None in keywords and (
+        "messages" in keywords
+        or (
+            len(call.args) == 1
+            and isinstance(call.args[0], ast.Name)
+            and call.args[0].id.endswith("messages")
+        )
+    )
+
+
 def test_model_requests_stream_outside_the_documented_fallbacks() -> None:
-    callers: set[str] = set()
+    callers: list[str] = []
     for package in ("core", "server", "cli"):
         for source_path in (_REPO_ROOT / package).rglob("*.py"):
             relative = source_path.relative_to(_REPO_ROOT).as_posix()
@@ -820,11 +861,11 @@ def test_model_requests_stream_outside_the_documented_fallbacks() -> None:
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "send"
-                    and any(keyword.arg == "model_id" for keyword in node.keywords)
+                    and _passes_model_request(node)
                 ):
-                    callers.add(relative)
+                    callers.append(relative)
 
-    assert callers == set(_COMPLETED_RESPONSE_REQUESTS)
+    assert sorted(callers) == sorted(_COMPLETED_RESPONSE_REQUESTS)
 
 
 class _BreakingStreamAdapter:

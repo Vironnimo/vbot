@@ -35,6 +35,7 @@ from typing import Any
 import core.json_documents as json_documents
 from core.database._files import (
     RestorePathNames,
+    directories_present,
     directory_sync_order,
     file_digest_and_mode,
     fsync_dir,
@@ -449,6 +450,7 @@ def _quarantine_documents(data_dir: Path, paths: Iterable[str], batch: Path) -> 
     """Move current documents into one quarantine batch, or roll every move back."""
     moved: list[tuple[Path, Path]] = []
     try:
+        directories_present(batch.parent.parent, batch.parent)
         batch.mkdir(parents=True, exist_ok=False)
         targets = [(_data_path(data_dir, path), batch.joinpath(*_parts(path))) for path in paths]
         for _source, destination in targets:

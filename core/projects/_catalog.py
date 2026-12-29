@@ -35,7 +35,7 @@ from core.projects.projects import (
     ProjectError,
     project_config_fields,
 )
-from core.utils.file_status import is_dir_strict, is_file_strict
+from core.utils.file_status import is_dir_strict
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import matches_working_directory, ssh_work_authority
 from core.utils.user_order import apply_order, reorder_state, validated_reorder_request
@@ -234,7 +234,7 @@ class ProjectCatalog:
             for project_dir in sorted(projects_dir.iterdir()):
                 config_path = project_dir / _PROJECT_CONFIG_FILENAME
                 try:
-                    if is_dir_strict(project_dir) and is_file_strict(config_path):
+                    if is_dir_strict(project_dir) and self._store._documents.present(config_path):
                         result.documents.append(
                             (config_path, self._store._read_document(config_path))
                         )

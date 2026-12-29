@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from core.providers.account_catalogs import WORKSPACE_CATALOG_PROVIDERS
 from core.providers.accounts import (
-    CREDENTIAL_KEY_ACCOUNT_SEPARATOR,
     DEFAULT_ACCOUNT_ID,
     Account,
     account_id_from_credential_key,
@@ -21,6 +21,7 @@ from core.providers.providers import custom_provider_credential_key
 from core.providers.wire_profiles import custom_provider_wire_file
 from core.secrets import (
     CREDENTIALS,
+    SecretStoreError,
     SecretStoreUnavailableError,
     SecretTransaction,
     credential_name_key,
@@ -30,6 +31,8 @@ from core.settings.normalizers import (
     normalize_custom_provider_id,
     normalize_custom_provider_settings,
 )
+from core.storage.errors import CustomProviderDeleteSyncError
+from core.utils.atomic import AtomicWriteSyncError
 from core.utils.errors import ConfigError
 from core.utils.ids import is_reserved_name, reserved_name_message
 from core.utils.workers import BoundedWorkerPool
@@ -64,6 +67,7 @@ from server.rpc.provider_access import (
     _device_flow_succeeded,
     _oauth_connection,
     _oauth_device_connection,
+    _provider,
     _provider_connection,
     _runtime_token_store,
 )
@@ -229,8 +233,7 @@ async def _list_custom_providers(state: Any, params: JsonObject) -> JsonObject:
     return {"providers": await _CONNECTION_WORKERS.run(custom_provider_items, state.runtime)}
 
 
-async def _save_custom_provider(state: Any, params: JsonObject) -> JsonObject:
-    _reject_unsupported(params, rpc_request_fields("provider.custom_save"), "provider custom-save")
+def _expected_custom_provider_revision(params: JsonObject) -> str | None:
     expected_revision = params.get("expected_revision")
     if expected_revision is not None and (
         not isinstance(expected_revision, str) or not expected_revision
@@ -238,6 +241,12 @@ async def _save_custom_provider(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST, "params.expected_revision must be a non-empty string"
         )
+    return expected_revision
+
+
+async def _save_custom_provider(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(params, rpc_request_fields("provider.custom_save"), "provider custom-save")
+    expected_revision = _expected_custom_provider_revision(params)
     raw_provider = params.get("provider")
     if not isinstance(raw_provider, dict):
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.provider must be an object")
@@ -350,10 +359,18 @@ def _reject_ignored_wire_entries(provider_id: str, provider: JsonObject) -> None
         )
 
 
+@dataclass
+class _PendingCustomDelete:
+    revision: str
+    credential_revisions: dict[str, str] | None = None
+    credentials_removed: int | None = None
+
+
 async def _delete_custom_provider(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(
         params, rpc_request_fields("provider.custom_delete"), "provider custom-delete"
     )
+    expected_revision = _expected_custom_provider_revision(params)
     try:
         provider_id = normalize_custom_provider_id(_required_string(params, "provider_id"))
     except Exception as exc:
@@ -363,28 +380,49 @@ async def _delete_custom_provider(state: Any, params: JsonObject) -> JsonObject:
     # Only a delete that actually removed the persisted definition may resume
     # its cleanup. Record a completed credential change before live publication:
     # a retry must not delete a credential written after the first removal.
-    pending: dict[str, int | None] | None = getattr(state, "_pending_custom_provider_deletes", None)
+    pending: dict[str, _PendingCustomDelete] | None = getattr(
+        state, "_pending_custom_provider_deletes", None
+    )
     if pending is None:
         pending = state._pending_custom_provider_deletes = {}
+    # The original revision is already gone on retry. Resume its cleanup only
+    # while the id remains vacant, checked under the same Settings lock.
+    if provider_id in pending and expected_revision == pending[provider_id].revision:
+        expected_revision = "absent"
+    sync_error: Exception | None = None
     try:
-        removed = await _CONNECTION_WORKERS.run(
-            runtime.storage.delete_custom_provider_settings, provider_id
-        )
+        try:
+            removed = await _CONNECTION_WORKERS.run(
+                runtime.storage.delete_custom_provider_settings,
+                provider_id,
+                expected_revision=expected_revision,
+            )
+        except CustomProviderDeleteSyncError as error:
+            # The definition is already gone. Complete the visible change but
+            # keep its retry and report that durability is unconfirmed.
+            removed = error.removed
+            sync_error = error
         if removed is not None:
-            pending[provider_id] = None
+            pending[provider_id] = _PendingCustomDelete(custom_provider_revision(removed))
         elif provider_id not in pending:
             raise RpcError(
                 RPC_ERROR_INVALID_REQUEST,
                 f"Custom Provider '{provider_id}' does not exist",
             )
-        credentials_removed = pending[provider_id]
-        if credentials_removed is None:
-            credentials_removed = await _CONNECTION_WORKERS.run(
-                _remove_custom_provider_credentials, runtime, provider_id
-            )
-            pending[provider_id] = credentials_removed
+        deletion = pending[provider_id]
+        if deletion.credentials_removed is None:
+            try:
+                deletion.credentials_removed = await _CONNECTION_WORKERS.run(
+                    _remove_custom_provider_credentials, runtime, provider_id, deletion
+                )
+            except SecretStoreError as error:
+                if not isinstance(error.__cause__, AtomicWriteSyncError):
+                    raise
+                sync_error = error
         await runtime.reload_custom_providers_async()
         await runtime.reload_environment_credentials_async()
+        if sync_error is not None:
+            raise sync_error
     except RpcError:
         raise
     except Exception as exc:
@@ -392,18 +430,20 @@ async def _delete_custom_provider(state: Any, params: JsonObject) -> JsonObject:
 
     publish_resource_changed(state, RESOURCE_KIND_PROVIDERS)
     publish_resource_changed(state, RESOURCE_KIND_MODELS)
-    if credentials_removed:
+    if deletion.credentials_removed:
         publish_resource_changed(state, RESOURCE_KIND_DATA_STORE)
     del pending[provider_id]
     _LOGGER.info("Custom Provider deleted (provider=%s)", provider_id)
     return {
         "provider_id": provider_id,
         "deleted": True,
-        "credentials_removed": credentials_removed,
+        "credentials_removed": deletion.credentials_removed,
     }
 
 
-def _remove_custom_provider_credentials(runtime: Any, provider_id: str) -> int:
+def _remove_custom_provider_credentials(
+    runtime: Any, provider_id: str, deletion: _PendingCustomDelete | None = None
+) -> int:
     """Remove every stored credential of the Provider, damaged ones included.
 
     Returns how many were removed. An unavailable Secret Store cannot be
@@ -411,17 +451,33 @@ def _remove_custom_provider_credentials(runtime: Any, provider_id: str) -> int:
     names the Provider.
     """
     base_key = credential_name_key(custom_provider_credential_key(provider_id))
-    account_prefix = f"{base_key}{CREDENTIAL_KEY_ACCOUNT_SEPARATOR}"
+    removed = 0
+
+    def belongs(name: str) -> bool:
+        return account_id_from_credential_key(base_key, credential_name_key(name)) is not None
 
     def remove(transaction: SecretTransaction) -> int:
-        return sum(
+        nonlocal removed
+        original = deletion.credential_revisions if deletion is not None else None
+        removed = sum(
             transaction.remove(CREDENTIALS, name)
             for name in transaction.names(CREDENTIALS)
-            if credential_name_key(name) == base_key
-            or credential_name_key(name).startswith(account_prefix)
+            if belongs(name)
+            and (
+                original is None
+                or original.get(name) == transaction.entry_revision(CREDENTIALS, name)
+            )
         )
+        return removed
 
     try:
+        # Capture before write admission: even a denied lock can leave this
+        # step pending while another writer adds or replaces an Account.
+        if deletion is not None and deletion.credential_revisions is None:
+            versions = runtime.storage.secrets.entry_revisions(CREDENTIALS)
+            deletion.credential_revisions = {
+                name: v for name, v in versions.items() if belongs(name)
+            }
         return int(runtime.storage.secrets.update(remove))
     except SecretStoreUnavailableError:
         _LOGGER.warning(
@@ -429,6 +485,10 @@ def _remove_custom_provider_credentials(runtime: Any, provider_id: str) -> int:
             provider_id,
         )
         return 0
+    except SecretStoreError as error:
+        if deletion is not None and isinstance(error.__cause__, AtomicWriteSyncError):
+            deletion.credentials_removed = removed
+        raise
 
 
 def _account_param(params: JsonObject) -> str | None:
@@ -487,8 +547,9 @@ async def _set_provider_key(state: Any, params: JsonObject) -> JsonObject:
     value = _required_string(params, "value")
     try:
         account_id = _effective_account_id(provider_id, connection_id, _account_param(params))
-        checked_provider = state.runtime.providers.get(provider_id)
-        connection = _api_key_connection(state.runtime, provider_id, connection_id)
+        async with state_read_lock(state, "_settings_mutation_lock"):
+            checked_provider = _provider(state.runtime, provider_id)
+            connection = _api_key_connection(state.runtime, provider_id, connection_id)
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     outcome = await check_api_key(checked_provider, connection, value)
@@ -496,7 +557,12 @@ async def _set_provider_key(state: Any, params: JsonObject) -> JsonObject:
         return {"verification": outcome}
 
     async def save(state: Any, params: JsonObject) -> JsonObject:
-        if state.runtime.providers.get(provider_id) != checked_provider:
+        try:
+            current = state.runtime.providers.get(provider_id)
+        except KeyError:
+            # The Provider was deleted while its endpoint checked the candidate.
+            return {"verification": "unavailable"}
+        if current != checked_provider:
             return {"verification": "unavailable"}
         accounts = await _CONNECTION_WORKERS.run(
             state.runtime.provider_credentials.list_accounts, provider_id, connection.id

@@ -496,12 +496,15 @@ async def test_gemini_uses_candidate_zero_across_frames_and_replay() -> None:
         },
         "finishReason": "MAX_TOKENS",
     }
-    normalized = adapter.normalize_response({"candidates": [other, first]}, model_id=GEMINI_MODEL)
+    invalid = {**other, "index": False}
+    normalized = adapter.normalize_response(
+        {"candidates": [invalid, other, first]}, model_id=GEMINI_MODEL
+    )
     assert normalized["content"] == "Blue." and normalized["terminal_outcome"] == "stop"
     assert not normalized["tool_calls"]
     assert normalized["reasoning_meta"] == {"gemini_parts": [{"text": "Blue."}]}
     for frames in (
-        [[other, first]],
+        [[invalid, other, first]],
         [[first], [other]],
         [[other], [first]],
         [
@@ -828,26 +831,41 @@ async def test_gemini_stream_keeps_measured_counters_across_partial_usage_update
 
 
 @pytest.mark.asyncio
-async def test_gemini_malformed_finish_keeps_tool_attempt_and_unknown_outcome() -> None:
+@pytest.mark.parametrize(
+    ("reason", "outcome"),
+    [(["STOP"], "unknown"), ("SAFETY", "content_filtered"), ("STOP", "tool_calls")],
+)
+async def test_gemini_terminal_calls_wait_for_their_outcome(reason: Any, outcome: str) -> None:
     adapter = zen_adapter()
     chunk = {
         "candidates": [
             {
                 "content": {
-                    "parts": [{"functionCall": {"id": "call_1", "name": "read", "args": {}}}]
+                    "parts": [
+                        {"functionCall": {"id": key, "name": "read", "args": {}}}
+                        for key in ("call_1", "call_2")
+                    ]
                 },
-                "finishReason": ["STOP"],
+                "finishReason": reason,
             }
         ]
     }
 
     normalized = adapter.normalize_response(chunk, model_id=GEMINI_MODEL)
-    fields = _accumulate(await gemini_stream(adapter, chunk))
-
-    assert normalized["terminal_outcome"] == "unknown"
-    assert normalized["tool_calls"] == [{"id": "call_1", "name": "read", "arguments": {}}]
-    assert fields.finish_reason == "unknown"
+    accumulator = StreamingAccumulator()
+    for delta in await gemini_stream(adapter, chunk):
+        accumulator.add_delta(delta)
+        if delta["type"] != "finish":
+            assert not accumulator.take_completed_tool_calls()
+    fields = accumulator.finalize_assistant_fields()
+    assert normalized["terminal_outcome"] == fields.finish_reason == outcome
+    assert normalized["tool_calls"] == [
+        {"id": key, "name": "read", "arguments": {}} for key in ("call_1", "call_2")
+    ]
     assert fields.tool_calls == normalized["tool_calls"]
+    assert accumulator.take_completed_tool_calls() == (
+        fields.tool_calls if outcome == "tool_calls" else []
+    )
 
 
 @pytest.mark.asyncio
@@ -881,6 +899,7 @@ async def test_gemini_malformed_tool_call_reaches_chat_as_a_rejection() -> None:
         "id": "call_bad",
         "name_delta": "",
         "arguments_delta": '["bad"]',
+        "defer_tool_calls": True,
     }
 
 

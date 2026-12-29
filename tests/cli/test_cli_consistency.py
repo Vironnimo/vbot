@@ -124,6 +124,7 @@ def test_area_aliases_parse_identically(subtests):
         ["config", "set", "debug.enabled", "true", "--stdin"],
         ["chat", "message", "--file", "prompt.txt"],
         ["chat", "-", "--file", "prompt.txt"],
+        ["tui", "--agent", "coder@own", "--project", "other"],
         ["automation", "create", "a", "--prompt", "x", "--file", "p", "--every", "30"],
         ["automation", "update", "j", "--prompt", "message", "--file", "prompt.txt"],
 

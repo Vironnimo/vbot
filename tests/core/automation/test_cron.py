@@ -41,11 +41,13 @@ from core.projects import (
 )
 from core.runs import RunCancelledError
 from core.sessions import AGENT_DEFAULT_PROJECT, ChatSessionManager, SessionAddress
+from core.utils.atomic import AtomicWriteSyncError
 from tests.core.automation.cron_test_support import (
     FakeChats,
     make_service,
 )
 from tests.core.sessions.history_fixtures import settle_run
+from tests.directory_links import link_directory
 
 
 @pytest.mark.asyncio
@@ -592,21 +594,33 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("content", "message", "denied"),
+    ("content", "message", "obstacle"),
     [
-        pytest.param("{", "Invalid JSON", False, id="malformed"),
+        pytest.param("{", "Invalid JSON", None, id="malformed"),
         pytest.param(
             json.dumps({"format_version": 3, "jobs": []}),
             "written by a newer vBot",
-            False,
+            None,
             id="newer-format",
         ),
         # A file that cannot be checked is not missing: it is never seeded over.
         pytest.param(
             json.dumps({"format_version": 2, "jobs": []}),
             "Cannot initialize cron storage",
-            True,
+            "cron",
             id="access-denied",
+        ),
+        pytest.param(
+            json.dumps({"format_version": 2, "jobs": []}),
+            "Cannot initialize cron storage",
+            "automation",
+            id="legacy-inputs-access-denied",
+        ),
+        pytest.param(
+            json.dumps({"format_version": 2, "jobs": []}),
+            "Cannot initialize cron storage",
+            "dangling-link",
+            id="legacy-bootstrap-dangling-link",
         ),
     ],
 )
@@ -617,13 +631,18 @@ async def test_unreadable_jobs_file_disables_cron_without_overwriting_it(
     deny_access: Callable[[Path], None],
     content: str,
     message: str,
-    denied: bool,
+    obstacle: str | None,
 ) -> None:
     jobs_path = tmp_path / "cron" / "jobs.json"
     jobs_path.parent.mkdir(parents=True)
     jobs_path.write_text(content, encoding="utf-8")
-    if denied:
-        deny_access(jobs_path.parent)
+    if obstacle == "dangling-link":
+        target = tmp_path / "removed"
+        target.mkdir()
+        link_directory(tmp_path / "bootstrap", target)
+        target.rmdir()
+    elif obstacle:
+        deny_access(tmp_path / obstacle)
     service, _trigger_service = make_service(tmp_path)
 
     with caplog.at_level(logging.ERROR):
@@ -718,6 +737,31 @@ async def test_unknown_fields_are_kept_when_jobs_are_saved(
     }
     assert persisted["jobs"][0]["timezone"] == "Europe/Paris"
     assert persisted["jobs"][0]["event_progress"] == progress
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_sync_retry_keeps_the_published_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _ = make_service(tmp_path)
+    await service.load_projection()
+    write = cron_module.write_json_document
+    flushed: list[Path] = []
+
+    def publish(*args: Any, **kwargs: Any) -> None:
+        write(*args, **kwargs)
+        raise AtomicWriteSyncError("directory flush failed")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(cron_module, "write_json_document", publish)
+        interrupted.setattr(cron_module, "sync_directory", flushed.append)
+        job = await service.create_job(
+            agent_id="agent-one", prompt="Check", schedule_type="interval", interval_seconds=300
+        )
+
+    reopened, _ = make_service(tmp_path)
+    assert flushed == [tmp_path / "cron"]
+    assert service.list_jobs() == reopened.list_jobs() == [job]
 
 
 @pytest.mark.asyncio

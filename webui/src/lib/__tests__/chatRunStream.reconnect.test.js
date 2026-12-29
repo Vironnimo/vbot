@@ -124,19 +124,28 @@ describe('timeline stream recovery', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('backs off repeated failures and resets the delay once a snapshot arrives', async () => {
+  it('backs off repeated failures until a usable projection arrives', async () => {
     const h = setup();
     h.subscriptions.at(-1).handlers.onError();
     await vi.advanceTimersByTimeAsync(499);
     expect(h.subscriptions).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
-    h.subscriptions.at(-1).handlers.onError();
+    expect(h.subscriptions).toHaveLength(2);
+    h.subscriptions.at(-1).handlers.onHeartbeat();
+    h.sse(timelinePatch('run-one', 10));
     await vi.advanceTimersByTimeAsync(999);
     expect(h.subscriptions).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1);
+    expect(h.subscriptions).toHaveLength(3);
+    h.displayedSession().historyGeneration = 'current';
+    h.sse({ ...timelineSnapshot('run-one', 20), history_generation: 'former' });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(h.subscriptions).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.subscriptions).toHaveLength(4);
     h.sse(timelineSnapshot('run-one', 99));
     h.subscriptions.at(-1).handlers.onError();
     await vi.advanceTimersByTimeAsync(500);
-    expect(h.subscriptions).toHaveLength(4);
+    expect(h.subscriptions).toHaveLength(5);
   });
 });

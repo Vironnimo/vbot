@@ -33,10 +33,19 @@ def _message_text(request: httpx.Request) -> str:
     [
         ("slack", {"ok": True}),
         ("slack", {"ok": True, "channel": {"is_im": True}}),
+        ("slack", {"ok": True, "channel": {"id": "C2", "is_im": True, "user": "U2"}}),
         ("mattermost", {}),
         ("mattermost", {"type": "D", "name": "OTHER__U1"}),
+        ("mattermost", {"id": "C2", "type": "D", "name": "BOT__U2"}),
     ],
-    ids=["missing-channel", "missing-peer", "missing-type", "unrelated-dm"],
+    ids=[
+        "missing-channel",
+        "missing-peer",
+        "wrong-slack-channel",
+        "missing-type",
+        "unrelated-dm",
+        "wrong-mattermost-channel",
+    ],
 )
 async def test_incomplete_destination_never_posts_or_caches_a_guess(
     tmp_path: Path, platform: str, incomplete: object

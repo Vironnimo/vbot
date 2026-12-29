@@ -646,6 +646,9 @@ class ProviderUsageService:
     async def _run_fetcher(self, connection: _SupportedConnection) -> _Measurement:
         fetcher = self._fetchers[connection.connection_id]
         try:
+            # OpenRouter splits this deadline between a required and an optional probe.
+            if connection.connection_id == OPENROUTER_USAGE_CONNECTION:
+                return await fetcher(connection)
             return await asyncio.wait_for(fetcher(connection), timeout=self._timeout)
         except TimeoutError:
             return self._error_snapshot(connection, "Timeout")
@@ -857,18 +860,30 @@ class ProviderUsageService:
         connection_config = provider.get_connection(connection.local_connection_id)
         base_url = connection_config.base_url or provider.base_url
 
-        token_getter = await PROVIDER_ACCESS_WORKERS.run(
-            self._runtime.get_connection_token_getter, connection.ref
-        )
-        token = await token_getter()
-        headers = {connection_config.auth.header: f"{connection_config.auth.prefix}{token}"}
-        credits_body = await self._get_json(_join_url(base_url, OPENROUTER_CREDITS_PATH), headers)
+        deadline = asyncio.get_running_loop().time() + self._timeout
+        async with asyncio.timeout_at(deadline):
+            token_getter = await PROVIDER_ACCESS_WORKERS.run(
+                self._runtime.get_connection_token_getter, connection.ref
+            )
+            token = await token_getter()
+            headers = {
+                **(provider.extra_headers or {}),
+                connection_config.auth.header: f"{connection_config.auth.prefix}{token}",
+            }
+            credits_body = await self._get_json(
+                _join_url(base_url, OPENROUTER_CREDITS_PATH), headers
+            )
         # The key spending-cap endpoint is supplementary: when it fails, degrade
         # to a credits-only snapshot instead of failing the whole fetch.
         key_body: Any = None
         if self._monotonic() >= self._key_retry_at.get(target, 0):
             try:
-                key_body = await self._get_json(_join_url(base_url, OPENROUTER_KEY_PATH), headers)
+                async with asyncio.timeout_at(deadline):
+                    key_body = await self._get_json(
+                        _join_url(base_url, OPENROUTER_KEY_PATH), headers
+                    )
+            except TimeoutError:
+                pass
             except UsageFetchError as exc:
                 if exc.retry_after and version is self._credential_versions.get(target):
                     self._key_retry_at[target] = self._monotonic() + exc.retry_after
@@ -890,9 +905,12 @@ class ProviderUsageService:
     ) -> Any:
         async def request() -> Any:
             request_headers = await headers() if callable(headers) else headers
-            response = await self._transport.get(
-                url, headers=request_headers, timeout=self._timeout
-            )
+            try:
+                response = await self._transport.get(
+                    url, headers=request_headers, timeout=self._timeout
+                )
+            except httpx.DecodingError as exc:
+                raise UsageFetchError("Invalid response") from exc
             if auth_recovery is not None:
                 auth_recovery.record_response(
                     response.status_code,
@@ -901,7 +919,7 @@ class ProviderUsageService:
                 )
                 if response.status_code == 401:
                     classify_http_status(401, idempotent=True)
-            if response.status_code >= 400:
+            if not 200 <= response.status_code < 300:
                 parse_wait = (
                     parse_rate_limit_retry_after
                     if response.status_code == 429
@@ -914,7 +932,7 @@ class ProviderUsageService:
                 )
             try:
                 return response.json()
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 raise UsageFetchError("Invalid response") from exc
 
         if auth_recovery is None:

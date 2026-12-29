@@ -29,7 +29,6 @@ from core.calendar import (
     EventJobTargetMissingError,
 )
 from core.json_documents import has_retained_id
-from core.utils.file_status import exists_strict
 from core.utils.ids import new_id
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
@@ -47,9 +46,7 @@ class CronEventBinding:
     def has_persisted_event_binding(self, event_id: str, job_id: str | None = None) -> bool:
         """Recover a pending Calendar record using committed jobs, never an in-flight edit."""
         try:
-            if not exists_strict(self._owner._jobs_path):
-                raise CronStorageError("the Automation catalog is missing")
-            jobs, invalid = self._owner._load_jobs()
+            jobs, invalid = self._owner._load_jobs(initialize=False)
         except CronConversionRequiredError as exc:
             raise CalendarPendingRecoveryError(
                 f"Cannot confirm whether calendar entry {event_id} and its jobs were saved. "

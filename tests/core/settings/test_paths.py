@@ -33,6 +33,7 @@ def test_parse_settings_path_preserves_dotted_and_quoted_segments() -> None:
         ".web_search.provider",
         "web_search..provider",
         "web_search[provider]",
+        pytest.param("web_search[" + "9" * 5000 + "]", id="oversized-unquoted-number"),
         'web_search[""]',
         'web_search["provider"',
     ],
@@ -576,13 +577,19 @@ def test_speech_defaults_to_compatibility_profile_and_100_mib_uploads() -> None:
     }
 
 
-def test_transcription_audio_profile_can_be_patched_atomically() -> None:
+@pytest.mark.parametrize(
+    ("profile", "rate", "default_format", "default_rate"),
+    [("custom", 24_000, "wav", 16_000), ("high_quality", 48_000, "flac", 48_000)],
+)
+def test_transcription_audio_profile_can_be_patched_atomically(
+    profile: str, rate: int, default_format: str, default_rate: int
+) -> None:
     operations = parse_patch_operations(
         [
             {
                 "op": "set",
                 "path": "speech.transcription_audio.profile",
-                "value": "custom",
+                "value": profile,
             },
             {
                 "op": "set",
@@ -592,7 +599,7 @@ def test_transcription_audio_profile_can_be_patched_atomically() -> None:
             {
                 "op": "set",
                 "path": "speech.transcription_audio.sample_rate_hz",
-                "value": 24_000,
+                "value": rate,
             },
         ]
     )
@@ -600,10 +607,19 @@ def test_transcription_audio_profile_can_be_patched_atomically() -> None:
     updated, _changed = apply_settings_patch({}, operations)
 
     assert build_effective_settings(updated)["speech"]["transcription_audio"] == {
-        "profile": "custom",
+        "profile": profile,
         "format": "flac",
-        "sample_rate_hz": 24_000,
+        "sample_rate_hz": rate,
     }
+    for field, default in (("format", default_format), ("sample_rate_hz", default_rate)):
+        path = f"speech.transcription_audio.{field}"
+        assert setting_details(updated, path)["default"] == default
+        reset, _ = apply_settings_patch(
+            updated, parse_patch_operations([{"op": "unset", "path": path}])
+        )
+        details = setting_details(reset, path)
+        assert details["source"] == "default"
+        assert details["value"] == details["default"] == default
 
 
 def test_catalog_contains_static_and_dynamic_public_paths() -> None:

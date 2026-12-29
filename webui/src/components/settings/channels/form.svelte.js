@@ -144,6 +144,10 @@ export function createChannelForm(context, autosaveContext, loadChannelsPanel) {
   }
 
   function setChannelFormField(fieldName, value) {
+    // A picker can confirm its current option. Only a real platform change
+    // clears the connection fields and platform-specific settings.
+    if (fieldName === 'platform' && channelFormValues.platform === value)
+      return;
     const bindingChanged =
       MAILBOX_GRANT_BINDING_FIELDS.includes(fieldName) &&
       channelFormValues[fieldName] !== value;

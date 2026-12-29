@@ -398,7 +398,13 @@ def _agent_from_dict(
             if isinstance(data.get("compaction_policy"), dict)
             else None
         ),
-        tool_loading=_validate_tool_loading(data.get("tool_loading")),
+        # Even an empty modeled object may have unknown fields to merge back.
+        # Only an explicit clear through the mutation validator removes it.
+        tool_loading=(
+            normalize_tool_loading(data["tool_loading"])
+            if data.get("tool_loading") is not None
+            else None
+        ),
         permission_rules=_validate_permission_rules(data.get("permission_rules")),
         permission_profile=data.get("permission_profile"),
         librarian_enabled=(
@@ -540,6 +546,8 @@ def _apply_defaults(agent: Agent, defaults: AgentDefaults) -> Agent:
         # Built-in Agents never load Tools on demand and keep full access.
         changes.pop("tool_loading", None)
         changes.pop("permission_rules", None)
+    elif agent.tool_loading == {}:
+        changes.setdefault("tool_loading", None)
     if not changes:
         return agent
     return replace(agent, **changes)

@@ -495,6 +495,7 @@ def answer_server_request(
     message: str,
     process_id: int | None = None,
     recovery_report: Path | None = None,
+    forced: bool = False,
 ) -> None:
     """Report the outcome of a server request to its waiting requester."""
 
@@ -513,6 +514,7 @@ def answer_server_request(
                 "ok": ok,
                 "message": message,
                 "process_id": process_id,
+                "forced": forced,
                 "recovery_report": str(recovery_report) if recovery_report else None,
             },
         )

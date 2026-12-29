@@ -69,6 +69,7 @@ class StatusClassifier(Protocol):
 _TASK_CLIENT_WORKERS = BoundedWorkerPool(name="task-client-setup", max_workers=4)
 _TASK_RESPONSE_WORKERS = BoundedWorkerPool(name="task-response", max_workers=2)
 _TASK_RESPONSE_WORKER_MIN_BYTES = 64 * 1024
+_UNDECODABLE_RESPONSE = "Could not decode the provider response"
 
 # Option name of the JSON escape hatch every provider task target carries:
 # a free-form object adding provider-specific request fields not authored by
@@ -113,7 +114,7 @@ NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY = TaskRequestRetryPolicy(replay_safe=Fa
 @dataclass(frozen=True)
 class _TaskJsonDocument:
     payload: Any
-    error: ValueError | None = None
+    error: ValueError | RecursionError | None = None
 
     @classmethod
     def decode(cls, response: httpx.Response, *, on_worker: bool = False) -> Self:
@@ -123,7 +124,7 @@ class _TaskJsonDocument:
                 if on_worker
                 else response.json()
             )
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             return cls(None, error)
         return cls(payload)
 
@@ -456,13 +457,14 @@ class ProviderTaskClient:
                     return document
 
                 try:
+                    if before_send is not None:
+                        before_send()
                     try:
-                        if before_send is not None:
-                            before_send()
                         response_context = (
                             client.stream(
                                 "POST",
                                 endpoint,
+                                follow_redirects=False,
                                 content=json_body,
                                 json=json,
                                 data=data,
@@ -474,6 +476,7 @@ class ProviderTaskClient:
                             else nullcontext(
                                 await client.post(
                                     endpoint,
+                                    follow_redirects=False,
                                     content=json_body,
                                     json=json,
                                     data=data,
@@ -568,7 +571,7 @@ class ProviderTaskClient:
                                         pass
                                     else:
                                         usage = await self._observe_response_usage(response)
-                    except httpx.TransportError as exc:
+                    except (httpx.TransportError, httpx.DecodingError, RecursionError) as exc:
                         raise classify_task_transport_error(
                             exc,
                             retry_policy=retry_policy,
@@ -614,6 +617,8 @@ class ProviderTaskClient:
                 request_headers = await self._headers()
                 try:
                     response = await client.get(endpoint, headers=request_headers)
+                except httpx.DecodingError as exc:
+                    raise ProviderError(_UNDECODABLE_RESPONSE, retryable=False) from exc
                 except httpx.TransportError as exc:
                     raise wrap_network_error(exc) from transport_error_cause(exc)
                 auth_recovery.record_response(
@@ -629,7 +634,10 @@ class ProviderTaskClient:
                     idempotent=True,
                     classify_status=self._classify_status,
                 )
-                return parse(response)
+                try:
+                    return parse(response)
+                except RecursionError as exc:
+                    raise ProviderError(_UNDECODABLE_RESPONSE, retryable=False) from exc
 
         return await auth_recovery.run(lambda: retry_async(_do_request))
 
@@ -660,13 +668,19 @@ class ProviderTaskClient:
 
 
 def classify_task_transport_error(
-    error: httpx.TransportError,
+    error: httpx.TransportError | httpx.DecodingError | RecursionError,
     *,
     retry_policy: TaskRequestRetryPolicy,
     operation_key: str,
 ) -> Exception:
     """Classify a transport failure without replaying an ambiguous operation."""
 
+    # Decompression can fail before response headers reach the caller.
+    # JSON decoding can fail later in either a buffered or a streaming parser.
+    if isinstance(error, (httpx.DecodingError, RecursionError)):
+        if not retry_policy.can_replay_after_ambiguous_failure:
+            return _outcome_unknown(operation_key, _UNDECODABLE_RESPONSE)
+        return ProviderError(_UNDECODABLE_RESPONSE, retryable=False)
     if retry_policy.can_replay_after_ambiguous_failure:
         return wrap_network_error(error)
     if isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
@@ -800,6 +814,14 @@ def classify_task_response(
     status policy (``ProviderAdapter.classify_task_http_status``).
     """
 
+    # A redirect can contain a complete JSON document or arbitrary bytes.
+    # Never hand that body to a task as its result or follow it with credentials.
+    if response.status_code < 400 and not response.is_success:
+        unexpected = ProviderError(
+            f"Unexpected provider HTTP status {response.status_code}", retryable=False
+        )
+        unexpected.status_code = response.status_code
+        raise unexpected
     detail = str(response.status_code)
     if response.status_code >= 400:
         detail = f"{detail} {response.text}".strip()

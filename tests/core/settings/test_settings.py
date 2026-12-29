@@ -317,6 +317,8 @@ def _compaction_threshold(threshold: object) -> dict[str, Any]:
         ({"skills": []}, "params.skills must be an object"),
         ({"skills": {"extra": []}}, "unsupported skills settings: extra"),
         ({"skills": {"directories": [1]}}, "params.skills.directories must be a list of strings"),
+        ({"skills": {"directories": ["~/skills", "relative/path"]}}, None),
+        ({"skills": {"directories": ["   "]}}, None),
         ({"subagents": []}, "params.subagents must be an object"),
         ({"subagents": {"extra": 1}}, "unsupported sub-agent settings: extra"),
         (

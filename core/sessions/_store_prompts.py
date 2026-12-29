@@ -322,6 +322,7 @@ def carry_prompt_state(
     source: sqlite3.Row,
     target_key: int,
     same_scope: bool,
+    project_changed: bool,
 ) -> None:
     """Give *target_key* the prompt state a fork or move of *source* keeps.
 
@@ -350,18 +351,23 @@ def carry_prompt_state(
             (affinity_of(source), int(source["seen_skills_initialized"]), target_key),
         )
         return
+    slots = AGENT_BOUND_PROMPT_PIN_SLOTS
+    if project_changed:
+        # A public Project id alone cannot distinguish an archived Project
+        # from its replacement. Never reuse the old instructions there.
+        slots = slots | {"pinned_working_project_context"}
     dropped = [
         int(row[0])
         for row in connection.execute(
             "SELECT blob_key FROM session_prompt_pins WHERE session_key = ? AND slot IN "
-            f"({', '.join('?' for _ in AGENT_BOUND_PROMPT_PIN_SLOTS)})",
-            (target_key, *sorted(AGENT_BOUND_PROMPT_PIN_SLOTS)),
+            f"({', '.join('?' for _ in slots)})",
+            (target_key, *sorted(slots)),
         )
     ]
     connection.execute(
         "DELETE FROM session_prompt_pins WHERE session_key = ? AND slot IN "
-        f"({', '.join('?' for _ in AGENT_BOUND_PROMPT_PIN_SLOTS)})",
-        (target_key, *sorted(AGENT_BOUND_PROMPT_PIN_SLOTS)),
+        f"({', '.join('?' for _ in slots)})",
+        (target_key, *sorted(slots)),
     )
     delete_unreferenced_blobs(connection, dropped)
     connection.execute("DELETE FROM session_seen_skills WHERE session_key = ?", (target_key,))

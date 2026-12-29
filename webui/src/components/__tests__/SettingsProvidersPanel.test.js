@@ -555,8 +555,12 @@ describe('SettingsProvidersPanel', () => {
   });
 
   it('keeps an unconfigured Custom Provider visible and deletes it through RPC', async () => {
+    const deletion = Promise.withResolvers();
+    rpcMock.mockImplementationOnce(() => deletion.promise);
+    const onError = vi.fn();
     const customSettings = {
       id: 'local-ai',
+      revision: 'r1',
       name: 'Local AI',
       adapter: 'openai_compatible',
       base_url: 'http://127.0.0.1:8080/v1',
@@ -568,37 +572,39 @@ describe('SettingsProvidersPanel', () => {
       usable: false,
       model_count: 0,
     };
-    mountedComponent = mount(SettingsProvidersPanel, {
-      target: document.body,
-      props: {
-        settings: {
-          providers: {
-            items: [
-              {
-                ...customSettings,
-                custom: true,
-                editable: true,
-                connections: [
-                  {
-                    id: 'local-ai:default',
-                    type: 'api_key',
-                    label: 'Default',
-                    configured: false,
-                    usable: false,
-                    accounts: [],
-                  },
-                ],
-              },
-            ],
-            custom_endpoints: {
-              supported: true,
-              items: [customSettings],
+    const props = reactiveProps({
+      settings: {
+        providers: {
+          items: [
+            {
+              ...customSettings,
+              custom: true,
+              editable: true,
+              connections: [
+                {
+                  id: 'local-ai:default',
+                  type: 'api_key',
+                  label: 'Default',
+                  configured: false,
+                  usable: false,
+                  accounts: [],
+                },
+              ],
             },
+          ],
+          custom_endpoints: {
+            supported: true,
+            items: [customSettings],
           },
         },
-        visible: true,
-        onRefreshProviderSettings: onRefreshProviderSettingsMock,
       },
+      visible: true,
+      onError,
+      onRefreshProviderSettings: onRefreshProviderSettingsMock,
+    });
+    mountedComponent = mount(SettingsProvidersPanel, {
+      target: document.body,
+      props,
     });
     flushSync();
 
@@ -607,20 +613,55 @@ describe('SettingsProvidersPanel', () => {
     flushSync();
     findButton('Delete').click();
     flushSync();
+    // A replacement under the same id needs its own confirmation.
+    props.settings = {
+      providers: {
+        ...props.settings.providers,
+        custom_endpoints: {
+          supported: true,
+          items: [{ ...customSettings, revision: 'r2' }],
+        },
+      },
+    };
+    flushSync();
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
+    findButton('Delete').click();
+    flushSync();
     const deleteButtons = [...document.querySelectorAll('button')].filter(
       (element) => element.textContent.trim() === 'Delete',
     );
-    deleteButtons.at(-1).click();
-
+    const confirm = deleteButtons.at(-1);
+    confirm.click();
+    flushSync();
+    expect(confirm.disabled).toBe(true);
+    confirm.click();
+    expect(rpcMock).toHaveBeenCalledTimes(1);
+    deletion.reject(new Error('Provider in use'));
     await waitForCondition(() =>
-      rpcMock.mock.calls.some(
-        ([method]) => method === 'provider.custom_delete',
-      ),
+      document
+        .querySelector('.confirm-dialog [role="alert"]')
+        ?.textContent.includes('Provider in use'),
     );
-    expect(rpcMock).toHaveBeenCalledWith('provider.custom_delete', {
+    rpcMock.mockRejectedValueOnce(settingsConflict());
+    confirm.click();
+    await waitForCondition(
+      () => onRefreshProviderSettingsMock.mock.calls.length,
+    );
+    expect(onError).toHaveBeenCalledWith(
+      t('settings.providers.custom.deleteConflict'),
+    );
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
+    findButton('Delete').click();
+    flushSync();
+    document.querySelector('.confirm-dialog .btn-danger').click();
+    await waitForCondition(
+      () => onRefreshProviderSettingsMock.mock.calls.length === 2,
+    );
+    expect(rpcMock).toHaveBeenLastCalledWith('provider.custom_delete', {
       provider_id: 'local-ai',
+      expected_revision: 'r2',
     });
-    expect(onRefreshProviderSettingsMock).toHaveBeenCalled();
+    expect(document.querySelector('.confirm-dialog')).toBeNull();
   });
 
   it('connects an external program login without exposing API key or OAuth controls', async () => {

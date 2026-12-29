@@ -96,7 +96,11 @@ class DetectionLoop:
         if self._thread is not None:
             return
         self._thread = threading.Thread(target=self._run, name="vbot-voice-detection", daemon=True)
-        self._thread.start()
+        try:
+            self._thread.start()
+        except RuntimeError:
+            self._thread = None
+            raise
 
     def join(self, timeout: float) -> bool:
         """Wait for the thread after ``stop_event``; ``True`` once it ended."""

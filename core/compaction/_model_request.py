@@ -40,7 +40,9 @@ from core.providers.adapter import (
     terminal_outcome_from_response,
 )
 from core.providers.errors import (
+    NetworkError,
     ProviderContextOverflowError,
+    ProviderError,
     ProviderRouteStreamingUnsupportedError,
     ProviderStreamingUnsupportedError,
 )
@@ -391,6 +393,7 @@ async def _stream_attempt(
     estimate; a measured input teaches it to the input estimate calibration.
     """
     accumulator = StreamingAccumulator()
+    failure_usage = None
     call_id = (
         await usage_recorder.start(
             model=model,
@@ -406,6 +409,9 @@ async def _stream_attempt(
         else None
     )
     try:
+        if isinstance(adapter, ProviderAdapter):
+            # A retry or fallback can outlive the Extension registration.
+            adapter.ensure_available()
         # Close the Provider iterator before recording failure or cancellation;
         # an output limit can stop consumption between two stream reads.
         source = (
@@ -436,11 +442,19 @@ async def _stream_attempt(
                         continue
                     if kind == "content_delta" and isinstance(delta.get("text"), str):
                         summary_characters += len(delta["text"])
-                        if summary_characters > MAX_SUMMARY_CHARACTERS:
-                            raise CompactionLimitError(
-                                f"Compaction exceeded its {MAX_SUMMARY_CHARACTERS:,}-character "
-                                "summary limit. No checkpoint was saved."
-                            )
+                    elif (
+                        kind == "finish"
+                        and delta.get("reason") == TERMINAL_OUTCOME_STOP
+                        and isinstance(delta.get("final_answer"), str)
+                    ):
+                        # A terminal snapshot replaces streamed text and can
+                        # contain more than the preceding content deltas.
+                        summary_characters = max(summary_characters, len(delta["final_answer"]))
+                    if summary_characters > MAX_SUMMARY_CHARACTERS:
+                        raise CompactionLimitError(
+                            f"Compaction exceeded its {MAX_SUMMARY_CHARACTERS:,}-character "
+                            "summary limit. No checkpoint was saved."
+                        )
                     accumulator.add_delta(delta)
             except BaseException:
                 stream_failed = True
@@ -461,15 +475,19 @@ async def _stream_attempt(
                             model,
                             type(error).__name__,
                         )
-        except ProviderStreamingUnsupportedError as error:
+        except Exception as error:
+            if plain and isinstance(error, ProviderError | NetworkError):
+                # A buffered request can still report a charge when cancellation
+                # or the deadline supersedes the Provider's failure below.
+                failure_usage = error.failure_usage
             _check_request_active(budget)
-            if accumulator.has_model_output:
+            if (
+                isinstance(error, ProviderStreamingUnsupportedError)
+                and accumulator.has_model_output
+            ):
                 raise CompactionIncompleteError(
                     "Summary stream failed after Model output"
                 ) from error
-            raise
-        except Exception as error:
-            _check_request_active(budget)
             if (
                 decide_stream_recovery(
                     error,
@@ -495,9 +513,10 @@ async def _stream_attempt(
         response = accumulator.finalize_assistant_fields().to_response_dict()
     except BaseException as exc:
         if usage_recorder is not None and call_id is not None:
+            usage = accumulator.usage or failure_usage
             await usage_recorder.finish(
                 call_id,
-                accumulator.usage,
+                usage,
                 status=(
                     "cancelled"
                     if isinstance(exc, asyncio.CancelledError) and not budget.expired()
@@ -506,7 +525,7 @@ async def _stream_attempt(
                 # The expired time budget cancels a request still in progress.
                 failure="limit" if budget.expired() else exc,
             )
-            await _learn_input_estimate(usage_recorder, calibration, accumulator.usage, messages)
+            await _learn_input_estimate(usage_recorder, calibration, usage, messages)
         raise
     if usage_recorder is not None and call_id is not None:
         response["usage"] = await usage_recorder.finish(call_id, accumulator.usage)

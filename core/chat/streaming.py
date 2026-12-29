@@ -228,9 +228,20 @@ class StreamingAccumulator:
         return _joined_or_none(self._content_parts)
 
     @property
+    def stopped_with_content(self) -> bool:
+        """A stop can supply the entire answer in the terminal snapshot."""
+        return (
+            self._finish_reason == TERMINAL_OUTCOME_STOP
+            and not self.has_partial_tool_call
+            and bool((self._final_answer or self.partial_content or "").strip())
+        )
+
+    @property
     def ends_with_reasoning(self) -> bool:
         """Whether readable Reasoning was the stream's final text phase."""
-        return self._last_text_delta_type == "reasoning_delta"
+        return self._last_text_delta_type == "reasoning_delta" and not (
+            self._finish_reason == TERMINAL_OUTCOME_STOP and self._final_answer
+        )
 
     @property
     def reasoning_timing(self) -> JsonObject | None:
@@ -309,6 +320,10 @@ class StreamingAccumulator:
             case "reasoning_delta":
                 visible_delta = self._add_reasoning_delta(delta)
             case "tool_call_delta":
+                if self._finish_reason is not None:
+                    # A finish covers only the Calls received before it. Keep
+                    # late attempts for correlation without authorizing them.
+                    self._finish_reason = TERMINAL_OUTCOME_UNKNOWN
                 visible_delta = self._add_tool_call_delta(delta)
             case "model_progress":
                 # The stall guards already saw progress. Keep any open Call pending.
@@ -713,7 +728,12 @@ class StreamingAccumulator:
         if reason is None:
             self._finish_reason = TERMINAL_OUTCOME_UNKNOWN
             return
-        self._finish_reason = terminal_outcome_from_response({"terminal_outcome": reason})
+        outcome = terminal_outcome_from_response({"terminal_outcome": reason})
+        if self._tool_calls and self._finish_reason not in (None, outcome):
+            # A repeated accounting frame may restate a finish. A conflicting
+            # finish cannot turn refused or incomplete Calls into work.
+            outcome = TERMINAL_OUTCOME_UNKNOWN
+        self._finish_reason = outcome
         self._final_answer = _optional_delta_string(delta, "final_answer") or None
         self._phase = _optional_delta_string(delta, "phase") or None
 

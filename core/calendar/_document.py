@@ -14,7 +14,7 @@ from core.calendar._events import (
     _read_event,
     is_legacy_events_document,
 )
-from core.calendar.errors import CalendarStorageError
+from core.calendar.errors import CalendarReadError, CalendarStorageError
 from core.config_validation import JsonDiagnostic
 from core.json_documents import (
     check_json_document_writable,
@@ -35,7 +35,9 @@ class EventDocument:
     def read(
         self,
     ) -> tuple[dict[str, CalendarEvent], dict[str, Any] | None, dict[str, Any] | None]:
-        document = _load_events_document(self.path) or {"events": []}
+        document = _load_events_document(self.path)
+        if document is None:
+            raise CalendarReadError(f"Calendar storage disappeared while loading {self.path}")
         self.invalid_entries = []
         self.claimed_occurrences = {}
         if is_legacy_events_document(document):

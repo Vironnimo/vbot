@@ -12,7 +12,7 @@ from core.agents import (
 )
 from core.projects import AgentOverrides, AgentResolutionError, ModelConfigurationError
 from core.providers.account_catalogs import ModelAccountRoutes
-from core.sessions import SessionAddress
+from core.sessions import SessionAddress, SessionNotFoundError
 
 from .resolver_test_support import (
     AgentStore,
@@ -306,8 +306,14 @@ def test_remembered_start_values_leave_other_sessions_unchanged(
 
 
 @pytest.mark.parametrize("project_scope", [False, True], ids=["identity", "team"])
+@pytest.mark.parametrize("replace_session", [False, True], ids=["write-error", "replacement"])
 def test_remembering_rolls_back_start_values_if_the_session_write_fails(
-    agents: AgentStore, projects: ProjectStore, repo: Path, project_scope: bool, monkeypatch
+    agents: AgentStore,
+    projects: ProjectStore,
+    repo: Path,
+    project_scope: bool,
+    replace_session: bool,
+    monkeypatch,
 ) -> None:
     if project_scope:
         _write_agent(repo, "worker.md", model="openai/gpt-5.2")
@@ -322,14 +328,28 @@ def test_remembering_rolls_back_start_values_if_the_session_write_fails(
         current, resolver.resolve_agent(project_id, "worker")
     )
 
-    def refuse_write(address, _mutation, **_options):
+    generation = sessions.get(current).generation_id
+    mutate = sessions.mutate_metadata
+
+    def refuse_write(address, mutation, **options):
         assert address == current
-        raise OSError("Session write failed")
+        if not replace_session:
+            raise OSError("Session write failed")
+        sessions.delete(address)
+        sessions.create(
+            "worker",
+            project_id=project_id,
+            session_id=address.session_id,
+            metadata=before.session_metadata(),
+        )
+        return mutate(address, mutation, **options)
 
     monkeypatch.setattr(sessions, "mutate_metadata", refuse_write)
-    with pytest.raises(OSError):
+    with pytest.raises(SessionNotFoundError if replace_session else OSError):
         resolver.remember_session_settings(
-            current, {"model": "openai/gpt-mini", "thinking_effort": "high"}
+            current,
+            {"model": "openai/gpt-mini", "thinking_effort": "high"},
+            expected_generation_id=generation,
         )
     assert resolver.session_overrides(current) == before
     if project_scope:

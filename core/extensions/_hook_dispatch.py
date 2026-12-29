@@ -131,9 +131,8 @@ class HookDispatch:
     async def dispatch_context(self, ctx: HookContext, *, messages: list) -> list:
         """Pipeline event: each handler may replace the running message list.
 
-        Threads the list through every handler in load order: a handler returning
-        a list makes it the current list (the next handler sees it); any other
-        return leaves the running list unchanged. Returns the final list.
+        Each completed handler's returned list or in-place edits become the
+        next handler's input. Failed handlers leave the running list unchanged.
 
         Each handler gets a private message list. Only a completed handler's
         changes reach the next handler or the request. Without a context
@@ -148,8 +147,9 @@ class HookDispatch:
             result = await self._invoke_hook("context", extension_name, handler, ctx, payload)
             if result is _HANDLER_FAILED:
                 continue
-            current = result if isinstance(result, list) else payload["messages"]
-        return copy.deepcopy(current)
+            # The handler can keep its list and edit it while the next one runs.
+            current = copy.deepcopy(result if isinstance(result, list) else payload["messages"])
+        return current
 
     async def dispatch_tool_call(
         self,
@@ -172,17 +172,13 @@ class HookDispatch:
         """
         current_input = input
         for extension_name, handler in self._handlers.get("tool_call", []):
-            hook_input = copy.deepcopy(current_input)
             payload = {
                 "tool_name": tool_name,
                 "tool_call_id": tool_call_id,
-                "input": hook_input,
+                "input": copy.deepcopy(current_input),
             }
             decision = await self._invoke_hook("tool_call", extension_name, handler, ctx, payload)
-            if decision is _HANDLER_FAILED:
-                continue
-            current_input = copy.deepcopy(hook_input)
-            if decision is None:
+            if decision is _HANDLER_FAILED or decision is None:
                 continue
             if isinstance(decision, Modify):
                 if isinstance(decision.input, dict):
@@ -242,16 +238,13 @@ class HookDispatch:
             hook_result = await self._invoke_hook(
                 "tool_result", extension_name, handler, ctx, payload
             )
-            if hook_result is _HANDLER_FAILED:
-                continue
-            if hook_result is None:
-                current = payload["result"]
-                continue
             if isinstance(hook_result, dict):
                 validated = validator(extension_name, hook_result)
                 if validated is not None:
-                    current = validated
-        return current if current is result else copy.deepcopy(current)
+                    # Detach before yielding to another handler. A retained
+                    # reference must not alter a result after validation.
+                    current = copy.deepcopy(validated)
+        return current
 
     async def dispatch_channel_interaction(
         self, event: InteractionEvent, responder: InteractionResponder

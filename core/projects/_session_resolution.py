@@ -519,7 +519,12 @@ class SessionResolution:
         return result
 
     def remember_session_settings(
-        self, address: SessionAddress, changes: Mapping[str, Any], *, reset_model: bool = False
+        self,
+        address: SessionAddress,
+        changes: Mapping[str, Any],
+        *,
+        reset_model: bool = False,
+        expected_generation_id: str | None = None,
     ) -> AgentOverrides:
         """Set this Session's choices and the Agent's start values for new Sessions."""
         if set(changes) - {"model", "thinking_effort"}:
@@ -533,7 +538,13 @@ class SessionResolution:
             patch["model"] = None
         if self._owner._sessions is None:
             raise AgentResolutionError("Session Agent overrides are unavailable")
-        self._owner._sessions.get(address)
+        # Reject a stale selection before preserving inherited values on live
+        # Sessions. The final metadata write must still target this generation.
+        generation = self._owner._sessions.get(address).generation_id
+        if expected_generation_id is not None and generation != expected_generation_id:
+            from core.sessions import SessionNotFoundError
+
+            raise SessionNotFoundError(f"session generation changed: {address.session_id}")
         project_id, agent_id = address.project_id, address.agent_id
         agent = self._preserve_start_settings(project_id, agent_id)
 
@@ -558,7 +569,9 @@ class SessionResolution:
             with self._owner._snapshot_barrier.compound_mutation():
                 projects.set_start_settings(project_id, agent_id, patch)
                 try:
-                    return self._write_overrides(address, patch, capture_from=agent)
+                    return self._write_overrides(
+                        address, patch, capture_from=agent, expected_generation_id=generation
+                    )
                 except Exception:
                     projects.set_start_settings(project_id, agent_id, previous)
                     raise
@@ -572,7 +585,9 @@ class SessionResolution:
             result = agents.update_with_metadata(agent_id, **agent_changes)
             try:
                 agent = self._owner._identity_with_permissions(result.agent)
-                return self._write_overrides(address, patch, capture_from=agent)
+                return self._write_overrides(
+                    address, patch, capture_from=agent, expected_generation_id=generation
+                )
             except Exception:
                 agents.restore_update(saved, result)
                 raise

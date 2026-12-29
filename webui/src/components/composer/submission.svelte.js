@@ -73,18 +73,22 @@ export function createComposerSubmission(context) {
     }
   });
 
+  function displaced(snapshot) {
+    return Boolean(
+      snapshot.preview &&
+      !snapshot.recalled &&
+      snapshot.content &&
+      getDraft(snapshot.draftKey) !== snapshot.content,
+    );
+  }
+
   function recordFailure(snapshot, error) {
     failedDraft = {
       key: snapshot.draftKey,
       content: snapshot.content,
       // The composer may already contain the user's next message. Keep
       // the rejected text separately, without replacing that newer draft.
-      displaced: Boolean(
-        snapshot.preview &&
-        !snapshot.recalled &&
-        snapshot.content &&
-        getDraft(snapshot.draftKey) !== snapshot.content,
-      ),
+      displaced: displaced(snapshot),
       selectedFiles: snapshot.selectedFiles,
       attachments: snapshot.attachments.map((entry) => entry.source),
       captures: snapshot.captures,
@@ -188,22 +192,15 @@ export function createComposerSubmission(context) {
           t('chat.fileMention.unconfirmed', { name: missing.path }),
         );
       accepted = await finishSubmit(snapshot, fileMentions);
+      // A failed settings flush can stop a send without throwing. The
+      // existing error explains why, but the displaced input still needs Copy.
+      if (!accepted && displaced(snapshot))
+        recordFailure(snapshot, t('chat.sendError'));
     } catch (error) {
       recordFailure(snapshot, error);
     } finally {
-      if (
-        !accepted &&
-        snapshot.preview &&
-        !snapshot.recalled &&
-        !destroyed &&
-        context.draftKey === snapshot.draftKey &&
-        !context.content &&
-        !context.recalled
-      ) {
-        context.refreshMovedDraft(snapshot.draftKey);
-        if (context.content === snapshot.content)
-          context.inputOrigin = snapshot.inputOrigin;
-      }
+      if (!accepted && snapshot.preview && !snapshot.recalled && !destroyed)
+        context.refreshDraft(snapshot.draftKey, snapshot);
       snapshot.preview?.finish();
       inFlight = false;
       pendingSnapshot = null;
@@ -361,12 +358,14 @@ export function createComposerSubmission(context) {
     }
     // A composer already showing the Session shows what moved there; one
     // that has not switched yet loads it when it does.
-    context.refreshMovedDraft(toKey);
+    context.refreshDraft(toKey);
   };
 
   // A recalled entry belongs to a separate editing slot, even if its text
   // matches the live draft. Clearing the draft notifies listeners immediately.
   function consumeInput(snapshot) {
+    // A preview freed the input for another message, even an identical one.
+    if (snapshot.draftEdited) return;
     const stillShown =
       context.draftKey === snapshot.draftKey &&
       context.recalled === snapshot.recalled &&
@@ -423,6 +422,14 @@ export function createComposerSubmission(context) {
   }
 
   return {
+    noteDraftEdit(key) {
+      if (
+        pendingSnapshot?.preview &&
+        !pendingSnapshot.recalled &&
+        pendingSnapshot.draftKey === key
+      )
+        pendingSnapshot.draftEdited = true;
+    },
     destroy() {
       destroyed = true;
       if (!pendingSnapshot) unsubscribeAgentRenames();

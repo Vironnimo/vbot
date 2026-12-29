@@ -562,17 +562,29 @@ def test_chat_without_a_message_on_a_terminal_is_a_usage_error(
 
 
 @pytest.mark.parametrize(
-    ("terminal", "expected"),
+    ("terminal", "expected", "json_output"),
     [
         pytest.param(
-            event(4, "run_failed", {"status": "failed", "error": "Provider rejected the key"}),
+            event(
+                4,
+                "run_failed",
+                {"status": "failed", "error": "Provider rejected the key\n\x1b[32m\u202e"},
+            ),
             "Run run-1 ended failed in Session s-new (Agent main, Model openai/gpt-5): "
-            "Provider rejected the key",
+            r"Provider rejected the key\n\x1b[32m\u202e",
+            False,
             id="failed",
+        ),
+        pytest.param(
+            event(4, "run_interrupted", {"cause": "test\u202e", "error": "failed\x1b[32m"}),
+            r"Run run-1 was interrupted (test\u202e)",
+            True,
+            id="interrupted",
         ),
         pytest.param(
             event(4, "run_cancelled", {"status": "cancelled", "reason": "user"}),
             "Run run-1 was cancelled in Session s-new",
+            False,
             id="cancelled",
         ),
     ],
@@ -583,17 +595,22 @@ def test_chat_reports_an_unsuccessful_run_on_stderr_with_a_failure_exit(
     run_cli: RunCli,
     terminal: dict[str, Any],
     expected: str,
+    json_output: bool,
 ) -> None:
     reply_run(rpc, "s-new")
     run_stream.connection(
         event(3, "provider_request_status", {"state": "waiting", "model": MODEL}), terminal
     )
 
-    code, out, err = run_cli("chat", "Hello")
+    code, out, err = run_cli("chat", "Hello", *(["--json"] if json_output else []))
 
     assert code == 1
-    assert out == ""
+    if json_output:
+        assert json.loads(out)["error"] == terminal["payload"]["error"]
+    else:
+        assert out == ""
     assert expected in err
+    assert "\x1b" not in err and "\u202e" not in err
 
 
 def test_chat_reports_a_queued_message_without_waiting(
@@ -897,7 +914,7 @@ def test_chat_reports_tool_calls_errors_and_retries_as_progress_on_stderr(
         "delay_seconds": 1.5,
         "error_kind": "rate_limit",
     }
-    failure = {"code": "not_found", "message": "No such file"}
+    failure = {"code": "not_found", "message": "No such file\x1b[32m\u202e"}
     run_stream.connection(
         event(3, "provider_request_status", retry),
         event(
@@ -923,7 +940,7 @@ def test_chat_reports_tool_calls_errors_and_retries_as_progress_on_stderr(
     assert out == "The file is missing.\n"
     assert f"Model request of {MODEL} retrying (rate_limit, attempt 2/4, in 1.5s)" in err
     assert 'Tool read_file: {"path":"x.md"}' in err
-    assert "Tool read_file failed: not_found: No such file" in err
+    assert r"Tool read_file failed: not_found: No such file\x1b[32m\u202e" in err
 
 
 @pytest.mark.parametrize(
@@ -1270,7 +1287,7 @@ def test_session_wait_reports_current_state_without_sending_or_cancelling(
 ) -> None:
     args = ["session", "wait", "s-new", "--run", RUN_ID]
     live = {"run_id": RUN_ID, "sse_url": SSE_URL, "events": STARTED}
-    rpc.reply("chat.run_result", live)
+    rpc.reply("chat.run_result", {**live, "events": STARTED[1:]})
     terminal = completed(27)
     terminal["payload"]["run_usage"] = {"output_tokens": 1800}
     rpc.reply(
@@ -1285,9 +1302,10 @@ def test_session_wait_reports_current_state_without_sending_or_cancelling(
     rpc.reply(
         "chat.run_result", {"run_id": RUN_ID, "found": True, "status": "failed", "content": ""}
     )
-    code, out, _err = run_cli(*args, "--wait", "0", "--output", "plain")
+    code, out, err = run_cli(*args, "--wait", "0", "--output", "plain")
     assert code == 0 and "Not finished: Run run-1" in out and "Next: vbot session wait" in out
     assert float(out.split("--wait ")[1].split()[0]) == 0
+    assert "Some Run events are missing" in err
     # A terminal snapshot wins even with no wait budget.
     code, out, _err = run_cli(*args, "--wait", "0", "--json")
     report = json.loads(out)

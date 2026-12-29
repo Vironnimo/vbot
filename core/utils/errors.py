@@ -77,7 +77,8 @@ class ProviderError(VBotError):
 
     ``public_error_kind`` is an optional stable code for Accessors to localize
     and present recovery actions. ``fallback_scope`` can identify a failure
-    as scoped to a Model route or a Connection when the status is ambiguous.
+    as scoped to a Model route, a Connection or the request itself when the
+    status is ambiguous. Request failures preclude fallback to another route.
     """
 
     retryable: bool
@@ -87,7 +88,7 @@ class ProviderError(VBotError):
     # failures report their consumption through Usage deltas instead.
     failure_usage: dict[str, Any] | None = None
     public_error_kind: str | None = None
-    fallback_scope: Literal["route", "connection"] | None = None
+    fallback_scope: Literal["route", "connection", "request"] | None = None
     _in_band_request_rejection: bool = False
     _in_band_rejected_parameter: str | None = None
 

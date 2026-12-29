@@ -28,6 +28,7 @@ from core.runs import (
     RunAdmission,
     RunAdmissionBlockedError,
     RunCancelledError,
+    RunExecutionOwner,
     RunKind,
     RunNotFoundError,
     RunStatus,
@@ -73,15 +74,36 @@ async def test_manager_aclose_cancels_active_and_queued_work_and_rejects_new_run
         admission=RunAdmission(accessor_input_id="accepted"),
     )
 
-    other = SessionAddress(None, "coder", "other")
-    async with manager.queued_input_mutation(other):
-        closing = asyncio.create_task(manager.aclose())
-        while not manager._closed:
-            await asyncio.sleep(0)
-        removing = asyncio.create_task(manager.clear_queued_many([SESSION]))
+    # An Extension can be shutting down just as it was asked to reserve
+    # a start. Its cancellation cannot withdraw an already accepted input.
+    reserving, release_reservation = asyncio.Event(), asyncio.Event()
+
+    async def reserve(_owner: RunExecutionOwner) -> None:
+        reserving.set()
+        await release_reservation.wait()
+        raise asyncio.CancelledError
+
+    accepting = asyncio.create_task(
+        manager.enqueue(
+            SessionAddress(None, "coder", "other"),
+            blocking_executor,
+            admission=RunAdmission(
+                owner=RunExecutionOwner("fixture", "group", "member", "gen", "epoch"),
+                accessor_input_id="owned",
+                reserve_start=reserve,
+            ),
+        )
+    )
+    await reserving.wait()
+    closing = asyncio.create_task(manager.aclose())
+    while not manager._closed:
         await asyncio.sleep(0)
-        assert not removing.done()
+    removing = asyncio.create_task(manager.clear_queued_many([SESSION]))
+    await asyncio.sleep(0)
+    assert not removing.done()
+    release_reservation.set()
     await cleanup_started.wait()
+    assert (await accepting).future.cancelled()
     assert await removing == 0
     if cancel_caller:
         closing.cancel()
@@ -366,7 +388,7 @@ class _BlockingAdmission:
     ) -> dict[str, Any]:
         del payload, completion_reason
         self.finished.append(status)
-        return {}
+        return {"history_generation_id": "committed-generation"}
 
 
 async def _settle() -> None:
@@ -388,6 +410,7 @@ async def test_wait_admitted_returns_only_after_the_admission_commits() -> None:
     await _settle()
     assert not waiter.done()
     assert executed == []
+    assert run.capture_continuation_source().generation_id is None
 
     persistence.release.set()
     await waiter
@@ -395,6 +418,7 @@ async def test_wait_admitted_returns_only_after_the_admission_commits() -> None:
     assert await run.wait() == "done"
     assert executed == [run.id]
     assert persistence.finished == [RunStatus.COMPLETED.value]
+    assert run.capture_continuation_source().generation_id == "committed-generation"
     await asyncio.wait_for(run.wait_admitted(), timeout=1)
     await manager.aclose()
 

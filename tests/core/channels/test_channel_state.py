@@ -842,8 +842,17 @@ def test_owed_replies_are_sent_at_most_once_and_handed_on_by_owner(
         channel_id="tg", platform_target="-100", reply_to_message_id="9", thread_id="7"
     )
 
-    store.settle_reply("tg", "answer")
+    # The current engine relays the same Run while its recovery scan waits.
+    # Only that destination is covered by the claim, even after a restart.
+    store.owe_reply("tg", replace(answer, id="live", owner="current"))
+    store.owe_reply(
+        "tg", replace(answer, id="topic", reply_plan=replace(answer.reply_plan, thread_id="8"))
+    )
+    assert store.claim_reply("tg", "live")
+    store.settle_reply("tg", "live")
     assert store.claim_reply("tg", "answer") is False
+    assert store.claim_reply("tg", "topic")
+    store.settle_reply("tg", "topic")
     assert [reply.id for reply in store.take_pending_replies("tg", "next")[0]] == [
         "mine",
         "notice",
@@ -893,6 +902,24 @@ async def test_owed_run_reply_recovers_origin_generation_and_bot(store: ChannelS
     assert store.owe_reply("tg", reply)
     assert store.take_pending_replies("tg", "current") == ([reply], 0)
     assert await store.owed_run_reply_route("tg", reply.id) == origin
+
+    # Reusing an id at another address or in a replacement Session must
+    # never merge those answers with a live relay of the original Run.
+    others = {
+        "agent": replace(origin, agent_id="other"),
+        "identity": replace(origin, agent_identity="new"),
+        "session": replace(origin, session_id="other"),
+        "generation": replace(origin, generation_id="new"),
+        "legacy": replace(origin, generation_id=None),
+    }
+    for key, route in others.items():
+        store.owe_reply("tg", replace(reply, id=key, route=route))
+    store.owe_reply("tg", replace(reply, id="live", owner="current"))
+    assert store.claim_reply("tg", "live")
+    store.settle_reply("tg", "live")
+    pending, dropped = store.take_pending_replies("tg", "next")
+    assert not dropped
+    assert {item.id: item.route for item in pending} == others
 
 
 @pytest.mark.asyncio

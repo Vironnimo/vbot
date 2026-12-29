@@ -217,6 +217,7 @@ async def test_stream_in_band_error_is_classified_with_the_provider_detail(
 @pytest.mark.asyncio
 async def test_chat_selects_choice_zero_in_both_response_modes(batched: bool) -> None:
     alternatives = [
+        {"index": False, "finish_reason": "stop", "message": {"content": "invalid"}},
         {"index": 1, "finish_reason": "length", "message": {"content": "south"}},
         {"index": 0, "finish_reason": "stop", "message": {"content": "north"}},
     ]
@@ -624,6 +625,31 @@ async def test_reused_wire_index_is_redirected_by_tool_call_id(fragments, expect
     fields = await _accumulate(sse(*_tool_chunks(*fragments), _finish_chunk("tool_calls")))
 
     assert fields.tool_calls == expected_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["tool_calls", "length", "content_filter"])
+async def test_terminal_frame_does_not_release_calls_before_its_outcome(reason: str) -> None:
+    calls = [
+        {"index": index, "id": key, "function": {"name": "search", "arguments": "{}"}}
+        for index, key in enumerate(("a", "b", "c"))
+    ]
+    # Terminal text would close a pending Call. A sibling in that same frame
+    # would also close the first Call supplied by the terminal frame itself.
+    body = sse(
+        _delta_chunk(tool_calls=calls[:1]),
+        _finish_chunk(reason, delta={"content": "tail", "tool_calls": calls[1:]}),
+    )
+    accumulator = StreamingAccumulator()
+    for delta in await stream_chunks(body):
+        accumulator.add_delta(delta)
+        if delta["type"] != "finish":
+            assert not accumulator.take_completed_tool_calls()
+    fields = accumulator.finalize_assistant_fields()
+    assert [call["id"] for call in fields.tool_calls or []] == ["a", "b", "c"]
+    assert accumulator.take_completed_tool_calls() == (
+        fields.tool_calls if reason == "tool_calls" else []
+    )
 
 
 @pytest.mark.asyncio

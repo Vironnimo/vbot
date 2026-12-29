@@ -17,7 +17,7 @@ others are written.
 from __future__ import annotations
 
 import stat
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -54,10 +54,9 @@ from core.tools._edit_engine import with_literal_readings
 from core.tools._line_diff import TextLineDiff
 from core.tools._patch_entries import (
     _ABSENT,
-    _entry_path,
     _observe_renamed,
     _rename_entry,
-    _renames_entry,
+    _rename_source,
     _resolve,
     _Snapshot,
     _snapshot,
@@ -323,7 +322,9 @@ def _run_step(
                 batch.blocked.update(resolved)
                 raise _PatchError("file_changed", path=path)
         destination = paths[first.destination] if moving and first.destination else None
-        if destination is not None and _renames_entry(source, destination, before[source]):
+        rename = _rename_source(source, destination, before[source])
+        if destination is not None and rename is not None:
+            source = rename
             completed, failure = _rename(context, state, batch, source, destination, before)
         else:
             if source in batch.failed_text:
@@ -470,12 +471,28 @@ def run_operations(
             if operation.action == "update":
                 operation.hunks = with_literal_readings(operation.hunks, context.secret_literals)
     resolved: dict[str, FileTarget] = {}
+    entries: dict[str, FileTarget] = {}
     resolution_errors: dict[str, JsonObject] = {}
     for operation in operations:
         for name in (operation.path, operation.destination):
             if name is not None and name not in resolved and name not in resolution_errors:
                 try:
-                    resolved[name] = _resolve(context, name, access="write", ssh=batch.ssh)
+                    # Resolve the first use of the name. A Delete or Move can
+                    # address even a cyclic link, and its target is not another
+                    # file to change when checking parent/file overlaps.
+                    # Update with Move to and no hunks is also just a Move.
+                    entry_only = name != operation.path or not (
+                        operation.action == "add" or operation.hunks
+                    )
+                    resolved[name] = _resolve(
+                        context,
+                        name,
+                        access="write",
+                        follow_final_link=not entry_only,
+                        ssh=batch.ssh,
+                    )
+                    if entry_only:
+                        entries[name] = resolved[name]
                     folder = _folder_problem(
                         name,
                         ssh=batch.ssh,
@@ -485,25 +502,31 @@ def run_operations(
                         raise _PatchError("invalid_path", path=name, reason=folder)
                 except _PatchError as error:
                     resolution_errors[name] = _error_data(error, batch)
-    # Delete and Move act on the named entry: a final link itself, not its target.
-    entries: dict[tuple[str, bool], FileTarget] = {}
+    # A name first used for content can also have a later Delete or Move.
     for operation in operations:
         if operation.action in {"delete", "move"} or operation.destination:
-            roles = [(operation.path, False), (operation.destination, True)]
-            for name, is_destination in roles:
-                if name in resolved and (name, is_destination) not in entries:
+            for name in (operation.path, operation.destination):
+                if name is not None and name in resolved and name not in entries:
                     try:
-                        entries[name, is_destination] = _entry_path(
-                            context, name, resolved[name], destination=is_destination, ssh=batch.ssh
+                        entries[name] = _resolve(
+                            context, name, access="write", follow_final_link=False, ssh=batch.ssh
                         )
                     except _PatchError as error:
                         resolution_errors[name] = _error_data(error, batch)
-    # Every path a step can reach once earlier steps deleted, moved or replaced a link:
-    # the named entry itself, or a moved link's target under its new name.
     all_paths = set(resolved.values()) | set(entries.values())
+    # A later content change can reach a moved link's target under its new
+    # name. Reserve its lock if possible. An unresolved target can only fail
+    # that later change, whose fresh resolution must still be in all_paths.
+    content_follows = False
+    for operation in reversed(operations):
+        if operation.action == "add" or operation.hunks:
+            content_follows = True
+        elif content_follows and operation.destination and operation.path in entries:
+            with suppress(_PatchError):
+                all_paths.add(_resolve(context, operation.path, access="write", ssh=batch.ssh))
     # A refused folder spelling is not also a request to create a file there.
     targets = {path for name, path in resolved.items() if name not in resolution_errors}
-    targets.update(path for (name, _), path in entries.items() if name not in resolution_errors)
+    targets.update(path for name, path in entries.items() if name not in resolution_errors)
     overlaps: set[FileTarget] = set()
     for target in targets:
         for parent in target.parents:
@@ -539,7 +562,7 @@ def run_operations(
                     for name in (op.path, op.destination):
                         if name in resolved:
                             batch.blocked.add(resolved[name])
-                        entry = entries.get((name, name == op.destination))
+                        entry = entries.get(name)
                         if entry is not None:
                             batch.blocked.add(entry)
                     outcome = _StepResult(op.action, op.path, op.path, op.edits())
@@ -565,7 +588,6 @@ def run_operations(
                             context,
                             name,
                             entry=first.action in {"delete", "move"} or first.replace_entry,
-                            destination=name == first.destination,
                             locked=all_paths,
                             ssh=batch.ssh,
                         )

@@ -178,10 +178,10 @@ def _assert_store_untouched(sessions: FakeSessions) -> None:
                 "agent_id": "builder",
                 "session_id": "s1",
                 "agent_overrides": {"thinking_effort": "low"},
-                "expected_generation_id": "other",
+                "expected_model": "openai/gpt-mini",
                 "remember": True,
             },
-            "expected_generation_id",
+            "expected_model",
         ),
         (
             "session.create",
@@ -1198,17 +1198,37 @@ async def test_session_agent_overrides_change_only_the_fields_named(tmp_path: Pa
     )
     assert inherited["agent_overrides"] == {"thinking_effort": "minimal"}
 
+    generation = sessions.get(address).generation_id
     remembered = await rpc_result(
         state,
         "session.set_agent_overrides",
         **session,
         agent_overrides={"model": "openai/gpt-mini", "thinking_effort": "low"},
         remember=True,
+        expected_generation_id=generation,
     )
     assert remembered["agent_overrides"] == {"model": "openai/gpt-mini", "thinking_effort": "low"}
     assert state.runtime.agents.get("coder").model == "openai/gpt-mini"
     assert state.runtime.agents.get("coder").thinking_effort == "low"
     assert resource_changes(state, "agents")[-1]["kind"] == "agents"
+
+    # A delayed footer save must not capture inherited settings in the new
+    # Session or update the Agent's start values for future Sessions.
+    sessions.delete(address)
+    sessions.create("coder", session_id=address.session_id)
+    changes = resource_changes(state)
+    stale = await rpc_error(
+        state,
+        "session.set_agent_overrides",
+        **session,
+        agent_overrides={"thinking_effort": "high"},
+        remember=True,
+        expected_generation_id=generation,
+    )
+    assert stale["code"] == "session_not_found"
+    assert sessions.metadata_value(address, "agent_overrides") is None
+    assert state.runtime.agents.get("coder").thinking_effort == "low"
+    assert resource_changes(state) == changes
 
 
 @pytest.mark.asyncio

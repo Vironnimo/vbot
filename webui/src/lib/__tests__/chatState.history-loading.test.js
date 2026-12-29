@@ -573,7 +573,7 @@ describe('History reads', () => {
         runs: [],
       });
     const reflections = deferred();
-    const { chatState, controller } = setupController({
+    const { chatState, controller, listQueue } = setupController({
       operationOverrides: {
         loadChatHistory,
         loadReflectionRuns: vi.fn().mockReturnValue(reflections.promise),
@@ -652,6 +652,10 @@ describe('History reads', () => {
     expect(source.messages.at(-1).id).toBe('next');
 
     const replacement = deferred();
+    const formerQueue = deferred();
+    listQueue
+      .mockReturnValueOnce(formerQueue.promise)
+      .mockResolvedValueOnce({ items: [{ id: 'current', content: 'New' }] });
     loadChatHistory.mockReturnValueOnce(replacement.promise);
     const replacing = controller.loadHistoryForSession('alpha', 'source');
     appendRunEvent(source, {
@@ -672,6 +676,9 @@ describe('History reads', () => {
       context_usage: null,
     });
     await replacing;
+    formerQueue.resolve({ items: [{ id: 'former', content: 'Stale' }] });
+    await formerQueue.promise;
+    expect(source.queue.map((item) => item.id)).toEqual(['current']);
     expect(source.usage).toBeNull();
     expect(source.sessionUsage).toEqual({ input_tokens: 0 });
     expect(source.runUsage).toBeNull();

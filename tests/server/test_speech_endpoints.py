@@ -337,7 +337,14 @@ def test_transcribe_answers_json_or_one_terminal_progress_event(
 ) -> None:
     with _client(tmp_path, _FailingSpeech(error) if error is not None else _Speech()) as client:
         plain = client.post("/api/speech/transcribe", files=_AUDIO_FILE)
-        streamed = client.post("/api/speech/transcribe", headers=_NDJSON, files=_AUDIO_FILE)
+        streamed = client.post(
+            "/api/speech/transcribe",
+            headers=[
+                ("Accept", "*/*;q=0.1"),
+                ("Accept", 'Application/X-NDJSON; profile="speech;q=0"; q=0.8'),
+            ],
+            files=_AUDIO_FILE,
+        )
 
     events = [json.loads(line) for line in streamed.text.splitlines()]
     assert streamed.headers["content-type"].startswith("application/x-ndjson")
@@ -352,12 +359,31 @@ def test_transcribe_answers_json_or_one_terminal_progress_event(
 
 
 def test_synthesize_answers_audio_or_a_progress_stream_with_the_artifact(tmp_path: Path) -> None:
-    with _client(tmp_path, _Speech()) as client:
-        audio = client.post("/api/speech/synthesize", json={"text": "hello"})
+    path = tmp_path / "sample.mp3"
+    path.write_bytes(b"audio")
+
+    class SavedSpeech(_Speech):
+        @override
+        async def get_artifact_async(self, artifact_id: str) -> Any:
+            if artifact_id == "aud_test":
+                return SimpleNamespace(file_path=path, filename=path.name, media_type="audio/mpeg")
+            return await super().get_artifact_async(artifact_id)
+
+    with _client(tmp_path, SavedSpeech()) as client:
+        audio = client.post(
+            "/api/speech/synthesize",
+            json={"text": "hello"},
+            headers={
+                "Accept": "application/x-ndjson;q=0, application/x-ndjson-test, "
+                'audio/*;profile="x,application/x-ndjson;q=1,other"'
+            },
+        )
         streamed = client.post("/api/speech/synthesize", json={"text": "hello"}, headers=_NDJSON)
         events = [json.loads(line) for line in streamed.text.splitlines()]
         playback_event = next(event for event in events if event["type"] == "playback")
         playback = client.get(playback_event["url"])
+        suffix = client.get(events[-1]["result"]["url"], headers={"Range": "bytes=-100"})
+        assert suffix.status_code == 206 and suffix.content == audio.content
         unavailable = client.get("/api/speech/playback/expired")
         missing_artifact = client.get("/api/speech/artifacts/aud_missing")
         assert missing_artifact.status_code == 404

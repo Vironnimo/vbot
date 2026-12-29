@@ -16,6 +16,7 @@ import pytest
 from core.automation import TriggerService
 from core.automation import _cron_events as cron_events
 from core.automation import _cron_timing as cron_timing
+from core.automation import cron as cron_module
 from core.automation.cron import (
     CronJob,
     CronJobValidationError,
@@ -40,6 +41,7 @@ from core.calendar import service as calendar_module
 from core.projects import ResolutionAgentNotFoundError, ResolutionProjectNotFoundError
 from core.runs import RunKind, RunStatus, WaitingWorkLimitError
 from core.sessions import SessionAddress
+from core.utils.file_status import exists_strict
 from tests.core.automation.cron_test_support import make_service, scripted_runs
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 
@@ -168,6 +170,49 @@ async def test_event_context_preserves_both_instants_across_the_repeated_hour(
     await services.cron._scheduler._run_event_job(job)
 
     assert _event_times(services) == [f"{start} to {end} ({_ZONE})"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["publish", "remove"])
+async def test_first_calendar_and_cron_reads_require_the_actual_catalogs(
+    tmp_path: Path, services: _Services, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    event = services.calendar.create_event(title="Meeting", start="2030-01-07T09:00")
+    job = await _event_job(services, event.id)
+    target = tmp_path / "fresh"
+    catalogs = {
+        target / name: (tmp_path / name).read_bytes()
+        for name in ("calendar/events.json", "cron/jobs.json")
+    }
+
+    if change == "remove":
+        for path, contents in catalogs.items():
+            path.parent.mkdir(parents=True)
+            path.write_bytes(contents)
+
+    def change_after_check(path: Path, **kwargs: Any) -> bool:
+        exists = exists_strict(path, **kwargs)
+        if path in catalogs:
+            if change == "publish":
+                path.write_bytes(catalogs[path])
+            else:
+                path.unlink()
+        return exists
+
+    monkeypatch.setattr(calendar_module, "exists_strict", change_after_check)
+    monkeypatch.setattr(cron_module, "exists_strict", change_after_check)
+    calendar = CalendarService(target, tz=_ZONE)
+    cron, _ = make_service(target, tz=_ZONE, calendar=calendar)
+    if change == "remove":
+        with pytest.raises(CalendarStorageError):
+            calendar.get_event(event.id)
+        with pytest.raises(CronStorageError):
+            cron.get_job(job.id)
+        assert not any(path.exists() for path in catalogs)
+        return
+    assert calendar.get_event(event.id) == event
+    assert cron.get_job(job.id).event_id == event.id
+    assert all(path.read_bytes() == content for path, content in catalogs.items())
 
 
 @pytest.mark.asyncio
@@ -1206,6 +1251,15 @@ async def test_reminder_recovery_uses_only_durable_job_bindings(
     with pytest.raises(CalendarStorageError):
         await degraded.update_event(existing.id, title="Changed")
     assert calendar_path.read_bytes() == staged and not cron_path.exists()
+
+    # The scheduler can read the missing catalog before Calendar retries recovery.
+    restarted = CalendarService(tmp_path, tz=_ZONE)
+    scheduler, _ = make_service(tmp_path, calendar=restarted, tz=_ZONE)
+    await scheduler.load_projection()
+    await restarted.load(allow_degraded=True)
+    assert scheduler.catalog_incomplete and restarted.catalog_incomplete
+    assert calendar_path.read_bytes() == staged and not cron_path.exists()
+
     cron_path.write_bytes(b"{")
     assert [item.id for item in reopen().list_events()] == [existing.id]
     assert calendar_path.read_bytes() == staged

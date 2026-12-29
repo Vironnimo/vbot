@@ -370,6 +370,19 @@ export function createChatHistory({
     }
   }
 
+  function applyReflections(session, request, rows, changedGeneration) {
+    if (changedGeneration) {
+      // Supersede any read for the former Session. A replacement returned
+      // for an incremental cursor has no Reflection rows of its own.
+      if (!Array.isArray(rows)) {
+        void reflections.refresh(session);
+        return;
+      }
+      request = reflections.beginRequest(session);
+    }
+    request?.apply(rows);
+  }
+
   async function loadHistoryForSession(
     agentId,
     sessionId,
@@ -424,14 +437,24 @@ export function createChatHistory({
       // A History reset can discard the observed Run inside loadHistory.
       const heldReadRun =
         staleRunId && sessionState.currentRun?.runId === staleRunId;
+      const epoch = sessionState.generationEpoch;
       loadHistory(
         sessionState,
         history?.messages ?? [],
         request.loadOptions(history),
       );
+      // The concurrent Queue read may still describe the former Session.
+      // Supersede it once the replacement is known, without blocking input.
+      if (sessionState.generationEpoch !== epoch)
+        void syncSessionQueue(sessionState);
       read.applied = true;
       retainHistory(sessionState);
-      reflectionRequest?.apply(history?.reflection_runs);
+      applyReflections(
+        sessionState,
+        reflectionRequest,
+        history.reflection_runs,
+        sessionState.generationEpoch !== epoch,
+      );
       sessionState.markReadFailedRunId = '';
       if (
         !history?.active_run &&
@@ -542,7 +565,12 @@ export function createChatHistory({
         clearDisplayedHistoryLoad();
       }
       retainHistory(sessionState);
-      reflectionRequest?.apply(history?.reflection_runs);
+      applyReflections(
+        sessionState,
+        reflectionRequest,
+        history.reflection_runs,
+        changedGeneration,
+      );
       sessionState.markReadFailedRunId = '';
       if (keepSuccessor) {
         await syncSessionQueue(sessionState);

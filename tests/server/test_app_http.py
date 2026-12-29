@@ -212,7 +212,12 @@ def test_rpc_endpoint_rejects_unsafe_bodies_before_dispatch(
         )
         malformed = [
             client.post("/api/rpc", content=content, headers=json_type)
-            for content in ("{", b"\xff")
+            for content in (
+                "{",
+                b"\xff",
+                '{"method":"agent.list","params":{"n":NaN}}',
+                '{"method":"agent.list","params":{"n":1e999}}',
+            )
         ]
         accepted = client.post("/api/rpc", json={"method": "agent.list"})
 
@@ -383,6 +388,11 @@ def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
         refused_range = client.get(
             hashed, headers={"Accept-Encoding": "gzip, identity;q=0", "Range": "bytes=0-1"}
         )
+        suffix = client.get(hashed, headers={"Accept-Encoding": "gzip", "Range": "bytes=-100"})
+        cached_range = client.get(
+            hashed, headers={"Range": "bytes=2-", "If-None-Match": identity.headers["etag"]}
+        )
+        shell_range = client.get("/agents/main", headers={"Range": "bytes=0-3,1024-"})
         # An Agent widget's opaque origin loads the chat typeface in CORS mode.
         widget_font = client.get("/assets/widgets/font-a1b2c3d4.woff2", headers={"Origin": "null"})
         health = client.get("/health")
@@ -413,6 +423,10 @@ def test_webui_build_serves_the_app_shell_without_shadowing_server_routes(
     assert cached.status_code == 304
     assert refused_range.status_code == 406
     assert refused_range.headers["vary"] == "Accept-Encoding"
+    assert suffix.status_code == 206 and suffix.content == identity.content
+    assert "content-encoding" not in suffix.headers
+    assert cached_range.status_code == 304
+    assert shell_range.status_code == 206 and shell_range.content == index.content[:4]
     for response in (identity, compressed, cached):
         assert "immutable" in response.headers["cache-control"]
         assert "Accept-Encoding" in response.headers["vary"]

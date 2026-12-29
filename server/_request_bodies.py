@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable
 from io import SEEK_END, BytesIO
-from json import JSONDecodeError, loads
+from json import loads
+from math import isfinite
 from typing import Any, override
 
 from core.utils.workers import BoundedWorkerPool, finish_despite_cancel, settle_before_cancelling
@@ -183,11 +184,18 @@ async def _read_json_body_with_limit(request: Request) -> bytes:
     return b"".join(chunks)
 
 
+def _finite_json_float(value: str) -> float:
+    number = float(value)
+    if not isfinite(number):
+        raise ValueError("Non-finite JSON number")
+    return number
+
+
 async def _read_json_payload_with_limit(request: Request) -> object:
     body = await _read_json_body_with_limit(request)
     try:
-        return loads(body)
-    except (JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
+        return loads(body, parse_float=_finite_json_float, parse_constant=_finite_json_float)
+    except (ValueError, RecursionError) as exc:
         raise ValueError("Request body must be valid JSON") from exc
 
 

@@ -51,7 +51,8 @@ def test_cursor_reads_only_messages_appended_after_the_snapshot(manager) -> None
     assert session.load_since(replace(appended.cursor, next_seq=3)) is None
 
 
-def test_append_returns_every_record_since_the_cursor(manager) -> None:
+@pytest.mark.asyncio
+async def test_append_returns_every_record_since_the_cursor(manager) -> None:
     session = manager.create("coder", session_id="session-one")
     manager.mutate_metadata(session.address, lambda metadata: metadata.update({"other": 1}))
     session.start_run("run-one")
@@ -59,6 +60,18 @@ def test_append_returns_every_record_since_the_cursor(manager) -> None:
     initial = session.load_since()
     assert initial is not None
     manager.get(session.address).append(ChatMessage.note("written by another accessor"))
+    # Even an empty batch owes the caller the delta and its transaction checks.
+    assert await session.append_many_async([], since=initial.cursor) == session.load_since(
+        initial.cursor
+    )
+    with pytest.raises(SessionNotFoundError):
+        await session.append_many_async([], expected_generation_id="retired")
+    with pytest.raises(ChatSessionError):
+        await session.append_many_async([], accessor_input_ids=("queued",))
+    with pytest.raises(ChatSessionError):
+        await session.append_many_async(
+            [], tool_results={"call": ToolResultFacts("completed", True)}
+        )
 
     delta = session.append_many(
         [ChatMessage.assistant(model="test", content="second")],
@@ -220,7 +233,20 @@ def test_skill_activation_cache_follows_checkpoints_and_history_edits(
     # activation, and both identity and deduplication survive a reload.
     package = SkillPackageRef("agent", "alpha", "owner")
     data = {"activation_content": "ALPHA"}
-    session.activate_skill_context("alpha", data, package=package)
+    # An unsuccessful write cannot activate a package or suppress its retry.
+    missing = session.for_run("missing")
+    append = missing.append
+
+    def check_uncommitted(note):
+        assert session.activated_skill_packages()["alpha"] is None
+        append(note)
+
+    monkeypatch.setattr(missing, "append", check_uncommitted)
+    with pytest.raises(ChatSessionError):
+        missing.activate_skill_context("alpha", data, package=package)
+    assert session.activated_skill_contents() == expected
+    assert session.activated_skill_packages()["alpha"] is None
+    assert session.activate_skill_context("alpha", data, package=package)
     reloaded = manager.get(session.address)
     assert not reloaded.register_skill_activation("alpha", "ALPHA", package)
     assert reloaded.register_skill_activation("alpha", "ALPHA", replace(package, location="other"))
@@ -628,26 +654,43 @@ async def test_lone_surrogates_are_stored_as_replacement_characters(manager, tmp
                 '[{"id": "call-one", "name": "read", "arguments": {"path": "\ufffd"}}]',
             )
         ]
+    call_id = f"call-{lone}"
     assistant = ChatMessage.assistant(
         model="test",
         content=f"answer {lone}",
-        tool_calls=[ToolCall(id="call-one", name="read", arguments={f"path{lone}": [lone]})],
+        tool_calls=[ToolCall(id=call_id, name="read", arguments={f"path{lone}": [lone]})],
     )
-    writer.append_many([ChatMessage.user(f"question {lone}"), assistant])
+    assistant = replace(assistant, id=f"assistant-{lone}")
+    question = ChatMessage.user(f"question {lone}", cron_approval_scope="a" * 64)
+    writer.append_many([question, assistant])
+    assert session.load_since().cursor.last_message_id == "assistant-\ufffd"
+    page = manager.conversation_page(session.address, expected_generation_id=session.generation_id)
+    assert page.latest_input.cron_approval_scope == question.cron_approval_scope
     writer.assistant_message_id = assistant.id
+    key = await writer.start_tool_invocation_async(
+        call_id=call_id, name="read", started_at=assistant.timestamp
+    )
     payload = ToolResultPayload(payload_id="res_one", owner_name="mcp", payload_json=f'"{lone}"')
     writer.append_many(
         [
             ChatMessage.tool(
-                tool_call_id="call-one",
+                tool_call_id=call_id,
                 name="read",
                 content=f"result {lone}",
                 tool_display={"summary": f"read {lone}"},
             )
         ],
-        tool_results={"call-one": ToolResultFacts("completed", True, payloads=(payload,))},
+        tool_results={
+            call_id: ToolResultFacts(
+                "failed", False, error_code=f"error-{lone}", payloads=(payload,), invocation_key=key
+            )
+        },
     )
 
+    assert await manager.tool_result_persisted_async(session.address, "run", call_id)
+    (invocation,) = writer.tool_invocations_since().invocations
+    assert invocation.invocation_key == key
+    assert invocation.status == "failed" and invocation.error_code == "error-\ufffd"
     user, stored_assistant, tool = session.load()
     assert (user.content, stored_assistant.content, tool.content) == (
         "question \ufffd",
@@ -686,6 +729,11 @@ async def test_lone_surrogates_are_stored_as_replacement_characters(manager, tmp
     )
     stored = complete_run(session, summary).change_stats
     assert stored is not None and stored["paths"] == ["/repo/\ufffd.py"]
+    skill = {"activation_content": f"skill-{lone}"}
+    assert session.activate_skill_context("alpha", skill)
+    reloaded = manager.get(session.address)
+    assert session.activated_skill_contents() == reloaded.activated_skill_contents()
+    assert not reloaded.activate_skill_context("alpha", skill)
 
 
 @pytest.mark.parametrize("programmatic", [False, True])

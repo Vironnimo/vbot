@@ -9,6 +9,7 @@ from typing import Any
 
 from core.projects.sources import _reading as reading
 from core.projects.sources._translation import (
+    APPROVAL_POLICY_DETAIL,
     SHELL_TOOLS,
     RuleDraft,
     profile,
@@ -178,15 +179,13 @@ class CodexAdapter:
 def _restrictions(agent: AgentProfile, fields: dict[str, Any]) -> AgentProfile:
     """Translate the sandbox into Permission Rules; remove only missing capabilities.
 
-    vBot asks no approvals: an Agent that may do something after approval keeps
-    the vBot Tool for it. A sandbox limits where the Agent writes, which
+    An Agent that may do something after approval keeps the vBot Tool for it.
+    A sandbox limits where the Agent writes, which
     Permission Rules express; its network limit has no vBot equivalent.
     """
     agent = _sandbox_rules(agent, fields)
     if "approval_policy" in fields:
-        agent = _translated(
-            agent, "approval_policy", "vBot asks no approvals; the Agent keeps its Tools."
-        )
+        agent = _translated(agent, "approval_policy", APPROVAL_POLICY_DETAIL)
     if fields.get("web_search") == "disabled":
         agent = restrict(
             agent, "web_search", frozenset({"web_search", "web_fetch"}), "Web access is disabled."
@@ -272,36 +271,39 @@ def _sandbox_rules(agent: AgentProfile, fields: dict[str, Any]) -> AgentProfile:
 def _permission_profile(draft: RuleDraft, name: object, profiles: object) -> None:
     if not isinstance(name, str) or not isinstance(profiles, dict):
         raise reading.SourceError("default_permissions must name a permission profile.")
-    chain: list[dict[str, Any]] = []
+    chain: list[tuple[str, dict[str, Any]]] = []
     seen: set[str] = set()
     current: str | None = name
-    while current is not None and current not in {":read-only", ":workspace", "read-only"}:
-        if current == ":danger-full-access":
-            draft.report("default_permissions", "translated", "Full access: no Permission Rules.")
-            return
+    builtins = {":read-only", ":workspace", "read-only", ":danger-full-access"}
+    while current is not None and current not in builtins:
         profile = profiles.get(current)
         if current in seen or not isinstance(profile, dict):
             raise reading.SourceError(f"Unknown or cyclic permission profile {current}.")
         seen.add(current)
-        chain.insert(0, profile)
+        chain.append((current, profile))
         parent = profile.get("extends")
         if parent is not None and not isinstance(parent, str):
             raise reading.SourceError("extends must name a permission profile.")
         current = parent
-    # A profile without a built-in parent writes only where its entries say.
-    base = "work_area" if current == ":workspace" else "scratch"
-    draft.narrow(
-        "write",
-        base,
-        "default_permissions",
-        f"Writes are limited to {'the Work Area' if base == 'work_area' else 'the Scratch Area'} "
-        f"and the profile's write entries (write: {base}).",
-    )
-    for profile in chain:
+    if current == ":danger-full-access":
+        draft.report(
+            "default_permissions", "translated", "The base profile adds no Permission Rules."
+        )
+    else:
+        # A profile without a built-in parent writes only where its entries say.
+        base = "work_area" if current == ":workspace" else "scratch"
+        area = "Work Area" if base == "work_area" else "Scratch Area"
+        draft.narrow(
+            "write",
+            base,
+            "default_permissions",
+            f"Writes are limited to the {area} and the profile's write entries (write: {base}).",
+        )
+    for profile_name, profile in reversed(chain):
         for key in profile:
             if key not in {"description", "extends", "filesystem"}:
                 draft.report(
-                    f"permissions.{name}.{key}",
+                    f"permissions.{profile_name}.{key}",
                     "not_supported",
                     _NETWORK_DETAIL if key == "network" else "This setting has no vBot equivalent.",
                 )
@@ -312,20 +314,24 @@ def _permission_profile(draft: RuleDraft, name: object, profiles: object) -> Non
             if path == ":workspace_roots" and isinstance(access, dict):
                 for sub, nested in access.items():
                     target = "{workdir}" if sub == "." else "{workdir}/" + sub.removeprefix("./")
-                    _filesystem_entry(draft, f"{name}.filesystem.{path}.{sub}", target, nested)
+                    _filesystem_entry(
+                        draft, f"{profile_name}.filesystem.{path}.{sub}", target, nested
+                    )
             elif path.startswith(":") or path == "glob_scan_max_depth":
                 if path != "glob_scan_max_depth":
                     draft.report(
-                        f"permissions.{name}.filesystem.{path}",
+                        f"permissions.{profile_name}.filesystem.{path}",
                         "not_supported",
                         "Not translated: vBot has no such folder set.",
                     )
             elif isinstance(access, dict):
                 for sub, nested in access.items():
                     target = path.rstrip("/") + ("" if sub == "." else "/" + sub)
-                    _filesystem_entry(draft, f"{name}.filesystem.{path}.{sub}", target, nested)
+                    _filesystem_entry(
+                        draft, f"{profile_name}.filesystem.{path}.{sub}", target, nested
+                    )
             else:
-                _filesystem_entry(draft, f"{name}.filesystem.{path}", path, access)
+                _filesystem_entry(draft, f"{profile_name}.filesystem.{path}", path, access)
 
 
 def _filesystem_entry(draft: RuleDraft, setting: str, path: str, access: object) -> None:

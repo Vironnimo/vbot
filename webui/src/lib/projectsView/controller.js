@@ -519,7 +519,7 @@ export function createProjectsController({
         return false;
       }
       const savedProject = normalizeProject(result?.project);
-      projects.reconcileSavedProject(savedProject, loaded);
+      const scanCurrent = projects.reconcileSavedProject(savedProject, loaded);
       // Preserve only fields edited during the request. Keeping the entire
       // old form would turn untouched values from before this refresh into
       // pending edits and revert another writer on the next autosave.
@@ -530,7 +530,11 @@ export function createProjectsController({
         { draftWins: true },
       ).value;
       invalidateScan();
-      applyScan(result?.scan);
+      applyScan(scanCurrent ? result?.scan : null);
+      if (!scanCurrent && selectedProject()) {
+        await loadScan(project.project_id);
+        if (!stillSelected()) return false;
+      }
       return true;
     } catch (error) {
       if (stillSelected()) {

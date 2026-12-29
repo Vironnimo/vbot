@@ -30,7 +30,6 @@ CREATE TABLE stat_usage_units (
     session_id TEXT NOT NULL,
     owner_name TEXT NOT NULL,
     group_id TEXT NOT NULL,
-    session_title TEXT,
     session_generation_id TEXT NOT NULL DEFAULT '',
     actor_owner_name TEXT NOT NULL DEFAULT '',
     UNIQUE (project_id, agent_id, session_id, owner_name, group_id,
@@ -49,10 +48,13 @@ CREATE TABLE stat_usage_records (
     failure_class TEXT,
     http_status INTEGER,
     connection_id TEXT,
-    chat_origin TEXT
+    chat_origin TEXT,
+    session_title TEXT,
+    title_revision INTEGER
 );
 CREATE INDEX stat_usage_records_run ON stat_usage_records(session_key, run_id);
 CREATE INDEX stat_usage_records_instant ON stat_usage_records(instant);
+CREATE INDEX stat_usage_records_title ON stat_usage_records(session_key, title_revision DESC);
 CREATE TABLE stat_usage_calls {CALL_TABLE_DEFINITION};
 CREATE INDEX stat_usage_calls_window ON stat_usage_calls(session_key, instant);
 CREATE INDEX stat_usage_calls_retrospective
@@ -68,22 +70,23 @@ _INSERT_CALL = (
 )
 _RECORD_COLUMNS = (
     "session_key, call_id, timestamp, instant, run_id, status, duration_ms, failure_class, "
-    "http_status, connection_id, chat_origin"
+    "http_status, connection_id, chat_origin, session_title, title_revision"
 )
+_RECORD_VALUES = ", ".join("?" for _column in _RECORD_COLUMNS.split(","))
 # Insert or replace one call's record; an existing record keeps its sequence.
 _UPSERT_RECORD = (
-    f"INSERT INTO stat_usage_records ({_RECORD_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    f"INSERT INTO stat_usage_records ({_RECORD_COLUMNS}) VALUES ({_RECORD_VALUES}) "
     "ON CONFLICT(call_id) DO UPDATE SET "
     "session_key = excluded.session_key, timestamp = excluded.timestamp, "
     "instant = excluded.instant, run_id = excluded.run_id, status = excluded.status, "
     "duration_ms = excluded.duration_ms, failure_class = excluded.failure_class, "
     "http_status = excluded.http_status, connection_id = excluded.connection_id, "
-    "chat_origin = excluded.chat_origin "
+    "chat_origin = excluded.chat_origin, session_title = excluded.session_title, "
+    "title_revision = excluded.title_revision "
     "RETURNING seq"
 )
 _INSERT_RECORD = (
-    f"INSERT INTO stat_usage_records (seq, {_RECORD_COLUMNS}) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    f"INSERT INTO stat_usage_records (seq, {_RECORD_COLUMNS}) VALUES (?, {_RECORD_VALUES})"
 )
 
 
@@ -167,18 +170,13 @@ def _project_calls(
     """Apply changed calls one at a time, retaining each one's prior contribution."""
     for record in records:
         unit = connection.execute(
-            "SELECT session_key, session_title FROM stat_usage_units "
+            "SELECT session_key FROM stat_usage_units "
             "WHERE project_id = ? AND agent_id = ? AND session_id = ? "
             "AND owner_name = ? AND group_id = ? AND session_generation_id = ? "
             "AND actor_owner_name = ?",
             _unit_address(record),
         ).fetchone()
-        if unit is None:
-            unit_key = _insert_unit(connection, record)
-        else:
-            unit_key = int(unit[0])
-            if record.session_title and unit[1] != record.session_title:
-                _write_unit_title(connection, unit_key, record.session_title)
+        unit_key = _insert_unit(connection, record) if unit is None else int(unit[0])
         prior_call = connection.execute(
             "SELECT session_key, seq, run_id FROM stat_usage_records WHERE call_id = ?",
             (record.id,),
@@ -216,8 +214,7 @@ class _LedgerRebuild:
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
-        # Unit address -> [unit key, current title].
-        self._units: dict[tuple[str, ...], list[Any]] = {}
+        self._units: dict[tuple[str, ...], int] = {}
         self._next_seq = 1
 
     def project(self, records: tuple[UsageRecord, ...]) -> None:
@@ -260,12 +257,8 @@ class _LedgerRebuild:
         address = _unit_address(record)
         unit = self._units.get(address)
         if unit is None:
-            unit = [_insert_unit(self._connection, record), record.session_title]
-            self._units[address] = unit
-        elif record.session_title and unit[1] != record.session_title:
-            _write_unit_title(self._connection, unit[0], record.session_title)
-            unit[1] = record.session_title
-        return int(unit[0])
+            unit = self._units[address] = _insert_unit(self._connection, record)
+        return unit
 
 
 def _unit_address(record: UsageRecord) -> tuple[str, ...]:
@@ -287,16 +280,10 @@ def _insert_unit(connection: sqlite3.Connection, record: UsageRecord) -> int:
         connection.execute(
             "INSERT INTO stat_usage_units "
             "(project_id, agent_id, session_id, owner_name, group_id, "
-            "session_generation_id, actor_owner_name, session_title) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING session_key",
-            (*_unit_address(record), record.session_title),
+            "session_generation_id, actor_owner_name) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING session_key",
+            _unit_address(record),
         ).fetchone()[0]
-    )
-
-
-def _write_unit_title(connection: sqlite3.Connection, unit_key: int, title: str) -> None:
-    connection.execute(
-        "UPDATE stat_usage_units SET session_title = ? WHERE session_key = ?", (title, unit_key)
     )
 
 
@@ -314,6 +301,8 @@ def _record_values(record: UsageRecord, unit_key: int, instant: int) -> tuple[An
         record.http_status,
         record.connection_id,
         record.chat_origin,
+        record.session_title or None,
+        record.revision if record.session_title else None,
     )
 
 

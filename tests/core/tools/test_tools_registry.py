@@ -145,14 +145,15 @@ def test_duplicate_name_raises() -> None:
         register_read_file(registry)
 
 
+@pytest.mark.parametrize("error", [RuntimeError, SystemExit, asyncio.CancelledError])
 def test_change_listeners_hear_every_change_and_never_fail_it(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, error: type[BaseException]
 ) -> None:
     registry = ToolRegistry()
     seen: list[list[str]] = []
 
     def failing() -> None:
-        raise RuntimeError("listener broke")
+        raise error("listener broke")
 
     registry.add_change_listener(failing)
     remove = registry.add_change_listener(

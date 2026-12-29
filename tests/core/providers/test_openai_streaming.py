@@ -348,6 +348,8 @@ async def test_codex_http_429_tells_an_exhausted_allowance_from_a_rate_limit(
     assert caught.value.retryable is (expected_type is ProviderRateLimitError)
     assert caught.value.retry_after == retry_after
     assert caught.value.status_code == 429
+    if expected_type is ProviderError:
+        assert caught.value.fallback_scope == "connection"
     assert wording in str(caught.value)
 
 

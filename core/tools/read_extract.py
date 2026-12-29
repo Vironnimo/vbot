@@ -586,9 +586,12 @@ def _office_targets(
     targets: dict[tuple[str, str], str] = {}
     for rel in _parse_xml(raw).iter(f"{{{_RELATIONSHIPS_NS}}}Relationship"):
         base, _, kind = rel.get("Type", "").rpartition("/")
-        if base not in _OFFICE_RELATIONSHIPS:
+        if owner == "xl/workbook.xml" and "Type" not in rel.attrib:
+            # Minimal workbooks can link sheets by id without declaring a type.
+            kind = "worksheet"
+        elif base not in _OFFICE_RELATIONSHIPS:
             continue
-        key = rel.get("Id", "") if kind in {"header", "footer"} else ""
+        key = rel.get("Id", "") if kind in {"header", "footer", "worksheet"} else ""
         target = rel.get("Target")
         if (
             target
@@ -604,31 +607,31 @@ def _office_targets(
 
 
 def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocument:
-    from core.tools._read_word import page_references, paragraphs
+    from core.tools._read_word import document_body, page_references, paragraphs
 
-    body = _office_targets(archive, "", budget, word=True).get(("officeDocument", ""))
-    document_xml = _zip_member(archive, body, budget) if body else None
-    if not body or document_xml is None:
+    main_part = _office_targets(archive, "", budget, word=True).get(("officeDocument", ""))
+    document_xml = _zip_member(archive, main_part, budget) if main_part else None
+    body = document_body(_parse_xml(document_xml)) if document_xml is not None else None
+    if not main_part or body is None:
         raise ExtractionError("docx has no main document", cause="it has no document body")
-    root = _parse_xml(document_xml)
     has_page_parts = any(
-        root.find(f".//{{*}}{kind}Reference") is not None for kind in ("header", "footer")
+        body.find(f".//{{*}}{kind}Reference") is not None for kind in ("header", "footer")
     )
     needs_targets = has_page_parts or any(
-        root.find(f".//{{*}}{name}") is not None for name in ("pStyle", "numPr")
+        body.find(f".//{{*}}{name}") is not None for name in ("pStyle", "numPr")
     )
-    targets = _office_targets(archive, body, budget, word=True) if needs_targets else {}
+    targets = _office_targets(archive, main_part, budget, word=True) if needs_targets else {}
 
     def part(kind: str) -> ElementTree.Element | None:
         member = targets.get((kind, ""))
         raw = _zip_member(archive, member, budget) if member else None
         return _parse_xml(raw) if raw is not None else None
 
-    stories = [("", root)]
+    stories = [("", body)]
     warnings: set[str] = set()
     if has_page_parts:
         seen: set[str] = set()
-        for ref in page_references(root, part("settings")):
+        for ref in page_references(body, part("settings")):
             key = _relationship_id(ref.node.attrib)
             member = targets.get((ref.kind, key)) if key and ref.variant != "unknown" else None
             if member and member in seen:
@@ -726,6 +729,9 @@ def _extract_xlsx(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocum
         except ExtractionError:
             missing.add(sheet.name)
             continue
+        if _local_name(root.tag) != "worksheet" or root.find("{*}sheetData") is None:
+            missing.add(sheet.name)
+            continue
         hidden_columns = _hidden_columns(root)
         body = "\n".join(
             _render_row_cells(row, number, sheet, hidden_columns, shared_strings, output, invalid)
@@ -738,9 +744,10 @@ def _extract_xlsx(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocum
         notes = _cell_notes(archive, sheet, budget, output, missing_notes)
         rendered_sheets.append(f"{header}\n{body}{notes}")
 
-    if missing.count and not rendered_sheets:
+    if not rendered_sheets:
+        names_suffix = f" ({missing.summary()})" if missing.count else ""
         raise ExtractionError(
-            "no readable worksheet", cause=f"no worksheet could be read ({missing.summary()})"
+            "no readable worksheet", cause=f"no worksheet could be read{names_suffix}"
         )
     if document is not None:
         names = "\n".join(_defined_names(document, output, missing_names))
@@ -875,23 +882,21 @@ def _resolve_worksheet_targets(
     """Map sheet display names to their archive members in workbook order."""
     if workbook is None:
         return _fallback_worksheet_targets(archive)
+    if _local_name(workbook.tag) != "workbook":
+        return []
 
-    relationships = _zip_member(archive, "xl/_rels/workbook.xml.rels", budget)
-    relationship_targets = (
-        _relationship_targets(_parse_xml(relationships)) if relationships is not None else {}
-    )
+    # With a workbook, unreferenced ZIP entries can be stale or belong to
+    # other parts. Never substitute them for missing sheet relationships.
+    targets = _office_targets(archive, "xl/workbook.xml", budget)
     sheets: list[_Worksheet] = []
     for sheet in workbook.iterfind("{*}sheets/{*}sheet"):
         name = sheet.attrib.get("name", "Sheet")
         relationship_id = _relationship_id(sheet.attrib)
-        target = relationship_targets.get(relationship_id) if relationship_id else None
-        member = posixpath.normpath(posixpath.join("/xl", target)).lstrip("/") if target else ""
+        member = targets.get(("worksheet", relationship_id), "") if relationship_id else ""
         state = sheet.get("state")
         hidden = state if state in ("hidden", "veryHidden") else ""
         sheets.append(_Worksheet(name, member, hidden))
 
-    if not any(sheet.member for sheet in sheets):
-        sheets.extend(_fallback_worksheet_targets(archive))
     return sheets
 
 
@@ -900,16 +905,6 @@ def _relationship_id(attributes: dict[str, str]) -> str | None:
         if _local_name(key) == "id":
             return value
     return None
-
-
-def _relationship_targets(root: ElementTree.Element) -> dict[str, str]:
-    targets: dict[str, str] = {}
-    for relationship in root.iter(f"{{{_RELATIONSHIPS_NS}}}Relationship"):
-        relationship_id = relationship.attrib.get("Id")
-        target = relationship.attrib.get("Target")
-        if relationship_id and target:
-            targets[relationship_id] = target
-    return targets
 
 
 def _fallback_worksheet_targets(archive: ZipFile) -> list[_Worksheet]:
@@ -939,9 +934,7 @@ def _hidden_columns(root: ElementTree.Element) -> bytearray:
 def _worksheet_rows(root: ElementTree.Element) -> Iterator[tuple[int, ElementTree.Element]]:
     """Infer row numbers for labels on sparse or unreadable implicit cells."""
     number = 0
-    for row in root.iter():
-        if _local_name(row.tag) != "row":
-            continue
+    for row in root.iterfind("{*}sheetData/{*}row"):
         label = row.attrib.get("r", "")
         if not label:
             for cell in row:

@@ -98,7 +98,12 @@ def source_root(source: str, path: str | None) -> Path:
 
 
 def _walk(
-    root: Path, suffixes: set[str], problems: list[str], *, claude_projects: bool = False
+    root: Path,
+    suffixes: set[str],
+    problems: list[str],
+    *,
+    claude_projects: bool = False,
+    openclaw_agents: bool = False,
 ) -> list[Path]:
     def on_error(error: OSError) -> None:
         if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
@@ -111,7 +116,10 @@ def _walk(
         directories[:] = [
             name
             for name in directories
-            if stat.S_ISDIR(_entry_mode(directory / name, problems))
+            # A plugin cache may itself have a sessions/ or transcripts/ tree.
+            # Direct children of agents/ are Agent ids, including "plugins".
+            if not (openclaw_agents and directory != root and os.path.normcase(name) == "plugins")
+            and stat.S_ISDIR(_entry_mode(directory / name, problems))
             and not (
                 claude_projects
                 and directory == root
@@ -164,13 +172,19 @@ def _transcripts(source: str, root: Path, problems: list[str]) -> list[Path]:
     selected: list[Path] = []
     for tree in _existing_trees(root, trees, problems):
         for file in _walk(
-            tree, {".jsonl", ".sqlite"}, problems, claude_projects=source == "claude-code"
+            tree,
+            {".jsonl", ".sqlite"},
+            problems,
+            claude_projects=source == "claude-code",
+            openclaw_agents=source == "openclaw",
         ):
             if (
                 source != "openclaw"
                 or file.name.lower() == _OPENCLAW_DATABASE
-                or "sessions" in file.parts
-                or "transcripts" in file.parts
+                or any(
+                    os.path.normcase(name) in {"sessions", "transcripts"}
+                    for name in file.parent.relative_to(tree).parts
+                )
             ):
                 selected.append(file)
     # App homes contain plugins, credentials and caches. Never recursively scan

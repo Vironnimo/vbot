@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Literal
 
 from core.chat._plan_followup import settle_plan
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
-from core.chat.events import _close_adapter, _persist_run_error
+from core.chat.events import _persist_run_error
 from core.chat.usage import latest_session_context_usage
 from core.extensions import HookContext
 from core.runs import Run, RunInterruptedError, RunKind, RunStatus
@@ -65,7 +65,7 @@ async def finish_run(dependencies: ChatLoopDependencies, context: _RunExecutionC
             _LOGGER.warning("Failed to aggregate Session Usage for run %s", run.id, exc_info=True)
 
     finally:
-        await _close_adapter(context.primary_target.adapter)
+        await context.close_primary_adapter()
 
 
 def register_run_end(

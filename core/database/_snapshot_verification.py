@@ -139,14 +139,26 @@ def verify_database_file(
 
 def _fact_value(connection: sqlite3.Connection, name: str, fact: str, query: str) -> int:
     try:
-        row = connection.execute(query).fetchone()
+        rows = connection.execute(query).fetchmany(2)
     except sqlite3.DatabaseError as exc:
         if classify_unavailable(exc) or classify_write_error(exc) != "other":
             raise
         raise DatabaseSchemaMismatchError(
             name, f"snapshot fact {fact}", f"cannot be computed ({exc})"
         ) from exc
-    return int(row[0]) if row is not None and row[0] is not None else 0
+    # Match the manifest reader. A lossy conversion can hide a changed value,
+    # and a negative value would make the published manifest unreadable.
+    if (
+        not fact
+        or len(rows) != 1
+        or len(rows[0]) != 1
+        or not isinstance(value := rows[0][0], int)
+        or value < 0
+    ):
+        raise DatabaseSchemaMismatchError(
+            name, f"snapshot fact {fact}", "requires a name and one nonnegative integer"
+        )
+    return value
 
 
 def verify_member(

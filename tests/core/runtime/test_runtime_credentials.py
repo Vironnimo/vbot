@@ -275,6 +275,10 @@ async def test_account_catalog_refresh_follows_key_changes_without_blocking_loca
     assert requests == []
     monkeypatch.delenv(key)
 
+    # Account invalidation, catalog enrollment and resolution must agree
+    # when the Secret Store retains a mixed-case spelling on Windows.
+    monkeypatch.setattr("core.secrets.store.CREDENTIAL_NAMES_IGNORE_CASE", True)
+    key = "opencode_api_key__Work"
     runtime.storage.set_data_dir_credential(key, "first")
     await runtime.reload_environment_credentials_async()
     try:
@@ -313,13 +317,20 @@ async def test_account_catalog_refresh_follows_key_changes_without_blocking_loca
 
 
 @pytest.mark.asyncio
-async def test_worker_publication_cannot_invalidate_accounts_after_restart(
-    config: Config, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("change", ["restart", "remove-provider"])
+async def test_worker_publication_invalidates_only_current_accounts(
+    config: Config, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     key = "OPENROUTER_API_KEY"
     monkeypatch.delenv(key, raising=False)
     runtime = Runtime(config, safe_startup_mode="test")
     runtime.start()
+    if change == "remove-provider":
+        runtime.storage.save_custom_provider_settings(
+            "local-ai",
+            {"name": "Local", "adapter": "openai_compatible", "base_url": "http://localhost"},
+        )
+        runtime.reload_custom_providers()
     runtime.storage.set_data_dir_credential(key, "old")
     loop = asyncio.get_running_loop()
     entered = asyncio.Event()
@@ -343,14 +354,22 @@ async def test_worker_publication_cannot_invalidate_accounts_after_restart(
     try:
         await asyncio.wait_for(entered.wait(), 2)
         monkeypatch.setattr(runtime.providers, "list_ids", list_ids)
-        runtime.storage.set_data_dir_credential(key, "new")
-        await runtime.aclose()
-        runtime.start()
-        watch_accounts()
+        if change == "remove-provider":
+            runtime.storage.delete_custom_provider_settings("local-ai")
+            await runtime.reload_custom_providers_async()
+        else:
+            runtime.storage.set_data_dir_credential(key, "new")
+            await runtime.aclose()
+            runtime.start()
+            watch_accounts()
         release.set()
         await pending
-        assert runtime.get_provider_credentials("openrouter") == "new"
-        invalidated.assert_not_called()
+        if change == "remove-provider":
+            assert runtime.get_provider_credentials("openrouter") == "old"
+            invalidated.assert_called_with("openrouter", "api-key", "default")
+        else:
+            assert runtime.get_provider_credentials("openrouter") == "new"
+            invalidated.assert_not_called()
     finally:
         release.set()
         await asyncio.gather(pending, return_exceptions=True)

@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
+from core.database._files import directories_present, read_optional_record
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseError,
@@ -16,7 +17,7 @@ from core.database.errors import (
 )
 from core.database.marker import acquire_operation_lock
 from core.database.spec import validate_database_name
-from core.utils.atomic import atomic_write_text, read_replaced_text
+from core.utils.atomic import atomic_write_text
 from core.utils.timestamps import is_canonical_timestamp, utc_now_timestamp
 
 INCIDENT_ROOT_NAME = "incidents"
@@ -46,6 +47,7 @@ def incident_path(data_dir: Path, name: str) -> Path:
 
 def _write_json_durably(path: Path, payload: Mapping[str, Any], *, what: str) -> None:
     try:
+        directories_present(path.parent)
         atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
     except OSError as exc:
         raise DatabaseUnavailableError(f"{what} could not be durably published: {path}") from exc
@@ -134,9 +136,11 @@ def read_incident(data_dir: Path, name: str) -> dict[str, Any] | None:
     """The recovery incident of one database, or ``None``; malformed is corrupt."""
     path = incident_path(data_dir, name)
     try:
-        serialized = read_replaced_text(path)
-    except FileNotFoundError:
-        return None
+        if not directories_present(path.parent):
+            return None
+        serialized = read_optional_record(path)
+        if serialized is None:
+            return None
     except UnicodeError as exc:
         raise DatabaseCorruptError(f"the {name} recovery incident is not valid UTF-8") from exc
     except OSError as exc:
@@ -154,9 +158,9 @@ def read_incidents(
     """Read by database, strictly unless the caller handles per-file errors."""
     root = Path(data_dir) / INCIDENT_ROOT_NAME
     try:
+        if not directories_present(root):
+            return {}
         entries = sorted(root.iterdir())
-    except FileNotFoundError:
-        return {}
     except OSError as exc:
         raise DatabaseUnavailableError("recovery incidents could not be listed") from exc
     incidents: dict[str, dict[str, Any]] = {}

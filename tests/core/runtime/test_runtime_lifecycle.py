@@ -747,7 +747,8 @@ async def test_loop_started_runtime_leaves_a_corrupt_cron_store_untouched(
     assert jobs_path.read_text(encoding="utf-8") == "{"
 
 
-def test_runtime_loads_and_reloads_custom_provider_settings_in_place(
+@pytest.mark.asyncio
+async def test_runtime_loads_and_reloads_custom_provider_settings_in_place(
     config: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     storage = StorageManager(config.data_dir)
@@ -784,8 +785,61 @@ def test_runtime_loads_and_reloads_custom_provider_settings_in_place(
         assert providers.get("local-ai").name == "Renamed"
         assert models.get("local-ai", "chat-model").name == "Renamed Model"
         retire.assert_called_once_with()
+
+        # Once the Provider is live, neither cancellation of the publisher nor
+        # cancellation of a later waiter may strand its Models and wire profiles.
+        storage.save_custom_provider_settings("local-ai", settings)
+        entered, release = asyncio.Event(), asyncio.Event()
+        reload_models = models.reload_async
+
+        async def held_reload(*args: Any, **kwargs: Any) -> bool:
+            entered.set()
+            await release.wait()
+            return await reload_models(*args, **kwargs)
+
+        monkeypatch.setattr(models, "reload_async", held_reload)
+        publishing = asyncio.create_task(runtime.reload_custom_providers_async())
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            assert providers.get("local-ai").name == "Local AI"
+            waiting = asyncio.create_task(runtime.reload_custom_providers_async(), eager_start=True)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            publishing.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await publishing
+        finally:
+            release.set()
+            await asyncio.gather(publishing, return_exceptions=True)
+        assert models.get("local-ai", "chat-model").name == "chat-model"
+        assert retire.call_count == 2
+
+        # A synchronous read that outlives its Runtime cannot revive a deleted
+        # Provider in the replacement registries.
+        loop = asyncio.get_running_loop()
+        reading, resume = asyncio.Event(), threading.Event()
+
+        def held_read() -> dict[str, dict[str, Any]]:
+            snapshot = storage.load_custom_providers_settings()
+            loop.call_soon_threadsafe(reading.set)
+            assert resume.wait(timeout=10)
+            return snapshot
+
+        monkeypatch.setattr(runtime.storage, "load_custom_providers_settings", held_read)
+        stale = asyncio.create_task(asyncio.to_thread(runtime.reload_custom_providers))
+        try:
+            await asyncio.wait_for(reading.wait(), 5)
+            runtime.stop()
+            storage.delete_custom_provider_settings("local-ai")
+            runtime.start()
+        finally:
+            resume.set()
+            await stale
+        assert "local-ai" not in runtime.providers.list_ids()
     finally:
-        runtime.stop()
+        await runtime.aclose()
 
 
 @pytest.mark.asyncio

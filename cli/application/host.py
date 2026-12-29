@@ -63,6 +63,14 @@ _SUCCESSOR_LOCK_SECONDS = 30.0
 _TICKET_PATH = re.compile(r"/auth/ticket/[A-Za-z0-9_-]{16,256}")
 
 
+class _ServerActionError(ApplicationError):
+    """Keep the failing action's result for the requester, independently of tray history."""
+
+    def __init__(self, result: CommandResult) -> None:
+        super().__init__(result.message)
+        self.result = result
+
+
 class ApplicationFacade:
     """Translate the tray's small action surface to installed application owners.
 
@@ -296,8 +304,7 @@ class ApplicationFacade:
             exclusive(self._install.root, "operation"),
         ):
             install = load_installation(self._install.root)
-            self._require_success(processes.stop(install, initiator="tray_restart"))
-            result = processes.start(install)
+            result = processes.restart(install, initiator="tray_restart")
             self._require_success(result)
         self._recovery_report = None
         self._clear_status_error()
@@ -316,16 +323,24 @@ class ApplicationFacade:
                 self._restart_server() if request.command == "restart" else self._start_server()
             )
         except Exception as error:
+            failure = error.result if isinstance(error, _ServerActionError) else None
             operations.answer_server_request(
                 self._install,
                 request,
                 ok=False,
                 message=str(error) or type(error).__name__,
-                recovery_report=self._recovery_report,
+                process_id=failure.process_id if failure else None,
+                recovery_report=failure.recovery_report if failure else None,
+                forced=failure.forced if failure else False,
             )
             raise
         operations.answer_server_request(
-            self._install, request, ok=True, message=result.message, process_id=result.process_id
+            self._install,
+            request,
+            ok=True,
+            message=result.message,
+            process_id=result.process_id,
+            forced=result.forced,
         )
 
     def open_desktop(self, *, host: str | None = None, port: int | None = None) -> None:
@@ -513,12 +528,11 @@ class ApplicationFacade:
         if not self._install.owns_server:
             raise ApplicationError("This Desktop Client installation has no local server")
 
-    def _require_success(self, result: object) -> None:
-        if getattr(result, "ok", False) is not True:
-            report = getattr(result, "recovery_report", None)
-            if report is not None:
-                self._recovery_report = report
-            raise ApplicationError(str(getattr(result, "message", "Application action failed")))
+    def _require_success(self, result: CommandResult) -> None:
+        if not result.ok:
+            if result.recovery_report is not None:
+                self._recovery_report = result.recovery_report
+            raise _ServerActionError(result)
 
     def _clear_status_error(self) -> None:
         self._status_error = ""

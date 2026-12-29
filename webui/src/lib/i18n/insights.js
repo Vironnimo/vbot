@@ -109,7 +109,7 @@ export default Object.freeze({
   'debug.traceList': 'Traces',
   'debug.modelProbe': 'Model Probe',
   'debug.providerRequest': 'Provider request',
-  'debug.started': 'Started',
+  'debug.finished': 'Finished',
   'debug.duration': 'Duration',
   'debug.traceType': 'Type',
   'debug.traceId': 'Trace ID',
@@ -491,9 +491,9 @@ export default Object.freeze({
   'statistics.limits.waitingForComparisonDescription':
     'Changes and overlapping Runs appear when two observations identify the same limit window.',
   'statistics.overview.allModels': 'All Models in Costs & tokens',
-  'statistics.usage.unreported': 'Calls missing token usage',
+  'statistics.usage.unreported': 'Calls missing token counts',
   'statistics.usage.unreportedHint':
-    'Recorded Model calls without any token counts, neither reported by the Provider nor estimated. Their tokens are missing from all token totals.',
+    'Calls missing the input token count, the output token count, or both. Available counts still contribute to the totals.',
   'statistics.runs.ofRuns': '{count} of {total} Runs',
   'statistics.agent.project': 'Project',
   'statistics.agent.address': 'Agent ID',
@@ -619,7 +619,7 @@ export default Object.freeze({
   'statistics.col.uncached': 'No cache data',
   'statistics.col.uncachedValue': 'Value without cache data',
   'statistics.col.unpriced': 'Unpriced',
-  'statistics.col.unreported': 'No token usage',
+  'statistics.col.unreported': 'Missing counts',
   'statistics.compactions.after': 'After',
   'statistics.compactions.before': 'Before',
   'statistics.compactions.perSession': 'Per compacted Session',
@@ -640,7 +640,7 @@ export default Object.freeze({
   'statistics.diagnostics.dataQualityHint':
     'How completely each Model’s calls report tokens and prices. Hover or focus a count for its share of the Model’s calls.',
   'statistics.diagnostics.estimatedTokensHint':
-    'Calls whose token counts vBot estimated because the Provider reported none.',
+    'Calls where vBot estimated the input token count, the output token count, or both.',
   'statistics.diagnostics.failedAttempts': 'Failed Model calls · {count}',
   'statistics.diagnostics.failedHours': 'Hours with failed Model calls',
   'statistics.diagnostics.filterModels': 'Filter Models',

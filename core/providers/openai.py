@@ -817,6 +817,7 @@ class OpenAIAdapter(OpenAICompatibleAdapter):
             )
             if exhausted is None and exhausted_quota_code(error) is not None:
                 exhausted = ProviderError(f"Quota exhausted: {detail}", retryable=False)
+                exhausted.fallback_scope = "connection"
             if exhausted is not None:
                 exhausted.status_code = status_code
                 raise exhausted

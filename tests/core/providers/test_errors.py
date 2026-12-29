@@ -313,6 +313,14 @@ def _epoch(delta: timedelta) -> int:
             "Subscription usage limit reached; no reset time was reported: detail",
             id="no-usable-reset-stops",
         ),
+        pytest.param(
+            {"type": "usage_limit_reached", "resets_at": 2**1800, "resets_in_seconds": 30},
+            None,
+            ProviderRateLimitError,
+            30,
+            "in 30 seconds",
+            id="unrepresentable-reset-uses-duration",
+        ),
     ],
 )
 def test_usage_limit_classifies_by_its_reported_reset(

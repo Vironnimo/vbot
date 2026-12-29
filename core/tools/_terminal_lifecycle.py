@@ -356,13 +356,14 @@ class TerminalLifecycle:
             for session in self._sessions.values()
             if session.finished_at is not None and session.finished_at < cutoff
         ]
-        for session in expired:
-            self.forget(session)
+        if expired:
+            await self.forget(*expired)
 
-    def forget(self, session: TerminalSession) -> None:
-        self._sessions.pop(session.terminal_id, None)
-        session.release()
-        self._catalog.notify_changed(session.terminal_id)
+    async def forget(self, *sessions: TerminalSession) -> None:
+        for session in sessions:
+            self._sessions.pop(session.terminal_id, None)
+            session.release()
+        await self._catalog.forgotten(*(session.terminal_id for session in sessions))
 
     async def _sweep_loop(self) -> None:
         try:

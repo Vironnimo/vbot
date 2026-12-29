@@ -25,6 +25,7 @@ from core.providers._chat_completions_wire import (
     _openai_choice,
     _openai_transport_failure,
 )
+from core.providers._tool_calls import defer_tool_calls
 from core.providers.adapter import TOOL_CALL_REJECTION_FIELD, build_tool_call_rejection
 from core.providers.errors import (
     NetworkError,
@@ -97,9 +98,10 @@ def _normalize_openai_stream_chunk(
                             "name_delta": "",
                             "arguments_delta": arguments,
                             "streamed": False,
-                            "defer_tool_calls": True,
                         }
                     )
+            if tool_call_slots:
+                defer_tool_calls(normalized_deltas)
             if state.get("has_typed_content") and state.get("content_chunks"):
                 normalized_deltas.append(
                     {

@@ -20,9 +20,9 @@ from core.model_tasks.speech_input import SpeechInputError
 from core.model_tasks.speech_playback import PLAYBACK_MEDIA_TYPE, SpeechPlayback
 from core.model_tasks.speech_types import SpeechAudioChunk, SpeechBusyError, SpeechProgress
 from core.utils.workers import finish_despite_cancel
+from server._file_routes import RangedFileResponse
 from server._http_dependencies import (
     FastAPIType,
-    FileResponse,
     HTTPException,
     Request,
     Response,
@@ -35,6 +35,7 @@ from server._request_bodies import (
     _require_json_media_type,
     until_disconnect,
 )
+from server._response_encoding import accepts_ndjson
 from server.events import RESOURCE_KIND_DEBUG_TRACES
 from server.rpc.event_bridge import publish_resource_changed
 
@@ -105,7 +106,7 @@ def register_speech_routes(app: FastAPIType) -> None:
 
             transfer.start(record)
 
-        if "application/x-ndjson" in request.headers.get("accept", ""):
+        if accepts_ndjson(request):
             return _SpeechStreamingResponse(
                 _stream_speech(
                     transcribe if transfer is None else lambda _progress: transfer.result(),
@@ -162,7 +163,7 @@ def register_speech_routes(app: FastAPIType) -> None:
         text = payload.get("text") if isinstance(payload, dict) else None
         if not isinstance(text, str) or not text.strip():
             raise HTTPException(status_code=400, detail="text must be a non-empty string")
-        if "application/x-ndjson" in request.headers.get("accept", ""):
+        if accepts_ndjson(request):
             return _SpeechStreamingResponse(
                 _stream_synthesis(speech_service, text),
                 media_type="application/x-ndjson",
@@ -186,13 +187,13 @@ def register_speech_routes(app: FastAPIType) -> None:
         )
 
     @app.get("/api/speech/artifacts/{artifact_id}")
-    async def get_speech_artifact(request: Request, artifact_id: str) -> FileResponse:
+    async def get_speech_artifact(request: Request, artifact_id: str) -> RangedFileResponse:
         speech_service = request.app.state.runtime.speech
         try:
             artifact = await speech_service.get_artifact_async(artifact_id)
         except SpeechError as exc:
             raise _speech_http_exception(exc) from exc
-        return FileResponse(
+        return RangedFileResponse(
             artifact.file_path,
             media_type=artifact.media_type,
             filename=artifact.filename,

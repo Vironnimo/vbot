@@ -168,7 +168,13 @@ class HybridRecallBackend(CanonicalSessionRecallBackend):
             dataclasses.replace(item.hit, score=item.score, sources=item.sources)
             for item in fused[request.offset : request.offset + request.limit]
         ]
-        reason = _degradation_reason(literal_page, semantic_page)
+        # A missing Session can affect both arms. Use the Tool's general
+        # coverage warning instead of claiming keyword matches are complete.
+        incomplete = any(
+            page is not None and page.degraded and page.degradation_reason is None
+            for page in (literal_page, semantic_page)
+        )
+        reason = None if incomplete else _degradation_reason(literal_page, semantic_page)
         total_sessions = max(
             literal_page.total_candidate_sessions if literal_page is not None else 0,
             semantic_page.total_candidate_sessions if semantic_page is not None else 0,
@@ -195,7 +201,7 @@ class HybridRecallBackend(CanonicalSessionRecallBackend):
             snapshot_id=snapshot_id,
             has_more=has_more,
             total_candidate_sessions=total_sessions,
-            degraded=reason is not None,
+            degraded=incomplete or reason is not None,
             degradation_reason=reason,
         )
 

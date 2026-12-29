@@ -420,9 +420,9 @@ async def test_change_stats_stream_after_each_tool_round_and_match_terminal(
         stored: list[Any] = []
         record_run_changes = store.record_run_changes
 
-        def record(address: Any, run_id: str, change_stats: Any) -> None:
+        def record(address: Any, run_id: str, change_stats: Any, **kwargs: Any) -> None:
             stored.append(change_stats)
-            record_run_changes(address, run_id, change_stats)
+            record_run_changes(address, run_id, change_stats, **kwargs)
 
         monkeypatch.setattr(store, "record_run_changes", record)
 

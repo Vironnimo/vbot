@@ -156,13 +156,15 @@ export function createChatReflections({
   async function readChanges(sessionState, runId, reset = {}) {
     const agentId = learningAgentId(sessionState, runId);
     if (!agentId || !runId) return false;
+    const epoch = sessionState.generationEpoch;
     // A rename changes the Session's key while the open list stays with
     // the same Session object. Only its latest read of this Run can settle it.
     const reads = detailReads.get(sessionState) ?? new Map();
     detailReads.set(sessionState, reads);
     const token = Symbol();
     reads.set(runId, token);
-    const isLatest = () => reads.get(runId) === token;
+    const isLatest = () =>
+      reads.get(runId) === token && sessionState.generationEpoch === epoch;
     updateDetails(sessionState, runId, {
       ...reset,
       loading: true,
@@ -182,7 +184,7 @@ export function createChatReflections({
       });
       return false;
     } finally {
-      if (isLatest()) reads.delete(runId);
+      if (reads.get(runId) === token) reads.delete(runId);
     }
   }
 
@@ -197,9 +199,11 @@ export function createChatReflections({
     ) {
       return false;
     }
+    const epoch = sessionState.generationEpoch;
     updateDetails(sessionState, runId, { undoing: true, undoError: null });
     try {
       const result = await operations.undoLearningChanges(agentId, runId);
+      if (sessionState.generationEpoch !== epoch) return true;
       // Success supersedes even a read begun while undo was pending. A
       // conflict leaves the list unchanged, so its latest read can finish.
       detailReads.get(sessionState)?.delete(runId);
@@ -211,6 +215,7 @@ export function createChatReflections({
       });
       return true;
     } catch (error) {
+      if (sessionState.generationEpoch !== epoch) return false;
       const data = error?.details?.data;
       const conflict =
         error?.code === RPC_ERROR_LEARNING_UNDO_CONFLICT && isRecord(data)

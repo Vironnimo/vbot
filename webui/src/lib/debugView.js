@@ -579,7 +579,7 @@ export function traceTooltip(trace, nowMs = Date.now()) {
         tone: STATUS_ROW_TONES[traceStatusTone(status)] ?? '',
       },
       {
-        label: t('debug.started'),
+        label: t('debug.finished'),
         value: formatMoment(trace.timestamp, { nowMs, seconds: true }),
       },
       {

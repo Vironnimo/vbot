@@ -71,6 +71,18 @@ _WIDGET_FONT_CSS = "https://fonts.googleapis.com"
 _WIDGET_FONT_FILES = "https://fonts.gstatic.com"
 
 
+def open_attachment_blob(path: Path, revision: tuple[int, int, int, int, int]) -> VerifiedFile:
+    """Open the exact attachment revision used for a preview or download validator."""
+    try:
+        handle = open_canonical_file(path)
+    except (OSError, ValueError) as exc:
+        raise AttachmentError("Cannot open the attachment for delivery") from exc
+    if file_revision(handle.status) != revision:
+        handle.close()
+        raise AttachmentError("Attachment changed before delivery")
+    return handle
+
+
 @dataclass(frozen=True)
 class DeliveredFile:
     """Validated current presentation facts for one original file."""

@@ -577,7 +577,7 @@ def test_a_denied_or_unknown_pairing_ends_without_a_device(
         headers={**_INTERNET, "Content-Type": "application/json"},
     )
 
-    def decoder_limit_reached(_body: bytes) -> object:
+    def decoder_limit_reached(_body: bytes, **_options: Any) -> object:
         raise RecursionError
 
     with monkeypatch.context() as decoder:

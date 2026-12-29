@@ -295,7 +295,9 @@ def finish_run(
     """
     from core.chat.messages import ChatMessage
 
-    state = _store_values._require_live(connection, address)
+    state = _store_values._require_live(
+        connection, address, expected_generation_id=completion.expected_generation_id
+    )
     session_key = int(state["session_key"])
     run = connection.execute(
         "SELECT run_key, run_kind, work_id, status, inherited FROM runs "
@@ -514,6 +516,7 @@ def record_run_changes(
     address: SessionAddress,
     run_id: str,
     change_stats: JsonObject,
+    expected_generation_id: str | None,
 ) -> None:
     """Store a running Run's change statistics so far; its completion replaces them.
 
@@ -521,7 +524,9 @@ def record_run_changes(
     """
     from core.chat.messages import ChatMessage
 
-    run_key = _running_run_key(connection, address, run_id, "records change statistics")
+    run_key = _running_run_key(
+        connection, address, run_id, expected_generation_id, "records change statistics"
+    )
     ChatMessage.validate_change_stats(change_stats)
     _write_change_stats(connection, run_key, without_lone_surrogates(change_stats))
 
@@ -561,9 +566,18 @@ def _write_change_stats(
 
 
 def _running_run_key(
-    connection: sqlite3.Connection, address: SessionAddress, run_id: str, action: str
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    run_id: str,
+    expected_generation_id: str | None,
+    action: str,
 ) -> int:
-    state = _store_values._require_live(connection, address)
+    state = _store_values._require_live(
+        connection,
+        address,
+        columns="s.session_key, s.generation_id",
+        expected_generation_id=expected_generation_id,
+    )
     run = connection.execute(
         "SELECT run_key, status, inherited FROM runs WHERE session_key = ? AND run_id = ?",
         (int(state["session_key"]), run_id),
@@ -573,43 +587,46 @@ def _running_run_key(
     return int(run["run_key"])
 
 
+_APPROVAL_TARGET = (
+    "run_id = ? AND status = 'running' AND inherited = 0 AND session_key IN "
+    f"(SELECT s.session_key FROM sessions AS s WHERE {_store_values._LIVE_ADDRESS} "
+    "AND s.generation_id = COALESCE(?, s.generation_id))"
+)
+
+
 def record_approval_wait(
     connection: sqlite3.Connection,
     address: SessionAddress,
     run_id: str,
     request_id: str,
     wait: JsonObject | None,
+    expected_generation_id: str | None,
 ) -> None:
     """Note the approval request a running Run waits for, or that request's end.
 
     Ending names its request, so a late end never clears a newer request's
     wait. A Session or Run that is gone has nothing left to note.
     """
+    target = (run_id, *_store_values._scope(address), expected_generation_id)
     if wait is None:
         connection.execute(
-            "UPDATE runs SET approval_wait_json = NULL WHERE run_id = ? AND status = 'running' "
-            "AND json_extract(approval_wait_json, '$.request_id') = ? AND session_key IN "
-            "(SELECT session_key FROM sessions WHERE project_id = ? AND agent_id = ? "
-            "AND session_id = ? AND state = 'live')",
-            (run_id, request_id, address.project_id or "", address.agent_id, address.session_id),
+            f"UPDATE runs SET approval_wait_json = NULL WHERE {_APPROVAL_TARGET} "
+            "AND json_extract(approval_wait_json, '$.request_id') = ?",
+            (*target, request_id),
         )
         return
     connection.execute(
-        "UPDATE runs SET approval_wait_json = ? WHERE run_id = ? AND status = 'running' "
-        "AND inherited = 0 AND session_key IN (SELECT session_key FROM sessions "
-        "WHERE project_id = ? AND agent_id = ? AND session_id = ? AND state = 'live')",
-        (
-            json.dumps({**wait, "request_id": request_id}, ensure_ascii=False),
-            run_id,
-            address.project_id or "",
-            address.agent_id,
-            address.session_id,
-        ),
+        f"UPDATE runs SET approval_wait_json = ? WHERE {_APPROVAL_TARGET}",
+        (json.dumps({**wait, "request_id": request_id}, ensure_ascii=False), *target),
     )
 
 
 def record_refused_approval(
-    connection: sqlite3.Connection, address: SessionAddress, run_id: str, refused: JsonObject
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    run_id: str,
+    refused: JsonObject,
+    expected_generation_id: str | None,
 ) -> None:
     """Add a request a running Run refused without asking to its list of refused accesses.
 
@@ -618,11 +635,8 @@ def record_refused_approval(
     nothing left to note.
     """
     row = connection.execute(
-        "SELECT run_key, refused_approvals_json FROM runs WHERE run_id = ? "
-        "AND status = 'running' AND inherited = 0 AND session_key IN (SELECT session_key "
-        "FROM sessions WHERE project_id = ? AND agent_id = ? AND session_id = ? "
-        "AND state = 'live')",
-        (run_id, address.project_id or "", address.agent_id, address.session_id),
+        f"SELECT run_key, refused_approvals_json FROM runs WHERE {_APPROVAL_TARGET}",
+        (run_id, *_store_values._scope(address), expected_generation_id),
     ).fetchone()
     if row is None:
         return
@@ -651,6 +665,7 @@ def append_stream_draft(
     connection: sqlite3.Connection,
     address: SessionAddress,
     run_id: str,
+    expected_generation_id: str | None,
     *,
     model: str,
     reasoning_delta: str,
@@ -667,7 +682,9 @@ def append_stream_draft(
         raise ChatSessionError("A stream draft chunk requires its Model")
     if not reasoning_delta and not content_delta and not tool_calls:
         return
-    run_key = _running_run_key(connection, address, run_id, "records a stream draft")
+    run_key = _running_run_key(
+        connection, address, run_id, expected_generation_id, "records a stream draft"
+    )
     connection.execute(
         "INSERT INTO run_stream_drafts "
         "(run_key, model, reasoning_delta, content_delta, tool_calls_json) "
@@ -687,10 +704,15 @@ def append_stream_draft(
 
 
 def discard_stream_draft(
-    connection: sqlite3.Connection, address: SessionAddress, run_id: str
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    run_id: str,
+    expected_generation_id: str | None,
 ) -> None:
     """Delete a running Run's stream draft, whose Model step starts over."""
-    run_key = _running_run_key(connection, address, run_id, "discards a stream draft")
+    run_key = _running_run_key(
+        connection, address, run_id, expected_generation_id, "discards a stream draft"
+    )
     connection.execute("DELETE FROM run_stream_drafts WHERE run_key = ?", (run_key,))
 
 

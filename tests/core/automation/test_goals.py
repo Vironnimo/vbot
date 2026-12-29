@@ -340,8 +340,10 @@ async def test_goal_status_only_shows_the_current_blocker(
             assert "None" not in text
 
 
+@pytest.mark.parametrize("queued_result", ["none", "same_generation", "new_generation"])
 async def test_a_user_reply_reactivates_a_blocked_goal_but_background_results_do_not(
     harness: _Harness,
+    queued_result: str,
 ) -> None:
     harness.loop.turns = [_marks(harness.goals, "blocked")]
     await harness.command("Deploy the service")
@@ -363,9 +365,27 @@ async def test_a_user_reply_reactivates_a_blocked_goal_but_background_results_do
     assert harness.goal()["status"] == "blocked"
     assert len(harness.loop.started) == 2
 
+    generation = harness.sessions.get(_ADDRESS).generation_id
+
+    async def background(run: Run) -> None:
+        run.terminal_payload_extras["history_generation_id"] = generation
+
+    async def reply(run: Run) -> None:
+        if queued_result != "none":
+            run.terminal_payload_extras["history_generation_id"] = (
+                "previous-session" if queued_result == "new_generation" else generation
+            )
+            await harness.runs.enqueue(
+                _ADDRESS, background, internal=True, admission=RunAdmission(run_kind=RunKind.SYSTEM)
+            )
+
     harness.loop.turns = [_marks(harness.goals, "complete")]
-    await harness.user_run()
+    await harness.user_run(reply)
     await harness.settle()
+    if queued_result == "new_generation":
+        assert harness.goal()["status"] == "blocked"
+        assert [row["event"] for row in harness.rows()] == ["set", "blocked"]
+        return
 
     assert harness.loop.started[-1] == (
         goal_continuation_text({"objective": "Deploy the service", "turns": 1}),
@@ -493,7 +513,16 @@ async def test_queued_failure_supersedes_an_unreadable_success(
 
 
 @pytest.mark.parametrize(
-    "unreadable", ["pending-work", "reply-surface", "goal", "goal-failure", "goal-replaced"]
+    "unreadable",
+    [
+        "pending-work",
+        "reply-surface",
+        "goal",
+        "goal-failure",
+        "goal-blocked",
+        "goal-replaced",
+        "goal-archived",
+    ],
 )
 async def test_unavailable_session_input_keeps_the_goal_fallback(
     harness: _Harness, monkeypatch: pytest.MonkeyPatch, unreadable: str
@@ -526,7 +555,9 @@ async def test_unavailable_session_input_keeps_the_goal_fallback(
         monkeypatch.setattr(harness.sessions, "metadata_value_async", read_once)
         if unreadable != "goal":
 
-            async def fail(_run: Run) -> None:
+            async def fail(run: Run) -> None:
+                if unreadable == "goal-blocked":
+                    await _marks(harness.goals, "blocked")(run)
                 raise RuntimeError("provider down")
 
             harness.loop.turns = [fail]
@@ -553,16 +584,34 @@ async def test_unavailable_session_input_keeps_the_goal_fallback(
     assert len(harness.loop.started) == 1
     harness.loop.turns = [_marks(harness.goals, "complete")]
     deferred = harness.goals._deferred[_ADDRESS]  # noqa: SLF001
-    if unreadable == "goal-replaced":
-        await harness.command("Review the budget")
-        release.set()
+    if unreadable in ("goal-replaced", "goal-archived"):
+        if unreadable == "goal-replaced":
+            await harness.command("Review the budget")
+        else:
+            await harness.sessions.archive(_ADDRESS)
+            session = harness.sessions.create(
+                _ADDRESS.agent_id,
+                _ADDRESS.session_id,
+                metadata={
+                    SESSION_GOAL_META_KEY: {"objective": "Review the budget", "status": "blocked"}
+                },
+            )
+
+            async def reply(run: Run) -> None:
+                run.terminal_payload_extras["history_generation_id"] = session.generation_id
+
+            await harness.user_run(reply)
         await harness.settle()
+        release.set()
         assert deferred.cancelled()
         assert harness.goal()["objective"] == "Review the budget"
         assert harness.goal()["status"] == "complete"
         return
-    if unreadable == "goal-failure":
-        await harness.user_run()
+    if unreadable in ("goal-failure", "goal-blocked"):
+        generation = harness.sessions.get(_ADDRESS).generation_id
+        await harness.runs.start(
+            _ADDRESS, _works, admission=RunAdmission(expected_session_generation_id=generation)
+        )
         await harness.settle()
     release.set()
     await deferred
@@ -571,6 +620,14 @@ async def test_unavailable_session_input_keeps_the_goal_fallback(
         assert harness.goal()["pause_reason"] == "run_failed"
         assert len(harness.loop.started) == 1
         return
+    if unreadable == "goal-blocked":
+        assert [row["event"] for row in harness.rows()] == [
+            "set",
+            "blocked",
+            "reactivated",
+            "turn",
+            "complete",
+        ]
     assert len(harness.loop.started) == 2
     assert harness.loop.started[-1] == (
         goal_continuation_text({"objective": "Finish the report", "turns": 1}),

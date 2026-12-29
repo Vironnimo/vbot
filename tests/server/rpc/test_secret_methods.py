@@ -6,10 +6,12 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from core.secrets import CREDENTIALS
+from core.storage import StorageError
 from tests.server.rpc_test_support import (
     StubAdapter,
     make_state,
@@ -103,9 +105,39 @@ async def test_credentials_are_listed_set_and_unset_by_name_without_their_values
     }
     assert state.runtime.storage.secrets.entry_names(CREDENTIALS) == ("VBOT_TEST_TOKEN",)
     assert "Data-directory credential saved (name=VBOT_TEST_TOKEN" in caplog.text
+    named = "VBOT_TEST_TOKEN__PRIVATE_ACCOUNT"
+    assert (await rpc_result(state, "secrets.set", name=named, value=_SECRET))["name"] == named
+    assert (await rpc_result(state, "secrets.unset", name=named))["removed"]
+    assert "PRIVATE_ACCOUNT" not in caplog.text
+    assert caplog.text.count("name=VBOT_TEST_TOKEN__[redacted]") == 2
     for value in (_SECRET, "damaged-value", "stored"):
         assert value not in caplog.text
         assert value not in json.dumps(listed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["secrets.set", "secrets.unset"])
+async def test_retry_settles_a_failed_credential_reload_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    name = "VBOT_TEST_RELOAD"
+    monkeypatch.delenv(name, raising=False)
+    state = make_state(tmp_path, StubAdapter())
+    if method == "secrets.unset":
+        state.runtime.storage.set_data_dir_credential(name, _SECRET)
+    refresh = AsyncMock(side_effect=[StorageError("reload unavailable"), None])
+    monkeypatch.setattr(state.runtime, "reload_environment_credentials_async", refresh)
+    params = {"name": name}
+    if method == "secrets.set":
+        params["value"] = _SECRET
+    assert (await rpc_error(state, method, **params))["code"] == "domain_error"
+    assert resource_changes(state) == []
+    for _ in range(2):
+        result = await rpc_result(state, method, **params)
+        assert result["configured"] is (method == "secrets.set")
+        assert not result["changed" if method == "secrets.set" else "removed"]
+    assert refresh.await_count == 2
+    assert resource_changes(state) == _CHANGED
 
 
 @pytest.mark.asyncio

@@ -316,6 +316,7 @@
 
   // The composer footer's Project, Model and thinking effort.
   const sessionSettings = createSessionSettings({
+    sessionForKey: (key) => chatState.sessions[key],
     get historyError() {
       return chatState.historyError;
     },

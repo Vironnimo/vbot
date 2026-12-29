@@ -9,6 +9,36 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
+from core.utils.atomic import read_replaced_bytes, read_replaced_text
+from core.utils.file_status import exists_strict, is_link_status, stat_or_none
+
+
+def directories_present(*paths: Path) -> bool:
+    """Check managed directories from parent to child without following links.
+
+    Only a missing directory means there is no inventory yet. A redirected
+    directory could hide protected records or send cleanup to another store.
+    """
+    for path in paths:
+        status = stat_or_none(path, follow_symlinks=False)
+        if status is None:
+            return False
+        if is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+            raise NotADirectoryError(f"expected a directory without redirection: {path}")
+    return True
+
+
+def read_optional_record(path: Path, *, limit: int | None = None) -> str | None:
+    """Return None only for an absent record. An unreadable link still owns its name."""
+    try:
+        if limit is None:
+            return read_replaced_text(path)
+        return read_replaced_bytes(path, limit=limit).decode("utf-8")
+    except FileNotFoundError:
+        if exists_strict(path, follow_symlinks=False):
+            raise
+        return None
+
 
 class RestorePathNames:
     """Actual directory entry names, listed once per parent during restore planning."""

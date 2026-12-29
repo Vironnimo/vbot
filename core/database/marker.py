@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from core.database._connections import readonly_sqlite_uri
+from core.database._files import read_optional_record
 from core.database.errors import (
     DatabaseConversionRequiredError,
     DatabaseCorruptError,
@@ -135,9 +136,9 @@ def read_marker(data_dir: Path) -> DataStoreMarker | None:
     """
     path = marker_path(data_dir)
     try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
+        raw = read_optional_record(path)
+        if raw is None:
+            return None
     except UnicodeError as exc:
         raise DatabaseFormatError(f"data-store marker is not valid UTF-8: {path}") from exc
     except OSError as exc:
@@ -354,9 +355,9 @@ def read_maintenance(data_dir: Path) -> MaintenanceOperation | None:
     """
     path = maintenance_guard_path(data_dir)
     try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
+        raw = read_optional_record(path)
+        if raw is None:
+            return None
     except OSError as exc:
         raise DatabaseUnavailableError(f"data maintenance guard cannot be read: {path}") from exc
     except UnicodeError:

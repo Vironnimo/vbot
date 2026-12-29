@@ -35,7 +35,7 @@ from core.json_documents import (
     write_json_document,
 )
 from core.settings import AgentDefaults, is_valid_agent_id
-from core.utils.file_status import exists_strict, is_file_strict
+from core.utils.file_status import exists_strict
 from core.utils.logging import get_logger
 from core.utils.user_order import apply_order, reorder_state, validated_reorder_request
 
@@ -68,9 +68,10 @@ class AgentRoster:
                 if not is_valid_agent_id(entry.name):
                     continue
                 try:
-                    document = self._owner._documents.read(
-                        entry / "agent.json", _validated_agent_data
-                    )
+                    path = entry / "agent.json"
+                    if not self._owner._documents.present(path):
+                        continue
+                    document = self._owner._documents.read(path, _validated_agent_data)
                 except AgentError, OSError:
                     continue
                 stamp = document.get("created_at")
@@ -90,7 +91,7 @@ class AgentRoster:
             for entry in entries:
                 config = entry / "agent.json"
                 try:
-                    if not is_file_strict(config):
+                    if not self._owner._documents.present(config):
                         continue
                     data = self._owner._documents.read(config, _validated_agent_data)
                     workspace = workspace_ops._workspace_from_data(
@@ -129,7 +130,7 @@ class AgentRoster:
                     continue
                 agent_path = entry / "agent.json"
                 try:
-                    if not is_file_strict(agent_path):
+                    if not self._owner._documents.present(agent_path):
                         continue
                     data = _validated_agent_data(agent_path)
                 except (AgentError, OSError) as error:
@@ -152,15 +153,15 @@ class AgentRoster:
                     **({"tool_access": defaults.tool_access} if missing_tools else {}),
                     **({"allowed_skills": list(defaults.allowed_skills)} if missing_skills else {}),
                 }
-                agent = _agent_from_dict(
-                    patched,
-                    data_dir=self._owner._data_dir,
-                    default_workspace=self._owner._default_workspace(entry.name),
-                )
                 try:
+                    agent = _agent_from_dict(
+                        patched,
+                        data_dir=self._owner._data_dir,
+                        default_workspace=self._owner._default_workspace(entry.name),
+                    )
                     self._owner._write_agent(agent)
                 except (AgentError, OSError) as error:
-                    _LOGGER.warning("Could not migrate Agent %s: %s", agent.id, error)
+                    _LOGGER.warning("Could not migrate Agent %s: %s", entry.name, error)
                     continue
                 migrated.append(agent.id)
             if migrated:
@@ -217,7 +218,7 @@ class AgentRoster:
         for entry in entries:
             agent_path = entry / "agent.json"
             try:
-                if not is_file_strict(agent_path):
+                if not self._owner._documents.present(agent_path):
                     if is_valid_agent_id(entry.name):
                         unresolved.append(entry)
                     continue

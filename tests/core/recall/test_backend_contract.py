@@ -20,7 +20,14 @@ from core.recall import (
     SqliteFtsRecallBackend,
     VectorRecallBackend,
 )
-from core.sessions import ChatSessionManager, SessionSearchResult
+from core.sessions import (
+    ChatSession,
+    ChatSessionManager,
+    SessionReadBatch,
+    SessionReadCursor,
+    SessionSearchResult,
+    SessionStoreCorruptError,
+)
 from tests.core.recall.recall_test_support import (
     StubEmbeddings,
     catch_up_keyword_index,
@@ -190,6 +197,54 @@ async def test_keyword_continuations_follow_the_whole_bm25_corpus(
     finally:
         if isinstance(recall, HybridRecallBackend | VectorRecallBackend):
             recall.close()
+
+
+@pytest.mark.parametrize(
+    ("backend_type", "semantic"),
+    [(VectorRecallBackend, True), (VectorRecallBackend, False), (HybridRecallBackend, True)],
+)
+async def test_passage_continuation_rejects_repaired_session_coverage(
+    tmp_path: Path,
+    sessions: ChatSessionManager,
+    backend_type: type[VectorRecallBackend | HybridRecallBackend],
+    semantic: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = sessions.create("coder", session_id="source")
+    source.append_many([ChatMessage.user("car"), ChatMessage.user("car repair")])
+    fork = await sessions.fork(source.address)
+    load = ChatSession.load_since
+
+    def partial(
+        session: ChatSession, cursor: SessionReadCursor | None = None
+    ) -> SessionReadBatch | None:
+        if session.address == source.address:
+            raise SessionStoreCorruptError("unreadable Session")
+        return load(session, cursor)
+
+    embeddings = StubEmbeddings()
+    query = request("car", limit=1)
+    context = RecallBackendContext(tmp_path, sessions, embeddings=embeddings if semantic else None)
+    recall = backend_type(context)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(ChatSession, "load_since", partial)
+            if semantic:
+                await embed_documents(recall.index, sessions, embeddings)
+                assert (await recall.index.spent()).last_completed_at is None
+            first = await recall.search_page(query)
+            assert first.degraded and first.has_more
+            assert first.hits[0].session_id == fork.id
+        # Repair changes attribution only. Both Passages were already in the
+        # corpus and no vector was waiting, so neither revision can detect it.
+        with pytest.raises(RecallSearchError) as stale:
+            await recall.search_page(replace(query, offset=1, snapshot_id=first.snapshot_id))
+        assert stale.value.code == "stale_cursor"
+        repaired = await recall.search_page(query)
+        assert repaired.hits[0].session_id == source.id
+        assert repaired.degraded is not semantic
+    finally:
+        recall.close()
 
 
 @pytest.mark.parametrize("backend_name", BACKENDS)

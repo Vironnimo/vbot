@@ -254,15 +254,11 @@ class RequestTargets:
             else (configured if configured is not None else limit)
         )
 
-    async def resolve_context_capacity_async(self, agent: Any, target: _ModelTarget) -> int | None:
-        """Read the live Settings-derived Context capacity on the Chat workers."""
-        return await _CHAT_TRANSFORM_WORKERS.run(self.resolve_context_capacity, agent, target)
-
     async def agent_context_capacity(self, agent: Any) -> int | None:
         """The Context capacity a Run of ``agent`` budgets against, without starting one.
 
         Acquires the route a Run resolves to and reads its capacity
-        (:meth:`resolve_context_capacity`). A Model without a usable route
+        (:meth:`resolve_context_limits`). A Model without a usable route
         keeps the window of its Model route (:func:`resolve_agent_context_window`).
         """
         try:
@@ -278,21 +274,26 @@ class RequestTargets:
         try:
             if isinstance(target.adapter, ProviderAdapter):
                 await target.adapter.refresh_admission_context(target.model_id)
-            return await self.resolve_context_capacity_async(agent, target)
+            _, capacity = await _CHAT_TRANSFORM_WORKERS.run(
+                self.resolve_context_limits, agent, target
+            )
+            return capacity
         finally:
             await _close_adapter(target.adapter)
 
-    def resolve_context_capacity(self, agent: Any, target: _ModelTarget) -> int | None:
-        """The input tokens one request to the target may hold.
+    def resolve_context_limits(
+        self, agent: Any, target: _ModelTarget
+    ) -> tuple[int | None, int | None]:
+        """The full Context window and the capacity used for Context usage.
 
-        The context window, or the Provider's smaller input limit for the Model
-        when it reports one (``ProviderAdapter.input_token_limit``). The
-        Session's Context usage is measured against this capacity.
+        The Provider's input limit can cap the window or stand alone when
+        the Model has no known window.
         """
-        context_window = self.resolve_context_window(agent, target)
-        if context_window is None:
-            return None
-        return context_capacity(context_window, target.adapter.input_token_limit(target.model_id))
+        window = self.resolve_context_window(agent, target)
+        limit = target.adapter.input_token_limit(target.model_id)
+        if window is None:
+            return None, limit if limit is not None and limit > 0 else None
+        return window, context_capacity(window, limit)
 
     def resolve_context_window(self, agent: Any, target: _ModelTarget) -> int | None:
         """The Context window a request to the target fills.
@@ -331,9 +332,10 @@ class RequestTargets:
         run: Run,
         context_capacity: int | None,
         *,
+        context_window: int | None,
         context_usage: JsonObject | None = None,
     ) -> None:
-        """Fail fast when the measured request already fills the Model's Context capacity.
+        """Fail fast when the measured request fills the window or exceeds the input limit.
 
         The same measured anchor plus request delta drives the indicator and
         Compaction. The estimation margin belongs to the Adapter's output clamp
@@ -346,7 +348,8 @@ class RequestTargets:
         if projection is None or "provider_input_tokens" not in projection:
             return
         projected_tokens = int(projection["tokens"])
-        if projected_tokens < context_capacity:
+        # An input may reach its own limit. A full window leaves no room for output.
+        if projected_tokens <= context_capacity and projected_tokens != context_window:
             return
         _LOGGER.error(
             "Run %s pre-send context guard tripped (agent=%s session=%s "

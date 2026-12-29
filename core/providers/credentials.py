@@ -43,6 +43,7 @@ from core.providers.providers import (
     connection_default_enabled,
 )
 from core.providers.token_store import TokenStore
+from core.secrets import credential_name_key
 from core.utils.errors import ConfigError
 from core.utils.workers import BoundedWorkerPool
 
@@ -469,7 +470,7 @@ class ProviderCredentialResolver:
     ) -> dict[str, tuple[str, str]]:
         """Select each Account's source and value once for projection and lookup."""
 
-        base_key = connection.auth.credential_key
+        base_key = credential_name_key(connection.auth.credential_key)
         accounts: dict[str, tuple[str, str]] = {}
         sources: list[tuple[str, Mapping[str, str]]] = [
             ("process_env", self._process_env),
@@ -478,7 +479,9 @@ class ProviderCredentialResolver:
         for source, mapping in sources:
             # Canonical uppercase suffixes sort before their case aliases.
             # The same source's winner must not depend on insertion order.
-            for env_key in sorted(key for key in mapping if key.startswith(base_key)):
+            for env_key in sorted(
+                key for key in mapping if credential_name_key(key).startswith(base_key)
+            ):
                 account_id = account_id_from_credential_key(base_key, env_key)
                 if account_id is None or account_id in accounts:
                     continue

@@ -148,6 +148,7 @@ def binary_notice(label: str, *, shell: bool = True) -> str:
 def docx_bytes(
     body_xml: str,
     *,
+    wrap_body: bool = True,
     strict: bool = False,
     main_part: str = "word/document.xml",
     target: str | None = None,
@@ -163,9 +164,10 @@ def docx_bytes(
     relationships = "http://schemas.openxmlformats.org/package/2006/relationships"
     base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+        content = f"<w:body>{body_xml}</w:body>" if wrap_body else body_xml
         archive.writestr(
             main_part,
-            f'<w:document xmlns:w="{namespace}"><w:body>{body_xml}</w:body></w:document>',
+            f'<w:document xmlns:w="{namespace}">{content}</w:document>',
         )
         if target or main_part != "word/document.xml":
             archive.writestr(
@@ -210,6 +212,7 @@ def unreadable_docx(*, encrypted: bool = False, compression: int = 99) -> bytes:
 def xlsx_bytes(
     *,
     worksheet_target: str | None = "worksheets/sheet1.xml",
+    worksheet_mode: str = "Internal",
     extra_rows: str = "",
     sheet_state: str = "visible",
     columns: str = "",
@@ -245,7 +248,8 @@ def xlsx_bytes(
             archive.writestr(
                 "xl/_rels/workbook.xml.rels",
                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
-                f'relationships"><Relationship Id="rId1" Target="{worksheet_target}"/>'
+                f'relationships"><Relationship Id="rId1" Target="{worksheet_target}" '
+                f'TargetMode="{worksheet_mode}"/>'
                 '<Relationship Id="rId2" Target="worksheets/sheet2.xml"/>'
                 "</Relationships>",
             )

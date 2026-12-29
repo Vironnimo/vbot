@@ -131,12 +131,15 @@ def add_server(
 
     def upsert(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
         nonlocal entry
-        for index, raw in enumerate(servers):
+        for raw in servers:
             existing = ServerEntry.from_storage(raw)
             if existing.key == entry.key:
                 if keep_label and label is None:
                     entry = existing
-                servers[index] = entry.to_storage()
+                elif entry.label:
+                    raw["label"] = entry.label
+                else:
+                    raw.pop("label", None)
                 break
         else:
             servers.append(entry.to_storage())

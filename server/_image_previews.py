@@ -18,13 +18,13 @@ if TYPE_CHECKING:
     from os import stat_result
     from typing import BinaryIO
 
-from core.attachments.attachments import AttachmentError, AttachmentRecord
-from core.utils.canonical_file import open_canonical_file
+from core.attachments.attachments import AttachmentRecord
+from core.attachments.images import open_raster
 from core.utils.file_status import file_revision
 from core.utils.logging import get_logger
 from core.utils.workers import BoundedWorkerPool
 from server._http_dependencies import HTTPException, Request
-from server.file_delivery import CHAT_IMAGE_MEDIA_TYPES, OpenedFile
+from server.file_delivery import CHAT_IMAGE_MEDIA_TYPES, OpenedFile, open_attachment_blob
 
 _LOGGER = get_logger("server.image_previews")
 _ATTACHMENT_WORKERS = BoundedWorkerPool(name="attachment-previews", max_workers=1)
@@ -186,18 +186,8 @@ def _prepare_attachment_preview(key: _AttachmentPreviewKey) -> bytes | None:
 def _attachment_preview(
     path: Path, revision: tuple[int, int, int, int, int], media_type: str, width: int, bounded: bool
 ) -> bytes | None:
-    # The configured data directory may be an alias. Check the opened file
-    # against the already validated blob before reading from that handle.
+    handle = open_attachment_blob(path, revision)
     try:
-        handle = open_canonical_file(path.parent.resolve(strict=True) / path.name)
-    except (OSError, ValueError) as exc:
-        raise AttachmentError("Cannot open the attachment for preview") from exc
-    try:
-        # Windows fstat() may report mtime as ctime. The path's checked ctime
-        # still distinguishes cache entries, while the handle has the same
-        # device, inode, size and mtime.
-        if file_revision(handle.status)[:4] != revision[:4]:
-            raise AttachmentError("Attachment changed before preview")
         return _encode_preview(
             handle.stream, media_type, width, handle.status.st_size, bounded=bounded
         )
@@ -220,7 +210,7 @@ def _encode_preview(
         _MAX_PREVIEW_BYTES, max(_MIN_SOURCE_BYTES, size - 1) if bounded else size - 1
     )
     try:
-        with Image.open(stream, formats=(image_format,)) as original:
+        with open_raster(stream, formats=(image_format,)) as original:
             if (
                 original.width * original.height > _MAX_SOURCE_PIXELS
                 or (not bounded and getattr(original, "is_animated", False))

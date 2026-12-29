@@ -428,14 +428,20 @@ def test_a_failed_reader_open_falls_back_to_the_writer_and_retries_later(
 ) -> None:
     prepared = 0
 
-    def fail_first_reader(_connection: sqlite3.Connection) -> None:
+    def fail_early_readers(_connection: sqlite3.Connection) -> None:
         nonlocal prepared
         prepared += 1
         if prepared == 2:
+            raise asyncio.CancelledError
+        if prepared == 3:
             raise sqlite3.OperationalError("unable to open database file")
 
-    database = _open_in_wal(data_dir, connection_setup=fail_first_reader)
+    database = _open_in_wal(data_dir, connection_setup=fail_early_readers)
     try:
+        # Cancellation releases the connection without a fallback or a retry delay.
+        with pytest.raises(asyncio.CancelledError), database.read():
+            pytest.fail("a cancelled reader must not run its callback")
+        assert database.live_connection_count() == 1
         for _ in range(2):
             with database.read() as connection:
                 assert connection is database.writer
@@ -445,7 +451,7 @@ def test_a_failed_reader_open_falls_back_to_the_writer_and_retries_later(
         add_note(database, "real write")
         assert note_bodies(database) == ["real write"]
         # The failed open released its permit and backs off before the next attempt.
-        assert prepared == 2
+        assert prepared == 3
         assert database.reader_stats()[0] == 0
         assert database.live_connection_count() == 1
 
@@ -459,7 +465,7 @@ def test_a_failed_reader_open_falls_back_to_the_writer_and_retries_later(
 
         with database.read() as pooled:
             assert pooled is not database.writer
-            assert prepared == 3
+            assert prepared == 4
             # A reader that cannot even connect falls back the same way.
             with monkeypatch.context() as patched:
                 patched.setattr(sqlite3, "connect", refuse_readers)
@@ -620,19 +626,25 @@ def test_a_database_copy_never_writes_over_an_existing_file_or_its_sidecars(
         missing_target.rmdir()
         with pytest.raises(DatabaseUnavailableError, match="already exists"):
             database.backup(link)
+        with pytest.raises(FileExistsError):
+            copy_database(database.writer, link)
         assert not missing_target.exists()
-        destination = data_dir / "new-copy.db"
 
         def concurrent_copy(source: sqlite3.Connection, temporary: Path, **kwargs: Any) -> bool:
             copied = copy_database(source, temporary, **kwargs)
-            destination.write_bytes(b"earlier copy")
+            contender.write_bytes(b"earlier copy")
             return copied
 
         monkeypatch.setattr("core.database._runtime.copy_database", concurrent_copy)
-        with pytest.raises(DatabaseUnavailableError, match="already exists"):
-            database.backup(destination)
-        assert destination.read_bytes() == b"earlier copy"
-        assert list(data_dir.glob(".new-copy.db.*")) == []
+        for name, suffix in (("new-copy.db", ""), ("another-copy.db", "-wal")):
+            destination = data_dir / name
+            contender = data_dir / (name + suffix)
+            with pytest.raises(DatabaseUnavailableError, match="already exists"):
+                database.backup(destination)
+            assert contender.read_bytes() == b"earlier copy"
+            if suffix:
+                assert not destination.exists()
+            assert list(data_dir.glob(f".{name}.*")) == []
 
 
 def test_without_wal_reads_use_independent_query_only_transactions(

@@ -103,10 +103,13 @@ Every parsed source and destination is preflighted together before the first ope
   user's home; `./~name` stays literal, as does `~name` on Windows. Delete/Move act on the named
   entry: a final symbolic link or Windows junction is deleted or renamed itself
   (`resolve_path(..., follow_final_link=False)`), never its target; a link at a
-  move destination, even a dangling one, is an existing destination. Link moves
-  and case-only renames (the same entry under another spelling on Windows) use
-  one `os.rename` instead of copy-then-delete; relative link targets are not
-  rewritten. They read as `Moved A to B.`; an Update through a link reports the
+  move destination, even a dangling one, is an existing destination. A cyclic link
+  can be deleted without resolving its target. The target of a link moved or
+  deleted on its own does not count as another file in parent/file overlap checks.
+  Link moves and case-only renames use one `os.rename`. On Windows, a regular file's
+  stored spelling determines whether a case change is needed, even when both
+  arguments use the new case. Moves keep relative link targets unchanged
+  and read as `Moved A to B.` An Update through a link reports the
   link target's path (`test_apply_patch_files.py`).
   Each step resolves its paths when it runs, so a Delete or Move of a link
   earlier in the patch is observed: a later Add at the link's name creates a
@@ -975,7 +978,7 @@ replacements still went through Delete File plus Add File (agent-eval
 | `Patch line ... has *** End of File before the changes it ends.` / `Put it after the lines that change the end of the file or omit it.` | A misplaced valid marker needs placement guidance, not the list of file headers. |
 | `Patch line ... starts the new file with the marker *** End of File.` / `To add it as text, write +*** End of File.` / `Otherwise omit the marker.` | At the start of Add File, moving the marker would lose a literal first line. The leading plus preserves it. |
 | `Patch line ... follows ...` / `Put the marker after the last line of the file.` | Names the actual marker. A new @@ block would fail again for an Add File body with a no-newline marker. |
-| `... contains a NUL character (U+0000) in the file path.` / `Remove that character.` | Shows the invisible character in a header or replacement path so the Agent can correct the name. |
+| `... contains a NUL character (U+0000) in the file path.` / `Remove that character.` | Identifies a literal NUL or a decoded `%00` in a file URL. A bad URL affects one operation, so its report must not claim the whole patch was refused. |
 | `The applied changes stay in place.` / `Resend only the changes listed below as not done.` | Prevents replay of completed edits without assuming the failed steps show current text, e.g. for missing files. |
 | `replaced lines 2-4` | Names the original range of a shortened block so the Agent can locate what disappeared. |
 | `X: this rewrite cannot preserve the file's typography safely. Send a smaller old_string and new_string, or copy the file's exact characters into old_string.` (with the file/edit label) | An over-budget or unaligned typography projection must not silently flatten unchanged copied glyphs. Both retries remove the uncertain mapping while preserving deliberate new text. |

@@ -234,11 +234,11 @@ async def _terminal_kill(state: Any, params: JsonObject) -> JsonObject:
     return {"terminal": terminal}
 
 
-def _terminal_forget(state: Any, params: JsonObject) -> JsonObject:
+async def _terminal_forget(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("terminal.forget"), "terminal.forget")
     terminal_id = _required_string(params, "terminal_id")
     try:
-        terminal = _terminal_manager(state).forget_for_operator(terminal_id)
+        terminal = await _terminal_manager(state).forget_for_operator(terminal_id)
     except ValueError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     except Exception as exc:

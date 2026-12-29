@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from core.skills._authoring_documents import _validate_skill_name
+from core.skills._authoring_documents import _scanned_folder, _validate_skill_name
 from core.skills._authoring_types import (
     SkillAuthoringError,
     SkillProtectedError,
@@ -423,7 +423,7 @@ def _named_package(root: Path, name: str) -> Path | None:
         folder
         for item in SkillRegistry.load(root).diagnostics()
         if item.name == name
-        and (folder := item.path.parent).parent == root
+        and (folder := _scanned_folder(root, item)).parent == root
         and existing_package(folder) is not None
     }
     if has_id_entry(root, name) and (package := _live_package(root, name)) is not None:

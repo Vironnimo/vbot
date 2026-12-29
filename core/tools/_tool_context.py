@@ -82,7 +82,6 @@ from core.tools._tool_paths import UnusablePathError as UnusablePathError
 from core.tools._tool_paths import _local_path_text as _local_path_text
 from core.tools._tool_paths import _path_argument as _path_argument
 from core.tools._tool_paths import _windows_name_problem as _windows_name_problem
-from core.tools._tool_paths import is_link_entry as is_link_entry
 from core.tools.change_tracker import ChangeTracker
 from core.tools.contracts import JsonObject, ToolContract, ToolContractError
 from core.tools.model_names import model_tool_name

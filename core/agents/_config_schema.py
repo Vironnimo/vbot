@@ -77,6 +77,7 @@ from ._config import (
     _validate_fallback_models,
     _validate_permission_profile,
 )
+from ._workspace import _validate_workspace
 
 
 def _builtin_id_taken_warning(builtin: str) -> str:
@@ -285,7 +286,13 @@ def validate_agent_data(data: Any) -> list[JsonDiagnostic]:
     _validate_fallback_models_diagnostics(
         diagnostics, "$.fallback_models", data.get("fallback_models")
     )
-    validate_optional_path_string(diagnostics, "$.workspace", data.get("workspace"))
+    workspace = data.get("workspace")
+    validate_optional_path_string(diagnostics, "$.workspace", workspace)
+    if isinstance(workspace, str) and workspace:
+        try:
+            _validate_workspace(workspace)
+        except AgentError as error:
+            add_error(diagnostics, "$.workspace", str(error).removeprefix("workspace "))
     validate_non_empty_string(
         diagnostics,
         "$.root_project_id",
@@ -391,6 +398,9 @@ def _validate_agent_tools_diagnostics(diagnostics: list[JsonDiagnostic], tools: 
         add_error(diagnostics, "$.tools", "must be an object")
         return
     for tool_name, tool_settings in tools.items():
+        if not isinstance(tool_name, str) or not tool_name:
+            add_error(diagnostics, "$.tools", "keys must be non-empty strings")
+            continue
         path = f"$.tools.{tool_name}"
         if tool_settings is None:
             continue
@@ -406,11 +416,10 @@ def _validate_agent_tools_diagnostics(diagnostics: list[JsonDiagnostic], tools: 
             _BASH_TOOL_SETTING_FIELDS,
             "bash setting",
         )
-        allowed_env = bash.get(BASH_ALLOWED_ENV_KEY)
-        if allowed_env is not None:
+        if BASH_ALLOWED_ENV_KEY in bash:
             try:
                 normalize_env_keys(
-                    allowed_env,
+                    bash[BASH_ALLOWED_ENV_KEY],
                     field_name=f"tools.{BASH_TOOL_SETTINGS_KEY}.{BASH_ALLOWED_ENV_KEY}",
                 )
             except ValueError as error:

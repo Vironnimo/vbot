@@ -218,15 +218,22 @@ export function createProjectList({
     }
   }
 
+  // Return whether the saved scan still describes the reconciled Project.
   function reconcileSavedProject(savedProject, loaded) {
     const id = savedProject.project_id;
-    unlistedSaves.delete(id);
     const freshList = loaded || Boolean(pendingProjectList);
     if (pendingProjectList) publishProjectList(pendingProjectList);
     // Only a complete list can establish that a confirmed Project is gone.
-    // Prefer any freshly listed row over the earlier mutation response.
-    const present = state.projects.some((row) => row.project_id === id);
-    if (!id || (freshList && (!state.projectsIncomplete || present))) return;
+    // A row carried over from an earlier save is not a fresh list result.
+    const present = state.projects.find((row) => row.project_id === id);
+    const listed = present && !unlistedSaves.has(id);
+    if (!id) return false;
+    if (freshList && (!state.projectsIncomplete || listed)) {
+      return (
+        sameProjectLocation(present, savedProject) &&
+        present.updated_at === savedProject.updated_at
+      );
+    }
     unlistedSaves.add(id);
     if (!present) {
       state.projects = [...state.projects, savedProject];
@@ -239,6 +246,7 @@ export function createProjectList({
           : candidate,
       );
     }
+    return true;
   }
 
   function destroy() {

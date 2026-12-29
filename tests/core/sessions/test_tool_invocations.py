@@ -252,6 +252,7 @@ def test_backfill_retains_only_outcome_evidence_and_is_idempotent(manager):
             content=None,
             tool_calls=[
                 *(ToolCall(id=call_id, name="probe", arguments={}) for call_id in proven_ids),
+                ToolCall(id="failed", name="probe", arguments={}),
                 ToolCall(id="never-returned", name="probe", arguments={}),
                 ToolCall(id="synthetic-stop", name="probe", arguments={}),
             ],
@@ -264,6 +265,20 @@ def test_backfill_retains_only_outcome_evidence_and_is_idempotent(manager):
         ]
     )
     assert all(item.run_id == "run-one" for item in session.tool_invocations_since().invocations)
+    writer.append(
+        ChatMessage.tool(
+            tool_call_id="failed",
+            name="probe",
+            content=json.dumps(
+                {
+                    "ok": False,
+                    "data": None,
+                    "artifacts": [],
+                    "error": {"code": "error-\ud800", "message": "Failed"},
+                }
+            ),
+        )
+    )
     writer.append(
         ChatMessage.tool(
             tool_call_id="synthetic-stop",
@@ -287,8 +302,10 @@ def test_backfill_retains_only_outcome_evidence_and_is_idempotent(manager):
 
     manager._store.database.write(old_data)
     batch = session.tool_invocations_since()
-    assert len(batch.invocations) == len(proven_ids)
-    assert all(item.name == "probe" and item.result_ok is True for item in batch.invocations)
+    assert len(batch.invocations) == len(proven_ids) + 1
+    assert all(item.name == "probe" and item.result_ok is True for item in batch.invocations[:-1])
+    assert batch.invocations[-1].result_ok is False
+    assert batch.invocations[-1].error_code == "error-\ufffd"
     revision = batch.revision
     assert {item.source_revision for item in batch.invocations} == {revision}
     manager._store.database.write(_store_tool_invocations.backfill)

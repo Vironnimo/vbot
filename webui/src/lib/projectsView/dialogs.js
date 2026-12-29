@@ -142,8 +142,8 @@ export function createProjectDialogs({
       // the new selection is ready, so typing cannot reach the old form.
       const loaded = await loadProjects();
       if (isActive()) {
-        reconcileSavedProject(project, loaded);
-        selectProject(project.project_id, result?.scan);
+        const scanCurrent = reconcileSavedProject(project, loaded);
+        selectProject(project.project_id, scanCurrent ? result?.scan : null);
         state.isAddOpen = false;
         state.addForm = createProjectAddForm();
         state.addDetect = null;
@@ -294,11 +294,17 @@ export function createProjectDialogs({
       }
       state.statusMessage = t('projects.rePoint.success');
       // As with Add, the list read replaces the form behind the dialog.
-      await loadProjects();
+      const loaded = await loadProjects();
       if (!isActive()) return;
+      const scanCurrent = reconcileSavedProject(
+        normalizeProject(result?.project),
+        loaded,
+      );
       state.rePointProject = null;
-      if (state.selectedProjectId === projectId) {
-        selectProject(projectId, result?.scan);
+      // An applied list already started a fresh scan. Keep that read if
+      // another writer changed the Project again after our re-point.
+      if (state.selectedProjectId === projectId && (!loaded || scanCurrent)) {
+        selectProject(projectId, scanCurrent ? result?.scan : null);
       }
     } catch (error) {
       if (isActive()) {

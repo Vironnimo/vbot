@@ -16,7 +16,7 @@ from core.database._documents import (
     documents_payload,
     parse_documents,
 )
-from core.database._files import fsync_file
+from core.database._files import directories_present, fsync_file
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseUnavailableError,
@@ -142,7 +142,7 @@ def _parse_member(name: str, payload: object) -> SnapshotMember:
     if not isinstance(payload, dict) or not set(payload) >= _MEMBER_KEYS:
         raise DatabaseCorruptError(f"snapshot manifest member {name} has an unexpected shape")
     for field in ("application_id", "format_generation", "file_size"):
-        if not _is_count(payload[field]):
+        if not _is_count(payload[field]) or (field == "format_generation" and payload[field] == 0):
             raise DatabaseCorruptError(f"snapshot manifest member {name} has an invalid {field}")
     if payload["file"] != member_file_name(name):
         raise DatabaseCorruptError(f"snapshot manifest member {name} names an unexpected file")
@@ -302,11 +302,15 @@ def _safe_snapshot_dir(data_dir: Path, snapshot_dir: Path) -> Path | None:
     root = snapshot_root(data_dir)
     candidate = Path(snapshot_dir)
     try:
+        if not directories_present(root, candidate):
+            return None
         root_resolved = root.resolve()
         candidate_resolved = candidate.resolve()
+    except NotADirectoryError:
+        return None
     except OSError as exc:
         raise DatabaseUnavailableError("snapshot paths are unavailable") from exc
-    if candidate.is_symlink() or candidate_resolved.parent != root_resolved:
+    if candidate_resolved.parent != root_resolved:
         return None
     if candidate.name.startswith("."):
         return None

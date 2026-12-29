@@ -233,11 +233,15 @@ def _parse_after_sequence(raw: str | None) -> int:
     """Parse the after_sequence query param, clamping to int ≥ 0 with 0 on failure."""
     if raw is None:
         return 0
-    try:
-        value = int(raw)
-    except ValueError, TypeError:
+    # int() accepts Python literals such as "5_0". A malformed wire cursor
+    # must never skip retained events by being interpreted as a later sequence.
+    raw = raw.strip()
+    if not raw.isascii() or not raw.isdecimal():
         return 0
-    return max(value, 0)
+    try:
+        return int(raw)
+    except ValueError:  # Exceeds the interpreter's digit limit.
+        return 0
 
 
 def _parse_query_string(raw: str | None) -> str:

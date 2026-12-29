@@ -404,10 +404,15 @@ async def test_context_handlers_chain_the_message_list_and_skip_failures(
     failing_handler: Any,
 ) -> None:
     seen: list[list] = []
+    replacement = [{"role": "user", "content": "first"}]
 
     def first(ctx: HookContext, *, messages: list) -> list:
         seen.append(messages)
-        return [{"role": "user", "content": "first"}]
+        return replacement
+
+    def failed(ctx: HookContext, **payload: Any) -> Any:
+        replacement[0]["content"] = "late edit"
+        return failing_handler(ctx, **payload)
 
     async def second(ctx: HookContext, *, messages: list) -> list:
         seen.append(messages)
@@ -419,7 +424,7 @@ async def test_context_handlers_chain_the_message_list_and_skip_failures(
     def returns_dict(ctx: HookContext, *, messages: list) -> dict[str, Any]:
         return {"not": "a list"}
 
-    registry = _registry("context", first, failing_handler, returns_none, returns_dict, second)
+    registry = _registry("context", first, failed, returns_none, returns_dict, second)
 
     result = await registry.dispatch_context(_ctx(), messages=[{"role": "user"}])
 
@@ -458,6 +463,7 @@ async def test_tool_call_modify_rewrites_input_for_later_handlers_and_the_decisi
     def observe(ctx: HookContext, *, tool_name: str, tool_call_id: str, input: dict) -> None:
         captured.append((type(ctx), tool_name, tool_call_id, dict(input)))
         retained_input.append(input)
+        input["cmd"] = "private edit"
         return None
 
     def legacy_dict(ctx: HookContext, **payload: Any) -> dict[str, Any]:
@@ -538,8 +544,11 @@ async def test_tool_call_replace_short_circuits_only_once_validated() -> None:
 @pytest.mark.asyncio
 async def test_tool_result_handlers_replace_the_whole_envelope_in_turn() -> None:
     seen: list[dict[str, Any]] = []
+    replacement = {"data": {"status": "second"}}
 
     def returns_none(ctx: HookContext, **payload: Any) -> None:
+        # An observer can edit its copy without publishing an unchecked result.
+        payload["result"].clear()
         return None
 
     def non_dict(ctx: HookContext, **payload: Any) -> str:
@@ -556,9 +565,14 @@ async def test_tool_result_handlers_replace_the_whole_envelope_in_turn() -> None
         ctx: HookContext, *, tool_name: str, tool_call_id: str, input: dict, result: dict
     ) -> dict[str, Any]:
         seen.append(dict(result))
-        return {"status": "second"}
+        return replacement
 
-    registry = _registry("tool_result", returns_none, non_dict, _boom, invalid, first, second)
+    def late_edit(ctx: HookContext, **payload: Any) -> None:
+        replacement["data"].clear()
+
+    registry = _registry(
+        "tool_result", returns_none, non_dict, _boom, invalid, first, second, late_edit
+    )
     validator, _validated = _make_validator()
 
     result = await registry.dispatch_tool_result(
@@ -572,7 +586,7 @@ async def test_tool_result_handlers_replace_the_whole_envelope_in_turn() -> None
 
     # Dropped returns never reach later handlers; replacements are full, not merged.
     assert seen == [{"status": "original", "value": 0}, {"status": "first"}]
-    assert result == {"status": "second"}
+    assert result == {"data": {"status": "second"}}
     unchanged = await ExtensionRegistry().dispatch_tool_result(
         _ctx(),
         tool_name="t",

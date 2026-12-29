@@ -45,7 +45,8 @@ def test_server_entry_storage_and_display_name() -> None:
 
 
 def test_add_server_appends_and_replaces_the_same_target_in_place(tmp_path: Path) -> None:
-    settings_file = _settings(tmp_path)
+    saved = {"host": "pi.lan", "port": 9000, "future": {"keep": True}}
+    settings_file = _settings(tmp_path, {"servers": [{**saved, "scheme": "http"}]})
 
     desktop_servers.add_server("pi.lan", 9000, "Old", settings_file=settings_file)
     desktop_servers.add_server("other.lan", 8420, settings_file=settings_file)
@@ -58,7 +59,7 @@ def test_add_server_appends_and_replaces_the_same_target_in_place(tmp_path: Path
     desktop_servers.add_server("https://pi.lan:9000", None, settings_file=settings_file)
 
     assert _stored(settings_file)["servers"] == [
-        {"host": "pi.lan", "port": 9000, "label": "New"},
+        {**saved, "label": "New"},
         {"host": "other.lan", "port": 8420},
         {"host": "vbot.example.com", "port": 443, "scheme": "https", "label": "Cloud"},
         {"host": "pi.lan", "port": 9000, "scheme": "https"},
@@ -69,6 +70,8 @@ def test_add_server_appends_and_replaces_the_same_target_in_place(tmp_path: Path
         ServerEntry("vbot.example.com", 443, "Cloud", "https"),
         ServerEntry("pi.lan", 9000, None, "https"),
     ]
+    desktop_servers.add_server("pi.lan", 9000, settings_file=settings_file)
+    assert _stored(settings_file)["servers"][0] == saved
 
 
 def test_transient_read_failure_never_replaces_remembered_servers(
@@ -320,10 +323,12 @@ def test_resolve_last_used_picks_the_launch_target(
 
 
 def test_select_server_writes_last_used(tmp_path: Path) -> None:
-    settings_file = _settings(tmp_path)
+    saved = {"host": "pi.lan", "port": 9000, "future": {"keep": True}}
+    settings_file = _settings(tmp_path, {"last_used": saved})
 
     desktop_servers.select_server("pi.lan", 9000, settings_file=settings_file)
-    assert _stored(settings_file)["last_used"] == {"host": "pi.lan", "port": 9000}
+    assert _stored(settings_file)["last_used"] == saved
+    assert desktop_settings.read_last_used(settings_file) == {"host": "pi.lan", "port": 9000}
 
     desktop_servers.select_server("https://vbot.example.com", None, settings_file=settings_file)
     assert _stored(settings_file)["last_used"] == CLOUD_ENTRY
