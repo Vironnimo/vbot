@@ -92,9 +92,11 @@ class SubAgentCoordinator:
         trigger_service: Any,
         *,
         secrets: AgentSecrets | None = None,
+        can_suggest_cli: Callable[[ToolContext, str], Awaitable[bool]] | None = None,
     ) -> None:
         self._runtime = runtime
         self._secrets = secrets
+        self._can_suggest_cli = can_suggest_cli
         self._trigger_service = trigger_service
         self._activities = SubAgentActivities(runtime)
         # One Sub-Agent start at a time: the limit checks count working Sub-Agents,

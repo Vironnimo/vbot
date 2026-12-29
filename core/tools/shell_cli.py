@@ -6,16 +6,20 @@ import asyncio
 import json
 import secrets
 import shlex
+import shutil
+import sys
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core.agents.temporary import TemporaryAgent
-from core.permissions import ApprovalRequirement
+from core.permissions import ApprovalRequirement, CommandChecker
 from core.skills.skills import SkillRegistry, allows_vbot_cli
 from core.tools._permission_preflight import authorize_accesses
 from core.tools._tool_workers import run_tool_worker
+from core.tools.shell_environment import CliLaunchers, inherited_value
 from core.tools.tools import JsonObject, ToolContext
 
 if TYPE_CHECKING:
@@ -111,6 +115,41 @@ class ShellCliAccess:
             return allows_vbot_cli(registry, agent.allowed_skills)
 
         return await run_tool_worker(granted)
+
+    async def can_suggest(
+        self,
+        context: ToolContext,
+        command: str,
+        *,
+        checker: CommandChecker,
+        launchers: CliLaunchers,
+    ) -> bool:
+        """Check a literal CLI example without launching it or requesting approval."""
+        if (
+            context.ssh_directory is not None
+            or not context.can_call("bash")
+            or self._server_bind()[1] is None
+        ):
+            return False
+        if not context.permissions.restricted:
+            # Checkouts provide their own launcher. Installations use the public CLI.
+            if launchers.instance is not None:
+                return True
+            return launchers.uses_public_cli and await run_tool_worker(
+                lambda: shutil.which("vbot", path=inherited_value("PATH") or "") is not None
+            )
+        if launchers.reviewed is None:
+            return False
+        plan, decision = await checker.prepare_line(
+            context.permissions,
+            command,
+            shell="powershell" if sys.platform == "win32" else "bash",
+            cwd=context.effective_cwd,
+            env={},
+            home=Path.home(),
+            allows_instance_cli=partial(self.allows, context),
+        )
+        return plan is not None and plan.instance_cli_only and not decision.refused
 
     def issue(
         self, context: ToolContext, arguments: JsonObject, *, handoff_token: str | None

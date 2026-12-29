@@ -201,7 +201,7 @@ async def start(
             context, target_agent_id, target_project_id
         )
         failure = await _validate_target_agent(
-            runtime,
+            coordinator,
             target_agent_id,
             target_project_id,
             model=overrides.get("model"),

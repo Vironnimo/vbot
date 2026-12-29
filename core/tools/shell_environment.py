@@ -145,6 +145,8 @@ class CliLaunchers:
 
     instance: Path | None = None
     reviewed: Path | None = None
+    # A checkout whose instance launcher failed must not fall back to another installation.
+    uses_public_cli: bool = False
 
 
 NO_CLI_LAUNCHERS = CliLaunchers()
@@ -391,7 +393,7 @@ def provide_instance_command(
     reviewed = directory / "reviewed"
     _write_reviewed_cli(reviewed, interpreter, cli, installed=installed)
     if installed:
-        return CliLaunchers(reviewed=reviewed)
+        return CliLaunchers(reviewed=reviewed, uses_public_cli=True)
     try:
         _write_instance_cli(directory, data_dir, port, interpreter, cli)
     except OSError:

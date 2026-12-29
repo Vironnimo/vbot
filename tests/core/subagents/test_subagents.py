@@ -13,6 +13,7 @@ import asyncio
 import sqlite3
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,11 +68,19 @@ from core.subagents._constants import (
     MESSAGE_PARENT_NOT_SUBAGENT_MESSAGE,
 )
 from core.subagents.links import SubAgentLink, descendants, link_session
+from core.tools.shell_cli import ShellCliAccess
+from core.tools.shell_environment import CliLaunchers
 from core.tools.terminal_manager import (
     TerminalClosedError,
     TerminalManager,
     TerminalManagerError,
     TerminalOwner,
+)
+from tests.core.permissions.command_check_support import (
+    FakeAnalyzer,
+    fake_checker,
+    plan,
+    restricted,
 )
 from tests.core.subagents.subagents_test_support import (
     SubAgentHarness,
@@ -539,6 +548,78 @@ async def test_continuation_checks_the_saved_sessions_fallback_before_enqueuing(
     monkeypatch.setattr(harness.resolver, "resolve_agent_async", effective_session)
     result = await harness.call({"action": "send", "id": data["id"], "content": "more"})
     assert result["ok"] is fallback_allowed
+
+
+async def test_model_lookup_only_suggests_a_safe_local_cli_call(
+    harness: SubAgentHarness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.computers.ssh import SshDirectory
+
+    child = await harness.spawn("initial")
+    await harness.settle()
+    providers = Mock()
+    providers.get.side_effect = KeyError
+    resolver = ModelConfigurationChecker(Mock(), providers, Mock())
+    monkeypatch.setattr(harness.resolver, "require_configured", resolver.require_configured)
+    command = "vbot model list --task chat --query test-model-1.0"
+    parsed = plan(command)
+    checker = fake_checker(
+        FakeAnalyzer(
+            replace(
+                parsed,
+                commands=(replace(parsed.commands[0], instance_cli=True),),
+                literal_cli_syntax=True,
+            )
+        )
+    )
+    cli = ShellCliAccess(
+        resolve_agent=AsyncMock(),
+        resolve_skills=Mock(),
+        data_dir=tmp_path,
+        server_bind=lambda: ("localhost", 1234),
+    )
+    allowed = AsyncMock(return_value=True)
+    monkeypatch.setattr(cli, "allows", allowed)
+    monkeypatch.setattr(
+        harness.coordinator,
+        "_can_suggest_cli",
+        partial(
+            cli.can_suggest,
+            checker=checker,
+            launchers=CliLaunchers(instance=tmp_path, reviewed=tmp_path),
+        ),
+    )
+    model = "provider/family/test-model-1.0::route:account"
+    start = {"content": "review", "description": "Check", "model": model}
+    send = {"content": "review", "id": child["id"], "model": model}
+    for arguments in (start, send):
+        result = await harness.call(arguments)
+        assert result["error"]["code"] == "invalid_arguments"
+        assert f"`{command}`" in result["error"]["message"]
+    blocked = await harness.call(start, allowed_tools=["subagent"])
+    assert "vbot model list" not in blocked["error"]["message"]
+    assert not await cli.can_suggest(
+        harness.context(), command, checker=checker, launchers=CliLaunchers(reviewed=tmp_path)
+    )
+    remote = await harness.call(start, ssh_directory=SshDirectory("host", "/srv/app"))
+    assert "vbot model list" not in remote["error"]["message"]
+    for unsafe in ("--help", "bad;id", "a$(echo x)", "two names"):
+        result = await harness.call({**start, "model": "provider/" + unsafe})
+        assert "vbot model list" not in result["error"]["message"]
+    allowed.assert_not_awaited()
+
+    # Restricted callers also need the CLI Skill and permission for this command.
+    boundary = restricted(Path("workspace").resolve())
+    result = await harness.call(start, permissions=boundary)
+    assert command in result["error"]["message"]
+    denied = restricted(Path("workspace").resolve(), deny=["Shell(vbot *)"])
+    result = await harness.call(start, permissions=denied)
+    assert command not in result["error"]["message"]
+    allowed.return_value = False
+    result = await harness.call(start, permissions=boundary)
+    assert command not in result["error"]["message"]
+    assert len(harness.loop.turns) == 1
+    await checker.aclose()
 
 
 @pytest.mark.parametrize("busy", [False, True], ids=["idle", "busy"])

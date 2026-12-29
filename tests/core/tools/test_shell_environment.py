@@ -177,6 +177,7 @@ def test_checkout_server_leads_shell_path_with_a_vbot_for_itself(
         tmp_path / "packaged-bin", data_dir, 22333, checkout=checkout
     )
     assert packaged.instance is None
+    assert packaged.uses_public_cli
     # A packaged server keeps the user's normal launcher for unrestricted shells.
     # The restricted shell enters this version's CLI directly, preserving argv and stdin.
     packaged_cli = checkout / "cli" / "main.py"
@@ -217,6 +218,7 @@ def test_checkout_server_leads_shell_path_with_a_vbot_for_itself(
 
     directory = launchers.instance
     assert directory == data_dir / "bin"
+    assert not launchers.uses_public_cli
     # Preparing both instances in one process leaves each shell bound to its own CLI.
     for instance in (launchers, packaged):
         path = unattended_command_environment(cli_launchers=instance).complete()["PATH"]

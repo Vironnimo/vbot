@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any, cast
 
 from core.agents import is_builtin_agent
@@ -34,6 +35,7 @@ from core.subagents._constants import (
     DEFAULT_MAX_ACTIVE_SUBAGENTS,
     DEFAULT_MAX_ACTIVE_SUBAGENTS_TOTAL,
     DEFAULT_MAX_SUBAGENT_DEPTH,
+    SUBAGENT_MODEL_LOOKUP_HINT,
     SUBAGENT_SESSION_MODEL_UNUSABLE_MESSAGE_TEMPLATE,
     SUBAGENT_SESSION_SETTINGS_UNREADABLE_MESSAGE_TEMPLATE,
     SUBAGENT_SESSION_TITLE_MAX_CHARACTERS,
@@ -60,6 +62,7 @@ if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
     from core.runtime.interfaces import RuntimeServices
     from core.sessions.session import ChatSession
+    from core.subagents.subagents import SubAgentCoordinator
 
 
 _LOGGER = get_logger("subagents")
@@ -324,8 +327,33 @@ def _parse_session_overrides(arguments: JsonObject) -> dict[str, Any]:
     return overrides
 
 
+async def _model_refusal(
+    coordinator: SubAgentCoordinator,
+    caller: ToolContext,
+    model: str | None,
+    error: ModelConfigurationError,
+) -> JsonObject:
+    """Offer discovery only for the caller's own explicitly rejected Model."""
+    message = str(error)
+    check = coordinator._can_suggest_cli
+    if model and model == error.unusable_model and check is not None:
+        from core.chat import parse_bare_model
+
+        # A CLI example is executable. Never interpolate a pin, option or shell syntax.
+        term = parse_bare_model(model).rsplit("/", 1)[-1]
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", term):
+            command = f"vbot model list --task chat --query {term}"
+            try:
+                if await check(caller, command):
+                    message += SUBAGENT_MODEL_LOOKUP_HINT.format(command=command)
+            except Exception:
+                # A failed availability check must not replace the original refusal.
+                _LOGGER.warning("Could not check CLI access for a Sub-Agent Model lookup")
+    return tool_failure("invalid_arguments", message)
+
+
 async def _validate_target_agent(
-    runtime: RuntimeServices,
+    coordinator: SubAgentCoordinator,
     target_agent_id: str,
     project_id: str | None,
     *,
@@ -341,6 +369,7 @@ async def _validate_target_agent(
     cannot run reports ``agent_unavailable`` with the resolver's reason, and a
     requested *model* that cannot run reports ``invalid_arguments``.
     """
+    runtime = coordinator._runtime
     allow_ssh = (caller.ssh_directory or False) if not caller.permissions.restricted else False
     try:
         own_agent = caller.agent_id == target_agent_id and caller.project_id == project_id
@@ -435,25 +464,26 @@ async def _validate_target_agent(
             retryable=False,
         )
     except ModelConfigurationError as error:
-        return tool_failure("invalid_arguments", str(error))
+        return await _model_refusal(coordinator, caller, model, error)
     return None
 
 
 async def _validate_continued_session(
-    runtime: RuntimeServices,
+    coordinator: SubAgentCoordinator,
+    caller: ToolContext,
     link: SubAgentLink,
     *,
     model: str | None,
     allow_ssh: bool | SshDirectory,
 ) -> JsonObject | None:
     """Refuse a message to a Sub-Agent whose stored Agent settings stop its next Run."""
-    resolver = runtime.agent_resolver
+    resolver = coordinator._runtime.agent_resolver
     try:
         if model is not None:
             await resolver.require_model_configured_async(model)
         stored = await resolver.session_overrides_async(link.session)
     except ModelConfigurationError as error:
-        return tool_failure("invalid_arguments", str(error))
+        return await _model_refusal(coordinator, caller, model, error)
     except ValueError as error:
         return tool_failure(
             "invalid_arguments",

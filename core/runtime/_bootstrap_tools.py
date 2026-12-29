@@ -262,10 +262,6 @@ def complete_tool_catalog(
         reference_lock=runtime._automation_references.lock,
         cron_service=runtime._cron_service,
     )
-    runtime._subagent_coordinator = SubAgentCoordinator(
-        runtime, runtime._trigger_service, secrets=runtime._agent_secrets
-    )
-    runtime._subagent_coordinator.install(runtime._chat_run_manager)
     runtime._shell_cli = ShellCliAccess(
         resolve_agent=lambda context: runtime.agent_resolver.resolve_agent_async(
             context.project_id,
@@ -278,6 +274,17 @@ def complete_tool_catalog(
         data_dir=runtime._storage.data_dir,
         server_bind=lambda: (runtime._server_listen_host, runtime._server_port),
     )
+    runtime._subagent_coordinator = SubAgentCoordinator(
+        runtime,
+        runtime._trigger_service,
+        secrets=runtime._agent_secrets,
+        can_suggest_cli=partial(
+            runtime._shell_cli.can_suggest,
+            checker=runtime._command_checker,
+            launchers=runtime._cli_launchers,
+        ),
+    )
+    runtime._subagent_coordinator.install(runtime._chat_run_manager)
     register_shell_tool(
         runtime._tools,
         runtime._command_manager,

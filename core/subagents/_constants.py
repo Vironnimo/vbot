@@ -162,6 +162,9 @@ SUBAGENT_ID_WITHOUT_ACTION_MESSAGE_TEMPLATE = (
     'message it, repeat the call with action "send" and your message in "content"{stop}.'
 )
 SUBAGENT_ID_WITHOUT_ACTION_STOP_TEMPLATE = "; to stop it, call background_tasks {stop_call}"
+SUBAGENT_MODEL_LOOKUP_HINT = (
+    ". Find usable IDs with `{command}`. Retry with an exact ID that meets the request."
+)
 SUBAGENT_SESSION_MODEL_UNUSABLE_MESSAGE_TEMPLATE = (
     "subagent was not run: Sub-Agent {id} is set to a Model that cannot run: {reason}. "
     'Repeat this call with "model" set to a Model that can run.'
