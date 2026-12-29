@@ -357,4 +357,4 @@ def _record(data: dict[str, str]) -> str:
 
 
 def _local(instant: datetime, timezone: tzinfo) -> str:
-    return instant.astimezone(timezone).replace(microsecond=0).isoformat()
+    return instant.astimezone(timezone).isoformat()

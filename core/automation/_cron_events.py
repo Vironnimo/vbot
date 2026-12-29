@@ -27,6 +27,7 @@ from core.automation._cron_jobs import (
     EventProgress,
     _parse_utc_timestamp,
 )
+from core.utils.timestamps import named_timezone
 
 if TYPE_CHECKING:
     from core.calendar import CalendarEvent, EventOccurrence
@@ -257,7 +258,7 @@ def context_note(job: CronJob, due: EventDue) -> str:
     lines = [
         f"Cron job {job.id} is due ({format_event_time(job.event_edge, job.event_offset_minutes)})"
         f' for the calendar event "{occurrence.title}" ({names}).',
-        f"Event time: {_event_time_text(occurrence)} ({due.zone_name})",
+        f"Event time: {_event_time_text(due)} ({due.zone_name})",
     ]
     if occurrence.location:
         lines.append(f"Location: {occurrence.location}")
@@ -308,17 +309,23 @@ def _event_due(
     return EventDue(occurrence=occurrence, due_at=due_at, zone_name=zone_name)
 
 
-def _event_time_text(occurrence: EventOccurrence) -> str:
-    if occurrence.kind == "reminder":
-        return _minutes(occurrence.start)
+def _event_time_text(due: EventDue) -> str:
+    occurrence = due.occurrence
     if occurrence.all_day:
+        if occurrence.kind == "reminder":
+            return occurrence.start
         last_day = date.fromisoformat(occurrence.end) - _ONE_DAY
         if last_day.isoformat() == occurrence.start:
             return f"{occurrence.start}, all day"
         return f"{occurrence.start} to {last_day.isoformat()}, all day"
-    return f"{_minutes(occurrence.start)} to {_minutes(occurrence.end)}"
 
+    zone = named_timezone(due.zone_name)
 
-def _minutes(value: str) -> str:
-    """A local time to the minute when its seconds are zero: 2030-01-10T15:00."""
-    return value[:-3] if len(value) == 19 and value.endswith(":00") else value
+    def local(instant: datetime) -> str:
+        value = instant.astimezone(zone)
+        return value.isoformat(timespec="seconds" if value.second else "minutes")
+
+    start = local(occurrence.start_utc)
+    if occurrence.kind == "reminder":
+        return start
+    return f"{start} to {local(occurrence.end_utc)}"

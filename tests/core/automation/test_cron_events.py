@@ -147,12 +147,27 @@ async def test_each_occurrence_runs_the_prompt_once_with_the_event_as_context(
     assert _notes(services)[0].split("\n\n")[0] == (
         f'Cron job {job.id} is due (start - 30m) for the calendar event "Standup" '
         f"(event {event.id}, occurrence {event.id}_20300107T0900).\n"
-        "Event time: 2030-01-07T09:00 to 2030-01-07T09:30 (Europe/Berlin)\n"
+        "Event time: 2030-01-07T09:00+01:00 to 2030-01-07T09:30+01:00 (Europe/Berlin)\n"
         "Location: Hall B\n"
         "Description: Status round."
     )
     assert f"occurrence {event.id}_20300114T0900" in _notes(services)[1]
     assert services.cron.get_job(job.id).last_fired_at == _local("2030-01-14T08:30").isoformat()
+
+
+@pytest.mark.asyncio
+async def test_event_context_preserves_both_instants_across_the_repeated_hour(
+    services: _Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = "2030-10-27T02:10+02:00"
+    end = "2030-10-27T02:25+01:00"
+    event = services.calendar.create_event(title="Maintenance", start=start, end=end)
+    job = await _event_job(services, event.id)
+    _let_time_pass(services, job.id, monkeypatch, until=_local("2030-10-27T04:00"))
+
+    await services.cron._scheduler._run_event_job(job)
+
+    assert _event_times(services) == [f"{start} to {end} ({_ZONE})"]
 
 
 @pytest.mark.asyncio
@@ -197,16 +212,20 @@ _DAILY = {
     ("event", "event_time", "back_at", "fired"),
     [
         # Due before the event: it may start late until the event starts.
-        pytest.param(_SINGLE, "start - 2h", "2030-01-10T14:30", ["2030-01-10T15:00"], id="before"),
+        pytest.param(
+            _SINGLE, "start - 2h", "2030-01-10T14:30", ["2030-01-10T15:00+01:00"], id="before"
+        ),
         pytest.param(_SINGLE, "start - 2h", "2030-01-10T15:05", [], id="before-closed"),
         # Due during the event: until it ends.
-        pytest.param(_SINGLE, "start + 30m", "2030-01-10T15:50", ["2030-01-10T15:00"], id="during"),
+        pytest.param(
+            _SINGLE, "start + 30m", "2030-01-10T15:50", ["2030-01-10T15:00+01:00"], id="during"
+        ),
         pytest.param(_SINGLE, "start + 30m", "2030-01-10T16:10", [], id="during-closed"),
         pytest.param(
             {**_DAILY, "end": _DAILY["start"], "kind": "reminder"},
             "start",
             "2030-01-11T09:30",
-            ["2030-01-11T09:00"],
+            ["2030-01-11T09:00+01:00"],
             id="only-the-latest-point-reminder-is-owed",
         ),
         pytest.param(
@@ -217,18 +236,20 @@ _DAILY = {
             id="a-date-only-reminder-is-owed-after-its-date",
         ),
         # Due after the event: until the next occurrence starts; one starting later replaces it.
-        pytest.param(_DAILY, "end + 1h", "2030-01-11T08:00", ["2030-01-10T09:00"], id="after"),
+        pytest.param(
+            _DAILY, "end + 1h", "2030-01-11T08:00", ["2030-01-10T09:00+01:00"], id="after"
+        ),
         pytest.param(_DAILY, "end + 1h", "2030-01-11T09:30", [], id="after-replaced"),
         # After the last occurrence, however late.
         pytest.param(
-            _SINGLE, "end + 1h", "2031-01-10T12:00", ["2030-01-10T15:00"], id="after-last"
+            _SINGLE, "end + 1h", "2031-01-10T12:00", ["2030-01-10T15:00+01:00"], id="after-last"
         ),
         # Several open windows each start their own Run, earliest first.
         pytest.param(
             _DAILY,
             "start - 2d",
             "2030-01-11T08:30",
-            ["2030-01-11T09:00", "2030-01-12T09:00"],
+            ["2030-01-11T09:00+01:00", "2030-01-12T09:00+01:00"],
             id="several",
         ),
         pytest.param(
@@ -240,7 +261,7 @@ _DAILY = {
             },
             "start",
             "2026-03-29T03:02",
-            ["2026-03-29T03:00", "2026-03-29T03:00"],
+            ["2026-03-29T03:00+02:00", "2026-03-29T03:00+02:00"],
             id="gap-shifted-and-ordinary-occurrences-share-a-due-time",
         ),
     ],
@@ -300,9 +321,9 @@ async def test_changed_and_removed_occurrences_move_or_skip_the_job(
     await services.cron._scheduler._run_event_job(job)
 
     assert [text.split(" to ")[0] for text in _event_times(services)] == [
-        "2030-01-07T09:00",
-        "2030-01-15T14:00",
-        "2030-01-28T09:00",
+        "2030-01-07T09:00+01:00",
+        "2030-01-15T14:00+01:00",
+        "2030-01-28T09:00+01:00",
     ]
 
 
@@ -335,7 +356,9 @@ async def test_a_calendar_change_wakes_the_job_to_follow_a_moved_event(
 
     assert woken == [True]
     assert waits[:2] == [_local("2030-01-10T15:00"), _local("2030-01-10T17:00")]
-    assert _event_times(services) == ["2030-01-10T17:00 to 2030-01-10T18:00 (Europe/Berlin)"]
+    assert _event_times(services) == [
+        "2030-01-10T17:00+01:00 to 2030-01-10T18:00+01:00 (Europe/Berlin)"
+    ]
 
 
 def _park_idle_scheduler(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
