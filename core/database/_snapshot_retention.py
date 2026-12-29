@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from core.database._files import read_optional_record
+from core.database._files import directories_present, read_optional_record
 from core.database._snapshot_manifest import _SNAPSHOT_ID_PATTERN, snapshot_root
 from core.database.errors import DatabaseUnavailableError
 from core.database.marker import operation_lock
@@ -31,6 +31,7 @@ def retention_path(data_dir: Path) -> Path:
 def _read(data_dir: Path) -> dict[str, Any]:
     path = retention_path(data_dir)
     try:
+        directories_present(path.parent)
         raw = read_optional_record(path, limit=_MAX_RETENTION_BYTES)
         if raw is None:
             return {"format_version": 1, "owners": {}}

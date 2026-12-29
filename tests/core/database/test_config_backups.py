@@ -313,7 +313,9 @@ def test_a_reserved_backup_outlives_retention_until_released_or_expired(
     assert not any((config_backup_root(data_dir) / "reservations").iterdir())
 
 
-@pytest.mark.parametrize("damage", ["permission", "dangling-link", "dangling-directory"])
+@pytest.mark.parametrize(
+    "damage", ["permission", "dangling-link", "dangling-directory", "linked-directory"]
+)
 def test_unreadable_reservations_protect_every_backup(
     data_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -323,13 +325,20 @@ def test_unreadable_reservations_protect_every_backup(
     monkeypatch.setattr(config_backups_module, "CONFIG_BACKUP_KEEP_LATEST", 1)
     _write(data_dir, "settings.json", _settings("Europe/Berlin"))
     first = _backup(data_dir)
-    path = reserve_config_backup(data_dir, first, now=NOW).path
+    reservation = reserve_config_backup(data_dir, first, now=NOW)
+    path = reservation.path
     if damage == "permission":
         deny_access(path)
-    elif damage == "dangling-directory":
+    elif damage in {"dangling-directory", "linked-directory"}:
         target = path.parent.rename(path.parent.with_name("reserved"))
         link_directory(path.parent, target)
-        target.rename(target.with_name("offline"))
+        if damage == "dangling-directory":
+            target.rename(target.with_name("offline"))
+        else:
+            with pytest.raises(DatabaseUnavailableError):
+                reserve_config_backup(data_dir, first, now=NOW)
+            reservation.release()
+            assert (target / path.name).exists()
     else:
         _replace_with_dangling_link(path)
     _write(data_dir, "settings.json", _settings("UTC"))
@@ -860,6 +869,29 @@ def test_backup_object_collection_never_follows_directory_links(
     link_directory(link, target)
     (root / "backups").mkdir(parents=True, exist_ok=True)
 
-    purge_config_backup_files(data_dir, (".env", "oauth/*.json"))
+    assert not purge_config_backup_files(data_dir, (".env", "oauth/*.json")).complete
 
     assert operator_file.read_text(encoding="utf-8") == "must survive"
+
+
+@pytest.mark.parametrize("redirected", ["backups", "disconnected", "objects"])
+def test_backup_files_are_never_read_or_written_through_redirected_directories(
+    data_dir: Path, tmp_path: Path, redirected: str
+) -> None:
+    _write(data_dir, "settings.json", _settings("Europe/Berlin"))
+    backup_id = _backup(data_dir)
+    root = config_backup_root(data_dir)
+    directory = root / ("objects" if redirected == "objects" else "backups")
+    target = directory.rename(tmp_path / "outside")
+    link_directory(directory, target)
+    if redirected == "disconnected":
+        target = target.rename(tmp_path / "offline")
+    original = {path: path.read_bytes() for path in target.rglob("*") if path.is_file()}
+    _write(data_dir, "settings.json", _settings("UTC"))
+
+    with pytest.raises(DatabaseUnavailableError):
+        restore_config_backup(data_dir, backup_id, check_only=True)
+    with pytest.raises((DatabaseUnavailableError, OSError)):
+        capture_config_backup(data_dir, reason="test")
+    assert not purge_config_backup_files(data_dir, (".env",)).complete
+    assert {path: path.read_bytes() for path in target.rglob("*") if path.is_file()} == original

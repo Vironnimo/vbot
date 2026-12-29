@@ -18,6 +18,7 @@ from core.database import (
     DatabaseFormatError,
     DatabaseUnavailableError,
     MarkerEntry,
+    active_incidents,
     begin_maintenance,
     create_data_snapshot,
     finish_maintenance,
@@ -157,7 +158,7 @@ def test_an_existing_root_without_a_marker_is_refused_untouched(tmp_path: Path) 
 
 
 @pytest.mark.parametrize(
-    "record", [MARKER_FILE_NAME, MAINTENANCE_GUARD_FILE_NAME, "incidents/notes.json"]
+    "record", [MARKER_FILE_NAME, MAINTENANCE_GUARD_FILE_NAME, "incidents/notes.json", "incidents"]
 )
 def test_canonical_open_cannot_ignore_a_record_whose_target_is_missing(
     data_dir: Path, record: str
@@ -173,6 +174,9 @@ def test_canonical_open_cannot_ignore_a_record_whose_target_is_missing(
     with pytest.raises(DatabaseUnavailableError):
         open_database(notes_spec(data_dir)).close()
     assert not notes_spec(data_dir).path.exists()
+    if record.startswith("incidents"):
+        with pytest.raises(DatabaseUnavailableError):
+            active_incidents(data_dir)
 
 
 def test_a_canonical_database_must_sit_at_its_canonical_path(data_dir: Path) -> None:
