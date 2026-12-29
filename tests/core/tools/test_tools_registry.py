@@ -10,6 +10,7 @@ from concurrent.futures import Future
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, override
 
 import pytest
@@ -583,6 +584,80 @@ async def test_catalog_uses_one_deadline_for_all_tools_and_rechecks(
     assert submissions == 2
     # A later, independent caller has its own budget.
     assert await registry.list_ready_tools() == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("joined", "queued", "collections", "visible"),
+    [
+        (False, 0.2, (1.486,), ["first", "second"]),
+        (True, 0.2, (1.486,), ["first", "second"]),
+        (True, 0.995, (1.486,), ["second"]),  # Only the older check expired before GC.
+        (False, 1.1, (1.486,), []),  # The entire catalog expired before GC.
+        (False, 0.2, (1.5, 1.5), []),  # Compensation is capped across all pauses.
+    ],
+)
+async def test_only_gc_pauses_inside_the_catalog_budget_delay_its_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    joined: bool,
+    queued: float,
+    collections: tuple[float, ...],
+    visible: list[str],
+) -> None:
+    now = -0.010
+    callbacks: list[Callable[[str, object], None]] = []
+    pending: list[Callable[[], None]] = []
+    calls: list[str] = []
+    registry = ToolRegistry()
+
+    def submit[T](_owner: str, check: Callable[[], T]) -> Future[T]:
+        future: Future[T] = Future()
+        pending.append(lambda: future.set_result(check()))
+        return future
+
+    async def wait(_waiting: object, *, timeout: float) -> None:
+        nonlocal now
+        if not now:
+            # The first wait's timer fires during collection, before the worker starts.
+            now = queued
+            for duration in collections:
+                callbacks[0]("start", {})
+                now += duration
+                callbacks[0]("stop", {})
+        else:
+            assert timeout == pytest.approx(1.0 - queued)
+            # A previously expired worker may still be in the queue.
+            pending.pop()()
+
+    monkeypatch.setattr(readiness_module, "monotonic", lambda: now)
+    monkeypatch.setattr(readiness_module, "gc", SimpleNamespace(callbacks=callbacks))
+    monkeypatch.setattr(asyncio, "wait", wait)
+    monkeypatch.setattr(callback_module, "submit_extension_observation", submit)
+    for name in ("first", "second"):
+
+        def ready(name: str = name) -> bool:
+            calls.append(name)
+            return True
+
+        tool = registry.register(
+            name,
+            "Gated Tool",
+            READ_FILE_SCHEMA,
+            read_file_handler,
+            extension="test",
+            ready=ready,
+        )
+        if name == "first" and joined:
+            # Start a single-Tool observation 10 ms before the catalog read.
+            assert not readiness_module.tool_is_ready(tool)
+
+    now = 0.0
+    listed = await registry.list_ready_tools()
+    assert not callbacks
+    for finish in pending:
+        finish()
+    assert calls == visible
+    assert [tool.name for tool in listed] == calls
 
 
 @pytest.mark.asyncio
