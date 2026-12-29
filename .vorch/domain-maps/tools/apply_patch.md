@@ -889,7 +889,10 @@ Every parsed source and destination is preflighted together before the first ope
   to the unchanged-original-on-write-failure contract. Its `before_replace` callback rechecks all
   current operation paths before each bounded retry of Windows replacement
   errors 5/32/33; completed entries are never replayed. Exhausted failures report
-  retry eligibility and the actual attempt count. A destination is written and checked before
+  retry eligibility and the actual attempt count. When a single failed write
+  blocks every remaining step, `all_changes_failed` keeps that write's
+  `retryable` and `attempts_made`. Skips add no attempts. Independent failures
+  have no shared retry count. A destination is written and checked before
   its source is deleted; both paths are rechecked before deleting the source.
   Entry renames recheck both paths after creating the destination's parent and
   before renaming, so a changed source or a newly occupied destination stays untouched.
