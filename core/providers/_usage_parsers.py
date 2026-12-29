@@ -395,11 +395,9 @@ def _parse_openrouter_usage(
     total_usage = (
         _as_number(credits_data.get("total_usage")) if isinstance(credits_data, Mapping) else None
     )
-    credits = (
-        UsageCredits(enabled=True, balance=total_credits - total_usage, unit="USD")
-        if total_credits is not None and total_usage is not None
-        else None
-    )
+    if total_credits is None or total_usage is None or not isfinite(total_credits - total_usage):
+        raise UsageFetchError("Unsupported response shape")
+    credits = UsageCredits(enabled=True, balance=total_credits - total_usage, unit="USD")
 
     key_data = key_body.get("data") if isinstance(key_body, Mapping) else None
     windows: list[UsageWindow] = []
