@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import runpy
 import stat
 import sys
 import threading
+import warnings
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -702,6 +704,20 @@ def test_written_files_are_syntax_checked(tmp_path, original, name, content, war
         assert "Warning:" not in text(result)
     else:
         assert warning in text(result)
+
+
+def test_python_syntax_checks_keep_compiler_warnings_local() -> None:
+    from core.tools import syntax_check
+
+    source = "data = (1, 2)[3, 4]"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", SyntaxWarning)
+        # pytest replaces warning filters after collection. Initialize a fresh
+        # checker in this scope without reloading the shared module.
+        checker = runpy.run_path(syntax_check.__file__)
+        assert checker["warning_for_written_file"](Path("edit.py"), source) is None
+        compile(source, "other.py", "exec", dont_inherit=True)
+    assert [(w.filename, w.category) for w in caught] == [("other.py", SyntaxWarning)]
 
 
 def test_tagged_yaml_edit_checks_the_structure_without_running_constructors(tmp_path, monkeypatch):
