@@ -719,9 +719,9 @@ def test_image_header_cache_is_shared_across_models_and_bounded(monkeypatch):
     original_open = Image.open
     calls = []
 
-    def inspect_header(stream):
+    def inspect_header(stream, **options):
         calls.append(len(stream.getvalue()))
-        return original_open(stream)
+        return original_open(stream, **options)
 
     monkeypatch.setattr(Image, "open", inspect_header)
     for model in ["gpt-4o", "claude-opus-4-7", "deepseek-flash"]:
@@ -765,9 +765,9 @@ def test_image_header_inspection_has_a_hard_byte_limit(monkeypatch):
     original_open = Image.open
     inspected = []
 
-    def inspect_header(stream):
+    def inspect_header(stream, **options):
         inspected.append(len(stream.getvalue()))
-        return original_open(stream)
+        return original_open(stream, **options)
 
     monkeypatch.setattr(Image, "open", inspect_header)
     assert token_utils._image_dimensions(base64.b64encode(raw).decode("ascii")) == (640, 480)
