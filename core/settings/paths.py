@@ -57,6 +57,7 @@ from core.settings.normalizers import (
     normalize_skill_directories,
     normalize_speech_settings,
     normalize_subagent_integer,
+    normalize_transcription_audio_settings,
     normalize_web_fetch_settings,
     normalize_web_search_settings,
 )
@@ -396,6 +397,10 @@ def setting_details(
     definition = resolved.definition
     if runtime_default is not None:
         definition = replace(definition, default=runtime_default)
+    elif public_values[:2] == ("speech", "transcription_audio") and public_values[2] != "profile":
+        profile = effective["speech"]["transcription_audio"]["profile"]
+        defaults = normalize_transcription_audio_settings({"profile": profile})
+        definition = replace(definition, default=defaults[public_values[2]])
     elif (
         len(public_values) == 3 and public_values[0] == "compaction" and public_values[2] != "type"
     ):
