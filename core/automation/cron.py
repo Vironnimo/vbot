@@ -713,10 +713,6 @@ class CronService(_CronCatalog):
     @override
     def _load_jobs(self) -> tuple[dict[str, CronJob], list[Any]]:
         """Load valid jobs while preserving invalid sibling entries verbatim."""
-        from core.automation.conversion import CONVERSION_HINT, SOURCES
-
-        if any(exists_strict(self._data_root / relative) for relative in SOURCES):
-            raise CronConversionRequiredError(CONVERSION_HINT)
         self._ensure_storage_exists()
         raw_payload = _load_cron_jobs_payload(self._jobs_path)
         invalid: list[Any] = []
@@ -766,7 +762,11 @@ class CronService(_CronCatalog):
             raise CronStorageError(f"Cannot write {self._jobs_path}: {error}") from error
 
     def _ensure_storage_exists(self) -> None:
+        from core.automation.conversion import CONVERSION_HINT, SOURCES
+
         try:
+            if any(exists_strict(self._data_root / relative) for relative in SOURCES):
+                raise CronConversionRequiredError(CONVERSION_HINT)
             self._cron_dir.mkdir(parents=True, exist_ok=True)
             if not exists_strict(self._jobs_path, follow_symlinks=False):
                 # A concurrent first publication wins. Read its catalog below.

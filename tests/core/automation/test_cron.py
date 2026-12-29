@@ -594,19 +594,25 @@ async def test_invalid_job_is_skipped_and_preserved_when_valid_jobs_change(
 @pytest.mark.parametrize(
     ("content", "message", "denied"),
     [
-        pytest.param("{", "Invalid JSON", False, id="malformed"),
+        pytest.param("{", "Invalid JSON", None, id="malformed"),
         pytest.param(
             json.dumps({"format_version": 3, "jobs": []}),
             "written by a newer vBot",
-            False,
+            None,
             id="newer-format",
         ),
         # A file that cannot be checked is not missing: it is never seeded over.
         pytest.param(
             json.dumps({"format_version": 2, "jobs": []}),
             "Cannot initialize cron storage",
-            True,
+            "cron",
             id="access-denied",
+        ),
+        pytest.param(
+            json.dumps({"format_version": 2, "jobs": []}),
+            "Cannot initialize cron storage",
+            "automation",
+            id="legacy-inputs-access-denied",
         ),
     ],
 )
@@ -617,13 +623,13 @@ async def test_unreadable_jobs_file_disables_cron_without_overwriting_it(
     deny_access: Callable[[Path], None],
     content: str,
     message: str,
-    denied: bool,
+    denied: str | None,
 ) -> None:
     jobs_path = tmp_path / "cron" / "jobs.json"
     jobs_path.parent.mkdir(parents=True)
     jobs_path.write_text(content, encoding="utf-8")
     if denied:
-        deny_access(jobs_path.parent)
+        deny_access(tmp_path / denied)
     service, _trigger_service = make_service(tmp_path)
 
     with caplog.at_level(logging.ERROR):
