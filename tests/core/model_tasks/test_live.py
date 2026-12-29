@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing
@@ -160,11 +161,13 @@ class FakeVoice:
     def model_tool_result(self, name: str, result: dict[str, Any]) -> dict[str, Any]:
         return self.secret_masker.mask_value(result, include_keys=True)
 
-    async def record_user(self, text: str) -> None:
+    async def record_user(self, text: str) -> str:
         self.records.append(("user", text))
+        return f"msg_{len(self.records)}"
 
-    async def record_assistant(self, text: str) -> None:
+    async def record_assistant(self, text: str) -> str:
         self.records.append(("assistant", text))
+        return f"msg_{len(self.records)}"
 
     async def record_note(self, text: str) -> None:
         self.records.append(("note", text))
@@ -439,16 +442,17 @@ async def test_the_voice_session_records_the_call_in_order_and_releases_its_tool
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("recorded", [False, True])
-async def test_transcript_correction_updates_its_turn_without_consuming_the_next(recorded):
+@pytest.mark.parametrize("first", ["empty", "pending", "recorded"])
+async def test_transcript_correction_updates_its_turn_without_consuming_the_next(first):
     wire, host, backend = FakeWire(), FakeHost(), FakeBackend()
     call, voice = _call(wire, host, backend)
-    wire.push(WireStarted(None), WireCaption("user", "Tuesday", final=True, turn=1))
-    if recorded:
+    late = first == "empty"
+    wire.push(WireStarted(None), WireCaption("user", "" if late else "Tuesday", final=True, turn=1))
+    if first == "recorded":
         await _until(lambda: bool(voice.records))
     wire.push(
         WireCaption("user", "Next", final=False),
-        WireCaption("user", "Thursday", final=True, turn=1, correction=True),
+        WireCaption("user", "Thursday", final=True, turn=1, correction=not late, late=late),
         WireCaption("user", "Next request", final=True),
         WireDelegation("d", "Check"),
     )
@@ -461,11 +465,15 @@ async def test_transcript_correction_updates_its_turn_without_consuming_the_next
         "text": "Thursday",
         "final": True,
         "turn": 1,
-        "correction": True,
+        ("late" if late else "correction"): True,
     }
-    if recorded:
+    if first == "recorded":
         assert [role for role, _ in voice.records] == ["user", "note", "user"]
-        assert "Thursday" in voice.records[1][1]
+        assert json.loads(voice.records[1][1].removeprefix(live_module.LIVE_CORRECTION_PREFIX)) == {
+            "role": "user",
+            "message_id": "msg_1",
+            "text": "Thursday",
+        }
     else:
         assert voice.records == [("user", "Thursday"), ("user", "Next request")]
 

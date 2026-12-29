@@ -545,12 +545,14 @@ async def test_control_reattachment_keeps_turn_state_and_does_not_replay_command
         [
             done,
             done,
+            {"type": "turn.done", "turn": {"id": "empty", "role": "user"}},
             {"type": "turn.created", "turn": {"id": "t1", "role": "user", "transcript": "Hello"}},
             None,
         ]
     )
     second = FakeSocket(
         [
+            {"type": "turn.done", "turn": {"id": "empty", "role": "user", "transcript": "Late"}},
             {"type": "turn.delta", "turn_id": "t1", "delta": " world"},
             done,
             {**done, "event_id": "e2"},
@@ -567,9 +569,11 @@ async def test_control_reattachment_keeps_turn_state_and_does_not_replay_command
     await wire.deliver_result("d1", "Already delivered")
     assert await _collect(wire) == [
         WireCaption("assistant", "OK", final=True, turn=1),
+        WireCaption("user", "", final=True, turn=1),
         WireCaption("user", "Hello", final=False),
         WireConnection(True),
         WireConnection(False),
+        WireCaption("user", "Late", final=True, turn=1, late=True),
         WireCaption("user", "Hello world", final=False),
         WireCaption("assistant", "OK", final=True, turn=2),
         WireCaption("assistant", "Revised", final=True, turn=1, correction=True),

@@ -142,14 +142,14 @@ async def test_external_run_records_the_conversation_and_runs_tool_calls(
     )
     edits = (session_address("coder", external.session_id), external.run.id)
     runtime.change_tracker.record_write(edits, tmp_path / "notes.txt", "", "updated")
-    await external.record_user("What is the weather?")
+    user_id = await external.record_user("What is the weather?")
     looked_up = await external.run_tool("call_1", "lookup", {"q": "weather"})
     # A namespace prefix some Models write still names the offered Tool.
     relayed = await external.run_tool("call_2", "functions.relay", {"request": "check"})
     invalid = await external.run_tool("bad", "functions.bash", r'{"env":{"VAR":"\ud800"}}')
     assert invalid["error"]["code"] == "invalid_arguments"
     await external.record_note("vBot update: a Run finished.")
-    await external.record_assistant("It is sunny.")
+    assistant_id = await external.record_assistant("It is sunny.")
     await external.finish()
 
     run = external.run
@@ -173,6 +173,8 @@ async def test_external_run_records_the_conversation_and_runs_tool_calls(
     ]
     assert stored[1][1] == "lookup" and stored[3][1] == "relay"
     address = session_address("coder", external.session_id)
+    saved = [m for m in runtime.chat_sessions.get(address).load() if m.role != "run_summary"]
+    assert (user_id, assistant_id) == (saved[0].id, saved[-1].id)
     assert runtime.chat_sessions.metadata_value(address, "auto_title") == "Live call"
     assert external.ended
     assert (await external.run_tool("call_3", "lookup", {}))["ok"] is False

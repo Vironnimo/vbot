@@ -543,7 +543,14 @@ class XaiSession:
             if fallback is not None:
                 if text and text != fallback.text:
                     step.events.append(
-                        WireCaption("user", text, True, fallback.turn, correction=True)
+                        WireCaption(
+                            "user",
+                            text,
+                            True,
+                            fallback.turn,
+                            correction=bool(fallback.text),
+                            late=not fallback.text,
+                        )
                     )
                 return
             shown = self._user_open.pop(item_id, None)

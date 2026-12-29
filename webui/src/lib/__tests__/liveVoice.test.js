@@ -760,10 +760,12 @@ describe('Live call frames', () => {
     f.frame({ type: 'caption', role: 'user', text: 'More', final: false });
     f.frame({ ...initial, correction: true, text: 'Thursday' });
     f.frame({ ...initial, turn: 42, correction: true, text: 'Expired' });
+    f.frame({ ...initial, turn: 2, late: true, text: 'Recovered' });
     expect(f.state.captions).toEqual([
       { seq: 1, role: 'user', turn: 1, text: 'Thursday', final: true },
       { seq: 2, role: 'assistant', turn: 1, text: 'Okay', final: true },
       { seq: 3, role: 'user', text: 'More', final: false },
+      { seq: 4, role: 'user', turn: 2, text: 'Recovered', final: true },
     ]);
   });
 

@@ -676,7 +676,9 @@ class _CodexEvents:
         if closed is not None:
             if not text or closed.text == text:
                 return []
-            caption = WireCaption(role, text, True, closed.turn, correction=True)
+            caption = WireCaption(
+                role, text, True, closed.turn, correction=bool(closed.text), late=not closed.text
+            )
         else:
             self._turn_numbers[role] += 1
             caption = WireCaption(role, text, True, self._turn_numbers[role])

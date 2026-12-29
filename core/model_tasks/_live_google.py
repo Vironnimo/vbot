@@ -321,7 +321,7 @@ class GoogleLiveWire:
     async def update_playback(self, receipt: PlaybackReceipt) -> list[WireEvent]:
         async with self._lock:
             step = self._session.playback(receipt)
-            await self._send(step.commands)
+            await self._send_deferred(step.commands)
         self._state_changed.set()
         if step.resume:
             self._start_resume()

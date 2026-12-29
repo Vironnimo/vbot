@@ -27,6 +27,8 @@ Accessor updates published through :meth:`LiveCallHost.publish`:
 * ``{"type": "expiry", "seconds": float}`` (after ``live`` when the provider
   limits the session: seconds until it ends the call)
 * ``{"type": "caption", "role": "user" | "assistant", "text": str, "final": bool}``
+  with optional speaker-local ``turn`` and ``correction`` or ``late`` for a
+  revision or the first text of a previously empty turn.
 * ``{"type": "activity", "busy": bool, "label": str | None}``
 * ``{"type": "playback_clear", "generation": <int>}`` (relay media: discard
   earlier audio and start the new generation at sample zero)
@@ -68,6 +70,7 @@ from core.model_tasks._live_options import (
     live_tools_non_blocking,
 )
 from core.model_tasks._live_results import (
+    LIVE_CORRECTION_PREFIX,
     LIVE_UPDATE_PREFIX,
     live_failure,
     live_result_text,
@@ -113,6 +116,7 @@ JsonObject = dict[str, Any]
 __all__ = [
     "LIVE_MEDIA_KINDS",
     "LIVE_START_REJECTION_CODES",
+    "LIVE_CORRECTION_PREFIX",
     "LIVE_UPDATE_PREFIX",
     "LiveCall",
     "LiveCallHost",

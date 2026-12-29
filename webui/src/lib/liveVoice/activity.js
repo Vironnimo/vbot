@@ -43,7 +43,7 @@ export function createCallActivity(state) {
     const captions = state.captions;
     const turn =
       Number.isSafeInteger(frame.turn) && frame.turn > 0 ? frame.turn : null;
-    if (frame.correction === true) {
+    if (frame.correction === true || frame.late === true) {
       if (!turn || !text || !final) return;
       const fixed = captions.findIndex(
         (entry) => entry.role === role && entry.turn === turn && entry.final,
@@ -54,11 +54,14 @@ export function createCallActivity(state) {
           text: boundCaption(text),
         });
       }
-      return;
+      if (fixed >= 0 || frame.late !== true) return;
     }
-    const index = captions.findLastIndex(
-      (entry) => entry.role === role && !entry.final,
-    );
+    const index =
+      frame.late === true
+        ? -1
+        : captions.findLastIndex(
+            (entry) => entry.role === role && !entry.final,
+          );
     let next;
     if (index >= 0) {
       next = captions.toSpliced(index, 1, {

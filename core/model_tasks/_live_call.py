@@ -35,6 +35,7 @@ from core.agents import LIVE_BACKEND_AGENT_ID
 from core.chat.wire_shaping import quote_external_value
 from core.model_tasks._live_backend import BackendRequest, LiveBackend
 from core.model_tasks._live_results import (
+    LIVE_CORRECTION_PREFIX,
     LIVE_FOCUS_UPDATE,
     LIVE_UPDATE_PREFIX,
     live_failure,
@@ -230,7 +231,8 @@ class LiveCallSession:
         self._user_settled.set()
         self._updates: list[LiveRunNotice] = []
         # Records for the voice Session, stored in order by one task.
-        self._records: deque[tuple[str, str, int | None]] = deque(maxlen=_RECORD_BACKLOG)
+        self._records: deque[WireCaption | str] = deque(maxlen=_RECORD_BACKLOG)
+        self._recorded_turns: dict[tuple[str, int], str] = {}
         self._record_ready = asyncio.Event()
         self._recorder: asyncio.Task[None] | None = None
         self._aborter: asyncio.Task[None] | None = None
@@ -370,7 +372,7 @@ class LiveCallSession:
         self._announced.add(key)
         if self._backend is not None:
             self._updates.append(notice)
-        self._record("note", _render_notice(notice, self._voice.secret_masker))
+        self._record(_render_notice(notice, self._voice.secret_masker))
         if self._phase == "live":
             self._speak(notice)
         else:
@@ -488,7 +490,7 @@ class LiveCallSession:
             self._publish({"type": "connection", "reconnecting": event.reconnecting})
 
     def _on_caption(self, event: WireCaption) -> None:
-        if event.correction:
+        if event.correction or event.late:
             self._correct_caption(event)
             return
         if event.role == "user":
@@ -499,11 +501,12 @@ class LiveCallSession:
         if event.final:
             self._partial.pop(event.role, None)
             if event.text:
-                self._record(event.role, event.text, event.turn)
+                self._record(event)
             if event.role == "user" and self._reserved_user is not None:
                 self._reserved_user.set_result(event.text)
                 self._reserved_user = None
-            elif event.text:
+            elif event.text or event.turn is not None:
+                # An empty turn keeps its place until this speech is consumed.
                 self._said.append(event)
                 if self._conversation is not None:
                     del self._said[:-3]
@@ -519,19 +522,16 @@ class LiveCallSession:
             if previous.role == event.role and previous.turn == event.turn:
                 self._said[index] = event
                 break
-        for index, (role, _, turn) in enumerate(self._records):
-            if role == event.role and turn == event.turn:
-                self._records[index] = (role, event.text, turn)
+        for index, record in enumerate(self._records):
+            if (
+                isinstance(record, WireCaption)
+                and record.role == event.role
+                and record.turn == event.turn
+            ):
+                self._records[index] = event
                 break
         else:
-            # The recorder has already taken the original. Its Session is
-            # append-only, so identify the correction without inventing speech.
-            text = quote_external_value(self._voice.secret_masker.mask(event.text))
-            self._record(
-                "note",
-                f"Live transcript correction for {event.role} turn {event.turn} "
-                f"(quoted data): {text}",
-            )
+            self._record(event)
         self._publish_caption(event)
 
     def _publish_caption(self, event: WireCaption) -> None:
@@ -543,11 +543,12 @@ class LiveCallSession:
                 "final": event.final,
                 **({"turn": event.turn} if event.turn is not None else {}),
                 **({"correction": True} if event.correction else {}),
+                **({"late": True} if event.late else {}),
             }
         )
 
     def _take_speech(self) -> list[tuple[str, str]]:
-        speech = [(entry.role, entry.text) for entry in self._said]
+        speech = [(entry.role, entry.text) for entry in self._said if entry.text]
         self._said.clear()
         return speech
 
@@ -904,10 +905,10 @@ class LiveCallSession:
 
     # -- voice Session records ----------------------------------------------
 
-    def _record(self, kind: str, text: str, turn: int | None = None) -> None:
+    def _record(self, record: WireCaption | str) -> None:
         if self._finishing:
             return
-        self._records.append((kind, text, turn))
+        self._records.append(record)
         self._record_ready.set()
 
     async def _record_in_order(self) -> None:
@@ -919,20 +920,38 @@ class LiveCallSession:
 
     async def _store_records(self) -> None:
         while self._records:
-            kind, text, _ = self._records.popleft()
+            record = self._records.popleft()
             try:
-                if kind == "user":
-                    await self._voice.record_user(text)
-                elif kind == "assistant":
-                    await self._voice.record_assistant(text)
+                if isinstance(record, str):
+                    await self._voice.record_note(record)
                 else:
-                    await self._voice.record_note(text)
+                    await self._store_caption(record)
             except Exception as exc:
                 _LOGGER.warning(
                     "Live call record failed (call=%s error_type=%s)",
                     self._log_id,
                     type(exc).__name__,
                 )
+
+    async def _store_caption(self, caption: WireCaption) -> None:
+        key = (caption.role, caption.turn) if caption.turn is not None else None
+        previous = self._recorded_turns.get(key) if key is not None else None
+        if previous is not None:
+            # External Runs append only. Preserve the exact link even if the
+            # original was still being written when the revision arrived.
+            correction = {
+                "message_id": previous,
+                "role": caption.role,
+                "text": self._voice.secret_masker.mask(caption.text),
+            }
+            await self._voice.record_note(LIVE_CORRECTION_PREFIX + quote_external_value(correction))
+            return
+        if caption.role == "user":
+            saved = await self._voice.record_user(caption.text)
+        else:
+            saved = await self._voice.record_assistant(caption.text)
+        if key is not None and saved is not None:
+            self._recorded_turns[key] = saved
 
     def _publish_sessions(self) -> None:
         backend = self._backend.session_id if self._backend is not None else None

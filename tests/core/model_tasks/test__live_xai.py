@@ -266,10 +266,11 @@ def test_user_snapshots_replace_each_other_and_finish_once_on_the_completed_stat
     ]
 
 
-def test_open_user_turns_finish_at_a_new_user_item_the_response_end_or_the_call_end():
+@pytest.mark.parametrize("partial", ["First", ""])
+def test_open_user_turns_finish_at_a_new_user_item_the_response_end_or_the_call_end(partial):
     session = _session()
     snapshot = "conversation.item.input_audio_transcription.updated"
-    session.receive({"type": snapshot, "item_id": "u1", "transcript": "First"})
+    session.receive({"type": snapshot, "item_id": "u1", "transcript": partial})
     added = session.receive(
         {"type": "conversation.item.added", "item": {"id": "u2", "type": "message", "role": "user"}}
     )
@@ -281,12 +282,14 @@ def test_open_user_turns_finish_at_a_new_user_item_the_response_end_or_the_call_
     final = {"type": "conversation.item.input_audio_transcription.completed", "status": "completed"}
     late = {**final, "item_id": "u1", "transcript": "Corrected"}
     assert session.receive(late).events == [
-        WireCaption("user", "Corrected", final=True, turn=1, correction=True)
+        WireCaption(
+            "user", "Corrected", final=True, turn=1, correction=bool(partial), late=not partial
+        )
     ]
     assert not session.receive(late).events
     assert not session.receive({"type": snapshot, "item_id": "u1", "transcript": "Old"}).events
     assert not session.receive({**final, "item_id": "u2", "transcript": "Second"}).events
-    assert added.events == [WireCaption("user", "First", final=True, turn=1)]
+    assert added.events == [WireCaption("user", partial, final=True, turn=1)]
     assert WireCaption("user", "Second", final=True, turn=2) in done.events
     assert session.finish() == [
         WireCaption("user", "Third", final=True, turn=3),
