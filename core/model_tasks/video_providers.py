@@ -621,6 +621,7 @@ def _google_job_failure(payload: Mapping[str, Any]) -> ProviderError | None:
     errors = payload.get("errors")
     refusals: set[str] = set()
     limits: set[str] = set()
+    coded: set[str] = set()
     others: set[str] = set()
     for item in errors if isinstance(errors, list) else ():
         code = item["code"].rsplit("/", 1)[-1].strip()
@@ -631,20 +632,28 @@ def _google_job_failure(payload: Mapping[str, Any]) -> ProviderError | None:
         reason = f"{code}: {message}" if code and message else code or message
         if code.upper() == "RESOURCE_EXHAUSTED":
             limits.add(reason)
+        elif code and code.upper() not in {"UNKNOWN", "INTERNAL"}:
+            coded.add(reason)
         elif reason:
             others.add(reason)
 
     # A refusal forbids automatic fallback even alongside a quota error.
     # Give short, actionable reasons room before any verbose generic message.
-    reasons = [
-        reason
-        for group in (refusals, limits, others)
-        for reason in sorted(group, key=lambda text: (len(text), text))
-    ]
-    if len(reasons) > 1:
-        # The foreground Tool shows only the first 200 characters including
-        # the prefix. Keep at least two explanations visible there.
-        reasons = [text if len(text) <= 72 else text[:69] + "..." for text in reasons]
+    reasons = list(
+        dict.fromkeys(
+            reason
+            for group in (refusals, limits, coded, others)
+            for reason in sorted(group, key=lambda text: (len(text), text))
+        )
+    )
+    if len(reasons) > 1 and (reasons[0] in others or reasons[1] not in others):
+        # The foreground Tool shows 200 characters including the prefix.
+        # Reserve room for the second cause, without cutting an explicit
+        # diagnosis to make room for a generic message.
+        pair_budget = 144
+        first_limit = pair_budget - min(len(reasons[1]), pair_budget // 2)
+        if len(reasons[0]) > first_limit:
+            reasons[0] = reasons[0][: first_limit - 3].rstrip() + "..."
     detail = " | ".join(reasons) or "no reason given"
     if len(detail) > _MAX_REASON_CHARS:
         detail = detail[: _MAX_REASON_CHARS - 3].rstrip() + "..."
