@@ -81,7 +81,7 @@ class ConnectionRuntime:
 
     One serialized writer runs whole transactions under ``BEGIN IMMEDIATE`` with
     jittered busy retry; a bounded LIFO pool of read-only connections serves
-    reads in both journal modes. Synchronous reads never wait for contention;
+    reads in both journal modes. Read admission is nonblocking by default;
     ``execute_read`` retries a complete read callback within its budget.
     Each write attempt is measured as ``sqlite.<name>.write`` after
     ``sqlite.<name>.write_wait`` for the connection lock; each read transaction,
@@ -299,9 +299,9 @@ class ConnectionRuntime:
 
     @contextlib.contextmanager
     def read_ctx(
-        self, *, attachment: tuple[str, Path] | None = None
+        self, *, attachment: tuple[str, Path] | None = None, admission_patience_s: float = 0.0
     ) -> Iterator[sqlite3.Connection]:
-        """Yield one bounded read connection without waiting for contention.
+        """Yield one read connection, optionally waiting for admission on a worker.
 
         Caller errors pass through, except a connection closed during the read
         reports the database's shutdown as unavailability.
@@ -309,7 +309,9 @@ class ConnectionRuntime:
         try:
             with (
                 measure(self._read_metric, track=PERFORMANCE_TRACK, name=f"{self.name} read"),
-                self._read_transaction(attachment=attachment) as connection,
+                self._read_transaction(
+                    attachment=attachment, admission_patience_s=admission_patience_s
+                ) as connection,
             ):
                 yield connection
         except sqlite3.Error as exc:
@@ -319,15 +321,20 @@ class ConnectionRuntime:
 
     @contextlib.contextmanager
     def _read_transaction(
-        self, *, attachment: tuple[str, Path] | None = None
+        self, *, attachment: tuple[str, Path] | None, admission_patience_s: float
     ) -> Iterator[sqlite3.Connection]:
-        connection = self._checkout_reader()
-        if connection is None:
+        deadline = time.monotonic() + admission_patience_s
+        while (connection := self._checkout_reader()) is None:
             if attachment is not None:
                 # Never attach a disposable projection to the canonical writer.
                 raise _ReadBusyError(f"{self.label} read attachment is busy")
-            if not self._lock.acquire(blocking=False):
+            if self._lock.acquire(blocking=False):
+                break
+            if not admission_patience_s or not self._sleep_before_retry(
+                deadline, admission_patience_s
+            ):
                 raise _ReadBusyError(f"{self.label} read is busy")
+        if connection is None:
             try:
                 with self._reader_lock:
                     if self._reader_access_closed:

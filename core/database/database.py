@@ -215,12 +215,15 @@ class Database:
         """The serialized writer connection, for diagnostics and tests only."""
         return self._runtime.writer
 
-    def read(self) -> contextlib.AbstractContextManager[sqlite3.Connection]:
-        """One consistent read; contention fails immediately as unavailable.
+    def read(
+        self, *, admission_patience_s: float = 0.0
+    ) -> contextlib.AbstractContextManager[sqlite3.Connection]:
+        """One consistent read. By default contention fails immediately.
 
-        Use ``read_async`` when the complete read callback should wait and retry.
+        Workers can wait for a free connection before the transaction starts.
+        Only ``read_async`` retries the complete read callback.
         """
-        return self._runtime.read_ctx()
+        return self._runtime.read_ctx(admission_patience_s=admission_patience_s)
 
     def read_with_attachment(
         self, name: str, path: Path

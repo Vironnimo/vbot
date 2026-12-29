@@ -6,16 +6,49 @@ import asyncio
 import contextvars
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from weakref import ref
 
 import pytest
 
 from core.chat import ChatMessage, ChatSessionError
+from core.database import DatabaseUnavailableError
+from core.database._runtime import READ_CONNECTION_LIMIT
 from core.runs import RunKind
 from core.sessions import SESSION_RUN_KINDS_META_KEY, ChatSessionManager
 from tests.core.sessions.history_fixtures import admit_run
 from tests.core.sessions.sessions_test_support import _address
+
+
+@pytest.mark.asyncio
+async def test_session_worker_waits_for_read_admission_without_replaying_the_job(
+    manager: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    address = manager.create("coder").address
+    database = manager._store.database
+    attempts = 0
+
+    def read_once() -> str:
+        nonlocal attempts
+        attempts += 1
+        return manager.get(address).id
+
+    with ExitStack() as readers:
+        for _ in range(READ_CONNECTION_LIMIT):
+            readers.enter_context(database.read())
+
+        def release_readers(deadline: float, patience_s: float) -> bool:
+            assert patience_s > 0
+            readers.close()
+            return True
+
+        monkeypatch.setattr(database._runtime, "_sleep_before_retry", release_readers)
+        # Hold the fallback writer on a different thread from both lookups.
+        with database._runtime._lock:
+            with pytest.raises(DatabaseUnavailableError):
+                await database.run_async(manager.get, address)
+            assert await manager.run_async(read_once) == address.session_id
+    assert attempts == 1
 
 
 @pytest.mark.asyncio
