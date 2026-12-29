@@ -1451,6 +1451,32 @@ describe('Projects controller Team overrides', () => {
     },
   );
 
+  it('keeps the confirmed repository and Team when re-point list reads fail or omit the row', async () => {
+    const { controller, operations, state } = await loadedController();
+    operations.listProjects
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        projects: [{ project_id: 'other' }],
+        incomplete: true,
+      });
+    for (const folder of ['first', 'second']) {
+      const cwd = 'C:/repos/' + folder;
+      operations.setProject.mockResolvedValueOnce({
+        project: { ...controller.selectedProject(), cwd },
+        scan: { team: [{ agent_id: folder }] },
+      });
+      controller.openRePoint(controller.selectedProject());
+      state.rePointCwd = cwd;
+      await controller.submitRePoint();
+      expect(controller.selectedProject().cwd).toBe(cwd);
+      expect(state.activeTeam.map((member) => member.agent_id)).toEqual([
+        folder,
+      ]);
+      expect(Boolean(state.listError)).toBe(folder === 'first');
+    }
+    expect(state.projectsIncomplete).toBe(true);
+  });
+
   it('owns overrides and re-pointing without leaking transport details', async () => {
     const setOverride = vi.fn().mockResolvedValue({ scan: {} });
     const clearOverride = vi.fn().mockResolvedValue({ scan: {} });

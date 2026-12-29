@@ -294,8 +294,9 @@ export function createProjectDialogs({
       }
       state.statusMessage = t('projects.rePoint.success');
       // As with Add, the list read replaces the form behind the dialog.
-      await loadProjects();
+      const loaded = await loadProjects();
       if (!isActive()) return;
+      reconcileSavedProject(normalizeProject(result?.project), loaded);
       state.rePointProject = null;
       if (state.selectedProjectId === projectId) {
         selectProject(projectId, result?.scan);
