@@ -172,17 +172,13 @@ class HookDispatch:
         """
         current_input = input
         for extension_name, handler in self._handlers.get("tool_call", []):
-            hook_input = copy.deepcopy(current_input)
             payload = {
                 "tool_name": tool_name,
                 "tool_call_id": tool_call_id,
-                "input": hook_input,
+                "input": copy.deepcopy(current_input),
             }
             decision = await self._invoke_hook("tool_call", extension_name, handler, ctx, payload)
-            if decision is _HANDLER_FAILED:
-                continue
-            current_input = copy.deepcopy(hook_input)
-            if decision is None:
+            if decision is _HANDLER_FAILED or decision is None:
                 continue
             if isinstance(decision, Modify):
                 if isinstance(decision.input, dict):
@@ -242,11 +238,6 @@ class HookDispatch:
             hook_result = await self._invoke_hook(
                 "tool_result", extension_name, handler, ctx, payload
             )
-            if hook_result is _HANDLER_FAILED:
-                continue
-            if hook_result is None:
-                current = payload["result"]
-                continue
             if isinstance(hook_result, dict):
                 validated = validator(extension_name, hook_result)
                 if validated is not None:

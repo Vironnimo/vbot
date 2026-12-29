@@ -458,6 +458,7 @@ async def test_tool_call_modify_rewrites_input_for_later_handlers_and_the_decisi
     def observe(ctx: HookContext, *, tool_name: str, tool_call_id: str, input: dict) -> None:
         captured.append((type(ctx), tool_name, tool_call_id, dict(input)))
         retained_input.append(input)
+        input["cmd"] = "private edit"
         return None
 
     def legacy_dict(ctx: HookContext, **payload: Any) -> dict[str, Any]:
@@ -540,6 +541,8 @@ async def test_tool_result_handlers_replace_the_whole_envelope_in_turn() -> None
     seen: list[dict[str, Any]] = []
 
     def returns_none(ctx: HookContext, **payload: Any) -> None:
+        # An observer can edit its copy without publishing an unchecked result.
+        payload["result"].clear()
         return None
 
     def non_dict(ctx: HookContext, **payload: Any) -> str:
