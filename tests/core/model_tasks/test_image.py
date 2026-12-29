@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import errno
-import io
 import logging
 import threading
 from pathlib import Path
@@ -13,7 +12,6 @@ from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
-from PIL import Image
 
 from core.model_tasks import (
     TASK_IMAGE_GENERATION,
@@ -42,6 +40,7 @@ from core.providers.errors import (
 from core.utils import ids
 from core.utils.errors import ConfigError
 from core.utils.workers import BoundedWorkerPool
+from tests.core.model_tasks.image_providers_test_support import PNG, _raster
 from tests.core.model_tasks.image_test_support import (
     _MissingModelTasks,
 )
@@ -82,19 +81,12 @@ async def test_generate_with_local_target_is_unsupported(tmp_path: Path) -> None
         await service.generate("a cat")
 
 
-def _png(width: int, height: int) -> bytes:
-    buffer = io.BytesIO()
-    Image.new("RGB", (width, height)).save(buffer, format="PNG")
-    return buffer.getvalue()
-
-
-_PNG_3X2 = _png(3, 2)
-
-
 @pytest.mark.parametrize(
     ("media_type", "extension", "images", "dimensions"),
     [
-        ("image/png", ".png", (_PNG_3X2, _PNG_3X2), (3, 2)),
+        ("image/png", ".png", (PNG, PNG), (3, 2)),
+        ("image/avif", ".avif", (_raster("AVIF"),) * 2, (3, 2)),
+        ("image/tiff", ".tiff", (_raster("TIFF"),) * 2, (3, 2)),
         # Vector images have no pixel size.
         ("image/svg+xml", ".svg", (b"<svg/>", b"<svg></svg>"), (None, None)),
     ],
@@ -121,7 +113,20 @@ async def test_generate_artifacts_stores_each_image_in_the_caller_owned_director
     monkeypatch.setattr(service, "generate", generate)
 
     output_dir = tmp_path / "workspace" / "image-gen"
-    artifacts = (await service.generate_artifacts("a cat", output_dir=output_dir)).artifacts
+    approved: list[Path] = []
+
+    async def approve(path: Path) -> None:
+        approved.append(path)
+
+    artifacts = (
+        await service.generate_artifacts(
+            "a cat",
+            output_dir=output_dir,
+            before_output_write=approve if extension == ".avif" else None,
+        )
+    ).artifacts
+    if extension == ".avif":
+        assert approved[-2:] == [artifact.file_path for artifact in artifacts]
 
     assert len(artifacts) == 2
     assert {artifact.file_path.parent for artifact in artifacts} == {output_dir}
@@ -624,7 +629,7 @@ async def test_generation_probes_a_cooling_route_when_the_ready_fallback_cannot_
 
     monkeypatch.setattr(client, "generate", respond)
     path = tmp_path / "photo.png"
-    path.write_bytes(_PNG_3X2)
+    path.write_bytes(PNG)
     request: dict[str, Any] = (
         {"source_paths": [path]} if source else {"call_options": {"aspect_ratio": "16:9"}}
     )
@@ -645,7 +650,7 @@ async def test_generation_probes_a_cooling_route_when_the_ready_fallback_cannot_
         await service.generate("probe", **request)
     assert calls == ["initial", "simple", "probe"]
     if source:
-        assert client.input_images[0].data == _PNG_3X2
+        assert client.input_images[0].data == PNG
     else:
         assert client.options == {"aspect_ratio": "16:9"}
 

@@ -30,10 +30,14 @@ from core.providers.errors import (
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig, ProviderRegistry
 from tests.core.model_tasks.image_providers_test_support import (
     GOOGLE_BASE,
+    JPEG,
     OPENROUTER_IMAGES_URL,
+    PNG,
+    WEBP,
     _google_image_client,
     _openai_image_client,
     _openrouter_image_client,
+    _raster,
     _unified_image_response,
 )
 
@@ -43,6 +47,9 @@ _OPENROUTER_MODEL = "black-forest-labs/flux.2-pro"
 _OPENAI_MODEL = "gpt-image-1"
 _GOOGLE_MODEL = "gemini-3.1-flash-image"
 GOOGLE_GENERATE_URL = f"{GOOGLE_BASE}/models/{_GOOGLE_MODEL}:generateContent"
+
+
+_PNG_BATCH = (PNG, _raster("PNG", "green"), _raster("PNG", "red"))
 
 
 def _client(wire: str) -> ProviderImageClient:
@@ -99,9 +106,9 @@ async def test_console_edits_use_the_catalog_native_image_wire(model_id: str, pa
         model_id=model_id,
     )
     output: dict[str, Any] = (
-        _google_answer(_inline_image(b"test"), usage={}, usageMetadata={"promptTokenCount": 12})
+        _google_answer(_inline_image(PNG), usage={}, usageMetadata={"promptTokenCount": 12})
         if wire == "google"
-        else {"data": [{"b64_json": "dGVzdA==", "mime_type": "image/png"}]}
+        else {"data": [{"b64_json": base64.b64encode(PNG).decode(), "mime_type": "image/png"}]}
     )
     output.update({"cost": 0.008, "opencode": {"list_cost": 0.01, "billing_source": "balance"}})
     route = respx.post("https://opencode.ai/inference/" + path).respond(200, json=output)
@@ -113,7 +120,7 @@ async def test_console_edits_use_the_catalog_native_image_wire(model_id: str, pa
         "billing_source": "balance",
         "list_cost_usd": 0.01,
     }
-    assert result.images[0].data == b"test" and result.images[0].media_type == "image/png"
+    assert result.images[0].data == PNG and result.images[0].media_type == "image/png"
     request = route.calls[0].request
     if wire == "google":
         assert result.usage["input_tokens"] == 12
@@ -229,7 +236,7 @@ async def test_request_carries_only_the_documented_options_of_the_wire(
     wire: str, options: dict[str, Any], expected_fields: dict[str, Any]
 ) -> None:
     route = respx.post(_url(wire)).mock(
-        return_value=httpx.Response(200, json=_unified_image_response(b"img"))
+        return_value=httpx.Response(200, json=_unified_image_response(PNG))
     )
 
     await _client(wire).generate("a cat", options=options)
@@ -250,7 +257,7 @@ async def test_request_carries_only_the_documented_options_of_the_wire(
 @pytest.mark.asyncio
 async def test_extra_options_cannot_redirect_the_model(wire: str) -> None:
     route = respx.post(_url(wire)).mock(
-        return_value=httpx.Response(200, json=_unified_image_response(b"img"))
+        return_value=httpx.Response(200, json=_unified_image_response(PNG))
     )
 
     with pytest.raises(ProviderError, match="model"):
@@ -265,7 +272,7 @@ async def test_extra_options_cannot_redirect_the_model(wire: str) -> None:
 @pytest.mark.asyncio
 async def test_openrouter_sends_source_images_as_data_url_references() -> None:
     route = respx.post(OPENROUTER_IMAGES_URL).mock(
-        return_value=httpx.Response(200, json=_unified_image_response(b"edited"))
+        return_value=httpx.Response(200, json=_unified_image_response(PNG))
     )
 
     result = await _openrouter_image_client("openai/gpt-image-1").generate(
@@ -280,7 +287,7 @@ async def test_openrouter_sends_source_images_as_data_url_references() -> None:
             "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(b"src").decode()},
         }
     ]
-    assert tuple(image.data for image in result.images) == (b"edited",)
+    assert tuple(image.data for image in result.images) == (PNG,)
 
 
 @pytest.mark.parametrize(
@@ -307,7 +314,7 @@ async def test_openai_edits_source_images_as_multipart(
     input_images: tuple[ImageInput, ...], file_field: bytes
 ) -> None:
     route = respx.post(OPENAI_EDITS_URL).mock(
-        return_value=httpx.Response(200, json=_unified_image_response(b"edited-png"))
+        return_value=httpx.Response(200, json=_unified_image_response(JPEG))
     )
 
     result = await _openai_image_client(_OPENAI_MODEL).generate(
@@ -329,7 +336,7 @@ async def test_openai_edits_source_images_as_multipart(
     assert file_field in body
     assert all(image.data in body for image in input_images)
     assert (tuple(image.data for image in result.images), result.images[0].media_type) == (
-        (b"edited-png",),
+        (JPEG,),
         "image/jpeg",
     )
 
@@ -340,8 +347,8 @@ async def test_openai_edits_source_images_as_multipart(
         pytest.param(
             "openrouter",
             {},
-            _unified_image_response(b"hello", usage={"cost": 0.04}),
-            (b"hello",),
+            _unified_image_response(PNG, usage={"cost": 0.04}),
+            (PNG,),
             "image/png",
             {"cost": 0.04},
             id="openrouter-default-png-with-usage",
@@ -349,13 +356,13 @@ async def test_openai_edits_source_images_as_multipart(
         pytest.param(
             "openrouter",
             {"n": 3},
-            _unified_image_response(b"alpha", b"beta", b"gamma"),
-            (b"alpha", b"beta", b"gamma"),
+            _unified_image_response(*_PNG_BATCH),
+            _PNG_BATCH,
             "image/png",
             None,
             id="openrouter-several-images",
         ),
-        # A vector entry names its own type; raster entries follow the request.
+        # A vector entry names its own type. Raster signatures establish the actual format.
         pytest.param(
             "openrouter",
             {"output_format": "png"},
@@ -384,8 +391,8 @@ async def test_openai_edits_source_images_as_multipart(
         pytest.param(
             "openai",
             {"n": 3},
-            _unified_image_response(b"alpha", b"beta", b"gamma"),
-            (b"alpha", b"beta", b"gamma"),
+            _unified_image_response(*_PNG_BATCH),
+            _PNG_BATCH,
             "image/png",
             None,
             id="openai-several-images",
@@ -393,8 +400,8 @@ async def test_openai_edits_source_images_as_multipart(
         pytest.param(
             "openai",
             {"output_format": "jpeg"},
-            _unified_image_response(b"jpeg-bytes"),
-            (b"jpeg-bytes",),
+            _unified_image_response(JPEG),
+            (JPEG,),
             "image/jpeg",
             None,
             id="openai-requested-format",
@@ -402,11 +409,20 @@ async def test_openai_edits_source_images_as_multipart(
         pytest.param(
             "openai",
             {"extra_options": {"output_format": "webp"}},
-            _unified_image_response(b"webp-bytes"),
-            (b"webp-bytes",),
+            _unified_image_response(WEBP),
+            (WEBP,),
             "image/webp",
             None,
             id="openai-extra-options-format",
+        ),
+        pytest.param(
+            "openrouter",
+            {"output_format": "png"},
+            _unified_image_response(JPEG),
+            (JPEG,),
+            "image/jpeg",
+            None,
+            id="actual-raster-wins",
         ),
     ],
 )
@@ -448,6 +464,22 @@ async def test_generate_decodes_every_image_with_its_media_type(
             httpx.Response(200, json={"data": [{"b64_json": "not-base64!"}]}),
             "could not be decoded",
             id="openrouter-undecodable-image",
+        ),
+        pytest.param(
+            "openrouter",
+            httpx.Response(
+                200, json={"data": [{"b64_json": "e30=", "media_type": "application/json"}]}
+            ),
+            "could not be decoded",
+            id="openrouter-json",
+        ),
+        pytest.param(
+            "openrouter",
+            httpx.Response(
+                200, json={"data": [{"b64_json": "e30=", "media_type": "image/svg+xml"}]}
+            ),
+            "could not be decoded",
+            id="openrouter-invalid-svg",
         ),
         pytest.param(
             "openrouter",
@@ -542,8 +574,8 @@ async def test_unusable_image_response_is_never_replayed(
 @pytest.mark.parametrize(
     ("wire", "body"),
     [
-        pytest.param("openrouter", _unified_image_response(b"img"), id="openrouter"),
-        pytest.param("google", _google_answer(_inline_image(b"img")), id="google"),
+        pytest.param("openrouter", _unified_image_response(PNG), id="openrouter"),
+        pytest.param("google", _google_answer(_inline_image(PNG)), id="google"),
     ],
 )
 @respx.mock
@@ -558,7 +590,7 @@ async def test_documented_not_processed_503_is_retried(wire: str, body: dict[str
 
     result = await _client(wire).generate("a cat", options={})
 
-    assert tuple(image.data for image in result.images) == (b"img",)
+    assert tuple(image.data for image in result.images) == (PNG,)
     assert route.call_count == 2
 
 
@@ -570,7 +602,7 @@ def _connection(auth: AuthConfig) -> ConnectionConfig:
 @pytest.mark.asyncio
 async def test_custom_openai_compatible_provider_uses_the_standard_wire() -> None:
     route = respx.post("http://127.0.0.1:8080/v1/images/generations").mock(
-        return_value=httpx.Response(200, json=_unified_image_response(b"custom-image"))
+        return_value=httpx.Response(200, json=_unified_image_response(PNG))
     )
     provider = ProviderConfig(
         id="local-ai",
@@ -590,7 +622,7 @@ async def test_custom_openai_compatible_provider_uses_the_standard_wire() -> Non
     result = await client.generate("a cat", options={})
 
     assert route.call_count == 1
-    assert tuple(image.data for image in result.images) == (b"custom-image",)
+    assert tuple(image.data for image in result.images) == (PNG,)
 
 
 @pytest.mark.asyncio
@@ -656,7 +688,7 @@ async def test_google_request_carries_prompt_sources_and_image_config(
     options: dict[str, Any], generation_config: dict[str, Any], extra_fields: dict[str, Any]
 ) -> None:
     route = respx.post(GOOGLE_GENERATE_URL).mock(
-        return_value=httpx.Response(200, json=_google_answer(_inline_image(b"img")))
+        return_value=httpx.Response(200, json=_google_answer(_inline_image(PNG)))
     )
 
     await _client("google").generate(
@@ -707,8 +739,8 @@ async def test_google_returns_the_final_images_and_records_token_usage(
                 # An interim thought image is a draft, never a result.
                 _inline_image(b"draft", thought=True),
                 {"text": "Here is your cat.", "thoughtSignature": "c2ln"},
-                _inline_image(b"final-png", "IMAGE/PNG", thoughtSignature="c2ln"),
-                _inline_image(b"final-jpeg", "Image/Jpeg"),
+                _inline_image(PNG, "IMAGE/PNG", thoughtSignature="c2ln"),
+                _inline_image(JPEG, "Image/Jpeg"),
                 usageMetadata=usage_metadata,
                 usage={
                     "cost": 0.008,
@@ -728,8 +760,8 @@ async def test_google_returns_the_final_images_and_records_token_usage(
     )
 
     assert [(image.data, image.media_type, image.index) for image in result.images] == [
-        (b"final-png", "image/png", 0),
-        (b"final-jpeg", "image/jpeg", 1),
+        (PNG, "image/png", 0),
+        (JPEG, "image/jpeg", 1),
     ]
     assert result.usage == observer.finish.await_args.kwargs["usage"]
     assert result.usage is not None
@@ -748,13 +780,13 @@ async def test_google_returns_the_final_images_and_records_token_usage(
 async def test_google_keeps_early_finish_separate_from_image_failures(finish: str) -> None:
     route = respx.post(GOOGLE_GENERATE_URL).respond(
         200,
-        json=_google_answer(_inline_image(b""), _inline_image(b"final"), finish=finish),
+        json=_google_answer(_inline_image(b""), _inline_image(PNG), finish=finish),
     )
     result = await _client("google").generate("a cat", options={})
     assert route.call_count == 1
     assert result.carrier_issue == finish
     assert [failure.index for failure in result.failures] == [0]
-    assert [(image.index, image.data) for image in result.images] == [(1, b"final")]
+    assert [(image.index, image.data) for image in result.images] == [(1, PNG)]
 
 
 @pytest.mark.parametrize("subset", [4, 72])
@@ -766,7 +798,7 @@ async def test_google_image_usage_keeps_only_compatible_gateway_subsets(subset: 
     respx.post(GOOGLE_GENERATE_URL).respond(
         200,
         json=_google_answer(
-            _inline_image(b"final"),
+            _inline_image(PNG),
             usageMetadata={"promptTokenCount": 12, "candidatesTokenCount": 4},
             usage={
                 "input_tokens": 96,

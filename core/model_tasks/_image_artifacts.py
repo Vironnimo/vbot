@@ -76,12 +76,10 @@ def _artifact(image: GeneratedImage, file_path: Path) -> ImageArtifact:
 
 
 def _extension_for_media_type(media_type: str) -> str:
-    """Keep the image generation suffix set and its PNG fallback."""
+    """Use the same canonical raster suffixes as Attachments."""
     mime = media_type.split(";", 1)[0].lower().strip()
     if mime == "image/jpg":
         return "jpg"
     if mime == "image/svg+xml":
         return "svg"
-    if mime in {"image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"}:
-        return canonical_extension_for_media_type(mime).removeprefix(".")
-    return "png"
+    return canonical_extension_for_media_type(mime).removeprefix(".")

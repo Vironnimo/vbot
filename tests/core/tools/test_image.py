@@ -37,6 +37,7 @@ from core.utils.errors import ProviderError
 from core.utils.paths import model_path
 from tests.core.model_tasks.image_providers_test_support import (
     OPENROUTER_IMAGES_URL,
+    WEBP,
     _openai_image_client,
     _openrouter_image_client,
 )
@@ -243,7 +244,7 @@ async def test_saved_image_survives_an_interrupted_carrier(
 @pytest.mark.parametrize("wire", ["openai", "openrouter"])
 @pytest.mark.parametrize(
     ("failed_index", "failure_kind"),
-    [(None, ""), (0, "invalid"), (1, "invalid"), (0, "missing"), (1, "url")],
+    [(None, ""), (0, "invalid"), (1, "invalid"), (0, "missing"), (1, "url"), (1, "document")],
 )
 async def test_provider_batch_preserves_files_failures_and_each_images_metadata(
     tmp_path: Path,
@@ -259,7 +260,7 @@ async def test_provider_batch_preserves_files_failures_and_each_images_metadata(
             "revised_prompt": "a red horse",
         },
         {
-            "b64_json": base64.b64encode(b"blue-image").decode(),
+            "b64_json": base64.b64encode(WEBP).decode(),
             "media_type": "image/webp",
             "revised_prompt": "a blue horse",
         },
@@ -267,6 +268,9 @@ async def test_provider_batch_preserves_files_failures_and_each_images_metadata(
     if failed_index is not None:
         if failure_kind == "invalid":
             payload[failed_index]["b64_json"] = "not base64!"
+        elif failure_kind == "document":
+            payload[failed_index]["b64_json"] = base64.b64encode(b"%PDF-1.7").decode()
+            payload[failed_index]["media_type"] = "application/pdf"
         else:
             payload[failed_index].pop("b64_json")
             if failure_kind == "url":
@@ -298,7 +302,7 @@ async def test_provider_batch_preserves_files_failures_and_each_images_metadata(
     for saved, index in zip(data["images"], expected, strict=True):
         assert saved["revised_prompt"] == payload[index]["revised_prompt"]
         assert saved["media_type"] == payload[index]["media_type"]
-        assert Path(saved["path"]).read_bytes() == (b"<svg/>", b"blue-image")[index]
+        assert Path(saved["path"]).read_bytes() == (b"<svg/>", WEBP)[index]
         assert Path(saved["path"]).suffix == (".svg", ".webp")[index]
     if failed_index is None:
         assert "failures" not in data

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import io
 from collections.abc import Mapping
 from typing import Any
 
+from core.attachments import sniff_media_type
 from core.model_tasks.image_types import (
     GeneratedImage,
     ImageGenerationFailure,
@@ -70,11 +72,19 @@ def _decode_image_entries(
                 ImageGenerationFailure(index, "The returned image data could not be decoded.")
             )
             continue
-        media_type = entry.get("media_type") or entry.get("mime_type")
-        if not isinstance(media_type, str) or not media_type.strip():
-            media_type = _media_type_from_output_format(
-                entry.get("output_format") or requested_output_format
-            )
+        media_type = sniff_media_type(decoded, "image")
+        if not media_type.startswith("image/"):
+            declared = entry.get("media_type") or entry.get("mime_type")
+            if isinstance(declared, str) and declared.strip():
+                svg = declared.partition(";")[0].strip().lower() == "image/svg+xml"
+            else:
+                svg = (entry.get("output_format") or requested_output_format) == "svg"
+            if not svg or not _has_svg_root(decoded):
+                failures.append(
+                    ImageGenerationFailure(index, "The returned data was not a recognizable image.")
+                )
+                continue
+            media_type = "image/svg+xml"
         revised = entry.get("revised_prompt")
         images.append(
             GeneratedImage(
@@ -89,12 +99,15 @@ def _decode_image_entries(
     return tuple(images), tuple(failures)
 
 
-def _media_type_from_output_format(requested_output_format: Any) -> str:
-    if requested_output_format == "svg":
-        return "image/svg+xml"
-    if isinstance(requested_output_format, str) and requested_output_format:
-        return "image/" + requested_output_format
-    return "image/png"
+def _has_svg_root(data: bytes) -> bool:
+    """Attachments treats SVG as text. Only accept a declared SVG with an SVG root."""
+    from xml.etree import ElementTree
+
+    try:
+        _, root = next(ElementTree.iterparse(io.BytesIO(data), events=("start",)))
+    except ElementTree.ParseError, LookupError, ValueError, StopIteration:
+        return False
+    return root.tag in ("svg", "{http://www.w3.org/2000/svg}svg")
 
 
 def _carrier_reply(texts: list[str]) -> str | None:
