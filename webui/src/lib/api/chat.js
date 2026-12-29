@@ -439,7 +439,11 @@ export function setSessionAgentOverrides(
   agentOverrides,
   options = {},
 ) {
-  const { remember = false, ...transportOptions } = options;
+  const {
+    remember = false,
+    expectedGenerationId,
+    ...transportOptions
+  } = options;
   requireNonEmptyString(
     agentId,
     'Agent id must be a non-empty string',
@@ -462,6 +466,9 @@ export function setSessionAgentOverrides(
       session_id: sessionId,
       agent_overrides: agentOverrides,
       ...(remember ? { remember: true } : {}),
+      ...(expectedGenerationId
+        ? { expected_generation_id: expectedGenerationId }
+        : {}),
     },
     transportOptions,
   );

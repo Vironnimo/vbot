@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiClientError } from '../../lib/apiErrors.js';
 import { t } from '../../lib/i18n.js';
+import { loadHistory } from '../../lib/chatState.js';
 
 import {
   agentPill,
@@ -1339,6 +1340,37 @@ describe('ChatView Session settings', () => {
         ).toContain('save-failure-sentinel');
       },
     );
+
+    it('retires a failed Model save before the replacement Session sends', async () => {
+      const write = Promise.withResolvers();
+      const base = settingsRpcMock({
+        streamHandler: () => runningRun('replacement-run'),
+      });
+      rpcMock.mockImplementation((method, params) =>
+        method === 'session.set_agent_overrides'
+          ? write.promise
+          : base(method, params),
+      );
+      await chat.mountChat();
+      const session = testChatStateRefs[0].sessions['alpha::session-1'];
+      session.historyGeneration = 'original';
+      await choose('Model', R1);
+      expect(rpcCalls('session.set_agent_overrides')).toMatchObject([
+        { remember: true, expected_generation_id: 'original' },
+      ]);
+      loadHistory(session, [], { generation: 'replacement', items: [] });
+      flushSync();
+      write.reject(new Error('old-setting-error'));
+      await settle();
+      expect(session.actionError).toBe('');
+      expect(pickerText('Model')).not.toBe(R1);
+      sendComposerMessage('Use the new Session');
+      await waitForCondition(() => rpcCalls('chat.stream').length === 1);
+      expect(rpcCalls('session.set_agent_overrides')).toHaveLength(1);
+      expect(rpcCalls('chat.stream')[0].expected_generation_id).toBe(
+        'replacement',
+      );
+    });
 
     it.each([
       ['chat.edit', 'ready'],

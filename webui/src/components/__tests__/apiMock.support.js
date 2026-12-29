@@ -366,6 +366,9 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
         session_id: sessionId,
         agent_overrides: agentOverrides,
         ...(options.remember ? { remember: true } : {}),
+        ...(options.expectedGenerationId
+          ? { expected_generation_id: options.expectedGenerationId }
+          : {}),
       }),
     setSessionFastMode: (agentId, sessionId, enabled) =>
       call('session.set_fast_mode', {

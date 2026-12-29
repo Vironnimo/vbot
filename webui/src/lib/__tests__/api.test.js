@@ -540,6 +540,23 @@ describe('RPC wrappers', () => {
       },
     ],
     [
+      'session.set_agent_overrides',
+      (o) =>
+        api.setSessionAgentOverrides(
+          'agent-1',
+          'session-1',
+          { model: 'model-1' },
+          { ...o, remember: true, expectedGenerationId: 'original' },
+        ),
+      {
+        agent_id: 'agent-1',
+        session_id: 'session-1',
+        agent_overrides: { model: 'model-1' },
+        remember: true,
+        expected_generation_id: 'original',
+      },
+    ],
+    [
       'chat.queue_remove',
       (o) => api.removeFromQueue('agent-1', 'session-1', 'queue-1', o),
       { agent_id: 'agent-1', session_id: 'session-1', item_id: 'queue-1' },
