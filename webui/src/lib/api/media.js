@@ -128,7 +128,11 @@ export async function installSkillArchive(file, params = {}, options = {}) {
       isNonEmptyString(payload?.detail)
         ? payload.detail
         : `Skill upload failed with HTTP ${response.status}`,
-      { method, status: response.status },
+      {
+        method,
+        status: response.status,
+        details: isPlainObject(payload) ? payload : null,
+      },
     );
   }
   if (!isPlainObject(payload) || !isNonEmptyString(payload.operation)) {

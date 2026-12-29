@@ -55,6 +55,7 @@ _PASS_FIELDS = frozenset(
         "created",
         "changed",
         "merged",
+        "counted_by_package",
         "error",
     }
 )
@@ -147,6 +148,7 @@ class LibrarianPass:
     changed: int = 0
     merged: int = 0
     error: str | None = None
+    counted_by_package: bool = True
     _unknown: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
@@ -171,7 +173,10 @@ class LibrarianPass:
 
     def to_document(self) -> dict[str, Any]:
         """Persist future fields with this pass without exposing them in status."""
-        return {**self._unknown, **self.to_dict()}
+        data = {**self._unknown, **self.to_dict()}
+        if self.run_id is not None:
+            data["counted_by_package"] = self.counted_by_package
+        return data
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> LibrarianPass:
@@ -190,6 +195,7 @@ class LibrarianPass:
             changed=int(data.get("changed", 0)),
             merged=int(data.get("merged", 0)),
             error=data.get("error"),
+            counted_by_package=data.get("counted_by_package", False),
             _unknown={key: value for key, value in data.items() if key not in _PASS_FIELDS},
         )
 
@@ -295,6 +301,8 @@ def _validate_pass(diagnostics: list[JsonDiagnostic], path: str, record: Any) ->
             f"{path}.consolidation",
             f"must be one of: {', '.join(sorted(_CONSOLIDATION_OUTCOMES))}",
         )
+    if "counted_by_package" in record and not isinstance(record["counted_by_package"], bool):
+        add_error(diagnostics, f"{path}.counted_by_package", "must be a boolean")
     for key in _COUNT_FIELDS:
         value = record.get(key, 0)
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:

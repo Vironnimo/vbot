@@ -180,11 +180,27 @@ const skillChangeName = (change) => {
   return owner ? `${name} (${owner})` : name;
 };
 
-// One line per change the review made, in the server's order: what happened,
-// where (a Memory scope or a Skill name), and the entry text or the files.
+// A single Skill can have both writes and removals in the same review.
+const changeRows = (change) => {
+  if (change.store !== 'skill' || !change.removed_files?.length)
+    return [change];
+  const removed = new Set(stringList(change.removed_files));
+  const written = stringList(change.files).filter((path) => !removed.has(path));
+  if (!removed.size || !written.length) return [change];
+  return [
+    {
+      ...change,
+      kind: written.includes('SKILL.md') ? change.kind : 'file_written',
+      files: written,
+    },
+    { ...change, kind: 'file_removed', files: [...removed] },
+  ];
+};
+
 export const reflectionChangeItems = (changes) =>
   (Array.isArray(changes) ? changes : [])
     .filter((change) => isPlainObject(change))
+    .flatMap(changeRows)
     .map((change, index) => {
       const memory = change.store === 'memory';
       const absorbedInto =

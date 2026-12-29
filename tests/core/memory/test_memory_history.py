@@ -880,6 +880,26 @@ def test_later_numbers_do_not_mask_a_missing_revision_in_an_irregular_history(
     assert service.entries_at(workspace, "coder", target) == expected
 
 
+def test_append_after_torn_tail_requires_fresh_evidence_for_the_other_scope(
+    service: MemoryService, workspace: Path, agents_root: Path
+) -> None:
+    service.add_entry(workspace, "agent", "A", writer=_TOOL)
+    service.add_entry(workspace, "user", "B", writer=_TOOL)
+    service.add_entry(workspace, "agent", "C", writer=_TOOL)
+    path = agents_root / "coder" / "memory-history.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    for row, number in zip(rows, (5, 1, 2), strict=True):
+        row["id"] = number
+    path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in rows) + b"{")
+
+    service.add_entry(workspace, "user", "D", writer=_TOOL)
+    with pytest.raises(MemoryError, match="revision 6.*agent"):
+        service.entries_at(workspace, "coder", 6)
+    current = {"agent": ["A", "C"], "user": ["B", "D"]}
+    assert service.entries_at(workspace, "coder") == current
+    assert service.entries_at(workspace, "coder", 7) == current
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_sync_confirms_unchanged_scope_once_after_gap(
     service: MemoryService, workspace: Path, agents_root: Path, existing: bool

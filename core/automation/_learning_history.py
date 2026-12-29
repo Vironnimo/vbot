@@ -38,12 +38,13 @@ class LearningChange:
     ``added``, ``replaced`` or ``removed``, ``scope`` names the Memory and
     ``text`` holds the entry's (new) text, cut to :data:`PREVIEW_CHARACTERS`.
     An entry the Run added and removed again, or changed back, is no change. A
-    Skill change sums up what
-    the Run did to one Skill: ``kind`` is ``created``, ``changed`` (its
-    ``SKILL.md``), ``archived`` (``absorbed_into`` names the Skill that took
-    over its instructions, ``followed`` the planned reference moves),
+    Skill change sums up what the Run did to one package: ``kind`` is
+    ``created``, ``changed`` (its ``SKILL.md`` or both written and removed files),
+    ``archived`` (``absorbed_into`` names the Skill that took over its
+    instructions, ``followed`` the planned reference moves),
     ``file_written`` or ``file_removed``; ``files`` lists the changed package
-    files. ``revisions`` are the history revisions behind the change; ``undone``
+    files. ``removed_files`` names those last deleted by the Run.
+    ``revisions`` are the history revisions behind the change; ``undone``
     says they were taken back. Undoing a merge restores the Skill but moves
     nothing in ``followed`` back.
     """
@@ -56,6 +57,7 @@ class LearningChange:
     text: str | None = None
     skill: str | None = None
     files: tuple[str, ...] = ()
+    removed_files: tuple[str, ...] = ()
     absorbed_into: str | None = None
     followed: tuple[SkillReference, ...] = ()
     project_id: str | None = None
@@ -76,6 +78,8 @@ class LearningChange:
         else:
             data["skill"] = self.skill
             data["files"] = list(self.files)
+            if self.removed_files:
+                data["removed_files"] = list(self.removed_files)
             if self.skill_owner_id is not None:
                 data["skill_owner_id"] = self.skill_owner_id
             if self.absorbed_into is not None:
@@ -221,18 +225,17 @@ class _Histories:
                         )
                     )
         for owner_id, (_, history) in self.skills.items():
-            skill_runs = _by_requested_run(history, wanted)
+            skill_runs = _skill_revisions(history, wanted)
             if not skill_runs:
                 continue
             undone = undone_revision_ids(history)
-            for run_id, writes in skill_runs.items():
-                for skill, skill_edits in _skill_revisions(writes, run_id).items():
-                    changes[run_id].append(
-                        replace(
-                            _skill_change(skill, skill_edits, undone),
-                            skill_owner_id=owner_id if owner_id != agent_id else None,
-                        )
+            for (run_id, _), writes in skill_runs.items():
+                changes[run_id].append(
+                    replace(
+                        _skill_change(writes, undone),
+                        skill_owner_id=owner_id if owner_id != agent_id else None,
                     )
+                )
         return {
             run_id: RunLearningChanges(agent_id, run_id, tuple(entries))
             for run_id, entries in changes.items()
@@ -335,23 +338,37 @@ def reflection_skill_version(writes: Iterable[tuple[str, SkillRevision]]) -> str
     return hashlib.sha256(json.dumps(identities).encode()).hexdigest()
 
 
-def _by_requested_run[T: _Revision](history: Sequence[T], wanted: set[str]) -> dict[str, list[T]]:
-    by_run: dict[str, list[T]] = {}
-    for revision in history:
-        run_id = revision.run_id
-        if run_id is not None and run_id in wanted:
-            by_run.setdefault(run_id, []).append(revision)
-    return by_run
+def skill_lineages(
+    revisions: Sequence[SkillRevision],
+) -> tuple[dict[int, int], dict[str, int]]:
+    """Keep package identity across restores, even if a folder was reused in between."""
+    live: dict[str, int] = {}
+    archives: dict[str, int] = {}
+    lineage: dict[int, int] = {}
+    for row in revisions:
+        folder = row.package_name
+        if row.kind in ("create", "baseline"):
+            live[folder] = row.id
+        elif row.live is True:
+            live[folder] = archives.get(row.archive_id or "", row.id)
+        lineage[row.id] = live.setdefault(folder, row.id)
+        if row.live is False:
+            if row.archive_id:
+                archives[row.archive_id] = lineage[row.id]
+            del live[folder]
+    return lineage, live
 
 
 def _skill_revisions(
-    history: Sequence[SkillRevision], run_id: str
-) -> dict[str, list[SkillRevision]]:
-    by_skill: dict[str, list[SkillRevision]] = {}
+    history: Sequence[SkillRevision], wanted: set[str]
+) -> dict[tuple[str, int], list[SkillRevision]]:
+    by_package: dict[tuple[str, int], list[SkillRevision]] = {}
+    lineage, _ = skill_lineages(history)
     for revision in history:
-        if revision.run_id == run_id and revision.kind != "revert":
-            by_skill.setdefault(revision.skill, []).append(revision)
-    return by_skill
+        run_id = revision.run_id
+        if run_id is not None and run_id in wanted and revision.kind != "revert":
+            by_package.setdefault((run_id, lineage[revision.id]), []).append(revision)
+    return by_package
 
 
 @dataclass(frozen=True)
@@ -414,10 +431,10 @@ def _lineage(
     return lineage
 
 
-def _skill_change(
-    skill: str, revisions: Sequence[SkillRevision], undone: set[int]
-) -> LearningChange:
-    files = tuple(dict.fromkeys(record.path for revision in revisions for record in revision.files))
+def _skill_change(revisions: Sequence[SkillRevision], undone: set[int]) -> LearningChange:
+    final = {record.path: record.change for revision in revisions for record in revision.files}
+    files = tuple(final)
+    removed = tuple(path for path, action in final.items() if action == "deleted")
     last = revisions[-1]
     absorbed_into = None
     followed: tuple[SkillReference, ...] = ()
@@ -426,11 +443,12 @@ def _skill_change(
         absorbed_into = last.absorbed_into
         followed = last.followed
         files = ()
+        removed = ()
     elif any(revision.kind == "create" for revision in revisions):
         kind = "created"
-    elif _SKILL_DOCUMENT in files:
+    elif _SKILL_DOCUMENT in files or 0 < len(removed) < len(files):
         kind = "changed"
-    elif any(record.change != "deleted" for revision in revisions for record in revision.files):
+    elif not removed:
         kind = "file_written"
     else:
         kind = "file_removed"
@@ -439,8 +457,9 @@ def _skill_change(
         kind=kind,
         revisions=tuple(revision.id for revision in revisions),
         undone=all(revision.id in undone for revision in revisions),
-        skill=skill,
+        skill=last.skill,
         files=files,
+        removed_files=removed,
         absorbed_into=absorbed_into,
         followed=followed,
     )

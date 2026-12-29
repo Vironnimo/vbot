@@ -663,6 +663,51 @@ async def test_consolidation_runs_the_brief_only_over_changed_candidates(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("create_in_run", [False, True])
+async def test_pass_counts_follow_the_package_across_a_rename(
+    harness: _Harness, create_in_run: bool
+) -> None:
+    harness.now = datetime.now(UTC)
+    home = harness.home("main")
+    for name in ("alpha", "beta"):
+        harness.authoring.create(home, name, _document(name), writer=_AGENT)
+    if not create_in_run:
+        harness.authoring.create(home, "first", _document("first"), writer=_AGENT)
+
+    def rename(started: dict[str, Any], run_id: str) -> None:
+        writer = SkillWriter(actor="librarian", session_id=started["session_id"], run_id=run_id)
+        if create_in_run:
+            harness.authoring.create(home, "first", _document("first"), writer=writer)
+        path = "references/notes.md"
+        harness.authoring.write_file(home, "first", path, "Before", writer=writer)
+        (home / "first" / "SKILL.md").write_text(_document("renamed"), encoding="utf-8")
+        harness.authoring.write_file(home, "renamed", path, "After", writer=writer)
+
+    harness.on_run = rename
+    status = await harness.run_pass()
+    document = harness.state()
+    saved = document["last_pass"]
+    expected = (1, 0, 0) if create_in_run else (0, 1, 0)
+    for row in (saved, status["last_pass"], (await harness.service.overview())["passes"][0]):
+        assert (row["created"], row["changed"], row["merged"]) == expected
+        assert "history_incomplete" not in row
+
+    # A lost contribution can look just like an old double-count. Only a
+    # record that counted names can be corrected from the two names here.
+    saved["changed"] += 1
+    harness.write_state("main", document)
+    assert (await harness.service.status("main"))["last_pass"]["history_incomplete"]
+    del saved["counted_by_package"]
+    harness.write_state("main", document)
+    for row in (
+        (await harness.service.status("main"))["last_pass"],
+        (await harness.service.overview())["passes"][0],
+    ):
+        assert (row["created"], row["changed"], row["merged"]) == expected
+        assert "history_incomplete" not in row
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("conflicting_edit", [False, True])
 @pytest.mark.parametrize("actor", ["rpc", "extension"])
 async def test_pass_undo_keeps_aging_and_all_skill_owners_together(

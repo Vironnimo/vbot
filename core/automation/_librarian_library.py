@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from core.automation._learning_history import skill_lineages
 from core.prompts.briefs import LibrarianCandidate
 from core.runs import RunKind
 from core.skills import (
@@ -208,20 +209,24 @@ def _by_run(revision: SkillRevision, run_id: str | None) -> bool:
 
 
 def _counts_by_run(
-    homes: Mapping[str, Sequence[SkillRevision]], wanted: set[str]
+    homes: Mapping[str, Sequence[SkillRevision]], wanted: set[str], *, by_name: bool = False
 ) -> dict[str, tuple[int, int, int]]:
     """Count distinct Skills each consolidation Run created, changed and merged away."""
-    written: dict[str, list[tuple[str, SkillRevision]]] = {run_id: [] for run_id in wanted}
+    written: dict[str, list[tuple[tuple[str, int | str], SkillRevision]]] = {
+        run_id: [] for run_id in wanted
+    }
     for owner, revisions in homes.items():
+        lineage = {} if by_name else skill_lineages(revisions)[0]
         for revision in revisions:
             run_id = revision.run_id
             if run_id is not None and run_id in written and _by_run(revision, run_id):
-                written[run_id].append((owner, revision))
+                key = owner, revision.skill if by_name else lineage[revision.id]
+                written[run_id].append((key, revision))
     counts = {}
     for run_id, entries in written.items():
-        created = {(owner, rev.skill) for owner, rev in entries if rev.kind == "create"}
-        merged = {(owner, rev.skill) for owner, rev in entries if rev.reason == "absorbed"}
-        changed = {(owner, rev.skill) for owner, rev in entries} - created - merged
+        created = {key for key, rev in entries if rev.kind == "create"}
+        merged = {key for key, rev in entries if rev.reason == "absorbed"}
+        changed = {key for key, rev in entries} - created - merged
         counts[run_id] = (len(created), len(changed), len(merged))
     return counts
 

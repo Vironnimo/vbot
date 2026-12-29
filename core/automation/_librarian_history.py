@@ -68,6 +68,7 @@ def _verified_pass_counts(
     }
     wanted = {record.run_id for _, record in passes if record.run_id is not None}
     counts = _counts_by_run(history, wanted) if wanted and not incomplete else {}
+    name_counts = None
     for owner, record in passes:
         archived = set(record.archived_revisions)
         if len(archived) != record.archived or any((owner, rev) not in aging for rev in archived):
@@ -76,11 +77,20 @@ def _verified_pass_counts(
         saved = record.created, record.changed, record.merged
         recovered = counts.get(record.run_id) if record.run_id is not None else saved
         # A missing owner or a log cut at a line boundary leaves no parse error.
-        # Counts can grow when we recover old shared writes, never shrink.
-        if recovered is None or any(now < old for now, old in zip(recovered, saved, strict=True)):
-            yield None
-        else:
-            yield recovered
+        # Only correct an overcount if grouping the same evidence by the old
+        # display names reproduces every saved count. New passes never shrink.
+        if recovered is not None and any(
+            now < old for now, old in zip(recovered, saved, strict=True)
+        ):
+            if record.counted_by_package or record.run_id is None:
+                yield None
+                continue
+            if name_counts is None:
+                name_counts = _counts_by_run(history, wanted, by_name=True)
+            if name_counts[record.run_id] != saved:
+                yield None
+                continue
+        yield recovered
 
 
 @dataclass
