@@ -52,12 +52,14 @@ _CHAT_NOTIFICATION_POLICY_SQL = (
 )
 
 
-# Counters use the source's policy; local read state remains independent.
+# Local read state covers every source. The Session row filters those results
+# by Session policy, while Schedule results have their own badge outside Chat.
+_LOCAL_UNREAD_WHERE = "n.session_key = s.session_key AND n.eligible = 1 AND n.is_read = 0"
+_ERROR_STATUS_SQL = "r.status IN ('failed', 'interrupted')"
 _CHAT_NOTIFICATION_WHERE = f"""
-    n.session_key = s.session_key AND n.schedule_id IS NULL
-    AND n.eligible = 1 AND n.is_read = 0 AND {_NON_EPHEMERAL_SESSION_SQL}
+    {_LOCAL_UNREAD_WHERE} AND n.schedule_id IS NULL AND {_NON_EPHEMERAL_SESSION_SQL}
     AND (s.notification_policy = 'all' OR
-         (s.notification_policy = 'errors' AND r.status IN ('failed', 'interrupted')))
+         (s.notification_policy = 'errors' AND {_ERROR_STATUS_SQL}))
 """
 _HAS_CHAT_RESULTS = """EXISTS (
     SELECT 1 FROM run_notifications AS n INDEXED BY run_notifications_session_chat_eligible
@@ -126,8 +128,13 @@ _COMPLETION_ACTIVITY_JOIN = f"""
       WHERE {_CHAT_NOTIFICATION_WHERE} ORDER BY n.run_key DESC LIMIT 1)
     LEFT JOIN runs AS unread ON unread.run_key = (
       SELECT n.run_key FROM run_notifications AS n
-      WHERE n.session_key = s.session_key AND n.eligible = 1 AND n.is_read = 0
-      ORDER BY n.run_key DESC LIMIT 1)
+      WHERE {_LOCAL_UNREAD_WHERE} ORDER BY n.run_key DESC LIMIT 1)
+    LEFT JOIN runs AS marker ON marker.run_key = CASE s.notification_policy
+      WHEN 'all' THEN unread.run_key
+      WHEN 'errors' THEN (
+        SELECT n.run_key FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key
+        WHERE {_LOCAL_UNREAD_WHERE} AND {_ERROR_STATUS_SQL} ORDER BY n.run_key DESC LIMIT 1)
+    END
 """
 _COMPLETION_ACTIVITY_COLUMNS = f"""
     latest.run_id AS latest_completion_run_id,
@@ -135,16 +142,20 @@ _COMPLETION_ACTIVITY_COLUMNS = f"""
     notification.completed_at AS notification_run_at,
     unread.run_id AS local_unread_run_id, unread.status AS local_unread_run_status,
     unread.completed_at AS local_unread_run_at,
+    marker.status AS marker_status, marker.completed_at AS marker_completed_at,
     s.notification_policy,
     {_PERSONAL_CHAT_SQL} AS is_personal_chat,
     {_HAS_CHAT_RESULTS} AS has_chat_results,
     {_HAS_SCHEDULE_RUNS} AS has_schedule_runs,
     s.generation_id AS notification_generation_id,
     s.state_revision AS notification_revision,
-    (SELECT COUNT(*) FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key
+    -- Follow-up Runs in one work span share one Chat result. A Run without
+    -- a recorded span stands alone. Read acknowledgements remain per Run.
+    (SELECT COUNT(DISTINCT COALESCE(
+        NULLIF(json_extract(r.timing_extra_json, '$.work_started_at'), ''), n.run_key))
+     FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key
      WHERE {_CHAT_NOTIFICATION_WHERE}) AS notification_count,
-    (SELECT COUNT(*) FROM run_notifications AS n
-     WHERE n.session_key = s.session_key AND n.eligible = 1 AND n.is_read = 0) AS local_unread_count
+    (SELECT COUNT(*) FROM run_notifications AS n WHERE {_LOCAL_UNREAD_WHERE}) AS local_unread_count
 """
 
 

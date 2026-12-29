@@ -32,7 +32,7 @@ async def test_notification_policy_filters_attention_without_marking_results_rea
 ):
     session = manager.create("coder")
     manager.notifications.set_policy(session.address, policy)
-    for index, status in enumerate(("completed", "failed")):
+    for index, status in enumerate(("failed", "completed")):
         run = Run(
             run_id=f"result_{index}",
             agent_id="coder",
@@ -40,24 +40,69 @@ async def test_notification_policy_filters_attention_without_marking_results_rea
             run_kind=RunKind.SYSTEM,
         )
         await manager.start_run(run)
-        result = await manager.finish_run(
-            run, status, {"timing": _summary(run.id).timing}, completion_reason=None
-        )
+        timing = {**_summary(run.id).timing, "completed_at": f"2026-09-19T10:00:0{index + 1}Z"}
+        result = await manager.finish_run(run, status, {"timing": timing}, completion_reason=None)
         assert result["notification_allowed"] == (
             policy == "all" or policy == "errors" and status == "failed"
         )
     row = manager.summary(session.address)
     assert row["notification_count"] == expected
     assert row["local_unread_count"] == 2
+    assert row["unread_run_status"] == "completed"
+    # A later success must not hide an unread error or replace its tooltip.
+    marker = {
+        "all": {"status": "completed", "completed_at": "2026-09-19T10:00:02.000000Z"},
+        "errors": {"status": "failed", "completed_at": "2026-09-19T10:00:01.000000Z"},
+        "muted": None,
+    }[policy]
+    assert row["unread_marker"] == result["notification_activity"]["unread_marker"] == marker
+    read = manager.notifications.mark_read(session.address, ["result_0"])
+    assert (read["unread_marker"] is not None) == (policy == "all")
+    assert read["local_unread_count"] == 1
     # Changing the rule also filters already unread results; it never reads them.
     manager.notifications.set_policy(session.address, "all")
-    assert manager.summary(session.address)["notification_count"] == 2
-    manager.notifications.mark_read(session.address, ["result_1"])
-    assert manager.summary(session.address)["notification_count"] == 1
-    assert manager.summary(session.address)["unread_run_id"] == "result_0"
-    assert manager.summary(session.address)["has_unread_completion"] is True
-    manager.notifications.mark_read(session.address, ["result_0"])
-    assert manager.summary(session.address)["local_unread_count"] == 0
+    row = manager.summary(session.address)
+    assert row["notification_count"] == 1
+    assert row["unread_marker"]["status"] == "completed"
+    assert row["unread_run_id"] == "result_1"
+    assert row["has_unread_completion"] is True
+    read = manager.notifications.mark_read(session.address, ["result_1"])
+    assert read["local_unread_count"] == 0
+    assert read["unread_marker"] is None
+
+
+@pytest.mark.asyncio
+async def test_chat_counts_unread_work_spans_and_acknowledges_individual_runs(manager):
+    session = manager.create("coder")
+    for index in range(5):
+        run = Run(
+            run_id=f"run_{index}",
+            agent_id="coder",
+            session_id=session.id,
+            run_kind=RunKind.USER if index == 0 else RunKind.SYSTEM,
+        )
+        await manager.start_run(run)
+        start = f"2026-09-19T10:0{index}:00Z"
+        timing = {
+            "started_at": start,
+            "completed_at": f"2026-09-19T10:0{index}:01Z",
+            "duration_ms": 1000,
+            "work_started_at": "2026-09-19T10:00:00Z" if index < 4 else start,
+        }
+        result = await manager.finish_run(
+            run, "completed", {"timing": timing}, completion_reason=None
+        )
+        activity = result["notification_activity"]
+        assert activity["local_unread_count"] == index + 1
+        assert activity["notification_count"] == (1 if index < 4 else 2)
+
+    row = manager.list_completion_activity([(None, "coder")])[(None, "coder")][0]
+    assert row["notification_count"] == 2
+    assert row["notification_run_id"] == "run_4"
+    partial = manager.notifications.mark_read(session.address, through="run_2")
+    assert partial["notification_count"] == 2
+    remaining = manager.notifications.mark_read(session.address, through="run_3")
+    assert remaining["notification_count"] == remaining["local_unread_count"] == 1
 
 
 @pytest.mark.asyncio
@@ -184,6 +229,7 @@ async def test_schedule_history_and_read_state_follow_each_runs_source(manager):
         )
         assert result["schedule_id"] == "schedule_a"
         assert result["notification_allowed"] is True
+        assert result["notification_activity"]["unread_marker"] is None
     assert manager.summary(session.address)["notification_count"] == 0
     assert (
         manager.list_summaries_page(
@@ -1124,4 +1170,7 @@ async def test_schedule_recovery_preserves_source_and_delivery_eligibility(manag
     activity = manager.notifications.schedule_activity()["schedule_a"]
     assert activity["unread_count"] == int(reported)
     assert activity["unread_error_count"] == int(reported)
+    manager.notifications.set_policy(session.address, "errors")
+    marker = manager.summary(session.address)["unread_marker"]
+    assert (marker["status"] if marker else None) == ("interrupted" if reported else None)
     assert manager.notifications.schedule_runs("schedule_a")["runs"][0]["status"] == "interrupted"

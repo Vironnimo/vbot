@@ -460,6 +460,11 @@ describe('ChatView Agent activity', () => {
             ...run,
             sequence: 2,
             status: 'completed',
+            // Four unread Runs in one work span give the taskbar one result.
+            notification_activity: {
+              ...completionActivity(run.run_id),
+              local_unread_count: 4,
+            },
           }),
         );
         const sessionState = () =>

@@ -177,17 +177,29 @@ describe('SessionListDrawer list', () => {
     expect(buttonByText(t('common.refresh'))).toBeNull();
   });
 
-  it('identifies an unread Session unless it is already displayed', async () => {
+  it('marks only unread Sessions allowed by their policy and not already displayed', async () => {
     const unread = (id) =>
       session(id, {
         local_unread_count: 1,
-        unread_run_status: 'completed',
-        unread_run_at: '2026-07-20T10:00:00+00:00',
+        unread_marker: {
+          status: 'completed',
+          completed_at: '2026-07-20T10:00:00+00:00',
+        },
       });
     api.listSessions.mockResolvedValue({
       sessions: [
         unread('session-1'),
         unread('session-2'),
+        {
+          ...unread('muted'),
+          notification_policy: 'muted',
+          unread_marker: null,
+        },
+        {
+          ...unread('success'),
+          notification_policy: 'errors',
+          unread_marker: null,
+        },
         { ...unread('session-1'), agent_address: 'alpha@work', title: 'Team' },
       ],
     });
@@ -200,6 +212,11 @@ describe('SessionListDrawer list', () => {
       () => document.querySelector('.session-row__unread') !== null,
     );
     expect(document.querySelectorAll('.session-row__unread')).toHaveLength(2);
+    for (const name of ['muted', 'success']) {
+      expect(
+        sessionRowButton(name).querySelector('.session-row__unread'),
+      ).toBeNull();
+    }
     expect(
       sessionRowButton('Team').querySelector('.session-row__unread'),
     ).not.toBeNull();
@@ -256,10 +273,10 @@ describe('SessionListDrawer list', () => {
         agent_address: 'alpha',
         session_id: 'session-1',
         notification_revision: 1,
-        local_unread_count: 1,
-        latest_completion_run_id: 'run-one',
-        unread_run_status: 'completed',
-        unread_run_at: '2026-08-31T12:03:00+00:00',
+        unread_marker: {
+          status: 'completed',
+          completed_at: '2026-08-31T12:03:00+00:00',
+        },
       },
     ];
     props.sessionActivity = sessionActivityFromSnapshot([
@@ -291,6 +308,15 @@ describe('SessionListDrawer list', () => {
     flushSync();
     expect(marker()).toBeNull();
     expect(document.querySelector('.session-row__unread')).not.toBeNull();
+    props.liveActivity = [
+      {
+        ...props.liveActivity[0],
+        notification_revision: 2,
+        unread_marker: null,
+      },
+    ];
+    flushSync();
+    expect(document.querySelector('.session-row__unread')).toBeNull();
     expect(api.listSessions).toHaveBeenCalledTimes(1);
   });
 

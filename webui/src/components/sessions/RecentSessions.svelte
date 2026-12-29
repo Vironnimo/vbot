@@ -130,7 +130,7 @@
                 aria-label={sessionActivityLabel(session)}
                 use:tooltip={() => sessionActivityDetails(session)}
               ></span>
-            {:else if session.local_unread_count > 0 && !shown}
+            {:else if session.unread_marker && !shown}
               <span
                 class="tab-indicator tab-indicator--unread"
                 role="img"

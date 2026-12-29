@@ -127,7 +127,7 @@
                 aria-hidden="true"
               ></span>
             </span>
-          {:else if session.local_unread_count > 0 && !selected}
+          {:else if session.unread_marker && !selected}
             <span
               class="session-row__status session-row__unread"
               aria-label={t('sessions.unreadCompletion')}

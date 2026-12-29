@@ -230,14 +230,7 @@ export function overlayLiveSessionActivity(
       (activity.notification_generation_id ?? '') ===
         session.notification_generation_id &&
       activity.notification_revision >= session.notification_revision
-        ? {
-            local_unread_count: activity.local_unread_count,
-            latest_completion_run_id: asOptionalText(
-              activity.latest_completion_run_id,
-            ),
-            unread_run_status: asOptionalText(activity.unread_run_status),
-            unread_run_at: asOptionalText(activity.unread_run_at),
-          }
+        ? { unread_marker: activity.unread_marker ?? null }
         : null;
     const entry = sessionActivity?.[key];
     const work = sessionActivity
@@ -449,7 +442,7 @@ function normalizeSession(session) {
     created_at: asOptionalText(session?.created_at),
     last_active_at: asOptionalText(session?.last_active_at),
     pinned_at: asOptionalText(session?.pinned_at),
-    local_unread_count: session?.local_unread_count ?? 0,
+    unread_marker: session?.unread_marker ?? null,
     notification_generation_id: session?.notification_generation_id ?? '',
     notification_revision: session?.notification_revision ?? -1,
     ...rowActivity(
@@ -459,9 +452,6 @@ function normalizeSession(session) {
     ),
     is_personal_chat: session?.is_personal_chat,
     selection_only: session?.selection_only === true,
-    latest_completion_run_id: asOptionalText(session?.latest_completion_run_id),
-    unread_run_status: asOptionalText(session?.unread_run_status),
-    unread_run_at: asOptionalText(session?.unread_run_at),
     source_channel_id: asOptionalText(session?.source_channel_id),
     platform,
     platform_conv_id: platformConvId,

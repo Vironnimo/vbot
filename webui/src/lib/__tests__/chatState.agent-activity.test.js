@@ -303,8 +303,10 @@ describe('completion activity', () => {
               notification_count: 1,
               local_unread_count: 1,
               latest_completion_run_id: 'run-one',
-              unread_run_status: 'completed',
-              unread_run_at: '2026-07-20T10:00:00+00:00',
+              unread_marker: {
+                status: 'completed',
+                completed_at: '2026-07-20T10:00:00+00:00',
+              },
             },
           ],
         },
@@ -324,7 +326,7 @@ describe('completion activity', () => {
     expect(ensureSessionState(chatState, 'alpha', 'session-one')).toMatchObject(
       {
         notificationCount: 1,
-        unreadRunStatus: 'completed',
+        unreadMarker: { status: 'completed' },
       },
     );
   });
@@ -342,8 +344,10 @@ describe('completion activity', () => {
               notification_count: 1,
               local_unread_count: 1,
               latest_completion_run_id: 'project-run',
-              unread_run_status: 'failed',
-              unread_run_at: '2026-07-20T11:00:00+00:00',
+              unread_marker: {
+                status: 'failed',
+                completed_at: '2026-07-20T11:00:00+00:00',
+              },
             },
           ],
         },
@@ -360,7 +364,7 @@ describe('completion activity', () => {
       ensureSessionState(chatState, 'builder@project-one', 'project-session'),
     ).toMatchObject({
       notificationCount: 1,
-      unreadRunStatus: 'failed',
+      unreadMarker: { status: 'failed' },
     });
     expect(chatState.sessions['builder::project-session']).toBeUndefined();
   });
@@ -377,8 +381,7 @@ describe('completion activity', () => {
       notification_revision: 2,
       notification_count: 0,
       local_unread_count: 0,
-      unread_run_status: null,
-      unread_run_at: null,
+      unread_marker: null,
     });
     const { chatState, controller } = setupController({
       operationOverrides: { markSessionRead, listSessionActivity },
@@ -435,8 +438,7 @@ describe('completion activity', () => {
       notification_revision: 2,
       notification_count: 0,
       local_unread_count: 0,
-      unread_run_status: null,
-      unread_run_at: null,
+      unread_marker: null,
     });
     const { chatState, controller } = setupController({
       operationOverrides: { listSessionActivity, markSessionRead },
@@ -458,8 +460,10 @@ describe('completion activity', () => {
               notification_count: 1,
               local_unread_count: 1,
               latest_completion_run_id: 'run-one',
-              unread_run_status: 'completed',
-              unread_run_at: '2026-07-20T10:00:00+00:00',
+              unread_marker: {
+                status: 'completed',
+                completed_at: '2026-07-20T10:00:00+00:00',
+              },
             },
           ],
         },
@@ -541,8 +545,7 @@ describe('scoped completion activity', () => {
     notification_revision: 1,
     notification_count: 1,
     local_unread_count: 1,
-    unread_run_status: 'completed',
-    unread_run_at: at,
+    unread_marker: { status: 'completed', completed_at: at },
     notification_run_at: at,
   });
 
@@ -690,7 +693,6 @@ describe('scoped completion activity', () => {
       const held = ensureSessionState(chatState, 'alpha', 'one');
       held.latestCompletionRunId = 'run-newer';
       held.notificationCount = 1;
-      held.unreadRunAt = '2026-07-20T12:00:00+00:00';
 
       controller.applySessionInvalidations([
         // App's feed no longer holds the terminal event: read Beta.

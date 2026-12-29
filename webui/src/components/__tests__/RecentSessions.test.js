@@ -76,6 +76,10 @@ describe('RecentSessions', () => {
           title: 'Older topic',
           last_active_at: '2026-12-05T10:00:00Z',
           local_unread_count: 1,
+          unread_marker: {
+            status: 'completed',
+            completed_at: '2026-12-05T10:00:00Z',
+          },
         },
         {
           id: 'b-1',
@@ -83,6 +87,10 @@ describe('RecentSessions', () => {
           title: 'Newer topic',
           last_active_at: '2026-12-06T10:00:00Z',
           local_unread_count: 1,
+          unread_marker: {
+            status: 'failed',
+            completed_at: '2026-12-06T10:00:00Z',
+          },
         },
       ],
     });
@@ -114,6 +122,18 @@ describe('RecentSessions', () => {
     flushSync();
     expect(rows()[1].hasAttribute('aria-current')).toBe(false);
     expect(rows()[1].querySelector('.tab-indicator--unread')).not.toBeNull();
+
+    props.source.liveActivity = [
+      {
+        agent_address: 'alpha',
+        session_id: 'a-1',
+        notification_revision: 2,
+        unread_marker: null,
+      },
+    ];
+    flushSync();
+    expect(rows()[1].querySelector('.tab-indicator--unread')).toBeNull();
+    expect(rows()[0].querySelector('.tab-indicator--unread')).not.toBeNull();
   });
 
   it('shows ten Sessions, pages through more and back, and reloads with the Session list', async () => {

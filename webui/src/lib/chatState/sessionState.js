@@ -362,8 +362,7 @@ export function ensureSessionState(state, agentId, sessionId) {
       notificationCount: 0,
       localUnreadCount: 0,
       latestCompletionRunId: '',
-      unreadRunStatus: '',
-      unreadRunAt: '',
+      unreadMarker: null,
       markReadPendingRunId: '',
       markReadFailedRunId: '',
       readThroughRunId: '',
@@ -444,8 +443,7 @@ export function applySessionCompletionActivity(
   sessionState.notificationPolicy = source.notification_policy;
   sessionState.localUnreadCount = source.local_unread_count;
   sessionState.latestCompletionRunId = source.latest_completion_run_id ?? '';
-  sessionState.unreadRunStatus = source.unread_run_status ?? '';
-  sessionState.unreadRunAt = source.unread_run_at ?? '';
+  sessionState.unreadMarker = source.unread_marker ?? null;
   return sessionState;
 }
 
@@ -491,10 +489,8 @@ export function newestUnreadSessionForAgent(state, agentId) {
   return unreadSessions[0] ?? null;
 }
 
-// Counts an Agent's idle Sessions holding an unread result (the Sessions
-// Agent navigation can land on) and the time of the newest one, in epoch
-// milliseconds (0 when unknown). The displayed Session is excluded, like in
-// agentActivityStatus, because its result is being read.
+// The server counts unread work spans per Session. Sum them across the
+// Agent's idle, undisplayed Sessions and keep the newest time for navigation.
 export function agentUnreadResults(state, agentId, displayedSessionKey = '') {
   const sessions = unreadResultSessions(state, agentId).filter(
     (sessionState) => sessionState.key !== displayedSessionKey,
@@ -567,8 +563,7 @@ export function clearSessionCompletionActivity(sessionState) {
   sessionState.localUnreadCount = 0;
   sessionState.notificationRunAt = '';
   sessionState.latestCompletionRunId = '';
-  sessionState.unreadRunStatus = '';
-  sessionState.unreadRunAt = '';
+  sessionState.unreadMarker = null;
 }
 
 export function resetSessionCompletionActivity(sessionState, generation = '') {
