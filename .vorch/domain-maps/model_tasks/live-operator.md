@@ -47,8 +47,37 @@ Reasons for the Tool-level texts of `core/tools/live.py` and the recovery instru
 
 | Text | Reason |
 |---|---|
+| `Work with the Agent in the current Session` | The relay needs to know that a call already has a Chat and can change that selection. |
+| `ask sends a task` | A user's answer or a question for the Agent can also be valid Chat input. |
+| `steer corrects work in progress.` | A correction sent as ordinary work could arrive too late. |
+| `queue adds a separate task` | An idle Agent can start the task at once, so Queue placement cannot schedule work for a future time. |
+| `status reads progress` | A progress check should read the Session without starting or steering work. |
+| `stop cancels current work` | An interruption of speech alone gives no authority to cancel a Run. |
+| `switch changes the Session` | The selected destination persists for later calls. |
+| `end_call hangs up` | Hanging up must not be confused with a request to cancel work. |
 | `For ask, steer or queue, send only the intended message in the user's words.` | Chat receives real user input. Side conversation, synthesized permissions and routing instructions have no place in it. |
-| `Nothing was sent. Switch to the intended Session first, then send the message without target.` | Selecting and sending together would act before the Model has seen the new target. |
+| `For switch, give the Agent name` | A spoken name or title selects a Chat. The caller can also return to the previous one without guessing its id. |
+| `Nothing was sent.` | The user needs to know whether a refused attempt left a pending message. |
+| `Switch to the intended Session first, then send the message without target.` | Selecting and sending together would act before the Model has seen the new target. |
+| `For ... put the message for the Agent in text.` | A missing message cannot be inferred from nearby speech or an earlier task. |
+| `Nothing changed.` | A failed switch leaves the previous Chat selected. |
+| `For switch, give only target` | A missing or mixed target cannot identify one safe selection. |
+| `Send any message after switching.` | Retrying the message alone before a switch would send it to the wrong Session. |
+| `Nothing was done.` | A rejected call must not be counted as a confirmed effect. |
+| `For ... send only action.` | A message or a target on a status, stop or hangup call may signal a different intended operation. |
+| `Use live_session.` | A bound relay cannot route through the unbound operator's Tools. |
+| `Read the selected Session with status first.` | A relay's focus marker carries no Chat details. A task decided before reading status could reach the wrong Agent. |
+| `Speech was incomplete.` | A native handoff with neither wording nor a final transcript lacks a reliable request. |
+| `Ask the user to repeat it.` | Taking an older turn instead could duplicate an earlier task. |
+| `The request was withdrawn.` | A withdrawn request cannot be reported as accepted or retried as a delivery failure. |
+| `The Session changed.` | A request already waiting when focus changes still belongs to the earlier selection. |
+| `Ask which Session the user meant.` | An automatic retry could send old input to the newly selected Agent. |
+| `Ask the user to clarify.` | An invalid native decision cannot safely select an action. |
+| `No action needed.` | An empty handoff or small talk should not trigger an invented task. |
+| `Continue the conversation.` | A no-op should not leave the user waiting on a non-existent Run. |
+| `The requested chat is unavailable or ambiguous.` | A missing or ambiguous selection cannot identify a safe destination. |
+| `Select the chat in the app.` | The user can disambiguate two identical Chat titles there. |
+| `Choose a listed action.` | An unknown action cannot default to sending a message. |
 | xAI `This Tool call did not run.` | An unresolvable call must not be mistaken for a confirmed effect. |
 | `Its name or arguments were missing or inconsistent.` | A partial call or conflicting copies cannot identify one action safely. |
 | `If still needed, send one complete call with the intended arguments.` | A correction must supply the entire intended action, not another fragment or a guessed target. |
@@ -83,6 +112,13 @@ Reasons for the Tool-level texts of `core/tools/live.py` and the recovery instru
 
 | Model-facing result | Reason |
 | --- | --- |
+| `Chat refused the message.` | A rejection before acceptance cannot leave the task running. The Agent should not wait for an outcome. |
+| `The selected chat is unavailable.` | A missing or replaced Session cannot receive the message, even if its former address resolves again. |
+| `Nothing was changed.` | A validation failure leaves work and Queue untouched. |
+| `The voice model withdrew this action.` | A withdrawn action needs no automatic retry. |
+| `The voice model withdrew this message before Chat accepted it.` | Withdrawal before admission leaves no work to cancel. |
+| `Send a nonempty message of at most` | Blank or oversized input cannot be sent intact. |
+| `That Run ended before it could be stopped.` | Completion can win the race against cancellation. A later Run must be left alone. |
 | `Chat accepted the message and started a Run.` / `Queued the message for a later Run.` | Confirm only the disposition that Chat returned. Neither implies that work finished. |
 | `Queued for steering. It can start a new Run if the current Run ends first.` | A selected correction reaches the next eligible Model request, which may belong to a successor Run. |
 | `Stopped the active Run. Queued work can still start.` | Stopping one Run leaves the Queue intact. |
