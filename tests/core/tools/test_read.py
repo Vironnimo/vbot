@@ -1276,6 +1276,13 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
     [
         ("voice.mp3", _AUDIO, {"speech_max_size_bytes": 8}, "audio_too_large", "8 B"),
         (
+            "voice.mp3",
+            _AUDIO,
+            {"speech_max_size_bytes": 8, "arguments": {"pattern": "words"}},
+            "audio_too_large",
+            "8 B",
+        ),
+        (
             "voice.pdf",
             _AUDIO,
             {"arguments": {"pattern": "words"}},
@@ -1306,6 +1313,17 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
         (
             "clip.mp4",
             _MP4,
+            {
+                "arguments": {"limit": 3, "pattern": "words"},
+                "store": FakeAttachmentStore(max_size_bytes=4),
+            },
+            "attachment_error",
+            "4 B",
+        ),
+        ("pic.png", _PNG, {"arguments": {"pattern": "words"}}, "invalid_arguments", "pattern"),
+        (
+            "clip.mp4",
+            _MP4,
             {"arguments": {"limit": 3}},
             "invalid_arguments",
             "limit",
@@ -1320,10 +1338,13 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
     ],
     ids=[
         "audio_too_large",
+        "oversized_audio_pattern",
         "audio_with_document_extension_and_pattern",
         "speech_error",
         "image_too_large",
         "oversized_video_line_window",
+        "oversized_video_pattern",
+        "image_pattern",
         "video_line_window",
         "missing_bom",
     ],
