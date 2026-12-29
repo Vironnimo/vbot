@@ -556,6 +556,8 @@ def _start_like_output_lines(result: CommandResult) -> list[str]:
     lines.append(f"log_path: {_log_path_text(result)}")
     if result.process_id is not None:
         lines.append(f"process_id: {result.process_id}")
+    if result.forced:
+        lines.append("forced: true")
     if _is_non_vbot_conflict(result):
         lines.append("conflict: port occupied by non-vBot process")
     lines.extend(f"warning: {note}" for note in result.attention)

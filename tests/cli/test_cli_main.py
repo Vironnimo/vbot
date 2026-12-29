@@ -472,8 +472,12 @@ def test_server_command_announces_the_action_before_dispatch(
     assert URL in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("stopped", ["stopped", "not running"])
-def test_restart_stops_then_resolves_again_and_starts(tmp_path: Path, stopped: str) -> None:
+@pytest.mark.parametrize(
+    ("stopped", "json_output"), [("stopped", False), ("stopped", True), ("not running", True)]
+)
+def test_restart_stops_then_resolves_again_and_starts(
+    tmp_path: Path, stopped: str, json_output: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
     calls: list[str] = []
     instances = iter([make_instance(tmp_path, port=8001), make_instance(tmp_path, port=8002)])
 
@@ -483,20 +487,35 @@ def test_restart_stops_then_resolves_again_and_starts(tmp_path: Path, stopped: s
 
     def stop(instance: ServerInstance) -> CommandResult:
         calls.append(f"stop:{instance.port}")
-        return CommandResult(ok=True, message=stopped, instance=instance)
+        return CommandResult(
+            ok=True, message=stopped, instance=instance, forced=stopped == "stopped"
+        )
 
     def start(instance: ServerInstance) -> CommandResult:
         calls.append(f"start:{instance.port}")
         return CommandResult(ok=True, message="started", instance=instance)
 
     exit_code = cli_main.run(
-        ["server", "restart", "--port", "8765", "--data-dir", "data"],
+        [
+            "server",
+            "restart",
+            "--port",
+            "8765",
+            "--data-dir",
+            "data",
+            *(["--json"] if json_output else []),
+        ],
         resolve=resolve,
         start=start,
         stop=stop,
     )
 
     assert exit_code == 0
+    output = capsys.readouterr().out
+    if json_output:
+        assert json.loads(output)["result"]["forced"] is (stopped == "stopped")
+    else:
+        assert "forced: true" in output.splitlines()
     assert calls == [
         "resolve:127.0.0.1:8765:data",
         "stop:8001",

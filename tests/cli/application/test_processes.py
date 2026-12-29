@@ -386,13 +386,19 @@ def test_cli_start_or_restart_hands_a_confined_caller_to_the_running_tray(
         calls.append(f"tray:{requested}")
         if route == "tray-declines":
             return None
-        return {"state": "done", "ok": True, "message": "restarted", "process_id": 77}
+        return {
+            "state": "done",
+            "ok": True,
+            "message": "restarted",
+            "process_id": 77,
+            "forced": True,
+        }
 
     def local(name: str) -> Callable[..., server_management.CommandResult]:
         def run(target: Installation, **_kwargs: object) -> server_management.CommandResult:
             calls.append(name)
             return server_management.CommandResult(
-                ok=True, message=name, instance=processes.target(target)
+                ok=True, message=name, instance=processes.target(target), forced=name == "stop"
             )
 
         return run
@@ -406,6 +412,7 @@ def test_cli_start_or_restart_hands_a_confined_caller_to_the_running_tray(
     result = processes.start_or_restart(install, command)
 
     assert result.ok
+    assert result.forced is (command == "restart")
     if route == "tray-answers":
         assert calls == ["tray:restart"]
         assert (result.message, result.process_id) == ("restarted", 77)

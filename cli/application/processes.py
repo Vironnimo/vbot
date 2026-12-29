@@ -347,6 +347,7 @@ def stop(install: Installation, *, initiator: str = "cli") -> CommandResult:
                 message=f"systemctl --user stop {UNIT_NAME} failed: "
                 f"{settled.stderr or settled.stdout}",
                 instance=result.instance,
+                forced=result.forced,
             )
     return result
 
@@ -376,6 +377,7 @@ def start_or_restart(install: Installation, command: str) -> CommandResult:
                 health=probe_health(instance),
                 webui=probe_webui(instance) if ok else None,
                 process_id=process_id if type(process_id) is int else None,
+                forced=answer.get("forced") is True,
                 recovery_report=Path(report) if isinstance(report, str) and report else None,
             )
     with exclusive(install.root):
@@ -383,4 +385,5 @@ def start_or_restart(install: Installation, command: str) -> CommandResult:
             stopped = stop(install)
             if not stopped.ok:
                 return stopped
+            return start(install).after_stop(stopped)
         return start(install)

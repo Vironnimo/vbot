@@ -140,6 +140,10 @@ class CommandResult:
     recovery_report: Path | None = None
     data: object | None = field(default=None, hash=False)
 
+    def after_stop(self, stopped: CommandResult) -> CommandResult:
+        """A restart reports the new server and whether the old one needed a kill."""
+        return replace(self, forced=True) if stopped.forced else self
+
 
 def resolve_instance(
     *,

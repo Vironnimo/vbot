@@ -148,7 +148,7 @@ def dispatch_server_command(
             return stop_result
         restarted_instance = target()
         operation_progress("Starting the server and checking its health")
-        return start(restarted_instance)
+        return start(restarted_instance).after_stop(stop_result)
     if args.command == "status":
         return status(instance)
     raise ValueError(f"Unsupported server command: {args.command}")

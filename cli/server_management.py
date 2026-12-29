@@ -9,6 +9,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from dataclasses import replace
 from functools import partial
 from typing import Any, Literal
 
@@ -669,31 +670,11 @@ def restart_server(
     """Restart the local server: terminate it, then start it again."""
 
     stop_result = stop(instance)
-    if not stop_result.ok and stop_result.message != "not running":
-        return CommandResult(
-            ok=False,
-            message=f"restart aborted: {stop_result.message}",
-            instance=instance,
-            health=stop_result.health,
-        )
-    start_result = start(instance)
-    if start_result.ok:
-        return CommandResult(
-            ok=True,
-            message="restarted",
-            instance=instance,
-            health=start_result.health,
-            webui=start_result.webui,
-            log_path=start_result.log_path,
-            process_id=start_result.process_id,
-            attention=start_result.attention,
-        )
-    return CommandResult(
-        ok=False,
-        message=f"restart failed: {start_result.message}",
-        instance=instance,
-        health=start_result.health,
-        log_path=start_result.log_path,
+    if not stop_result.ok:
+        return replace(stop_result, message=f"restart aborted: {stop_result.message}")
+    result = start(instance).after_stop(stop_result)
+    return replace(
+        result, message="restarted" if result.ok else f"restart failed: {result.message}"
     )
 
 
@@ -764,7 +745,7 @@ def _restart_target(instance: ServerInstance) -> CommandResult:
             stopped = processes.stop(install, initiator="scheduled_restart")
             if not stopped.ok:
                 return stopped
-            return processes.start(install)
+            return processes.start(install).after_stop(stopped)
     except ApplicationError as exc:
         return CommandResult(ok=False, message=str(exc), instance=instance)
 

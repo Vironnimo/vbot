@@ -988,17 +988,27 @@ def test_restart_server_stops_then_starts_an_unmanaged_server(
     def stop(target: ServerInstance) -> CommandResult:
         calls.append("stop")
         stopped = "stopped" if stop_ok else "port occupied by non-vBot process"
-        return CommandResult(ok=stop_ok, message=stopped, instance=target)
+        return CommandResult(ok=stop_ok, message=stopped, instance=target, forced=stop_ok)
 
     def start(target: ServerInstance) -> CommandResult:
         calls.append("start")
         started = "started" if start_ok else "server readiness timed out"
-        return CommandResult(ok=start_ok, message=started, instance=target, process_id=7)
+        return CommandResult(
+            ok=start_ok,
+            message=started,
+            instance=target,
+            process_id=7,
+            recovery_report=None if start_ok else target.data_dir / "report.md",
+        )
 
     result = restart_server(instance, stop=stop, start=start)
 
     assert (result.ok, result.message) == (ok, message)
     assert calls == events
+    assert result.forced is stop_ok
+    if not start_ok:
+        assert result.recovery_report == instance.data_dir / "report.md"
+        assert result.process_id == 7
 
 
 def test_schedule_server_restart_detaches_exact_target_and_strips_run_context(
