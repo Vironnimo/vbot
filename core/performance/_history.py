@@ -13,6 +13,7 @@ pruned by age and total size.
 
 from __future__ import annotations
 
+import heapq
 import json
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -185,7 +186,11 @@ def read_history(
             incomplete_days.add(day.isoformat())
             _LOGGER.warning("Skipped an unreadable performance history file (day=%s)", day)
             continue
-        for line in reversed(lines):
+        # A clock correction can append an earlier window to the same UTC
+        # day. Keep only the newest closes, breaking ties by append order.
+        remaining = limit - len(windows)
+        newest: list[tuple[datetime, int, dict[str, Any]]] = []
+        for position, line in enumerate(lines):
             window = _parse_window(line)
             if window is None:
                 if line.strip():
@@ -196,9 +201,12 @@ def read_history(
                 continue
             if until is not None and started_at > until:
                 continue
-            windows.append(_filtered(record, names))
-            if len(windows) >= limit:
-                break
+            candidate = (ended_at, position, _filtered(record, names))
+            if len(newest) < remaining:
+                heapq.heappush(newest, candidate)
+            else:
+                heapq.heappushpop(newest, candidate)
+        windows.extend(record for _, _, record in sorted(newest, reverse=True))
         if len(windows) >= limit:
             break
     return {
