@@ -50,23 +50,16 @@ const execution = {
   computer_id: 'pc_laptop',
   allowed_computer_ids: ['pc_laptop'],
 };
-const moreButton = () =>
-  document.querySelector('button[aria-label="More Session settings"]');
+const computerButton = () =>
+  document.querySelector(
+    '.session-settings button[aria-label^="Computers for"]',
+  );
 const openComputers = () => {
-  moreButton().click();
-  flushSync();
-  document.querySelector('[role="menuitem"]').click();
+  computerButton().click();
   flushSync();
 };
-// The state the more menu names for the conversation's computer.
-function computerStatus() {
-  moreButton()?.click();
-  flushSync();
-  const status = document.querySelector('[role="menuitem"]')?.textContent ?? '';
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-  flushSync();
-  return status;
-}
+// The state the footer names for the conversation's computer.
+const computerStatus = () => computerButton()?.getAttribute('aria-label') ?? '';
 const defaultPicker = () =>
   document.querySelector('button[aria-label="Default computer"]');
 async function chooseComputer(name) {
@@ -181,7 +174,7 @@ describe('ChatView computer selection', () => {
       ComputerContextHost,
     );
     flushSync();
-    await waitForCondition(() => moreButton());
+    await waitForCondition(() => computerButton());
     openComputers();
     await chooseComputer('Work laptop');
     const dialog = document.querySelector('[role="dialog"]').textContent;
@@ -206,7 +199,8 @@ describe('ChatView computer selection', () => {
     findNewSessionButton().click();
     flushSync();
     await waitForCondition(() => computerStatus().includes('Server'));
-    expect(document.querySelector('[data-more-changed]')).toBeNull();
+    expect(computerButton().textContent.trim()).toBe('');
+    expect(document.querySelector('[data-computers-changed]')).toBeNull();
   });
 
   it('keeps an offline or missing Session computer selected and saves an explicit replacement', async () => {
@@ -242,7 +236,7 @@ describe('ChatView computer selection', () => {
     );
     flushSync();
     await waitForCondition(() => computerStatus().includes('Offline'));
-    expect(document.querySelector('[data-more-changed]')).not.toBeNull();
+    expect(computerButton().textContent).toContain('Work laptop');
     openComputers();
     expect(defaultPicker().textContent).toContain('Work laptop');
     listed = computers.filter((computer) => computer.id !== 'pc_laptop');

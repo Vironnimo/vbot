@@ -407,20 +407,24 @@
       <svg
         class="session-permissions__icon"
         viewBox="0 0 16 16"
-        width="13"
-        height="13"
+        width="16"
+        height="16"
         aria-hidden="true"
       >
-        <rect x="3.5" y="7" width="9" height="6.5" rx="1" />
+        <!-- Two silhouettes, not one with a small gap: a solid closed lock,
+             and an outlined one with its shackle swung out to the side. -->
         {#if restricted}
-          <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+          <path d="M5.2 6.5V4.6a2.8 2.8 0 0 1 5.6 0v1.9" />
+          <path
+            class="session-permissions__icon-body"
+            fill-rule="evenodd"
+            d="M4.75 6.3h6.5a2.25 2.25 0 0 1 2.25 2.25v3.7a2.25 2.25 0 0 1-2.25 2.25h-6.5a2.25 2.25 0 0 1-2.25-2.25v-3.7A2.25 2.25 0 0 1 4.75 6.3zM8 8.7a1.15 1.15 0 0 0-.6 2.13v1.07a.6.6 0 0 0 1.2 0v-1.07A1.15 1.15 0 0 0 8 8.7z"
+          />
         {:else}
-          <path d="M5.5 7V5a2.5 2.5 0 0 1 4.9-.7" />
+          <path d="M8.25 7V4.6a2.8 2.8 0 0 1 5.6 0v1.9" />
+          <rect x="1.5" y="7" width="9" height="7" rx="1.75" />
         {/if}
       </svg>
-      <span class="session-permissions__label" data-session-access-label>
-        {accessLabel}
-      </span>
     </button>
     <div
       class="floating-card session-permissions-card"
@@ -661,10 +665,11 @@
   .session-permissions {
     display: inline-flex;
     flex-shrink: 0;
-    gap: 4px;
     align-items: center;
+    justify-content: center;
+    width: 26px;
     height: 26px;
-    padding: 0 7px;
+    padding: 0;
     border: 1px solid transparent;
     border-radius: var(--r-md);
     color: var(--amber);
@@ -690,13 +695,11 @@
     stroke: currentColor;
     stroke-linecap: round;
     stroke-linejoin: round;
-    stroke-width: 1.3;
+    stroke-width: 1.4;
   }
-  .session-permissions__label {
-    max-width: 14ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .session-permissions__icon-body {
+    fill: currentColor;
+    stroke: none;
   }
   /* The card on the shared floating card (styles/app/hints.css), portaled to
      <body>; the detail rows use the details-card styles of the quick tooltip. */

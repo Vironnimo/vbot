@@ -68,12 +68,7 @@ const BUILTIN_ENTRIES = {
       () => t('permissions.session.access'),
       30,
     ],
-    ['core:session-settings.more', () => t('chat.sessionSettings.more'), 40],
-    [
-      'core:session-settings.performance',
-      () => t('chat.sessionSettings.speed'),
-      50,
-    ],
+    ['core:session-settings.computers', () => t('computers.label'), 40],
   ],
   'chat.composer.footer.end': [
     ['core:session-settings.save', () => t('common.save'), 10],
@@ -88,6 +83,7 @@ const BUILTIN_ENTRIES = {
       () => t('chat.sessionSettings.thinkingEffort'),
       40,
     ],
+    ['core:composer.usage', () => t('chat.contextRingLabel'), 50],
   ],
   'chat.timeline': [['core:chat.timeline', () => t('chat.title'), 10]],
   'chat.tool-result': [

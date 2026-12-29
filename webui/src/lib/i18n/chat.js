@@ -170,8 +170,8 @@ export default Object.freeze({
   'chat.historyEmpty': 'Send the first message to this agent.',
   'chat.composerLabel': 'Message',
   'chat.ownedMessagePlaceholder': 'Write a message…',
-  'chat.composerPlaceholder':
-    'Ask this agent to do something… (/ for commands, $ for skills, @ for files)',
+  'chat.composerPlaceholder': '/ for commands, @ for files',
+  'chat.composerPlaceholderShort': '/ commands, @ files',
   'chat.sendMessage': 'Send message',
   'chat.queueMessage': 'Queue message',
   'chat.sendMessageHint': 'Enter sends · Shift+Enter starts a new line',
@@ -234,9 +234,6 @@ export default Object.freeze({
   'chat.cancelRun': 'Cancel run',
   'chat.cancelRunHint':
     'Stops only this Run. Background commands and Sub-Agents keep running.',
-  'chat.stopOptions': 'Stop options',
-  'chat.stopOptionsHint':
-    'Stop only this Run, or stop all work of this Session.',
   'chat.stopAll': 'Stop all',
   'chat.stopAllHint':
     'Stops the Run, background commands, terminals and Sub-Agents of this Session. Queued messages stay.',
@@ -814,15 +811,8 @@ export default Object.freeze({
   'chat.sessionSettings.speed': 'Output speed',
   'chat.sessionSettings.speedValue': '{rate} tok/s',
   'chat.sessionSettings.approximateValue': '≈{value}',
-  'chat.sessionSettings.lastMeasurement': 'Last measurement',
-  'chat.sessionSettings.speedRate': 'Streaming tokens per second',
-  'chat.sessionSettings.providerSpeed': 'Provider decode speed',
-  'chat.sessionSettings.firstToken': 'TTFT (Time to First Token)',
-  'chat.sessionSettings.speedSample': 'Sample',
-  'chat.sessionSettings.speedSampleValue': '{tokens} tokens / {seconds} s',
-  'chat.sessionSettings.latency': 'Latest response latency',
+  'chat.sessionSettings.providerSpeed': 'Provider {speed}',
   'chat.sessionSettings.latencyValue': 'TTFT {duration}',
-  'chat.sessionSettings.more': 'More Session settings',
   'sessions.title': 'Sessions',
   'sessions.newSession': 'New Session',
   'sessions.loading': 'Loading sessions…',

@@ -1100,90 +1100,39 @@ describe('ChatView Session settings', () => {
       expect(rpcCalls('chat.timeline')).toHaveLength(historyReads);
     });
 
-    it('shows the speed with latency in its keyboard-accessible tooltip, and latency alone without a rate', async () => {
+    it('shows the context ring at the row end with speed and latency in its card, and latency alone without a rate', async () => {
       rpcMock.mockImplementation(settingsRpcMock());
       await chat.mountChat(reactiveProps({ projects: PROJECTS }));
       const session = () => testChatStateRefs[0].sessions['alpha::session-1'];
       await waitForCondition(() => session()?.historyLoaded === true);
-      const speedValue = () =>
-        footer()?.querySelector('[role="group"][aria-label="Output speed"]');
-      const latencyValue = () =>
-        footer()?.querySelector(
-          '[role="group"][aria-label="Latest response latency"]',
-        );
-      const tooltipFields = () =>
-        Array.from(
-          document.querySelectorAll('#app-tooltip dt, #app-tooltip dd'),
-          (field) => field.textContent,
-        );
-      expect(speedValue()).toBeNull();
-      session().outputLatency = {
-        first_token_ms: 400,
-        first_answer_ms: 800,
-        model: 'provider/latest',
-      };
+      session().contextUsage = { tokens: 51000, context_window: 272000 };
       flushSync();
-      await waitForCondition(() => latencyValue() !== null);
-      expect(speedValue()).toBeNull();
-      expect(latencyValue().tabIndex).toBe(0);
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
-      );
-      latencyValue().focus();
-      await waitForCondition(() =>
-        latencyValue().hasAttribute('aria-describedby'),
-      );
-      expect(tooltipFields()).toEqual([
-        'Model',
-        'provider/latest',
-        'TTFT (Time to First Token)',
-        '0.4s',
-      ]);
-      expect(document.activeElement).toBe(latencyValue());
-      latencyValue().blur();
+      await waitForCondition(() => footer()?.querySelector('.context-ring'));
+      expect(document.querySelector('.input-wrap .context-ring')).toBeNull();
+      const speed = () =>
+        document.querySelector('.context-card .output-speed span')
+          ?.textContent ?? '';
+      expect(speed()).toBe('');
+
+      session().outputLatency = { first_token_ms: 400, model: 'provider/new' };
+      flushSync();
+      expect(speed()).toBe('TTFT 0.4s');
 
       session().outputSpeed = {
         first_token_ms: 900,
         output_tokens_per_second: 75.9,
-        tokens: 6707,
-        window_ms: 88366,
         basis: 'streaming',
         estimated: true,
-        model: 'provider/older',
       };
       flushSync();
-
-      await waitForCondition(() => speedValue() !== null);
-      expect(latencyValue()).toBeNull();
-      expect(footer().textContent).not.toContain('TTFT');
-      expect(speedValue().textContent.trim()).toBe('≈76 tok/s');
-      expect(speedValue().tabIndex).toBe(0);
-      speedValue().focus();
-      await waitForCondition(() =>
-        speedValue().hasAttribute('aria-describedby'),
-      );
-      expect(document.querySelector('#app-tooltip').textContent).toContain(
-        'Last measurement',
-      );
-      expect(tooltipFields()).toEqual([
-        'Model',
-        'provider/older',
-        'Streaming tokens per second',
-        '≈75.9',
-        'TTFT (Time to First Token)',
-        '0.9s',
-        'Sample',
-        '≈6,707 tokens / 88 s',
-      ]);
+      expect(speed()).toBe('≈76 tok/s · TTFT 0.9s');
       session().outputSpeed = {
         ...session().outputSpeed,
         provider: { output_tokens_per_second: 94 },
         estimated: false,
       };
       flushSync();
-      expect(speedValue().textContent.trim()).toBe('76 tok/s');
-      expect(tooltipFields()).toContain('94 tok/s');
-      expect(tooltipFields().at(-1)).toBe('6,707 tokens / 88 s');
+      expect(speed()).toBe('76 tok/s · Provider 94 tok/s · TTFT 0.9s');
     });
 
     it('shows the Session goal and sends its buttons as /goal commands', async () => {
