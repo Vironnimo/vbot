@@ -55,6 +55,10 @@ MODEL_LIST_SORTS = ("name", "usage")
 # How far back `model.list` with sort "usage" counts the user's own Chat requests.
 MODEL_USAGE_DAYS = 30
 
+# Match the Statistics index's patience for a competing read. The first
+# caller can itself be rebuilding the index, beyond the CLI's RPC deadline.
+MODEL_USAGE_WAIT_SECONDS = 1.0
+
 _MODEL_REFRESH_TARGET_RUNTIME = "runtime"
 
 _MODEL_REFRESH_TARGET_SYSTEM = "system"
@@ -116,14 +120,7 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
     # call serves the last known catalog. The runtime method is throttled and
     # never raises.
     await _await_auto_catalog_refresh(state.runtime)
-    usage = None
-    if sort == "usage":
-        since = datetime.now(UTC) - timedelta(days=MODEL_USAGE_DAYS)
-        try:
-            routes = await statistics_service(state).model_route_usage_async(since=since)
-            usage = await _MODEL_READ_WORKERS.run(_ModelUsage, routes)
-        except Exception as exc:
-            _LOGGER.warning("Model usage is unavailable for model.list: %s", exc)
+    usage = await _listing_usage(state) if sort == "usage" else None
 
     models = await _read_catalog(
         state,
@@ -140,6 +137,30 @@ async def _list_models(state: Any, params: JsonObject) -> JsonObject:
     if usage is None:
         return {"models": models, "sort": "name", "usage_unavailable": True}
     return {"models": models, "sort": "usage", "usage_days": MODEL_USAGE_DAYS}
+
+
+async def _listing_usage(state: Any) -> _ModelUsage | None:
+    async def read() -> _ModelUsage | None:
+        try:
+            since = datetime.now(UTC) - timedelta(days=MODEL_USAGE_DAYS)
+            routes = await statistics_service(state).model_route_usage_async(since=since)
+            return await _MODEL_READ_WORKERS.run(_ModelUsage, routes)
+        except Exception as exc:
+            _LOGGER.warning("Model usage is unavailable for model.list: %s", exc)
+            return None
+
+    task = asyncio.create_task(read(), name="model-list-usage")
+    try:
+        done, _ = await asyncio.wait({task}, timeout=MODEL_USAGE_WAIT_SECONDS)
+        if done:
+            return task.result()
+        _LOGGER.warning("Model usage timed out for model.list")
+        return None
+    finally:
+        # Cancel queued work on timeout or disconnection. An admitted worker
+        # keeps its slot and reports late failures until it settles. Waiting
+        # for cancellation here would put that work back on the critical path.
+        task.cancel()
 
 
 def _project_model_list(

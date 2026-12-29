@@ -21,6 +21,7 @@ from core.providers.credentials import ProviderCredentialResolver
 from core.providers.providers import ProviderRegistry
 from core.statistics import ModelRouteUse, StatisticsUnavailableError
 from core.utils.errors import StorageError
+from core.utils.workers import settle_before_cancelling
 from server.rpc import model_methods
 from server.rpc.errors import RPC_ERROR_INVALID_REQUEST
 from tests.server.rpc_test_support import (
@@ -930,11 +931,11 @@ class _RouteUsage:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("available", [True, False])
+@pytest.mark.parametrize("availability", ["ready", "busy", "slow"])
 async def test_model_list_sorted_by_usage_puts_used_models_and_their_connections_first(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    available: bool,
+    availability: str,
 ) -> None:
     """A bare openai id resolves to oauth, the first usable Connection; the user's
     requests went through api-key, so the listed ids pin it."""
@@ -957,16 +958,37 @@ async def test_model_list_sorted_by_usage_puts_used_models_and_their_connections
             ModelRouteUse("openai/gpt-5.5", "openai:oauth", 6),
             ModelRouteUse("gone/model", "gone:key", 99),
         ]
-        if available
+        if availability == "ready"
         else None
     )
     state.statistics_service = statistics
 
-    result = await rpc_result(state, "model.list", sort="usage")
-    compact = await rpc_result(state, "model.list", sort="usage", compact=True)
+    release = asyncio.Event()
+    reads: list[asyncio.Task[Any]] = []
+    if availability == "slow":
+        monkeypatch.setattr(model_methods, "MODEL_USAGE_WAIT_SECONDS", 0.0)
+
+        async def rebuilding(*, since: datetime) -> tuple[ModelRouteUse, ...]:
+            task = asyncio.current_task()
+            assert task is not None
+            reads.append(task)
+            # Like a submitted Statistics worker, cancellation must wait for settlement.
+            await settle_before_cancelling(release.wait())
+            return ()
+
+        monkeypatch.setattr(statistics, "model_route_usage_async", rebuilding)
+
+    try:
+        result = await rpc_result(state, "model.list", sort="usage")
+        compact = await rpc_result(state, "model.list", sort="usage", compact=True)
+    finally:
+        release.set()
+        await asyncio.gather(*reads, return_exceptions=True)
+    if availability == "slow":
+        assert len(reads) == 2 and all(read.cancelled() for read in reads)
     assert [row["id"] for row in compact["models"]] == [row["id"] for row in result["models"]]
 
-    if not available:
+    if availability != "ready":
         assert result["sort"] == "name"
         assert result["usage_unavailable"] is True
         assert [model["id"] for model in result["models"]] == [
