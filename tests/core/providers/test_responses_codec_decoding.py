@@ -1830,6 +1830,36 @@ def test_stream_error_events_are_classified_and_keep_the_provider_message(
 
 
 @pytest.mark.parametrize(
+    ("outer", "inner", "expected_type", "status"),
+    [
+        ({"status": 429}, {}, ProviderRateLimitError, 429),
+        ({"status_code": 503}, {"status_code": 503}, ProviderError, 503),
+        ({"status": 401}, {"status_code": 429}, ProviderError, None),
+    ],
+)
+def test_failed_response_classifies_a_unique_http_status_across_envelopes(
+    outer, inner, expected_type, status
+) -> None:
+    event = {
+        **outer,
+        "headers": {"retry-after": "12"},
+        "response": {"status": "failed", **inner, "error": {"message": "refused"}},
+    }
+    observed: list[int] = []
+    state = ResponsesStreamState(on_error_status=lambda code, *_: observed.append(code))
+    with pytest.raises(ProviderError) as caught:
+        decode_responses_sse([sse_event("response.failed", event)], state)
+
+    assert type(caught.value) is expected_type
+    assert caught.value.status_code == status
+    assert caught.value.retryable is (status is not None)
+    assert caught.value.retry_after == (12 if status is not None else None)
+    assert observed == ([status] if status is not None else [])
+    assert "refused" in str(caught.value)
+    assert "retry-after" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
     "frame",
     [
         pytest.param('{"test_frame":', id="malformed"),

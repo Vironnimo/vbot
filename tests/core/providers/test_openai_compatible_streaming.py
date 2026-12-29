@@ -270,26 +270,30 @@ async def test_stream_finish_maps_the_terminal_outcome(
         pytest.param("stop", "server_error", ProviderError, id="stop-concealing-server-error"),
         # GLM (Z.ai) reports a failed inference as finish_reason network_error.
         pytest.param("network_error", None, NetworkError, id="glm-network-error"),
+        pytest.param(None, None, ProviderError, id="structured-error"),
     ],
 )
 @pytest.mark.asyncio
-async def test_a_transport_failure_finish_is_retryable(
+async def test_a_failed_frame_keeps_the_partial_answer_and_usage_without_authorizing_tools(
     finish_reason, native_reason, error_type
 ) -> None:
-    body = sse(
-        {
-            "choices": [
-                {
-                    "delta": {"content": ""},
-                    "finish_reason": finish_reason,
-                    "native_finish_reason": native_reason,
-                }
-            ]
-        }
+    frame = _finish_chunk(
+        finish_reason,
+        native_finish_reason=native_reason,
+        delta={"content": "partial", "tool_calls": [{"function": {"name": "write"}}]},
     )
-
-    with pytest.raises(error_type) as exc_info:
-        await stream_chunks(body)
+    if finish_reason is None:
+        frame["error"] = {"type": "server_error", "message": "failed"}
+    frame["usage"] = {"prompt_tokens": 11, "completion_tokens": 3}
+    received = []
+    with respx.mock, pytest.raises(error_type) as exc_info:
+        respx.post(OPENAI_URL).mock(return_value=sse_response(sse(frame)))
+        async for delta in make_adapter().stream(SAMPLE_MESSAGES, model_id=MODEL_ID):
+            received.append(delta)
+    assert received == [
+        {"type": "content_delta", "text": "partial"},
+        {"type": "usage", "input_tokens": 11, "output_tokens": 3},
+    ]
 
     assert exc_info.type is error_type
     assert exc_info.value.retryable is True

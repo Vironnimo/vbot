@@ -26,11 +26,10 @@ An explicit image-count rejection instead records the limit and raises
 It can arrive after heartbeats or Usage, but never teaches after Model output.
 Native Ollama borrows this image learner without enabling parameter learning.
 
-Every request path learns the same way. A request
-(:func:`execute_learning_from_rejections`) is established when its reply
-arrives; a stream (:func:`stream_learning_from_rejections`) when Model output or a valid finish
-arrives, so a rejection that a wire reports as an in-band stream event
-(the Codex WebSocket) is learned like an HTTP rejection. A stream also records
+A request (:func:`execute_learning_from_rejections`) is established when its
+reply arrives. A stream (:func:`stream_learning_from_rejections`) is established
+at the first delta other than a heartbeat or Usage. Until then, an in-band
+rejection (the Codex WebSocket) is learned like an HTTP rejection. A stream also records
 that the Model returned reasoning, and that it ignores reasoning off when it
 reasons although the request turned reasoning off.
 

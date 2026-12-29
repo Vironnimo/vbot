@@ -58,7 +58,21 @@ def classify_responses_error(
     error = payload.get("error")
     error_mapping = error if isinstance(error, Mapping) else {}
     facts = _responses_error_facts(payload, error_mapping)
-    status = _error_status(payload)
+    # A gateway may put the HTTP status outside the failed response object.
+    statuses = {
+        status
+        for source in (event_data, payload)
+        for status in (source.get("status"), source.get("status_code"))
+        if isinstance(status, int) and 400 <= status <= 599
+    }
+    if len(statuses) > 1:
+        facts["conflicting_status_codes"] = sorted(statuses)
+        return ProviderError(
+            in_band_error_text(_responses_error_message(event_data), facts), retryable=False
+        )
+    status = next(iter(statuses), None)
+    if status is not None and status not in (facts.get("status"), facts.get("status_code")):
+        facts["status_code"] = status
     detail = in_band_error_text(None, facts)
     if status is not None and on_error_status is not None:
         headers = _frame_headers(event_data.get("headers"))
@@ -110,7 +124,7 @@ def classify_responses_error(
     )
     if classified.retryable and classified.retry_after is None:
         classified.retry_after = reported_wait
-    if status is not None and 400 <= status <= 599:
+    if status is not None:
         classified.status_code = status
     return classified
 
@@ -179,14 +193,6 @@ def _responses_error_facts(
     if error_mapping:
         facts["error"] = {name: value for name, value in error_mapping.items() if name != "headers"}
     return facts
-
-
-def _error_status(payload: Mapping[str, Any]) -> int | None:
-    # A failed response's lifecycle status ("failed") is not its HTTP status.
-    status = payload.get("status")
-    if not _is_integer(status):
-        status = payload.get("status_code")
-    return status if _is_integer(status) else None
 
 
 def _metadata_error_type(container: Mapping[str, Any]) -> Any:
