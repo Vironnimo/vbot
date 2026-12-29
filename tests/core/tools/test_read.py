@@ -311,9 +311,9 @@ async def test_a_directory_is_listed_and_paged_without_being_stamped(
     )
     assert content(await read(tmp_path, {"path": "folder"})).splitlines()[1:] == ["gone", "private"]
 
-    # POSIX names may contain line breaks, and a literal JSON spelling is
-    # a different entry. One physical line must identify exactly one name.
-    names = ['"a\\nb"', "a\nb", "a\rb", "a\u2028b"]
+    # POSIX names may contain line breaks or bytes decoded with surrogateescape.
+    # A literal JSON spelling is a different entry.
+    names = ['"a\\nb"', "a\nb", "a\rb", "a\u2028b", "b\udcf6"]
     entries = [
         SimpleNamespace(name=name, path=str(folder / name), is_dir=lambda: True) for name in names
     ]
@@ -323,6 +323,22 @@ async def test_a_directory_is_listed_and_paged_without_being_stamped(
         page = await read(tmp_path, {"path": "folder"}, context=ctx)
         lines = content(page).splitlines()[0 if programmatic else 1 :]
         assert [json.loads(line.removesuffix("/")) for line in lines] == names
+
+    # An excluded name still travels through the same UTF-8 response.
+    entries = entries[-1:]
+    denied = PermissionBoundary.build(
+        normalize_permission_rules({"read": "work_area", "deny": ["Read({workdir}/folder/*)"]}),
+        BoundaryContext(workdir=tmp_path, home=tmp_path / "home", data_dir=tmp_path / "data"),
+    )
+    for programmatic in (False, True):
+        ctx = replace(make_context(tmp_path), programmatic=programmatic, permissions=denied)
+        page = await read(tmp_path, {"path": "folder"}, context=ctx)
+        assert page["ok"] and bridge.fits_response(page)
+        escaped = json.dumps(names[-1]) + "/"
+        if programmatic:
+            assert page["data"] == {"content": "", "permission_denied": [escaped]}
+        else:
+            assert escaped in content(page)
 
     # Exercise listing pagination without creating hundreds of filesystem entries.
     entries = [

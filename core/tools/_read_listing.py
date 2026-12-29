@@ -95,12 +95,16 @@ def _listing_order(item: tuple[str, ListingEntry]) -> tuple[str, str]:
     return item[0].casefold(), item[0]
 
 
-def _entry_line(name: str, entry: ListingEntry) -> str:
+def _listing_name(name: str) -> str:
     """Keep one line per name, reserving leading quotes for JSON strings."""
-    directory = name.endswith("/")
     if not name.isprintable() or name.startswith('"'):
-        name = json.dumps(name.removesuffix("/")) + ("/" if directory else "")
-    if directory:
+        return json.dumps(name.removesuffix("/")) + ("/" if name.endswith("/") else "")
+    return name
+
+
+def _entry_line(name: str, entry: ListingEntry) -> str:
+    name = _listing_name(name)
+    if name.endswith("/"):
         return name
     try:
         size = entry.stat().st_size
