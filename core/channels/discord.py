@@ -382,7 +382,11 @@ class DiscordChannelAdapter(ChannelAdapter):
 
             quote_source = None
             reference = _local_reply(message)
-            if conversation.kind == "group" and reference is not None:
+            if conversation.kind == "direct" and reference is not None:
+                quote = self._direct_quote(conversation, reference)
+                if quote:
+                    rendered = f"{rendered}\n{quote}" if rendered else quote
+            elif reference is not None:
                 replied = _cached_reply(reference)
                 bot_id = self._effective_bot_id()
                 if (
@@ -438,6 +442,28 @@ class DiscordChannelAdapter(ChannelAdapter):
                         seen_ids.add(observed.message_id)
                 if conversation.message_id is not None:
                     seen_ids.add(conversation.message_id)
+
+    def _direct_quote(self, conversation: ConversationFacts, reference: Any) -> str | None:
+        """Only quote text Discord already supplied for this exact DM reply."""
+        from core.chat.wire_shaping import quote_external_value
+
+        original = _cached_reply(reference)
+        author_id = _message_author_id(original)
+        message_id = _snowflake_string(getattr(reference, "message_id", None))
+        channel = getattr(original, "channel", None)
+        if (
+            author_id is None
+            or message_id is None
+            or _snowflake_string(getattr(original, "id", None)) != message_id
+            or _snowflake_string(getattr(channel, "id", None)) != conversation.chat_id
+            or _is_guild_message(original)
+        ):
+            return None
+        text = _rendered_content(original)
+        if not text or self._engine.is_sensitive_input_text(text):
+            return None
+        data = {"author": _user_display_name(original.author), "user_id": author_id, "text": text}
+        return f"[quoted-message] {quote_external_value(data)}"
 
     def _should_backfill(
         self,

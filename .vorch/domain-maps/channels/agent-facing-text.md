@@ -24,6 +24,12 @@ The Run note of a reserved Run-button tap (`_format_interaction_note` in `_conve
 | `Allowed by group access: <Tool names>.` | Names the visible registered Tools within both the admitted and live group ceilings so the Agent can choose permitted work. The app name covers its deferred actions without listing hidden registry names. Agent permissions still apply. |
 | `No Tools are allowed by group access.` | Makes an empty intersection explicit instead of suggesting a different Tool call when the request has no permitted task Tools. |
 
+## Discord direct replies
+
+| Text | Reason |
+|---|---|
+| `[quoted-message]` with a JSON record | Identifies which earlier message a DM reply selects and who wrote it, separating the quoted text from the current request. |
+
 ## Inbound attachments
 
 | Text | Reason |
