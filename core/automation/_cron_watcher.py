@@ -380,7 +380,7 @@ class CronWatcher:
             job.watch_retry_at = None
             job.consecutive_failures = 0
             end_failure_alert(job)
-        await self._owner._execution._save_jobs_after_fire(job_id)
+        await self._owner._execution._save_terminal(job)
 
     async def _record_failure(
         self,
@@ -416,7 +416,7 @@ class CronWatcher:
             job.consecutive_failures,
             not counts,
         )
-        await self._owner._execution._save_jobs_after_fire(job_id)
+        await self._owner._execution._save_terminal(job)
         if counts:
             await self._owner._execution._alert_failure(job_id, baseline, check=True)
 
@@ -445,4 +445,4 @@ class CronWatcher:
         if latest is None or self._superseded(job_id) or not change.applies_to(latest):
             return
         latest.last_changed_at = change.checked_at
-        await self._owner._execution._save_jobs_after_fire(job_id)
+        await self._owner._execution._save_terminal(latest)
