@@ -22,6 +22,7 @@ _SKILLS_DIRNAME = "skills"
 
 _AGENTS_DIRNAME = "agents"
 _DOCUMENTATION_FAILURES = LoggedConditions()
+_HOME_FAILURES = LoggedConditions()
 
 
 @dataclass(frozen=True)
@@ -69,14 +70,25 @@ def _global_roots(
     if not isinstance(raw_directories, list):
         logger.warning("settings.skill_directories must be a list; ignoring value")
     else:
-        for raw_directory in raw_directories:
+        for index, raw_directory in enumerate(raw_directories):
             if not isinstance(raw_directory, str) or not raw_directory.strip():
                 logger.warning("Ignoring invalid skill directory setting: %r", raw_directory)
                 continue
             # Settings trims paths for lookup. Policy and Usage retain the configured key.
-            folders.append(
-                _GlobalRoot(Path(raw_directory.strip()).expanduser(), "folder", raw_directory)
-            )
+            key = (storage.data_dir, index)
+            try:
+                folder = Path(raw_directory.strip()).expanduser()
+            except (RuntimeError, OSError) as error:
+                if _HOME_FAILURES.started(key, type(error).__name__):
+                    logger.warning(
+                        "Skipped Skill directory with unavailable home (index=%d error=%s)",
+                        index,
+                        type(error).__name__,
+                    )
+                continue
+            if _HOME_FAILURES.ended(key):
+                logger.info("Restored Skill directory lookup (index=%d)", index)
+            folders.append(_GlobalRoot(folder, "folder", raw_directory))
     extension_roots = (
         [
             _GlobalRoot(record.root_path / _SKILLS_DIRNAME, "extension", record.name)
