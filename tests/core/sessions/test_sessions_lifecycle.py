@@ -602,6 +602,10 @@ def test_archived_address_can_start_a_fresh_generation(manager, pending: bool) -
     with pytest.raises(SessionNotFoundError):
         original.append(ChatMessage.user("late"))
     with pytest.raises(SessionNotFoundError):
+        asyncio.run(original.append_many_async([]))
+    with pytest.raises(SessionNotFoundError):
+        original.activated_skill_contents()
+    with pytest.raises(SessionNotFoundError):
         original.apply_edit(new.id, [ChatMessage.user("late edit")])
     with pytest.raises(SessionNotFoundError):
         asyncio.run(original.start_prompt_epoch_async(PromptEpoch(pins={}, seen_skills=("late",))))

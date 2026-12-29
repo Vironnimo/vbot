@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import builtins
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
@@ -32,7 +32,6 @@ from core.sessions._types import (
     SessionConversationPage,
     SessionMessagePage,
 )
-from core.sessions.errors import SessionNotFoundError
 from core.utils.surrogates import replace_lone_surrogates
 
 if TYPE_CHECKING:
@@ -68,6 +67,7 @@ class _HistoryTransactions(_StoreTransactions):
         steering_source: RunContinuationSource | None = None,
         metadata_update: JsonObject | None = None,
         expected_generation_id: str | None = None,
+        on_append: Callable[[], None] | None = None,
     ) -> SessionReadBatch | None:
         """Append Messages in one transaction.
 
@@ -80,16 +80,20 @@ class _HistoryTransactions(_StoreTransactions):
         With *since*, the transaction also selects every entry after
         that cursor (this append and any concurrent writer's), so the caller
         needs no follow-up read; ``None`` then means the cursor cannot be
-        continued.
+        continued. *on_append* acknowledges a committed append, never a
+        replay of an already consumed Steer.
         """
 
         tool_results = self._seal_tool_results(tool_results)
 
-        def _fn(connection: sqlite3.Connection) -> _store_history.HistoryDelta | None:
+        def _fn(connection: sqlite3.Connection) -> tuple[_store_history.HistoryDelta | None, bool]:
             if expected_generation_id is not None:
-                state = _store_values._require_live(connection, address, columns="s.generation_id")
-                if state["generation_id"] != expected_generation_id:
-                    raise SessionNotFoundError("The target Session was replaced")
+                _store_values._require_live(
+                    connection,
+                    address,
+                    columns="s.generation_id",
+                    expected_generation_id=expected_generation_id,
+                )
             steering = None
             if not messages and (accessor_input_ids or steering_source is not None):
                 raise ChatSessionError("Steered Accessor inputs require transcript messages")
@@ -98,7 +102,7 @@ class _HistoryTransactions(_StoreTransactions):
                     connection, address, accessor_input_ids, run_id
                 )
                 if steering is None:
-                    return self._select_since(connection, address, since)
+                    return self._select_since(connection, address, since), False
             if subagent_reply_target is not None:
                 _store_mutations.record_subagent_reply_target(
                     connection, address, subagent_reply_target
@@ -124,9 +128,11 @@ class _HistoryTransactions(_StoreTransactions):
                 _store_mutations.mutate_metadata(
                     connection, address, lambda metadata: metadata.update(metadata_update)
                 )
-            return self._select_since(connection, address, since)
+            return self._select_since(connection, address, since), bool(messages)
 
-        delta = self._execute_write(_fn, patience_s=TRANSCRIPT_WRITE_PATIENCE_S)
+        delta, appended = self._execute_write(_fn, patience_s=TRANSCRIPT_WRITE_PATIENCE_S)
+        if appended and on_append is not None:
+            on_append()
         return None if delta is None else _store_history.read_batch(delta)
 
     @staticmethod
@@ -336,9 +342,13 @@ class _HistoryTransactions(_StoreTransactions):
             )
         )
 
-    def current_skill_activation_messages(self, address: SessionAddress) -> list[ChatMessage]:
+    def current_skill_activation_messages(
+        self, address: SessionAddress, expected_generation_id: str | None = None
+    ) -> list[ChatMessage]:
         return self._read_decoded(
-            lambda connection: _store_history.current_skill_activation_messages(connection, address)
+            lambda connection: _store_history.current_skill_activation_messages(
+                connection, address, expected_generation_id
+            )
         )
 
     def messages_since(

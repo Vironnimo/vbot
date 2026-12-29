@@ -166,6 +166,7 @@ class SessionRunCompletion:
     notification_policy: str | None = None
     cancelled_by_user: bool = False
     approval_pending_at_cancel: bool | None = None
+    expected_generation_id: str | None = None
 
 
 BOOTSTRAP_WORK_ID_PREFIX = "boot_work"

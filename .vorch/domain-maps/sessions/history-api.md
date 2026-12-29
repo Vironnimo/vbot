@@ -14,7 +14,9 @@ Appends are transactional: `append_messages` writes the entries at `next_seq`, t
 
 Their optional `expected_generation_id` checks the live target within that same transaction before any history or metadata change. Completion delivery uses this fence for notes written without a Run; a Session moved or replaced between its read and the append raises `SessionNotFoundError` without writing into the replacement (`automation/completion-delivery.md`).
 
-A `ChatSession` with a captured generation requires it for append, edit, prompt epoch replacement and delete. An explicit append expectation cannot override the handle's generation. Compaction also requires the cursor to belong to that generation or returns `None`. Address-only handles and manager operations by address retain their existing semantics (`test_sessions_lifecycle.py`).
+A `ChatSession` with a captured generation requires it for append, edit, prompt epoch replacement and delete. The check also covers Stream draft writes and change statistics, even when a replacement Session reuses the Run id. An explicit append expectation cannot override the handle's generation. Compaction also requires the cursor to belong to that generation or returns `None`. Address-only handles and manager operations by address retain their existing semantics (`test_sessions_lifecycle.py`).
+
+An empty synchronous or asynchronous append still checks the handle's generation and any supplied transaction options. Flushing an empty deferred Note buffer requires no append.
 
 `ChatSession` is a path-free handle: `append`/`append_many`, `load` (own audit), `load_active` (current view), `commit_compaction`, `apply_edit`, Stream draft writes, Notes, Skill activation state, and `load_since(cursor)`. `append_many(messages, *, tool_results, seen_skills, subagent_reply_target, since)` and owned receipt appends return the `load_since` delta for a given cursor within their write transaction. Frequent partial consumers use dedicated read models instead: one atomic Chat History snapshot, the status aggregate, targeted Run summary/result lookup (`load_run_result`/`load_run_result_async`), and the manager's `tool_result_persisted_async` probe (the named Tool call and its durable result in the live Session's own Run, via `tool_calls_by_call_id`, excluding shared and materialized inherited calls). Async counterparts execute through bounded worker pools at their owning boundary. A Run result read checks the handle's Session generation inside the read snapshot, and a replaced or archived generation raises `SessionNotFoundError`.
 
@@ -68,6 +70,8 @@ An exact Assistant entry shares its offset across text and up to 20 resultless d
 
 Compact Tool rows retain recorded result status and Command ids, separately from invocation completion: a completed shell Tool can return a still-running command. These are historical facts, not a live process query.
 
+Compact inspection accepts only the expected scalar types for Tool outcome and file-change fields. It replaces lone surrogates decoded from JSON escapes with U+FFFD and keeps the original Result text available for exact reads.
+
 ## Compaction commit
 
 `commit_compaction(checkpoint, *, since, epoch: PromptEpoch)` appends a `compaction_checkpoint` only while `since` still names the newest entry (same generation, at or above the cursor floor, same `next_seq` and last entry id); otherwise it writes nothing and returns `None`. In the same transaction it replaces the named prompt pins (`epoch.pins`; `None` removes a slot), replaces the seen Skills when `epoch.seen_skills` is given, and leaves the prompt-cache affinity id unchanged; it decodes the delta after `since` as a `SessionReadBatch` before committing, so a decoding failure rolls back both writes.
@@ -80,11 +84,14 @@ Compact Tool rows retain recorded result status and Command ids, separately from
 
 ## Deferred Notes
 
+A same-Run Steer replay leaves the deferred Notes and Skill cache untouched. Only a committed append can acknowledge its supplied carriers.
+
 Deferred Notes stay in the Session handle's retry batch until a write commits. `take_deferred_notes` snapshots that batch and ends deferral without clearing it; append, edit and flush acknowledge only committed Note ids, preserving Notes added during the write. Chat's snapshot commit acknowledges transaction-returned Messages too, including owned receipt writes that bypass the handle. The separate pending-Context delivery buffer is unchanged. Coverage: `test_deferred_notes_keep_their_existing_ordering` (`test_sessions_history.py`).
 
 ## Skill activation cache
 
-- A failed activation Note write restores the previous registration for that Skill so a retry still writes its context. Other in-memory registrations and newer epochs stay intact.
+- Triggered Skill activations on a handle and its Run writers serialize their Note writes. A package becomes active only after its Note commits. A failed activation leaves earlier registrations intact and a retry can still write its context.
+- A cache miss reads only the handle's Session generation when captured. Triggered activations use the stored Unicode representation for deduplication before and after a reload.
 - The Skill activation cache is synchronized from the supplied current history snapshot when one is provided and otherwise preserves explicit in-memory registrations; a committed Compaction checkpoint resets the epoch from its own appended batch, since the checkpoint is then the newest entry. `apply_edit` drops the cache. A cache miss reads only current `[skill-context]` Notes and `skill` Tool Results after the newest current checkpoint (`current_skill_activation_messages`), never the full history, so edited-away checkpoints and activations cannot leak into it.
 - Skill Tool carriers optionally include `resource_files.directory`; `skill_tool_activation` passes it to the shared resource formatter so restored activations match live ones. Older carriers without it retain their original resource paths and context. Coverage: `test_sessions_history.py::test_skill_activation_cache_follows_checkpoints_and_history_edits` (no resources, older resources, directory-bearing resources).
 - Skill activation carriers keep optional internal `skill_package` identity in nullable entry columns; old entries remain unqualified. Cache deduplication compares both instructions and package. An Identity Agent rename retargets only exact private-package owner refs, also in other Agents' Sessions, and increments affected own/inherited history revisions plus `cursor_floor_revision`; older `SessionReadCursor`s require a full reread while newly issued cursors continue. Request-history snapshots then refresh activation caches. No Model-visible content or public timeline field changes. Coverage: `test_sessions_history.py`.

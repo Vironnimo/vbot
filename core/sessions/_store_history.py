@@ -34,6 +34,7 @@ from core.sessions._types import (
     SessionToolResultText,
 )
 from core.usage import MAX_REQUEST_TOKENS
+from core.utils.surrogates import replace_lone_surrogates
 
 if TYPE_CHECKING:
     from core.chat.messages import ChatMessage
@@ -301,7 +302,7 @@ def tool_result_persisted(
         "JOIN runs AS r ON r.run_key = e.run_key "
         "WHERE c.call_id = ? AND r.session_key = ? AND r.run_id = ? "
         "AND r.inherited = 0 AND c.result_entry_key IS NOT NULL LIMIT 1",
-        (tool_call_id, state["session_key"], run_id),
+        (replace_lone_surrogates(tool_call_id), state["session_key"], run_id),
     ).fetchone()
     return row is not None
 
@@ -437,7 +438,9 @@ def recent_tool_results(
 
 
 def current_skill_activation_messages(
-    connection: sqlite3.Connection, address: SessionAddress
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    expected_generation_id: str | None = None,
 ) -> Callable[[], list[ChatMessage]]:
     """Load the Skill activation candidates the current context can still see.
 
@@ -445,7 +448,9 @@ def current_skill_activation_messages(
     newest current Compaction checkpoint; the caller decides which of them carry
     a valid activation.
     """
-    _state, ranges = current_view(connection, address)
+    _state, ranges = current_view(
+        connection, address, expected_generation_id=expected_generation_id
+    )
     checkpoint = view_seq(connection, ranges, where="e.role = 'compaction_checkpoint'")
     batch = view_batch(
         connection,

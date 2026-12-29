@@ -192,8 +192,14 @@ async def test_steering_commits_receipts_with_carriers_and_replays_no_carriers(m
     assert session.load() == []
     assert (await manager.lookup_accessor_input_async("steer")).state == "queued"
     await writer.append_many_async([user], accessor_input_ids=("steer",))
-    await writer.append_many_async([user], accessor_input_ids=("steer",))
+    writer.begin_defer_notes()
+    writer.add_note("pending")
+    await writer.append_many_async(
+        [*writer.take_deferred_notes(), user], accessor_input_ids=("steer",)
+    )
     assert [message.content for message in session.load()] == ["steered input"]
+    await writer.flush_deferred_notes_async()
+    assert [message.content for message in session.load()] == ["steered input", "pending"]
     record = await manager.lookup_accessor_input_async("steer")
     assert (record.state, record.run_id) == ("steered", "active")
     await _accept(manager, session.address, "other")

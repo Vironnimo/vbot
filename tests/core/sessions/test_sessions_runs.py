@@ -821,6 +821,43 @@ async def test_a_stream_draft_lasts_until_the_runs_next_assistant_entry(manager)
 
 
 @pytest.mark.asyncio
+async def test_late_run_writes_cannot_reach_a_reused_address_and_run_id(manager):
+    session = manager.create("coder")
+    run = Run(
+        run_id="run",
+        agent_id="coder",
+        session_id=session.id,
+        expected_session_generation_id=session.generation_id,
+    )
+    await manager.start_run(run)
+    writer = session.for_run(run.id)
+    payload = {"timing": _summary(run.id).timing}
+    await manager.finish_run(run, "completed", payload, completion_reason=None)
+    await manager.archive(session.address)
+    replacement = manager.create("coder", session_id=session.id).start_run(run.id)
+    await replacement.append_stream_draft_async(
+        model="test", reasoning_delta="", content_delta="current"
+    )
+    with pytest.raises(SessionNotFoundError):
+        await writer.append_stream_draft_async(
+            model="test", reasoning_delta="", content_delta="stale"
+        )
+    with pytest.raises(SessionNotFoundError):
+        await writer.discard_stream_draft_async()
+    with pytest.raises(SessionNotFoundError):
+        await writer.record_change_stats_async(_changes(("/repo/stale.py", 1, 0)))
+    await manager.record_approval_wait(run, "stale", {"tool_name": "bash", "requirements": []})
+    await manager.record_refused_approval(run, {"tool_name": "bash", "requirements": []})
+    with pytest.raises(SessionNotFoundError):
+        await manager.finish_run(run, "completed", payload, completion_reason=None)
+    assert manager.recover_interrupted_runs() == []
+    answer, summary = replacement.load()
+    assert answer.content == "current"
+    assert summary.status == "interrupted"
+    assert summary.change_stats is summary.refused_approvals is summary.unanswered_approval is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("outcome", "status", "reason"),
     [

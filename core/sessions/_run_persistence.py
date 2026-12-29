@@ -76,7 +76,12 @@ class SessionRunPersistence:
             project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
         )
         await self._store.write_async(
-            self._store.execution.record_approval_wait, address, run.id, request_id, wait
+            self._store.execution.record_approval_wait,
+            address,
+            run.id,
+            request_id,
+            wait,
+            expected_generation_id=run.session_generation_id,
         )
 
     async def record_refused_approval(self, run: Run, refused: JsonObject) -> None:
@@ -85,7 +90,11 @@ class SessionRunPersistence:
             project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
         )
         await self._store.write_async(
-            self._store.execution.record_refused_approval, address, run.id, refused
+            self._store.execution.record_refused_approval,
+            address,
+            run.id,
+            refused,
+            expected_generation_id=run.session_generation_id,
         )
 
     async def start_run(self, run: Run) -> None:
@@ -141,6 +150,7 @@ class SessionRunPersistence:
         )
         completion = SessionRunCompletion(
             run_id=run.id,
+            expected_generation_id=run.session_generation_id,
             work_id=run.work_id,
             status=status,
             timing=payload["timing"],
