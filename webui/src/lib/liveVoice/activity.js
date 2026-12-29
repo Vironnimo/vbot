@@ -41,6 +41,21 @@ export function createCallActivity(state) {
       return;
     const final = frame.final === true;
     const captions = state.captions;
+    const turn =
+      Number.isSafeInteger(frame.turn) && frame.turn > 0 ? frame.turn : null;
+    if (frame.correction === true) {
+      if (!turn || !text || !final) return;
+      const fixed = captions.findIndex(
+        (entry) => entry.role === role && entry.turn === turn && entry.final,
+      );
+      if (fixed >= 0) {
+        state.captions = captions.toSpliced(fixed, 1, {
+          ...captions[fixed],
+          text: boundCaption(text),
+        });
+      }
+      return;
+    }
     const index = captions.findLastIndex(
       (entry) => entry.role === role && !entry.final,
     );
@@ -51,13 +66,20 @@ export function createCallActivity(state) {
         role,
         text: boundCaption(text || captions[index].text),
         final,
+        ...(turn ? { turn } : {}),
       });
     } else {
       if (!text) return;
       sequence += 1;
       next = [
         ...captions,
-        { seq: sequence, role, text: boundCaption(text), final },
+        {
+          seq: sequence,
+          role,
+          text: boundCaption(text),
+          final,
+          ...(turn ? { turn } : {}),
+        },
       ];
     }
     state.captions = next.slice(-CAPTION_LIMIT);

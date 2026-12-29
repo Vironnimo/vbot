@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from email.message import Message
 from typing import Any
 
-from core.model_tasks._live_results import live_failure, live_result_text
+from core.model_tasks._live_results import LIVE_FOCUS_UPDATE, live_failure, live_result_text
 from core.model_tasks._live_wire import (
     RELAY_SAMPLE_RATE,
     JsonObject,
@@ -224,6 +224,20 @@ class GoogleSession:
             return []
         self._announcements.append(text)
         return self._flush()
+
+    def restore_unsent(self, commands: list[JsonObject]) -> None:
+        """Keep an unattempted announcement in the same queue across resumption."""
+        self._announcements[:0] = [text for command in commands for text in _announcements(command)]
+
+    @staticmethod
+    def send_problem(command: JsonObject) -> WireProblem | None:
+        """An attempted announcement cannot be replayed safely."""
+        texts = _announcements(command)
+        if LIVE_FOCUS_UPDATE in texts:
+            return WireProblem("provider_error", "Session switch delivery unconfirmed.", fatal=True)
+        if texts:
+            return WireProblem("notification_failed", "Announcement delivery unconfirmed.")
+        return None
 
     def audio(self, pcm: bytes) -> list[JsonObject]:
         """Forward microphone audio; dropped while no connection is set up."""
@@ -598,6 +612,12 @@ _SETUP_CLOSE_CODES = frozenset({1007, 1008})
 # Ends worth a resume: a dropped transport, going away, and the transient
 # internal error the server sends now and then (live 2026-11-17).
 _RESUMABLE_CLOSE_CODES = frozenset({None, 1001, 1006, 1011, 1012, 1013})
+
+
+def _announcements(command: JsonObject) -> list[str]:
+    if "clientContent" not in command:
+        return []
+    return [part["text"] for part in command["clientContent"]["turns"][0]["parts"]]
 
 
 def _declaration(tool: JsonObject, *, non_blocking: bool) -> JsonObject:

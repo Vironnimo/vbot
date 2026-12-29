@@ -240,6 +240,9 @@ class XaiSession:
         self._assistant_text: dict[str, str] = {}
         self._item_response: dict[str, str | None] = {}
         self._user_open: dict[str, str] = {}
+        self._user_fallbacks: dict[str, WireCaption] = {}
+        self._user_final: set[str] = set()
+        self._user_turn = 0
         self._finalized = _Recent()
 
     # -- commands ---------------------------------------------------------
@@ -441,7 +444,6 @@ class XaiSession:
             if _is_user_speech(item):
                 self._finish_user_items(step, keep=_text(item.get("id")))
         elif kind == "response.created":
-            self._unseen_response_at = None
             self._on_response_created(event)
         elif kind in _AUDIO_DELTAS:
             self._on_audio(step, event, kind)
@@ -491,10 +493,13 @@ class XaiSession:
         ):
             return
         if self._started and "already has an active response" in lowered:
-            # A response vBot did not see yet is running; its events open the
-            # gate again.
+            # The unseen response cannot cover anything added after our
+            # create, or after the first busy notice if no create is pending.
+            if self._unseen_response_at is None:
+                if self._create_event_id is None:
+                    self._create_covers = self._added
+                self._unseen_response_at = self._clock()
             self._clear_create()
-            self._unseen_response_at = self._clock()
             return
         step.events.append(WireProblem(code=code or error_type or "unknown", message=message))
         if not self._started:
@@ -529,16 +534,24 @@ class XaiSession:
     def _on_user_transcript(self, step: _Step, event: JsonObject, kind: str) -> None:
         item_id = _text(event.get("item_id"))
         transcript = event.get("transcript")
-        if not item_id or item_id in self._finalized or not isinstance(transcript, str):
+        if not item_id or item_id in self._user_final or not isinstance(transcript, str):
             return
         text = transcript.strip()
         if kind.endswith(".completed") and event.get("status") == "completed":
+            self._user_final.add(item_id)
+            fallback = self._user_fallbacks.pop(item_id, None)
+            if fallback is not None:
+                if text and text != fallback.text:
+                    step.events.append(
+                        WireCaption("user", text, True, fallback.turn, correction=True)
+                    )
+                return
             shown = self._user_open.pop(item_id, None)
-            self._finalized.put(item_id)
             if text or shown:
+                self._user_turn += 1
                 step.events.append(WireCaption(role="user", text=text, final=True))
             return
-        if self._user_open.get(item_id) != text:
+        if item_id not in self._user_fallbacks and self._user_open.get(item_id) != text:
             self._user_open[item_id] = text
             step.events.append(WireCaption(role="user", text=text, final=False))
 
@@ -549,7 +562,9 @@ class XaiSession:
             return
         # Our create can only cover items sent before it, even if a new
         # announcement crossed its acknowledgement. VAD can start its own turn.
-        covers = self._create_covers if self._create_event_id is not None else self._added
+        pending = self._create_event_id is not None or self._unseen_response_at is not None
+        covers = self._create_covers if pending else self._added
+        self._unseen_response_at = None
         self._speech_pending = False
         if self._fence_next_response:
             self._fence(response_id)
@@ -840,8 +855,11 @@ class XaiSession:
             if item_id == keep or (only is not None and item_id not in only):
                 continue
             text = self._user_open.pop(item_id)
-            self._finalized.put(item_id)
-            step.events.append(WireCaption(role="user", text=text, final=True))
+            # Release speech immediately, but a boundary is not confirmation.
+            self._user_turn += 1
+            caption = WireCaption("user", text, final=True, turn=self._user_turn)
+            self._user_fallbacks[item_id] = caption
+            step.events.append(caption)
 
     def _add_usage(self, step: _Step, usage: Any) -> None:
         if not isinstance(usage, dict):

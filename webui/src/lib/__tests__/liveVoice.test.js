@@ -745,6 +745,28 @@ describe('Live call frames', () => {
     ]);
   });
 
+  it('corrects a finished caption without settling newer speech', async () => {
+    const f = liveFixture();
+    await f.goLive();
+    const initial = {
+      type: 'caption',
+      role: 'user',
+      text: 'Tuesday',
+      turn: 1,
+      final: true,
+    };
+    f.frame(initial);
+    f.frame({ ...initial, role: 'assistant', text: 'Okay' });
+    f.frame({ type: 'caption', role: 'user', text: 'More', final: false });
+    f.frame({ ...initial, correction: true, text: 'Thursday' });
+    f.frame({ ...initial, turn: 42, correction: true, text: 'Expired' });
+    expect(f.state.captions).toEqual([
+      { seq: 1, role: 'user', turn: 1, text: 'Thursday', final: true },
+      { seq: 2, role: 'assistant', turn: 1, text: 'Okay', final: true },
+      { seq: 3, role: 'user', text: 'More', final: false },
+    ]);
+  });
+
   it('bounds caption turns and their text', async () => {
     const f = liveFixture();
     await f.goLive();

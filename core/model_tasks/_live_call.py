@@ -32,8 +32,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from core.agents import LIVE_BACKEND_AGENT_ID
+from core.chat.wire_shaping import quote_external_value
 from core.model_tasks._live_backend import BackendRequest, LiveBackend
 from core.model_tasks._live_results import (
+    LIVE_FOCUS_UPDATE,
     LIVE_UPDATE_PREFIX,
     live_failure,
     live_result_text,
@@ -221,14 +223,14 @@ class LiveCallSession:
         self._delegation_ids: set[str] = set()
         self._latest_delegation_id: str | None = None
         # What was said and the updates since the previous request, for the backend.
-        self._said: list[tuple[str, str]] = []
+        self._said: list[WireCaption] = []
         self._partial: dict[str, str] = {}
         # Set while no user transcript is unfinished.
         self._user_settled = asyncio.Event()
         self._user_settled.set()
         self._updates: list[LiveRunNotice] = []
         # Records for the voice Session, stored in order by one task.
-        self._records: deque[tuple[str, str]] = deque(maxlen=_RECORD_BACKLOG)
+        self._records: deque[tuple[str, str, int | None]] = deque(maxlen=_RECORD_BACKLOG)
         self._record_ready = asyncio.Event()
         self._recorder: asyncio.Task[None] | None = None
         self._aborter: asyncio.Task[None] | None = None
@@ -468,7 +470,8 @@ class LiveCallSession:
             # Wire codes can be provider-controlled. Forward only known owner notices.
             code = (
                 event.code
-                if event.code in {"access_denied", "rate_limited", "model_unavailable"}
+                if event.code
+                in {"access_denied", "rate_limited", "model_unavailable", "notification_failed"}
                 else "provider_error"
             )
             update: JsonObject = {"type": "error", "code": code, "fatal": event.fatal}
@@ -485,6 +488,9 @@ class LiveCallSession:
             self._publish({"type": "connection", "reconnecting": event.reconnecting})
 
     def _on_caption(self, event: WireCaption) -> None:
+        if event.correction:
+            self._correct_caption(event)
+            return
         if event.role == "user":
             if event.final:
                 self._user_settled.set()
@@ -493,24 +499,57 @@ class LiveCallSession:
         if event.final:
             self._partial.pop(event.role, None)
             if event.text:
-                self._record(event.role, event.text)
+                self._record(event.role, event.text, event.turn)
             if event.role == "user" and self._reserved_user is not None:
                 self._reserved_user.set_result(event.text)
                 self._reserved_user = None
             elif event.text:
-                self._said.append((event.role, event.text))
+                self._said.append(event)
                 if self._conversation is not None:
                     del self._said[:-3]
         else:
             self._partial[event.role] = event.text
+        self._publish_caption(event)
+
+    def _correct_caption(self, event: WireCaption) -> None:
+        """Revise a finished turn without consuming or settling a newer one."""
+        if event.turn is None or not event.text:
+            return
+        for index, previous in enumerate(self._said):
+            if previous.role == event.role and previous.turn == event.turn:
+                self._said[index] = event
+                break
+        for index, (role, _, turn) in enumerate(self._records):
+            if role == event.role and turn == event.turn:
+                self._records[index] = (role, event.text, turn)
+                break
+        else:
+            # The recorder has already taken the original. Its Session is
+            # append-only, so identify the correction without inventing speech.
+            text = quote_external_value(self._voice.secret_masker.mask(event.text))
+            self._record(
+                "note",
+                f"Live transcript correction for {event.role} turn {event.turn} "
+                f"(quoted data): {text}",
+            )
+        self._publish_caption(event)
+
+    def _publish_caption(self, event: WireCaption) -> None:
         self._publish(
             {
                 "type": "caption",
                 "role": event.role,
                 "text": event.text[-_CAPTION_MAX_CHARS:],
                 "final": event.final,
+                **({"turn": event.turn} if event.turn is not None else {}),
+                **({"correction": True} if event.correction else {}),
             }
         )
+
+    def _take_speech(self) -> list[tuple[str, str]]:
+        speech = [(entry.role, entry.text) for entry in self._said]
+        self._said.clear()
+        return speech
 
     # -- LiveToolHost ------------------------------------------------------
 
@@ -625,7 +664,7 @@ class LiveCallSession:
             if conversation.work != before:
                 # A relay sees announcements as user input. It must fetch the
                 # quoted history through the ordinary Tool result instead.
-                update = LIVE_UPDATE_PREFIX + ': {"focus_changed":true}'
+                update = LIVE_FOCUS_UPDATE
                 if not self._wire.announces_as_user_input:
                     update += "\nSelected Session (quoted data): " + context
                 sent = False
@@ -659,7 +698,7 @@ class LiveCallSession:
         """The request with what happened since the previous one; runs in the backend's turn."""
         if request is None:
             await self._await_user_settled()
-        said, self._said = self._said, []
+        said = self._take_speech()
         partial = self._partial.copy()
         updates, self._updates = self._updates, []
         state = await self._current_state()
@@ -710,7 +749,7 @@ class LiveCallSession:
         speech: list[tuple[str, str]] = []
         final_user: asyncio.Future[str] | None = None
         if isinstance(event, WireDelegation):
-            speech, self._said = self._said, []
+            speech = self._take_speech()
             if not event.request and "user" in self._partial and self._reserved_user is None:
                 final_user = self._reserved_user = asyncio.get_running_loop().create_future()
         return _WorkTurn(self._focus_epoch, self._conversation.active_run_id(), speech, final_user)
@@ -865,10 +904,10 @@ class LiveCallSession:
 
     # -- voice Session records ----------------------------------------------
 
-    def _record(self, kind: str, text: str) -> None:
+    def _record(self, kind: str, text: str, turn: int | None = None) -> None:
         if self._finishing:
             return
-        self._records.append((kind, text))
+        self._records.append((kind, text, turn))
         self._record_ready.set()
 
     async def _record_in_order(self) -> None:
@@ -880,7 +919,7 @@ class LiveCallSession:
 
     async def _store_records(self) -> None:
         while self._records:
-            kind, text = self._records.popleft()
+            kind, text, _ = self._records.popleft()
             try:
                 if kind == "user":
                     await self._voice.record_user(text)

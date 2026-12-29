@@ -439,6 +439,38 @@ async def test_the_voice_session_records_the_call_in_order_and_releases_its_tool
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", [False, True])
+async def test_transcript_correction_updates_its_turn_without_consuming_the_next(recorded):
+    wire, host, backend = FakeWire(), FakeHost(), FakeBackend()
+    call, voice = _call(wire, host, backend)
+    wire.push(WireStarted(None), WireCaption("user", "Tuesday", final=True, turn=1))
+    if recorded:
+        await _until(lambda: bool(voice.records))
+    wire.push(
+        WireCaption("user", "Next", final=False),
+        WireCaption("user", "Thursday", final=True, turn=1, correction=True),
+        WireCaption("user", "Next request", final=True),
+        WireDelegation("d", "Check"),
+    )
+    await _until(lambda: "d" in wire.results())
+    await call.close()
+    assert backend.requests[0].conversation == "User: Thursday\nUser: Next request"
+    assert host.of_type("caption")[2] == {
+        "type": "caption",
+        "role": "user",
+        "text": "Thursday",
+        "final": True,
+        "turn": 1,
+        "correction": True,
+    }
+    if recorded:
+        assert [role for role, _ in voice.records] == ["user", "note", "user"]
+        assert "Thursday" in voice.records[1][1]
+    else:
+        assert voice.records == [("user", "Thursday"), ("user", "Next request")]
+
+
+@pytest.mark.asyncio
 async def test_the_accessor_learns_the_sessions_once_each_exists():
     wire, host, backend = FakeWire(), FakeHost(), FakeBackend()
     call, _voice = _call(wire, host, backend)
@@ -721,8 +753,17 @@ async def test_provider_errors_are_visible_and_fatal_errors_end_the_call(
         assert host.of_type("state")[-1]["phase"] == "failed"
         assert voice.finished[0] is not None
     else:
-        wire.push(WireConnection(True), WireConnection(False))
+        wire.push(
+            WireProblem("notification_failed", "private notification"),
+            WireConnection(True),
+            WireConnection(False),
+        )
         await _until(lambda: len(host.of_type("connection")) == 2)
+        assert host.of_type("error")[-1] == {
+            "type": "error",
+            "code": "notification_failed",
+            "fatal": False,
+        }
         assert host.of_type("state")[-1]["phase"] == "live"
         await call.close()
 
