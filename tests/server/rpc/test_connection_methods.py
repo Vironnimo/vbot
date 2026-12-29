@@ -858,6 +858,17 @@ def _ambiguous_provider() -> SimpleNamespace:
             "domain_error",
             "unknown provider: opneai",
         ),
+        (
+            "provider.set_key",
+            {
+                "provider_id": "openai",
+                "connection_id": "openai:retired",
+                "value": "candidate",
+                "verify": True,
+            },
+            "domain_error",
+            "openai:retired",
+        ),
     ],
 )
 async def test_malformed_connection_requests_change_nothing(
@@ -872,6 +883,7 @@ async def test_malformed_connection_requests_change_nothing(
     state = make_state(tmp_path, StubAdapter())
     state.runtime.providers.add(openrouter_provider_with_secondary_connection())
     state.runtime.providers.add(_ambiguous_provider())
+    state.runtime.providers.add(ProviderRegistry.load(_REPO_RESOURCES).get("openai"))
 
     error = await rpc_error(state, method, **params)
 
