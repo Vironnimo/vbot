@@ -136,13 +136,15 @@ SUBAGENT_TOOL_PARAMETERS: JsonObject = {
 
 MESSAGE_PARENT_TOOL_DESCRIPTION = (
     "Send a message to your Parent Agent, the Agent that delegated your task, without ending "
-    "your turn. Each message reaches your Parent Agent at its next step or wakes it if idle. "
-    "Use it to ask what only your "
-    "Parent Agent can decide while you continue other work, to report a blocker or finding "
-    "that makes your Parent Agent or its other Sub-Agents change what they are doing, and to "
-    "answer questions or status requests in its messages. Put progress, intermediate results "
-    "and the task result in your final answer instead. This call also directs your final "
-    "answers to your Parent Agent until the user writes again."
+    "your turn. Each message reaches your Parent Agent at its next step or wakes it if idle.\n\n"
+    "Answer questions and status requests from your Parent Agent. Ask when you need a decision "
+    "only your Parent Agent can make, and continue any work you can while you wait.\n\n"
+    "Before sending any other message, ask yourself: What could my Parent Agent or another "
+    "Sub-Agent do sooner or differently if I send this now instead of waiting for my final "
+    "answer?\n\n"
+    "If you can identify a concrete benefit, send it. Otherwise, save progress, findings and "
+    "results for your final answer.\n\n"
+    "This call also directs your final answers to your Parent Agent until the user writes again."
 )
 MESSAGE_PARENT_TOOL_PARAMETERS: JsonObject = {
     "type": "object",
