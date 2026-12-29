@@ -37,6 +37,7 @@ from textual.widgets.option_list import Option
 
 from cli.tui.rendering import terminal_label, terminal_text
 from core.utils.file_status import exists_strict, is_dir_strict, is_file_strict
+from core.utils.json_text import json_value_key
 
 type JsonObject = dict[str, Any]
 
@@ -468,18 +469,18 @@ class ExtensionDialog(ModalScreen[JsonObject | None]):
                         if isinstance(enums, list):
                             self.enums[key] = enums
                             default = self.form_values.get(name, schema.get("default", Select.NULL))
+                            default_key = (
+                                None if default is Select.NULL else json_value_key(default)
+                            )
+                            selected: str | None = None
                             options = []
                             for i, value in enumerate(enums):
                                 title = labels[i] if i < len(labels) else None
                                 text = str(title or str(value) or '""')
                                 options.append((Content(terminal_label(text)), str(i)))
-                            yield Select(
-                                options,
-                                value=str(enums.index(default))
-                                if default in enums
-                                else Select.NULL,
-                                id=key,
-                            )
+                                if selected is None and json_value_key(value) == default_key:
+                                    selected = str(i)
+                            yield Select(options, value=selected or Select.NULL, id=key)
                         elif schema.get("type") == "boolean":
                             yield Checkbox(
                                 label,
@@ -493,9 +494,10 @@ class ExtensionDialog(ModalScreen[JsonObject | None]):
                             choices = schema["items"]["enum"]
                             self.enums[key] = choices
                             defaults = self.form_values.get(name, schema.get("default", []))
+                            default_keys = {json_value_key(value) for value in defaults}
                             yield SelectionList(
                                 *[
-                                    (str(value), i, value in defaults)
+                                    (str(value), i, json_value_key(value) in default_keys)
                                     for i, value in enumerate(choices)
                                 ],
                                 id=key,

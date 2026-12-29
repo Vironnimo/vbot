@@ -234,8 +234,6 @@ class ComposerSuggestions:
         editor = self.app.query_one("#composer", TextArea)
         row = self.state.row
         if suggestion.kind in {"command", "skill"}:
-            # A command without an argument runs as soon as it is chosen; one with
-            # an argument waits for the operator's text.
             insertion = f"/{suggestion.value}"
         elif suggestion.kind == "model":
             insertion = suggestion.value
@@ -248,5 +246,6 @@ class ComposerSuggestions:
         self.app.submissions.changed(view)
         self.app._header()
         if suggestion.send:
-            self.app.action_send()
+            # A Model suggestion replaces only the argument after "/model ".
+            self.app.action_send((view, editor.text[: trigger.start] + insertion))
         return True
