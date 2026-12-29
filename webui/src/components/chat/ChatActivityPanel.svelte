@@ -21,6 +21,7 @@
   } from '$lib/timeText.js';
   import { tooltip } from '$lib/tooltip.js';
 
+  import Banner from '../ui/Banner.svelte';
   import Button from '../ui/Button.svelte';
   import ContextMenu from '../ui/ContextMenu.svelte';
   import { contextMenuAnchor } from '../ui/contextMenu.js';
@@ -48,6 +49,7 @@
     // undefined until read, null when they changed no files. The panel asks
     // for them, the usage and the Sub-Agent tree while it is open.
     sessionStats = undefined,
+    onRetrySessionStats = null,
     onSessionStatsWanted = () => {},
     // The displayed Session's list row as last read (`{ displayName,
     // createdAt, lastActiveAt }`), or null until then.
@@ -589,7 +591,14 @@
         usageBody,
       )}
     {/if}
-    {#if sessionStats !== undefined}
+    {#if onRetrySessionStats}
+      <Banner variant="error" role="alert" data-card="changes">
+        <span>{t('chat.activity.overview.changesUnavailable')}</span>
+        <Button variant="tertiary" onClick={onRetrySessionStats}
+          >{t('common.retry')}</Button
+        >
+      </Banner>
+    {:else if sessionStats !== undefined}
       {@render card(
         'changes',
         t('chat.activity.overview.changes'),

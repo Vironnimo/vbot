@@ -311,6 +311,66 @@ describe('ChatView Sessions', () => {
       expect(rpcCalls('session.change_stats')).toHaveLength(2);
     });
 
+    it.each([0, 1])(
+      'retries only failed changes with %i Sub-Agents and distinguishes confirmed empty results',
+      async (subagents) => {
+        const first = Promise.withResolvers();
+        const fallback = createChatRpcMock();
+        rpcMock.mockImplementation(async (method, params) => {
+          if (method === 'session.change_stats') {
+            const attempt = rpcCalls(method).length;
+            if (attempt === 1) return first.promise;
+            if (attempt === 3) throw new Error('temporarily unavailable');
+            return {
+              change_stats:
+                attempt === 2
+                  ? { files: 1, added: 7, removed: 2, file_stats: [] }
+                  : null,
+              subagents,
+            };
+          }
+          if (method === 'statistics.session_usage')
+            throw new Error('usage unavailable');
+          if (method === 'subagent.tree') return { subagents: [] };
+          return fallback(method, params);
+        });
+        const props = reactiveProps({ sessionsRefreshToken: 0 });
+        await chat.mountChat(props);
+        const changes = () => document.querySelector('[data-card="changes"]');
+        const unavailable = t('chat.activity.overview.changesUnavailable');
+        const empty = t('chat.activity.overview.noChanges');
+
+        document.querySelector('.chat-header__info-toggle').click();
+        await waitForCondition(
+          () => rpcCalls('session.change_stats').length === 1,
+        );
+        expect(changes()).toBeNull();
+        first.reject(new Error('temporarily unavailable'));
+        await waitForCondition(() =>
+          changes()?.textContent.includes(unavailable),
+        );
+        expect(changes().textContent).not.toContain(empty);
+        changes().querySelector('button').click();
+        await waitForCondition(() => changes()?.textContent.includes('+7'));
+        expect(changes().textContent).toContain('-2');
+        expect(rpcCalls('session.change_stats')[1]).toEqual({
+          agent_id: 'alpha',
+          session_id: 'session-1',
+          include_subagents: true,
+        });
+        expect(rpcCalls('statistics.session_usage')).toHaveLength(1);
+        expect(rpcCalls('subagent.tree')).toHaveLength(1);
+
+        props.sessionsRefreshToken = 1;
+        await waitForCondition(() =>
+          changes()?.textContent.includes(unavailable),
+        );
+        expect(changes().textContent).not.toContain('+7');
+        changes().querySelector('button').click();
+        await waitForCondition(() => changes()?.textContent.includes(empty));
+      },
+    );
+
     it('reads Run progress at most every 10 s and the end of the Run at once', async () => {
       const fallback = createChatRpcMock();
       rpcMock.mockImplementation(async (method, params) => {
