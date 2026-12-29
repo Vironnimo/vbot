@@ -307,10 +307,10 @@ def _field(key: str, value: Any, *, verbatim: bool = False) -> str:
             return f"{key}:\n{value}"
         if "\n" in value or "\r" in value:
             return f"{key}:\n{textwrap.indent(value, '  ')}"
-        # Only quote strings which could be mistaken for another field
-        # value. Include quotes themselves so a literal '"17"' stays distinct.
+        # Require matching delimiters so Markdown links and sentences
+        # starting with a quoted name stay readable. Keep '"17"' distinct.
         if not (
-            value.startswith(('"', "[", "{"))
+            value[0] + value[-1] in {'""', "[]", "{}"}
             or value in {"true", "false", "null"}
             or _NUMBER_TEXT.fullmatch(value)
         ):
