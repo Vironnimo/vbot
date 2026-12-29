@@ -398,12 +398,12 @@ def _before_restore_backup(
         keep = frozenset(
             item for item in (plan.backup_id, plan.replaced, previous) if item is not None
         )
-        taken = _capture_config_backup_locked(
+        # Keep the exact match even when capture reused a backup. Another scan
+        # could skip the matching manifest during a transient read error.
+        taken, _ = _capture_config_backup_locked(
             data_dir, reason=f"before restore {plan.backup_id}", now=now, keep=keep
         )
-        if taken is not None:
-            return taken.backup_id
-    # The current state matched the newest backup, or the interrupted
-    # operation left no recorded undo point.
+        return taken.backup_id
+    # The interrupted operation left no recorded undo point.
     newest = list_config_backups(data_dir)
     return newest[0].backup_id if newest else None

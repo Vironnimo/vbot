@@ -354,6 +354,29 @@ def test_a_restore_replaces_the_named_files_after_backing_up_the_state_it_replac
         restore_config_backup(data_dir, earlier, paths=["cron/jobs.json"])
 
 
+def test_restore_keeps_the_matched_undo_point_even_if_its_manifest_becomes_unreadable(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(data_dir, "settings.json", _settings("Europe/Berlin"))
+    target = _backup(data_dir)
+    _write(data_dir, "settings.json", _settings("UTC"))
+    undo = _backup(data_dir)
+    read_bytes = Path.read_bytes
+    seen = False
+
+    def read_once(path: Path) -> bytes:
+        nonlocal seen
+        if path.name == f"{undo}.json":
+            if seen:
+                raise PermissionError("temporarily unavailable")
+            seen = True
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_once)
+    restored = restore_config_backup(data_dir, target)
+    assert restored.before_restore == undo
+
+
 def test_restoring_read_only_configuration_restores_content_and_permissions(data_dir: Path) -> None:
     note = _write(data_dir, NOTE, "first")
     writable = _backup(data_dir)

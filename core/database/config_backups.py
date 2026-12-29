@@ -480,7 +480,10 @@ def capture_config_backup(
         raise OperationLockBusyError("another data-store operation holds the operation lock")
     try:
         require_no_maintenance(data_dir)
-        return _capture_config_backup_locked(data_dir, reason=reason, barrier=barrier, now=now)
+        backup, created = _capture_config_backup_locked(
+            data_dir, reason=reason, barrier=barrier, now=now
+        )
+        return backup if created else None
     finally:
         lock.release()
 
@@ -492,8 +495,8 @@ def _capture_config_backup_locked(
     barrier: SnapshotBarrier | None = None,
     now: datetime | None = None,
     keep: frozenset[str] = frozenset(),
-) -> ConfigBackup | None:
-    """Capture while the caller holds the data-store operation lock.
+) -> tuple[ConfigBackup, bool]:
+    """Return the matching backup and whether this capture created it under the operation lock.
 
     ``keep`` names backups retention must not remove, such as the one a restore restores.
     """
@@ -517,7 +520,7 @@ def _capture_config_backup_locked(
     if backups and backups[0].files == files:
         # A previous capture may have published its manifest before retention failed.
         _prune(root, backups, unreadable=len(unreadable), now=moment, keep=keep)
-        return None
+        return backups[0], False
     # Retention and deduplication follow capture order even after a clock
     # correction. The actual capture time still determines the calendar buckets.
     ordered_at = None
@@ -555,7 +558,7 @@ def _capture_config_backup_locked(
             backup.backup_id,
             ",".join(damaged),
         )
-    return backup
+    return backup, True
 
 
 def _read_configuration(
