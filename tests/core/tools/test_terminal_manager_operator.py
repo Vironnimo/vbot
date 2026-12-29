@@ -779,11 +779,20 @@ async def test_a_pin_moves_a_terminal_to_another_view_until_it_is_lifted(
             True,
         )
         assert manager.list_groups_for_operator()[0]["order"] == [terminal_id]
-        other = "session:project-a/agent-b/other"
+        other = "session:project-a/agent-a/other"
+        existing = await _spawn_agent(manager, tmp_path, "other")
         assert (await manager.move_for_operator(terminal_id, other))["group_id"] == other
+        assert [item["terminal_id"] for item in manager.list_for_operator()] == [
+            existing,
+            terminal_id,
+        ]
+        orders = {group["group_id"]: group["order"] for group in manager.list_groups_for_operator()}
+        assert orders == {other: [existing, terminal_id], group_id: []}
 
         lifted = await manager.move_for_operator(terminal_id, None)
         assert (lifted["group_id"], lifted["pinned"]) == (home, False)
+        orders = {group["group_id"]: group["order"] for group in manager.list_groups_for_operator()}
+        assert orders[other] == [existing]
         with pytest.raises(TerminalNotFoundError):
             await manager.move_for_operator(terminal_id, "grp_missing")
         with pytest.raises(TerminalNotFoundError):
@@ -811,13 +820,14 @@ async def test_group_order_is_persisted_and_new_terminals_append(tmp_path: Path)
 
         with pytest.raises(TerminalManagerError, match="do not belong"):
             await manager.set_group_order_for_operator(group_id, ["other-terminal"])
+        await manager.move_for_operator(third, None)
     finally:
         await manager.aclose()
 
     reloaded = TerminalManager(
         groups_path=groups_path, data_dir=tmp_path, sweep_interval_seconds=3600
     )
-    assert reloaded.list_groups_for_operator()[0]["order"] == [second, first, third]
+    assert reloaded.list_groups_for_operator()[0]["order"] == [second, first]
 
 
 @pytest.mark.asyncio

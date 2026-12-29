@@ -286,8 +286,8 @@ class TerminalManager:
         self._catalog.validate_pin(group_id)
         if session.group_id == group_id:
             return self._catalog.summary(session.info())
+        durable = self._catalog.pinned(group_id, terminal_id, previous=session.info())
         self._pin(terminal_id, group_id)
-        durable = self._catalog.pinned(group_id, terminal_id)
         result = self._catalog.summary(session.info())
         await self._catalog.publish_change(terminal_id, persist=durable)
         return result

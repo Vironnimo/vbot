@@ -239,15 +239,36 @@ class TerminalCatalog:
             return
         raise TerminalNotFoundError(f"Terminal group not found: {group_id}")
 
-    def pinned(self, group_id: str | None, terminal_id: str) -> bool:
-        """Append a pin to the view order and report whether the order is durable."""
+    def pinned(
+        self, group_id: str | None, terminal_id: str, *, previous: TerminalInfo | None = None
+    ) -> bool:
+        """Move a pin to the end and report whether either durable order changed."""
+        durable = False
+        if previous is not None:
+            source = self._view_id(previous)
+            old_order = self._order(source)
+            if terminal_id in old_order:
+                old_order.remove(terminal_id)
+                durable = source in self._operator_store.groups
         if group_id is None:
-            return False
+            return durable
         order = self._order(group_id)
         if terminal_id in order:
             order.remove(terminal_id)
+        if group_id not in self._operator_store.groups:
+            # Conversation terminals can have no explicit position yet. They follow
+            # the ordered members in start order and must stay ahead of a new pin.
+            placed = {*order, terminal_id}
+            members = (
+                info
+                for info in self._terminals()
+                if info.terminal_id not in placed and self._view_id(info) == group_id
+            )
+            order.extend(
+                info.terminal_id for info in sorted(members, key=lambda info: info.started_at)
+            )
         order.append(terminal_id)
-        return group_id in self._operator_store.groups
+        return durable or group_id in self._operator_store.groups
 
     def require_group(self, group_id: str) -> TerminalGroup:
         if not isinstance(group_id, str) or not group_id:
