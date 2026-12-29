@@ -133,6 +133,22 @@ def _value(parent: Element, w: str, name: str, default: str = "") -> str:
     return child.get(w + "val", default) if child is not None else default
 
 
+def _dropdown_selection(dropdown: Element, w: str) -> str | None:
+    """The saved result is a zero-based index. A default is not a selection."""
+    results = dropdown.findall(w + "result")
+    if len(results) != 1:
+        return None
+    value = results[0].get(w + "val", "").strip().removeprefix("+")
+    if not value.isascii() or not value.isdecimal():
+        return None
+    entries = dropdown.findall(w + "listEntry")
+    try:
+        index = int(value.lstrip("0") or "0")
+    except ValueError:
+        return None
+    return entries[index].get(w + "val") if index < len(entries) else None
+
+
 def _lists(numbering: Element, w: str) -> dict[str, _DecimalList]:
     """Each numId starts its own sequence, even when definitions are shared."""
     levels: dict[str, Element] = {}
@@ -289,10 +305,33 @@ def _paragraphs(
                     pieces.append("[list marker omitted] ")
 
         # Property tabs are stops, and nested text boxes have their own turn.
+        # A dropdown's result can also be cached in later runs. Replace that
+        # span only once its matching end is known, accounting for nested fields.
+        fields: list[tuple[int, int, Element] | None] = []
         pending = list(reversed(paragraph))
         while pending:
             node = pending.pop()
-            if node.tag.startswith(_MATH):
+            if node.tag == w + "fldChar":
+                kind = node.get(w + "fldCharType")
+                if kind == "begin":
+                    dropdown = node.find(f"{w}ffData/{w}ddList")
+                    if dropdown is None:
+                        fields.append(None)
+                    else:
+                        fields.append((len(pieces), len(readings), dropdown))
+                        pieces.append("[dropdown selection omitted]")
+                elif kind == "end" and fields:
+                    field = fields.pop()
+                    if field is not None:
+                        start, count, dropdown = field
+                        del pieces[start + 1 :]
+                        del readings[count:]
+                        selected = _dropdown_selection(dropdown, w)
+                        if selected is None:
+                            partial = True
+                        else:
+                            pieces[start] = selected
+            elif node.tag.startswith(_MATH):
                 formula = _math(node)
                 if formula is None:
                     partial = True
@@ -333,4 +372,5 @@ def _paragraphs(
                 pieces.append(controls[node.tag])
             elif node.tag not in skip:
                 pending.extend(reversed(node))
+        partial |= any(field is not None for field in fields)
         yield _render(pieces) + "".join(readings), partial

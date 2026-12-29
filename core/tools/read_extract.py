@@ -665,9 +665,7 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
     output = _ExtractionBudget()
     for prefix, line, partial in paragraphs(stories, numbering, styles):
         if partial:
-            warnings.add(
-                "Check omitted list markers, formulas or symbols in the original Word document."
-            )
+            warnings.add("Check the marked omissions in the original Word document.")
         if prefix and not line.strip():
             continue
         if lines:
