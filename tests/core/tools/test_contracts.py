@@ -111,18 +111,31 @@ def test_compile_rejects_an_unportable_contract(
 def test_compile_leaves_schema_like_data_and_local_references_alone() -> None:
     # Data keywords hold instances, which no schema rule applies to; ``#`` is the
     # schema itself, so the definition recurses.
-    like_a_schema = {"type": "object", "properties": {}, "required": ["status"]}
+    like_a_schema = {
+        "$schema": "saved-data",
+        "type": "object",
+        "properties": {},
+        "required": ["status"],
+    }
     external = {"$ref": "https://example.test/schema.json"}
     contract = _open_contract(
         {
             "filter": {"type": "object", "default": like_a_schema, "examples": [external]},
             "shape": {"const": like_a_schema},
             "choice": {"enum": [external, like_a_schema]},
+            "$schema": {"type": "string"},
             "children": {"type": "array", "items": {"$ref": "#"}},
         }
     )
 
-    contract.validate_arguments({"children": [{"children": []}]})
+    contract.validate_arguments(
+        {
+            "children": [{"children": []}],
+            "shape": like_a_schema,
+            "choice": like_a_schema,
+            "$schema": "name",
+        }
+    )
     with pytest.raises(ToolContractError):
         contract.validate_arguments({"children": [{"children": "none"}]})
 
@@ -401,11 +414,26 @@ async def test_dispatch_rejects_invalid_arguments_before_handler(
 
 
 @pytest.mark.asyncio
-async def test_dispatch_checks_decimal_steps_exactly_on_both_sides_of_the_handler() -> None:
+@pytest.mark.parametrize(
+    "dialect",
+    ["https://json-schema.org/draft/2020-12/schema#", "http://json-schema.org/draft-07/schema#"],
+)
+async def test_dispatch_checks_decimal_steps_exactly_on_both_sides_of_the_handler(
+    dialect: str,
+) -> None:
     schema = {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$schema": dialect,
         "type": "object",
-        "properties": {"length": {"type": "number", "multipleOf": 0.1}, "next": {"$ref": "#"}},
+        "properties": {
+            "length": {"type": "number", "multipleOf": 0.1},
+            "width": {
+                "$id": "https://example.test/width",
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "number",
+                "multipleOf": 0.1,
+            },
+            "next": {"$ref": "#"},
+        },
         "required": ["length"],
         "additionalProperties": False,
     }
@@ -420,7 +448,9 @@ async def test_dispatch_checks_decimal_steps_exactly_on_both_sides_of_the_handle
     registry.register("sample", "Sample.", schema, handler, result_schema=schema)
 
     async def call(length: float) -> JsonObject:
-        return await registry.dispatch(make_context("sample"), {"length": length}, ["sample"])
+        return await registry.dispatch(
+            make_context("sample"), {"length": length, "width": "0.3"}, ["sample"]
+        )
 
     assert await call(0.3) == tool_success({"length": -0.7, "next": {"length": 1.2}})
     with pytest.raises(ToolContractError):
@@ -428,7 +458,8 @@ async def test_dispatch_checks_decimal_steps_exactly_on_both_sides_of_the_handle
     measurement["length"] = 0.31
     with pytest.raises(InvalidToolResultError):
         await call(0.2)
-    assert received == [{"length": 0.3}, {"length": 0.2}]
+    assert received == [{"length": 0.3, "width": 0.3}, {"length": 0.2, "width": 0.3}]
+    assert registry.get("sample").contract.input_schema == schema
 
 
 @pytest.mark.asyncio

@@ -384,8 +384,10 @@ def decode_json_argument(text: str, schema: JsonObject) -> Any:
     try:
         return load_json_value(text)
     except json.JSONDecodeError as error:
+        validator = validator_for_schema(schema)
+        assert isinstance(validator.schema, dict)
         repaired = _repaired_json_text(
-            text, schema, root_schema=schema, root_validator=validator_for_schema(schema)
+            text, validator.schema, root_schema=validator.schema, root_validator=validator
         )
         if repaired is not _NOT_REPAIRED:
             return repaired

@@ -9,36 +9,13 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
+from core.utils.json_schema import map_subschemas
+
 JsonObject = dict[str, Any]
 
 # Keywords whose values are instance data, never schemas: schema rules do not
 # apply inside them, even where the data looks like a schema.
 DATA_KEYWORDS = frozenset({"const", "default", "enum", "examples"})
-# Keywords whose values map names to schemas; the map itself is no schema.
-SCHEMA_MAPS = frozenset(
-    {"$defs", "definitions", "dependentSchemas", "patternProperties", "properties"}
-)
-# Keywords whose value is a schema or an array of schemas, in every draft.
-_SUBSCHEMA_KEYWORDS = frozenset(
-    {
-        "additionalItems",
-        "additionalProperties",
-        "allOf",
-        "anyOf",
-        "contains",
-        "contentSchema",
-        "else",
-        "if",
-        "items",
-        "not",
-        "oneOf",
-        "prefixItems",
-        "propertyNames",
-        "then",
-        "unevaluatedItems",
-        "unevaluatedProperties",
-    }
-)
 # Draft-04 boolean exclusive bounds and the bound each one makes exclusive.
 _DRAFT4_EXCLUSIVE_BOUNDS = {"exclusiveMinimum": "minimum", "exclusiveMaximum": "maximum"}
 # The 2019-09 keywords that split draft-07 ``dependencies``.
@@ -67,26 +44,13 @@ def current_dialect_schema(schema: Any) -> Any:
     too, or following a local reference can switch back to the original rules.
     A schema without these spellings comes back equal.
     """
+    return copy.deepcopy(_convert_dialect(schema))
+
+
+def _convert_dialect(schema: Any) -> Any:
     if not isinstance(schema, dict):
-        return copy.deepcopy(schema)
-    converted: JsonObject = {}
-    for key, value in schema.items():
-        if key in SCHEMA_MAPS or key == "dependencies":
-            # ``dependencies`` (before 2019-09) maps names to schemas or name arrays.
-            converted[key] = (
-                {name: current_dialect_schema(item) for name, item in value.items()}
-                if isinstance(value, dict)
-                else copy.deepcopy(value)
-            )
-        elif key in _SUBSCHEMA_KEYWORDS:
-            converted[key] = (
-                [current_dialect_schema(item) for item in value]
-                if isinstance(value, list)
-                else current_dialect_schema(value)
-            )
-        else:
-            converted[key] = copy.deepcopy(value)
-    converted = _current_dialect_keywords(converted)
+        return schema
+    converted = _current_dialect_keywords(map_subschemas(schema, _convert_dialect))
     dialect = schema.get("$schema")
     if isinstance(dialect, str) and _OLDER_DIALECT.fullmatch(dialect) and converted != schema:
         converted["$schema"] = "https://json-schema.org/draft/2020-12/schema"

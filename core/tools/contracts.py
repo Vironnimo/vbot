@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from core.utils.json_schema import schema_error, validator_for_schema
+from core.utils.json_schema import SCHEMA_MAPS, schema_error, validator_for_schema
 
 if TYPE_CHECKING:
     from jsonschema import Draft202012Validator
@@ -42,7 +42,6 @@ from core.tools._contract_validation import (
 )
 from core.tools._schema_reading import (
     DATA_KEYWORDS,
-    SCHEMA_MAPS,
     current_dialect_schema,
     declared_parameters,
     field_declarations,
@@ -109,10 +108,14 @@ class ToolContract:
         is refused rather than run without what it carries.
         """
         copied_arguments = copy.deepcopy(arguments)
+        # Child repairs evolve this validator. Use its schema throughout so
+        # an embedded resource cannot switch the validator back to stock.
+        schema = self.input_validator.schema
+        assert isinstance(schema, dict)
         normalized = normalize_schema_value(
             copied_arguments,
-            self.input_schema,
-            root_schema=self.input_schema,
+            schema,
+            root_schema=schema,
             root_validator=self.input_validator,
         )
         parameters = _closed_root_parameters(self.input_schema, normalized)

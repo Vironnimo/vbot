@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
@@ -14,16 +14,61 @@ if TYPE_CHECKING:
 _TYPES = {"array", "boolean", "integer", "null", "number", "object", "string"}
 
 
+# Keywords whose values map names to schemas; the map itself is no schema.
+SCHEMA_MAPS = frozenset(
+    {"$defs", "definitions", "dependentSchemas", "patternProperties", "properties"}
+)
+# Keywords whose value is a schema or an array of schemas, in every draft.
+_SUBSCHEMA_KEYWORDS = frozenset(
+    {
+        "additionalItems",
+        "additionalProperties",
+        "allOf",
+        "anyOf",
+        "contains",
+        "contentSchema",
+        "else",
+        "if",
+        "items",
+        "not",
+        "oneOf",
+        "prefixItems",
+        "propertyNames",
+        "then",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+    }
+)
+
+
+def map_subschemas(schema: dict[str, Any], visit: Callable[[Any], Any]) -> dict[str, Any]:
+    """Transform child schemas only. Data keywords and property names stay literal."""
+    result = schema.copy()
+    for key, value in schema.items():
+        if key in SCHEMA_MAPS or key == "dependencies":
+            # Before 2019-09, dependencies mapped names to schemas or name arrays.
+            if isinstance(value, dict):
+                result[key] = {name: visit(child) for name, child in value.items()}
+        elif key in _SUBSCHEMA_KEYWORDS:
+            result[key] = (
+                [visit(child) for child in value] if isinstance(value, list) else visit(value)
+            )
+    return result
+
+
+def _validation_schema(schema: Any) -> Any:
+    """Keep the contract validator in force when descending or following a local reference."""
+    if not isinstance(schema, dict):
+        return schema
+    result = map_subschemas(schema, _validation_schema)
+    # A $schema at any resource boundary reselects a stock validator without
+    # our decimal check. The contract has already chosen Draft 2020-12.
+    result.pop("$schema", None)
+    return result
+
+
 def validator_for_schema(schema: Any) -> Draft202012Validator:
-    # Following a local $ref to a root with an explicit dialect makes
-    # jsonschema select its stock validator again. The validator already
-    # supplies this dialect, so omit the redundant selector in its own copy.
-    if (
-        isinstance(schema, dict)
-        and schema.get("$schema") == "https://json-schema.org/draft/2020-12/schema"
-    ):
-        schema = {key: value for key, value in schema.items() if key != "$schema"}
-    return _validator_class()(schema)
+    return _validator_class()(_validation_schema(schema))
 
 
 @cache
