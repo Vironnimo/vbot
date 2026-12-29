@@ -491,10 +491,8 @@ export function newestUnreadSessionForAgent(state, agentId) {
   return unreadSessions[0] ?? null;
 }
 
-// Counts an Agent's idle Sessions holding an unread result (the Sessions
-// Agent navigation can land on) and the time of the newest one, in epoch
-// milliseconds (0 when unknown). The displayed Session is excluded, like in
-// agentActivityStatus, because its result is being read.
+// The server counts unread work spans per Session. Sum them across the
+// Agent's idle, undisplayed Sessions and keep the newest time for navigation.
 export function agentUnreadResults(state, agentId, displayedSessionKey = '') {
   const sessions = unreadResultSessions(state, agentId).filter(
     (sessionState) => sessionState.key !== displayedSessionKey,

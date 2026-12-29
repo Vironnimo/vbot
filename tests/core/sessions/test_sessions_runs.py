@@ -61,6 +61,40 @@ async def test_notification_policy_filters_attention_without_marking_results_rea
 
 
 @pytest.mark.asyncio
+async def test_chat_counts_unread_work_spans_and_acknowledges_individual_runs(manager):
+    session = manager.create("coder")
+    for index in range(5):
+        run = Run(
+            run_id=f"run_{index}",
+            agent_id="coder",
+            session_id=session.id,
+            run_kind=RunKind.USER if index == 0 else RunKind.SYSTEM,
+        )
+        await manager.start_run(run)
+        start = f"2026-09-19T10:0{index}:00Z"
+        timing = {
+            "started_at": start,
+            "completed_at": f"2026-09-19T10:0{index}:01Z",
+            "duration_ms": 1000,
+            "work_started_at": "2026-09-19T10:00:00Z" if index < 4 else start,
+        }
+        result = await manager.finish_run(
+            run, "completed", {"timing": timing}, completion_reason=None
+        )
+        activity = result["notification_activity"]
+        assert activity["local_unread_count"] == index + 1
+        assert activity["notification_count"] == (1 if index < 4 else 2)
+
+    row = manager.list_completion_activity([(None, "coder")])[(None, "coder")][0]
+    assert row["notification_count"] == 2
+    assert row["notification_run_id"] == "run_4"
+    partial = manager.notifications.mark_read(session.address, through="run_2")
+    assert partial["notification_count"] == 2
+    remaining = manager.notifications.mark_read(session.address, through="run_3")
+    assert remaining["notification_count"] == remaining["local_unread_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_ephemeral_results_stay_out_of_chat_attention(manager):
     session = manager.create("scout")
     # Earlier versions persisted eligible, unread results with the default policy.

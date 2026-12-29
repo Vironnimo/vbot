@@ -141,7 +141,11 @@ _COMPLETION_ACTIVITY_COLUMNS = f"""
     {_HAS_SCHEDULE_RUNS} AS has_schedule_runs,
     s.generation_id AS notification_generation_id,
     s.state_revision AS notification_revision,
-    (SELECT COUNT(*) FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key
+    -- Follow-up Runs in one work span share one Chat result. A Run without
+    -- a recorded span stands alone. Read acknowledgements remain per Run.
+    (SELECT COUNT(DISTINCT COALESCE(
+        NULLIF(json_extract(r.timing_extra_json, '$.work_started_at'), ''), n.run_key))
+     FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key
      WHERE {_CHAT_NOTIFICATION_WHERE}) AS notification_count,
     (SELECT COUNT(*) FROM run_notifications AS n
      WHERE n.session_key = s.session_key AND n.eligible = 1 AND n.is_read = 0) AS local_unread_count
