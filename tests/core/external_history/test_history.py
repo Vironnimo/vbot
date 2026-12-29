@@ -50,7 +50,7 @@ def test_export_preserves_text_and_foreign_tool_payloads(tmp_path: Path, source:
                     "type": "function_call",
                     "name": "old_shell",
                     "call_id": "foreign-call",
-                    "arguments": '{"cmd":"echo hi"}',
+                    "arguments": '{"cmd":"echo hi","session_id":"other"}',
                 },
             },
             {
@@ -58,7 +58,7 @@ def test_export_preserves_text_and_foreign_tool_payloads(tmp_path: Path, source:
                 "payload": {
                     "type": "function_call_output",
                     "call_id": "foreign-call",
-                    "output": "test-output",
+                    "output": {"sessionID": "other", "text": "test-output"},
                 },
             },
         ]
@@ -584,6 +584,26 @@ def test_export_requires_consistent_session_and_message_ids(
             },
         ),
         (
+            "codex",
+            {"type": "session_meta", "payload": {"id": "s"}},
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "message": {"sessionID": "S", "role": "user", "content": "other"},
+                },
+            },
+        ),
+        (
+            "codex",
+            {"type": "session_meta", "payload": {"id": "s"}},
+            {
+                "type": "response_item",
+                "sessionId": "S",
+                "payload": {"type": "function_call_output", "output": "other"},
+            },
+        ),
+        (
             "claude-code",
             {"type": "user", "message": {"role": "user", "content": "ok"}},
             {"type": "assistant", "message": "broken"},
@@ -597,6 +617,11 @@ def test_export_requires_consistent_session_and_message_ids(
             "openclaw",
             {"type": "message", "session_id": "s", "message": {"role": "user", "content": "ok"}},
             {"type": "message", "session_id": "S", "message": {"role": "user", "content": "other"}},
+        ),
+        (
+            "openclaw",
+            {"type": "session", "id": "s"},
+            {"type": "custom_message", "session_id": "S", "content": "other"},
         ),
     ],
 )
@@ -722,8 +747,11 @@ def test_discovery_does_not_read_plugin_caches(tmp_path: Path, deny_access, sour
     if source == "openclaw":
         agent = root / "agents" / "main"
         (agent / "transcripts").mkdir(parents=True)
-        (agent / "plugins").mkdir()
+        (agent / "plugins" / "sessions").mkdir(parents=True)
         (agent / "plugins" / "cache.jsonl").write_text("not a transcript", encoding="utf-8")
+        (agent / "plugins" / "sessions" / "nested.jsonl").write_text(
+            '{"type":"message","message":{"role":"user","content":"cache"}}', encoding="utf-8"
+        )
         (agent / "transcripts" / "real.jsonl").write_text(
             '{"type":"message","message":{"role":"user","content":"ok"}}', encoding="utf-8"
         )

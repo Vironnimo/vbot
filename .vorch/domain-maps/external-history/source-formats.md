@@ -12,7 +12,7 @@ Standalone Codex User events keep their images as ordered, inert source records.
 
 Import by directory requires a complete scan. A preview can show the only readable match with warnings; importing it requires selecting its exact file or resolving the scan failures. A failed lookup with no readable matches reports the scan problem rather than claiming absence.
 
-OpenClaw discovery recognizes `sessions` and `transcripts` folders only within the selected `agents` tree. Ancestors of that tree never qualify a file as a transcript.
+OpenClaw discovery recognizes `sessions` and `transcripts` folders only within the selected `agents` tree. Ancestors of that tree never qualify a file as a transcript. Skip `plugins` subtrees inside an Agent even when a cache contains a folder named `sessions`.
 
 `external.show` identifies the whole preview (summary and ordered entries before filtering or slicing) with a content revision. `external show --all` requires matching revisions for all pages, including continuations between entries. Single-page reads do not require revision support. Import identity remains independent of this preview token.
 
@@ -31,6 +31,8 @@ Readers convert numeric epoch values and offset-aware ISO timestamps to UTC. Mis
 In JSON transcript headers, a missing, null or empty working directory means unknown. Preserve literal directory strings (including `None`); do not reinterpret the provenance of earlier imports. A Claude Code row with no directory information leaves the last known directory intact.
 
 An invalid Codex response item or damaged Claude Code or OpenClaw message envelope invalidates the transcript even when other turns are readable. JSON and JSONL exports require a consistent Session id across the header, message envelopes, their nested messages and OpenCode parts. Check `session_id`, `sessionId` and `sessionID` before collapsing mirrored Codex messages. Tool content does not identify the Session. A file without a declared Session id uses its stem. OpenClaw's public `session_id` takes precedence over an internal row id. OpenClaw JSON arrays and objects with `messages` require the same linear path as JSONL, including the Session header's inheritance marker.
+
+Check the outer Session keys of Codex response items and OpenClaw custom messages and Compaction records, including those that carry historical Tool activity. Codex message response items can wrap the actual message inside `payload.message`. Keep Tool arguments and output opaque to these checks.
 
 OpenCode JSON and SQLite parts must match the exact Message and Session ids. Check both `messageID` and `message_id` when present. Conflicting part references require a complete export of the selected conversation. Both database layouts require their corresponding message and part tables. Every part explicitly assigned to the selected Session must resolve to a Message in it. When a part has no Session key, its Message id must be unique across the database.
 

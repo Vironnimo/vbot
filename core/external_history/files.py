@@ -296,12 +296,14 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                 )
                 result.cwd = _working_directory(payload.get("cwd"))
             elif kind == "response_item":
+                declared_id = _session_fields(declared_id, row)
                 item_kind = payload.get("type")
                 if not isinstance(item_kind, str) or not item_kind:
                     raise ExternalHistoryError("The transcript contains an invalid response item.")
                 when = timestamp(row.get("timestamp"), result.updated_at)
                 if item_kind == "message":
-                    declared_id = _session_fields(declared_id, row, payload)
+                    # conversation_entry also accepts a nested message envelope.
+                    declared_id = _message_session_id(declared_id, payload)
                     entry = conversation_entry({**payload, "timestamp": when}, when)
                     pending_message = ExternalEntry(
                         entry.role, entry.content, when, row, entry.kind, entry.parts
@@ -329,6 +331,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                         ExternalEntry("assistant", text(payload), when, row, "source_record")
                     )
             elif kind == "compacted":
+                declared_id = _session_fields(declared_id, row, payload)
                 result.entries.append(
                     ExternalEntry(
                         "assistant",
@@ -396,6 +399,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                     raise ExternalHistoryError("The transcript contains a non-object message.")
                 result.entries.append(conversation_entry(row, result.updated_at))
             elif kind in {"compaction", "branch_summary", "custom_message"}:
+                declared_id = _session_fields(declared_id, row)
                 result.entries.append(
                     ExternalEntry(
                         "assistant",
