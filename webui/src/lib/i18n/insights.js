@@ -78,6 +78,8 @@ export default Object.freeze({
   'debug.nextMatch': 'Next match',
   'debug.wrapLines': 'Wrap lines',
   'debug.emptyBody': 'No body captured.',
+  'debug.arrayRoot': 'Array ({count})',
+  'debug.objectRoot': 'Object ({count})',
   'debug.readableHint':
     'JSON reading view. Strings show their line breaks; Raw preserves the captured text.',
   'debug.showMoreFields': 'Show next fields ({count} remaining)',
