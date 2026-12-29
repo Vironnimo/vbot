@@ -204,14 +204,14 @@ async def test_lm_studio_served_window_replaces_the_local_setting_while_loaded(
         max_request_images=None,
     )
     targets = RequestTargets(deps, max_image_bytes=None)
-    step = ModelStepBoundary(deps, Mock())
+    step = ModelStepBoundary(deps, Mock(targets=targets))
     context = Mock(image_budget=RequestImageBudget(), prompt_cache_affinity_id="test")
     state = Mock(messages=[{"role": "user", "content": "long " * 9000}], tools=[])
     try:
-        await step._prepare_model_request(context, target, state)
-        assert targets.resolve_context_window(None, target) == 8192
-        await step._prepare_model_request(context, target, state)
-        assert targets.resolve_context_window(None, target) == 16384
+        _, _, window, capacity = await step._prepare_model_request(context, target, state)
+        assert window == capacity == 8192
+        _, _, window, capacity = await step._prepare_model_request(context, target, state)
+        assert window == capacity == 16384
         with request_input_budget("gemma", RequestInput.measured(9000)):
             await adapter.send(state.messages, model_id="gemma", max_tokens=512)
     finally:
