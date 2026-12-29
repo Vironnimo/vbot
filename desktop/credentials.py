@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from core.utils import dpapi
+from core.utils.file_status import exists_strict
 from core.utils.ids import is_safe_id, new_id
 
 logger = logging.getLogger("vbot.desktop.credentials")
@@ -105,7 +106,7 @@ class DeviceTokenStore:
         both, so a later registration cannot silently take over the old one.
         """
         with self._lock:
-            record = self._servers().get(origin)
+            record = self._servers(for_write=create).get(origin)
             computer = record.get("computer") if isinstance(record, dict) else None
             if isinstance(computer, dict):
                 computer_id = computer.get("id")
@@ -126,7 +127,7 @@ class DeviceTokenStore:
                 return None
             key = secrets.token_urlsafe(32)
             computer_id = new_id("pc")
-            document = copy.deepcopy(self._loaded(for_write=True))
+            document = self._copy_for_write()
             servers = document.setdefault(_SERVERS_KEY, {})
             if not isinstance(servers, dict):
                 raise CredentialStoreError("The stored sign-ins could not be read")
@@ -177,11 +178,11 @@ class DeviceTokenStore:
     def drop_device(self, origin: str, token: str) -> bool:
         """Remove the device token of ``origin`` if it still is ``token``; reports a removal."""
         with self._lock:
-            record = self._servers().get(origin)
+            record = self._servers(for_write=True).get(origin)
             stored = _stored(origin, record) if isinstance(record, dict) else None
             if stored is None or stored.token != token:
                 return False
-            document = copy.deepcopy(self._loaded(for_write=True))
+            document = self._copy_for_write()
             record = document[_SERVERS_KEY][origin]
             for key in (_TOKEN_KEY, _DPAPI_TOKEN_KEY, _DEVICE_ID_KEY, _PAIRED_AT_KEY):
                 record.pop(key, None)
@@ -193,12 +194,12 @@ class DeviceTokenStore:
     def remove(self, origin: str) -> StoredSignIn | None:
         """Forget everything stored for ``origin``; returns what was stored."""
         with self._lock:
-            servers = self._servers()
+            servers = self._servers(for_write=True)
             record = servers.get(origin)
             if not isinstance(record, dict):
                 return None
             stored = _stored(origin, record)
-            document = copy.deepcopy(self._loaded(for_write=True))
+            document = self._copy_for_write()
             del document[_SERVERS_KEY][origin]
             self._write(document)
             return stored
@@ -207,7 +208,7 @@ class DeviceTokenStore:
 
     def _update(self, origin: str, change: Callable[[dict[str, Any]], None]) -> None:
         with self._lock:
-            document = copy.deepcopy(self._loaded(for_write=True))
+            document = self._copy_for_write()
             servers = document.get(_SERVERS_KEY)
             if not isinstance(servers, dict):
                 servers = document[_SERVERS_KEY] = {}
@@ -219,25 +220,30 @@ class DeviceTokenStore:
                 del servers[origin]
             self._write(document)
 
-    def _servers(self) -> dict[str, Any]:
-        servers = self._loaded().get(_SERVERS_KEY)
+    def _copy_for_write(self) -> dict[str, Any]:
+        try:
+            return copy.deepcopy(self._loaded(for_write=True))
+        except RecursionError:
+            raise CredentialStoreError("The stored sign-ins exceed the nesting limit") from None
+
+    def _servers(self, *, for_write: bool = False) -> dict[str, Any]:
+        servers = self._loaded(for_write=for_write).get(_SERVERS_KEY)
         return servers if isinstance(servers, dict) else {}
 
     def _loaded(self, *, for_write: bool = False) -> dict[str, Any]:
         if self._document is not None:
             return self._document
         try:
-            text: str | None = self._path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            text = None
-        except OSError as exc:
+            document = _read_document(self._path)
+        except (OSError, UnicodeDecodeError, RecursionError) as exc:
             # Possibly transient (a lock held by a scanner): read as signed out,
             # but never replace a file that could not be read.
-            logger.warning("Desktop sign-ins could not be read (path=%s): %s", self._path, exc)
+            logger.warning(
+                "Desktop sign-ins could not be read (path=%s): %s", self._path, type(exc).__name__
+            )
             if for_write:
                 raise CredentialStoreError("The stored sign-ins could not be read") from None
             return _empty_document()
-        document = _empty_document() if text is None else _parsed(text, self._path)
         self._document = document
         return document
 
@@ -271,8 +277,14 @@ def _empty_document() -> dict[str, Any]:
     return {"format_version": FORMAT_VERSION, _SERVERS_KEY: {}}
 
 
-def _parsed(text: str, path: Path) -> dict[str, Any]:
+def _read_document(path: Path) -> dict[str, Any]:
     """Decode the document; a damaged one reads as empty and the next write replaces it."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if exists_strict(path, follow_symlinks=False):
+            raise  # A dangling link must not be replaced with an empty store.
+        return _empty_document()
     try:
         data = json.loads(text)
     except ValueError:

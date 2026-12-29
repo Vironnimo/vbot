@@ -6,11 +6,12 @@ import json
 import stat
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from core.computers import ComputerRegistry
-from desktop.credentials import DEVICE_TOKENS_FILE_NAME, DeviceTokenStore
+from desktop.credentials import DEVICE_TOKENS_FILE_NAME, CredentialStoreError, DeviceTokenStore
 
 ORIGIN = "https://vbot.example.com"
 OTHER_ORIGIN = "http://pi.lan:8420"
@@ -83,6 +84,33 @@ async def test_computer_registration_is_private_and_survives_pairing_changes(
     assert _store(tmp_path).get(OTHER_ORIGIN) is None
 
 
+def test_transient_read_failure_cannot_replace_the_registered_computer(tmp_path: Path) -> None:
+    identity = _store(tmp_path).computer_identity(ORIGIN, create=True)
+    store = _store(tmp_path)
+    original = store.path.read_text(encoding="utf-8")
+    with (
+        patch.object(Path, "read_text", side_effect=[PermissionError(), original]),
+        pytest.raises(CredentialStoreError),
+    ):
+        store.computer_identity(ORIGIN, create=True)
+    assert store.path.read_text(encoding="utf-8") == original
+    assert store.computer_identity(ORIGIN, create=True) == identity
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"\xff", b'{"future":' + b"[" * 1500 + b"1" + b"]" * 1500 + b"}"],
+    ids=["invalid-encoding", "excessive-nesting"],
+)
+def test_unreadable_sign_ins_cannot_be_modified(tmp_path: Path, content: bytes) -> None:
+    store = _store(tmp_path)
+    store.path.write_bytes(content)
+    assert store.get(ORIGIN) is None
+    with pytest.raises(CredentialStoreError):
+        store.save_device(ORIGIN, TOKEN, DEVICE_ID)
+    assert store.path.read_bytes() == content
+
+
 @pytest.mark.parametrize("replace_on_unlock", [False, True])
 def test_only_the_refused_token_is_dropped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_on_unlock: bool
@@ -126,6 +154,11 @@ def test_removing_a_sign_in_returns_what_was_stored(tmp_path: Path) -> None:
     store.save_device(ORIGIN, TOKEN, DEVICE_ID)
     store.save_device(OTHER_ORIGIN, TOKEN, DEVICE_ID)
 
+    with patch.object(Path, "read_text", side_effect=PermissionError()):
+        with pytest.raises(CredentialStoreError):
+            _store(tmp_path).drop_device(ORIGIN, TOKEN)
+        with pytest.raises(CredentialStoreError):
+            _store(tmp_path).remove(ORIGIN)
     removed = store.remove(ORIGIN)
 
     assert removed is not None and removed.token == TOKEN
