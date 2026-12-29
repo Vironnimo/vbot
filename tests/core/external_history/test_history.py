@@ -329,7 +329,14 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
         assert directory["items"][0]["title"] == session.title == "OpenClaw display title"
     assert path.read_bytes() == before
     if source == "opencode":
+        assert entry.raw["message"]["id"] == "m"
+        assert entry.raw["message"]["data"] == ({} if variant == "v2" else {"role": "user"})
+        part = entry.raw["parts"][0]
+        assert part["data"] == {"type": "text", "text": "hello"}
+        if variant == "v2":
+            assert part["ordinal"] == 0 and entry.raw["message"]["seq"] == 1
         if variant == "v1":
+            assert part["id"] == "p"
             # An optional, unpopulated Session key still allows a unique Message match.
             with closing(sqlite3.connect(path)) as db, db:
                 db.execute("ALTER TABLE part ADD COLUMN session_id TEXT")

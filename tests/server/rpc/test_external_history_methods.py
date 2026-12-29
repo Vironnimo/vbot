@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from core.sessions import SessionAddress
+from core.sessions import ChatSessionManager, SessionAddress
 from tests.server.rpc_test_support import StubAdapter, make_state, rpc_error, rpc_result
 
 
@@ -59,6 +61,70 @@ async def test_external_session_import_is_idempotent_and_readable(tmp_path: Path
         state, "external.import_session", **{**params, "source_session_id": "missing"}
     )
     assert error["code"] == "external_history_error"
+
+
+@pytest.mark.asyncio
+async def test_opencode_import_keeps_original_sqlite_rows_per_snapshot(tmp_path: Path):
+    state = make_state(tmp_path, StubAdapter())
+    path = tmp_path / "source.db"
+    params = {
+        "source": "opencode",
+        "source_session_id": "s",
+        "path": str(path),
+        "agent_id": "coder",
+    }
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+            CREATE TABLE session (id TEXT PRIMARY KEY);
+            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT,
+                                  time_created INTEGER, time_updated INTEGER, data TEXT);
+            CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT,
+                               time_updated INTEGER, data TEXT);
+            INSERT INTO session VALUES ('s');
+            INSERT INTO message VALUES ('m', 's', 100, 101, '{"role":"assistant"}');
+            INSERT INTO part VALUES ('first', 'm', 102, '{"type":"text","text":"South"}');
+        """)
+    destinations = []
+    for change in (
+        None,
+        "UPDATE part SET id = 'last'",
+        "UPDATE part SET time_updated = 103",
+        "UPDATE message SET time_updated = 104",
+        """UPDATE part SET data = '{"type":"text","text":"South","id":"embedded"}'""",
+    ):
+        if change:
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute(change)
+        destination = (await rpc_result(state, "external.import_session", **params))["session_id"]
+        assert destination not in destinations
+        destinations.append(destination)
+        path.touch()
+        repeated = await rpc_result(state, "external.import_session", **params)
+        assert repeated["session_id"] == destination
+
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as sessions:
+        rows = []
+        for destination in destinations:
+            (message,) = sessions.get(SessionAddress(None, "coder", destination)).load()
+            assert message.content == "South"
+            assert message.external_history is not None
+            raw = message.external_history["raw"]
+            (part,) = raw["parts"]
+            rows.append(
+                (
+                    part["id"],
+                    part["time_updated"],
+                    raw["message"]["time_updated"],
+                    part["data"].get("id"),
+                )
+            )
+        assert rows == [
+            ("first", 102, 101, None),
+            ("last", 102, 101, None),
+            ("last", 103, 101, None),
+            ("last", 103, 104, None),
+            ("last", 103, 104, "embedded"),
+        ]
 
 
 @pytest.mark.asyncio

@@ -32,6 +32,8 @@ An invalid Codex response item or damaged Claude Code or OpenClaw message envelo
 
 OpenCode JSON and SQLite parts must match the exact Message and Session ids. Check both `messageID` and `message_id` when present. Conflicting part references require a complete export of the selected conversation. Both database layouts require their corresponding message and part tables. When a part has no Session key, its Message id must be unique across the database.
 
+For both OpenCode SQLite layouts, each raw record holds the original `message` row and its ordered `parts` rows. Each row keeps its native columns alongside its decoded `data` object. The conversation projection can supply defaults without changing this record. Native ids, ordinals and source timestamps including `time_updated` participate in the import digest. File modification times do not. Reimporting an older snapshot that lacked this provenance creates a separate Session and leaves the earlier import intact.
+
 OpenClaw SQLite requires a unique event sequence within the selected path. Each active position must resolve to exactly one event.
 
 Hermes SQLite text that parses as a JSON array is treated as content blocks only for a nonempty array of recognized blocks. Ordinary JSON lists, including `[]`, stay literal conversation text.
