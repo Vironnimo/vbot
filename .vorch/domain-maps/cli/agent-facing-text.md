@@ -227,7 +227,8 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | Session list `--limit` help: `Sessions per page, 1 to 100 (default 40).` | The default and the server maximum differ. |
 | `Text output can use a smaller page.` | A continuation with a lower limit still starts at the next unseen Session. |
 | Session list `--limit`: `expected an integer from 1 to 100` with the rejected number when available | Filtering stdout hid the server refusal for 200. The parser names the valid range on stderr and in JSON before dispatch. |
-| `Use the returned cursor for more Sessions.` | Repeating with a larger page cannot retrieve Sessions beyond the server maximum. |
+| `Retry with --limit 100.` | A rejected request returned no page. The maximum valid page size gives the caller a concrete retry. |
+| `If the result includes a cursor, pass it with --cursor for the next page.` | A larger limit cannot reach later Sessions. The last page and `--all` have no continuation. |
 | Session list `--cursor`: `Continue from the exact cursor returned by the preceding page. Omit for the first page` | Prevents callers constructing their own cursor or supplying an empty value for the first page. |
 | Session list `--json`: `Print complete Session records and paging as one JSON object` | Supplies detailed program-readable data without repeating full policies in ordinary list output. |
 | Extension discovery: `Discover managed operations with vbot extensions operations <name>, then use vbot extensions run <name> <operation> --help.` | Examples need the executable so a copied command is runnable. |

@@ -32,7 +32,8 @@ def _session_list_limit(value: str) -> int:
         raise argparse.ArgumentTypeError(expected) from None
     if not 1 <= limit <= _SESSION_LIST_MAX_LIMIT:
         raise argparse.ArgumentTypeError(
-            f"{expected}, got {limit}. Use the returned cursor for more Sessions."
+            f"{expected}, got {limit}. Retry with --limit {_SESSION_LIST_MAX_LIMIT}. "
+            "If the result includes a cursor, pass it with --cursor for the next page."
         )
     return limit
 
