@@ -9,9 +9,81 @@ from zipfile import ZipFile
 
 import pytest
 
-from tests.core.tools.read_test_support import content, docx_bytes, make_context, pdf_bytes, read
+from tests.core.tools.read_test_support import (
+    content,
+    docx_bytes,
+    make_context,
+    pdf_bytes,
+    read,
+    xlsx_bytes,
+)
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_excel_notes_keep_their_sheet_and_cell(tmp_path: Path, programmatic: bool) -> None:
+    path = tmp_path / "notes.xlsx"
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    data = BytesIO(xlsx_bytes())
+    with ZipFile(data, "a") as archive:
+        archive.writestr(
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="a" Type="http://schemas.openxmlformats.org/officeDocument/'
+            '2006/relationships/comments" Target="../comments/notes.xml"/></Relationships>',
+        )
+    query = {"path": path.name, "pattern": "Call first"}
+    for encoding in (None, "foo-no-such", "UTF-7"):
+        damaged = BytesIO(data.getvalue())
+        if encoding:
+            with ZipFile(damaged, "a") as archive:
+                archive.writestr(
+                    "xl/comments/notes.xml",
+                    f'<?xml version="1.0" encoding="{encoding}"?><comments/>',
+                )
+        path.write_bytes(damaged.getvalue())
+        partial = (await read(tmp_path, {"path": path.name, "pattern": "Bob"}, context=ctx))["data"]
+        assert partial["search_complete"] is False and "People" in partial["note"]
+        assert "Bob\t42" in partial["content"]
+    with ZipFile(data, "a") as archive:
+        archive.writestr(
+            "xl/comments/notes.xml",
+            '<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<commentList><comment ref="B2"><text><t>Done</t></text></comment>'
+            '<comment ref="A7"><text><r><t>Call </t></r><r><t>first&#10;then go</t></r>'
+            "</text></comment></commentList></comments>",
+        )
+    path.write_bytes(data.getvalue())
+    full = (await read(tmp_path, {"path": path.name}, context=ctx))["data"]
+    assert "note" not in full and "[Cell note: People!B2] Done" in full["content"]
+    assert full["content"].count("Call first") == 1 and "Bob\t42" in full["content"]
+    hits = content(await read(tmp_path, query, context=ctx))
+    assert r"[Cell note: People!A7] Call first\nthen go" in hits and "Done" not in hits
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_excel_names_keep_their_scope_and_expression(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "names.xlsx"
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    path.write_bytes(
+        xlsx_bytes(
+            extra_rows='<row r="3"><c r="A3"><f>SUM(Allowed)</f></c></row>',
+            defined_names=(
+                '<definedNames><definedName name="Allowed">People!$B$2:$B$3</definedName>'
+                '<definedName name="Allowed" localSheetId="0">People!$B$4:$B$5</definedName>'
+                '<definedName name="Unused">OFFSET(People!B2,1,0)</definedName></definedNames>'
+            ),
+        )
+    )
+    full = content(await read(tmp_path, {"path": path.name}, context=ctx))
+    assert "=SUM(Allowed)" in full and "Unused = OFFSET(People!B2,1,0)" in full
+    hits = content(await read(tmp_path, {"path": path.name, "pattern": "Allowed"}, context=ctx))
+    assert "[Defined name (workbook)] Allowed = People!$B$2:$B$3" in hits
+    assert "[Defined name (sheet People)] Allowed = People!$B$4:$B$5" in hits
+    assert "Unused" not in hits
 
 
 @pytest.mark.parametrize("programmatic", [False, True])
@@ -20,7 +92,7 @@ async def test_pdf_page_crops_qualify_hits_and_preserve_annotations(
 ) -> None:
     from pypdf import PdfWriter
     from pypdf.annotations import FreeText
-    from pypdf.generic import NameObject, NumberObject, RectangleObject
+    from pypdf.generic import FloatObject, NameObject, NumberObject, RectangleObject
 
     ctx = replace(make_context(tmp_path), programmatic=programmatic)
     path = tmp_path / "labels.pdf"
@@ -28,6 +100,10 @@ async def test_pdf_page_crops_qualify_hits_and_preserve_annotations(
     page = writer.pages[0]
     rect = (80, 750, 230, 780)
     note = writer.add_annotation(0, FreeText(text="Arrival\rTicket", rect=rect))
+    for opacity, label in [(0, "Hidden"), (0.5, "Partial")]:
+        annotation = FreeText(text=label, rect=rect)
+        annotation[NameObject("/CA")] = FloatObject(opacity)
+        writer.add_annotation(0, annotation)
     for flag in (1, 2, 32):
         hidden = FreeText(text="Hidden", rect=rect)
         hidden[NameObject("/F")] = NumberObject(flag)
@@ -42,8 +118,9 @@ async def test_pdf_page_crops_qualify_hits_and_preserve_annotations(
         full = (await read(tmp_path, {"path": path.name}, context=ctx))["data"]
         assert "North" in full["content"] and "West" in full["content"]
         assert "Hidden" not in full["content"] and "Arrival" in full["content"]
+        assert "Partial" in full["content"]
         assert ("note" in full) == cropped
-        for pattern in ("Ticket", "West", "Absent"):
+        for pattern in ("Ticket", "West", "Hidden", "Absent"):
             hits = (await read(tmp_path, {"path": path.name, "pattern": pattern}, context=ctx))[
                 "data"
             ]
@@ -155,6 +232,47 @@ async def test_word_tables_show_current_rows(tmp_path: Path, programmatic: bool)
         hits = await read(tmp_path, {"path": path.name, "pattern": "Alice|Bob"}, context=ctx)
         assert content(hits).splitlines()[-1].endswith(kept)
         assert not any(line.endswith(removed) for line in content(hits).splitlines())
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_word_drawing_description_stays_with_its_position(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "map.docx"
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    path.write_bytes(
+        docx_bytes(
+            '<w:p xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'
+            '<w:r><w:t>Map:</w:t><w:drawing><wp:inline><wp:docPr descr="East gate"/>'
+            "</wp:inline></w:drawing><w:t>End</w:t></w:r></w:p>"
+            '<w:p><w:r><w:drawing><wp:anchor xmlns:wp="http://schemas.openxmlformats.org/'
+            'drawingml/2006/wordprocessingDrawing"><wp:docPr name="West gate"/>'
+            "</wp:anchor></w:drawing></w:r></w:p>"
+        )
+    )
+    full = content(await read(tmp_path, {"path": path.name}, context=ctx))
+    assert full.count("East gate") == 1 and "West gate" not in full
+    hits = content(await read(tmp_path, {"path": path.name, "pattern": "East gate"}, context=ctx))
+    assert """Map:[Author's alt text: "East gate"]End""" in hits
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_word_ruby_keeps_the_base_phrase_searchable(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "cities.docx"
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    path.write_bytes(
+        docx_bytes(
+            "<w:p><w:r><w:t>City: </w:t><w:ruby><w:rt><w:r><w:t>とうきょう</w:t></w:r></w:rt>"
+            "<w:rubyBase><w:r><w:t>東京</w:t></w:r></w:rubyBase></w:ruby><w:t>!</w:t></w:r></w:p>",
+            strict=True,
+        )
+    )
+    full = content(await read(tmp_path, {"path": path.name}, context=ctx))
+    assert "City: 東京!" in full and "とうきょう東京" not in full
+    hits = content(await read(tmp_path, {"path": path.name, "pattern": "City: 東京!"}, context=ctx))
+    assert "[Reading of 東京: とうきょう]" in hits
 
 
 @pytest.mark.parametrize("programmatic", [False, True])

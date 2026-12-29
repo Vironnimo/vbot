@@ -200,6 +200,7 @@ def xlsx_bytes(
     sheet_state: str = "visible",
     columns: str = "",
     missing_sheet: bool = False,
+    defined_names: str = "",
 ) -> bytes:
     """A one-sheet workbook; ``worksheet_target=None`` omits the workbook parts."""
     main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -225,7 +226,7 @@ def xlsx_bytes(
                 f'<workbook xmlns="{main}" xmlns:r="http://schemas.openxmlformats.org/'
                 'officeDocument/2006/relationships"><sheets>'
                 f'<sheet name="People" sheetId="1" r:id="rId1" state="{sheet_state}"/>'
-                f"{missing}</sheets></workbook>",
+                f"{missing}</sheets>{defined_names}</workbook>",
             )
             archive.writestr(
                 "xl/_rels/workbook.xml.rels",
@@ -261,6 +262,12 @@ def ipynb_bytes() -> bytes:
                         "ename": "ValueError",
                         "evalue": "ProbeSouth",
                         "traceback": ["line 1", "ValueError: ProbeSouth"],
+                    },
+                    {
+                        "output_type": "error",
+                        "ename": "MeterError",
+                        "evalue": "ProbeWest",
+                        "traceback": ["frame 27"],
                     },
                     {
                         "output_type": "error",

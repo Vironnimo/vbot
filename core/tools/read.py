@@ -390,23 +390,17 @@ def make_read_handler(
 
         media_type = sniff_media_type(probe, resolved.name)
         kind = detect_extractable_document(resolved.name, media_type)
-        if filtering and media_type.startswith(("image/", "audio/", "video/")):
-            return tool_failure(
-                "invalid_arguments",
-                f"pattern selects text lines, but {label} is not a text file ({media_type}). "
-                f"Read it without pattern.",
-            )
         if media_type.startswith(("image/", "video/")):
             media_kind = media_type.partition("/")[0]
-            if any(key in arguments for key in ("offset", "limit", "character")):
-                description = "an image" if media_kind == "image" else "a video"
-                return tool_failure(
-                    "invalid_arguments",
-                    f"{label} is {description}. "
-                    f"Omit offset and limit to view the whole {media_kind}.",
-                )
             try:
                 input_limit = _attachment_input_limit(attachment_store, file_size)
+                if filtering or any(key in arguments for key in ("offset", "limit", "character")):
+                    description = "an image" if media_kind == "image" else "a video"
+                    omit = "pattern, offset and limit" if filtering else "offset and limit"
+                    return tool_failure(
+                        "invalid_arguments",
+                        f"{label} is {description}. Omit {omit} to view the whole {media_kind}.",
+                    )
                 raw = _read_file_bytes_with_limit(resolved, input_limit)
             except AttachmentTooLargeError:
                 return tool_failure(
@@ -436,6 +430,12 @@ def make_read_handler(
                 return tool_failure(
                     "audio_too_large",
                     _media_size_problem(label, "audio", file_size, speech_max_size_bytes),
+                )
+            if filtering:
+                return tool_failure(
+                    "invalid_arguments",
+                    f"pattern selects text lines, but {label} is not a text file ({media_type}). "
+                    f"Read it without pattern.",
                 )
             try:
                 raw = _read_file_bytes_with_limit(resolved, speech_max_size_bytes)

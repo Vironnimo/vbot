@@ -339,6 +339,26 @@ def _mark_checkboxes(soup: BeautifulSoup) -> None:
             box.replace_with(mark + (name + " " if name else ""))
 
 
+def _select_math_content(soup: BeautifulSoup) -> None:
+    """A MathML semantics element holds alternate encodings of one expression."""
+    for node in reversed(soup.find_all("semantics")):
+        if node.find_parent("math") is None:
+            continue
+        children = node.find_all(recursive=False)
+        if not children:
+            continue
+        primary = children[0]
+        if primary.name not in {"annotation", "annotation-xml"} and primary.get_text(strip=True):
+            node.replace_with(primary.extract())
+            continue
+        for child in children:
+            if child.name in {"annotation", "annotation-xml"} and (
+                text := child.get_text().strip()
+            ):
+                node.replace_with(f"[Math annotation: {text}]")
+                break
+
+
 def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
     # Token boundaries matter: thread/download containers and articles about
     # GDPR are content, not ad containers or consent dialogs.
@@ -396,6 +416,7 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
                 node.attrs.pop("href", None)
     for comment in list(soup.find_all(string=lambda value: isinstance(value, Comment))):
         comment.extract()
+    _select_math_content(soup)
     _mark_checkboxes(soup)
     # A table left without text is layout (a grid of colored swatches), not data.
     for table in reversed(soup.find_all("table")):

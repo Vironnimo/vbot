@@ -29,6 +29,7 @@ Fresh Python fetches keep data URIs in text, JSON and service responses. Both di
 
 | Text | Reason |
 |---|---|
+| `[Math annotation: 45]` | Identifies a fallback encoding when a formula has no readable primary text. Appending it to the primary text would turn 45 into 4545. |
 | `Only the main content is shown; find also searches navigation, sidebars and footers.` | Appears only for the main view of an extraction that also saved other sections. The whole-page view already includes those sections and must not claim otherwise. |
 | `Fetch readable content from a public URL, including PDF/Office text and images.` | Naming documents and images keeps Agents from downloading them through the shell; "public" tells them local addresses are refused before they try. |
 | `The text of <url> cannot be extracted. The <document> (<size>) is damaged: <cause>. Try another source.` | A damaged fetched PDF answered with a binary notice, which named no problem; same wording as `read`'s refusal, with the web recovery. |
@@ -95,6 +96,7 @@ Removed 2026-10-11: `Long pages arrive in parts; the result shows the call for t
 - `core/utils/html_lists.py` preserves ordered list numbers (`start`, `reversed`, `li value`) in both HTML views and in HTML mail. Its parser closes optional item end tags within their list before cleanup and depth checks; a long flat list stays flat.
 - Without a single image source, `srcset` or `data-srcset` supplies the first URL, keeping internal commas and excluding descriptors after ASCII whitespace. Image deduplication keeps distinct fragments (e.g. SVG views).
 - Ruby base text stays contiguous across per-character annotations and adjacent `ruby` elements. Their readings follow together in parentheses so both forms remain searchable.
+- MathML `semantics` keeps the primary expression once. Only when it has no text does the first readable annotation supply a labeled fallback.
 - Saved pages must identify themselves by the file's exact ref and carry a finite fetch time. A mismatched ref or malformed view metadata makes the snapshot unreadable, including for continuation and typo suggestions.
 - An unparseable HTML link loses its target, keeping its label. An unparseable `<base>` falls back to the page URL. Invalid image dimensions do not qualify an image for icon removal.
 - `web_fetch.py` registers the Tool, dispatches calls and coordinates saved pages. `_web_fetch_request.py` resolves validated URL and ref requests. `_web_fetch_routes.py` chooses direct, browser and service attempts within a shared budget. `_web_fetch_response.py` classifies content, builds results and combines pages. The NUL probe in `read_extract.py` is shared with `read`. DNS and HTTP remain asynchronous; parsing, token budgeting, snapshot I/O and attachment persistence use the Tool worker boundary. `_web_fetch_walls.py` recognizes pages that stand in for the requested one: bot checks, login walls, firewall blocks and script-only shells (Transport constraints and recovery below).

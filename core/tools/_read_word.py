@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -13,6 +14,10 @@ _MATH = (
     "{http://schemas.openxmlformats.org/officeDocument/2006/math}",
     "{http://purl.oclc.org/ooxml/officeDocument/math}",
 )
+_DRAWING_PROPERTIES = {
+    "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr",
+    "{http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing}docPr",
+}
 
 # Adobe Symbol encoding. Word stores the byte in the F000 private-use range.
 # Leave font-specific pieces of large delimiters and unknown slots unmapped.
@@ -266,6 +271,7 @@ def _paragraphs(
     }
     for paragraph in _current_paragraphs(root, w):
         pieces: list[str | _Fraction] = []
+        readings: list[str] = []
         partial = False
         props = paragraph.find(w + "pPr")
         if props is not None:
@@ -296,6 +302,27 @@ def _paragraphs(
             elif node.tag.rsplit("}", 1)[-1] == "t":
                 if node.text:
                     pieces.append(node.text)
+            elif node.tag in _DRAWING_PROPERTIES:
+                if (description := node.get("descr", "")).strip():
+                    alt = json.dumps(description, ensure_ascii=False)
+                    pieces.append(f"[Author's alt text: {alt}]")
+            elif node.tag == w + "ruby":
+                # The reading comes first in XML. Keep the base in the sentence,
+                # even when adjacent characters each have their own reading.
+                base = node.find(w + "rubyBase")
+                guide = node.find(w + "rt")
+                if base is not None:
+                    pending.append(base)
+                if guide is not None:
+                    reading = "".join(t.text or "" for t in guide.iter(w + "t"))
+                    word = (
+                        "".join(t.text or "" for t in base.iterfind(f"{w}r/{w}t"))
+                        if base is not None
+                        else ""
+                    )
+                    if reading:
+                        label = f"Reading of {word}" if word else "Reading"
+                        readings.append(f" [{label}: {reading}]")
             elif node.tag == w + "sym":
                 symbol = _symbol(node, w)
                 if symbol is None:
@@ -306,4 +333,4 @@ def _paragraphs(
                 pieces.append(controls[node.tag])
             elif node.tag not in skip:
                 pending.extend(reversed(node))
-        yield _render(pieces), partial
+        yield _render(pieces) + "".join(readings), partial

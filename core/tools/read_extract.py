@@ -213,9 +213,17 @@ def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
     if kind == "ipynb":
         budget.consume(len(data))
         return _extract_ipynb(data)
-    if kind == "docx":
-        return _extract_docx(data, budget)
-    return _extract_xlsx(data, budget)
+    from zipfile import BadZipFile, ZipFile
+
+    try:
+        with ZipFile(BytesIO(data)) as archive:
+            if kind == "docx":
+                return _word_document(archive, budget)
+            return _extract_xlsx(archive, budget)
+    except (BadZipFile, OSError) as error:
+        raise ExtractionError(
+            f"cannot open archive: {error}", cause=_archive_damage(data)
+        ) from error
 
 
 def _labeled_text(text: str, prefix: str, output: _ExtractionBudget) -> str:
@@ -318,6 +326,9 @@ def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> tuple[str, bo
             if flags & hidden:
                 continue
         if subtype == "/FreeText":
+            # An explicit appearance can override the annotation's opacity.
+            if "/AP" not in annotation and "/CA" in annotation and annotation["/CA"] == 0:
+                continue
             if "/Contents" not in annotation:
                 uncertain = True
                 continue
@@ -408,14 +419,17 @@ def _notebook_text(value: object) -> str:
 
 
 def _notebook_error(output: dict[str, object]) -> str:
+    parts = (_notebook_text(output.get(key)) for key in ("ename", "evalue"))
+    summary = ": ".join(part for part in parts if part)
     # Unlike a stream's text fragments, traceback entries are distinct lines.
     trace = output.get("traceback")
     if isinstance(trace, list):
         text = "\n".join(line for line in trace if isinstance(line, str))
         if text.strip():
-            return text
-    parts = (_notebook_text(output.get(key)) for key in ("ename", "evalue"))
-    return ": ".join(part for part in parts if part)
+            if not summary or text == summary or text.endswith("\n" + summary):
+                return text
+            return f"{text}\n{summary}"
+    return summary
 
 
 def _notebook_result(bundle: dict[str, object]) -> str:
@@ -489,13 +503,20 @@ def _extract_ipynb(data: bytes) -> ExtractedDocument:
 
 def _zip_member(archive: ZipFile, member: str, budget: _ExtractionBudget) -> bytes | None:
     """Read one archive member without exceeding the document's expansion budget."""
+    from zipfile import BadZipFile
+
     try:
         info = archive.getinfo(member)
     except KeyError:
         return None
     budget.consume(info.file_size)
-    with archive.open(info) as handle:
-        content = handle.read(info.file_size + 1)
+    try:
+        with archive.open(info) as handle:
+            content = handle.read(info.file_size + 1)
+    except (BadZipFile, OSError, zlib.error) as error:
+        raise ExtractionError(
+            f"cannot read {member}: {error}", cause="a compressed part of it is corrupt"
+        ) from error
     if len(content) > info.file_size:
         raise ExtractionLimitExceededError(
             f"document exceeds the {_MAX_DOCUMENT_EXTRACTED_SIZE_LABEL} extraction limit"
@@ -503,69 +524,57 @@ def _zip_member(archive: ZipFile, member: str, budget: _ExtractionBudget) -> byt
     return content
 
 
-def _read_zip_member(data: bytes, member: str, budget: _ExtractionBudget) -> bytes | None:
-    from zipfile import BadZipFile, ZipFile
-
-    try:
-        with ZipFile(BytesIO(data)) as archive:
-            return _zip_member(archive, member, budget)
-    except (BadZipFile, OSError) as error:
-        raise ExtractionError(
-            f"cannot open archive: {error}", cause=_archive_damage(data)
-        ) from error
-
-
 def _parse_xml(data: bytes) -> ElementTree.Element:
     try:
         return ElementTree.fromstring(data)
-    except ElementTree.ParseError as error:
+    except (ElementTree.ParseError, LookupError, ValueError) as error:
+        # Unknown and unsupported XML encodings fail outside ParseError.
         raise ExtractionError(
             f"malformed XML: {error}", cause="the XML inside it is malformed"
         ) from error
 
 
-def _word_targets(
-    archive: ZipFile, owner: str, budget: _ExtractionBudget
+def _office_targets(
+    archive: ZipFile, owner: str, budget: _ExtractionBudget, *, word: bool = False
 ) -> dict[tuple[str, str], str]:
     """Resolve only internal package members, relative to their source part."""
     folder, name = posixpath.split(owner)
     member = posixpath.join(folder, "_rels", name + ".rels")
     raw = _zip_member(archive, member, budget)
     if raw is None:
-        # Minimal packages may use the conventional paths without a relationships part.
+        # Minimal Word packages may use the conventional paths.
+        if not word:
+            return {}
+        if not owner:
+            return {("officeDocument", ""): "word/document.xml"}
         return {
-            ("officeDocument", ""): "word/document.xml",
             ("numbering", ""): posixpath.join(folder, "numbering.xml"),
             ("styles", ""): posixpath.join(folder, "styles.xml"),
         }
-    targets = {}
+    targets: dict[tuple[str, str], str] = {}
     for rel in _parse_xml(raw).iter(f"{{{_RELATIONSHIPS_NS}}}Relationship"):
         base, _, kind = rel.get("Type", "").rpartition("/")
-        if base not in _OFFICE_RELATIONSHIPS or rel.get("TargetMode", "Internal") != "Internal":
+        if base not in _OFFICE_RELATIONSHIPS:
             continue
+        key = rel.get("Id", "") if kind in {"header", "footer"} else ""
         target = rel.get("Target")
-        if target and ":" not in target and not target.startswith("//"):
-            key = rel.get("Id", "") if kind in {"header", "footer"} else ""
+        if (
+            target
+            and ":" not in target
+            and not target.startswith("//")
+            and rel.get("TargetMode", "Internal") == "Internal"
+        ):
             targets[kind, key] = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/")
+        elif kind == "comments":
+            # Distinguish a broken note reference from a sheet with no notes.
+            targets[kind, key] = ""
     return targets
-
-
-def _extract_docx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
-    from zipfile import BadZipFile, ZipFile
-
-    try:
-        with ZipFile(BytesIO(data)) as archive:
-            return _word_document(archive, budget)
-    except (BadZipFile, OSError) as error:
-        raise ExtractionError(
-            f"cannot open archive: {error}", cause=_archive_damage(data)
-        ) from error
 
 
 def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocument:
     from core.tools._read_word import page_references, paragraphs
 
-    body = _word_targets(archive, "", budget).get(("officeDocument", ""))
+    body = _office_targets(archive, "", budget, word=True).get(("officeDocument", ""))
     document_xml = _zip_member(archive, body, budget) if body else None
     if not body or document_xml is None:
         raise ExtractionError("docx has no main document", cause="it has no document body")
@@ -576,7 +585,7 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
     needs_targets = has_page_parts or any(
         root.find(f".//{{*}}{name}") is not None for name in ("pStyle", "numPr")
     )
-    targets = _word_targets(archive, body, budget) if needs_targets else {}
+    targets = _office_targets(archive, body, budget, word=True) if needs_targets else {}
 
     def part(kind: str) -> ElementTree.Element | None:
         member = targets.get((kind, ""))
@@ -660,10 +669,12 @@ class _Worksheet:
     hidden: str = ""
 
 
-def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
+def _extract_xlsx(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocument:
     """Render each worksheet as tab-separated rows, sheets separated by headers."""
-    shared_strings = _load_shared_strings(data, budget)
-    sheets = _resolve_worksheet_targets(data, budget)
+    shared_strings = _load_shared_strings(archive, budget)
+    workbook = _zip_member(archive, "xl/workbook.xml", budget)
+    document = _parse_xml(workbook) if workbook is not None else None
+    sheets = _resolve_worksheet_targets(archive, document, budget)
 
     # A small shared-string table can be referenced millions of times. Bound the
     # expanded text independently of the archive before paging or searching.
@@ -671,9 +682,11 @@ def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     rendered_sheets: list[str] = []
     missing = _Unreadable()
     invalid = _Unreadable()
+    missing_notes = _Unreadable()
+    missing_names = _Unreadable()
     for sheet in sheets:
         try:
-            sheet_xml = _read_zip_member(data, sheet.member, budget) if sheet.member else None
+            sheet_xml = _zip_member(archive, sheet.member, budget) if sheet.member else None
             if sheet_xml is None:
                 missing.add(sheet.name)
                 continue
@@ -692,17 +705,26 @@ def _extract_xlsx(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
             f" [{sheet.hidden}]" if sheet.hidden else ""
         )
         output.consume(len(header.encode("utf-8")) + (3 if rendered_sheets else 1))
-        rendered_sheets.append(f"{header}\n{body}")
+        notes = _cell_notes(archive, sheet, budget, output, missing_notes)
+        rendered_sheets.append(f"{header}\n{body}{notes}")
 
     if missing.count and not rendered_sheets:
         raise ExtractionError(
             "no readable worksheet", cause=f"no worksheet could be read ({missing.summary()})"
         )
+    if document is not None:
+        names = "\n".join(_defined_names(document, output, missing_names))
+        if names:
+            rendered_sheets.append(names)
     problems = []
     if missing.count:
         problems.append(f"unreadable sheets {missing.summary()}")
     if invalid.count:
         problems.append(f"invalid text references left blank at {invalid.summary()}")
+    if missing_notes.count:
+        problems.append(f"unreadable cell notes on {missing_notes.summary()}")
+    if missing_names.count:
+        problems.append(f"unreadable defined names {missing_names.summary()}")
     warning = ""
     if problems:
         warning = "Workbook extraction is partial (" + ", ".join(problems) + ")."
@@ -726,33 +748,110 @@ def _spreadsheet_text(item: ElementTree.Element) -> str:
     return "".join(pieces)
 
 
-def _load_shared_strings(data: bytes, budget: _ExtractionBudget) -> list[str]:
+def _cell_notes(
+    archive: ZipFile,
+    sheet: _Worksheet,
+    budget: _ExtractionBudget,
+    output: _ExtractionBudget,
+    missing: _Unreadable,
+) -> str:
+    """Read classic Excel notes independently of values and sparse worksheet rows."""
+    try:
+        member = _office_targets(archive, sheet.member, budget).get(("comments", ""))
+        if member is None:
+            return ""
+        raw = _zip_member(archive, member, budget) if member else None
+        if raw is None:
+            missing.add(sheet.name)
+            return ""
+        root = _parse_xml(raw)
+    except ExtractionLimitExceededError:
+        raise
+    except ExtractionError:
+        missing.add(sheet.name)
+        return ""
+    comments = root.find("{*}commentList")
+    if comments is None:
+        missing.add(sheet.name)
+        return ""
+    prefix = f"[{sheet.hidden} sheet] " if sheet.hidden else ""
+    label = _sheet_field(sheet.name)
+    notes = []
+    for note in comments.findall("{*}comment"):
+        address = note.get("ref")
+        text = note.find("{*}text")
+        if not address or text is None:
+            missing.add(sheet.name)
+            continue
+        value = _sheet_field(_spreadsheet_text(text))
+        line = f"\n{prefix}[Cell note: {label}!{_sheet_field(address)}] {value}"
+        output.consume(len(line.encode("utf-8")))
+        notes.append(line)
+    return "".join(notes)
+
+
+def _indexed_text(value: str, table: list[str]) -> str | None:
+    # Python int also accepts digit separators and non-ASCII numerals.
+    digits = value.strip(" \t\r\n").removeprefix("+")
+    if not digits.isascii() or not digits.isdecimal():
+        return None
+    try:
+        index = int(digits.lstrip("0") or "0")
+    except ValueError:
+        return None
+    return table[index] if index < len(table) else None
+
+
+def _defined_names(
+    workbook: ElementTree.Element,
+    output: _ExtractionBudget,
+    missing: _Unreadable,
+) -> Iterator[str]:
+    """Show the stored expression, without evaluating or following it."""
+    labels = [
+        _sheet_field(sheet.get("name", "")) for sheet in workbook.iterfind("{*}sheets/{*}sheet")
+    ]
+    for definition in workbook.iterfind("{*}definedNames/{*}definedName"):
+        name = definition.get("name", "")
+        expression = definition.text
+        scope = "workbook"
+        local = definition.get("localSheetId")
+        if local is not None:
+            label = _indexed_text(local, labels)
+            if not label:
+                missing.add(name)
+                continue
+            scope = f"sheet {label}"
+        if not name or not expression:
+            missing.add(name)
+            continue
+        line = f"[Defined name ({scope})] {_sheet_field(name)} = {_sheet_field(expression)}"
+        output.consume(len(line.encode("utf-8")) + 2)
+        yield line
+
+
+def _load_shared_strings(archive: ZipFile, budget: _ExtractionBudget) -> list[str]:
     """Read the workbook's shared-string table (cell text is stored once there)."""
-    member = _read_zip_member(data, "xl/sharedStrings.xml", budget)
+    member = _zip_member(archive, "xl/sharedStrings.xml", budget)
     if member is None:
         return []
 
     return [_spreadsheet_text(item) for item in _parse_xml(member) if _local_name(item.tag) == "si"]
 
 
-def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[_Worksheet]:
-    """Map sheet display names to their archive members in workbook order.
-
-    Falls back to the raw ``xl/worksheets/sheet*.xml`` members (sorted) when the
-    workbook relationship metadata is missing or unreadable.
-    """
-    workbook = _read_zip_member(data, "xl/workbook.xml", budget)
-    relationships = _read_zip_member(data, "xl/_rels/workbook.xml.rels", budget)
+def _resolve_worksheet_targets(
+    archive: ZipFile, workbook: ElementTree.Element | None, budget: _ExtractionBudget
+) -> list[_Worksheet]:
+    """Map sheet display names to their archive members in workbook order."""
     if workbook is None:
-        return _fallback_worksheet_targets(data)
+        return _fallback_worksheet_targets(archive)
 
+    relationships = _zip_member(archive, "xl/_rels/workbook.xml.rels", budget)
     relationship_targets = (
         _relationship_targets(_parse_xml(relationships)) if relationships is not None else {}
     )
     sheets: list[_Worksheet] = []
-    for sheet in _parse_xml(workbook).iter():
-        if _local_name(sheet.tag) != "sheet":
-            continue
+    for sheet in workbook.iterfind("{*}sheets/{*}sheet"):
         name = sheet.attrib.get("name", "Sheet")
         relationship_id = _relationship_id(sheet.attrib)
         target = relationship_targets.get(relationship_id) if relationship_id else None
@@ -762,7 +861,7 @@ def _resolve_worksheet_targets(data: bytes, budget: _ExtractionBudget) -> list[_
         sheets.append(_Worksheet(name, member, hidden))
 
     if not any(sheet.member for sheet in sheets):
-        sheets.extend(_fallback_worksheet_targets(data))
+        sheets.extend(_fallback_worksheet_targets(archive))
     return sheets
 
 
@@ -783,21 +882,12 @@ def _relationship_targets(root: ElementTree.Element) -> dict[str, str]:
     return targets
 
 
-def _fallback_worksheet_targets(data: bytes) -> list[_Worksheet]:
-    from zipfile import BadZipFile, ZipFile
-
-    try:
-        with ZipFile(BytesIO(data)) as archive:
-            members = [
-                name
-                for name in archive.namelist()
-                if name.startswith("xl/worksheets/") and name.endswith(".xml")
-            ]
-    except (BadZipFile, OSError) as error:
-        raise ExtractionError(
-            f"cannot open archive: {error}", cause=_archive_damage(data)
-        ) from error
-
+def _fallback_worksheet_targets(archive: ZipFile) -> list[_Worksheet]:
+    members = [
+        name
+        for name in archive.namelist()
+        if name.startswith("xl/worksheets/") and name.endswith(".xml")
+    ]
     return [_Worksheet(Path(member).stem, member) for member in sorted(members)]
 
 
@@ -864,8 +954,10 @@ def _render_row_cells(
             invalid.add(f"{sheet.name}!{address}")
             value = ""
         value = _sheet_field(value)
-        if column == 1 and value.startswith(("[hidden ", "[veryHidden ")):
-            # A literal first cell must not look like the row's visibility prefix.
+        if column == 1 and value.startswith(
+            ("[hidden ", "[veryHidden ", "[Cell note: ", "[Defined name (")
+        ):
+            # A literal first cell must not look like a label added by the reader.
             value = "\\" + value
         output.consume(len(value.encode("utf-8")))
         if value and column < len(hidden_columns) and hidden_columns[column]:
@@ -911,15 +1003,7 @@ def _cell_text(cell: ElementTree.Element, shared_strings: list[str]) -> str | No
     if not value and formula:
         return "=" + formula
     if cell_type == "s":
-        # Python int also accepts digit separators and non-ASCII numerals.
-        digits = value.strip(" \t\r\n").removeprefix("+")
-        if not digits.isascii() or not digits.isdecimal():
-            return None
-        try:
-            index = int(digits.lstrip("0") or "0")
-        except ValueError:
-            return None
-        return shared_strings[index] if index < len(shared_strings) else None
+        return _indexed_text(value, shared_strings)
     if cell_type == "inlineStr":
         return inline
     return value

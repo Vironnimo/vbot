@@ -1276,6 +1276,13 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
     [
         ("voice.mp3", _AUDIO, {"speech_max_size_bytes": 8}, "audio_too_large", "8 B"),
         (
+            "voice.mp3",
+            _AUDIO,
+            {"speech_max_size_bytes": 8, "arguments": {"pattern": "words"}},
+            "audio_too_large",
+            "8 B",
+        ),
+        (
             "voice.pdf",
             _AUDIO,
             {"arguments": {"pattern": "words"}},
@@ -1299,6 +1306,24 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
         (
             "clip.mp4",
             _MP4,
+            {"arguments": {"limit": 3}, "store": FakeAttachmentStore(max_size_bytes=4)},
+            "attachment_error",
+            "4 B",
+        ),
+        (
+            "clip.mp4",
+            _MP4,
+            {
+                "arguments": {"limit": 3, "pattern": "words"},
+                "store": FakeAttachmentStore(max_size_bytes=4),
+            },
+            "attachment_error",
+            "4 B",
+        ),
+        ("pic.png", _PNG, {"arguments": {"pattern": "words"}}, "invalid_arguments", "pattern"),
+        (
+            "clip.mp4",
+            _MP4,
             {"arguments": {"limit": 3}},
             "invalid_arguments",
             "limit",
@@ -1313,9 +1338,13 @@ async def test_long_transcript_pages_share_one_transcription(tmp_path: Path) -> 
     ],
     ids=[
         "audio_too_large",
+        "oversized_audio_pattern",
         "audio_with_document_extension_and_pattern",
         "speech_error",
         "image_too_large",
+        "oversized_video_line_window",
+        "oversized_video_pattern",
+        "image_pattern",
         "video_line_window",
         "missing_bom",
     ],
@@ -1368,6 +1397,7 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
             "print('hi')\n\n# Output of cell 2\nsaved text\n\n# Output of cell 2\nvalue42"
             '\n\n# Output of cell 2\n**East**\n\n# Output of cell 2\n{"ok":false}'
             "\n\n# Output of cell 2\nline 1\nValueError: ProbeSouth"
+            "\n\n# Output of cell 2\nframe 27\nMeterError: ProbeWest"
             "\n\n# Output of cell 2\nOSError: ProbeFallback",
         ),
         (
@@ -1549,11 +1579,12 @@ async def test_notebook_search_identifies_unreadable_outputs(
     path.write_text(json.dumps(notebook), encoding="utf-8")
     context = replace(make_context(tmp_path), programmatic=programmatic)
     result = await read(
-        tmp_path, {"path": path.name, "pattern": "East|false|ignored"}, context=context
+        tmp_path, {"path": path.name, "pattern": "East|false|ignored|ProbeWest"}, context=context
     )
     data = result["data"]
     assert data["search_complete"] is False and "2" in data["note"]
     assert "**East**" in data["content"] and '{"ok":false}' in data["content"]
+    assert "MeterError: ProbeWest" in data["content"]
     assert not any(line.endswith("ignored") for line in data["content"].splitlines())
 
 
@@ -1626,11 +1657,28 @@ async def test_workbook_partial_reads_identify_missing_sheets_and_unresolved_cel
         '<c t="s"><v>2</v></c><c t="s"><v>0_1</v></c><c t="s"><v>\u0661</v></c>'
         '<c t="s"><v>00</v></c><c t="s"><v>+001</v></c></row>'
     )
-    path.write_bytes(xlsx_bytes(extra_rows=extra, missing_sheet=True))
+    path.write_bytes(
+        xlsx_bytes(
+            extra_rows=extra,
+            missing_sheet=True,
+            defined_names=(
+                '<definedNames><definedName name="Unknown" localSheetId="0_0">'
+                "A1</definedName></definedNames>"
+            ),
+        )
+    )
     ctx = replace(make_context(tmp_path), programmatic=programmatic)
     result = await read(tmp_path, {"path": path.name}, context=ctx)
     assert result["data"]["content"].endswith("\n\t\t\t\t\tName\tAge")
-    for part in ("South", "People!A3", "People!B3", "People!C3", "People!D3", "People!E3"):
+    for part in (
+        "South",
+        "Unknown",
+        "People!A3",
+        "People!B3",
+        "People!C3",
+        "People!D3",
+        "People!E3",
+    ):
         assert part in result["data"]["note"]
     for pattern in ("South", "Bob"):
         search = await read(tmp_path, {"path": path.name, "pattern": pattern}, context=ctx)
