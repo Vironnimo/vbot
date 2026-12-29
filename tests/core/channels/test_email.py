@@ -1647,6 +1647,7 @@ async def test_idle_downgrade_receives_mail_and_probes_again(
 class FakeImapClient:
     capabilities = ("IMAP4REV1", "IDLE")
     size = 5
+    selected_uid_next = 8
 
     def __init__(self, host: str, port: int, **_kwargs: Any) -> None:
         self.commands: list[tuple[Any, ...]] = []
@@ -1667,6 +1668,8 @@ class FakeImapClient:
         return "OK", [b"7"]
 
     def response(self, code: str) -> tuple[str, list[bytes]]:
+        if code == "UIDNEXT":
+            return code, [str(self.selected_uid_next).encode()]
         assert code == "UIDVALIDITY"
         return code, [b"3"]
 
@@ -1704,16 +1707,25 @@ def test_imap_mailbox_reads_without_changing_the_mailbox(monkeypatch: pytest.Mon
         raise imaplib.IMAP4.error("idle denied: [b'not supported']")
 
     monkeypatch.setattr(FakeImapClient.last, "idle", refuse_idle, raising=False)
+    assert mailbox.status("Entwürfe") == FolderStatus(uid_validity=3, uid_next=8)
+    assert mailbox.select("Entwürfe") == 3
     with pytest.raises(IdleRejectedError):
         mailbox.idle(15)
+    # New mail became visible during folder selection. IDLE may not send
+    # another notification, so the adapter must resume syncing immediately.
+    FakeImapClient.last.selected_uid_next = 9
+    assert mailbox.select("Entwürfe") == 3
+    mailbox.idle(15)
     assert mailbox.status("Entwürfe") == FolderStatus(uid_validity=3, uid_next=8)
+    assert mailbox.select("Entwürfe") == 3
+    with pytest.raises(IdleRejectedError):
+        mailbox.idle(15)  # Repeated stale STATUS cannot cause a busy loop.
     monkeypatch.setattr(
         FakeImapClient.last, "status", lambda *_: ("OK", [b"INBOX (UIDNEXT 0 UIDVALIDITY 3)"])
     )
     with pytest.raises(ChannelError) as error:
         mailbox.status("INBOX")
     assert error.value.retryable
-    assert mailbox.select("Entwürfe") == 3
     assert mailbox.uids_after(7) == []
     FakeImapClient.last.search = [b""]
     assert mailbox.uids_after(7) == []

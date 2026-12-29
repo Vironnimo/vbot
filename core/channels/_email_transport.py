@@ -131,6 +131,9 @@ class ImapMailbox:
         except imaplib.IMAP4.error:
             raise ChannelConfigError("The IMAP server refused the login") from None
         self._client = client
+        self._folder_status: dict[str, FolderStatus] = {}
+        self._selection_change: tuple[str, int | None, int | None] | None = None
+        self._last_rescan: tuple[str, int | None, int | None] | None = None
 
     @property
     def supports_idle(self) -> bool:
@@ -148,13 +151,29 @@ class ImapMailbox:
             raise ChannelConfigError(f"The IMAP folder {folder!r} cannot be opened")
         if not all(0 < value <= 0xFFFFFFFF for value in values.values()):
             raise ChannelError("IMAP folder status is invalid", retryable=True)
-        return FolderStatus(uid_validity=values[b"UIDVALIDITY"], uid_next=values[b"UIDNEXT"])
+        status = FolderStatus(uid_validity=values[b"UIDVALIDITY"], uid_next=values[b"UIDNEXT"])
+        self._folder_status[folder] = status
+        return status
 
     def select(self, folder: str) -> int | None:
         typ, _data = self._client.select(quote_folder(folder), readonly=True)
         if typ != "OK":
             raise ChannelConfigError(f"The IMAP folder {folder!r} cannot be opened")
-        _code, data = self._client.response("UIDVALIDITY")
+        # A delivery between STATUS and EXAMINE is already part of the
+        # selection. The server need not announce it again during IDLE.
+        validity = self._selection_number("UIDVALIDITY")
+        next_uid = self._selection_number("UIDNEXT")
+        status = self._folder_status.get(folder)
+        self._selection_change = None
+        if status is not None and (
+            (validity is not None and validity != status.uid_validity)
+            or (next_uid is not None and status.uid_next < next_uid <= 0xFFFFFFFF)
+        ):
+            self._selection_change = (folder, validity, next_uid)
+        return validity
+
+    def _selection_number(self, code: str) -> int | None:
+        _code, data = self._client.response(code)
         value = data[-1] if data else None
         if isinstance(value, bytes) and value.isdigit() and len(value) <= 10:
             return int(value)
@@ -243,6 +262,11 @@ class ImapMailbox:
         raise ChannelError("IMAP fetch failed", retryable=True)
 
     def idle(self, seconds: float) -> None:
+        # A consistently stale STATUS must not turn the wait into a busy loop.
+        if self._selection_change is not None and self._selection_change != self._last_rescan:
+            self._last_rescan = self._selection_change
+            return
+        self._last_rescan = None
         try:
             with self._client.idle(duration=seconds) as idler:
                 for typ, _data in idler:
