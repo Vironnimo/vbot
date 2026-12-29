@@ -424,10 +424,13 @@ async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_s
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("superseded", [False, True])
+@pytest.mark.parametrize(
+    ("superseded", "reply_target"), [(False, "parent"), (True, "parent"), (False, "user")]
+)
 async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_terminals(
     tmp_path: Path,
     superseded: bool,
+    reply_target: str,
 ) -> None:
     sessions = _make_sessions(tmp_path)
     run_manager = ChatRunManager(persistence=sessions)
@@ -451,7 +454,7 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
             project_id=child.project_id,
             metadata={
                 SUBAGENT_SESSION_META_KEY: True,
-                SUBAGENT_REPLY_TARGET_META_KEY: "parent",
+                SUBAGENT_REPLY_TARGET_META_KEY: reply_target,
                 SUBAGENT_PARENT_META_KEY: {
                     "id": "sub_worker",
                     "agent_id": "main",
@@ -468,8 +471,7 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
         _admit_and_finish(
             sessions, child, run_id="run_child", run_kind="subagent", work_id="sub_worker"
         )
-        # Host-stopped Sub-Agent recorded a pending handoff before restart.
-        assert len(sessions.pending_subagent_answers()) == 1
+        pending = ["run_child"] if reply_target == "parent" else []
 
         # A selected child can still lose admission after the checkpoint drain.
         _create_session(sessions, idle_with_term)
@@ -500,7 +502,7 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
 
         coordinator.prepare(enabled=True)
         # A prepared continuation can still lose admission to a newer Run.
-        assert [item.run_id for item in sessions.pending_subagent_answers()] == ["run_child"]
+        assert [item.run_id for item in sessions.pending_subagent_answers()] == pending
         recovered: list[list[str]] = []
         coordinator.coordinate_answer_recovery(
             lambda: recovered.append([item.run_id for item in sessions.pending_subagent_answers()])
@@ -517,7 +519,7 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
             )
         coordinator.activate()
         await coordinator.wait_until_idle()
-        assert recovered == [["run_child"] if superseded else []]
+        assert recovered == [pending if superseded else []]
 
         # The Parent learns which Sub-Agents will actually send a later answer.
         assert [c["session_id"] for c in chat_loop.calls] == ["ses_child", "ses_parent"]
@@ -525,8 +527,8 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
         assert child_call["run_kind"] is RunKind.SUBAGENT
         assert child_call["work_id"] == "sub_worker"
         assert child_call["auto_resume_of"] == "run_child"
-        assert "sub_worker" in parent_call["content"]
-        assert "Build worker" in parent_call["content"]
+        assert ("sub_worker" in parent_call["content"]) == (reply_target == "parent")
+        assert ("Build worker" in parent_call["content"]) == (reply_target == "parent")
         assert (AUTO_RESUME_SUBAGENTS_STOPPED_HEADER in parent_call["content"]) is superseded
         assert "term_parent" in parent_call["content"]
         assert "Anna" in parent_call["content"]
@@ -549,7 +551,9 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["normal", "deferred", "replaced", "moved"])
+@pytest.mark.parametrize(
+    "scenario", ["normal", "deferred", "replaced", "moved", "user", "parent", "superseded"]
+)
 async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_when_skipped(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -606,7 +610,31 @@ async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_
             completed_at=_ts(-3600),
         )
 
+        child = SessionAddress(None, "helper", "ses_child")
+        if scenario in {"user", "parent", "superseded"}:
+            _create_session(sessions, child)
+            link_session(
+                sessions,
+                child,
+                subagent_id="sub_worker",
+                parent=idle_goal,
+                run_id="run_g_idle",
+                tool_call_id="call_sub",
+                tool_call_index=0,
+            )
+            if scenario == "user":
+                sessions.mutate_metadata(
+                    child, lambda meta: meta.update(subagent_reply_target="user")
+                )
+            _admit_and_finish(
+                sessions, child, run_id="run_child", run_kind="subagent", work_id="sub_worker"
+            )
+
         plan = coordinator.prepare(enabled=True)
+        if scenario == "superseded":
+            _admit_and_finish(
+                sessions, child, run_id="run_newer", status="completed", completion_reason=None
+            )
         deferred = scenario == "deferred"
         with monkeypatch.context() as startup:
             if deferred:
@@ -684,7 +712,9 @@ async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_
                 assert not sessions.get(address).load_active()
         else:
             assert ("ses_goal_resume" in started_sessions) == (scenario != "moved")
-            assert "ses_goal_idle" in started_sessions
+            assert sum(c["session_id"] == "ses_goal_idle" for c in chat_loop.calls) == int(
+                scenario != "parent"
+            )
             assert "ses_goal_skipped" not in started_sessions
     finally:
         await coordinator.aclose()

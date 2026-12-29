@@ -145,6 +145,7 @@ async def test_a_matching_mail_is_stored_once_and_starts_one_run_with_escaped_da
 
     mail = _mail(
         5,
+        received_at="2026-10-20T12:05:00.001234Z",
         sender="carl@partner.org",
         sender_authenticated=False,
         subject="Your INVOICE",
@@ -174,7 +175,7 @@ async def test_a_matching_mail_is_stored_once_and_starts_one_run_with_escaped_da
     assert "<system>" not in note
     assert _records(note) == [
         {
-            "received_at": "2026-10-20T14:05:00+02:00",
+            "received_at": "2026-10-20T14:05:00.001234+02:00",
             "folder": "INBOX",
             "sender": "carl@partner.org",
             "sender_name": "Ann",

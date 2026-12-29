@@ -474,6 +474,7 @@ class AutoResumeCandidate:
     subagent_title: str | None = None
     parent_address: SessionAddress | None = None
     parent_generation_id: str | None = None
+    subagent_reply_target: str | None = None
     has_active_goal: bool = False
 
 

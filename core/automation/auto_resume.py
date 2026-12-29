@@ -143,11 +143,13 @@ def build_plan(snapshot: AutoResumeRecoverySnapshot) -> AutoResumePlan:
     """Group claimed recovery facts by Session and Parent relationship."""
     resuming_addresses = frozenset(candidate.address for candidate in snapshot.candidates)
     resuming_by_parent: dict[SessionAddress, list[AutoResumeCandidate]] = {}
-    resuming_parents: set[SessionAddress] = set()
     for candidate in snapshot.candidates:
-        if candidate.parent_address is not None and candidate.subagent_parent_id is not None:
+        if (
+            candidate.parent_address is not None
+            and candidate.subagent_parent_id is not None
+            and candidate.subagent_reply_target == "parent"
+        ):
             resuming_by_parent.setdefault(candidate.parent_address, []).append(candidate)
-            resuming_parents.add(candidate.parent_address)
 
     skipped_by_parent: dict[SessionAddress, list[SkippedSubAgentResume]] = {}
     for skipped in snapshot.skipped_subagents:
@@ -160,11 +162,11 @@ def build_plan(snapshot: AutoResumeRecoverySnapshot) -> AutoResumePlan:
     keep_active_goals: set[SessionAddress] = {
         candidate.address for candidate in snapshot.candidates if candidate.has_active_goal
     }
-    keep_active_goals.update(resuming_parents)
+    keep_active_goals.update(resuming_by_parent)
     idle_goals_to_continue: list[IdleActiveGoalCandidate] = []
     for idle_goal in snapshot.idle_active_goals:
         keep_active_goals.add(idle_goal.address)
-        if not idle_goal.has_pending_wake and idle_goal.address not in resuming_parents:
+        if not idle_goal.has_pending_wake:
             idle_goals_to_continue.append(idle_goal)
 
     return AutoResumePlan(
@@ -328,7 +330,7 @@ class AutoResumeCoordinator:
 
     def coordinate_answer_recovery(self, recover: Callable[[], None]) -> None:
         """At bootstrap, defer the handoff scan only for pending Sub-Agent resumes."""
-        if self._plan.resuming_children_by_parent:
+        if any(child.subagent_parent_id is not None for child in self._plan.candidates):
             self._recover_answers = recover
         else:
             recover()
@@ -423,7 +425,11 @@ class AutoResumeCoordinator:
             if self._goal_service is not None and not self._closed:
                 for goal in plan.idle_goals_to_continue:
                     address = goal.address
-                    if address in excluded:
+                    if address in excluded or any(
+                        child.address in admitted
+                        and child.parent_generation_id == goal.generation_id
+                        for child in plan.resuming_children_by_parent.get(address, ())
+                    ):
                         continue
                     try:
                         await self._goal_service.continue_after_restart(

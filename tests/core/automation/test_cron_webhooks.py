@@ -127,6 +127,7 @@ async def test_a_request_with_the_secret_starts_a_run_with_its_payload_as_escape
             "cookie": "session=leaked",
         },
     )
+    clock.now += timedelta(microseconds=123456)
     assert await service.receive_webhook(job_id, headers, body) == "accepted"
     # The request is stored before the sender hears that it was accepted.
     assert _state(service, job_id)["requests"][0]["body"]["action"] == "opened"
@@ -142,7 +143,7 @@ async def test_a_request_with_the_secret_starts_a_run_with_its_payload_as_escape
     assert "<script>" not in note and "secret" not in note.split("\n", 1)[1]
     assert _records(note) == [
         {
-            "received_at": "2026-10-20T14:00:00+02:00",
+            "received_at": "2026-10-20T14:00:00.123456+02:00",
             "headers": {
                 "content-type": "application/json",
                 "x-github-delivery": "d-1",
@@ -157,7 +158,7 @@ async def test_a_request_with_the_secret_starts_a_run_with_its_payload_as_escape
     assert _state(service, job_id)["requests"] == []
     final = service.webhook_status(finished)
     assert final is not None
-    assert (final.waiting, final.last_received_at) == (0, "2026-10-20T12:00:00+00:00")
+    assert (final.waiting, final.last_received_at) == (0, clock.now.isoformat())
 
 
 @pytest.mark.asyncio

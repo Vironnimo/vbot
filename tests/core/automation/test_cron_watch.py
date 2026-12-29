@@ -20,6 +20,7 @@ from core.automation.cron import (
     CronFailureAlert,
     CronJobValidationError,
     CronService,
+    CronStorageError,
     CronWatch,
     WatchCheckError,
 )
@@ -70,6 +71,37 @@ async def _watching_job(
 def _baseline(service: CronService, job_id: str) -> dict[str, Any]:
     path = baseline_path(service._cron_dir / WATCH_STATE_DIR_NAME, job_id)
     return dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+@pytest.mark.asyncio
+async def test_completed_watch_check_survives_a_transient_save_error_and_restart(
+    tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _ = make_service(tmp_path)
+    checks = FakeChecks(["baseline"])
+    job_id = await _watching_job(
+        service, checks, watch=CronWatch.parse("url", "https://example.org")
+    )
+    write = service._write_jobs
+    failed = False
+
+    def fail_once(rows: list[Any]) -> None:
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise CronStorageError("temporary failure")
+        write(rows)
+
+    monkeypatch.setattr(service, "_write_jobs", fail_once)
+    clock.now += timedelta(hours=1)
+    job = service.get_job(job_id)
+    await service._watcher.fire(job, cron_schedule.owed_fire(UTC, clock.now, job))
+    await service.aclose()
+
+    restarted, _ = make_service(tmp_path)
+    assert failed and len(checks.calls) == 1
+    assert cron_schedule.owed_fire(UTC, clock.now, restarted.get_job(job_id)) is None
+    await restarted.aclose()
 
 
 @pytest.mark.asyncio

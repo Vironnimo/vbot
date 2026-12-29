@@ -38,9 +38,9 @@ from core.calendar import (
 from core.calendar import _document as calendar_document
 from core.calendar import service as calendar_module
 from core.projects import ResolutionAgentNotFoundError, ResolutionProjectNotFoundError
-from core.runs import RunKind, WaitingWorkLimitError
+from core.runs import RunKind, RunStatus, WaitingWorkLimitError
 from core.sessions import SessionAddress
-from tests.core.automation.cron_test_support import make_service
+from tests.core.automation.cron_test_support import make_service, scripted_runs
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 
 _ZONE = "Europe/Berlin"
@@ -147,12 +147,27 @@ async def test_each_occurrence_runs_the_prompt_once_with_the_event_as_context(
     assert _notes(services)[0].split("\n\n")[0] == (
         f'Cron job {job.id} is due (start - 30m) for the calendar event "Standup" '
         f"(event {event.id}, occurrence {event.id}_20300107T0900).\n"
-        "Event time: 2030-01-07T09:00 to 2030-01-07T09:30 (Europe/Berlin)\n"
+        "Event time: 2030-01-07T09:00+01:00 to 2030-01-07T09:30+01:00 (Europe/Berlin)\n"
         "Location: Hall B\n"
         "Description: Status round."
     )
     assert f"occurrence {event.id}_20300114T0900" in _notes(services)[1]
     assert services.cron.get_job(job.id).last_fired_at == _local("2030-01-14T08:30").isoformat()
+
+
+@pytest.mark.asyncio
+async def test_event_context_preserves_both_instants_across_the_repeated_hour(
+    services: _Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = "2030-10-27T02:10+02:00"
+    end = "2030-10-27T02:25+01:00"
+    event = services.calendar.create_event(title="Maintenance", start=start, end=end)
+    job = await _event_job(services, event.id)
+    _let_time_pass(services, job.id, monkeypatch, until=_local("2030-10-27T04:00"))
+
+    await services.cron._scheduler._run_event_job(job)
+
+    assert _event_times(services) == [f"{start} to {end} ({_ZONE})"]
 
 
 @pytest.mark.asyncio
@@ -197,16 +212,20 @@ _DAILY = {
     ("event", "event_time", "back_at", "fired"),
     [
         # Due before the event: it may start late until the event starts.
-        pytest.param(_SINGLE, "start - 2h", "2030-01-10T14:30", ["2030-01-10T15:00"], id="before"),
+        pytest.param(
+            _SINGLE, "start - 2h", "2030-01-10T14:30", ["2030-01-10T15:00+01:00"], id="before"
+        ),
         pytest.param(_SINGLE, "start - 2h", "2030-01-10T15:05", [], id="before-closed"),
         # Due during the event: until it ends.
-        pytest.param(_SINGLE, "start + 30m", "2030-01-10T15:50", ["2030-01-10T15:00"], id="during"),
+        pytest.param(
+            _SINGLE, "start + 30m", "2030-01-10T15:50", ["2030-01-10T15:00+01:00"], id="during"
+        ),
         pytest.param(_SINGLE, "start + 30m", "2030-01-10T16:10", [], id="during-closed"),
         pytest.param(
             {**_DAILY, "end": _DAILY["start"], "kind": "reminder"},
             "start",
             "2030-01-11T09:30",
-            ["2030-01-11T09:00"],
+            ["2030-01-11T09:00+01:00"],
             id="only-the-latest-point-reminder-is-owed",
         ),
         pytest.param(
@@ -217,18 +236,20 @@ _DAILY = {
             id="a-date-only-reminder-is-owed-after-its-date",
         ),
         # Due after the event: until the next occurrence starts; one starting later replaces it.
-        pytest.param(_DAILY, "end + 1h", "2030-01-11T08:00", ["2030-01-10T09:00"], id="after"),
+        pytest.param(
+            _DAILY, "end + 1h", "2030-01-11T08:00", ["2030-01-10T09:00+01:00"], id="after"
+        ),
         pytest.param(_DAILY, "end + 1h", "2030-01-11T09:30", [], id="after-replaced"),
         # After the last occurrence, however late.
         pytest.param(
-            _SINGLE, "end + 1h", "2031-01-10T12:00", ["2030-01-10T15:00"], id="after-last"
+            _SINGLE, "end + 1h", "2031-01-10T12:00", ["2030-01-10T15:00+01:00"], id="after-last"
         ),
         # Several open windows each start their own Run, earliest first.
         pytest.param(
             _DAILY,
             "start - 2d",
             "2030-01-11T08:30",
-            ["2030-01-11T09:00", "2030-01-12T09:00"],
+            ["2030-01-11T09:00+01:00", "2030-01-12T09:00+01:00"],
             id="several",
         ),
         pytest.param(
@@ -240,7 +261,7 @@ _DAILY = {
             },
             "start",
             "2026-03-29T03:02",
-            ["2026-03-29T03:00", "2026-03-29T03:00"],
+            ["2026-03-29T03:00+02:00", "2026-03-29T03:00+02:00"],
             id="gap-shifted-and-ordinary-occurrences-share-a-due-time",
         ),
     ],
@@ -300,9 +321,9 @@ async def test_changed_and_removed_occurrences_move_or_skip_the_job(
     await services.cron._scheduler._run_event_job(job)
 
     assert [text.split(" to ")[0] for text in _event_times(services)] == [
-        "2030-01-07T09:00",
-        "2030-01-15T14:00",
-        "2030-01-28T09:00",
+        "2030-01-07T09:00+01:00",
+        "2030-01-15T14:00+01:00",
+        "2030-01-28T09:00+01:00",
     ]
 
 
@@ -335,7 +356,9 @@ async def test_a_calendar_change_wakes_the_job_to_follow_a_moved_event(
 
     assert woken == [True]
     assert waits[:2] == [_local("2030-01-10T15:00"), _local("2030-01-10T17:00")]
-    assert _event_times(services) == ["2030-01-10T17:00 to 2030-01-10T18:00 (Europe/Berlin)"]
+    assert _event_times(services) == [
+        "2030-01-10T17:00+01:00 to 2030-01-10T18:00+01:00 (Europe/Berlin)"
+    ]
 
 
 def _park_idle_scheduler(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
@@ -564,9 +587,19 @@ async def test_saved_coverage_reopens_only_occurrences_with_matching_progress(
 async def test_an_unadmitted_event_stays_owed_and_retries_only_inside_its_window(
     services: _Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
-    event = services.calendar.create_event(**(_DAILY | {"rrule": "FREQ=DAILY;COUNT=2"}))
+    event = services.calendar.create_event(
+        title="Sync", start="2030-01-09T09:00", end="2030-01-09T10:00", rrule="FREQ=DAILY;COUNT=3"
+    )
     job = await _event_job(services, event.id)
     await services.calendar.update_occurrence(f"{event.id}_20300111T0900", start="2030-01-10T09:00")
+    services.clock.now = _local("2030-01-09T09:00")
+    silent = failure == "queue-until-expired"
+    scripted_runs(services.trigger, (RunStatus.COMPLETED, "[SILENT]" if silent else "Prior report"))
+    due = services.cron._scheduler._owed_event_now(job)
+    assert due is not None
+    await services.cron._execution._trigger_job_run(job, event_due=due)
+    previous = services.cron.get_job(job.id)
+    services.trigger.trigger_run.reset_mock()
     write = services.cron._write_jobs
     failed = False
     admitted: list[str] = []
@@ -593,7 +626,13 @@ async def test_an_unadmitted_event_stays_owed_and_retries_only_inside_its_window
         delays.append(delay)
         assert admitted == []
         stored = make_service(tmp_path, tz=_ZONE, calendar=services.calendar)[0].get_job(job.id)
-        assert (stored.covered_until, stored.event_progress) == (None, None)
+        assert (stored.covered_until, stored.event_progress) == (
+            previous.covered_until,
+            previous.event_progress,
+        )
+        assert stored.last_attempt_at == previous.last_attempt_at
+        assert (stored.last_outcome, stored.last_run_silent) == ("success", silent)
+        assert stored.last_error == (None if failure == "claim" else "Queue is full")
         assert services.cron.can_fire(stored)
         if failure == "queue-until-expired":
             services.clock.now = _local("2030-01-10T10:00")
@@ -610,6 +649,9 @@ async def test_an_unadmitted_event_stays_owed_and_retries_only_inside_its_window
         assert len(delays) == 1
         assert len(admitted) == (0 if failure == "queue-until-expired" else 2)
         assert services.trigger.trigger_run.await_count == len(admitted) + (failure != "claim")
+        if failure == "queue":
+            # The rejected attempt did not change the previous report or invent a failed Run.
+            assert _notes(services)[0] == _notes(services)[1]
         assert services.cron.can_fire(services.cron.get_job(job.id)) is False
     finally:
         await services.cron.aclose()
