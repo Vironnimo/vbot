@@ -1112,6 +1112,12 @@ describe('ChatView Runs', () => {
         'running',
         null,
       ],
+      [
+        'keeps the row running after a failed status check',
+        new Error('History unavailable'),
+        'running',
+        null,
+      ],
     ])(
       '%s and checks each child Run once',
       async (_case, history, state, time) => {
@@ -1123,30 +1129,14 @@ describe('ChatView Runs', () => {
         expect(
           subAgentRow().querySelector('.te-time')?.textContent.trim() || null,
         ).toBe(time);
-        const checks = statusChecks();
-        expect(checks).toBeGreaterThanOrEqual(1);
+        expect(statusChecks()).toBe(1);
 
         rerenderTimeline(source, 'call-read');
         await settle(3);
-        expect(statusChecks()).toBe(checks);
+        expect(statusChecks()).toBe(1);
+        expect(subAgentState()).toBe(state);
       },
     );
-
-    it('keeps the row running after a failed status check and checks again', async () => {
-      serveSubAgentHistory(new Error('History unavailable'));
-      const source = await mountRunningSubAgent();
-      // The row's own automatic check fails first.
-      await settle();
-      expect(statusChecks()).toBe(1);
-
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        const checks = statusChecks();
-        rerenderTimeline(source, `call-read-${attempt}`);
-        await settle();
-        expect(statusChecks()).toBe(checks + 1);
-        expect(subAgentState()).toBe('running');
-      }
-    });
 
     it('cancels a started child Run through its row with reason user', async () => {
       serveSubAgentHistory(
