@@ -70,6 +70,7 @@ class ParsedMail:
     sender_authserv_id: str | None
     automatic: bool
     recipients: tuple[str, ...]
+    to_count: int
     subject: str
     sent_at: str | None
     text: str
@@ -106,6 +107,7 @@ class ParsedMail:
             sender_name=self.sender_name,
             sender_authenticated=self.sender_authenticated,
             recipients=self.recipients,
+            to_count=self.to_count,
             subject=self.subject,
             sent_at=self.sent_at,
             text=self.text,
@@ -159,6 +161,7 @@ def parse_mail(
     if not header_message_id and (legacy := _MESSAGE_ID.search(str(first_message_id or ""))):
         message_id = legacy[0]
     text, cut, command_text, interrupted = _body_text(message)
+    to = _recipient_addresses(message, "To")
     return ParsedMail(
         message_id=message_id,
         sender=sender,
@@ -167,13 +170,8 @@ def parse_mail(
             _sender_authserv_id(message, sender, trusted_authserv_ids) if trusted_from else None
         ),
         automatic=is_automatic(message, sender),
-        recipients=tuple(
-            address
-            for _name, value in getaddresses(
-                [str(header) for key in ("To", "Cc") for header in message.get_all(key, [])]
-            )
-            if (address := normalize_email_address(value)) is not None
-        ),
+        recipients=to + _recipient_addresses(message, "Cc"),
+        to_count=len(to),
         subject=_header_text(message.get("Subject")),
         sent_at=_sent_at(message),
         text=text,
@@ -192,6 +190,14 @@ def parse_mail(
             for value in message.get_all("Delivered-To", [])
             if (address := normalize_email_address(str(value).strip())) is not None
         ),
+    )
+
+
+def _recipient_addresses(message: Message, key: str) -> tuple[str, ...]:
+    return tuple(
+        address
+        for _name, value in getaddresses([str(header) for header in message.get_all(key, [])])
+        if (address := normalize_email_address(value)) is not None
     )
 
 

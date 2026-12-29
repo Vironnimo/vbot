@@ -65,6 +65,7 @@ class WaitingMail:
     attachments: tuple[tuple[str, str, int], ...] = ()
     """Name, media type and size in bytes of each attachment."""
     mailbox_reference: MailboxReference | None = None
+    to_count: int | None = None
 
     @property
     def size(self) -> int:
@@ -96,6 +97,8 @@ class WaitingMail:
             "sent_at": self.sent_at,
             "text": self.text,
         }
+        if self.to_count is not None:
+            data["to_count"] = self.to_count
         if self.text_cut:
             data["text_cut"] = True
         if self.attachments:
@@ -131,6 +134,11 @@ class WaitingMail:
             isinstance(item, str) for item in recipients
         ):
             raise ValueError("recipients must be a list of addresses")
+        to_count = data.get("to_count")
+        if to_count is not None and (
+            type(to_count) is not int or not 0 <= to_count <= len(recipients)
+        ):
+            raise ValueError("to_count must be a whole number within the recipient list")
         authenticated, cut = data.get("sender_authenticated"), data.get("text_cut", False)
         if not isinstance(authenticated, bool) or not isinstance(cut, bool):
             raise ValueError("sender_authenticated and text_cut must be booleans")
@@ -153,6 +161,7 @@ class WaitingMail:
             sender_name=str(texts["sender_name"]),
             sender_authenticated=authenticated,
             recipients=tuple(recipients),
+            to_count=to_count,
             subject=str(texts["subject"]),
             sent_at=sent_at,
             text=str(texts["text"]),
@@ -171,6 +180,7 @@ class WaitingMail:
             sender_name=mail.sender_name,
             sender_authenticated=mail.sender_authenticated,
             recipients=tuple(mail.recipients),
+            to_count=mail.to_count,
             subject=mail.subject,
             sent_at=mail.sent_at,
             text=mail.text[:EMAIL_TEXT_MAX_CHARS],
@@ -393,7 +403,11 @@ def email_note(
         if mail.sender_name:
             record["sender_name"] = mail.sender_name
         record["sender_authenticated"] = mail.sender_authenticated
-        record["recipients"] = list(mail.recipients)
+        if mail.to_count is None:
+            record["recipients"] = list(mail.recipients)
+        else:
+            record["to"] = mail.recipients[: mail.to_count]
+            record["cc"] = mail.recipients[mail.to_count :]
         record["subject"] = mail.subject
         if mail.sent_at is not None:
             record["sent_at"] = _local(

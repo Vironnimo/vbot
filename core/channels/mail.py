@@ -88,7 +88,7 @@ class InboundMail:
     # Whether the receiving mail server reported DMARC or an aligned DKIM pass
     # for the sender's domain; an unauthenticated From may be forged.
     sender_authenticated: bool
-    # Lowercased To and Cc addresses.
+    # Lowercased To addresses followed by Cc addresses.
     recipients: tuple[str, ...]
     subject: str
     # The Date header, or None when it is missing or cannot be read.
@@ -102,6 +102,8 @@ class InboundMail:
     mailbox_reference: MailboxReference | None = None
     # Read-only aliases for receipts from before folder normalization, not Run data.
     receipt_aliases: tuple[str, ...] = ()
+    # Split point in recipients, or None when the roles are unknown.
+    to_count: int | None = None
 
 
 class InboundMailSink(Protocol):

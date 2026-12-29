@@ -627,6 +627,7 @@ async def test_mail_carries_its_facts_to_the_conversation_and_the_triggers(
         sender_name="Shop",
         sender_authenticated=False,
         recipients=("bot@example.com", "other@example.com"),
+        to_count=1,
         subject="Your invoice",
         sent_at="2026-10-27T09:00:00.000000Z",
         text="# Invoice\n\nTotal **12 EUR** Paid",
