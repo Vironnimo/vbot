@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 # or tildes. A backtick fence's info string cannot itself contain a backtick.
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 _BREAK_SPACE = re.compile(r"[^\S\u00a0\u2007\u202f]")
-_ORDERED_ITEM = re.compile(r"^((?: {0,3}>[ \t]?)*+)([ \t]*)([0-9]{1,9})([.)])(?=[ \t]|$)")
+_ORDERED_ITEM = re.compile(r"^((?: {0,3}>[ \t]?)*+)([ \t]*)([0-9]{1,9})([.)])(?=[ \t\r\n]|$)")
 # A quote can start inside a list item, including nested bullet/number pairs.
 _QUOTE_MARKER = re.compile(r" {0,3}(?:(?:[0-9]{1,9}[.)]|[-+*])[ \t]{1,4}+)*>[ \t]?")
 
@@ -44,6 +44,7 @@ class _Fence:
 @dataclass(frozen=True)
 class _ListItem:
     remaining: int
+    item_end: int
     list_end: int
     quote: str
     indent: str
@@ -58,10 +59,28 @@ class _ListItem:
         return len(self.indent.expandtabs(4)) >= 4
 
     @property
+    def label(self) -> str:
+        return self.number if int(self.number) == self.ordinal else str(self.ordinal)
+
+    @property
     def marker(self) -> str:
-        label = self.number if int(self.number) == self.ordinal else str(self.ordinal)
         indent = "" if self.dedent else self.indent
-        return f"{self.quote}{indent}{label}{self.delimiter}"
+        return f"{self.quote}{indent}{self.label}{self.delimiter}"
+
+    def align_content(self, chunk: str, remaining: int) -> str:
+        """Remove the parent indent while preserving code inside the renumbered item."""
+        # Include the newline before the first sibling in the sibling slice.
+        boundary = remaining - self.item_end - 1
+        end = remaining - self.list_end
+        start = "\n" + self.quote
+        width_change = len(self.label) - len(self.number)
+        # A wider marker needs extra space on this item's continuation lines.
+        # Only reuse space from the removed indent within the post budget.
+        original = start + self.indent + " " * max(0, -width_change)
+        aligned = start + " " * min(len(self.indent), max(0, width_change))
+        content = chunk[:boundary].replace(original, aligned)
+        siblings = chunk[boundary:end].replace(start + self.indent, start)
+        return content + siblings + chunk[end:]
 
     def starts_inside(self, rest: str) -> bool:
         # A wider ordinal on the first line can also make rest longer than
@@ -95,9 +114,18 @@ def _list_lines(message: str, tokens: list[Token]) -> dict[int, _ListItem]:
             if marker is None:
                 continue
             remaining = suffixes[start]
+            item_end = suffixes[end] if end < len(suffixes) else 0
             quote, indent, number, delimiter = marker.groups()
             item = _ListItem(
-                remaining, list_end, quote, indent, number, delimiter, ordinal, lines.get(remaining)
+                remaining,
+                item_end,
+                list_end,
+                quote,
+                indent,
+                number,
+                delimiter,
+                ordinal,
+                lines.get(remaining),
             )
             for line in range(start, end):
                 if source[line].strip():
@@ -243,11 +271,7 @@ def split_message(
                     chunk = ""
         first = lines.get(-source_position)
         if first and first.remaining == -source_position and first.dedent:
-            # The new marker has already lost the parent indent. Align its
-            # siblings and content without touching code beyond this list.
-            end = len(rest) - first.list_end
-            line_start = "\n" + first.quote
-            chunk = chunk[:end].replace(line_start + first.indent, line_start) + chunk[end:]
+            chunk = first.align_content(chunk, len(rest))
         if definitions:
             chunk = "".join(definitions) + "\n" + chunk
         # The regenerated ordinal may be wider than the source (9 -> 10).
