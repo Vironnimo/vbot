@@ -24,6 +24,7 @@ def _public_usage(row: object) -> dict[str, Any]:
             public_fields(
                 window,
                 "label",
+                "role",
                 "used_percent",
                 "reset_at",
                 "window_seconds",
@@ -252,7 +253,9 @@ def _format_usage_report(generated_at: object, providers: Sequence[object]) -> s
 def _format_usage_window(window: object) -> str:
     if not isinstance(window, dict):
         return "  - invalid usage window"
-    label = _string_or_default(window.get("label"), "?")
+    label = inline_text(_string_or_default(window.get("label"), "?"))
+    if role := _string_or_default(window.get("role"), ""):
+        label = f"{label} ({inline_text(role)})"
     reset_at = _string_or_default(window.get("reset_at"), "-")
     if window.get("unlimited") is True:
         return f"  - {label}: unlimited reset_at={reset_at}"

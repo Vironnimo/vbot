@@ -211,6 +211,9 @@ describe('statisticsLimits usage history', () => {
     expect(
       usageHistoryIntervals(buildUsageHistorySeries(history)),
     ).toMatchObject([{ from: { usedPercent: 10 }, to: { usedPercent: 20 } }]);
+    const mixed = buildUsageHistorySeries([samples[0], history[1]]);
+    expect(mixed).toHaveLength(2);
+    expect(usageHistoryIntervals(mixed)).toEqual([]);
     for (const { providers } of history) {
       for (const window of providers[0].windows) delete window.role;
     }

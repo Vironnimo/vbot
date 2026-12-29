@@ -253,6 +253,9 @@ async def test_append_normalizes_timestamps_and_clamps_percentages(
         ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(window_seconds=0)])),
         ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(reset_at="2026-07-01")])),
         ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(unlimited="yes")])),
+        ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(role="tertiary")])),
+        ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(role=None)])),
+        ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(role="primary", raw={})])),
         (
             "2026-07-01T01:00:00+00:00",
             _snapshot(credits={"enabled": 1, "balance": None, "unit": None}),

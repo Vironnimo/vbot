@@ -205,15 +205,20 @@ def test_provider_status_shows_the_provider_connections(
                 "display_name": "OpenAI",
                 "plan": "Plus",
                 "windows": [
-                    {"label": "5h", "used_percent": 42.5, "reset_at": "2026-07-20T18:00:00Z"},
-                    {"label": "Week", "used_percent": 12.0, "reset_at": None},
+                    {
+                        "label": "5h",
+                        "role": "primary",
+                        "used_percent": 42.5,
+                        "reset_at": "2026-07-20T18:00:00Z",
+                    },
+                    {"label": "5h", "role": "secondary", "used_percent": 12.0, "reset_at": None},
                 ],
                 "error": None,
             },
             [
                 "- OpenAI (openai:subscription)  plan: Plus",
-                "  - 5h: used=42.5% remaining=57.5% reset_at=2026-07-20T18:00:00Z",
-                "  - Week: used=12% remaining=88% reset_at=-",
+                "  - 5h (primary): used=42.5% remaining=57.5% reset_at=2026-07-20T18:00:00Z",
+                "  - 5h (secondary): used=12% remaining=88% reset_at=-",
             ],
             id="live-windows",
         ),
@@ -326,6 +331,9 @@ def test_provider_usage_prints_the_live_usage_snapshot(
         "generated_at: 2026-07-20T16:00:00Z",
         *expected,
     ]
+    if not provider.get("error"):
+        code, out, _ = run_cli("provider", "usage", *options, "--json")
+        assert code == 0 and json.loads(out)["result"]["providers"] == [provider]
 
 
 @pytest.mark.parametrize(
@@ -459,10 +467,15 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                     "sampled_at": "2026-08-01T11:00:00+00:00",
                     "providers": [
                         {
+                            "connection": "openai:subscription",
+                            "account": "work",
+                            "windows": [{"label": "5h", "role": "secondary", "used_percent": 42.0}],
+                        },
+                        {
                             "connection": "openrouter:api-key",
                             "credits": {"enabled": True, "balance": 11.5, "unit": "USD"},
                             "windows": [],
-                        }
+                        },
                     ],
                 },
             ],
@@ -476,6 +489,7 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                 "  github-copilot:oauth: - Chat: used=50% remaining=50% reset_at=- "
                 "remaining_units=50 interactions",
                 "- 2026-08-01T11:00:00+00:00",
+                "  openai:subscription:work: - 5h (secondary): used=42% remaining=58% reset_at=-",
                 "  openrouter:api-key: credits: 11.50 USD",
             ],
             id="samples",
@@ -507,6 +521,8 @@ def test_provider_history_lists_recorded_usage_samples(
             "generated_at: 2026-08-25T12:00:00+00:00",
             *expected,
         ]
+        code, out, _ = run_cli("provider", "history", "list", *options, "--json")
+        assert code == 0 and json.loads(out)["result"]["samples"] == samples
 
 
 @pytest.mark.parametrize(
