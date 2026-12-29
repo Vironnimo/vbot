@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from asyncio import Semaphore
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, MutableMapping
 from contextlib import nullcontext
@@ -120,17 +121,33 @@ class _UnavailablePath:
 
 
 class RangedFileResponse(FileResponse):  # type: ignore[misc]
-    """Normalize suffix and mixed ranges for every file download."""
+    """Validate byte positions before Starlette merges and serves the ranges."""
 
     @classmethod
     @override
     def _parse_ranges(cls, range_: str, file_size: int) -> list[tuple[int, int]]:
-        ranges: list[tuple[int, int]] = super()._parse_ranges(range_, file_size)
-        # Starlette represents ends as exclusive and overlong suffixes with
-        # a negative start. Keep satisfiable members of a mixed request and
-        # let its usual 416 handling run if there are none.
-        if any(start == end and start < file_size for start, end in ranges):
-            return []
+        # HTTP has no digit limit. Compare decimal spellings before bounding
+        # positions too large for the file (and possibly for Python's int()).
+        size = str(file_size)
+        normalized = []
+        for member in range_.split(","):
+            member = member.strip(" \t")
+            if not member:
+                continue
+            if not re.fullmatch(r"[0-9]+-[0-9]*|-[0-9]+", member):
+                return []
+            first, last = member.split("-")
+            if first:
+                first = first.lstrip("0") or "0"
+            if last:
+                last = last.lstrip("0") or "0"
+            if last and (len(first), first) > (len(last), last):
+                return []
+            normalized.append("-".join(size if len(n) > len(size) else n for n in (first, last)))
+
+        ranges: list[tuple[int, int]] = super()._parse_ranges(",".join(normalized), file_size)
+        # Older Starlette releases use a negative start for overlong suffixes.
+        # Keep a wholly unsatisfiable list intact for Starlette's 416 response.
         return [(max(0, start), end) for start, end in ranges if start < file_size] or ranges
 
 

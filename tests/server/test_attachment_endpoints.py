@@ -117,8 +117,13 @@ def test_attachment_ranges_are_served_from_the_validated_blob(
         assert suffix.headers["content-range"] == "bytes 0-7/8"
         mixed = client.get(url, headers={"Range": "bytes=0-1,8-"})
         assert mixed.status_code == 206 and mixed.content == b"ab"
-        assert client.get(url, headers={"Range": "bytes=8-"}).status_code == 416
-        assert client.get(url, headers={"Range": "bytes=4-3"}).status_code == 400
+        for unsatisfiable in ("8-", "-0"):
+            refusal = client.get(url, headers={"Range": f"bytes={unsatisfiable}"})
+            assert refusal.status_code == 416 and refusal.headers["content-range"] == "bytes */8"
+        for invalid in ("4-3", "8-2,2-4", "+1-2", "0_1-"):
+            assert client.get(url, headers={"Range": f"bytes={invalid}"}).status_code == 400
+        long_suffix = client.get(url, headers={"Range": "bytes=-" + "9" * 4400})
+        assert long_suffix.status_code == 206 and long_suffix.content == full.content
         parts = client.get(url, headers={"Range": "bytes=0-1,4-5"})
         assert parts.status_code == 206
         assert int(parts.headers["content-length"]) == len(parts.content)

@@ -15,7 +15,7 @@
 
 ## File responses
 
-Use `_file_routes.py::RangedFileResponse` for path-based file responses. It shares byte-range handling with verified file transfers. An overlong suffix returns the entire nonempty file as 206. A mixed request retains its satisfiable ranges. WebUI assets apply cache preconditions before range selection.
+Use `_file_routes.py::RangedFileResponse` for path-based file responses. It shares byte-range handling with verified file transfers. Positions are ASCII decimals. Malformed or descending ranges invalidate the request (400). A valid list keeps only satisfiable members and returns 416 if none remain. An overlong suffix returns the entire nonempty file as 206, even beyond Python's integer digit limit. WebUI assets apply cache preconditions before range selection.
 
 ## Projection and publication
 
