@@ -380,7 +380,12 @@ class RunQueue(AdmissionGuards):
         An owned Run takes only human input for its exact root and live epoch.
         """
         address = _session_address(run.project_id, run.agent_id, run.session_id)
-        if run.cancel_requested or address in self._paused_queues:
+        if (
+            run.cancel_requested
+            or run.status != RunStatus.RUNNING
+            or self._active_by_session.get(address) is not run
+            or address in self._paused_queues
+        ):
             return []
         return [
             item
@@ -400,16 +405,16 @@ class RunQueue(AdmissionGuards):
         delivered = False
         address = _session_address(run.project_id, run.agent_id, run.session_id)
         for item in self.pending_steering(run):
-            # Claim selection together with Queue mutations, so a durable removal
-            # already in progress can finish before this item starts preparing.
+            # An earlier append or the Queue lock can yield to removal or an
+            # owner change. Claim only input that still belongs to this Run.
             async with self._queue_lock(address):
                 if self._closed or address in self._paused_queues:
                     break
-                if item not in self._queues.get(address, ()):
+                run.raise_if_cancelled()
+                if item not in self.pending_steering(run):
                     continue
                 if item.future.done() and item.admission.accessor_input_id is None:
                     continue
-                run.raise_if_cancelled()
                 item.steering_in_flight = True
             try:
                 try:
