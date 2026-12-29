@@ -4,11 +4,11 @@
 // eviction so memory stays flat no matter how long the tab lives.
 
 // Merge updates into a plain-object cache while keeping at most maxEntries
-// entries. Updated keys count as fresh — they move to the end of the insertion
+// entries outside the current view. Updated keys move to the end of the insertion
 // order — so eviction removes the least-recently-written entries first.
 // Returns the next cache object plus the evicted keys, so callers can release
 // any bookkeeping tied to them.
-export function mergeBoundedEntries(entries, updates, maxEntries) {
+export function mergeBoundedEntries(entries, updates, maxEntries, retained) {
   const normalizedUpdates = updates ?? {};
   const merged = {};
   for (const [key, value] of Object.entries(entries ?? {})) {
@@ -21,7 +21,9 @@ export function mergeBoundedEntries(entries, updates, maxEntries) {
   const keys = Object.keys(merged);
   const evictedKeys = [];
   if (keys.length > maxEntries) {
-    for (const key of keys.slice(0, keys.length - maxEntries)) {
+    const candidates = retained ? keys.filter((key) => !retained(key)) : keys;
+    for (let i = 0; i < candidates.length - maxEntries; i++) {
+      const key = candidates[i];
       delete merged[key];
       evictedKeys.push(key);
     }
@@ -33,7 +35,12 @@ export function mergeBoundedEntries(entries, updates, maxEntries) {
 // Remove locally projected running/queued run and session entries before
 // merging its active set, while preserving terminal statuses, durations, tool
 // names, and the Sub-Agent-to-Run mappings used by historical rows.
-export function replaceActiveSubAgentStatuses(entries, updates, maxEntries) {
+export function replaceActiveSubAgentStatuses(
+  entries,
+  updates,
+  maxEntries,
+  retained,
+) {
   const retainedEntries = {};
   const removedKeys = [];
   for (const [key, value] of Object.entries(entries ?? {})) {
@@ -46,7 +53,12 @@ export function replaceActiveSubAgentStatuses(entries, updates, maxEntries) {
     }
     retainedEntries[key] = value;
   }
-  const merged = mergeBoundedEntries(retainedEntries, updates, maxEntries);
+  const merged = mergeBoundedEntries(
+    retainedEntries,
+    updates,
+    maxEntries,
+    retained,
+  );
   return {
     entries: merged.entries,
     evictedKeys: [...removedKeys, ...merged.evictedKeys],

@@ -24,6 +24,8 @@ import {
 
 const SUBAGENT_LEGACY_HISTORY_LIMIT = 20;
 const SUBAGENT_STATUS_CACHE_LIMIT = 2000;
+// Leave room for interactive requests while restoring a long Timeline.
+const TIMELINE_INSPECTION_LIMIT = 4;
 const COMMAND_STATUS_CACHE_LIMIT = 200;
 const SUBAGENT_WORK_CACHE_LIMIT = 200;
 const SUBAGENT_WORK_KINDS = new Set(['subagent', 'command', 'terminal']);
@@ -38,16 +40,31 @@ const RPC_ERROR_COMMAND_NOT_FOUND = 'command_not_found';
 // reach the Parent Session as delivered messages, so no result is fetched
 // here.
 export function createChatChildTasks({ chatState, operations, errorMessage }) {
-  const subAgentStatusVerificationKeys = new Set();
+  // A status update redraws the same rows. Advance each check only once
+  // from a tree lookup to an exact fallback, including when either fails.
+  const timelineChecks = new Map();
   const subAgentStatusInflightKeys = new Set();
   const subAgentInspections = new Map();
+  let timelineScopes = new Set();
+  const pendingRows = [];
+  let pendingTree = null;
+  let timelineRead = null;
+  let timelineParent = '';
   // Consecutive calls can have the same Tool name. Track writes, bounded
   // by the same eviction as the status cache.
   const toolRevisions = new Map();
+  const snapshotToolRevisions = new WeakMap();
   let toolRevision = 0;
 
   function trimmedString(value) {
     return typeof value === 'string' ? value.trim() : '';
+  }
+
+  // The suffix after the field name is a Run id, a Sub-Agent id or an
+  // Agent::Session address. Evicting a loaded row's status makes its frozen
+  // 'running' result visible again and triggers another inspection.
+  function onTimeline(key) {
+    return timelineScopes.has(key.slice(key.indexOf(':') + 1));
   }
 
   // Both the stream and inspection can move the Session to its next Run.
@@ -76,28 +93,40 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
   }
 
   function mergeSubAgentStatuses(updates, { replaceActive = false } = {}) {
-    if (replaceActive) subAgentStatusVerificationKeys.clear();
+    if (replaceActive) {
+      timelineChecks.clear();
+      timelineRead = null;
+      pendingTree = null;
+      pendingRows.length = 0;
+    }
     projectSelectedRunDetails(updates);
     const { entries, evictedKeys } = replaceActive
       ? replaceActiveSubAgentStatuses(
           chatState.subAgentStatuses,
           updates,
           SUBAGENT_STATUS_CACHE_LIMIT,
+          onTimeline,
         )
       : mergeBoundedEntries(
           chatState.subAgentStatuses,
           updates,
           SUBAGENT_STATUS_CACHE_LIMIT,
+          onTimeline,
         );
-    chatState.subAgentStatuses = entries;
     for (const key of Object.keys(updates)) {
       if (key.startsWith('runTool:') || key.startsWith('sessionTool:')) {
         toolRevisions.set(key, ++toolRevision);
       }
     }
+    publishStatuses(entries, evictedKeys);
+  }
+
+  function publishStatuses(entries, evictedKeys) {
+    chatState.subAgentStatuses = entries;
+    snapshotToolRevisions.set(chatState.subAgentStatuses, toolRevision);
     for (const key of evictedKeys) toolRevisions.delete(key);
     for (const guardKey of subAgentGuardKeysForEvictedStatuses(evictedKeys)) {
-      subAgentStatusVerificationKeys.delete(guardKey);
+      timelineChecks.delete(guardKey);
     }
   }
 
@@ -324,39 +353,15 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     }
   }
 
-  async function verifySubAgentStatus({
-    agentId,
-    sessionId,
-    runId = '',
-    workId = '',
-    projectId = '',
-  }) {
-    if (!agentId || !sessionId) {
-      return false;
-    }
-    const guardKey = runId || `${agentId}::${sessionId}`;
-    if (
-      subAgentStatusVerificationKeys.has(guardKey) ||
-      subAgentStatusInflightKeys.has(guardKey)
-    ) {
-      return false;
-    }
+  async function verifySubAgentStatus(target) {
+    const { guardKey } = target;
+    timelineChecks.set(guardKey, 'exact');
     subAgentStatusInflightKeys.add(guardKey);
     try {
-      const inspection = await refreshSubAgent({
-        agentId,
-        sessionId,
-        runId,
-        workId,
-        projectId,
-      });
-      if (!inspection) return false;
-      subAgentStatusVerificationKeys.add(guardKey);
-      return true;
-    } catch {
-      return false;
+      await refreshSubAgent(target).catch(() => null);
     } finally {
       subAgentStatusInflightKeys.delete(guardKey);
+      inspectPendingRows();
     }
   }
 
@@ -626,7 +631,93 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     }
   }
 
-  function reconcileSubAgentRows(items, { projectId = '' } = {}) {
+  // The Session panel and a freshly loaded Timeline often need the same
+  // tree. Do not share a read across a live selection or Tool change.
+  async function getSubAgentTree(agentAddress, sessionId, options) {
+    if (options)
+      return operations.getSubAgentTree(agentAddress, sessionId, options);
+    const previous = chatState.subAgentStatuses;
+    if (
+      pendingTree &&
+      pendingTree.agentAddress === agentAddress &&
+      pendingTree.sessionId === sessionId &&
+      pendingTree.previous === previous
+    )
+      return pendingTree.result;
+    const result = operations.getSubAgentTree(agentAddress, sessionId);
+    const reading = { agentAddress, sessionId, previous, result };
+    pendingTree = reading;
+    try {
+      return await result;
+    } finally {
+      if (pendingTree === reading) pendingTree = null;
+    }
+  }
+
+  function needsVerification(tool) {
+    const statuses = chatState.subAgentStatuses;
+    return subAgentNeedsStatusVerification(
+      tool,
+      subAgentDotStatus(tool, statuses),
+      statuses,
+    );
+  }
+
+  // Only the most recent projection may enqueue work. Inspect the newest
+  // rows first and leave hovering and Stop independent of the backlog.
+  function inspectPendingRows() {
+    if (timelineRead) return;
+    for (let i = pendingRows.length - 1; i >= 0; i--) {
+      if (subAgentStatusInflightKeys.size >= TIMELINE_INSPECTION_LIMIT) break;
+      const target = pendingRows[i];
+      if (subAgentStatusInflightKeys.has(target.guardKey)) continue;
+      pendingRows.splice(i, 1);
+      if (
+        timelineChecks.get(target.guardKey) === 'exact' ||
+        !needsVerification(target.tool)
+      )
+        continue;
+      void verifySubAgentStatus(target);
+    }
+  }
+
+  async function verifyFromTree(agentAddress, sessionId) {
+    for (const row of pendingRows) {
+      if (row.workId) timelineChecks.set(row.guardKey, 'tree');
+    }
+    const reading = {};
+    timelineRead = reading;
+    const previous = chatState.subAgentStatuses;
+    try {
+      // A failed or incomplete read leaves the exact checks available.
+      const result = await getSubAgentTree(agentAddress, sessionId).catch(
+        () => null,
+      );
+      if (timelineRead !== reading) return;
+      reconcileSubAgentTree(result?.subagents, previous);
+    } finally {
+      if (timelineRead === reading) {
+        timelineRead = null;
+        inspectPendingRows();
+      }
+    }
+  }
+
+  function reconcileSubAgentRows(
+    items,
+    { projectId = '', agentAddress, sessionId } = {},
+  ) {
+    const parent =
+      agentAddress && sessionId ? `${agentAddress}::${sessionId}` : '';
+    if (timelineParent !== parent) {
+      timelineParent = parent;
+      timelineRead = null;
+      timelineChecks.clear();
+    }
+    const previous = timelineScopes;
+    timelineScopes = new Set();
+    pendingRows.length = 0;
+    let unresolved = 0;
     for (const item of Array.isArray(items) ? items : []) {
       for (const tool of visibleRunChildren(item).filter((child) =>
         isSubAgentSpawnTool(child),
@@ -635,23 +726,51 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
         if (!target) {
           continue;
         }
-        const dotStatus = subAgentDotStatus(tool, chatState.subAgentStatuses);
+        const runId = subAgentEffectiveRunId(tool, chatState.subAgentStatuses);
+        const workId = trimmedString(subAgentResultData(tool).id);
+        const address = `${target.agentId}::${target.sessionId}`;
+        const guardKey = runId || address;
+        timelineScopes.add(address);
+        if (runId) timelineScopes.add(runId);
+        if (workId) timelineScopes.add(workId);
         if (
-          subAgentNeedsStatusVerification(
-            tool,
-            dotStatus,
-            chatState.subAgentStatuses,
-          )
+          timelineChecks.get(guardKey) !== 'exact' &&
+          needsVerification(tool)
         ) {
-          void verifySubAgentStatus({
-            agentId: target.agentId,
-            sessionId: target.sessionId,
-            runId: subAgentEffectiveRunId(tool, chatState.subAgentStatuses),
-            workId: trimmedString(subAgentResultData(tool).id),
+          if (workId && !timelineChecks.has(guardKey)) unresolved++;
+          pendingRows.push({
+            ...target,
+            runId,
+            workId,
             projectId,
+            tool,
+            guardKey,
           });
         }
       }
+    }
+    // A Session change or unloaded page releases its extra space even
+    // when no more updates arrive.
+    let released = false;
+    for (const key of previous) {
+      if (timelineScopes.has(key)) continue;
+      timelineChecks.delete(key);
+      released = true;
+    }
+    if (released) {
+      const { entries, evictedKeys } = mergeBoundedEntries(
+        chatState.subAgentStatuses,
+        {},
+        SUBAGENT_STATUS_CACHE_LIMIT,
+        onTimeline,
+      );
+      if (evictedKeys.length) publishStatuses(entries, evictedKeys);
+    }
+    if (timelineRead) return;
+    if (parent && unresolved > TIMELINE_INSPECTION_LIMIT) {
+      void verifyFromTree(agentAddress, sessionId);
+    } else {
+      inspectPendingRows();
     }
   }
 
@@ -660,6 +779,8 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
   // Timeline rows and stop controls. Neither path requires an inspection.
   function reconcileSubAgentTree(entries, previousStatuses) {
     const statuses = chatState.subAgentStatuses;
+    const previousToolRevision =
+      snapshotToolRevisions.get(previousStatuses) ?? 0;
     const updates = {};
     for (const entry of entries ?? []) {
       if (
@@ -680,7 +801,7 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
       if (entry.status === 'idle') {
         const known = statuses[`session:${key}`];
         const selected = statuses[`workRun:${entry.id}`];
-        if (!known && !selected) continue;
+        if (!known && !selected && !timelineScopes.has(entry.id)) continue;
         if (
           known === status &&
           selected === runId &&
@@ -689,6 +810,7 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
           continue;
       }
       if (!selectionCurrent(key, entry.id, previousStatuses)) continue;
+      if (runId && timelineScopes.has(entry.id)) timelineScopes.add(runId);
       collectSubAgentStatus(
         updates,
         {
@@ -698,6 +820,7 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
         },
         { ...entry, status, run_id: runId },
         previousStatuses,
+        previousToolRevision,
       );
     }
     applySnapshot(updates);
@@ -718,6 +841,7 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
   }
 
   return {
+    getSubAgentTree,
     applyCommandStatuses,
     applySubAgentStatusUpdates,
     cancelSubAgent,
@@ -729,10 +853,14 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     stopCommand,
     stopSubAgentWork,
     dispose() {
+      timelineRead = null;
+      pendingTree = null;
+      pendingRows.length = 0;
+      timelineScopes.clear();
       subAgentInspections.clear();
       toolRevisions.clear();
       subAgentStatusInflightKeys.clear();
-      subAgentStatusVerificationKeys.clear();
+      timelineChecks.clear();
     },
   };
 }

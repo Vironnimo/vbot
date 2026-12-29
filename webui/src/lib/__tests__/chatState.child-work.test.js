@@ -15,6 +15,117 @@ import {
 } from './chatState.support.js';
 
 describe('Subagent rows', () => {
+  it('shares a tree read with the panel and keeps every loaded spawn row settled until navigation', async () => {
+    // Enough complete rows to displace each other from the live status cache.
+    const rows = reloadedRows(220);
+    const timeline = [{ type: 'assistant_run', items: rows }];
+    const tree = rows.map(({ result }, index) => ({
+      ...result.data,
+      status: 'idle',
+      generation_id: `generation-${index}`,
+      last_run_id: `run-${index}`,
+      last_run_status: 'completed',
+      duration_ms: 42,
+      started_at: '2026-12-01T10:00:00Z',
+    }));
+    const pending = deferred();
+    const getSubAgentTree = vi.fn().mockReturnValue(pending.promise);
+    const other = deferred();
+    const inspectSubAgentWork = vi.fn().mockReturnValue(other.promise);
+    const { chatState, controller } = setupController({
+      operationOverrides: { getSubAgentTree, inspectSubAgentWork },
+    });
+    const parent = { agentAddress: 'alpha', sessionId: 'parent' };
+    // An unfinished lookup in another Session must not disable batching.
+    controller.reconcileSubAgentRows(
+      [{ type: 'assistant_run', items: [reloadedRow('other')] }],
+      { ...parent, sessionId: 'other-parent' },
+    );
+    const panel = controller.getSubAgentTree('alpha', 'parent');
+    controller.reconcileSubAgentRows(timeline, parent);
+    controller.reconcileSubAgentRows(timeline, parent);
+    pending.resolve({ subagents: tree });
+    await panel;
+    await vi.waitFor(() =>
+      expect(chatState.subAgentStatuses['run:run-0']).toBe('completed'),
+    );
+    const settled = chatState.subAgentStatuses;
+    controller.reconcileSubAgentTree(tree, settled);
+    controller.reconcileSubAgentRows(timeline, parent);
+    expect(chatState.subAgentStatuses).toBe(settled);
+    expect(
+      rows.every((row) => subAgentDotStatus(row, settled) === 'success'),
+    ).toBe(true);
+    expect(getSubAgentTree.mock.calls).toEqual([['alpha', 'parent']]);
+    expect(inspectSubAgentWork).toHaveBeenCalledOnce();
+    controller.reconcileSubAgentRows([]);
+    other.resolve({ status: 'idle' });
+    expect(Object.keys(chatState.subAgentStatuses).length).toBeLessThan(
+      Object.keys(settled).length,
+    );
+  });
+
+  it('checks missing rows once per reconnect despite mixed failures and successful redraws', async () => {
+    const timeline = [{ type: 'assistant_run', items: reloadedRows(16) }];
+    const parent = { agentAddress: 'alpha', sessionId: 'parent' };
+    const getSubAgentTree = vi.fn().mockResolvedValue({ subagents: [] });
+    let recovered = false;
+    const inspectSubAgentWork = vi.fn(async ({ id }) => {
+      if (!recovered && Number(id.slice(4)) >= 8)
+        throw new Error('Unavailable');
+      return { status: 'completed', run_id: `run-${id}` };
+    });
+    const { chatState, controller } = setupController({
+      operationOverrides: { getSubAgentTree, inspectSubAgentWork },
+    });
+    const reconcile = () => controller.reconcileSubAgentRows(timeline, parent);
+    // ChatView reacts to each successful inspection by checking the rows.
+    let statuses = chatState.subAgentStatuses;
+    Object.defineProperty(chatState, 'subAgentStatuses', {
+      get: () => statuses,
+      set(value) {
+        statuses = value;
+        queueMicrotask(reconcile);
+      },
+    });
+    reconcile();
+    await vi.waitFor(() => expect(statuses['run:run-sub-0']).toBe('completed'));
+    expect(inspectSubAgentWork).toHaveBeenCalledTimes(16);
+    expect(getSubAgentTree).toHaveBeenCalledOnce();
+    recovered = true;
+    controller.applySubAgentStatusUpdates({}, { replaceActive: true });
+    await vi.waitFor(() => expect(statuses['run:run-sub-8']).toBe('completed'));
+    expect(inspectSubAgentWork).toHaveBeenCalledTimes(24);
+    expect(getSubAgentTree).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds fallback inspections and drops the backlog when leaving the Timeline', async () => {
+    const gate = deferred();
+    const inspectSubAgentWork = vi.fn().mockReturnValue(gate.promise);
+    const { chatState, controller } = setupController({
+      operationOverrides: {
+        getSubAgentTree: vi.fn().mockRejectedValue(new Error('Unavailable')),
+        inspectSubAgentWork,
+      },
+    });
+    const rows = reloadedRows(16);
+    controller.reconcileSubAgentRows([{ type: 'assistant_run', items: rows }], {
+      agentAddress: 'alpha',
+      sessionId: 'parent',
+    });
+    await vi.waitFor(() => expect(inspectSubAgentWork).toHaveBeenCalled());
+    const started = inspectSubAgentWork.mock.calls.length;
+    expect(started).toBeLessThan(rows.length);
+    controller.reconcileSubAgentRows([]);
+    gate.resolve({ status: 'idle' });
+    await vi.waitFor(() =>
+      expect(chatState.subAgentStatuses['session:worker::child-15']).toBe(
+        'idle',
+      ),
+    );
+    expect(inspectSubAgentWork).toHaveBeenCalledTimes(started);
+  });
+
   it('reconciles a persisted Subagent row through its exact durable work id', async () => {
     const inspectSubAgentWork = vi.fn().mockResolvedValue({
       id: 'sub-old-work',
@@ -586,11 +697,15 @@ describe('Subagent rows', () => {
       target: { agentId: entry.agent_id, sessionId: entry.session_id },
       subAgentId: entry.id,
     });
-    controller.applySubAgentStatusUpdates({
+    const writing = {
       'sessionTool:worker@other::child': 'write',
       'runTool:original': 'write',
-    });
-    controller.reconcileSubAgentTree(tree, working);
+    };
+    controller.applySubAgentStatusUpdates(writing);
+    const beforeRepeat = chatState.subAgentStatuses;
+    controller.applySubAgentStatusUpdates(writing);
+    controller.reconcileSubAgentTree(tree, beforeRepeat);
+    expect(chatState.subAgentStatuses['runTool:original']).toBe('write');
     expect(chatState.subAgentStatuses['sessionTool:worker@other::child']).toBe(
       'write',
     );
@@ -789,6 +904,14 @@ describe('Sub-Agent work', () => {
     expect(chatState.subAgentWork).toEqual({});
   });
 });
+
+function reloadedRows(count) {
+  return Array.from({ length: count }, (_, index) => {
+    const tool = reloadedRow(`sub-${index}`);
+    tool.result.data.session_id = `child-${index}`;
+    return tool;
+  });
+}
 
 // A `run` row restored from History: its result names the Sub-Agent and its
 // Session, but not the child Run.

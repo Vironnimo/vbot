@@ -665,6 +665,7 @@
   const searchOpen = $derived(panels.searchOpen);
   $effect(() => {
     chatController.reconcileSubAgentRows(activity.toolRuns, {
+      ...target.activeAddressing(),
       projectId: target.displayedSessionProjectId(),
     });
   });
