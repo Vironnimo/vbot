@@ -98,7 +98,7 @@ def test_export_preserves_text_and_foreign_tool_payloads(tmp_path: Path, source:
         ]
     elif source == "openclaw":
         data = [
-            {"type": "session", "id": "s"},
+            {"type": "session", "id": 42, "session_id": "s"},
             *[{"type": "message", "message": message} for message in [user, call, result]],
         ]
     elif source == "opencode":
@@ -501,6 +501,11 @@ def test_export_addresses_messages_by_the_public_session_id(
     [
         ("hermes", {"role": "user", "session_id": False, "content": "invalid"}),
         ("hermes", {"role": "user", "session_id": "S", "content": "other"}),
+        (
+            "hermes",
+            {"session_id": "s", "message": {"role": "user", "session_id": "S", "content": "other"}},
+        ),
+        ("opencode", {"sessionID": "S", "info": {"role": "user"}, "parts": ["other"]}),
         ("opencode", {"type": "user", "sessionID": "S", "text": "other"}),
         ("opencode", {"type": "user", "content": [{"sessionID": "S", "text": "other"}]}),
         (
@@ -551,6 +556,17 @@ def test_export_requires_consistent_session_and_message_ids(
             {"type": "response_item", "payload": {}},
         ),
         (
+            "codex",
+            {
+                "type": "event_msg",
+                "payload": {"type": "user_message", "session_id": "s", "message": "ok"},
+            },
+            {
+                "type": "response_item",
+                "payload": {"type": "message", "session_id": "S", "role": "user", "content": "ok"},
+            },
+        ),
+        (
             "claude-code",
             {"type": "user", "message": {"role": "user", "content": "ok"}},
             {"type": "assistant", "message": "broken"},
@@ -559,6 +575,11 @@ def test_export_requires_consistent_session_and_message_ids(
             "openclaw",
             {"type": "message", "message": {"role": "user", "content": "ok"}},
             {"type": "message", "message": {}},
+        ),
+        (
+            "openclaw",
+            {"type": "message", "session_id": "s", "message": {"role": "user", "content": "ok"}},
+            {"type": "message", "session_id": "S", "message": {"role": "user", "content": "other"}},
         ),
     ],
 )

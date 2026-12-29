@@ -100,7 +100,7 @@ def read_session(source: str, path: Path) -> ExternalSession:
             _require_linear_openclaw(chain(({**info, "type": "session"},), data["messages"]))
         elif source == "claude-code":
             _require_linear_claude(data["messages"])
-        declared_id = _session_id(None, data.get("session_id"), info.get("session_id"))
+        declared_id = _session_fields(None, data, info)
         # OpenClaw can also carry an internal row id alongside the public id.
         if source != "openclaw" or declared_id is None:
             declared_id = _session_id(declared_id, info.get("id"))
@@ -109,7 +109,7 @@ def read_session(source: str, path: Path) -> ExternalSession:
         for item in data["messages"]:
             if not isinstance(item, dict):
                 raise ExternalHistoryError("The transcript contains a non-object message.")
-            declared_id = _session_id(declared_id, item.get("session_id"), item.get("sessionId"))
+            declared_id = _message_session_id(declared_id, item)
             result.entries.append(conversation_entry(item, modified))
         result.id = declared_id or result.id
     else:
@@ -256,6 +256,22 @@ def _session_id(declared: str | None, *identities: Any) -> str | None:
     return declared
 
 
+def _session_fields(declared: str | None, *rows: dict[str, Any]) -> str | None:
+    """Read explicit Session keys from the selected envelopes, never Tool content."""
+    for row in rows:
+        declared = _session_id(
+            declared, row.get("session_id"), row.get("sessionId"), row.get("sessionID")
+        )
+    return declared
+
+
+def _message_session_id(declared: str | None, row: dict[str, Any]) -> str | None:
+    message = row.get("message")
+    if isinstance(message, dict):
+        return _session_fields(declared, row, message)
+    return _session_fields(declared, row)
+
+
 def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
     declared_id: str | None = None
     pending_message: ExternalEntry | None = None
@@ -275,7 +291,9 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                 continue
             previous, pending_message = pending_message, None
             if kind == "session_meta":
-                declared_id = _session_id(declared_id, payload.get("id"))
+                declared_id = _session_id(
+                    _session_fields(declared_id, row, payload), payload.get("id")
+                )
                 result.cwd = _working_directory(payload.get("cwd"))
             elif kind == "response_item":
                 item_kind = payload.get("type")
@@ -283,6 +301,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                     raise ExternalHistoryError("The transcript contains an invalid response item.")
                 when = timestamp(row.get("timestamp"), result.updated_at)
                 if item_kind == "message":
+                    declared_id = _session_fields(declared_id, row, payload)
                     entry = conversation_entry({**payload, "timestamp": when}, when)
                     pending_message = ExternalEntry(
                         entry.role, entry.content, when, row, entry.kind, entry.parts
@@ -320,6 +339,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                     )
                 )
             elif kind == "event_msg" and payload.get("type") in {"user_message", "agent_message"}:
+                declared_id = _session_fields(declared_id, row, payload)
                 role = "user" if payload["type"] == "user_message" else "assistant"
                 when = timestamp(row.get("timestamp"), result.updated_at)
                 message = text(payload.get("message"))
@@ -355,7 +375,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                     result.entries.append(pending_message)
             continue
         if result.source == "claude-code":
-            declared_id = _session_id(declared_id, row.get("sessionId"))
+            declared_id = _message_session_id(declared_id, row)
             if cwd := _working_directory(row.get("cwd")):
                 result.cwd = cwd
             if kind == "custom-title":
@@ -367,9 +387,11 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
             continue
         if result.source == "openclaw":
             if kind == "session":
-                declared_id = _session_id(declared_id, row.get("id"))
+                public_id = _session_fields(None, row)
+                declared_id = _session_id(declared_id, public_id or row.get("id"))
                 result.cwd = _working_directory(row.get("cwd"))
             elif kind == "message":
+                declared_id = _message_session_id(declared_id, row)
                 if not isinstance(row.get("message"), dict):
                     raise ExternalHistoryError("The transcript contains a non-object message.")
                 result.entries.append(conversation_entry(row, result.updated_at))
@@ -385,7 +407,7 @@ def _lines(result: ExternalSession, records: list[dict[str, Any]]) -> None:
                 )
             continue
         if "role" in row or isinstance(row.get("message"), dict):
-            declared_id = _session_id(declared_id, row.get("session_id"))
+            declared_id = _message_session_id(declared_id, row)
             result.entries.append(conversation_entry(row, result.updated_at))
     result.id = declared_id or result.id
 
@@ -437,16 +459,20 @@ def _opencode(result: ExternalSession, data: Any) -> None:
         raise ExternalHistoryError(
             "OpenCode imports require its JSON session export (info and messages)."
         )
-    _opencode_entries(result, data.get("info", {}), ((row, row) for row in data["messages"]))
+    info = data.get("info", {})
+    _opencode_entries(
+        result, info, ((row, row) for row in data["messages"]), _session_fields(None, data, info)
+    )
 
 
 def _opencode_entries(
     result: ExternalSession,
     info: dict[str, Any],
     messages: Iterable[tuple[dict[str, Any], dict[str, Any]]],
+    declared_id: str | None = None,
 ) -> None:
     """Read the conversation projection and keep the original record for provenance."""
-    declared_id = _session_id(None, info.get("id"))
+    declared_id = _session_id(declared_id, info.get("id"))
     result.title = str(info.get("title") or result.title)
     result.cwd = _working_directory(info.get("directory"))
     for row, raw in messages:
@@ -456,7 +482,7 @@ def _opencode_entries(
             )
         # v1 exports wrap info/parts; v2 exports typed messages with content.
         message = row.get("info", row)
-        declared_id = _session_id(declared_id, message.get("sessionID"), message.get("session_id"))
+        declared_id = _session_fields(declared_id, row, message)
         message_id = message.get("id")
         role = str(message.get("role", message.get("type", "assistant")))
         parts = row.get("parts", message.get("content", []))
@@ -468,9 +494,7 @@ def _opencode_entries(
         kind = "message"
         for part in parts if isinstance(parts, list) else [parts]:
             if isinstance(part, dict):
-                declared_id = _session_id(
-                    declared_id, part.get("sessionID"), part.get("session_id")
-                )
+                declared_id = _session_fields(declared_id, part)
                 for owner in (part.get("messageID"), part.get("message_id")):
                     if owner is None:
                         continue
