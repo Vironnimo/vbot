@@ -7,6 +7,7 @@ import copy
 import json
 import random
 from collections.abc import AsyncIterator
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast, override
 
@@ -20,6 +21,7 @@ from core.chat.streaming import (
     StreamingProgressTimeoutError,
     iter_with_chunk_timeout,
 )
+from core.chat.usage import ContextRoute, RequestContextUsage
 from core.chat.wire_shaping import system_reminder_request_message
 from core.compaction import CompactionError, CompactionService, CompactionSettings
 from core.compaction._model_request import _send_streaming_model_request
@@ -358,7 +360,7 @@ class _SummaryCalibration(RecordingUsageRecorder):
 @pytest.mark.parametrize(
     ("strategy", "context_tokens", "measured", "has_image"),
     [
-        ("summary_tail", None, 4_321, False),
+        ("summary_tail", 50_000, 4_321, False),
         ("continuation", None, 4_321, False),
         ("continuation", 50_000, 4_321, False),
         ("continuation", 50_000, 4_321, True),
@@ -381,9 +383,20 @@ async def test_compaction_request_reads_and_teaches_its_input_estimate_calibrati
     messages = [user("u1", "old"), assistant("a1", "old answer"), user("u2", "now")]
     recorder = _SummaryCalibration()
     request = provider_request(messages)
+    tools = [{"type": "function", "function": {"name": "read", "parameters": {}}}]
     if has_image:
         first_user = next(message for message in request if message["role"] == "user")
         first_user["content"] = [{"type": "media", "media_type": "image/png", "base64": "AAAA"}]
+    target_route = ContextRoute(active, "active", "openai/active")
+    accounting = RequestContextUsage()
+    if context_tokens is not None:
+        accounting.observe(
+            {"input_tokens": context_tokens},
+            request,
+            target=target_route,
+            tools=tools,
+            scope="test-affinity",
+        )
 
     checkpoint = await compact(
         messages,
@@ -394,11 +407,17 @@ async def test_compaction_request_reads_and_teaches_its_input_estimate_calibrati
         active_adapter=active,
         active_model_id="active",
         active_model_reference="openai/active",
-        active_tools=[{"type": "function", "function": {"name": "read", "parameters": {}}}],
+        active_tools=tools,
         settings=CompactionSettings(strategy=strategy, tail_tokens=1),
         request_messages=request,
         estimate_factor=2.0,
-        active_context=None if context_tokens is None else RequestInput.measured(context_tokens),
+        active_budget=partial(
+            accounting.changed_request_input,
+            target=target_route,
+            tools=tools,
+            scope="test-affinity",
+            factor=2.0,
+        ),
     )
 
     [target] = [adapter for adapter in (summary, active) if adapter.requests]

@@ -7,7 +7,7 @@ reported tokens, times the Model's input estimate factor.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -74,6 +74,9 @@ def _history_tokens(
     )
 
 
+type ActiveInputBudget = Callable[[Sequence[JsonObject], int], RequestInput]
+
+
 class _ModelRequestInput(NamedTuple):
     """One Compaction Model request's input, counted once for its send and its response."""
 
@@ -90,37 +93,19 @@ def _model_request_input_budget(
     tools: Sequence[JsonObject] | None,
     *,
     factor: float,
-    planned: Sequence[JsonObject] = (),
-    active_request: Sequence[JsonObject] = (),
-    active_context: RequestInput | None = None,
+    active_budget: ActiveInputBudget | None = None,
 ) -> _ModelRequestInput:
     """Return the input of one Compaction Model request: its budget and uncorrected estimate.
 
-    *messages* is the request as sent and *planned* the Strategy's request
-    before route shaping. When *planned* appends to the complete
-    *active_request*, whose Context Chat knows as *active_context* (its
-    measurement plus the corrected change), the budget is that Context plus
-    the appended messages' corrected estimate, and only the estimated parts
-    carry the Adapter's estimation margin. Otherwise the whole budget is the
-    corrected estimate of the request. The uncorrected estimate is the
-    calibration sample's base when the Provider measures the request's input.
+    On the active route Chat can apply a compatible measurement to a
+    shortened prefix just as it can to an appended instruction. Calibration
+    always needs the uncorrected estimate of the whole request as sent.
     """
 
-    def estimate(request: Sequence[JsonObject]) -> int:
-        return estimate_wire_request_input_tokens(adapter, request, model_id=model_id, tools=tools)
-
-    total = estimate(messages)
-    known = len(active_request)
-    appended = len(planned) - known
-    if (
-        active_context is None
-        or known == 0
-        or not 0 < appended < len(messages)
-        or list(planned[:known]) != list(active_request)
-    ):
-        return _ModelRequestInput(RequestInput.estimate(round(total * factor)), total)
-    added = round(max(0, total - estimate(messages[:-appended])) * factor)
-    return _ModelRequestInput(
-        RequestInput(active_context.tokens + added, True, active_context.estimated_tokens + added),
-        total,
+    total = estimate_wire_request_input_tokens(adapter, messages, model_id=model_id, tools=tools)
+    budget = (
+        active_budget(messages, total)
+        if active_budget is not None
+        else RequestInput.estimate(round(total * factor))
     )
+    return _ModelRequestInput(budget, total)

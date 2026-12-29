@@ -18,7 +18,11 @@ from core.chat.streaming import (
     stream_stall_timeout,
 )
 from core.chat.wire_shaping import system_reminder_request_message
-from core.compaction._estimates import _model_request_input_budget, _ModelRequestInput
+from core.compaction._estimates import (
+    ActiveInputBudget,
+    _model_request_input_budget,
+    _ModelRequestInput,
+)
 from core.compaction._overflow import (
     OVERFLOW_TARGET_RATIO,
     OVERFLOW_TOOL_CHARACTERS,
@@ -93,6 +97,7 @@ async def _send_streaming_model_request(
     model_reference: str | None = None,
     input_estimate: int | None = None,
     estimate_factor: float = 1.0,
+    active_budget: ActiveInputBudget | None = None,
     session_address: SessionAddress | None = None,
     run_id: str | None = None,
     owner_name: str | None = None,
@@ -234,6 +239,7 @@ async def _send_streaming_model_request(
                             messages,
                             request_options.get("tools"),
                             factor=estimate_factor,
+                            active_budget=active_budget,
                         )
                         if retry_note is None:
                             original_estimate = counted.estimated

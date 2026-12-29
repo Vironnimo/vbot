@@ -13,8 +13,13 @@ import pytest
 
 from core.chat import ChatMessage, ToolCall, compaction_host
 from core.compaction import CompactionService
+from core.providers.adapter import resolve_request_input_budget
 from core.providers.errors import ProviderContextOverflowError, ProviderError
-from core.providers.providers import GLOBAL_CONTEXT_WINDOW_FLOOR, LOCAL_CONTEXT_DEFAULT_CAP
+from core.providers.providers import (
+    GLOBAL_CONTEXT_WINDOW_FLOOR,
+    LOCAL_CONTEXT_DEFAULT_CAP,
+    RequestInput,
+)
 from core.runs import COMPACTION_ABORTED_EVENT, COMPACTION_STARTED_EVENT, Run
 from core.sessions.history import _skill_context_note_content
 from core.tools import tool_success
@@ -208,6 +213,63 @@ async def test_trigger_counts_this_runs_measurement_or_the_selected_wire_estimat
     generic_tokens, _ = estimate_request_input_tokens(probe.request)
     assert generic_tokens > 95
     assert service.should_auto_calls == [(expected_tokens, 100, 0.8)]
+
+
+@pytest.mark.asyncio
+async def test_summary_tail_uses_the_measurement_when_the_wire_overestimates_the_prefix(
+    tmp_path: Path,
+) -> None:
+    # The image-heavy prefix already fit the Provider. Counting it from
+    # scratch would reject the summary before the Provider saw it.
+    budgets: list[RequestInput] = []
+
+    class Adapter(RecordingCompactionAdapter):
+        @override
+        def estimate_request_input_tokens(
+            self,
+            messages: list[JsonObject],
+            *,
+            model_id: str,
+            tools: list[JsonObject] | None = None,
+        ) -> int:
+            costs = {"Images": 316_000, "Tail": 22_000}
+            return sum(100 + costs.get(str(item.get("content")), 0) for item in messages)
+
+        @override
+        async def stream(self, messages: list[JsonObject], *, model_id: str, **kwargs: Any) -> Any:
+            budgets.append(resolve_request_input_budget(model_id, -1))
+            async for delta in super().stream(messages, model_id=model_id, **kwargs):
+                yield delta
+
+    adapter = Adapter([], summaries=["Earlier work"])
+    runtime = real_compaction_runtime(
+        tmp_path,
+        adapter,
+        {
+            "enabled": True,
+            "trigger": {"type": "context_ratio", "threshold": 0.8},
+            "strategy": {"type": "summary_tail", "tail_tokens": 15_000},
+        },
+        models=StubModels({("openai", "gpt-5.2"): 272_000}),
+    )
+    session = runtime.chat_sessions.create("coder", session_id="session-one")
+    session.append_many(
+        [
+            ChatMessage.user("Images"),
+            ChatMessage.assistant(model="openai/gpt-5.2", content="Review"),
+            ChatMessage.user("Tail"),
+        ]
+    )
+    await auto_compact(
+        build_chat_loop(runtime, compaction_service=CompactionService()),
+        runtime.agents.get("coder"),
+        session,
+        usage={"input_tokens": 237_000},
+    )
+
+    # The Tail is replaced by one instruction of the same framing size.
+    assert budgets == [RequestInput.measured(215_000, estimated_change=-22_000)]
+    assert session.load()[-1].role == "compaction_checkpoint"
 
 
 @pytest.mark.asyncio

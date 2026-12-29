@@ -61,6 +61,7 @@ from core.compaction._checkpoint import (
     is_compacted_tool_result_content as is_compacted_tool_result_content,
 )
 from core.compaction._estimates import (
+    ActiveInputBudget,
     _history_tokens,
     _model_request_input_budget,
     _request_estimator,
@@ -119,7 +120,6 @@ from core.compaction.errors import (
 from core.models.pricing import TokenPricing, price_usage
 from core.providers.adapter import request_input_budget, session_request_context
 from core.providers.errors import ProviderUsageLimitError
-from core.providers.providers import RequestInput
 from core.providers.reasoning import REASONING_REPLAY_NONE, ReasoningReplayPolicy
 from core.providers.token_getter import RequestCredentialsChangedError, request_credentials
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
@@ -361,7 +361,7 @@ class CompactionService:
         minimum_reclaim_tokens: int = 0,
         required_head_tokens: int = 0,
         estimate_factor: float = 1.0,
-        active_context: RequestInput | None = None,
+        active_budget: ActiveInputBudget | None = None,
         summary_model_reference: str | None = None,
         on_summary_usage_limit: Callable[[datetime], None] | None = None,
         summary_credentials_current: Callable[[], bool] | None = None,
@@ -373,8 +373,8 @@ class CompactionService:
         """Execute one Strategy plan with bounded request recovery and return its checkpoint.
 
         *estimate_factor* corrects local estimates for the active Model and
-        *active_context* is Chat's Context of *request_messages* with
-        *active_tools* (its measurement plus the corrected change), when known.
+        *active_budget* applies Chat's measurement to a changed request on
+        that target, when compatible.
         The Model request's input budget builds on them like a Chat request's,
         and every image-free attempt with measured input teaches the target
         Model's input estimate calibration, as a Chat step does.
@@ -486,6 +486,7 @@ class CompactionService:
                     factor = (
                         estimate_factor if same_target else self._input_estimate_factor(reference)
                     )
+                    budget = active_budget if same_target else None
                     model_input = await COMPACTION_WORKERS.run(
                         _model_request_input_budget,
                         adapter,
@@ -493,9 +494,7 @@ class CompactionService:
                         model_messages,
                         request_options.get("tools"),
                         factor=factor,
-                        planned=plan.model_messages,
-                        active_request=request_messages or (),
-                        active_context=active_context if same_target else None,
+                        active_budget=budget,
                     )
                     prior_deadline = deadline
                     if prior_deadline is None:
@@ -510,6 +509,7 @@ class CompactionService:
                             model_reference=reference,
                             input_estimate=model_input.estimated,
                             estimate_factor=factor,
+                            active_budget=budget,
                             deadline=prior_deadline,
                             session_address=session_address,
                             run_id=run_id,
