@@ -68,7 +68,7 @@ A Run's request totals come from ledger requests for its Session generation and 
 
 ## Report reads
 
-When several execution groups share an accounting address and a proven Session generation without a live title source, report rows prefer a nonempty saved title from ordinary requests, then one from an execution group in owner and group id order. A live Session's title, even an empty one, always takes precedence for that generation.
+When several execution groups share an accounting address and a proven Session generation without a live title source, report rows prefer a nonempty saved title from ordinary requests, then one from an execution group in owner and group id order. Each unit uses its latest titled request by ledger revision (`stat_usage_records_title`), so a correction moves the title evidence with the request. A live Session's title, even an empty one, always takes precedence for that generation.
 
 `_sections/common.py::_bounds` adds no condition for an open side.
 This lets an all-time read scan the table instead of walking a time index

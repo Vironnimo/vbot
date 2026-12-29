@@ -122,9 +122,8 @@ CHECKPOINT_SQL = """
         CASE WHEN o.next_call IS NOT NULL
             AND (o.next_checkpoint IS NULL OR o.next_call < o.next_checkpoint)
         THEN (
-            SELECT c.input_tokens FROM stat_calls c
-            WHERE c.session_key = o.session_key AND c.seq = o.next_call
-                AND c.input_estimated = 0
+            SELECT r.request_input_tokens FROM stat_records r
+            WHERE r.session_key = o.session_key AND r.seq = o.next_call
         ) END
     FROM (
         SELECT x.session_key, x.seq, r.timestamp, x.strategy,

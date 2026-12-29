@@ -276,6 +276,33 @@ async def test_deleted_session_keeps_its_saved_title_across_execution_groups(acc
     call = await _call(recorder, {}, kind="decision", owner_name="swarm", address=session.address)
     session.append(_assistant(model="legacy/m", at=BASE, usage={"input_tokens": 5}))
     service.warm_index()
+    # An older request was indexed as ordinary before its receipt established
+    # the Run owner. Its title must move to the group with the request.
+    binding = manager.create_bound_temporary_session(
+        SessionAddress(None, "temporary", "participant"),
+        owner_name="swarm",
+        group_id="group",
+        participant_id="peer",
+        config={},
+    )
+    owner = RunExecutionOwner("swarm", "group", "peer", binding.generation_id, "epoch")
+    await manager.start_run(
+        Run(run_id="owned", agent_id="main", session_id=session.id, execution_owner=owner)
+    )
+    pending_owner = await recorder.start(
+        model="chat/m",
+        kind="chat",
+        agent_id="main",
+        session_id=session.id,
+        run_id="owned",
+        session_title="Group title",
+    )
+    usage = await recorder.finish(pending_owner, {"input_tokens": 3})
+    service.warm_index()
+    writer = session.for_run("owned")
+    writer.append(_assistant(model="chat/m", at=BASE, usage=usage))
+    complete_run(writer, _run_summary(status="completed", at=BASE, duration_ms=1, run_id="owned"))
+    service.warm_index()
     manager.delete(session.address)
     # Updating the untitled group request reverses unit order on rebuild.
     await recorder.update(call, {"input_tokens": 2})
@@ -493,8 +520,8 @@ async def test_group_usage_includes_tasks_only_in_the_owned_run_with_bounded_wor
         last_seq = connection.execute("SELECT MAX(seq) FROM stat_usage_records").fetchone()[0]
         unrelated_key = connection.execute(
             "INSERT INTO stat_usage_units "
-            "(project_id, agent_id, session_id, owner_name, group_id, session_title) "
-            "VALUES ('', 'unrelated', 'other-session', 'swarm', 'other-group', NULL) "
+            "(project_id, agent_id, session_id, owner_name, group_id) "
+            "VALUES ('', 'unrelated', 'other-session', 'swarm', 'other-group') "
             "RETURNING session_key"
         ).fetchone()[0]
         sequences = range(last_seq + 1, last_seq + 20_001)

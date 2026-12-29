@@ -23,7 +23,9 @@ Report-wide rules:
   accounting and the title precedence used for `session_title` on every
   per-Session row. An untitled Session has a null title.
   `unreported_calls` counts requests missing either token counter. Known
-  partial counters still contribute. `failed_calls` excludes `completed`
+  partial counters still contribute. Diagnostics counts a request with an
+  estimated input or output in `estimated_token_calls` even if the other
+  counter is missing. `failed_calls` excludes `completed`
   and `started`. The rounded mean `avg_duration_ms` covers only the
   `duration_calls` timed requests and is null without any (`usage.md` -> Failures).
 - **Cost evidence.** `cost_usd` sums reported and estimated amounts from
@@ -108,7 +110,9 @@ Report-wide rules:
   saved Chat Model steps since the previous checkpoint, which can predate
   the window. Recurrence means at most two steps. Only the first Chat step
   after a checkpoint and before the next one can supply measured input,
-  even after the window. It includes new request content and cannot
+  even after the window. Use the final physical request of that step
+  (`last_request_usage`), excluding consumption from earlier attempts.
+  It includes new request content and cannot
   measure estimator error. Return the latest 50 checkpoints. Each top
   Session's `reclaim_observations` counts all paired estimates in the
   window, including zero savings, not just those in the recent list.

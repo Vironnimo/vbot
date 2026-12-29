@@ -962,6 +962,7 @@ async def test_diagnostics_list_data_quality_failed_hours_runaway_and_open_runs(
     assert [row["run_id"] for row in diagnostics["runaway_runs"]] == ["loop"]
     quality = {row["model"]: row for row in diagnostics["data_quality"]}
     assert quality["partial/m"]["unreported_calls"] == 1
+    assert quality["partial/m"]["estimated_token_calls"] == 1
     assert quality["partial/m"]["unpriced_calls"] == 1
     assert diagnostics["failed_attempts"] == {
         "total": 3,

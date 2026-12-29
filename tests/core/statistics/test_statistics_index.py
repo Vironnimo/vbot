@@ -150,7 +150,7 @@ def test_a_corrupt_kernel_projection_is_discarded_and_rebuilt_once(
     expected_identity = {
         "application_id": APPLICATION_IDS["statistics"],
         "database_name": "statistics",
-        "projection_version": "25",
+        "projection_version": "26",
     }
     assert _index_identity(tmp_path).items() >= expected_identity.items()
     # Corrupt at rest: under WAL an open connection keeps reading its own pages.
@@ -635,11 +635,14 @@ def test_report_recovery_discards_partial_aggregation(
 @pytest.mark.parametrize(
     "stale_shape",
     [
-        # Same shape, but unindexed Chat requests had different origins.
+        # A version mismatch alone invalidates an otherwise identical schema.
         ["UPDATE kernel_meta SET value = '24' WHERE key = 'projection_version'"],
         [
-            "UPDATE kernel_meta SET value = '22' WHERE key = 'projection_version'",
-            "ALTER TABLE stat_calls DROP COLUMN speed_basis",
+            "UPDATE kernel_meta SET value = '25' WHERE key = 'projection_version'",
+            "DROP INDEX stat_usage_records_title",
+            "ALTER TABLE stat_usage_records DROP COLUMN title_revision",
+            "ALTER TABLE stat_usage_records DROP COLUMN session_title",
+            "ALTER TABLE stat_usage_units ADD COLUMN session_title TEXT",
         ],
         # The shape before stored timestamps became strictly canonical, at the
         # same version: nullable instants and an untimed-record counter.
@@ -651,7 +654,7 @@ def test_report_recovery_discards_partial_aggregation(
             "ALTER TABLE stat_sessions ADD COLUMN untimed_records INTEGER NOT NULL DEFAULT 0",
         ],
     ],
-    ids=["older-origin-rule", "older-projection-version", "nullable-instants"],
+    ids=["older-version", "unit-titles", "nullable-instants"],
 )
 def test_an_index_of_another_shape_is_discarded_and_rebuilt(
     tmp_path: Path,
@@ -670,7 +673,7 @@ def test_an_index_of_another_shape_is_discarded_and_rebuilt(
     report = statistics().report()
 
     assert _run_input_tokens(report) == 10
-    assert _index_identity(tmp_path)["projection_version"] == "25"
+    assert _index_identity(tmp_path)["projection_version"] == "26"
     with closing(sqlite3.connect(_index_path(tmp_path))) as connection:
         error_columns = {
             row[1]: row[3] for row in connection.execute("PRAGMA table_info(stat_errors)")

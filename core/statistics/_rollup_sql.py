@@ -149,8 +149,8 @@ _MEASURE_SQL = {
     "uncached_nusd": f"SUM(CASE WHEN {_UNCACHED} THEN {_NUSD} ELSE 0 END)",
     "uncached_calls": f"SUM({_UNCACHED})",
     "estimated_token_calls": (
-        "SUM((c.input_estimated = 1 OR c.output_estimated = 1) "
-        "AND c.input_tokens IS NOT NULL AND c.output_tokens IS NOT NULL)"
+        "SUM((c.input_estimated = 1 AND c.input_tokens IS NOT NULL) "
+        "OR (c.output_estimated = 1 AND c.output_tokens IS NOT NULL))"
     ),
     **{
         f"{prefix}{name}": f"COALESCE({expression} FILTER (WHERE c.speed_basis = '{basis}'), 0)"
