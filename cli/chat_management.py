@@ -520,12 +520,16 @@ def _run_outcome(
         else f"Model {model}"
     )
     kind = "Ephemeral Session" if report.ephemeral else "Session"
-    where = f"in {kind} {session_id} (Agent {request.agent}, {attribution})"
+    where = (
+        f"in {kind} {inline_text(session_id)} (Agent {inline_text(request.agent)}, {attribution})"
+    )
+    shown_run = inline_text(run_id)
     if lost is not None:
         return CommandResult(
             ok=False,
             message=(
-                f"lost the event stream of Run {run_id} {where}: {lost}.\nNext: {next_command}"
+                f"lost the event stream of Run {shown_run} {where}: {inline_text(lost)}.\n"
+                f"Next: {next_command}"
             ),
             instance=instance,
         )
@@ -533,8 +537,8 @@ def _run_outcome(
         lines = [f"completed {where}"]
         if report.ignored_ephemeral:
             lines.append(
-                f"Note: Session {session_id} is not ephemeral; --ephemeral applies only "
-                "to a new Session"
+                f"Note: Session {inline_text(session_id)} is not ephemeral; "
+                "--ephemeral applies only to a new Session"
             )
         if report.ephemeral:
             lines.append(
@@ -542,17 +546,19 @@ def _run_outcome(
                 f"permanently {_EPHEMERAL_HOURS} hours after its last message"
             )
         if report.agent_overrides:
-            saved = ", ".join(f"{key}={value}" for key, value in report.agent_overrides.items())
+            saved = ", ".join(
+                f"{key}={inline_text(value)}" for key, value in report.agent_overrides.items()
+            )
             lines.append(f"Session overrides: {saved} (kept for later messages in this Session)")
         lines.append(_continue_line(instance, request.agent, session_id))
         return CommandResult(ok=True, message="\n".join(lines), instance=instance)
     if status == "cancelled":
-        detail = f"Run {run_id} was cancelled {where}"
+        detail = f"Run {shown_run} was cancelled {where}"
     elif status == "interrupted":
-        cause = terminal.get("cause")
-        detail = f"Run {run_id} was interrupted ({cause}) {where}: {error}"
+        cause = inline_text(terminal.get("cause"))
+        detail = f"Run {shown_run} was interrupted ({cause}) {where}: {inline_text(error)}"
     else:
-        detail = f"Run {run_id} ended {status} {where}: {error}"
+        detail = f"Run {shown_run} ended {inline_text(status)} {where}: {inline_text(error)}"
     return CommandResult(ok=False, message=detail, instance=instance)
 
 
