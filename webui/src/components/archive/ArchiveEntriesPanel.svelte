@@ -359,6 +359,8 @@
     if (filters[field] === value) return;
     retirePurgePreview();
     filters = { ...filters, [field]: value };
+    listLoaded = false;
+    listError = '';
     selectedIds.clear();
     entries = [];
     nextCursor = null;
