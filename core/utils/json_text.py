@@ -42,7 +42,9 @@ def conflicting_values_message(field: str, first: tuple[str, Any], second: tuple
 
 def json_value_key(value: Any) -> str:
     """Compare JSON values without Python's bool/number equality shortcut."""
-    return json.dumps(value, sort_keys=True, allow_nan=False)
+    # Compare even non-finite values accepted by Python's decoder. Validation
+    # rejects them separately, after a conflicting field has been identified.
+    return json.dumps(value, sort_keys=True)
 
 
 class DuplicateJsonFieldError(ValueError):
