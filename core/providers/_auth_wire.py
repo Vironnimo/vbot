@@ -551,7 +551,7 @@ async def _exchange_copilot_token(
     expires_at = _parse_token_expiry(data.get("expires_at"))
     if expires_at is None:
         expires_at = datetime.now(UTC) + timedelta(minutes=DEFAULT_COPILOT_TOKEN_LIFETIME_MINUTES)
-        _LOGGER.warning("Copilot token exchange response did not include expires_at")
+        _LOGGER.warning("Copilot token exchange response had no usable expires_at")
     return _decode_copilot_token(data, github_oauth_token, expires_at=expires_at)
 
 
@@ -609,6 +609,12 @@ def _expires_at_from_response(data: dict[str, Any]) -> datetime | None:
         return expires_at
 
     expires_in = data.get("expires_in")
-    if expires_in is None:
+    if expires_in is None and data.get("expires_at") is None:
         return None
-    return datetime.now(UTC) + timedelta(seconds=int(expires_in))
+    now = datetime.now(UTC)
+    if expires_in is not None and not isinstance(expires_in, bool):
+        try:
+            return now + timedelta(seconds=int(expires_in))
+        except OverflowError, TypeError, ValueError:
+            pass
+    return now + timedelta(minutes=TOKEN_EXCHANGE_FALLBACK_MINUTES)
