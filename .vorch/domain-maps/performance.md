@@ -42,7 +42,7 @@ Use the module-level functions in `core.performance` from any thread. Measure at
 ## Constraints & Gotchas
 
 - Use only code-defined or registry-validated metric names. Ids and counts belong in span arguments, never metric names. Keep prompts, messages, Tool arguments, request paths, credentials and other request or response content out of all names and arguments.
-- The sink accepts 1,000 distinct names per kind. Beyond that it drops new names and their trace events, counts the losses in `performance.dropped_metrics` and warns once. Keep instrumentation out of per-token and per-byte loops.
+- The sink accepts 1,000 distinct names per kind. Beyond that it drops new names and their trace events and warns once. The `performance.dropped_metrics` gauge has a reserved slot outside this cap. Active Recordings capture its updates and maximum like other gauges. Keep instrumentation out of per-token and per-byte loops.
 - Runtime starts monitoring in every startup mode when a running Event Loop exists. A synchronous start without a loop leaves monitoring off. Async file and snapshot work uses the service's own `performance` worker pool.
 - Allow only one active Recording per process. Shutdown discards an active capture. Async shutdown drains stops already requested. Run History Windows on only one service per process because closing a window resets shared gauge peaks.
 

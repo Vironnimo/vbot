@@ -9,6 +9,7 @@ import pytest
 
 from core.performance._metrics import (
     BUCKET_FACTOR,
+    DROPPED_METRICS_GAUGE,
     MAX_BUCKET_MS,
     MIN_BUCKET_MS,
     OVERFLOW_BUCKET,
@@ -84,13 +85,13 @@ def test_distinct_name_cap_rejects_new_names_but_keeps_existing_ones() -> None:
     assert not registry.observe("c", 1.0)
     assert registry.observe("a", 2.0)
     assert registry.set_gauge("g1", 1)
+    assert registry.set_gauge(DROPPED_METRICS_GAUGE, 1)
     assert registry.set_gauge("g2", 2)
     assert not registry.set_gauge("g3", 3)
-    assert registry.set_gauge("g3", 3, capped=False)
 
     assert set(registry.histogram_summaries()) == {"a", "b"}
     assert registry.histogram_summaries()["a"]["count"] == 2
-    assert registry.gauges() == {"g1": 1, "g2": 2, "g3": 3}
+    assert registry.gauges() == {"g1": 1, "g2": 2, DROPPED_METRICS_GAUGE: 1}
 
 
 def test_gauges_keep_last_value_and_raise_gauge_keeps_the_maximum() -> None:

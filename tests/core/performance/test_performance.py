@@ -129,14 +129,18 @@ async def test_record_duration_span_and_gauges_feed_the_snapshot(tmp_path: Path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prior_drop", [False, True])
 async def test_new_metric_names_beyond_the_cap_are_dropped_with_one_warning(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, prior_drop: bool
 ) -> None:
     service = _service(tmp_path)
     with caplog.at_level(logging.WARNING, logger="vbot.performance"):
         for index in range(MAX_METRIC_NAMES):
             record_duration(f"test.name{index}", 1.0)
             count(f"test.count{index}")
+            set_gauge(f"test.gauge{index}", 0)
+        if prior_drop:
+            set_gauge("test.rejected_gauge", 1)
         service.start_recording()
         count("test.rejected_count", track="t")
         record_span("test.rejected_span", time.perf_counter(), track="t")
@@ -151,12 +155,19 @@ async def test_new_metric_names_beyond_the_cap_are_dropped_with_one_warning(
 
     assert len(snapshot["metrics"]) == MAX_METRIC_NAMES
     assert len(snapshot["counters"]) == MAX_METRIC_NAMES
-    assert [event["name"] for event in _trace_events(result) if event["ph"] != "M"] == [
+    events = _trace_events(result)
+    assert [event["name"] for event in events if event["ph"] in {"i", "X"}] == [
         "test.count0",
         "test.name0",
     ]
+    peak = 4 if prior_drop else 3
+    assert result["summary"]["gauges_max"][DROPPED_METRICS_GAUGE] == peak
+    assert len(result["summary"]["gauges_max"]) == MAX_METRIC_NAMES + 1
+    assert [
+        event["args"]["value"] for event in events if event["name"] == DROPPED_METRICS_GAUGE
+    ] == list(range(1, peak + 1))
     # The snapshot's own worker-pool wait is one more new name beyond the cap.
-    assert snapshot["gauges"][DROPPED_METRICS_GAUGE] >= 3
+    assert snapshot["gauges"][DROPPED_METRICS_GAUGE] >= peak
     assert caplog.text.count("metric name limit") == 1
     await service.aclose()
 

@@ -55,6 +55,7 @@ from core.performance._limits import (
     RETAINED_RECORDINGS,
 )
 from core.performance._metrics import (
+    DROPPED_METRICS_GAUGE,
     MAX_BUCKET_MS,
     MIN_BUCKET_MS,
     OVERFLOW_BUCKET,
@@ -80,7 +81,6 @@ from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogat
 _LOGGER = get_logger("performance")
 
 MAX_METRIC_NAMES = 1000
-DROPPED_METRICS_GAUGE = "performance.dropped_metrics"
 RUNTIME_TRACK = "runtime"
 MAX_RECORDING_EVENTS = 500_000
 RETAINED_STALLS = 50
@@ -153,23 +153,27 @@ class _Sink:
         # The value and track either seed the next Recording or enter it as a
         # sample, never both. Serialize both writes with start and detach.
         with self.lock:
-            if self.metrics.set_gauge(name, value):
-                if track is not None:
-                    self.gauge_tracks[name] = track
-                if self.recording is not None:
-                    self.recording.gauge(
-                        name, value, self.gauge_tracks.get(name, RUNTIME_TRACK), perf_counter()
-                    )
+            if self._set_gauge_locked(name, value, track):
                 return
         self.drop()
+
+    def _set_gauge_locked(self, name: str, value: float, track: str | None) -> bool:
+        if not self.metrics.set_gauge(name, value):
+            return False
+        if track is not None:
+            self.gauge_tracks[name] = track
+        if self.recording is not None:
+            self.recording.gauge(
+                name, value, self.gauge_tracks.get(name, RUNTIME_TRACK), perf_counter()
+            )
+        return True
 
     def drop(self) -> None:
         with self.lock:
             self.dropped += 1
-            dropped = self.dropped
             warn = not self.drop_warned
             self.drop_warned = True
-            self.metrics.set_gauge(DROPPED_METRICS_GAUGE, dropped, capped=False)
+            self._set_gauge_locked(DROPPED_METRICS_GAUGE, self.dropped, RUNTIME_TRACK)
         if warn:
             _LOGGER.warning(
                 "Performance metric name limit reached (limit=%d); new names are dropped",
