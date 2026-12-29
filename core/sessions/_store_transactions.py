@@ -21,6 +21,7 @@ from core.sessions._search_events import source_state
 from core.sessions._store_compression import session_payload_sql_errors
 from core.sessions._store_health import SessionHealth
 from core.sessions._store_schema import session_database_spec
+from core.utils.workers import worker_call_name
 
 WRITE_PATIENCE_S = 20.0
 
@@ -82,6 +83,8 @@ class _StoreTransactions:
             finally:
                 del self._read_job.deadline
 
+        # Keep the operation identifiable in worker spans and late failures.
+        run.__qualname__ = worker_call_name(function)
         return await self._database.run_async(run)
 
     async def write_async[Decoded](

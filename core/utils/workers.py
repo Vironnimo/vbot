@@ -186,7 +186,7 @@ class BoundedWorkerPool:
     ) -> WorkerResult:
         future = await self.submit_guarded(guard, function, *arguments, **keyword_arguments)
         return await settle_before_cancelling(
-            future, on_late_failure=partial(_log_late_failure, _callable_name(function))
+            future, on_late_failure=partial(_log_late_failure, worker_call_name(function))
         )
 
     async def submit_guarded[WorkerResult](
@@ -243,7 +243,7 @@ class BoundedWorkerPool:
         arguments: tuple[Any, ...],
         keyword_arguments: dict[str, Any],
     ) -> Future[WorkerResult]:
-        name = _callable_name(function)
+        name = worker_call_name(function)
         call: Callable[[], WorkerResult] = partial(
             self._run_measured, name, function, arguments, keyword_arguments
         )
@@ -347,7 +347,7 @@ class OrderedWorker:
         """Run *operation* after all earlier work without blocking the Event Loop."""
         return await settle_before_cancelling(
             asyncio.wrap_future(self._submit(operation)),
-            on_late_failure=partial(_log_late_failure, _callable_name(operation)),
+            on_late_failure=partial(_log_late_failure, worker_call_name(operation)),
         )
 
     def hand_off(self, operation: Callable[[], None], *, limit: int) -> bool:
@@ -377,7 +377,7 @@ class OrderedWorker:
         return _submit_worker(self._executor, partial(self._run_measured, operation))
 
     def _run_measured[OrderedResult](self, operation: Callable[[], OrderedResult]) -> OrderedResult:
-        with measure(self._run_metric, track=self._track, name=_callable_name(operation)):
+        with measure(self._run_metric, track=self._track, name=worker_call_name(operation)):
             return operation()
 
     def _settle_hand_off(self) -> None:
@@ -620,7 +620,7 @@ def _nothing() -> None:
     return None
 
 
-def _callable_name(function: Callable[..., Any]) -> str:
+def worker_call_name(function: Callable[..., Any]) -> str:
     """Return a code identifier for span names; never arguments or content."""
     while isinstance(function, partial):
         function = function.func
