@@ -64,6 +64,18 @@ def _utc(year: int, month: int, day: int, hour: int = 0) -> datetime:
             id="date-range",
         ),
         pytest.param(
+            "20260910..20260910",
+            NOW,
+            (_utc(2026, 9, 9, 22), _utc(2026, 9, 10, 22)),
+            id="compact-date-range",
+        ),
+        pytest.param(
+            "20260910..20260911T0000",
+            NOW,
+            (_utc(2026, 9, 9, 22), _utc(2026, 9, 10, 22)),
+            id="compact-midnight-end",
+        ),
+        pytest.param(
             "2026-09-10T08:00..2026-09-10T18:00",
             NOW,
             (_utc(2026, 9, 10, 6), _utc(2026, 9, 10, 16)),

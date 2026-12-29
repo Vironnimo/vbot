@@ -38,4 +38,4 @@ All-day overlap compares UTC local-midnight bounds with the half-open query wind
 
 For read windows, `when` replaces explicit `time_min`/`time_max`. The Tool refuses both together (`tools/calendar.md`). `core/calendar/when.py` resolves today, tomorrow, this or next week, this or next month, a date, a year-month or `start..end` against the supplied current time and application zone. A date on the right includes its whole day. Unknown expressions raise `CalendarValidationError` with the accepted grammar.
 
-`when` range parsing preserves ISO timezone designators and checks bound order in UTC after local-time resolution; a spring-gap range cannot silently produce an inverted UTC window (`test_when.py`).
+`when` range parsing includes the final day even for compact ISO dates such as `20300110`. An explicit midnight remains exclusive. It preserves ISO timezone designators and checks bound order in UTC after local-time resolution so a spring-gap range cannot silently produce an inverted UTC window (`test_when.py`).
