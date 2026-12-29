@@ -28,7 +28,6 @@ from core.skills.skills import (
     SkillRegistry,
     SkillScan,
     project_skill_origin,
-    scan_skill_names,
 )
 from core.storage.layout import DataDirectoryLayout
 from core.utils.atomic import atomic_write_bytes
@@ -417,9 +416,10 @@ class SkillInventory:
             if disabled:
                 # A package turned off outranks every other state in display.
                 status = "disabled"
-            owner_shared = policy.shared.get(owner_id, {}) if owner_id else {}
-            shared_receivers = owner_shared.get(skill.name, frozenset())
-            unconfirmed = policy.unconfirmed.get(owner_id, {}).get(skill.name) if owner_id else None
+            private = owner_id if skill.scanned_directory != root else None
+            shared_receivers = policy.shared.get(private, {}).get(skill.name) if private else None
+            shared_receivers = shared_receivers or frozenset()
+            unconfirmed = policy.unconfirmed.get(private, {}).get(skill.name) if private else None
             entry_id = source.entry_id(skill, scan.path_key)
             # Activations and history follow the scanned package directory, even
             # if resolving its document leads into a different package or home.
@@ -438,7 +438,7 @@ class SkillInventory:
                     package_ids.setdefault((package, source.project_id), entry_id)
             editable_scope = (
                 (f"agent:{owner_id}" if owner_id else "global" if source.kind == "home" else None)
-                if loadable
+                if loadable and skill.scanned_directory != root
                 else None
             )
             record = records.get(editable_scope, {}).get(package.name) if editable_scope else None
@@ -663,7 +663,7 @@ class SkillInventory:
         for owner_id in sorted(policy.shared.keys() | policy.unconfirmed.keys()):
             skills = {**policy.shared.get(owner_id, {}), **policy.unconfirmed.get(owner_id, {})}
             names = (
-                scan_skill_names(self._owner.agent_skills_dir(owner_id), environment, scan=scan)
+                self._owner._shared.owned(owner_id, environment, scan=scan)
                 if skills and self._owner._agents.exists(owner_id)
                 else frozenset()
             )

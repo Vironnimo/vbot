@@ -486,7 +486,8 @@ class _SkillHolders:
         for skill in SkillRegistry.load(root).list_all():
             folder = _scanned_folder(root, skill)
             if (
-                skill.path == folder / SKILL_FILENAME
+                folder.parent == root
+                and skill.path == folder / SKILL_FILENAME
                 and (identity := lineages.get(folder.name)) is not None
             ):
                 self._live[identity] = skill.name

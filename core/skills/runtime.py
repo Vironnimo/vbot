@@ -51,7 +51,6 @@ from core.skills.skills import (
     SkillRegistry,
     SkillScan,
     _same_packages,
-    find_skill_package_dir,
     load_project_skill_registry,
     project_skill_origin,
 )
@@ -270,11 +269,9 @@ class SkillRuntime:
         return self._storage.data_dir / _AGENTS_DIRNAME / agent_id / _SKILLS_DIRNAME
 
     def agent_owns_private_skill(self, agent_id: str, name: str) -> bool:
-        """Whether an Identity Agent's private home currently loads that Skill name."""
+        """Whether an Identity Agent owns an individual private package of that name."""
         environment = self._skill_environment(self._storage.load_environment())
-        return (
-            find_skill_package_dir(self.agent_skills_dir(agent_id), name, environment) is not None
-        )
+        return name in self._shared.owned(agent_id, environment)
 
     @property
     def global_skills_dir(self) -> Path:

@@ -44,6 +44,9 @@ class SkillMetadata:
     origin: str | None = None
     package_ref: SkillPackageRef | None = None
     resource_directory: str | None = None
+    # Original package entry. A scan root may be a package itself and the
+    # resolved document can belong to a different folder through a link.
+    scanned_directory: Path | None = None
 
 
 def _read_skill_metadata(skill_file: Path) -> tuple[SkillMetadata | None, ValidationResult]:

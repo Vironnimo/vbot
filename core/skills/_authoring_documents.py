@@ -75,7 +75,7 @@ def _publication_fingerprint(package: Path) -> _PublicationFingerprint:
 
 def _scanned_folder(root: Path, item: SkillMetadata | SkillDiagnostic) -> Path:
     """Keep distinct packages distinct even when their documents resolve to one path."""
-    return root / item.package_ref.name if item.package_ref is not None else item.path.parent
+    return item.scanned_directory or root
 
 
 def _declared_name(package: Path) -> str:

@@ -267,6 +267,9 @@ class SkillScan:
         return result
 
     def metadata(self, path: Path, resolved: Path) -> tuple[SkillMetadata | None, ValidationResult]:
+        # A selected package stays a package for this scan. If its document
+        # disappears before a shared layer loads it, never scan its children.
+        self._directories.setdefault(str(path.parent), (path.parent,))
         key = str(path)
         if key not in self._metadata:
             try:

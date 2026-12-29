@@ -828,7 +828,7 @@ class SkillAuthoringService:
         # a link cannot substitute another folder with the same basename.
         assert skill.package_ref is not None
         package = self._existing_skill_dir(target_root, skill.package_ref.name)
-        if skill.path != package / SKILL_FILENAME:
+        if skill.scanned_directory != package or skill.path != package / SKILL_FILENAME:
             raise SkillAuthoringError("Refusing to write through a symlink or junction Skill path.")
         if named != package and is_file_strict(named / SKILL_FILENAME):
             raise SkillAuthoringError(

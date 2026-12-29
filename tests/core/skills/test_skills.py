@@ -1045,6 +1045,20 @@ def test_project_skill_roots_respect_priority_and_keep_other_names(tmp_path: Pat
     assert load_project_skill_registry([], []).list_all() == []
 
 
+def test_selected_package_cannot_turn_into_another_scan_root_mid_scan(tmp_path: Path) -> None:
+    owner = tmp_path / "owner"
+    document = write_skill(owner, "deploy")
+    write_skill(document.parent, "nested")
+    scan = SkillScan()
+    selected = SkillRegistry.load(owner, scan=scan).get("deploy")
+    document.unlink()
+
+    receiver = SkillRegistry.load(
+        tmp_path / "receiver", extra_dirs=[selected.path.parent], scan=scan
+    )
+    assert receiver.list_all() == []
+
+
 def test_find_skill_package_dir_resolves_only_existing_packages(tmp_path: Path) -> None:
     home = tmp_path / "home"
     write_skill(home, "notes")
