@@ -261,12 +261,25 @@ async def _async_result(read: bool | _Read) -> bool:
     state, future = read.state, read.future
     if not future.done():
         waiting = asyncio.wrap_future(future)
+        loop = asyncio.get_running_loop()
         # A timer set before collection can expire while Python is paused.
         while not future.done():
             now = monotonic()
-            if (timeout := read.wait_until() - now) <= 0:
+            end = read.wait_until()
+            if end <= now:
                 break
-            await asyncio.wait((waiting,), timeout=timeout)
+            # GC can extend the deadline while we read it. Translate the
+            # remaining time to the loop clock without charging a pause twice,
+            # even if another pause intervenes before the timer is installed.
+            mark = loop.time()
+            remaining = end - monotonic()
+            if remaining <= 0:
+                continue
+            try:
+                async with asyncio.timeout_at(mark + remaining):
+                    await asyncio.wait((waiting,))
+            except TimeoutError:
+                continue
     if future.done():
         return not future.cancelled() and read.accepts(future.result())
     return state.unavailable(future)

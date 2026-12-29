@@ -7,6 +7,7 @@ import logging
 import threading
 from collections.abc import Callable
 from concurrent.futures import Future
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -588,15 +589,16 @@ async def test_catalog_uses_one_deadline_for_all_tools_and_rechecks(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("joined", "queued", "collections", "worker_during_gc", "visible"),
+    ("joined", "queued", "collections", "timing", "visible"),
     [
-        (False, 0.2, (1.486,), False, ["first", "second"]),
-        (False, 0.2, (1.486,), True, ["first", "second"]),
-        (True, 0.2, (1.486,), False, ["first", "second"]),
-        (True, 0.995, (1.486,), False, ["second"]),  # Only the older check expired before GC.
-        (False, 1.1, (1.486,), False, []),  # The entire catalog expired before GC.
-        (False, 0.2, (1.5, 1.5), False, []),  # Compensation is capped across all pauses.
-        (False, 0.2, (3.0,), True, []),  # The same cap applies during collection.
+        (False, 0.2, (1.486,), "waiting", ["first", "second"]),
+        (False, 0.1, (1.8,), "reading_deadline", ["first", "second"]),
+        (False, 0.2, (1.486,), "worker_during_gc", ["first", "second"]),
+        (True, 0.2, (1.486,), "waiting", ["first", "second"]),
+        (True, 0.995, (1.486,), "waiting", ["second"]),  # Only the older check expired before GC.
+        (False, 1.1, (1.486,), "waiting", []),  # The entire catalog expired before GC.
+        (False, 0.2, (1.5, 1.5), "waiting", []),  # Compensation is capped across all pauses.
+        (False, 0.2, (3.0,), "worker_during_gc", []),  # The same cap applies during collection.
     ],
 )
 async def test_only_gc_pauses_inside_the_catalog_budget_delay_its_timeout(
@@ -604,7 +606,7 @@ async def test_only_gc_pauses_inside_the_catalog_budget_delay_its_timeout(
     joined: bool,
     queued: float,
     collections: tuple[float, ...],
-    worker_during_gc: bool,
+    timing: str,
     visible: list[str],
 ) -> None:
     now = -0.010
@@ -612,32 +614,62 @@ async def test_only_gc_pauses_inside_the_catalog_budget_delay_its_timeout(
     pending: list[Callable[[], None]] = []
     calls: list[str] = []
     registry = ToolRegistry()
+    pause_on_read = False
 
     def submit[T](_owner: str, check: Callable[[], T]) -> Future[T]:
+        nonlocal pause_on_read
         future: Future[T] = Future()
         pending.append(lambda: future.set_result(check()))
+        pause_on_read = timing == "reading_deadline" and now == 0.0
         return future
 
-    async def wait(_waiting: object, *, timeout: float) -> None:
+    def collect() -> None:
         nonlocal now
-        if not now:
-            # The first wait's timer fires during collection, before the worker starts.
-            now = queued
-            for duration in collections:
-                callbacks[0]("start", {})
-                now += duration
-                if worker_during_gc:
-                    # A finalizer releases the GIL before the stop callback.
-                    pending.pop(0)()
-                callbacks[0]("stop", {})
-        else:
-            assert timeout == pytest.approx(1.0 - queued)
-            # A previously expired worker may still be in the queue.
-            pending.pop()()
+        now = queued
+        for duration in collections:
+            callbacks[0]("start", {})
+            now += duration
+            if timing == "worker_during_gc":
+                # A finalizer releases the GIL before the stop callback.
+                pending.pop(0)()
+            callbacks[0]("stop", {})
 
-    monkeypatch.setattr(readiness_module, "monotonic", lambda: now)
+    def clock() -> float:
+        nonlocal pause_on_read
+        if pause_on_read:
+            pause_on_read = False
+            collect()
+            return queued  # Time just before collection interrupted the read.
+        return now
+
+    def loop_time() -> float:
+        return 100.0 + now  # The loop can have a different clock origin.
+
+    def timeout_at(when: float) -> nullcontext[None]:
+        if now:
+            assert when - loop_time() == pytest.approx(1.0 - queued)
+        return nullcontext()
+
+    async def wait(_waiting: object) -> None:
+        if not now:
+            collect()
+            raise TimeoutError
+        # A previously expired worker may still be in the queue.
+        pending.pop()()
+
+    monkeypatch.setattr(readiness_module, "monotonic", clock)
     monkeypatch.setattr(readiness_module, "gc", SimpleNamespace(callbacks=callbacks))
-    monkeypatch.setattr(asyncio, "wait", wait)
+    monkeypatch.setattr(
+        readiness_module,
+        "asyncio",
+        SimpleNamespace(
+            get_running_loop=lambda: SimpleNamespace(time=loop_time),
+            timeout_at=timeout_at,
+            wait=wait,
+            gather=asyncio.gather,
+            wrap_future=asyncio.wrap_future,
+        ),
+    )
     monkeypatch.setattr(callback_module, "submit_extension_observation", submit)
     for name in ("first", "second"):
 
