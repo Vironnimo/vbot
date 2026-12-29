@@ -79,6 +79,12 @@ class CompletionState:
         return self.suggestions[min(self.index, len(self.suggestions) - 1)]
 
 
+def _token_end(line: str, column: int) -> int:
+    while column < len(line) and not line[column].isspace():
+        column += 1
+    return column
+
+
 def trigger_for(text: str, row: int, column: int, *, explicit: bool = False) -> Trigger | None:
     """Return the suggestion context at the cursor, or None.
 
@@ -89,7 +95,8 @@ def trigger_for(text: str, row: int, column: int, *, explicit: bool = False) -> 
     line = lines[row] if 0 <= row < len(lines) else ""
     prefix = line[:column]
     if not explicit and row == 0 and prefix.startswith(_MODEL_COMMAND):
-        return Trigger("models", prefix[len(_MODEL_COMMAND) :], len(_MODEL_COMMAND), len(line))
+        start = len(_MODEL_COMMAND)
+        return Trigger("models", prefix[start:], start, _token_end(line, column))
     if "@" in prefix and (context := file_context(text, row, column)):
         ordinary, offset = context
         if mention := mention_at_cursor(ordinary, column - offset):
@@ -100,10 +107,7 @@ def trigger_for(text: str, row: int, column: int, *, explicit: bool = False) -> 
         start -= 1
     token = line[start:column]
     if token.startswith(_COMMAND_MARKER) and (explicit or (row, start) == (0, 0)):
-        end = column
-        while end < len(line) and not line[end].isspace():
-            end += 1
-        return Trigger("commands", token[1:], start, end)
+        return Trigger("commands", token[1:], start, _token_end(line, column))
     return None
 
 

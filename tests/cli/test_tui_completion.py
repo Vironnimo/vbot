@@ -218,13 +218,17 @@ async def test_command_completion_keeps_unfinished_or_attached_drafts_unsent() -
         assert editor.text == "/model "
         assert not server.sent.is_set()
 
-        for text in ("/hel unfinished", "/hel\nunfinished"):
+        for text, column, completed in (
+            ("/hel unfinished", 4, "/help unfinished"),
+            ("/hel\nunfinished", 4, "/help\nunfinished"),
+            ("/model gp unfinished", 9, "/model openai/gpt-5.2 unfinished"),
+        ):
             editor.load_text(text)
-            editor.cursor_location = (0, 4)
+            editor.cursor_location = (0, column)
             await pilot.pause()
             await pilot.press("enter")
             await pilot.pause()
-            assert editor.text == text.replace("/hel", "/help")
+            assert editor.text == completed
             assert not server.sent.is_set()
 
         assert app.conversation is not None
