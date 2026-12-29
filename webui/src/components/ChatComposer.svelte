@@ -6,6 +6,7 @@
   import SkillAutocomplete from './SkillAutocomplete.svelte';
   import Banner from './ui/Banner.svelte';
   import Button from './ui/Button.svelte';
+  import CopyButton from './ui/CopyButton.svelte';
   import ContextMenu from './ui/ContextMenu.svelte';
   import { contextMenuAnchor } from './ui/contextMenu.js';
   import { t } from '$lib/i18n.js';
@@ -53,6 +54,7 @@
     // that created the Session of an unsaved draft resolves `{ draftKey }`,
     // the key the composer continues in.
     onSendMessage,
+    onPreviewMessage = null,
     getUIContext = null,
     onCancelRun = () => {},
     // Known work of this Session that outlives its Run (a running Sub-Agent
@@ -183,6 +185,9 @@
     },
     get getUIContext() {
       return getUIContext;
+    },
+    get onPreviewMessage() {
+      return onPreviewMessage;
     },
     get onSendMessage() {
       return onSendMessage;
@@ -544,7 +549,16 @@
   </Button>
 {/snippet}
 
-{#if submission.error}
+{#if submission.displacedFailure}
+  <Banner variant="error" role="alert">
+    <span>{submission.displacedFailure.message}</span>
+    <CopyButton
+      text={submission.displacedFailure.content}
+      label={t('chat.copyUserMessage')}
+      copiedLabel={t('chat.userMessageCopied')}
+    />
+  </Banner>
+{:else if submission.error}
   <Banner variant="error" role="alert">
     <span>{submission.error} {t('chat.draftRetained')}</span>
     <Button

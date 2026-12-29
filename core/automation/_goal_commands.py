@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.automation._goal_state import DEFAULT_GOAL_TURN_LIMIT, _goal, _now, _stage_pause
 from core.chat.commands import CommandExecutionContext, CommandFeedback, CommandOutcome, CommandRun
+from core.chat.events import emit_display_records
 from core.chat.messages import ChatMessage, GoalEvent
 from core.chat.wire_shaping import quote_external_value
 from core.runs import (
@@ -124,14 +125,27 @@ async def pause_or_clear_goal(
 
     # Chat can hold the Session lock through a Tool requesting the goal lock.
     async with sessions.write_lock(address), service._lock(address):
+        run = (
+            service._run_manager.active_run(
+                agent_id=address.agent_id,
+                session_id=address.session_id,
+                project_id=address.project_id,
+            )
+            if clear
+            else None
+        )
         recorded = await sessions.run_async(
             sessions.mutate_metadata_with_note,
             address,
             mutate,
             expected_generation_id=generation_id,
+            active_run_id=run.id if run else None,
         )
         if not recorded:
             return notice(unchanged)
+        note, recorded_run_id = recorded
+        if run is not None and recorded_run_id == run.id:
+            emit_display_records(run, [note])
         service._cancel_deferred(address)
         service._notify(address, history=True)
     return notice("Goal cleared." if clear else "Goal paused. Resume it with /goal resume.")

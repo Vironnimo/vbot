@@ -15,7 +15,7 @@ from core.chat._queued_input import (
 )
 from core.chat._run_state import RequestBuildInputs, goal_is_open, refresh_run_permissions
 from core.chat.errors import ChatError
-from core.chat.events import _emit_display_records
+from core.chat.events import emit_display_records
 from core.chat.messages import ChatMessage, JsonObject
 from core.chat.wire_shaping import extend_request_with_notes
 from core.extensions import SessionRequestContext
@@ -277,7 +277,7 @@ class StepInputs:
                     )
                     if completion_note is not None:
                         boundary_notes.append(completion_note)
-                        _emit_display_records(run, [completion_note])
+                        emit_display_records(run, [completion_note])
                 except Exception:
                     _LOGGER.warning(
                         "Background completion injection failed for run %s",

@@ -9,6 +9,8 @@ import { getAppChats } from '$lib/appChats.svelte.js';
 import { qualifyAgentAddress } from '$lib/agentAddress.js';
 import { getDraft, setDraft } from '$lib/composerMemory.js';
 import { sessionKey } from '$lib/chatState/sessionState.js';
+import { containsPotentialApiKey } from '$lib/secretDetection.js';
+import { pendingUserRow } from '$lib/chatState/pendingMessages.js';
 import { commandOutcome } from '$lib/chatState/controller.js';
 
 export function createChatViewActions(context) {
@@ -35,6 +37,36 @@ export function createChatViewActions(context) {
   let transientCardSeq = 0;
 
   let submittedTurnScrollKey = $state(0);
+  let sending = $state.raw(null);
+
+  // Cover preparation and admission, even before a first send has a Session.
+  // A busy Session uses the editable Queue until the user chooses Steer.
+  function previewMessage(content) {
+    const session = context.target.activeSessionState;
+    if (!content || isRunActive(session)) return null;
+    const text =
+      typeof content === 'string'
+        ? content
+        : (content.find((block) => block.type === 'text')?.text ?? '');
+    // A Command may not be a message at all. Leave Secret capture and
+    // masking to the server and never show their unprocessed input.
+    if (text.trimStart().startsWith('/') || containsPotentialApiKey(text))
+      return null;
+    const item = pendingUserRow('pending-send', content);
+    sending = {
+      item,
+      key: context.target.displayedSessionKey(),
+      epoch: session?.generationEpoch,
+      previousRunId: session?.currentRun?.runId,
+    };
+    submittedTurnScrollKey += 1;
+    return {
+      item,
+      finish() {
+        if (sending?.item === item) sending = null;
+      },
+    };
+  }
 
   // Bottom command toast auto-dismiss. Kept as a single constant so the
   // dwell time can be tuned in one place.
@@ -69,6 +101,7 @@ export function createChatViewActions(context) {
   // keeps its transient cards and presentation generation.
   const renameAgent = (rename) => {
     generationSessionKey = rename.key(generationSessionKey);
+    if (sending) sending = { ...sending, key: rename.key(sending.key) };
   };
 
   // Capture synchronously too: a navigation can change the displayed key
@@ -320,7 +353,7 @@ export function createChatViewActions(context) {
       appendTransientCard(outcome.reply, sessionState);
     } else if (outcome.kind === 'toast') {
       showChatToast(outcome.reply);
-    } else if (outcome.kind === 'started') {
+    } else if (outcome.kind === 'started' && !sending) {
       submittedTurnScrollKey += 1;
     }
     return isSent(outcome);
@@ -501,6 +534,7 @@ export function createChatViewActions(context) {
 
   const handleSteerQueuedMessage = async (queuedMessageId) => {
     const sessionState = context.target.activeSessionState;
+    submittedTurnScrollKey += 1;
     return await context.chatController.steerQueued(
       sessionState,
       queuedMessageId,
@@ -569,6 +603,13 @@ export function createChatViewActions(context) {
     },
     get transientCards() {
       return transientCards;
+    },
+    previewMessage,
+    get sending() {
+      return sending?.key === context.target.displayedSessionKey() &&
+        sending?.epoch === context.target.activeSessionState?.generationEpoch
+        ? sending
+        : null;
     },
     get submittedTurnScrollKey() {
       return submittedTurnScrollKey;

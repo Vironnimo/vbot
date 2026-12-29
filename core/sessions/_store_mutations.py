@@ -274,8 +274,9 @@ def mutate_metadata_with_note(
     mutation: Callable[[JsonObject], ChatMessage | None],
     *,
     expected_generation_id: str,
+    active_run_id: str | None = None,
     preceding_messages: Sequence[ChatMessage] = (),
-) -> bool:
+) -> tuple[ChatMessage, str | None] | None:
     """Stage the Note from the exact metadata transition in this transaction."""
     note: ChatMessage | None = None
 
@@ -284,10 +285,26 @@ def mutate_metadata_with_note(
         note = mutation(metadata)
 
     mutate_metadata(connection, address, mutate, expected_generation_id=expected_generation_id)
+    # The manager can still show a Run during admission or settlement.
+    # Decide inside this transaction whether the note belongs to that Run.
+    if note is not None and active_run_id is not None:
+        state = _store_values._require_live(connection, address)
+        if (
+            connection.execute(
+                "SELECT 1 FROM runs WHERE session_key = ? AND run_id = ? "
+                "AND status = 'running' AND inherited = 0",
+                (state["session_key"], active_run_id),
+            ).fetchone()
+            is None
+        ):
+            active_run_id = None
     append_messages(
-        connection, address, (*preceding_messages, note) if note is not None else preceding_messages
+        connection,
+        address,
+        (*preceding_messages, note) if note is not None else preceding_messages,
+        run_id=active_run_id,
     )
-    return note is not None
+    return (note, active_run_id) if note is not None else None
 
 
 def set_pinned(connection: sqlite3.Connection, address: SessionAddress, pinned: bool) -> str | None:

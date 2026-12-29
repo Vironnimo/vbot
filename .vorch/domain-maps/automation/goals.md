@@ -56,7 +56,10 @@ the display record.
 - `/goal pause`, `/goal clear`, restart and Agent Takeover pauses commit the
   History row and metadata in one generation-checked transaction. A failed
   append rolls back the change. Live commands take the Session write lock
-  before the goal admission lock, matching Chat's Tool calls.
+  before the goal admission lock, matching Chat's Tool calls. A clear during
+  an admitted Run belongs to that Run. After commit the service emits its
+  display record into the live timeline so later Tool calls follow it.
+  A clear outside a running Run keeps a standalone History row.
 - The other changes, and a set or resume that starts no Run, are written
   outside any Run through `_record` under the Session's write lock.
   `complete`, `blocked` and `paused` with `agent` follow the Run that set them,

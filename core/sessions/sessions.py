@@ -449,10 +449,14 @@ class ChatSessionManager(_SessionCatalog, _SessionDeliveries):
         mutation: Callable[[JsonObject], ChatMessage | None],
         *,
         expected_generation_id: str,
-    ) -> bool:
-        """Commit metadata and its optional Note together. Return whether a Note was written."""
+        active_run_id: str | None = None,
+    ) -> tuple[ChatMessage, str | None] | None:
+        """Commit both changes and return the appended Note with its actual Run id."""
         return self._store.mutate_metadata_with_note(
-            address, mutation, expected_generation_id=expected_generation_id
+            address,
+            mutation,
+            expected_generation_id=expected_generation_id,
+            active_run_id=active_run_id,
         )
 
     def working_project(self, address: SessionAddress) -> SessionWorkingProject:

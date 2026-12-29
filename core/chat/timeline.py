@@ -76,7 +76,7 @@ def _history_segment(
         items.extend(held)
         held.clear()
 
-    for message in messages:
+    for index, message in enumerate(messages):
         role = message.get("role")
         record_key = _record_key(message)
         if message.get("external_history") is not None:
@@ -95,6 +95,19 @@ def _history_segment(
         run_id = message.get("history_run_id") or message.get("run_id")
         if not run_id and run is not None and role in {"assistant", "tool", "run_summary"}:
             run_id = run.run_id
+        # History can contain a standalone clear between records of the
+        # same Run. Place it there even if it predates live delivery.
+        if (
+            role == "goal_event"
+            and not run_id
+            and message.get("event") == "cleared"
+            and run is not None
+            and "runSummaryMessage" not in run.run
+            and index + 1 < len(messages)
+        ):
+            following = messages[index + 1]
+            if (following.get("history_run_id") or following.get("run_id")) == run.run_id:
+                run_id = run.run_id
         if role in _DISPLAY_ROWS and not run_id:
             row = {
                 "id": f"{_DISPLAY_ROWS[role]}-{message['id']}",

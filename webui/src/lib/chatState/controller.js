@@ -1,3 +1,4 @@
+import { reconcilePreviews } from './pendingMessages.js';
 import { t } from '../i18n.js';
 import { sshSetupError } from '../sshSetup.js';
 import { markWidgetStatesSent } from '../widgetStates.svelte.js';
@@ -385,7 +386,12 @@ export function createChatController({
         sessionGenerationKey(sessionState.key, expectedGenerationId),
         widgetStates,
       );
-      return await admitSend(sessionState, run, previousRunId);
+      return await admitSend(
+        sessionState,
+        run,
+        previousRunId,
+        options.pendingMessage,
+      );
     } catch (error) {
       return {
         kind: 'failed',
@@ -440,7 +446,15 @@ export function createChatController({
       if (!sessionState) {
         return { kind: 'failed', error: t('chat.sendError') };
       }
-      return { ...(await admitSend(sessionState, response)), sessionState };
+      return {
+        ...(await admitSend(
+          sessionState,
+          response,
+          undefined,
+          options.pendingMessage,
+        )),
+        sessionState,
+      };
     } catch (error) {
       return {
         kind: 'failed',
@@ -453,7 +467,7 @@ export function createChatController({
 
   // Apply an accepted message to its Session: a queued item joins the Queue,
   // a started Run attaches while the Session is displayed.
-  async function admitSend(sessionState, run, previousRunId = undefined) {
+  async function admitSend(sessionState, run, previousRunId, pendingMessage) {
     if (run?.accepted === true && !run.sse_url) {
       if (run.session_available !== false) {
         const moved = run.session_moved === true;
@@ -470,10 +484,15 @@ export function createChatController({
       await syncSessionQueue(sessionState);
       return { kind: 'queued' };
     }
-    return admitRun(sessionState, run, previousRunId);
+    return admitRun(sessionState, run, previousRunId, { pendingMessage });
   }
 
-  async function admitRun(sessionState, run, previousRunId, editMessageId) {
+  async function admitRun(
+    sessionState,
+    run,
+    previousRunId,
+    { editMessageId, pendingMessage },
+  ) {
     const outcome = { kind: 'started', runId: run.run_id ?? '' };
     // History may already have settled this Run and dropped its live events.
     // A delayed acknowledgement must not reopen it or trim the new History.
@@ -497,7 +516,11 @@ export function createChatController({
       truncateSessionForEdit(sessionState, editMessageId, run.run_id)
     )
       history.retireReads(sessionState);
-    startRun(sessionState, run);
+    const current = startRun(sessionState, run);
+    if (pendingMessage && current.status === 'running') {
+      current.pendingMessage = pendingMessage;
+      reconcilePreviews(sessionState);
+    }
     if (isDisplayedSession(sessionState.agentId, sessionState.sessionId)) {
       runStream.subscribeToRun(sessionState, run.sse_url, {
         afterSequence: 0,
@@ -586,7 +609,9 @@ export function createChatController({
         content,
       });
       if (!current()) return { kind: 'accepted', runId: run.run_id ?? '' };
-      return await admitRun(sessionState, run, previousRunId, messageId);
+      return await admitRun(sessionState, run, previousRunId, {
+        editMessageId: messageId,
+      });
     } catch (error) {
       if (current())
         sessionState.actionError = `${t('chat.editError')} ${errorMessage(error)}`;

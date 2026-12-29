@@ -172,11 +172,12 @@ class GoalRestarts:
 
     def _pause_restart_goal(self, address: SessionAddress, generation_id: str) -> bool:
         """Commit the pause and its History row in the same generation. Blocking."""
-        return self._service._sessions.mutate_metadata_with_note(
+        recorded = self._service._sessions.mutate_metadata_with_note(
             address,
             lambda metadata: _stage_pause(metadata, "restart"),
             expected_generation_id=generation_id,
         )
+        return recorded is not None
 
     def _restart_paused(self, address: SessionAddress) -> None:
         self._service._cancel_deferred(address)

@@ -77,6 +77,14 @@ export function createComposerSubmission(context) {
     failedDraft = {
       key: snapshot.draftKey,
       content: snapshot.content,
+      // The composer may already contain the user's next message. Keep
+      // the rejected text separately, without replacing that newer draft.
+      displaced: Boolean(
+        snapshot.preview &&
+        !snapshot.recalled &&
+        snapshot.content &&
+        getDraft(snapshot.draftKey) !== snapshot.content,
+      ),
       selectedFiles: snapshot.selectedFiles,
       attachments: snapshot.attachments.map((entry) => entry.source),
       captures: snapshot.captures,
@@ -146,7 +154,25 @@ export function createComposerSubmission(context) {
     }
     inFlight = true;
     pendingSnapshot = snapshot;
+    let accepted = false;
     try {
+      // Preview the same content before file lookup and admission. Native
+      // captures require approval and upload before they can be shown.
+      if (!snapshot.captures.length && context.onPreviewMessage) {
+        snapshot.outgoingContent = outgoingMessage(
+          snapshot,
+          snapshot.attachments,
+        );
+        snapshot.preview = context.onPreviewMessage(snapshot.outgoingContent);
+        // Clear only the visible input. Its saved draft and attachments
+        // remain available for refusal, retry, or a switch to another Session.
+        if (snapshot.preview && !snapshot.recalled) {
+          context.content = '';
+          context.inputOrigin = '';
+          picker.triggerContext = null;
+          context.resetInputHistory();
+        }
+      }
       // The native popup must still be visible to request approval. A user
       // can switch back to work while a file mention is being resolved.
       if (snapshot.captures.length) await captures.approve(snapshot.captures);
@@ -161,10 +187,24 @@ export function createComposerSubmission(context) {
         throw new Error(
           t('chat.fileMention.unconfirmed', { name: missing.path }),
         );
-      await finishSubmit(snapshot, fileMentions);
+      accepted = await finishSubmit(snapshot, fileMentions);
     } catch (error) {
       recordFailure(snapshot, error);
     } finally {
+      if (
+        !accepted &&
+        snapshot.preview &&
+        !snapshot.recalled &&
+        !destroyed &&
+        context.draftKey === snapshot.draftKey &&
+        !context.content &&
+        !context.recalled
+      ) {
+        context.refreshMovedDraft(snapshot.draftKey);
+        if (context.content === snapshot.content)
+          context.inputOrigin = snapshot.inputOrigin;
+      }
+      snapshot.preview?.finish();
       inFlight = false;
       pendingSnapshot = null;
       if (destroyed) {
@@ -174,11 +214,56 @@ export function createComposerSubmission(context) {
     }
   };
 
+  function outgoingMessage(snapshot, attachments) {
+    if (attachments.length === 0) {
+      return snapshot.content;
+    }
+    const contentBlocks = attachments
+      .filter((attachment) => attachment.attachment_id)
+      .flatMap((attachment) => {
+        if (media.hasMediaMediaType(attachment.media_type)) {
+          return [
+            {
+              type: 'media',
+              attachment_id: attachment.attachment_id,
+              filename: attachment.filename,
+              media_type: attachment.media_type,
+              ...(attachment.quick_chat
+                ? { quick_chat: attachment.quick_chat }
+                : {}),
+            },
+          ];
+        }
+
+        const fileBlock = {
+          type: 'file',
+          attachment_id: attachment.attachment_id,
+          filename: attachment.filename,
+          media_type: attachment.media_type,
+        };
+
+        return [fileBlock];
+      });
+
+    if (snapshot.trimmedContent) {
+      contentBlocks.unshift({
+        type: 'text',
+        text: snapshot.trimmedContent,
+      });
+    }
+
+    if (contentBlocks.length === 0) {
+      return false;
+    }
+    return contentBlocks;
+  }
+
   const finishSubmit = async (snapshot, fileMentions) => {
     const expectedFileRoot = snapshot.selectedFiles.find(
       (file) => file.root,
     )?.root;
     const sendOptionCandidates = {
+      ...(snapshot.preview ? { pendingMessage: snapshot.preview.item } : {}),
       ...(snapshot.uiContext ? { uiContext: snapshot.uiContext } : {}),
       ...(snapshot.inputOrigin ? { inputOrigin: snapshot.inputOrigin } : {}),
       ...(fileMentions.length > 0 ? { fileMentions } : {}),
@@ -195,49 +280,9 @@ export function createComposerSubmission(context) {
     const attachments = snapshot.captures.length
       ? [...snapshot.attachments, ...(await captures.upload(snapshot.captures))]
       : snapshot.attachments;
-    let outgoingContent;
-    if (attachments.length === 0) {
-      outgoingContent = snapshot.content;
-    } else {
-      const contentBlocks = attachments
-        .filter((attachment) => attachment.attachment_id)
-        .flatMap((attachment) => {
-          if (media.hasMediaMediaType(attachment.media_type)) {
-            return [
-              {
-                type: 'media',
-                attachment_id: attachment.attachment_id,
-                filename: attachment.filename,
-                media_type: attachment.media_type,
-                ...(attachment.quick_chat
-                  ? { quick_chat: attachment.quick_chat }
-                  : {}),
-              },
-            ];
-          }
-
-          const fileBlock = {
-            type: 'file',
-            attachment_id: attachment.attachment_id,
-            filename: attachment.filename,
-            media_type: attachment.media_type,
-          };
-
-          return [fileBlock];
-        });
-
-      if (snapshot.trimmedContent) {
-        contentBlocks.unshift({
-          type: 'text',
-          text: snapshot.trimmedContent,
-        });
-      }
-
-      if (contentBlocks.length === 0) {
-        return false;
-      }
-      outgoingContent = contentBlocks;
-    }
+    const outgoingContent =
+      snapshot.outgoingContent ?? outgoingMessage(snapshot, attachments);
+    if (!outgoingContent) return false;
 
     if (typeof snapshot.sendMessage !== 'function') {
       return false;
@@ -381,6 +426,13 @@ export function createComposerSubmission(context) {
     destroy() {
       destroyed = true;
       if (!pendingSnapshot) unsubscribeAgentRenames();
+    },
+    get displacedFailure() {
+      return failedDraft?.displaced &&
+        failedDraft.key === context.draftKey &&
+        failedDraft.content !== context.content
+        ? failedDraft
+        : null;
     },
     get error() {
       if (

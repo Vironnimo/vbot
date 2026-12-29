@@ -8,6 +8,7 @@
   import Banner from '../../ui/Banner.svelte';
   import Button from '../../ui/Button.svelte';
   import QueuedMessages from '../../QueuedMessages.svelte';
+  import { steering } from '$lib/chatState/pendingMessages.js';
   import ChatComposer from '../../ChatComposer.svelte';
   import ComposerGoal from '../ComposerGoal.svelte';
   import ComposerPlan from '../ComposerPlan.svelte';
@@ -275,7 +276,9 @@
         <QueuedMessages
           scopeKey={input.draftKey}
           {subscribeAgentRenames}
-          queuedMessages={session?.queue ?? []}
+          queuedMessages={session?.queue.filter(
+            (item) => !steering(session, item),
+          ) ?? []}
           onRemoveQueuedMessage={actions.handleRemoveQueuedMessage}
           onSteerQueuedMessage={actions.handleSteerQueuedMessage}
           canSteer={!input.ownedInputBlocked && session?.status === 'running'}
@@ -346,6 +349,7 @@
           sessionUsage={session?.sessionUsage}
           runUsage={session?.runUsage}
           {getUIContext}
+          onPreviewMessage={actions.previewMessage}
           onSendMessage={input.sendMessage}
           onCancelRun={actions.handleCancelRun}
           backgroundWorkRunning={activity.backgroundWorkRunning}

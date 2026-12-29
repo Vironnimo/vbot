@@ -6,6 +6,7 @@ import {
   SESSION_WORKING,
   agentSessionActivity,
 } from '../sessionActivity.js';
+import { retainDelivery } from './pendingMessages.js';
 import { withRawHistory } from './timelineItems.svelte.js';
 
 export const CHAT_STATUS_IDLE = 'idle';
@@ -312,6 +313,7 @@ export function ensureSessionState(state, agentId, sessionId) {
       // Complete server work projection, independent of the loaded History.
       workProjection: null,
       queue: [],
+      steeringRequests: [],
       queueSyncError: '',
       status: CHAT_STATUS_IDLE,
       error: null,
@@ -677,6 +679,10 @@ export function syncQueueFromServer(sessionState, serverItems) {
         )
         .map((item) => normalizeServerQueuedItem(item))
     : [];
+  for (const item of sessionState.queue) {
+    if (!normalizedItems.some((next) => next.id === item.id))
+      retainDelivery(sessionState, item);
+  }
   sessionState.queue = normalizedItems;
   return sessionState.queue;
 }

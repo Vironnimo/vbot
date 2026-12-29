@@ -104,7 +104,7 @@ def _emit_message_event(
     )
 
 
-def _emit_display_records(run: Run, messages: Sequence[ChatMessage]) -> None:
+def emit_display_records(run: Run, messages: Sequence[ChatMessage]) -> None:
     """Announce the goal changes, Sub-Agent messages and widget states notes record."""
     for message in messages:
         if message.role != "note":

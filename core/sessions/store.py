@@ -450,10 +450,15 @@ class SessionStore(_HistoryTransactions, _CatalogReads, _SearchReads):
         mutation: Callable[[JsonObject], ChatMessage | None],
         *,
         expected_generation_id: str,
-    ) -> bool:
+        active_run_id: str | None = None,
+    ) -> tuple[ChatMessage, str | None] | None:
         return self._execute_write(
             lambda connection: _store_mutations.mutate_metadata_with_note(
-                connection, address, mutation, expected_generation_id=expected_generation_id
+                connection,
+                address,
+                mutation,
+                expected_generation_id=expected_generation_id,
+                active_run_id=active_run_id,
             )
         )
 

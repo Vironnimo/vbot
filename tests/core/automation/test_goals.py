@@ -654,6 +654,54 @@ async def test_goal_commands_commit_one_row_with_the_original_generation(
     assert harness.changes == [(_ADDRESS, True)]
 
 
+async def test_clear_stays_between_outputs_live_and_in_run_history(harness: _Harness) -> None:
+    sessions = harness.sessions
+    sessions.mutate_metadata(
+        _ADDRESS, lambda meta: meta.update(goal={"objective": "Work", "status": "active"})
+    )
+    manager = ChatRunManager(persistence=sessions)
+    goals = GoalService(sessions=sessions, run_manager=manager, chat_loop=cast(Any, harness.loop))
+    session = sessions.get(_ADDRESS)
+
+    async def executor(run: Run) -> None:
+        writer = session.for_run(run.id)
+
+        async def answer(text: str) -> None:
+            message = ChatMessage.assistant(model="test/model", content=text)
+            await writer.append_async(message)
+            run.emit("assistant_output", {"message": message.to_dict()})
+
+        await answer("Before")
+        await goals.execute_command(
+            CommandExecutionContext(
+                agent_id="coder",
+                session_id=_ADDRESS.session_id,
+                project_id=None,
+                reply_surface=ReplySurface.webui(),
+                command_text="/goal clear",
+                expected_generation_id=session.generation_id,
+            ),
+            "clear",
+        )
+        await answer("After")
+        assert run.timeline is not None
+        block = next(row for row in run.timeline.snapshot() if row["type"] == "assistant_run")
+        assert [child.get("event", child.get("content")) for child in block["items"]] == [
+            "Before",
+            "cleared",
+            "After",
+        ]
+
+    run = await manager.start(_ADDRESS, executor)
+    await run.wait()
+    saved = await session.load_run_messages_async(run.id)
+    assert [
+        row.goal_event.event if row.goal_event else row.content
+        for row in saved
+        if row.role in {"note", "assistant"}
+    ] == ["Before", "cleared", "After"]
+
+
 async def test_goal_commands_pause_resume_and_clear(harness: _Harness) -> None:
     harness.loop.turns = [_marks(harness.goals, "blocked")]
     await harness.command("Write the migration")
