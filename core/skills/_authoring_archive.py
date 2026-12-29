@@ -15,6 +15,7 @@ from core.skills._authoring_documents import (
     _declared_name,
     _occupied_skill_name,
     _reject_redirect,
+    _scanned_folder,
     _validate_skill_name,
 )
 from core.skills._authoring_history import _check_writer
@@ -483,8 +484,11 @@ class _SkillHolders:
             _LOGGER.warning("Skill merge holders could not be checked: %s", error)
             return
         for skill in SkillRegistry.load(root).list_all():
-            folder = skill.path.parent
-            if folder.parent == root and (identity := lineages.get(folder.name)) is not None:
+            folder = _scanned_folder(root, skill)
+            if (
+                skill.path == folder / SKILL_FILENAME
+                and (identity := lineages.get(folder.name)) is not None
+            ):
                 self._live[identity] = skill.name
 
     def resolve(self, entry: ArchivedSkill) -> ArchivedSkill:

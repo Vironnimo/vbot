@@ -20,8 +20,9 @@ from core.skills._history import (
     existing_package,
     file_state,
 )
-from core.skills._metadata import _parse_skill_metadata
+from core.skills._metadata import SkillMetadata, _parse_skill_metadata
 from core.skills._packages import excluded, is_redirect
+from core.skills._scanning import SkillDiagnostic
 from core.skills.requirements import REQUIREMENTS_METADATA_KEY
 from core.skills.skill_validator import (
     FRONT_MATTER_DELIMITER,
@@ -70,6 +71,11 @@ def _publication_fingerprint(package: Path) -> _PublicationFingerprint:
 
     visit(package)
     return result
+
+
+def _scanned_folder(root: Path, item: SkillMetadata | SkillDiagnostic) -> Path:
+    """Keep distinct packages distinct even when their documents resolve to one path."""
+    return root / item.package_ref.name if item.package_ref is not None else item.path.parent
 
 
 def _declared_name(package: Path) -> str:

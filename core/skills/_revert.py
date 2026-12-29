@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
-from core.skills._authoring_documents import _archived_name, _projected_name
+from core.skills._authoring_documents import _archived_name, _projected_name, _scanned_folder
 from core.skills._history import (
     FileState,
     SkillHistory,
@@ -371,7 +371,7 @@ def _simulate(root: Path, archive_root: Path, steps: list[_Step]) -> None:
     # leaves the other declaration active. Invalid packages retain their folder
     # name here, which is already an occupied restoration destination.
     package_names = {
-        diagnostic.path.parent: diagnostic.name
+        _scanned_folder(root, diagnostic): diagnostic.name
         for diagnostic in SkillRegistry.load(root).diagnostics()
     }
     archived: dict[str, bool] = {}
@@ -703,7 +703,7 @@ def _apply_step(root: Path, archive_root: Path, step: RevertStep) -> None:
                     # planning. Preserve pre-existing duplicates on body edits.
                     declared = _projected_name(source, text)
                     owners = {
-                        item.path.parent
+                        _scanned_folder(root, item)
                         for item in SkillRegistry.load(root).diagnostics()
                         if item.name == declared
                     }
