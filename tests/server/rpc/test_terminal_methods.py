@@ -147,7 +147,7 @@ class FakeTerminalManager:
         self.kills.append(terminal_id)
         return {"terminal_id": terminal_id, "state": "exited"}
 
-    def forget_for_operator(self, terminal_id: str) -> dict[str, Any]:
+    async def forget_for_operator(self, terminal_id: str) -> dict[str, Any]:
         self.forgotten.append(terminal_id)
         return {"terminal_id": terminal_id, "state": "exited"}
 
@@ -185,7 +185,7 @@ async def test_terminal_operator_handlers_project_list_input_and_kill() -> None:
     assert await _terminal_kill(state, {"terminal_id": "term-1"}) == {
         "terminal": {"terminal_id": "term-1", "state": "exited"}
     }
-    assert _terminal_forget(state, {"terminal_id": "term-1"}) == {
+    assert await _terminal_forget(state, {"terminal_id": "term-1"}) == {
         "terminal": {"terminal_id": "term-1", "state": "exited"}
     }
     assert manager.inputs == [("term-1", "status\r")]

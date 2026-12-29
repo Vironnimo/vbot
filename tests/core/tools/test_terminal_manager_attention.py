@@ -1190,7 +1190,7 @@ async def test_terminal_failure_keeps_the_program_until_it_ends_then_delivers_it
     assert running.state not in {"exited", "error"}
     assert running.finished_at is None
     with pytest.raises(ValueError, match="must be stopped"):
-        manager.forget_for_operator(terminal_id)
+        await manager.forget_for_operator(terminal_id)
     assert running.attention is None or running.attention.kind == "idle"
 
     adapter.finish(0)

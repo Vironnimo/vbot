@@ -278,6 +278,23 @@ class TerminalCatalog:
             raise TerminalNotFoundError(f"Terminal group not found: {group_id}")
         return group
 
+    async def forgotten(self, *terminal_ids: str) -> None:
+        """Remove forgotten ids from every view, persisting one snapshot per sweep."""
+        removed = set(terminal_ids)
+        durable = False
+        # Attachments and scope transfers can change a Terminal's home view
+        # while an earlier view still remembers its position.
+        for group_id in (*self._orders, *self._operator_store.groups):
+            order = self._order(group_id)
+            if removed.isdisjoint(order):
+                continue
+            order[:] = [member for member in order if member not in removed]
+            if group_id in self._operator_store.groups:
+                durable = True
+            elif not order:
+                del self._orders[group_id]
+        await self.publish_change(*terminal_ids, persist=durable)
+
     def forget_session_views(self) -> None:
         """Drop remembered conversation titles after a Session title changed.
 

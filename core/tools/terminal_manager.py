@@ -655,14 +655,14 @@ class TerminalManager:
         await session.terminate(suppress_attention=True)
         return self._catalog.summary(session.info())
 
-    def forget_for_operator(self, terminal_id: str) -> dict[str, Any]:
+    async def forget_for_operator(self, terminal_id: str) -> dict[str, Any]:
         """Remove one finished Terminal Session from the retained operator catalog."""
         session = self._get(terminal_id)
         info = session.info()
         if not info.finished or info.finished_at is None:
             raise ValueError("A running Terminal Session must be stopped before removal")
         summary = self._catalog.summary(info)
-        self._lifecycle.forget(session)
+        await self._lifecycle.forget(session)
         return summary
 
     # Agent access (attachment required)
