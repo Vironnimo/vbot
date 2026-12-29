@@ -18,6 +18,7 @@ import httpx
 
 from core.model_tasks.speech_audio import (
     MAX_SPEECH_BYTES,
+    PCM_FORMATS,
     WAV_MEDIA_TYPES,
     decode_speech_audio,
     pcm_to_wav,
@@ -589,9 +590,10 @@ class ProviderSpeechClient(ProviderTaskClient):
                 )
             media_type = _speech_content_type(response, response_format)
             result_format = response_format
-            if media_type.split(";", 1)[0].strip().lower() == "audio/pcm":
+            audio_format = synthesis_format_from_media_type(media_type)
+            if audio_format in PCM_FORMATS:
                 rate, channels = _pcm_format(media_type, self._provider.id)
-                audio = pcm_to_wav(audio, rate, channels)
+                audio = pcm_to_wav(audio, rate, channels, big_endian=audio_format == "l16")
                 media_type, result_format = "audio/wav", "wav"
             return SpeechSynthesisResult(
                 audio=audio,
@@ -605,7 +607,9 @@ class ProviderSpeechClient(ProviderTaskClient):
             content_type = _speech_content_type(response, response_format)
             audio_format = synthesis_format_from_media_type(content_type) or response_format
             rate, channels = (
-                _pcm_format(content_type, self._provider.id) if audio_format == "pcm" else (None, 1)
+                _pcm_format(content_type, self._provider.id)
+                if audio_format in PCM_FORMATS
+                else (None, 1)
             )
             audio = await decode_speech_audio(
                 response.aiter_bytes(),
@@ -661,13 +665,14 @@ def _speech_content_type(response: httpx.Response, response_format: str) -> str:
 
 def _pcm_format(content_type: str, provider_id: str) -> tuple[int, int]:
     """PCM has no header: use response metadata, or OpenAI's documented format."""
+    openai_pcm = provider_id == "openai" and synthesis_format_from_media_type(content_type) == "pcm"
     parameters = {}
     for part in content_type.split(";")[1:]:
         key, separator, value = part.partition("=")
         if separator:
             parameters[key.strip().lower()] = value.strip().strip('"')
     try:
-        rate = int(parameters.get("rate", "24000" if provider_id == "openai" else ""))
+        rate = int(parameters.get("rate", "24000" if openai_pcm else ""))
         channels = int(parameters.get("channels", "1"))
     except ValueError as error:
         raise ValueError(

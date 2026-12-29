@@ -21,6 +21,7 @@ from core.utils.workers import OwnerWorkerPools, settle_before_cancelling
 
 MAX_SPEECH_BYTES = 64 * 1024 * 1024
 WAV_MEDIA_TYPES = frozenset({"audio/wav", "audio/x-wav", "audio/wave"})
+PCM_FORMATS = {"pcm": "s16le", "l16": "s16be"}
 _SYNTHESIS_FORMATS = {
     **dict.fromkeys(WAV_MEDIA_TYPES, "wav"),
     "audio/mpeg": "mp3",
@@ -30,6 +31,7 @@ _SYNTHESIS_FORMATS = {
     "audio/aac": "aac",
     "audio/flac": "flac",
     "audio/pcm": "pcm",
+    "audio/l16": "l16",
 }
 _PIPE_BYTES = 256 * 1024
 _DECODERS = OwnerWorkerPools[object](name="speech-decode", max_workers=1)
@@ -47,13 +49,23 @@ def _validate_pcm_format(sample_rate_hz: int | None, channels: int) -> None:
         raise ValueError("Speech PCM channel count is invalid")
 
 
-def pcm_to_wav(audio: bytes, sample_rate_hz: int, channels: int = 1) -> bytes:
-    """Wrap known signed PCM16 little-endian audio without changing its samples."""
+def _swap_pcm16(audio: bytes) -> bytes:
+    samples = array("h", audio)
+    samples.byteswap()
+    return samples.tobytes()
+
+
+def pcm_to_wav(
+    audio: bytes, sample_rate_hz: int, channels: int = 1, *, big_endian: bool = False
+) -> bytes:
+    """Wrap signed PCM16 audio in WAV without changing its sample values."""
     _validate_pcm_format(sample_rate_hz, channels)
     if not audio or len(audio) % (2 * channels):
         raise ValueError("Speech PCM contains incomplete samples")
     if len(audio) > MAX_SPEECH_BYTES:
         raise ValueError("Speech response exceeds the audio size limit")
+    if big_endian:
+        audio = _swap_pcm16(audio)
     output = io.BytesIO()
     with wave.open(output, "wb") as wav:
         wav.setparams((channels, 2, sample_rate_hz, 0, "NONE", "not compressed"))
@@ -162,11 +174,11 @@ def _decode(
     import av
 
     options = {"probesize": "4096", "analyzeduration": "0"}
-    if audio_format == "pcm":
+    if audio_format in PCM_FORMATS:
         _validate_pcm_format(pcm_sample_rate, pcm_channels)
         # FFmpeg's raw PCM demuxer ignores "channels" and defaults to mono.
         options.update(sample_rate=str(pcm_sample_rate), ch_layout=f"{pcm_channels}c")
-    format_name = {"pcm": "s16le", "opus": "ogg"}.get(audio_format, audio_format)
+    format_name = "ogg" if audio_format == "opus" else PCM_FORMATS.get(audio_format, audio_format)
     decoded_bytes = 0
 
     def emit(frame: Any) -> None:
@@ -175,9 +187,7 @@ def _decode(
         # padding, which is not part of the audio. s16 uses the host byte order.
         audio = bytes(memoryview(frame.planes[0])[: frame.samples * 2])
         if sys.byteorder != "little":
-            samples = array("h", audio)
-            samples.byteswap()
-            audio = samples.tobytes()
+            audio = _swap_pcm16(audio)
         decoded_bytes += len(audio)
         if decoded_bytes > MAX_SPEECH_BYTES:
             raise ValueError("Decoded speech exceeds the audio size limit")
@@ -207,7 +217,7 @@ async def decode_speech_audio(
     pcm_channels: int = 1,
 ) -> bytes:
     """Deliver decoded PCM as input arrives and retain the original artifact bytes."""
-    if audio_format == "pcm":
+    if audio_format in PCM_FORMATS:
         _validate_pcm_format(pcm_sample_rate, pcm_channels)
     pipe = _AudioPipe()
     callback = ThreadAudioCallback(on_audio)
@@ -221,7 +231,7 @@ async def decode_speech_audio(
                     raise ValueError("Speech response exceeds the audio size limit")
                 original.extend(chunk)
                 await pipe.write(chunk)
-            if audio_format == "pcm" and len(original) % (2 * pcm_channels):
+            if audio_format in PCM_FORMATS and len(original) % (2 * pcm_channels):
                 raise ValueError("Speech PCM contains incomplete samples")
             pipe.finish()
         finally:
