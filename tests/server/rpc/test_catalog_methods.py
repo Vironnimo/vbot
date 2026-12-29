@@ -411,6 +411,7 @@ async def test_built_in_commands_are_always_present_with_their_input_and_output(
         ("goal", "optional", "action"),
         ("handoff", "optional", "action"),
         ("help", "none", "transient"),
+        ("init", "optional", "action"),
         ("learn", "optional", "action"),
         ("model", "optional", "action"),
         ("new", "none", "action"),
