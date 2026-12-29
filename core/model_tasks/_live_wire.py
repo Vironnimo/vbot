@@ -293,8 +293,8 @@ class LiveWire(Protocol):
         """
         ...
 
-    def focus_changed(self) -> None:
-        """Fence outstanding relay events from the previously selected Session."""
+    async def focus_changed(self) -> None:
+        """Fence old relay events in order with commands already being sent."""
         ...
 
     async def announce(self, text: str) -> None:

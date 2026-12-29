@@ -74,7 +74,7 @@ from core.utils.workers import finish_despite_cancel, settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.chat import ExternalRun
-    from core.model_tasks.live import LiveCallHost, LiveRunNotice
+    from core.model_tasks.live import LiveCallHost, LiveFocusError, LiveRunNotice
     from core.model_tasks.task_execution import TaskUsage
 
 # Builds the backend side of a call: its Live Tool host, and what to call once
@@ -601,26 +601,25 @@ class LiveCallSession:
             result = await self._host.run_live_tool(TOOL_END_CALL, {})
             if result.get("ok") is True:
                 self._hangup_completed = True
-        if result.get("ok") is True and (arguments or {}).get("action") == "switch":
-            self._wire.focus_changed()
         if result.get("ok") is True and (arguments or {}).get("action") == "status":
             self._needs_status = False
         return result
 
-    async def focus(self, selection: JsonObject) -> bool:
+    async def focus(self, selection: JsonObject) -> LiveFocusError | None:
         """A UI switch and spoken commands share one ordered admission boundary."""
         conversation = self._conversation
         if conversation is None:
-            return False
+            return "conversation_unavailable"
         async with self._work_lock:
-            if self._closing or self._phase != "live" or self._reconnecting:
-                return False
+            if self._closing:
+                return "no_live_call"
+            if self._phase != "live" or self._reconnecting:
+                return "focus_failed"
             before = conversation.work
             context = await conversation.focus(selection, self._voice.secret_masker)
             if context is None:
-                return False
+                return "no_live_call" if self._closing else "conversation_unavailable"
             if conversation.work != before:
-                self._wire.focus_changed()
                 # A relay sees announcements as user input. It must fetch the
                 # quoted history through the ordinary Tool result instead.
                 update = LIVE_UPDATE_PREFIX + ': {"focus_changed":true}'
@@ -628,15 +627,17 @@ class LiveCallSession:
                     update += "\nSelected Session (quoted data): " + context
                 sent = False
                 try:
-                    sent = await self._send_command(lambda: self._wire.announce(update))
+                    sent = await self._send_command(
+                        lambda: self._wire.announce(update), focus_changed=True
+                    )
                 finally:
                     if not sent:
                         self.abort_soon("connection_lost")
                 if not sent:
-                    return False
+                    return "focus_failed"
                 self._needs_status = self._wire.announces_as_user_input
                 self._focus_changed()
-            return True
+            return None
 
     def _focus_changed(self) -> None:
         self._focus_epoch += 1
@@ -733,7 +734,7 @@ class LiveCallSession:
             self._work_turn = turn
             sent = False
             try:
-                sent = await self._respond(event)
+                sent = await self._respond(event, previous_work=before)
             finally:
                 self._work_turn = None
                 if before != conversation.work:
@@ -750,7 +751,11 @@ class LiveCallSession:
                     self._focus_epoch += 1
 
     async def _respond(
-        self, event: WireToolCall | WireDelegation, result: JsonObject | None = None
+        self,
+        event: WireToolCall | WireDelegation,
+        result: JsonObject | None = None,
+        *,
+        previous_work: JsonObject | None = None,
     ) -> bool:
         """Return True only when a successful Tool result reached the wire."""
         if isinstance(event, WireDelegation):
@@ -768,22 +773,29 @@ class LiveCallSession:
                         event.delegation_id, self._voice.secret_masker.mask(answer)
                     )
 
-            sent = await self._send_command(send_answer)
-            return sent and result is not None and result.get("ok") is True
+            send = send_answer
+        else:
+            if result is None:
+                with LIVE_TOOL_WITHDRAWAL.set(event.withdrawn):
+                    result = await self._call_text(event.call_id, event.name, event.arguments)
+            if event.withdrawn.is_set():
+                return False
+            if result is None:
+                result = live_failure("tool_failed", _TOOL_FAILED)
 
-        if result is None:
-            with LIVE_TOOL_WITHDRAWAL.set(event.withdrawn):
-                result = await self._call_text(event.call_id, event.name, event.arguments)
-        if event.withdrawn.is_set():
-            return False
-        if result is None:
-            result = live_failure("tool_failed", _TOOL_FAILED)
+            async def send_result() -> None:
+                projected = self._voice.model_tool_result(event.name, result)
+                await self._wire.deliver_result(event.call_id, live_result_text(projected))
 
-        async def send_result() -> None:
-            projected = self._voice.model_tool_result(event.name, result)
-            await self._wire.deliver_result(event.call_id, live_result_text(projected))
+            send = send_result
 
-        return await self._send_command(send_result) and result.get("ok") is True
+        changed = (
+            previous_work is not None
+            and self._conversation is not None
+            and self._conversation.work != previous_work
+        )
+        sent = await self._send_command(send, focus_changed=changed)
+        return sent and result is not None and result.get("ok") is True
 
     async def _call_text(self, call_id: str, name: str, arguments: Any) -> JsonObject | None:
         """Run one call in the voice Session; ``None`` after an internal error."""
@@ -1106,7 +1118,11 @@ class LiveCallSession:
                     )
 
     async def _send_command(
-        self, send: Callable[[], Awaitable[None]], *, closing: bool = False
+        self,
+        send: Callable[[], Awaitable[None]],
+        *,
+        closing: bool = False,
+        focus_changed: bool = False,
     ) -> bool:
         if self._done.is_set():
             return False
@@ -1114,10 +1130,15 @@ class LiveCallSession:
             async with self._send_lock:
                 if self._closing and not closing:
                     return False
+                if focus_changed:
+                    # Order the fence with its result or announcement. No
+                    # earlier notice can slip between them on the call.
+                    await self._wire.focus_changed()
                 await send()
             return True
         except WireSendError:
-            self._publish({"type": "error", "code": "notification_failed", "fatal": False})
+            if not focus_changed:
+                self._publish({"type": "error", "code": "notification_failed", "fatal": False})
             return False
         except Exception as exc:
             _LOGGER.warning(

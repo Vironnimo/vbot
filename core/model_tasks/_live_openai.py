@@ -479,8 +479,8 @@ class OpenAILiveWire:
         """WebRTC playback is managed by the Provider."""
         return []
 
-    def focus_changed(self) -> None:
-        """Fence outstanding relay events from the previously selected Session."""
+    async def focus_changed(self) -> None:
+        """WebRTC has no buffered relay events to retire."""
 
     async def announce(self, text: str) -> None:
         if self._dialect == DIALECT_CODEX:
