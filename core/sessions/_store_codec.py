@@ -536,6 +536,11 @@ def link_tool_result(
         )
     call_key = int(rows[0]["call_key"])
     timing, timing_extra, _present = _timing_fields(message.timing)
+    error_code = (
+        replace_lone_surrogates(facts.error_code)
+        if facts is not None and facts.error_code is not None
+        else None
+    )
     connection.execute(
         "UPDATE tool_calls SET result_entry_key = ?, status = ?, result_ok = ?, error_code = ?, "
         "error_retryable = ?, error_attempts = ?, started_at = ?, completed_at = ?, "
@@ -544,7 +549,7 @@ def link_tool_result(
             entry_key,
             "completed" if facts is None else facts.status,
             None if facts is None or facts.ok is None else int(facts.ok),
-            None if facts is None else facts.error_code,
+            error_code,
             None if facts is None or facts.error_retryable is None else int(facts.error_retryable),
             None if facts is None else facts.error_attempts,
             _store_values._optional_timestamp(timing.get("started_at"), "Tool timing"),
@@ -575,7 +580,7 @@ def link_tool_result(
         started_at=_store_values._optional_timestamp(timing.get("started_at"), "Tool timing"),
         status="completed" if facts is None else facts.status,
         result_ok=None if facts is None else facts.ok,
-        error_code=None if facts is None else facts.error_code,
+        error_code=error_code,
         duration_ms=timing.get("duration_ms"),
         invocation_key=None if facts is None else facts.invocation_key,
         content=message.content if isinstance(message.content, str) else None,
