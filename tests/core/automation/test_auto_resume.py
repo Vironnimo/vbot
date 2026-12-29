@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -374,20 +376,14 @@ class _FakeChatLoop:
         )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("notifications_closed", [False, True])
-async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_saved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notifications_closed: bool
-) -> None:
+@asynccontextmanager
+async def _terminal_recovery(
+    tmp_path: Path,
+    *addresses: SessionAddress,
+) -> AsyncIterator[tuple[ChatSessionManager, ChatRunManager, _FakeChatLoop, AutoResumeCoordinator]]:
     sessions = _make_sessions(tmp_path)
     manager = ChatRunManager(persistence=sessions)
-    started: list[Run] = []
-    manager.add_run_started_callback(started.append)
     chat = _FakeChatLoop(manager)
-    chat.fail_before_input = True
-    if notifications_closed:
-        # Late cancellation cleanup can keep a Run running after notification closed.
-        monkeypatch.setattr(Run, "add_completion_observer", lambda _run, _observer: False)
     triggers = TriggerService(chat, manager, None, sessions=sessions)  # type: ignore[arg-type]
     coordinator = AutoResumeCoordinator(
         sessions=sessions,
@@ -395,11 +391,8 @@ async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_s
         trigger_service=triggers,
         startup_id="restart",
     )
-    original = SessionAddress(None, "main", "original")
-    moved = SessionAddress(None, "other", "moved")
-    failing = SessionAddress(None, "main", "failing")
     try:
-        for address in (original, failing):
+        for address in addresses:
             _admit_and_finish(sessions, address, run_id=f"run_{address.session_id}")
             sessions.open_terminal_put(
                 address,
@@ -409,6 +402,42 @@ async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_s
                 computer_id="server",
                 started_at=_ts(-5),
             )
+        yield sessions, manager, chat, coordinator
+    finally:
+        await coordinator.aclose()
+        await triggers.aclose()
+        await manager.aclose()
+        sessions.close()
+
+
+def _terminal_notes(sessions: ChatSessionManager, address: SessionAddress) -> list[str]:
+    return [
+        str(m.content)
+        for m in sessions.get(address).load_active()
+        if m.role == "note" and "term_" in str(m.content)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("notifications_closed", [False, True])
+async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notifications_closed: bool
+) -> None:
+    original = SessionAddress(None, "main", "original")
+    moved = SessionAddress(None, "other", "moved")
+    failing = SessionAddress(None, "main", "failing")
+    async with _terminal_recovery(tmp_path, original, failing) as (
+        sessions,
+        manager,
+        chat,
+        coordinator,
+    ):
+        started: list[Run] = []
+        manager.add_run_started_callback(started.append)
+        chat.fail_before_input = True
+        if notifications_closed:
+            # Late cancellation cleanup can keep a Run running after notification closed.
+            monkeypatch.setattr(Run, "add_completion_observer", lambda _run, _observer: False)
         coordinator.prepare(enabled=True)
         await sessions.move(original, moved)
         _create_session(sessions, original)
@@ -418,13 +447,8 @@ async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_s
         await started[0].wait_settled()
         assert not sessions.get(original).load_active()
         for address, terminal in ((moved, "term_original"), (failing, "term_failing")):
-            notes = [m for m in sessions.get(address).load_active() if m.role == "note"]
-            assert sum(terminal in (m.content or "") for m in notes) == 1
-    finally:
-        await coordinator.aclose()
-        await triggers.aclose()
-        await manager.aclose()
-        sessions.close()
+            [note] = _terminal_notes(sessions, address)
+            assert terminal in note
 
 
 @pytest.mark.asyncio
@@ -432,29 +456,10 @@ async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_s
 async def test_shutdown_preserves_only_unassigned_terminal_notices(
     tmp_path: Path, stop_at: str
 ) -> None:
-    sessions = _make_sessions(tmp_path)
-    manager = ChatRunManager(persistence=sessions)
-    started: asyncio.Future[Run] = asyncio.get_running_loop().create_future()
-    manager.add_run_started_callback(started.set_result)
-    chat = _FakeChatLoop(manager)
-    triggers = TriggerService(chat, manager, None, sessions=sessions)  # type: ignore[arg-type]
-    coordinator = AutoResumeCoordinator(
-        sessions=sessions,
-        chat_loop=chat,  # type: ignore[arg-type]
-        trigger_service=triggers,
-        startup_id="restart",
-    )
     address = SessionAddress(None, "main", "stopped")
-    try:
-        _admit_and_finish(sessions, address, run_id="run_stopped")
-        sessions.open_terminal_put(
-            address,
-            terminal_id="term_stopped",
-            call_name="shell",
-            program="pwsh",
-            computer_id="server",
-            started_at=_ts(-5),
-        )
+    async with _terminal_recovery(tmp_path, address) as (sessions, manager, chat, coordinator):
+        started: asyncio.Future[Run] = asyncio.get_running_loop().create_future()
+        manager.add_run_started_callback(started.set_result)
         coordinator.prepare(enabled=True)
         if stop_at == "prepared":
             coordinator.stop()
@@ -467,17 +472,39 @@ async def test_shutdown_preserves_only_unassigned_terminal_notices(
         if stop_at == "admitting":
             await started.result().wait()
             assert "term_stopped" in chat.calls[0]["content"]
+            assert not _terminal_notes(sessions, address)
         else:
             assert not chat.calls
-        notes = [m for m in sessions.get(address).load_active() if m.role == "note"]
-        assert sum("term_stopped" in (m.content or "") for m in notes) == int(
-            stop_at != "admitting"
-        )
-    finally:
+            [note] = _terminal_notes(sessions, address)
+            assert "term_stopped" in note
+
+
+@pytest.mark.asyncio
+async def test_terminal_notice_worker_failure_does_not_block_another_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = (SessionAddress(None, "main", name) for name in ("first", "second"))
+    async with _terminal_recovery(tmp_path, first, second) as (sessions, _, _, coordinator):
+        coordinator.prepare(enabled=False)
+        dispatch = sessions.run_async
+        unavailable = True
+
+        async def fail_once(*args: Any, **kwargs: Any) -> Any:
+            nonlocal unavailable
+            if unavailable:
+                unavailable = False
+                raise RuntimeError("worker unavailable")
+            return await dispatch(*args, **kwargs)
+
+        monkeypatch.setattr(sessions, "run_async", fail_once)
+        coordinator.activate()
+        await coordinator.wait_until_idle()
+        assert not _terminal_notes(sessions, first)
+        assert _terminal_notes(sessions, second)
         await coordinator.aclose()
-        await triggers.aclose()
-        await manager.aclose()
-        sessions.close()
+        for address in (first, second):
+            [note] = _terminal_notes(sessions, address)
+            assert f"term_{address.session_id}" in note
 
 
 @pytest.mark.asyncio

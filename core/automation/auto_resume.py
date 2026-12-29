@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Coroutine
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -371,9 +371,9 @@ class AutoResumeCoordinator:
     def stop(self) -> None:
         self._stop_tasks()
         # Synchronous startup can end after prepare() but before activation.
-        for address in self._unassigned_terminal_notices:
-            self._write_closed_terminals_note(address)
-        self._unassigned_terminal_notices.clear()
+        for address in tuple(self._unassigned_terminal_notices):
+            with self._terminal_notice_delivery(address):
+                self._write_closed_terminals_note(address)
 
     async def aclose(self) -> None:
         self._stop_tasks()
@@ -478,7 +478,24 @@ class AutoResumeCoordinator:
         return cron.startup.system_continuation_addresses()
 
     async def _persist_closed_terminals_note(self, address: SessionAddress) -> None:
-        await self._sessions.run_async(self._write_closed_terminals_note, address)
+        with self._terminal_notice_delivery(address):
+            await self._sessions.run_async(self._write_closed_terminals_note, address)
+
+    @contextmanager
+    def _terminal_notice_delivery(self, address: SessionAddress) -> Iterator[None]:
+        # Isolate both dispatch and write failures from the next Session.
+        try:
+            yield
+        except SessionNotFoundError:
+            pass
+        except Exception:
+            _LOGGER.warning(
+                "Could not record closed terminals notice (agent=%s session=%s)",
+                address.agent_id,
+                address.session_id,
+                exc_info=True,
+            )
+            return
         self._unassigned_terminal_notices.discard(address)
 
     def _write_closed_terminals_note(self, address: SessionAddress) -> None:
@@ -488,26 +505,16 @@ class AutoResumeCoordinator:
         delivery_id = f"restart-terminals:{self._startup_id}"
 
         try:
-            try:
-                self._sessions.append_notes_once(
-                    address, delivery_id, [body], generation_id=generation_id
-                )
-            except SessionNotFoundError:
-                # Only the notice follows a moved Session, never the Run.
-                moved = self._sessions.generation_address(generation_id)
-                if moved is not None and moved != address:
-                    self._sessions.append_notes_once(
-                        moved, delivery_id, [body], generation_id=generation_id
-                    )
-        except SessionNotFoundError:
-            return
-        except Exception:
-            _LOGGER.warning(
-                "Could not record closed terminals notice (agent=%s session=%s)",
-                address.agent_id,
-                address.session_id,
-                exc_info=True,
+            self._sessions.append_notes_once(
+                address, delivery_id, [body], generation_id=generation_id
             )
+        except SessionNotFoundError:
+            # Only the notice follows a moved Session, never the Run.
+            moved = self._sessions.generation_address(generation_id)
+            if moved is not None and moved != address:
+                self._sessions.append_notes_once(
+                    moved, delivery_id, [body], generation_id=generation_id
+                )
 
     async def _resume_candidate(
         self, candidate: AutoResumeCandidate, plan: AutoResumePlan, admitted: set[SessionAddress]
