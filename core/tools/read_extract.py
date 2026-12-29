@@ -429,15 +429,16 @@ def _notebook_text(value: object) -> str:
 
 
 def _notebook_error(output: dict[str, object]) -> str:
+    def plain(text: str) -> str:
+        # Jupyter can color both the traceback and the saved error fields.
+        return re.sub(r"\x1b\[[0-9;:]*m", "", text).rstrip("\r\n")
+
     parts = (_notebook_text(output.get(key)) for key in ("ename", "evalue"))
-    summary = ": ".join(part for part in parts if part).rstrip("\r\n")
+    summary = plain(": ".join(part for part in parts if part))
     # Unlike a stream's text fragments, traceback entries are distinct lines.
     trace = output.get("traceback")
     if isinstance(trace, list):
-        text = "\n".join(line for line in trace if isinstance(line, str))
-        # Jupyter often colors the exception name. Keep the rendered line
-        # searchable as one phrase, without appending a second plain copy.
-        text = re.sub(r"\x1b\[[0-9;:]*m", "", text).rstrip("\r\n")
+        text = plain("\n".join(line for line in trace if isinstance(line, str)))
         if text.strip():
             if not summary or text == summary or text.endswith("\n" + summary):
                 return text
@@ -516,15 +517,25 @@ def _extract_ipynb(data: bytes) -> ExtractedDocument:
 
 def _zip_member(archive: ZipFile, member: str, budget: _ExtractionBudget) -> bytes | None:
     """Read one archive member without exceeding the document's expansion budget."""
-    from zipfile import BadZipFile
+    from zipfile import ZIP_LZMA, ZIP_ZSTANDARD, BadZipFile
 
     try:
         info = archive.getinfo(member)
     except KeyError:
         return None
     budget.consume(info.file_size)
+    codec_error: type[Exception] = zlib.error
     try:
         with archive.open(info) as handle:
+            # zipfile first checks whether this build has the optional decoder.
+            if info.compress_type == ZIP_LZMA:
+                import lzma
+
+                codec_error = lzma.LZMAError
+            elif info.compress_type == ZIP_ZSTANDARD:
+                from compression import zstd
+
+                codec_error = zstd.ZstdError
             content = handle.read(info.file_size + 1)
     except RuntimeError as error:
         # zipfile raises RuntimeError for password protection and its subclass
@@ -534,7 +545,7 @@ def _zip_member(archive: ZipFile, member: str, budget: _ExtractionBudget) -> byt
         raise DocumentOpenError(
             f"cannot read {member}: {error}", cause="it uses an unsupported ZIP feature"
         ) from error
-    except (BadZipFile, OSError, UnicodeDecodeError, zlib.error) as error:
+    except (BadZipFile, OSError, UnicodeDecodeError, codec_error) as error:
         raise ExtractionError(
             f"cannot read {member}: {error}", cause="a compressed part of it is corrupt"
         ) from error

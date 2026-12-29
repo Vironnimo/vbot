@@ -6,7 +6,7 @@ import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
-from bs4 import BeautifulSoup, Comment, Tag
+from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
 from core.utils.html_markdown import ListSoup, StructuredMarkdown
 
@@ -278,20 +278,21 @@ def _select_math_content(soup: BeautifulSoup) -> None:
     for node in reversed(soup.find_all("semantics")):
         if node.find_parent("math") is None:
             continue
-        # Loose markup and an already simplified nested expression can both
-        # put text directly before the alternate encodings.
-        primary = next(
-            (child for child in node.children if isinstance(child, Tag) or str(child).strip()),
-            None,
-        )
-        if primary is None:
+        annotations = node.find_all(["annotation", "annotation-xml"], recursive=False)
+        if not annotations:
             continue
-        if not isinstance(primary, Tag) or (
-            primary.name not in {"annotation", "annotation-xml"} and primary.get_text(strip=True)
-        ):
-            node.replace_with(primary.extract())
+        # The expression can span several text and element nodes. Remove only
+        # the suffix starting at the first alternate encoding.
+        while node.contents:
+            if node.contents[-1].extract() is annotations[0]:
+                break
+        if node.get_text(strip=True):
+            # Indentation around the expression is not part of the sentence.
+            for edge in (0, -1):
+                while isinstance(item := node.contents[edge], NavigableString) and not item.strip():
+                    item.extract()
             continue
-        for child in node.find_all(["annotation", "annotation-xml"], recursive=False):
+        for child in annotations:
             if text := child.get_text().strip():
                 node.replace_with(f"[Math annotation: {text}]")
                 break

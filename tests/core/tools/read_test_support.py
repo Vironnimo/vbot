@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from typing import Any
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_LZMA, ZipFile
 
 from core.attachments import AttachmentTooLargeError
 from core.model_tasks import SpeechTranscriptionResult
@@ -193,14 +193,16 @@ def docx_bytes(
     return buffer.getvalue()
 
 
-def unreadable_docx(*, encrypted: bool) -> bytes:
-    """A ZIP member with an encryption flag or an unknown compression method."""
+def unreadable_docx(*, encrypted: bool = False, compression: int = 99) -> bytes:
+    """A ZIP member flagged as encrypted or with an unusable compression method."""
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
-        archive.writestr("word/document.xml", "<document/>")
+        # A version and five-byte properties length, followed by invalid LZMA properties.
+        body = b"\x09\x04\x05\x00" + b"\xff" * 13 if compression == ZIP_LZMA else b"<document/>"
+        archive.writestr("word/document.xml", body)
     data = bytearray(buffer.getvalue())
     # File flags and compression follow the version in both ZIP headers.
-    offset, value = (6, 1) if encrypted else (8, 99)
+    offset, value = (6, 1) if encrypted else (8, compression)
     data[offset] = data[data.index(b"PK\x01\x02") + offset + 2] = value
     return bytes(data)
 
@@ -272,8 +274,11 @@ def ipynb_bytes() -> bytes:
                     {
                         "output_type": "error",
                         "ename": "ValueError",
-                        "evalue": "ProbeSouth",
-                        "traceback": ["line 1", "\x1b[0;31mValueError\x1b[0m: ProbeSouth\n"],
+                        "evalue": "\x1b[31mProbeSouth\x1b[0m",
+                        "traceback": [
+                            "line 1",
+                            "\x1b[0;31mValueError\x1b[0m: \x1b[31mProbeSouth\x1b[0m\n",
+                        ],
                     },
                     {
                         "output_type": "error",
