@@ -12,7 +12,7 @@ from pathlib import Path
 from core.computers.ssh import SshError
 from core.tools import _programmatic_results as bridge
 from core.tools import _read_programmatic as program
-from core.tools._read_listing import _entry_name
+from core.tools._read_listing import _entry_name, _listing_name
 from core.tools._read_text import render_directory_listing
 from core.tools._refused_notes import listing_note
 from core.tools._ssh_files import SshFile
@@ -75,7 +75,7 @@ def _list_directory(
                 entries = []
                 available = bridge.MAX_RESPONSE_BYTES
                 for entry in scan:
-                    available -= len(entry.name.encode("utf-8")) + 1
+                    available -= len(_listing_name(entry.name).encode("utf-8")) + 1
                     if available < 0:
                         return bridge.result_too_large()
                     entries.append(entry)
@@ -102,6 +102,7 @@ def _list_directory(
         (_entry_name(entry) for entry in entries if entry.path not in kept),
         key=lambda name: (not name.endswith("/"), name.casefold()),
     )
+    hidden = [_listing_name(name) for name in hidden]
     try:
         if context.programmatic:
             return tool_success(program.directory_data(readable, arguments, label, hidden))
