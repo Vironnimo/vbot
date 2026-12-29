@@ -10,6 +10,10 @@ from core.providers.account_catalogs import account_model_routes
 class ModelConfigurationError(ValueError):
     """A Model reference cannot run with this instance's configured routes."""
 
+    def __init__(self, message: str, *, unusable_model: str | None = None) -> None:
+        super().__init__(message)
+        self.unusable_model = unusable_model
+
 
 class ConnectionRestrictedModel(Protocol):
     """The catalog-model slice the checker reads: the per-model connection rule.
@@ -138,7 +142,8 @@ class ModelConfigurationChecker:
     def _unusable_error(model: str) -> ModelConfigurationError:
         return ModelConfigurationError(
             f"model {model!r} is not usable in this instance "
-            "(unknown provider/model or no usable Account with access on an allowed Connection)"
+            "(unknown provider/model or no usable Account with access on an allowed Connection)",
+            unusable_model=model,
         )
 
 

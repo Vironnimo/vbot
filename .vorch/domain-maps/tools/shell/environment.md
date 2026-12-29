@@ -11,7 +11,7 @@ Windows reads a fresh user environment block through native calls (registry `PAT
 - The packaged ripgrep leads `PATH` when its digest check passes, also in a restricted Session; the command checks apply to `rg` as to any program. A missing or damaged binary leaves the shell usable.
 - `VBOT_DATA_DIR`, `VBOT_SERVER_PORT` and `VBOT_INSTALL_ROOT` are set exactly when the server has them.
 - A server running from a Git checkout without `VBOT_INSTALL_ROOT` also leads `PATH` with `<data-dir>/bin`, where `provide_instance_command` writes missing or changed launchers (`vbot.ps1`, `vbot.cmd`, `vbot.exe`, sh `vbot`) that run the checkout's CLI with the server's interpreter, data directory and port. `vbot.exe` serves programs that start `vbot` without a shell. Without them `vbot` reaches the installed instance: a dev-server eval once changed the user's live data that way. Installed servers keep the installation's `vbot`.
-- Each Runtime gets its own immutable `CliLaunchers`; local commands, Terminals and watch checks build their `PATH` from it.
+- Each Runtime gets its own immutable `CliLaunchers`. Local commands, Terminals and watch checks build their `PATH` from it. Only the installed branch sets `uses_public_cli`, so a missing checkout launcher cannot make a CLI suggestion target the installed server.
 
 ## Unattended defaults
 

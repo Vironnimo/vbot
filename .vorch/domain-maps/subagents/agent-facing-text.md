@@ -6,6 +6,8 @@ Review labels such as "Review B12" name the reviews of 2026-10-12: `tools/shell/
 
 | Text | Reason |
 |---|---|
+| `Find usable IDs with ...` | A Parent guessed an unavailable Provider for a Model that two other Providers offered, then lost the error in a pipeline over the full catalog. A targeted lookup uses the final Model name without a Provider or Connection pin. Only suggest a shell-safe term when the caller can use the instance CLI locally. |
+| `Retry with an exact ID that meets the request.` | Similar names can refer to different Providers and Accounts. The caller must choose an acceptable match before the Sub-Agent starts or receives a message. |
 | `Nothing was run. id ... and session_id ... do not identify the same reachable Sub-Agent.` | A successful cancel or send formerly used id while silently dropping a contradictory Session target (F3). Refusal precedes both ordinary dispatch and the forwarded background_tasks operation. |
 | `Repeat the call with only the selector for the intended Sub-Agent.` | Gives recovery without choosing which of the two targets the caller intended (F5). |
 | `Nothing was run. session_id ... matches more than one of your Sub-Agents.` | Sessions of different Agents can share an id; a Session-only lookup cannot choose the first linked child (F3). |

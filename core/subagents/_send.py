@@ -160,7 +160,7 @@ async def send(
         if directory is not None:
             context.permissions.require_ssh_access()
         failure = await _validate_continued_session(
-            runtime, link, model=overrides.get("model"), allow_ssh=directory or False
+            coordinator, context, link, model=overrides.get("model"), allow_ssh=directory or False
         )
         if failure is not None:
             return failure
