@@ -593,42 +593,60 @@ def reload_custom_providers(runtime: Runtime) -> None:
     """Reload Settings-owned Provider, Model and wire profile overlays in place."""
 
     runtime._ensure_started()
-    with runtime._provider_operations().model_configuration_publication():
-        runtime._provider_reload_generation = object()
+    provider_runtime = runtime._provider_operations()
+    storage, providers, models = runtime.storage, runtime.providers, runtime.models
+    with provider_runtime.model_configuration_publication():
+        if not runtime._started or provider_runtime is not runtime._provider_runtime:
+            return
+        generation = runtime._provider_reload_generation = object()
         resources_path = _resolve_resources_path(runtime.config)
-        custom_providers = runtime.storage.load_custom_providers_settings()
-        runtime.providers.reload(
+        custom_providers = storage.load_custom_providers_settings()
+        if not runtime._started or generation is not runtime._provider_reload_generation:
+            return
+        providers.reload(
             resources_path,
             custom_providers=custom_providers,
             tolerate_invalid=True,
         )
-        runtime.models.reload(
+        if not runtime._started or generation is not runtime._provider_reload_generation:
+            return
+        models.reload(
             resources_path,
-            runtime_models_dir=runtime.storage.layout.models,
+            runtime_models_dir=storage.layout.models,
             custom_providers=custom_providers,
         )
-        runtime._provider_operations().reload_custom_wire_profiles(custom_providers)
+        if runtime._started and generation is runtime._provider_reload_generation:
+            provider_runtime.reload_custom_wire_profiles(custom_providers)
 
 
 async def reload_custom_providers_async(runtime: Runtime) -> None:
     """Read persisted Provider overlays off-loop and publish registries on the caller."""
     runtime._ensure_started()
-    generation = runtime._provider_reload_generation = object()
     storage, providers, models = runtime.storage, runtime.providers, runtime.models
     provider_runtime = runtime._provider_operations()
     resources_path = _resolve_resources_path(runtime.config)
     async with provider_runtime.model_configuration_publication_async():
+        # A cancelled waiter must not supersede a publication already in progress.
+        if not runtime._started or provider_runtime is not runtime._provider_runtime:
+            return
+        generation = runtime._provider_reload_generation = object()
         custom = await _RUNTIME_WORKERS.run(storage.load_custom_providers_settings)
-        if not runtime._started or generation is not runtime._provider_reload_generation:
-            return
-        await providers.reload_async(resources_path, custom_providers=custom, tolerate_invalid=True)
-        if not runtime._started or generation is not runtime._provider_reload_generation:
-            return
-        await models.reload_async(
-            resources_path, runtime_models_dir=storage.layout.models, custom_providers=custom
-        )
-        if runtime._started and generation is runtime._provider_reload_generation:
-            provider_runtime.reload_custom_wire_profiles(custom)
+
+        async def publish() -> None:
+            if not runtime._started or generation is not runtime._provider_reload_generation:
+                return
+            await providers.reload_async(
+                resources_path, custom_providers=custom, tolerate_invalid=True
+            )
+            if not runtime._started or generation is not runtime._provider_reload_generation:
+                return
+            await models.reload_async(
+                resources_path, runtime_models_dir=storage.layout.models, custom_providers=custom
+            )
+            if runtime._started and generation is runtime._provider_reload_generation:
+                provider_runtime.reload_custom_wire_profiles(custom)
+
+        await settle_before_cancelling(publish())
 
 
 def reload_keep_awake(runtime: Runtime, settings: Mapping[str, Any] | None = None) -> None:
