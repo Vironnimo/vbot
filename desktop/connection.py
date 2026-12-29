@@ -350,7 +350,8 @@ class ConnectionController:
                 LAUNCH_WAIT_SECONDS,
             )
             self._show_connection_screen(probe_result=None, waiting_for=launch.target)
-            self._start_worker(self._keep_trying, launch, "vbot-desktop-launch-wait")
+            if not self._start_worker(self._keep_trying, launch, "vbot-desktop-launch-wait"):
+                self._finish_launch(launch, attempt)
         return attempt.result
 
     def auto_connect(self, *, open_session: SessionLink | None = None) -> DesktopProbeResult | None:
@@ -434,7 +435,10 @@ class ConnectionController:
                 with self._lock:
                     if self._closed or revision != self._connect_revision:
                         return state._failed(prepared.result, STATUS_SWITCH_CANCELLED)
-                    self._wait_for_pairing_locked(wait)
+                    self._end_pending_locked()
+                    self._pending = wait
+                    if not self._start_worker(self._await_pairing, wait, "vbot-desktop-pairing"):
+                        return state._failed(prepared.result, STATUS_SIGN_IN_FAILED)
             return prepared
 
     def cancel_pairing(self) -> bool:
@@ -596,15 +600,6 @@ class ConnectionController:
             self._show_connection_screen(probe_result=None, offer=prepared.offer)
             return
         self._apply(prepared)
-
-    def _wait_for_pairing_locked(self, wait: state._PairingWait) -> None:
-        """Make ``wait`` the pending step and poll for its outcome in the background."""
-
-        self._end_pending_locked()
-        if self._closed:
-            return
-        self._pending = wait
-        self._start_worker(self._await_pairing, wait, "vbot-desktop-pairing")
 
     def _await_pairing(self, wait: state._PairingWait) -> None:
         """Wait for the pairing's outcome; connect once approved, else report it."""
@@ -864,9 +859,17 @@ class ConnectionController:
             pending.stop.set()
         return pending
 
-    def _start_worker(self, target: Callable[[Any], None], step: Any, name: str) -> None:
-        self._worker = threading.Thread(target=target, args=(step,), name=name, daemon=True)
-        self._worker.start()
+    def _start_worker(self, target: Callable[[Any], None], step: Any, name: str) -> bool:
+        """Start the pending step under the lock, retaining only a joinable thread."""
+        worker = threading.Thread(target=target, args=(step,), name=name, daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            logger.exception("Desktop could not start %s", name)
+            self._end_pending_locked()
+            return False
+        self._worker = worker
+        return True
 
     def _navigate_url(self, url: str) -> None:
         window = self._require_window()

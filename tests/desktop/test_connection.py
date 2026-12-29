@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -290,6 +291,17 @@ def test_a_launch_connect_waits_for_an_unreachable_server_and_connects_like_a_fi
     assert controller.active_target() == PI
     # One line when the wait starts and one when it ends, none per attempt.
     assert _connection_log_levels(caplog) == ["INFO", "INFO"]
+
+
+def test_a_failed_launch_worker_shows_the_probe_error_and_allows_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, window, _ = _controller(tmp_path, PROBE_SERVER_UNREACHABLE)
+    monkeypatch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("no worker")))
+    controller.launch_connect(*PI)
+    controller.close()
+    assert _waiting_state(window.loaded_html[-1]) is None
+    assert 'role="alert"' in window.loaded_html[-1]
 
 
 def test_a_launch_connect_shows_the_unreachable_error_once_the_wait_runs_out(
@@ -850,6 +862,18 @@ def test_a_sign_in_the_server_refuses_shows_why(
         ServerEntry("vbot.example.com", 443, None, "https")
     ]
     assert rig.controller.active_server_url() is None
+
+
+def test_failed_pairing_worker_does_not_offer_an_unmonitored_code(
+    rig: SignInRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.controller.launch_connect(CLOUD_HOST, None)
+    monkeypatch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("no worker")))
+    prepared = rig.controller.start_pairing(CLOUD_HOST, 443)
+    assert prepared.status == "sign_in_failed"
+    assert prepared.pairing is None
+    assert not rig.controller.cancel_pairing()
+    rig.controller.close()
 
 
 def test_a_launch_connect_without_a_sign_in_offers_pairing_and_connects_once_approved(

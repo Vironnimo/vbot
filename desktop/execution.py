@@ -152,10 +152,17 @@ class ComputerSharing:
         with self._lock:
             if self._closed or self._thread is not None:
                 return
-            self._thread = threading.Thread(
+            thread = threading.Thread(
                 target=self._thread_main, name="vbot-desktop-computer", daemon=True
             )
-            self._thread.start()
+            try:
+                thread.start()
+            except RuntimeError:
+                logger.exception("Desktop computer execution could not start")
+            else:
+                self._thread = thread
+                return
+        self._set_connection(False, "computer_execution_failed")
 
     def set_server_url(self, server_url: str) -> None:
         address = parse_server_address(server_url.rstrip("/"), None) if server_url else None
@@ -172,6 +179,9 @@ class ComputerSharing:
                     self._wake()
                 return
             self._selection += 1
+            if self._scope is not None:
+                # Switching back before the worker wakes still ends this lifetime.
+                self._scope.closing = True
             self._origin = origin
             self._server_url = address.url if address else ""
             self._connected = False
@@ -429,6 +439,8 @@ class ComputerSharing:
                 for capability in self._capabilities:
                     if normalized.get(capability) is False:
                         self._capability_errors.pop(capability, None)
+                        if self._scope is not None and self._scope.origin == origin:
+                            self._scope.revoked.add(capability)
                 self._wake()
         finally:
             if stopping:
@@ -618,9 +630,10 @@ class ComputerSharing:
                     assert identity is not None
                     if self._scope is not None and self._scope.identity != identity:
                         await self._close_scope()
-                    if self._scope is None:
-                        self._scope = ExecutionScope(origin, identity)
-                    scope = self._scope
+                    with self._lock:
+                        if self._scope is None:
+                            self._scope = ExecutionScope(origin, identity)
+                        scope = self._scope
                     await self._configure(scope)
                     # A settings change must still retire revoked handlers while
                     # the server refuses access. It cannot authorize a reconnect.
@@ -691,6 +704,7 @@ class ComputerSharing:
                         refresh = (
                             (self._reloading or configuring is not None)
                             and not self._closed
+                            and not scope.closing
                             and self._origin == scope.origin
                             and self._link is not None
                             and scope.capability_updates
@@ -731,6 +745,11 @@ class ComputerSharing:
 
     async def _configure(self, scope: ExecutionScope, *, live: bool = False) -> None:
         with self._lock:
+            if self._closed or scope.closing or self._origin != scope.origin:
+                return
+            # A re-grant can arrive before the worker observes a revocation.
+            # Retire the previous handler even if its replacement is enabled.
+            revoked, scope.revoked = scope.revoked, set()
             declarations = dict(self._capabilities)
             revision = self._catalog_revision
             enabled = {
@@ -743,6 +762,7 @@ class ComputerSharing:
         errors = await scope.configure(
             declarations,
             enabled,
+            revoked=revoked,
             voice=self._voice,
             emit_event=self._emit,
             retirement_timeout=RETIREMENT_TIMEOUT,
@@ -760,7 +780,7 @@ class ComputerSharing:
 
     async def _serve(self, scope: ExecutionScope, server_url: str, name: str) -> None:
         with self._lock:
-            if self._origin != scope.origin or self._closed:
+            if self._origin != scope.origin or self._closed or scope.closing:
                 return
             selection = self._selection
         header = self._authorization.header(server_url)
@@ -770,6 +790,8 @@ class ComputerSharing:
                 offered_revision = scope.catalog_revision
                 welcome = await handshake(socket, scope, name)
                 with self._lock:
+                    if self._closed or scope.closing:
+                        return
                     server_instance = welcome["server_instance"]
                     registered_id = welcome.get("registered_id", scope.identity.computer_id)
                     if registered_id != scope.identity.computer_id:
@@ -837,7 +859,9 @@ class ComputerSharing:
                 grants = enabled_grants(self._settings, self._origin, self._capabilities)
                 if (
                     self._origin != scope.origin
+                    or scope.closing
                     or not isinstance(capability, str)
+                    or capability in scope.revoked
                     or not grants.get(capability, False)
                     or capability not in scope.declarations
                     or capability not in scope.ready
@@ -914,6 +938,8 @@ class ComputerSharing:
             if (
                 link is None
                 or self._scope is not scope
+                or scope.closing
+                or capability in scope.revoked
                 or scope.declarations.get(capability) is not declaration
                 or capability not in scope.ready
                 or self._capabilities.get(capability) is None
@@ -940,7 +966,8 @@ class ComputerSharing:
         self._link = None
         scope.connection += 1
         await scope.close()
-        self._scope = None
+        with self._lock:
+            self._scope = None
 
     def _set_connection(self, connected: bool, error_code: str | None) -> None:
         with self._lock:
