@@ -17,7 +17,7 @@ import pytest
 import core.tools.read_extract as read_extract_module
 from core.attachments import AttachmentTooLargeError
 from core.tools._public_http import PublicResponse
-from tests.core.tools.read_test_support import docx_bytes, pdf_bytes, xlsx_bytes
+from tests.core.tools.read_test_support import docx_bytes, pdf_bytes, unreadable_docx, xlsx_bytes
 from tests.core.tools.web_fetch_test_support import (
     assert_failure_envelope,
     assert_success_envelope,
@@ -668,8 +668,14 @@ async def test_notebook_is_recognized_by_the_final_url_after_a_redirect(
             b"%PDF-1.4 not really a pdf \x00 body",
             "document_unreadable",
         ),
+        (
+            "https://example.com/locked.docx",
+            "application/octet-stream",
+            unreadable_docx(encrypted=True),
+            "document_unreadable",
+        ),
     ],
-    ids=["over_limit", "damaged"],
+    ids=["over_limit", "damaged", "encrypted"],
 )
 async def test_documents_whose_text_cannot_be_extracted_fail(
     tmp_path: Path,

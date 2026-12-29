@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -102,7 +103,11 @@ class ExtractionLimitExceededError(ExtractionError):
     """Raised when document processing would exceed its decompression budget."""
 
 
-class DocumentPasswordError(ExtractionError):
+class DocumentOpenError(ExtractionError):
+    """A file can be unreadable without being damaged."""
+
+
+class DocumentPasswordError(DocumentOpenError):
     """Raised when a document opens only with a password."""
 
     def __init__(self, message: str) -> None:
@@ -154,7 +159,7 @@ def unreadable_document_problem(kind: str, error: ExtractionError, size: int) ->
     (a hex dump, a search for the end marker) before telling the user.
     """
     document = f"The {document_label(kind)} ({_size_label(size)})"
-    if isinstance(error, DocumentPasswordError):
+    if isinstance(error, DocumentOpenError):
         return f"{document} cannot be opened: {error.cause}."
     return f"{document} is damaged: {error.cause}."
 
@@ -216,14 +221,19 @@ def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
     from zipfile import BadZipFile, ZipFile
 
     try:
-        with ZipFile(BytesIO(data)) as archive:
-            if kind == "docx":
-                return _word_document(archive, budget)
-            return _extract_xlsx(archive, budget)
-    except (BadZipFile, OSError) as error:
+        archive = ZipFile(BytesIO(data))
+    except NotImplementedError as error:
+        raise DocumentOpenError(
+            f"cannot open archive: {error}", cause="it uses an unsupported ZIP version"
+        ) from error
+    except (BadZipFile, OSError, UnicodeDecodeError) as error:
         raise ExtractionError(
             f"cannot open archive: {error}", cause=_archive_damage(data)
         ) from error
+    with archive:
+        if kind == "docx":
+            return _word_document(archive, budget)
+        return _extract_xlsx(archive, budget)
 
 
 def _labeled_text(text: str, prefix: str, output: _ExtractionBudget) -> str:
@@ -420,11 +430,14 @@ def _notebook_text(value: object) -> str:
 
 def _notebook_error(output: dict[str, object]) -> str:
     parts = (_notebook_text(output.get(key)) for key in ("ename", "evalue"))
-    summary = ": ".join(part for part in parts if part)
+    summary = ": ".join(part for part in parts if part).rstrip("\r\n")
     # Unlike a stream's text fragments, traceback entries are distinct lines.
     trace = output.get("traceback")
     if isinstance(trace, list):
         text = "\n".join(line for line in trace if isinstance(line, str))
+        # Jupyter often colors the exception name. Keep the rendered line
+        # searchable as one phrase, without appending a second plain copy.
+        text = re.sub(r"\x1b\[[0-9;:]*m", "", text).rstrip("\r\n")
         if text.strip():
             if not summary or text == summary or text.endswith("\n" + summary):
                 return text
@@ -513,7 +526,15 @@ def _zip_member(archive: ZipFile, member: str, budget: _ExtractionBudget) -> byt
     try:
         with archive.open(info) as handle:
             content = handle.read(info.file_size + 1)
-    except (BadZipFile, OSError, zlib.error) as error:
+    except RuntimeError as error:
+        # zipfile raises RuntimeError for password protection and its subclass
+        # NotImplementedError for unsupported compression and ZIP features.
+        if info.flag_bits & 1:
+            raise DocumentPasswordError(f"encrypted archive member: {member}") from error
+        raise DocumentOpenError(
+            f"cannot read {member}: {error}", cause="it uses an unsupported ZIP feature"
+        ) from error
+    except (BadZipFile, OSError, UnicodeDecodeError, zlib.error) as error:
         raise ExtractionError(
             f"cannot read {member}: {error}", cause="a compressed part of it is corrupt"
         ) from error
@@ -1030,6 +1051,7 @@ def _column_index(cell_reference: str) -> int:
 
 
 __all__ = [
+    "DocumentOpenError",
     "ExtractedDocument",
     "ExtractionError",
     "ExtractionLimitExceededError",

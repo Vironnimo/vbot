@@ -19,6 +19,7 @@ from core.tools._ssh_files import FileStamp, FileTarget, SshFile
 from core.tools._tool_results import with_call_note
 from core.tools.arguments import optional_int
 from core.tools.read_extract import (
+    DocumentOpenError,
     ExtractedDocument,
     ExtractionError,
     ExtractionLimitExceededError,
@@ -119,7 +120,7 @@ def _read_extracted_document(
             return None
         recovery = (
             "Ask the user for an intact workbook."
-            if kind == "xlsx"
+            if kind == "xlsx" and not isinstance(error, DocumentOpenError)
             else "Report the file to the user instead of retrying."
         )
         return tool_failure(

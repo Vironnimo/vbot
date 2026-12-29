@@ -193,6 +193,18 @@ def docx_bytes(
     return buffer.getvalue()
 
 
+def unreadable_docx(*, encrypted: bool) -> bytes:
+    """A ZIP member with an encryption flag or an unknown compression method."""
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr("word/document.xml", "<document/>")
+    data = bytearray(buffer.getvalue())
+    # File flags and compression follow the version in both ZIP headers.
+    offset, value = (6, 1) if encrypted else (8, 99)
+    data[offset] = data[data.index(b"PK\x01\x02") + offset + 2] = value
+    return bytes(data)
+
+
 def xlsx_bytes(
     *,
     worksheet_target: str | None = "worksheets/sheet1.xml",
@@ -261,7 +273,7 @@ def ipynb_bytes() -> bytes:
                         "output_type": "error",
                         "ename": "ValueError",
                         "evalue": "ProbeSouth",
-                        "traceback": ["line 1", "ValueError: ProbeSouth"],
+                        "traceback": ["line 1", "\x1b[0;31mValueError\x1b[0m: ProbeSouth\n"],
                     },
                     {
                         "output_type": "error",
