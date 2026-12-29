@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypeGuard
 
 from core.channels._message_chunks import split_message
@@ -69,7 +69,7 @@ def _extract_message_text(update: Any) -> str | None:
 
 def _linked_text(text: str, entities: Any) -> str | None:
     """Expand hidden link targets beside their labels, keeping visible text for gating."""
-    links = [e for e in entities or () if getattr(e, "type", None) == "text_link"]
+    links = [e for e in entities or () if getattr(e, "type", None) in ("text_link", "text_mention")]
     if not links:
         return None
     # Telegram counts both the start and length in UTF-16 units. Ignore malformed
@@ -84,6 +84,11 @@ def _linked_text(text: str, entities: Any) -> str | None:
         offset = getattr(entity, "offset", None)
         length = getattr(entity, "length", None)
         url = getattr(entity, "url", None)
+        if entity.type == "text_mention":
+            user_id = getattr(getattr(entity, "user", None), "id", None)
+            if not _is_integer(user_id) or not 0 < user_id < 2**63:
+                continue
+            url = f"tg://user?id={user_id}"
         if not (_is_integer(offset) and _is_integer(length) and length > 0):
             continue
         start, end = boundaries.get(offset), boundaries.get(offset + length)
@@ -257,6 +262,72 @@ def _render_poll(poll: Any, *, results: bool = True) -> str | None:
         if isinstance(explanation, str) and explanation.strip():
             lines.append(f"Explanation: {json.dumps(explanation, ensure_ascii=False)}")
     return "\n".join(lines)
+
+
+def _metadata_text(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value if len(value) <= 512 else value[:512] + "..."
+
+
+def _forwarded_content(message: Any, text: str | None) -> str | None:
+    """Quote the original Telegram message separately from the person forwarding it."""
+    origin = getattr(message, "forward_origin", None)
+    kind = getattr(origin, "type", None)
+    if kind not in ("user", "hidden_user", "chat", "channel"):
+        return text
+
+    from core.chat.wire_shaping import quote_external_value
+
+    details: dict[str, object] = {"type": kind}
+    if kind == "hidden_user":
+        name = getattr(origin, "sender_user_name", None)
+    else:
+        if kind == "user":
+            sender = getattr(origin, "sender_user", None)
+            name = _user_display_name(sender)
+        else:
+            sender = getattr(origin, "chat" if kind == "channel" else "sender_chat", None)
+            name = getattr(sender, "title", None)
+        identifier = getattr(sender, "id", None)
+        if _is_integer(identifier):
+            details["id"] = identifier
+        if username := _metadata_text(getattr(sender, "username", None)):
+            details["username"] = username
+    if display_name := _metadata_text(name):
+        details["name"] = display_name
+    if signature := _metadata_text(getattr(origin, "author_signature", None)):
+        details["signature"] = signature
+    message_id = getattr(origin, "message_id", None)
+    if _is_integer(message_id):
+        details["message_id"] = message_id
+    date = getattr(origin, "date", None)
+    if isinstance(date, datetime) and date.tzinfo is not None:
+        details["date"] = date.astimezone(UTC).isoformat()
+    if text:
+        details["text"] = text
+    return f"[Telegram forward] {quote_external_value(details)}"
+
+
+def _media_details(message: Any, media: object) -> str | None:
+    """Keep per-message title and playback data beside the chosen attachment."""
+    details: dict[str, object] = {}
+    if media is getattr(message, "audio", None):
+        for field in ("title", "performer"):
+            if value := _metadata_text(getattr(media, field, None)):
+                details[field] = value
+    elif media is getattr(message, "video", None):
+        start = getattr(media, "start_timestamp", None)
+        if isinstance(start, timedelta):
+            start = int(start.total_seconds())
+        if _is_integer(start) and start >= 0:
+            details["start_seconds"] = start
+    if not details:
+        return None
+
+    from core.chat.wire_shaping import quote_external_value
+
+    return f"[Telegram media] {quote_external_value(details)}"
 
 
 def _extract_caption(message: Any, *, include_links: bool = False) -> str | None:

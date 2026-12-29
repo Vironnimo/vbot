@@ -318,8 +318,9 @@ async def test_an_oversized_attachment_does_not_drop_the_caption_or_sibling(
         oversized.read.assert_not_awaited()
         h.trigger.assert_awaited_once()
         assert h.trigger.await_args is not None
-        caption, *attachments = h.trigger.await_args.args[1]
+        caption, *attachments, missing = h.trigger.await_args.args[1]
         assert caption == TextBlock(type="text", text="Please review these")
+        assert isinstance(missing, TextBlock) and "1" in missing.text
         if with_sibling:
             accepted.read.assert_awaited_once()
             (attachment,) = attachments

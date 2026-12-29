@@ -80,7 +80,10 @@ async def test_failed_media_items_reply_once_per_reason_and_keep_their_siblings(
     if triggered:
         trigger_mock.assert_awaited_once()
         assert trigger_mock.await_args is not None
-        assert trigger_mock.await_args.args[1] == [_BLOCK]
+        retained, missing = trigger_mock.await_args.args[1]
+        assert retained == _BLOCK
+        assert isinstance(missing, TextBlock)
+        assert "2, 3, 4" in missing.text
     else:
         trigger_mock.assert_not_awaited()
     await engine.stop()

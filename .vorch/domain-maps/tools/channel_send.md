@@ -97,6 +97,7 @@ Explicit attachment paths are preflighted together before file reads or sending.
 | Unconfirmed send: `Check the destination chat before sending again; repeating the message can show it twice.` | Gives a check before replaying an effect whose outcome is unknown (F3, F5). |
 | `Slack did not confirm attachment N.` / `Confirmed earlier attachments: N.` / `The message text was sent.` | Identifies the disputed file by input position, distinguishing acknowledged text and files from a reused upload id or mismatched completion receipt (F3, F4). |
 | `Mattermost did not confirm all attachments` | A post id alone cannot confirm an attachment contradicted by the post's file list (F4). |
+| `<Platform> reported a different chat/thread for part N.` / `Earlier parts confirmed: N.` | Identifies the disputed post and preserves progress without exposing an unexpected destination id or inviting a duplicate send (F3, F4). |
 | Missing Channel: `Check that the intended Channel is enabled and connected in Channel settings before trying again.` | Gives recovery instead of leaving an inactive Channel failure unexplained (F5). |
 | MEDIA refusal: `The standalone MEDIA: line is not a readable file marker.` and `Put its exact local path in file_paths ...` | Prevents malformed attachment markers from reaching the recipient as text (F3, F5). |
 | File refusal: `Cannot read file_paths ...` with an English cause and `Check that the file is accessible, or supply a readable local copy.` | Status and read failures happen before sending and need no delivery investigation (F4, F5). |

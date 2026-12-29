@@ -52,6 +52,7 @@ from ._telegram_interactions import TelegramInteractions
 from ._telegram_messages import (
     TELEGRAM_MESSAGE_LIMIT,
     _extract_message_text,
+    _forwarded_content,
     _is_integer,
     _parse_message_id,
     _parse_platform_target,
@@ -594,7 +595,9 @@ class TelegramChannelAdapter(ChannelAdapter):
         await self._engine.handle_inbound_text(
             conversation,
             text,
-            rendered_text=_render_poll(getattr(message, "poll", None)),
+            rendered_text=_forwarded_content(
+                message, _render_poll(getattr(message, "poll", None)) or text
+            ),
             raw_message=message,
             inbox_claim=claim,
         )

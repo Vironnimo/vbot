@@ -46,7 +46,9 @@ from ._telegram_api import (
 from ._telegram_messages import (
     TELEGRAM_MESSAGE_LIMIT,
     _extract_caption,
+    _forwarded_content,
     _is_image_media_type,
+    _media_details,
     _normalize_optional_message,
     _parse_platform_target,
     _parse_thread_id,
@@ -444,7 +446,10 @@ class TelegramTransport:
         blocks: list[ContentBlock] = []
 
         caption = _extract_caption(raw_message, include_links=True)
-        if caption is not None:
+        rendered = _forwarded_content(raw_message, caption)
+        attachment = _telegram_attachment(raw_message)
+        details = _media_details(raw_message, attachment[0]) if attachment else None
+        if rendered or details:
             # Quoted originals skip ingress checks. A link can hide a command name
             # from the dispatcher or introduce a key only present in its target.
             chat_id = getattr(raw_message, "chat_id", None)
@@ -452,13 +457,14 @@ class TelegramTransport:
                 quoted or (isinstance(chat_id, int) and chat_id < 0)
             ):
                 plain = _extract_caption(raw_message)
-                if self._is_sensitive_input_text(caption) or (
-                    plain and plain != caption and self._is_sensitive_input_text(plain)
+                if any(
+                    value and self._is_sensitive_input_text(value)
+                    for value in {plain, caption, rendered, details}
                 ):
                     raise GroupAttachmentKeyError(_telegram_message_id(raw_message))
-            blocks.append(TextBlock(type="text", text=caption))
+            if rendered:
+                blocks.append(TextBlock(type="text", text=rendered))
 
-        attachment = _telegram_attachment(raw_message)
         if attachment is None:
             return blocks
 
@@ -469,6 +475,8 @@ class TelegramTransport:
         record = await self._store_inbound_attachment(
             raw_message, file_id=file_id, filename=filename
         )
+        if details:
+            blocks.append(TextBlock(type="text", text=details))
         blocks.extend(content_blocks_for_attachment(record))
         return blocks
 

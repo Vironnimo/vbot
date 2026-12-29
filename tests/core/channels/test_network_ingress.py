@@ -297,10 +297,69 @@ async def test_failed_attachment_preserves_caption_and_other_file(
         assert h.trigger.await_args is not None
         content = h.trigger.await_args.args[1]
         assert content[0] == TextBlock(type="text", text="keep this caption")
-        assert len(content) == 2
+        assert len(content) == 3
         assert content[1].filename == "small.txt"
+        assert isinstance(content[2], TextBlock) and "1" in content[2].text
         # Refuse the oversized file before download. Retry only the current read.
         assert reads == (["BIG", "SMALL", "SMALL"] if lookup else []) + ["/small", "/small"]
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["slack", "mattermost"])
+@pytest.mark.parametrize("recover", [True, False])
+async def test_file_reads_retry_invalid_metadata_and_require_the_whole_file(
+    tmp_path: Path, platform: str, recover: bool
+) -> None:
+    reads: list[str] = []
+
+    def files(request: httpx.Request) -> httpx.Response | None:
+        path = request.url.path
+        if path.endswith(("/files.info", "/F1/info")):
+            reads.append("info")
+            info = (
+                []
+                if len(reads) == 1
+                else {"name": "order.txt", "url_private": "https://files.slack.com/F1"}
+            )
+            if platform == "slack":
+                return httpx.Response(200, json={"ok": True, "file": info})
+            return httpx.Response(200, json=info)
+        if path.endswith("/F1"):
+            assert "range" not in request.headers
+            reads.append("download")
+            complete = recover and reads.count("download") > 1
+            return httpx.Response(
+                206,
+                headers={"Content-Range": "bytes 0-3/4" if complete else "bytes 1-3/4"},
+                content=b"1000" if complete else b"000",
+            )
+        return None
+
+    h = make_adapter(tmp_path, platform, http=files)
+    incoming = event(platform)
+    if platform == "slack":
+        incoming["files"] = [{"id": "F1"}]
+    else:
+        incoming["post"] = {**json.loads(incoming["post"]), "file_ids": ["F1"]}
+    try:
+        await h.adapter.handle_event(incoming)
+        await h.drain()
+        await h.adapter.handle_event(incoming)
+        h.trigger.assert_awaited_once()
+        assert h.trigger.await_args is not None
+        caption, item = h.trigger.await_args.args[1]
+        assert caption == TextBlock(type="text", text="hello")
+        assert reads == ["info", "info"] + ["download"] * (2 if recover else 4)
+        if recover:
+            assert item.filename == "order.txt"
+            assert (
+                Path(h.adapter._attachment_store.get(item.attachment_id).file_path).read_bytes()
+                == b"1000"
+            )
+        else:
+            assert isinstance(item, TextBlock) and "1" in item.text
     finally:
         await h.adapter.stop()
 

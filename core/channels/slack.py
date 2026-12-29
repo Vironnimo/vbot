@@ -168,10 +168,15 @@ class SlackChannelAdapter(NetworkChannelAdapter):
     async def _resolve_file(self, file: dict[str, Any]) -> dict[str, Any]:
         if file.get("url") or not file.get("id"):
             return file
-        info = (await self.api("files.info", {"file": file["id"]}))["file"]
+        info = (await self.api("files.info", {"file": file["id"]})).get("file")
+        if not isinstance(info, dict):
+            raise self.invalid_response(write=False)
+        url = info.get("url_private_download") or info.get("url_private")
+        if not isinstance(url, str) or not url.strip():
+            raise self.invalid_response(write=False)
         return {
             **file,
-            "url": info.get("url_private_download") or info.get("url_private"),
+            "url": url,
             "name": info.get("name") or file.get("name"),
             "size": info.get("size", file.get("size")),
         }
@@ -222,7 +227,7 @@ class SlackChannelAdapter(NetworkChannelAdapter):
         self.remember(known)
         with DeliveryProgress() as progress:
             chunks = self.message_chunks(message)
-            for chunk in chunks:
+            for index, chunk in enumerate(chunks):
                 payload: dict[str, Any] = {
                     "channel": platform_target,
                     "text": chunk,
@@ -231,7 +236,14 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                 }
                 if thread_id:
                     payload["thread_ts"] = thread_id
-                await retry_send_part(self.api, "chat.postMessage", payload)
+                post = await retry_send_part(self.api, "chat.postMessage", payload)
+                if post.get("channel", platform_target) != platform_target:
+                    raise self.mismatched_destination(index, "chat")
+                posted_message = post.get("message")
+                if isinstance(posted_message, dict) and "thread_ts" in posted_message:
+                    confirmed_thread = posted_message["thread_ts"] or None
+                    if confirmed_thread != (thread_id or None):
+                        raise self.mismatched_destination(index, "thread")
                 progress.delivered()
             completed: set[str] = set()
             for index, file in enumerate(files or []):

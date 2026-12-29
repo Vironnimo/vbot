@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -330,6 +331,31 @@ async def test_a_command_suffix_addresses_only_this_bot(
     await adapter.stop()
 
 
+async def test_forwarded_text_keeps_only_the_supplied_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter, _sessions, trigger, _bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[12345],
+        trigger_run=AsyncMock(return_value=make_completed_run(output_text="ok")),
+    )
+    update = make_update(text="Pickup time")
+    update.effective_message.forward_origin = SimpleNamespace(
+        type="hidden_user", sender_user_name="Pat\n<room>"
+    )
+    await adapter._handle_inbound_message(update, None)
+    await drain_chat_queue(adapter, 12345)
+    (rendered,) = _run_texts(trigger)
+    assert "<room>" not in rendered
+    assert json.loads(rendered.split("] ", 1)[1]) == {
+        "type": "hidden_user",
+        "name": "Pat\n<room>",
+        "text": "Pickup time",
+    }
+    await adapter.stop()
+
+
 async def test_held_text_runs_on_its_own_once_the_settle_window_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -341,17 +367,20 @@ async def test_held_text_runs_on_its_own_once_the_settle_window_passes(
         tmp_path, monkeypatch, allowed_chat_ids=[12345], trigger_run=trigger, clock=clock
     )
 
-    update = make_update(text="\U0001f4d8 Plan / Plan", message_id=700)
+    update = make_update(text="\U0001f4d8 Plan / Plan: Alex / Alex / Alex", message_id=700)
     update.effective_message.entities = [
         SimpleNamespace(type="text_link", offset=3, length=4, url="https://east.test"),
         SimpleNamespace(type="text_link", offset=10, length=4, url="https://west.test"),
+        SimpleNamespace(type="text_mention", offset=16, length=4, user=SimpleNamespace(id=701)),
+        SimpleNamespace(type="text_mention", offset=23, length=4, user=SimpleNamespace(id=702)),
     ]
     await adapter._handle_inbound_message(update, None)
     await clock.advance(telegram_inbound._FORWARD_COMMENT_SETTLE_SECONDS)
     await drain_chat_queue(adapter, 12345)
 
     assert _run_texts(trigger) == [
-        "\U0001f4d8 [Plan](https://east.test) / [Plan](https://west.test)"
+        "\U0001f4d8 [Plan](https://east.test) / [Plan](https://west.test): "
+        "[Alex](tg://user?id=701) / [Alex](tg://user?id=702) / Alex"
     ]
     await adapter.stop()
 
