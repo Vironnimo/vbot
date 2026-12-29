@@ -47,6 +47,7 @@
   let conflict = $state(null);
   let confirmDiscard = $state(false);
   let loadGeneration = 0;
+  let refreshAfterClose = false;
   let hasContent = $derived(Boolean(soul?.content.trim()));
 
   let savedStats = $derived(soulStats(soul?.content));
@@ -65,8 +66,9 @@
     void agentId;
     void refreshKey;
     untrack(() => {
-      // An open editor keeps its draft; it re-reads when it opens again.
-      if (!editorOpen) void load();
+      // Refresh the row without replacing the open draft or its revision.
+      if (editorOpen) refreshAfterClose = true;
+      else void load();
     });
   });
 
@@ -114,6 +116,10 @@
     confirmDiscard = false;
     conflict = null;
     saveError = '';
+    if (refreshAfterClose) {
+      refreshAfterClose = false;
+      void load();
+    }
   }
 
   function requestClose() {
@@ -145,6 +151,8 @@
           content: normalizeSoulText(current.content),
           revision: current.revision,
         };
+        // Discarding our edits must also leave the saved row up to date.
+        soul = { ...soul, ...conflict };
       } else {
         saveError = error?.message || t('errors.generic');
       }
@@ -159,7 +167,7 @@
     draft = conflict.content;
     baseline = conflict.content;
     baseRevision = conflict.revision;
-    soul = { ...soul, content: conflict.content, revision: conflict.revision };
+    saveError = '';
     conflict = null;
   }
 

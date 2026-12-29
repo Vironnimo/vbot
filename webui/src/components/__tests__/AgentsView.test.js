@@ -1014,7 +1014,8 @@ describe('AgentsView', () => {
     rpcMock.mockImplementation(
       createAgentsRpcMock({ soul: '# Alpha\n\nCalm and precise.\n', souls }),
     );
-    mountedComponent = mount(AgentsView, { target: document.body });
+    const props = reactiveProps({ agentsRefreshToken: 0 });
+    mountedComponent = mount(AgentsView, { target: document.body, props });
     flushSync();
 
     const soulRow = () => document.body.querySelector('.agent-soul');
@@ -1062,6 +1063,7 @@ describe('AgentsView', () => {
     save();
     await waitForCondition(() => hasButton(t('agents.soul.conflictLoad')), 100);
     expect(souls.get('alpha').content).toBe('Written by Alpha.');
+    expect(stats().textContent).toContain('1 line');
     // A shortcut cannot resubmit a stale revision during conflict resolution.
     const beforeShortcut = rpcMock.mock.calls.length;
     document.getElementById('agent-soul-content').dispatchEvent(
@@ -1079,6 +1081,16 @@ describe('AgentsView', () => {
       'Written by Alpha.',
     );
     expect(hasButton(t('agents.soul.conflictLoad'))).toBe(false);
+
+    // An outside change while the sheet is open refreshes the row on close.
+    souls.set('alpha', { content: 'Later\nversion', revision: 'r10' });
+    props.agentsRefreshToken++;
+    await flushAsyncUpdates();
+    expect(textInputValue('agent-soul-content')).toBe('Written by Alpha.');
+    getDialog(t('agents.soul.editorTitle', { name: 'Alpha' }))
+      .querySelector('.modal-footer .btn-secondary')
+      .click();
+    await waitForCondition(() => stats().textContent.includes('2 lines'), 100);
   });
 
   it('opens Add as a compact modal and sends selected create payload', async () => {
