@@ -30,6 +30,7 @@ from core.secrets.agent_secrets import EMPTY_MASKER
 from core.sessions import ChatSession
 from core.tools.live import LiveToolHosts, register_live_tools
 from server.live._context import RpcInvoker
+from server.live._conversation import WorkConversation
 from server.live.owner import LiveOwnerStream
 from server.live.registry import LiveCallRegistry
 from server.rpc.dispatcher import dispatch_method
@@ -145,6 +146,22 @@ async def _call(
 async def test_approvals_already_open_on_start_and_switch_reach_the_wire_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Make the second approval arrive while the first status after the
+    # switch holds the wire. Its reply fences older calls, not this notice.
+    status_sending = asyncio.Event()
+    approval_checked = asyncio.Event()
+    hold_for: str | None = None
+    validate = WorkConversation.validate_focus
+
+    async def validate_during_status(conversation: WorkConversation) -> bool:
+        if conversation.focus_key()[1] != hold_for:
+            return await validate(conversation)
+        await status_sending.wait()
+        valid = await validate(conversation)
+        approval_checked.set()
+        return valid
+
+    monkeypatch.setattr(WorkConversation, "validate_focus", validate_during_status)
     async with _call(tmp_path, monkeypatch, StubAdapter(), pending=True) as call:
 
         def notices() -> list[str]:
@@ -155,9 +172,20 @@ async def test_approvals_already_open_on_start_and_switch_reach_the_wire_once(
             ]
 
         await _until(lambda: len(notices()) == 1)
+        hold_for = call.other.id
+        deliver = call.wire.deliver_result
+
+        async def hold_status(call_id: str, text: str) -> None:
+            status_sending.set()
+            await approval_checked.wait()
+            await deliver(call_id, text)
+
+        monkeypatch.setattr(call.wire, "deliver_result", hold_status)
         assert await call.rpc("live.focus", {"call_id": call.wire.call_id, **_pin(call.other)}) == {
             "ok": True
         }
+        status = await call.wire.answer(WireToolCall("a", "live_session", {"action": "status"}))
+        assert "Other request" in status
         await _until(lambda: len(notices()) == 2)
         assert len(set(notices())) == 2 and all("private-" not in text for text in notices())
         assert not call.state.chat_runs.all_queued()
