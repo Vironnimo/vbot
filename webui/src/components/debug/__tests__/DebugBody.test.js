@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
-import { init } from '../../../lib/i18n.js';
+import { init, t } from '../../../lib/i18n.js';
 import { inspectDebugBody } from '../../../lib/debugView.js';
 
 vi.mock(
@@ -142,6 +142,18 @@ describe('DebugBody', () => {
     flushSync();
     expect(pre.classList.contains('body-wrapped')).toBe(false);
     expect(pre.textContent).toBe(raw);
+  });
+
+  it.each([
+    ['[]', () => t('debug.arrayRoot', { count: 0 })],
+    ['{}', () => t('debug.objectRoot', { count: 0 })],
+    ['{"0":"item"}', () => t('debug.objectRoot', { count: 1 })],
+    ['["item"]', () => t('debug.arrayRoot', { count: 1 })],
+  ])('names the readable JSON root and full size of %s', (raw, label) => {
+    render(raw);
+    expect(document.querySelector('.body-content').textContent).toContain(
+      label(),
+    );
   });
 
   it('can reach fields beyond the initial rendering batch', () => {

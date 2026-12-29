@@ -222,7 +222,14 @@ def _read_range(handle: BinaryIO, start: int, end: int) -> bytes:
     return handle.read(end - start)
 
 
-def _read_page(handle: BinaryIO, end: int, limit: int, *, cursor_window_size: int = 0) -> _Page:
+def _read_page(
+    handle: BinaryIO,
+    end: int,
+    limit: int,
+    *,
+    cursor_window_size: int = 0,
+    source_end: int | None = None,
+) -> _Page:
     """Parse the newest ``limit`` visible entries that start before byte ``end``.
 
     ``next_before`` is the offset to page on from, or ``None`` at the file start.
@@ -258,7 +265,7 @@ def _read_page(handle: BinaryIO, end: int, limit: int, *, cursor_window_size: in
             )
         )
         if not parsed and read_start > 0 and capped:
-            # A single entry exceeds the read limit. Leave any leading UTF-8
+            # A single entry fills the read limit. Leave any leading UTF-8
             # continuation bytes with their character on the preceding page.
             # Even a file of invalid bytes must make progress.
             fragment = 0
@@ -266,7 +273,12 @@ def _read_page(handle: BinaryIO, end: int, limit: int, *, cursor_window_size: in
                 fragment += 1
             region_start = read_start + fragment
             parsed = _parse_lines(data[fragment:], region_start, skip_leading_fragment=False)
-            if parsed:
+            # A complete header can land exactly on the cap. A header-like
+            # substring inside a line is still a fragment.
+            if parsed and not (
+                parsed[0].fields["timestamp"]
+                and _read_range(handle, region_start - 1, region_start) == b"\n"
+            ):
                 parsed[0].fields["fragment"] = True
         visible = [entry.fields for entry in parsed if entry.visible]
         found = len(visible) > limit if limit > 0 else bool(parsed)
@@ -283,6 +295,17 @@ def _read_page(handle: BinaryIO, end: int, limit: int, *, cursor_window_size: in
         entries = visible
         next_before = parsed[0].offset if parsed else region_start
     last = parsed[-1] if parsed else None
+    if source_end is not None and end < source_end and last and last.visible:
+        # The older side of a cut can carry the header. Only the actual last
+        # entry reaches this boundary, never a row before a hidden entry.
+        # At a newline, distinguish another header from a continuation.
+        if not data.endswith(b"\n"):
+            last.fields["fragment"] = True
+        else:
+            handle.seek(end)
+            following = handle.readline(min(LOG_READ_MAX_BYTES, source_end - end))
+            if not LOG_LINE_PATTERN.match(following.decode("utf-8", errors="replace")):
+                last.fields["fragment"] = True
     return _Page(
         entries=entries,
         next_before=next_before or None,
@@ -357,6 +380,8 @@ def _advance_open(
         # The same file was truncated and refilled between watcher ticks.
         return _newest_page(handle, stat, file_name)
     parsed = _parse_lines(data, tail.open_entry.start, skip_leading_fragment=False)
+    if parsed and tail.open_entry.fields and tail.open_entry.fields.get("fragment"):
+        parsed[0].fields["fragment"] = True
     last = parsed[-1] if parsed else None
     next_tail = _tail_at(stat, _open_entry(data, tail.open_entry.start, last))
     entries = [entry.fields for entry in parsed if entry.visible]
@@ -582,8 +607,10 @@ class LogReader:
         file_path = self.resolve_existing_file(file_name)
         with file_path.open("rb") as handle:
             stat = os.fstat(handle.fileno())
+            source_end = stat.st_size
             if cursor is not None:
                 anchor = _parse_cursor(cursor)
+                source_end = anchor.byte_length
                 if before > anchor.byte_length:
                     raise ValueError("log position is past the end of the original read")
                 start = max(0, anchor.byte_length - min(_CURSOR_WINDOW_BYTES, LOG_READ_MAX_BYTES))
@@ -597,7 +624,7 @@ class LogReader:
                     raise ValueError("The log file changed. Restart from the newest page.")
             if before > stat.st_size:
                 raise ValueError("log position is past the end of the file")
-            page = _read_page(handle, before, LOG_PAGE_ENTRIES)
+            page = _read_page(handle, before, LOG_PAGE_ENTRIES, source_end=source_end)
         return file_name, page
 
     def read_catalog(self) -> tuple[tuple[int | None, ...], tuple[str, ...]]:

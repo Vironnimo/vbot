@@ -289,6 +289,38 @@ describe('ArchiveEntriesPanel', () => {
     });
   });
 
+  it.each([
+    [
+      'kind',
+      () => t('archive.filter.kind'),
+      () => t('archive.filter.sessions'),
+      () => t('archive.filter.allKinds'),
+    ],
+    [
+      'scope',
+      () => t('archive.filter.scope'),
+      () => 'Main',
+      () => t('archive.filter.allScopes'),
+    ],
+  ])(
+    'waits for a successful read before declaring %s results empty',
+    async (_label, filter, option, all) => {
+      listMock.mockResolvedValue(page([NOTES]));
+      mountView();
+      await waitForCondition(() => rowIds().length === 1);
+      for (const label of [option(), all()]) {
+        listMock.mockRejectedValueOnce(new Error('failed-filter-read'));
+        chooseFilter(filter(), label);
+        await waitForCondition(() =>
+          document.body.textContent.includes('failed-filter-read'),
+        );
+        expect(document.querySelector('.empty-state')).toBeNull();
+        button(t('common.retry')).click();
+        await waitForCondition(() => rowIds().length === 1);
+      }
+    },
+  );
+
   it.each(['filter change', 'archive refresh'])(
     'pages the current Archive list while an older page still waits after a %s',
     async (change) => {

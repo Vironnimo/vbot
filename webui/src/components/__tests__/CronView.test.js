@@ -1684,6 +1684,52 @@ describe('CronView', () => {
     });
   });
 
+  it('retries a partial event catalog without losing the binding or treating a preview cap as missing events', async () => {
+    const stored = cronJob({
+      id: 'job-event',
+      schedule_type: 'event',
+      event_id: 'evt-1',
+      event_title: 'Team review',
+      event_edge: 'start',
+      event_offset_minutes: -30,
+    });
+    listCronJobsMock.mockResolvedValue({ jobs: [stored] });
+    const fallback = createAgentListRpcMock();
+    const available = { id: 'evt-2', title: 'Workshop' };
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        events: [available],
+        calendar_incomplete_reason: 'storage',
+      })
+      .mockResolvedValue({
+        events: [available, { id: 'evt-1', title: 'Updated review' }],
+        calendar_incomplete_reason: 'limit',
+      });
+    rpcMock.mockImplementation((method) =>
+      method === 'calendar.window' ? read() : fallback(method),
+    );
+    mountView({
+      navigation: createStandaloneNavigation(['job-event', 'settings']),
+    });
+    const warning = () =>
+      document.querySelector('.banner--warn[role="status"]');
+    await waitForCondition(warning);
+    const event = document.getElementById('cron-job-event');
+    expect(event.textContent).toContain(stored.event_title);
+    event.click();
+    flushSync();
+    expect(
+      document.getElementById('cron-job-event-listbox').textContent,
+    ).toContain(available.title);
+    event.click();
+    flushSync();
+    warning().querySelector('button').click();
+    await waitForCondition(() => event.textContent.includes('Updated review'));
+    expect(warning()).toBeNull();
+    expect(updateCronJobMock).not.toHaveBeenCalled();
+  });
+
   it('names the event of an event job and saves only its timing', async () => {
     let stored = cronJob({
       id: 'job-event',

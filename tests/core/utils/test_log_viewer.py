@@ -356,7 +356,46 @@ async def test_paging_one_oversized_log_line_keeps_utf8_characters_whole(
         assert page["next_before"] is None or page["next_before"] < before
         fragments.append(page["entries"][0]["raw"])
     assert "".join(reversed(fragments)) == line
-    assert "fragment" not in page["entries"][0]
+    assert page["entries"][0]["fragment"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("preceding", "header", "head_split", "tail_split"),
+    [
+        pytest.param("", _line(1, ""), False, False, id="header-at-byte-cap"),
+        pytest.param("", "", True, True, id="continuation-at-byte-cap"),
+        pytest.param(_text(_NOISE), "", False, True, id="hidden-entry-continues"),
+    ],
+)
+async def test_page_boundary_only_marks_the_entry_that_crosses_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    preceding: str,
+    header: str,
+    head_split: bool,
+    tail_split: bool,
+) -> None:
+    # Keep the exact 4 MiB boundary in the header regression.
+    if not header:
+        monkeypatch.setattr(log_reader_module, "_PAGE_CHUNK_BYTES", 32)
+        monkeypatch.setattr(log_reader_module, "LOG_READ_MAX_BYTES", 128)
+    first = _line(0, "OK")
+    prefix = _text(first) + preceding
+    line = header.ljust(log_reader_module.LOG_READ_MAX_BYTES - 1, "x")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    path = logs / "2026-05-11"
+    path.write_bytes((prefix + _text(line)).encode())
+    viewer = LogViewer(tmp_path)
+    tail = await viewer.read_file(path.name)
+    assert tail["next_before"] == len(prefix)
+    assert tail["entries"][0]["raw"] == line
+    assert tail["entries"][0].get("fragment", False) is tail_split
+    head = await viewer.read_file(path.name, before=tail["next_before"], cursor=tail["cursor"])
+    assert head["next_before"] is None
+    assert [entry["raw"] for entry in head["entries"]] == [first]
+    assert head["entries"][0].get("fragment", False) is head_split
 
 
 @pytest.mark.asyncio

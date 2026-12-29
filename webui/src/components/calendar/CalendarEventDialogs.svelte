@@ -39,6 +39,7 @@
     controller,
     serverUnavailable,
     agentsRefreshToken,
+    projectsRefreshToken,
     subscribeAgentRenames,
     onOpenSession,
     occurrenceJobs,
@@ -554,6 +555,7 @@
         timeZone={viewState.systemTimeZone}
         {serverUnavailable}
         {agentsRefreshToken}
+        {projectsRefreshToken}
         {subscribeAgentRenames}
         onChanged={controller.jobChanged}
         {onOpenSession}

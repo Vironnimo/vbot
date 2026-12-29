@@ -53,6 +53,7 @@
     cronRefreshToken = 0,
     // Bumped when the Agents change; Agent jobs name their Agents.
     agentsRefreshToken = 0,
+    projectsRefreshToken = 0,
     subscribeAgentRenames = null,
     onOpenCronJob = null,
     onOpenSession = null,
@@ -753,6 +754,7 @@
   {controller}
   {serverUnavailable}
   {agentsRefreshToken}
+  {projectsRefreshToken}
   {subscribeAgentRenames}
   {onOpenSession}
   {occurrenceJobs}

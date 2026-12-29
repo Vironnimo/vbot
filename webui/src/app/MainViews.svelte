@@ -210,6 +210,7 @@
         cronRefreshToken={appControllerState.cronRefreshToken}
         subscribeAgentRenames={selection.subscribeAgentRenames}
         agentsRefreshToken={selection.agentsRefreshToken}
+        projectsRefreshToken={appControllerState.projectsRefreshToken}
         onOpenCronJob={openCronJobFromCalendar}
         onOpenSession={chatNavigation.navigateToSession}
       />

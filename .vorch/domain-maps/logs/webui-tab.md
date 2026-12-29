@@ -12,6 +12,8 @@ A catalog event preserves the active selection even when a newer file appears. I
 
 Older reads include the cursor from the latest newest-page read or stream reset. Appends preserve this cursor. This lets the server reject a page from a replacement file even before the stream announces the replacement.
 
+The counter measures rows, including fragments of oversized entries. Each fragment has its own Copy action and confirmation. Do not join across page boundaries, which can lose line breaks or omit hidden entries.
+
 Loading older pages stops at `LOGS_WINDOW_MAX_ENTRIES` (5,000 entries). Live appends may grow the window to 5,250. An append beyond that trims the oldest entries back to 5,000 and moves `nextBefore`. Drop older-page results for a replaced, trimmed or switched window. A change of file discards the old window and its pagination cursor before reading the selected file.
 
 Svelte does not deep-proxy the `LogEntryWindow` instance in `logsView.js`. Every change bumps `viewState.revision`, which the view's deriveds read. Appends update entries, the filtered `visible` list and level counts in place. Only filter changes refilter. The view mounts visible entries from `renderFrom` onward, initially the newest `LOGS_RENDER_STEP` (250) plus live arrivals. "Load older entries" reveals 250 more loaded rows before requesting a page before `nextBefore`.

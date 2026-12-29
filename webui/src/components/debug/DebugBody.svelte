@@ -141,6 +141,16 @@
       <p class="body-note">{t('debug.emptyBody')}</p>
     {:else if effectiveView === 'readable'}
       <p class="body-note">
+        {#if entries}
+          {@const count = new Intl.NumberFormat(activeLocaleTag()).format(
+            entries.length,
+          )}
+          <strong
+            >{Array.isArray(parsed)
+              ? t('debug.arrayRoot', { count })
+              : t('debug.objectRoot', { count })}</strong
+          >
+        {/if}
         {t('debug.readableHint')}
       </p>
       {#if entries}

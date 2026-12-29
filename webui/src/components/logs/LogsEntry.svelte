@@ -91,7 +91,12 @@
     ></span>
   </Button>
   <span class="logs-entry__timestamp">{entry.timestamp || '—'}</span>
-  <span class="logs-entry__level">{levelLabel}</span>
+  <span class="logs-entry__level">
+    {levelLabel}
+    {#if entry.fragment}<span class="logs-entry__fragment"
+        >{t('logs.fragment')}</span
+      >{/if}
+  </span>
   <span
     class="logs-entry__logger"
     use:tooltip={{
@@ -115,8 +120,8 @@
   <CopyButton
     class="logs-entry__copy"
     text={copyText}
-    label={t('logs.copyEntry')}
-    copiedLabel={t('logs.copied')}
+    label={entry.fragment ? t('logs.copyFragment') : t('logs.copyEntry')}
+    copiedLabel={entry.fragment ? t('logs.fragmentCopied') : t('logs.copied')}
   />
   {#if expanded}
     <pre id={detailId} class="logs-entry__detail">{body}</pre>
@@ -183,6 +188,11 @@
     font-family: var(--font-mono);
     font-size: var(--fs-mono-xs);
     font-weight: 600;
+  }
+
+  .logs-entry__fragment {
+    display: block;
+    color: var(--amber);
   }
 
   .logs-entry--info .logs-entry__level {

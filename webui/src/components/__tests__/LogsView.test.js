@@ -745,6 +745,77 @@ describe('LogsView', () => {
     );
   });
 
+  it('labels each part of a split entry, including its header on an older page, when copying', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    const file = '2026-05-11';
+    const head = entry({
+      offset: 50,
+      message: 'Start',
+      fragment: true,
+      raw: '2026-05-11 09:00:00 [INFO] vbot.server.app - Start',
+    });
+    const part = (offset, raw) =>
+      entry({
+        offset,
+        raw,
+        message: raw,
+        timestamp: '',
+        logger_name: '',
+        level: 'unknown',
+        fragment: true,
+      });
+    const middle = part(100, '🔍');
+    const end = part(104, 'End');
+    listLogsMock.mockResolvedValue({ files: [file], default_file: file });
+    readLogFileMock.mockResolvedValue({
+      file,
+      entries: [end],
+      next_before: end.offset,
+      cursor: 'cursor-split',
+    });
+    readOlderLogEntriesMock
+      .mockResolvedValueOnce({
+        file,
+        entries: [middle],
+        next_before: middle.offset,
+      })
+      .mockResolvedValueOnce({
+        file,
+        entries: [head],
+        next_before: head.offset,
+      })
+      .mockResolvedValueOnce({
+        file,
+        entries: [entry({ offset: 0 })],
+        next_before: null,
+      });
+    mountedComponent = mount(LogsView, { target: document.body });
+    flushSync();
+    await waitForCondition(() => streamConnections.length === 1);
+    expect(
+      document.querySelector('.logs-entry__copy').getAttribute('aria-label'),
+    ).toBe(t('logs.copyFragment'));
+    for (const [index, piece] of [end, middle, head].entries()) {
+      await waitForCondition(() => logEntryMessages().length === index + 1);
+      const copy = [...document.querySelectorAll('.logs-entry__copy')].at(-1);
+      expect(copy.getAttribute('aria-label')).toBe(t('logs.copyFragment'));
+      copy.click();
+      await waitForCondition(
+        () => copy.getAttribute('aria-label') === t('logs.fragmentCopied'),
+      );
+      expect(writeText).toHaveBeenLastCalledWith(piece.raw);
+      buttonByText(t('logs.loadOlder')).click();
+    }
+    await waitForCondition(() => logEntryMessages().length === 4);
+    const complete = [...document.querySelectorAll('.logs-entry__copy')].at(-1);
+    expect(complete.getAttribute('aria-label')).toBe(t('logs.copyEntry'));
+    expect(document.querySelectorAll('.logs-entry__fragment')).toHaveLength(3);
+  });
+
   it('loads older entries past the oldest row and retries a failed load', async () => {
     listLogsMock.mockResolvedValue({
       files: ['2026-05-11'],

@@ -270,6 +270,7 @@ export default Object.freeze({
   'calendar.jobs.deleteBody': 'It no longer runs for this event.',
   'calendar.jobs.empty': 'No Agent jobs yet.',
   'calendar.jobs.loadError': 'Agent jobs could not be loaded.',
+  'calendar.jobs.unavailableAgent': '{agent} (unavailable)',
   'calendar.jobs.targetsPartial':
     'Some Project Agent targets could not be loaded.',
   'calendar.jobs.next': 'Next: {time}',
@@ -670,6 +671,7 @@ export default Object.freeze({
   'cron.form.intervalUnit.hours': 'Hours',
   'cron.form.intervalUnit.days': 'Days',
   'cron.form.event': 'Event',
+  'cron.form.eventsIncomplete': 'Some Calendar events could not be loaded.',
   'cron.form.eventHelp':
     'Runs at every occurrence of this Calendar event. Change or delete the event in the Calendar.',
   'cron.eventTime.when': 'When',
