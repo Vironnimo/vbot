@@ -32,7 +32,6 @@
       : entry.message,
   );
   let summary = $derived(logEntrySummary(entry));
-  let partial = $derived(entry.fragment || entry.continues);
   // Prefer the verbatim source line(s) the backend captured so the clipboard
   // gets the entry exactly as written to the file; fall back to the body only
   // if an entry somehow lacks it.
@@ -94,7 +93,8 @@
   <span class="logs-entry__timestamp">{entry.timestamp || '—'}</span>
   <span class="logs-entry__level">
     {levelLabel}
-    {#if partial}<span class="logs-entry__fragment">{t('logs.fragment')}</span
+    {#if entry.fragment}<span class="logs-entry__fragment"
+        >{t('logs.fragment')}</span
       >{/if}
   </span>
   <span
@@ -120,8 +120,8 @@
   <CopyButton
     class="logs-entry__copy"
     text={copyText}
-    label={partial ? t('logs.copyFragment') : t('logs.copyEntry')}
-    copiedLabel={partial ? t('logs.fragmentCopied') : t('logs.copied')}
+    label={entry.fragment ? t('logs.copyFragment') : t('logs.copyEntry')}
+    copiedLabel={entry.fragment ? t('logs.fragmentCopied') : t('logs.copied')}
   />
   {#if expanded}
     <pre id={detailId} class="logs-entry__detail">{body}</pre>

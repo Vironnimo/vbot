@@ -12,7 +12,7 @@ A catalog event preserves the active selection even when a newer file appears. I
 
 Older reads include the cursor from the latest newest-page read or stream reset. Appends preserve this cursor. This lets the server reject a page from a replacement file even before the stream announces the replacement.
 
-The counter measures rows, including fragments of oversized entries. A page that starts with a `fragment` also marks the last row of the page immediately before that offset as partial when it arrives. Each fragment has its own Copy action and confirmation. Do not join across page boundaries, which can lose line breaks or omit hidden entries.
+The counter measures rows, including fragments of oversized entries. Each fragment has its own Copy action and confirmation. Do not join across page boundaries, which can lose line breaks or omit hidden entries.
 
 Loading older pages stops at `LOGS_WINDOW_MAX_ENTRIES` (5,000 entries). Live appends may grow the window to 5,250. An append beyond that trims the oldest entries back to 5,000 and moves `nextBefore`. Drop older-page results for a replaced, trimmed or switched window. A change of file discards the old window and its pagination cursor before reading the selected file.
 

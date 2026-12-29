@@ -201,12 +201,6 @@ export function prependOlderLogEntries(state, request, result) {
     nextBefore = page.length > 0 ? page[0].offset : state.nextBefore;
   }
 
-  // A fragment begins inside the entry immediately before this byte
-  // boundary. The header on an older page does not itself carry that flag.
-  // Never propagate a cut at the *end* to the next, unrelated older entry.
-  if (page.length && oldest === request.before && win.entries[0]?.fragment) {
-    page[page.length - 1] = { ...page.at(-1), continues: true };
-  }
   const matches = entryFilter(state);
   for (const entry of page) {
     countLevel(win, entry, 1);
@@ -344,11 +338,9 @@ function resetWindow(
 
 function appendEntries(state, fromOffset, entries) {
   const win = state.entryWindow;
-  let replacedFragment;
   if (Number.isInteger(fromOffset)) {
     while (win.entries.length > 0 && win.entries.at(-1).offset >= fromOffset) {
       const removed = win.entries.pop();
-      if (removed.fragment) replacedFragment = removed.offset;
       countLevel(win, removed, -1);
       if (win.visible.at(-1) === removed) {
         win.visible.pop();
@@ -357,12 +349,7 @@ function appendEntries(state, fromOffset, entries) {
   }
 
   const matches = entryFilter(state);
-  for (const received of entries) {
-    // A growing tail can replace the same fragment with reparsed text.
-    const entry =
-      received.offset === replacedFragment
-        ? { ...received, fragment: true }
-        : received;
+  for (const entry of entries) {
     const last = win.entries.at(-1);
     if (last !== undefined && entry.offset <= last.offset) {
       continue;

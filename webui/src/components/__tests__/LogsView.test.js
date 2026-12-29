@@ -755,6 +755,7 @@ describe('LogsView', () => {
     const head = entry({
       offset: 50,
       message: 'Start',
+      fragment: true,
       raw: '2026-05-11 09:00:00 [INFO] vbot.server.app - Start',
     });
     const part = (offset, raw) =>
@@ -772,7 +773,7 @@ describe('LogsView', () => {
     listLogsMock.mockResolvedValue({ files: [file], default_file: file });
     readLogFileMock.mockResolvedValue({
       file,
-      entries: [part(end.offset, 'En')],
+      entries: [end],
       next_before: end.offset,
       cursor: 'cursor-split',
     });
@@ -798,14 +799,6 @@ describe('LogsView', () => {
     expect(
       document.querySelector('.logs-entry__copy').getAttribute('aria-label'),
     ).toBe(t('logs.copyFragment'));
-    // The live reader reparses the open fragment at the same offset.
-    streamConnections[0].emitEvent({
-      type: 'append',
-      file,
-      from_offset: end.offset,
-      entries: [{ ...end, fragment: undefined }],
-    });
-    flushSync();
     for (const [index, piece] of [end, middle, head].entries()) {
       await waitForCondition(() => logEntryMessages().length === index + 1);
       const copy = [...document.querySelectorAll('.logs-entry__copy')].at(-1);
