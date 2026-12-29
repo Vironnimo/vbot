@@ -53,8 +53,12 @@ def _import_cursor(
 
 def _matches_session_receipt(existing: sqlite3.Row, record: dict[str, Any]) -> bool:
     """Edited history can carry an earlier call id in a different Run."""
+    # A legacy request can lack a generation and Run ids can recur. A
+    # conflicting Model rules out a receipt even if the Run ids match.
+    model = (record["model"] or "unknown").split("::", 1)[0]
     return (
         existing["kind"] == record["kind"]
+        and (model == "unknown" or existing["model"] in ("unknown", model))
         and existing["run_id"] in (None, record["run_id"])
         and existing["session_generation_id"] in (None, record["generation_id"])
     )
@@ -72,11 +76,7 @@ def _retain_historical_speed(
     its duration and the retained response describe the same physical attempt.
     """
     if record["kind"] != "chat" or (
-        existing is not None
-        and (
-            not _matches_session_receipt(existing, record)
-            or existing["model"] != (record["model"] or "").split("::", 1)[0]
-        )
+        existing is not None and existing["model"] != (record["model"] or "").split("::", 1)[0]
     ):
         return
     # Edited history can carry a copy of the original usage_call_id. Only
@@ -167,11 +167,12 @@ def import_history(database: Database, sessions: UsageHistorySource) -> None:
                 status = "interrupted" if record.get("interrupted") else "completed"
                 previous = _stored_usage(existing["usage_json"]) if existing else {}
                 usage = _import_usage(previous, usage)
-                _retain_historical_speed(usage, record, existing)
+                compatible = existing is None or _matches_session_receipt(existing, record)
+                if compatible:
+                    _retain_historical_speed(usage, record, existing)
                 usage["usage_call_id"] = identifier
                 encoded = _encoded_usage(usage)
                 if existing is not None:
-                    compatible = _matches_session_receipt(existing, record)
                     # A copied call id can recover counters but cannot settle
                     # another Run's in-flight or interrupted request.
                     if not compatible or existing["status"] not in {"started", "interrupted"}:

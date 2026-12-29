@@ -948,7 +948,7 @@ async def test_history_import_retains_stronger_measurements_cost_and_outcome(
             sessions.create("agent"),
             [
                 ChatMessage.assistant(
-                    model="p/older",
+                    model="p/original",
                     content="answer",
                     usage={
                         "usage_call_id": identifier,
@@ -963,6 +963,13 @@ async def test_history_import_retains_stronger_measurements_cost_and_outcome(
                     },
                 )
             ],
+        )
+        # A different Session can reuse the original Run id. A conflicting
+        # Model still disqualifies its receipt when the ledger lacks a generation.
+        sessions.create("other").start_run("original-run").append(
+            ChatMessage.assistant(
+                model="p/other", content="copy", usage={"usage_call_id": identifier}
+            )
         )
         recorder.import_session_history(sessions)
         record = read_ledger(recorder)[1][0]
@@ -983,7 +990,7 @@ async def test_history_import_retains_stronger_measurements_cost_and_outcome(
         assert record.session_generation_id is None and record.chat_origin is None
         original.append(
             ChatMessage.assistant(
-                model="p/original", content="answer", usage={"usage_call_id": identifier}
+                model="p/original::route", content="answer", usage={"usage_call_id": identifier}
             )
         )
         recorder.import_session_history(sessions)
