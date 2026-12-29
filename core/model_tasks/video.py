@@ -512,7 +512,9 @@ async def _settle_cancelled_job(
             exc.reason,
         )
     except VBotError as exc:
-        _LOGGER.debug("Cancelled video job failed (model=%s error=%s)", model_ref, exc)
+        _LOGGER.debug(
+            "Cancelled video job failed (model=%s error=%s)", model_ref, type(exc).__name__
+        )
     else:
         _LOGGER.debug("Cancelled video job finished; its cost is recorded (model=%s)", model_ref)
 

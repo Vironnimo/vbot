@@ -782,6 +782,61 @@ async def test_google_video_collects_first_readable_clip_across_steps() -> None:
 
 
 @pytest.mark.parametrize(
+    ("specific", "expected"),
+    [
+        (
+            {
+                "code": "INVALID_ARGUMENT",
+                "message": "The requested duration is not currently supported. Choose six seconds.",
+            },
+            ProviderUsageLimitError,
+        ),
+        ({"code": "PROHIBITED_CONTENT", "message": "Blocked."}, ProviderContentRefusedError),
+    ],
+)
+@pytest.mark.asyncio
+@respx.mock
+async def test_google_terminal_errors_survive_reordering_and_collection(
+    specific: dict[str, str], expected: type[ProviderError]
+) -> None:
+    quota = {"code": "status/RESOURCE_EXHAUSTED", "message": "Daily video quota exhausted."}
+    generic = {"message": "Job stopped.\n google-test-key \ud800" + "x" * 1000}
+    errors = [
+        generic,
+        {"message": "Job stopped."},
+        None,
+        {"message": ["private"]},
+        quota,
+        specific,
+        quota,
+    ]
+    failed = {"id": "int-1", "status": "failed", "errors": errors}
+    create = respx.post(GOOGLE_INTERACTIONS_URL).mock(
+        side_effect=[
+            httpx.Response(200, content=json.dumps(failed)),
+            httpx.Response(200, json={"id": "int-1", "status": "in_progress"}),
+        ]
+    )
+    errors.reverse()
+    poll = respx.get(f"{GOOGLE_INTERACTIONS_URL}/int-1").respond(200, content=json.dumps(failed))
+    client = _google_video_client()
+    with pytest.raises(expected) as immediate:
+        await client.generate("A river", options={}, poll_interval=0)
+    with pytest.raises(expected) as polled:
+        await client.generate("A river", options={}, poll_interval=0)
+    with pytest.raises(VideoJobEndedError) as collected:
+        await client.collect_existing("int-1", GOOGLE_BASE)
+
+    reason = str(immediate.value)
+    assert reason == str(polled.value) == str(collected.value)
+    assert reason.count(quota["message"]) == 1 and specific["message"] in reason[:200]
+    assert reason.index(specific["message"]) < reason.index("Job stopped.")
+    assert "google-test-key" not in reason and "private" not in reason
+    assert "\ud800" not in reason and "\n" not in reason and len(reason) <= 550
+    assert (create.call_count, poll.call_count) == (2, 2)
+
+
+@pytest.mark.parametrize(
     ("finished", "outcome"),
     [
         pytest.param(

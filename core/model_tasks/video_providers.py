@@ -591,34 +591,77 @@ def _parse_interaction(response: httpx.Response) -> JsonObject:
         raise ProviderError(
             "Google answered the video request with a non-object body.", retryable=False
         )
-    return dict(payload)
+    result = dict(payload)
+    errors = payload.get("errors")
+    status = payload.get("status")
+    if isinstance(status, str) and status in _GOOGLE_FAILURE_STATUSES and isinstance(errors, list):
+        key = response.request.headers.get("x-goog-api-key")
+
+        def clean(value: Any) -> str:
+            if not isinstance(value, str):
+                return ""
+            if key:
+                value = value.replace(key, "[REDACTED]")
+            return " ".join(replace_lone_surrogates(value).split())
+
+        result["errors"] = [
+            {"code": clean(item.get("code")), "message": clean(item.get("message"))}
+            for item in errors
+            if isinstance(item, Mapping)
+        ]
+    return result
 
 
 def _google_job_failure(payload: Mapping[str, Any]) -> ProviderError | None:
-    """Return the error an ended interaction reports, or ``None`` while it runs.
-
-    Its first ``errors`` entry carries a status code, ``RESOURCE_EXHAUSTED``
-    when the account has no quota for the Model (live, 2026-11-17), or one of
-    Google's blocked-generation codes, which are refusals.
-    """
-
+    """Classify all terminal diagnostics before bounding the displayed reasons."""
     status = payload.get("status")
     if status not in _GOOGLE_FAILURE_STATUSES:
         return None
-    code, message = "", ""
+
     errors = payload.get("errors")
-    first = errors[0] if isinstance(errors, list) and errors else None
-    if isinstance(first, Mapping):
-        raw_code, raw_message = first.get("code"), first.get("message")
-        code = raw_code.rsplit("/", 1)[-1].strip() if isinstance(raw_code, str) else ""
-        message = " ".join(raw_message.split()) if isinstance(raw_message, str) else ""
-    refusal = content_refusal_in({"code": code.lower(), "message": message})
-    if refusal is not None:
-        return refusal
-    reason = f"{code}: {message}" if code and message else code or message or "no reason given"
-    if code.upper() == "RESOURCE_EXHAUSTED":
-        return ProviderUsageLimitError(f"Google video generation ran out of quota ({reason})")
-    return ProviderError(f"Google video generation {status} ({reason})", retryable=False)
+    refusals: set[str] = set()
+    limits: set[str] = set()
+    coded: set[str] = set()
+    others: set[str] = set()
+    for item in errors if isinstance(errors, list) else ():
+        code = item["code"].rsplit("/", 1)[-1].strip()
+        message = item["message"]
+        if content_refusal_in({"code": code.lower(), "message": message}) is not None:
+            refusals.add(message or code)
+            continue
+        reason = f"{code}: {message}" if code and message else code or message
+        if code.upper() == "RESOURCE_EXHAUSTED":
+            limits.add(reason)
+        elif code and code.upper() not in {"UNKNOWN", "INTERNAL"}:
+            coded.add(reason)
+        elif reason:
+            others.add(reason)
+
+    # A refusal forbids automatic fallback even alongside a quota error.
+    # Give short, actionable reasons room before any verbose generic message.
+    reasons = list(
+        dict.fromkeys(
+            reason
+            for group in (refusals, limits, coded, others)
+            for reason in sorted(group, key=lambda text: (len(text), text))
+        )
+    )
+    if len(reasons) > 1 and (reasons[0] in others or reasons[1] not in others):
+        # The foreground Tool shows 200 characters including the prefix.
+        # Reserve room for the second cause, without cutting an explicit
+        # diagnosis to make room for a generic message.
+        pair_budget = 144
+        first_limit = pair_budget - min(len(reasons[1]), pair_budget // 2)
+        if len(reasons[0]) > first_limit:
+            reasons[0] = reasons[0][: first_limit - 3].rstrip() + "..."
+    detail = " | ".join(reasons) or "no reason given"
+    if len(detail) > _MAX_REASON_CHARS:
+        detail = detail[: _MAX_REASON_CHARS - 3].rstrip() + "..."
+    if refusals:
+        return ProviderContentRefusedError(detail)
+    if limits:
+        return ProviderUsageLimitError(f"Google video generation ran out of quota ({detail})")
+    return ProviderError(f"Google video generation {status} ({detail})", retryable=False)
 
 
 def _google_video_content(job_id: str, payload: Mapping[str, Any]) -> tuple[bytes, str, int]:
