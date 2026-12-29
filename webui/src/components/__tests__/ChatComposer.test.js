@@ -392,9 +392,11 @@ describe('ChatComposer', () => {
       ['another composer', 'new text', false],
       ['another composer during recall', 'new text', true],
       ['a refused send during recall', '', true],
+      ['a repeated input', 'outgoing', false, true],
+      ['another composer retyping the same message', 'outgoing', true],
     ])(
       'restores the live draft from %s while previewing a send',
-      async (_case, next, recall) => {
+      async (_case, next, recall, typeLocally = false) => {
         const send = Promise.withResolvers();
         pushHistory('agent', 'previous');
         composer.mount({
@@ -412,7 +414,11 @@ describe('ChatComposer', () => {
           pressKey('ArrowUp');
         }
         if (next) {
-          setDraft(sessionProps.draftKey, next);
+          if (typeLocally) typeInComposer(next);
+          else {
+            setDraft(sessionProps.draftKey, next.slice(0, 1));
+            setDraft(sessionProps.draftKey, next);
+          }
           send.resolve(true);
         } else send.reject(new Error('refused'));
         await settle(2);

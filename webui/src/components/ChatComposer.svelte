@@ -146,6 +146,7 @@
       return historyKey;
     },
     submit: () => submission.submit(),
+    noteDraftEdit: (key) => submission.noteDraftEdit(key),
   });
   const submission = createComposerSubmission({
     media,

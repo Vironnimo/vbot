@@ -87,6 +87,7 @@ export function createComposerInput(context) {
 
   $effect(() =>
     subscribeDraft(context.draftKey, (value, previous, files) => {
+      if (value) context.noteDraftEdit(context.draftKey);
       // A recalled entry (or an unpersisted Secret) belongs to the input
       // editing it. Its live-draft slot still follows the shared draft.
       const live = navWorkingCopies[-1];
@@ -209,6 +210,7 @@ export function createComposerInput(context) {
 
     stashSlot();
     if (historyCursor === -1) {
+      context.noteDraftEdit(context.draftKey);
       setDraft(context.draftKey, content, selectedFiles);
     }
   };

@@ -1255,8 +1255,17 @@ describe('ChatView Session settings', () => {
       sendComposerMessage('Wait for the setting');
       await settle();
       expect(rpcCalls('chat.stream')).toEqual([]);
+      const input = document.querySelector('.msg-input');
+      expect(input.value).toBe('');
+      setInputValue(input, 'Newer draft');
       write.reject(new Error('save-failure-sentinel'));
       await waitForCondition(() => footer()?.textContent.includes('Save'));
+      expect(input.value).toBe('Newer draft');
+      expect(
+        document.querySelector(
+          '[role="alert"] [aria-label="' + t('chat.copyUserMessage') + '"]',
+        ),
+      ).toBeTruthy();
       expect(pickerText('Model')).toBe(MINI);
       fail = false;
       const retry = Array.from(footer().querySelectorAll('button')).find(
