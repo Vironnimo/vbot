@@ -35,7 +35,7 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
     content = json.dumps(
         {
             "ok": False,
-            "error": {"code": "test_error", "message": "write refused"},
+            "error": {"code": "test_error", "message": "write\x00refused"},
             "data": None,
             "padding": "x" * 20000,
         }
@@ -47,12 +47,14 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
             "summary": "src/one.py",
             "padding": "x" * 10000,
             "details": [
+                "unknown detail",
                 {
                     "type": "file_changes",
                     "files": [
-                        {"path": "src/one.py", "change": "updated", "added": 2, "removed": 1}
+                        "unknown file",
+                        {"path": "src/one.py", "change": "updated", "added": 2, "removed": 1},
                     ],
-                }
+                },
             ],
         },
     )
@@ -86,7 +88,7 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
     assert past_end["entries"][0]["text"] == "" and "next_offset" not in past_end
     assert page["latest_answer"]["text"] == "The change failed"
     tool = next(entry for entry in page["entries"] if entry.get("tool"))
-    assert tool["status"] == "failed" and tool["error"] == "write refused"
+    assert tool["status"] == "failed" and tool["error"] == "write\x00refused"
     background_entry = next(entry for entry in page["entries"] if entry.get("tool") == "shell")
     assert background_entry["status"] == "completed"
     assert background_entry["result_status"] == "running"

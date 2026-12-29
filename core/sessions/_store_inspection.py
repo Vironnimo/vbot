@@ -201,16 +201,18 @@ def _entry(
             "COALESCE(result_ok, CASE WHEN json_valid(content) "
             "THEN json_extract(content, '$.ok') END) AS result_ok, "
             "error_code, duration_ms, "
-            "substr(json_extract(display_json, '$.summary'), 1, 401) AS summary, "
+            "session_slice(CAST(json_extract(display_json, '$.summary') AS TEXT), 0, 401) "
+            "AS summary, "
             f"substr(arguments_json, {offset + 1}, {width + 1}) AS arguments, "
-            "substr(CASE WHEN json_valid(content) THEN "
-            "json_extract(content, '$.error.message') END, 1, 601) AS error, "
+            "session_slice(CASE WHEN json_valid(content) THEN "
+            "CAST(json_extract(content, '$.error.message') AS TEXT) END, 0, 601) AS error, "
             "CASE WHEN json_valid(content) THEN "
             "json_extract(content, '$.data.exit_code') END AS exit_code, "
-            "substr(CASE WHEN json_valid(content) THEN "
-            "json_extract(content, '$.data.status') END, 1, 101) AS result_status, "
-            "substr(CASE WHEN json_valid(content) THEN "
-            "json_extract(content, '$.data.command_id') END, 1, 201) AS command_id FROM payload",
+            "session_slice(CASE WHEN json_valid(content) THEN "
+            "CAST(json_extract(content, '$.data.status') AS TEXT) END, 0, 101) AS result_status, "
+            "session_slice(CASE WHEN json_valid(content) THEN "
+            "CAST(json_extract(content, '$.data.command_id') AS TEXT) END, 0, 201) AS command_id "
+            "FROM payload",
             (key,),
         ).fetchone()
         if call is not None:
@@ -233,14 +235,19 @@ def _entry(
                 action_truncated=len(action) > action_width,
             )
             changes = connection.execute(
-                "SELECT substr(json_extract(f.value, '$.path'), 1, 201) AS path, "
+                "SELECT session_slice(CAST(json_extract(f.value, '$.path') AS TEXT), "
+                "0, 201) AS path, "
                 "json_extract(f.value, '$.change') AS change, "
                 "json_extract(f.value, '$.added') AS added, "
                 "json_extract(f.value, '$.removed') AS removed "
                 "FROM tool_call_payloads p, "
                 "json_each(session_text(p.display_json, p.display_json_zstd), '$.details') d, "
-                "json_each(d.value, '$.files') f WHERE p.call_key=? "
-                "AND json_extract(d.value, '$.type')='file_changes' LIMIT 11",
+                # json_each returns strings as bare text, not JSON for another
+                # json_extract. Skip non-object details and file records.
+                "json_each(CASE WHEN d.type <> 'object' THEN NULL "
+                "WHEN json_extract(d.value, '$.type')='file_changes' THEN d.value END, "
+                "'$.files') f "
+                "WHERE p.call_key=? AND f.type='object' LIMIT 11",
                 (call["call_key"],),
             ).fetchall()
             item["file_changes"] = [
