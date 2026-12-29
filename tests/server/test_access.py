@@ -1429,6 +1429,8 @@ def test_a_webhook_request_proves_its_job_secret_instead_of_a_vbot_credential(
     bare = client.post(_WEBHOOK, content=b"{}", headers=_INTERNET)
     read = client.get(_WEBHOOK, headers=_INTERNET)
     nested = client.post(f"{_WEBHOOK}/more", headers=_INTERNET)
+    cron.receipt = "invalid_encoding"
+    invalid = client.post(_WEBHOOK, content=b"\xff", headers=_WEBHOOK_PROOF)
     cron.receipt = "unavailable"
     unstored = client.post(_WEBHOOK, content=b"{}", headers=_WEBHOOK_PROOF)
     foreign = lan.post(
@@ -1448,10 +1450,12 @@ def test_a_webhook_request_proves_its_job_secret_instead_of_a_vbot_credential(
     assert "www-authenticate" not in wrong.headers
     # Only a POST to the exact route shape goes without a vBot credential.
     assert (read.status_code, nested.status_code) == (401, 401)
+    assert (invalid.status_code, invalid.json()["error"]["code"]) == (400, "invalid_encoding")
+    assert "UTF-8" in invalid.json()["error"]["message"]
     assert (unstored.status_code, unstored.headers["retry-after"]) == (503, "30")
     # The access mode's peer rules hold: that request never reaches Cron.
     assert foreign.status_code == 403
-    assert len(cron.received) == 5
+    assert len(cron.received) == 6
     refusals = [r.getMessage() for r in caplog.records if "Access refused" in r.getMessage()]
     expected = "Access refused (reason=webhook_refused client=203.0.113.7 path=/api/hooks/...)"
     assert expected in refusals

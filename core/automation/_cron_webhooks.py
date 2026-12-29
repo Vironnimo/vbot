@@ -37,8 +37,8 @@ if TYPE_CHECKING:
 WebhookReach = Literal["internet", "network", "computer"]
 
 #: What became of a request: acknowledged, refused (unknown job, paused
-#: job, no webhook, wrong secret: all alike), or authenticated but not stored.
-WebhookReceipt = Literal["accepted", "refused", "unavailable"]
+#: job, no webhook, wrong secret: all alike), or authenticated but undecodable or unstored.
+WebhookReceipt = Literal["accepted", "refused", "invalid_encoding", "unavailable"]
 
 # Secret Store reads and writes, and checking and rendering request bodies.
 _WEBHOOK_WORKERS = BoundedWorkerPool(name="cron-webhooks", max_workers=2)
@@ -47,6 +47,10 @@ _WEBHOOK_WORKERS = BoundedWorkerPool(name="cron-webhooks", max_workers=2)
 _ENTRY_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}$")
 
 _LOGGER = get_logger("automation.cron")
+
+
+class _WebhookEncodingError(Exception):
+    """A new arrival could not be decoded. Leave its receipt unclaimed."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,8 +225,8 @@ class CronWebhooks(CronInbox[WebhookRequest]):
 
         ``headers`` are the request's header pairs with lowercase names. An
         unknown, inactive or non-webhook job and a wrong or missing secret are
-        refused alike; a request that proved the secret but could not be stored
-        is ``unavailable``.
+        refused alike. A new authenticated request that cannot be decoded
+        returns ``invalid_encoding``, a storage failure ``unavailable``.
         """
         job = self._owner._jobs.get(job_id)
         secret: str | None = None
@@ -258,12 +262,16 @@ class CronWebhooks(CronInbox[WebhookRequest]):
             return "accepted" if wanted() else "refused"
 
         def make_request(seq: int) -> WebhookRequest:
+            if request is None:
+                raise _WebhookEncodingError
             return dataclasses.replace(request, seq=seq)
 
         try:
             added, state = await self.add(
                 job_id, None if ping else make_request, key=receipt, wanted=wanted
             )
+        except _WebhookEncodingError:
+            return "invalid_encoding"
         except InboxWriteError as error:
             _LOGGER.error(
                 "Cron webhook request not stored; the sender was told to retry (job=%s): %s",

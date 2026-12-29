@@ -14,6 +14,7 @@ capped like every job's arrivals (``_cron_inbox``).
 
 from __future__ import annotations
 
+import codecs
 import copy
 import hashlib
 import hmac
@@ -21,6 +22,7 @@ import json
 import secrets
 from dataclasses import dataclass
 from datetime import tzinfo
+from email.message import Message
 from typing import Any, Literal
 from urllib.parse import parse_qsl
 
@@ -151,7 +153,7 @@ type WebhookState = InboxState[WebhookRequest]
 
 def accept_request(
     secret: str, headers: list[tuple[str, str]], body: bytes, *, seq: int, received_at: str
-) -> tuple[WebhookRequest, str | None, bool] | None:
+) -> tuple[WebhookRequest | None, str | None, bool] | None:
     """Render an authenticated request, with its signed-body receipt and ping status. CPU-bound.
 
     ``headers`` are the request's header pairs with lowercase names.
@@ -160,8 +162,6 @@ def accept_request(
     proof = _verify(secret_bytes, headers, body)
     if proof is None:
         return None
-    kept = select_headers(headers)
-    value, cut = render_body(kept.get("content-type", ""), body)
     receipt = None
     if proof == "signed":
         receipt_key = hmac.digest(secret_bytes, _RECEIPT_KEY_LABEL, "sha256")
@@ -169,17 +169,31 @@ def accept_request(
         ping = _is_signed_github_ping(body)
     else:
         ping = any(name == "x-github-event" and value.strip() == "ping" for name, value in headers)
-    return WebhookRequest(seq, received_at, kept, value, cut), receipt, ping
+    if ping:
+        return None, receipt, True
+    # The Run's header preview may cut off a trailing charset parameter.
+    content_type = next((value for name, value in headers if name == "content-type"), "")
+    try:
+        value, cut = render_body(content_type, body)
+    except ValueError:
+        # A signed duplicate is still a duplicate even if the sender changed
+        # the unsigned Content-Type. Keep its key for the inbox check.
+        return None, receipt, False
+    kept = select_headers(headers)
+    return WebhookRequest(seq, received_at, kept, value, cut), receipt, False
 
 
 def _is_signed_github_ping(body: bytes) -> bool:
     """Recognize GitHub's setup payload from exact signed JSON or form bytes."""
-    text = body.decode("utf-8", errors="replace")
-    if text.lstrip().startswith("{"):
-        payload = _json_value(text, None)
-    elif text.startswith("payload="):
-        payload = _form_value(text)
-    else:
+    try:
+        text = body.decode("utf-8")
+        if text.lstrip().startswith("{"):
+            payload = _json_value(text, None)
+        elif text.startswith("payload="):
+            payload = _form_value(text)
+        else:
+            return False
+    except UnicodeDecodeError:
         return False
     return (
         isinstance(payload, dict)
@@ -232,23 +246,48 @@ def select_headers(headers: list[tuple[str, str]]) -> dict[str, str]:
     return {name: kept[name] for name in ordered[:_MAX_KEPT_HEADERS]}
 
 
+def _decode_text(content_type: str, body: bytes) -> str:
+    """Decode a text media type with the same charset allowlist as text attachments."""
+    from core.chat.content_blocks import attachment_text_encoding
+
+    header = Message()
+    header["Content-Type"] = content_type
+    labels = [value for key, value in header.get_params([]) if key.lower() == "charset"]
+    if not labels:
+        return body.decode("utf-8")
+    if len(labels) != 1 or not isinstance(labels[0], str):
+        raise ValueError("Ambiguous webhook charset")
+    encoding = attachment_text_encoding(labels[0])
+    if encoding == "unsupported":
+        raise ValueError("Unsupported webhook charset")
+    if encoding in {"utf-16", "utf-32"}:
+        # Require a BOM instead of assuming the server's native byte order.
+        return codecs.getincrementaldecoder(encoding)().decode(body, final=True)
+    return body.decode(encoding)
+
+
 def render_body(content_type: str, body: bytes) -> tuple[Any, bool]:
     """The body as its Run receives it, and whether it was cut.
 
     JSON stays a JSON value; a form whose only field is ``payload`` holding
     JSON (GitHub's form content type) becomes that JSON, another form an
-    object of its fields. Anything else is text, decoded as UTF-8. A body whose
+    object of its fields. Text uses its declared charset, defaulting to UTF-8.
+    JSON and forms always use UTF-8. Invalid encodings raise ValueError. A body whose
     pretty-printed form is longer than ``WEBHOOK_BODY_MAX_CHARS`` becomes that
     text, cut. An empty body is None.
     """
     if not body:
         return None, False
-    text = body.decode("utf-8", errors="replace")
     media_type = content_type.split(";", 1)[0].strip().casefold()
+    is_json = media_type.endswith(("/json", "+json"))
+    if media_type.startswith("text/") and not is_json:
+        text = _decode_text(content_type, body)
+    else:
+        text = body.decode("utf-8")
     value: Any = text
     if media_type == "application/x-www-form-urlencoded":
         value = _form_value(text)
-    elif media_type.endswith(("/json", "+json")) or text.lstrip()[:1] in {"{", "["}:
+    elif is_json or text.lstrip()[:1] in {"{", "["}:
         value = _json_value(text, text)
     if isinstance(value, str):
         return _cut(value, WEBHOOK_BODY_MAX_CHARS)
@@ -311,7 +350,7 @@ def _kept_header(name: str) -> bool:
 
 
 def _form_value(text: str) -> Any:
-    fields = parse_qsl(text, keep_blank_values=True)
+    fields = parse_qsl(text, keep_blank_values=True, errors="strict")
     if len(fields) == 1 and fields[0][0] == "payload":
         return _json_value(fields[0][1], fields[0][1])
     value: dict[str, Any] = {}

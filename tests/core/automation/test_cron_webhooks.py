@@ -614,6 +614,53 @@ async def test_waiting_cap_applies_again_when_a_batch_returns_to_the_inbox(
 
 
 @pytest.mark.asyncio
+async def test_webhook_text_keeps_its_charset_through_admission_and_restart(tmp_path: Path) -> None:
+    service, _ = make_service(tmp_path)
+    service.set_webhook_secrets(secret_store(tmp_path))
+    job_id, secret = await _webhook_job(service)
+
+    async def deliver(content_type: str, body: bytes) -> str:
+        headers = _signed(secret, body, **{"content-type": content_type})
+        return await service.receive_webhook(job_id, headers, body)
+
+    euro = b"Preis 50 \x80"
+    assert await service.receive_webhook(job_id, [], euro) == "refused"
+    for media_type, invalid in [
+        ("text/plain", euro),
+        ("text/plain; charset=us-ascii", euro),
+        ("text/plain; charset=unicode_escape", b"literal"),
+        ("text/plain; charset=latin1; charset=utf-8", b"ambiguous"),
+        ("text/plain; charset=utf-8", b"a" * 16_000 + b"\xc3"),
+        ("text/plain; charset=utf-8-sig", b"\xef\xbb"),
+        ("text/plain; charset=utf-16", b"A\0"),
+        ("application/x-www-form-urlencoded", b"value=%FF"),
+    ]:
+        assert await deliver(media_type, invalid) == "invalid_encoding"
+
+    # A corrected header can admit the same signed bytes. After acceptance
+    # another header change still refers to the same delivery.
+    windows = 'text/plain; Charset="Windows-1252"'
+    assert await deliver(windows, euro) == "accepted"
+    assert await deliver("text/plain", euro) == "accepted"
+    assert await deliver(windows, b"Preis 50 \xa3") == "accepted"
+    latin = "text/plain; name=" + "x" * 200 + "; charset=ISO-8859-1"
+    assert await deliver(latin, b"K\xf6ln") == "accepted"
+    assert await deliver(latin, b"K\xfcln") == "accepted"
+    assert await deliver(latin, b"Code \xc2\xa3") == "accepted"
+    assert await deliver("text/plain; charset=utf-8", "€".encode()) == "accepted"
+    assert await deliver("application/json; charset=latin1", '"£"'.encode()) == "accepted"
+    expected = ["Preis 50 €", "Preis 50 £", "Köln", "Küln", "Code Â£", "€", "£"]
+    assert [r["body"] for r in _state(service, job_id)["requests"]] == expected
+    await service.aclose()
+
+    restarted, trigger = make_service(tmp_path)
+    scripted_runs(trigger, (RunStatus.COMPLETED, "[SILENT]"))
+    await restarted._execution._trigger_job_run(restarted.get_job(job_id), inbox=True)
+    assert [r["body"] for r in _records(_webhook_note(trigger))] == expected
+    await restarted.aclose()
+
+
+@pytest.mark.asyncio
 async def test_bodies_reach_the_run_rendered_and_cut(tmp_path: Path) -> None:
     service, trigger_service = make_service(tmp_path, tz="UTC")
     service.set_webhook_secrets(secret_store(tmp_path))

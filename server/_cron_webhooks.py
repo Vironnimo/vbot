@@ -8,6 +8,7 @@ read, the access service counts the request against the webhook rate limits.
 
 Answers: 202 for a durably queued request, duplicate signed body or setup ping; 404 for an
 unknown, inactive or non-webhook job and for a wrong or missing secret alike;
+400 for an authenticated body that cannot be decoded;
 413 for a body over ``WEBHOOK_BODY_MAX_BYTES``; 429 with ``Retry-After`` while
 the client is over a limit; 503 when a request that proved the secret could
 not be stored. Nothing of a request's body or headers is logged.
@@ -17,7 +18,7 @@ from __future__ import annotations
 
 import json
 import socket
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from core.access.config import AccessConfig, normalize_host_name, parse_ip
 from core.automation.webhook_limits import WEBHOOK_BODY_MAX_BYTES, WEBHOOK_PATH_PREFIX
@@ -27,7 +28,7 @@ from server.access import RATE_LIMITED, AccessService
 from server.access._service import WEBHOOK_REFUSED, WEBHOOK_TOO_LARGE
 
 if TYPE_CHECKING:
-    from core.automation.cron import WebhookReach
+    from core.automation.cron import WebhookReach, WebhookReceipt
 
 _NOT_FOUND = (404, "not_found", "Not found")
 _UNAVAILABLE = (503, "unavailable", "The request could not be stored; try again later")
@@ -53,7 +54,7 @@ def register_webhook_routes(app: FastAPIType, access: AccessService) -> None:
             (name.decode("latin-1").lower(), value.decode("latin-1"))
             for name, value in request.scope.get("headers") or ()
         ]
-        receipt: Literal["accepted", "refused", "unavailable"] = "refused"
+        receipt: WebhookReceipt = "refused"
         try:
             cron = request.app.state.runtime.cron_service
         except AttributeError, RuntimeError:
@@ -66,6 +67,10 @@ def register_webhook_routes(app: FastAPIType, access: AccessService) -> None:
                 status_code=202,
                 media_type="application/json",
                 headers={"Cache-Control": "no-store"},
+            )
+        if receipt == "invalid_encoding":
+            return _answer(
+                400, "invalid_encoding", "Cannot decode the request body. Resend it as UTF-8."
             )
         if receipt == "unavailable":
             return _answer(*_UNAVAILABLE, retry_after=30)
