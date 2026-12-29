@@ -564,18 +564,22 @@ async def test_catalog_uses_one_deadline_for_all_tools_and_rechecks(
         asyncio.get_running_loop().call_soon(finish_first[0])
         assert not await check
     else:
-        expected.append(
-            registry.register(
-                "last",
-                "Last Tool",
-                READ_FILE_SCHEMA,
-                read_file_handler,
-                extension="test",
-                ready=lambda: True,
+        for name in ("later", "tail"):
+            expected.append(
+                registry.register(
+                    name,
+                    "Later Tool",
+                    READ_FILE_SCHEMA,
+                    read_file_handler,
+                    extension="test",
+                    ready=lambda: True,
+                )
             )
-        )
-        # This Tool starts at 0.019 but shares the first Tool's 0.025 deadline.
-        assert await registry.list_ready_tools() == [tool]
+        always = registry.register("ungated", "Ungated Tool", READ_FILE_SCHEMA, read_file_handler)
+        expected.append(always)
+        # The second submission at 0.019 takes us past the shared 0.025 deadline.
+        # The third predicate must not even be submitted. Ungated Tools stay visible.
+        assert await registry.list_ready_tools() == [tool, always]
     assert submissions == 2
     # A later, independent caller has its own budget.
     assert await registry.list_ready_tools() == expected
