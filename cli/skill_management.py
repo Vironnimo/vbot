@@ -498,7 +498,12 @@ def skill_set_disabled(instance: ServerInstance, target: str, disabled: bool) ->
     if not inventory.ok:
         return inventory.to_command_result()
     skills = inventory.data.get("skills")
-    if not isinstance(skills, list) or not all(isinstance(skill, dict) for skill in skills):
+    if not isinstance(skills, list) or not all(
+        isinstance(skill, dict)
+        and _string_or_default(skill.get("id"), "")
+        and _string_or_default(skill.get("name"), "")
+        for skill in skills
+    ):
         return CommandResult(False, "The server returned no valid Skill inventory.", instance)
     matches = [skill for skill in skills if skill.get("id") == target] or [
         skill
@@ -513,7 +518,7 @@ def skill_set_disabled(instance: ServerInstance, target: str, disabled: bool) ->
             for skill in matches
         )
         return CommandResult(ok=False, message="\n".join(lines), instance=instance)
-    entry_id = str(matches[0].get("id")) if matches else target
+    entry_id = matches[0]["id"] if matches else target
     payload = _rpc_call(instance, "skill.set_disabled", {"id": entry_id, "disabled": disabled})
     if not payload.ok:
         failed = payload.to_command_result()
