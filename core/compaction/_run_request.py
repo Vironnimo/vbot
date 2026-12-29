@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from core.compaction.compaction import (
@@ -94,6 +95,7 @@ class RunCompactionRequest:
     ) -> ChatMessage:
         """Translate Run ownership, active route and Summary target into Engine inputs."""
         owner = run.execution_owner
+        factor = self.accounting.factor(self.target)
         return await service.compact(
             session_messages,
             session_address=session.address,
@@ -121,8 +123,14 @@ class RunCompactionRequest:
             server_files=self.state.model_shell_name is None,
             minimum_reclaim_tokens=minimum_reclaim_tokens,
             required_head_tokens=required_head_tokens,
-            estimate_factor=self.accounting.factor(self.target),
-            active_context=self.request_input,
+            estimate_factor=factor,
+            active_budget=partial(
+                self.accounting.changed_request_input,
+                target=self.target,
+                tools=self.state.tools,
+                scope=self.prompt_cache_affinity_id,
+                factor=factor,
+            ),
             trigger=trigger,
             instruction=instruction,
         )

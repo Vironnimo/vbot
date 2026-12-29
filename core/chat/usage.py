@@ -372,13 +372,37 @@ class RequestContextUsage:
             if self.calibration is not None
             else 1.0
         )
-        result: JsonObject = {"tokens": round(prepared.tokens * factor), "estimated": True}
+        projection = self._projection(prepared.key, prepared.tokens, factor, prepared.request)
+        return with_context_window(projection, context_window)
+
+    def changed_request_input(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        estimate: int,
+        *,
+        target: ContextTarget,
+        tools: Sequence[Mapping[str, Any]],
+        scope: str,
+        factor: float,
+    ) -> RequestInput:
+        """Budget an already counted, changed request without replacing Chat's live count.
+
+        The route, scope, System Prompt and pinned Tools decide whether the
+        measurement applies. The estimate includes the exact Tools on the wire.
+        """
+        key = self._context_key(messages, target, tools, scope, pinned_tools=False)
+        return projected_request_input(self._projection(key, estimate, factor, None))
+
+    def _projection(
+        self, key: str, estimate: int, factor: float, request: str | None
+    ) -> JsonObject:
+        result: JsonObject = {"tokens": round(estimate * factor), "estimated": True}
         anchor = self._anchor
-        if anchor is not None and anchor.key == prepared.key:
-            delta = round((prepared.tokens - anchor.estimate) * factor)
+        if anchor is not None and anchor.key == key:
+            delta = round((estimate - anchor.estimate) * factor)
             # A subtraction that would erase a nonempty request is no evidence.
-            if anchor.input_tokens + delta > 0 or prepared.tokens == 0:
-                changed = prepared.request != anchor.request
+            if anchor.input_tokens + delta > 0 or estimate == 0:
+                changed = request != anchor.request
                 result = {
                     "tokens": max(0, anchor.input_tokens + delta),
                     "estimated": changed,
@@ -388,7 +412,7 @@ class RequestContextUsage:
                     result["provider_output_tokens"] = anchor.output_tokens
                 if changed:
                     result["estimated_delta_tokens"] = delta
-        return with_context_window(result, context_window)
+        return result
 
     def estimate(
         self,
