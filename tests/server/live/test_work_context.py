@@ -123,6 +123,31 @@ async def test_work_context_masks_before_fitting_quoted_data_and_rejects_reused_
     context = json.loads(raw)
     assert context["truncated"] and len(context["history"]) == 1
     assert context["history"][0]["text"].endswith("[masked]<\nlatest")
+    # Granted references survive masking intact, even when a label or
+    # history budget would fall partway through a token.
+    ref = "{{secret:PUBLIC_NAME}}"
+    masker = SecretMasker({}, filter_references=True).for_session(
+        {}, {"PUBLIC_NAME": frozenset({None})}, frozenset()
+    )
+    sessions.get(target.address).append_many(
+        [
+            ChatMessage.assistant(
+                model="test", content="", tool_calls=[ToolCall("recent", "t" * 73 + ref, {})]
+            ),
+            ChatMessage.tool(tool_call_id="recent", name="t" * 73 + ref, content='{"ok":true}'),
+            ChatMessage.user(ref * 100),
+        ]
+    )
+    named = replace(target, agent_name="a" * 152 + ref, title="t" * 152 + ref)
+    for limit in (800, 801):
+        raw = await work_context(runtime, named, masker, max_chars=limit)
+        context = json.loads(raw)
+        assert len(raw) <= limit and context["truncated"]
+        assert context["agent"] == "a" * 152 and context["title"] == "t" * 152
+        assert context["recent_tools"] == [{"tool": "t" * 73, "ok": True}]
+        tail = context["history"][-1]["text"]
+        assert tail.endswith(ref)
+        assert tail.replace(ref, "") in {"…", "…[redacted]"}
     bindings = iter([None, object()])
     runtime.agent_resolver.session_ssh_directory = lambda _: next(bindings)
     with pytest.raises(ConversationUnavailable):
