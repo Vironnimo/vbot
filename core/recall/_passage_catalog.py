@@ -235,12 +235,13 @@ class SessionStamp:
 
     version: SessionVersion
     cursor: SessionReadCursor | None
+    session_ref: int
 
 
 def _session_stamp(row: Sequence[Any]) -> SessionStamp:
     version = (str(row[0]), int(row[1]))
     cursor = SessionReadCursor(*version, int(row[2]), row[3]) if row[2] is not None else None
-    return SessionStamp(version, cursor)
+    return SessionStamp(version, cursor, int(row[4]))
 
 
 @dataclass(frozen=True)
@@ -268,6 +269,7 @@ class CatalogPlan:
     project: str
     pruned: tuple[tuple[str, SessionVersion], ...]
     changes: tuple[SessionPassages, ...]
+    deferred_refs: tuple[int, ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -293,8 +295,8 @@ def read_stamps(
     return {
         str(row[0]): _session_stamp(row[1:])
         for row in connection.execute(
-            "SELECT session_id, generation_id, history_revision, next_seq, last_message_id "
-            "FROM indexed_sessions "
+            "SELECT session_id, generation_id, history_revision, next_seq, last_message_id, "
+            "session_ref FROM indexed_sessions "
             "WHERE project_id = ? AND agent_id = ?",
             (project, agent_id),
         )
@@ -308,7 +310,7 @@ def read_all_stamps(
     stamps: dict[tuple[str, str], dict[str, SessionStamp]] = {}
     for row in connection.execute(
         "SELECT project_id, agent_id, session_id, generation_id, history_revision, "
-        "next_seq, last_message_id "
+        "next_seq, last_message_id, session_ref "
         "FROM indexed_sessions"
     ):
         stamps.setdefault((str(row[0]), str(row[1])), {})[str(row[2])] = _session_stamp(row[3:])
@@ -375,6 +377,7 @@ def plan_refresh(
     """
     pruned = {session_id for session_id in stamps if session_id not in scope.live_session_ids}
     changes: list[SessionPassages] = []
+    deferred: list[int] = []
     for session_id, version in sorted(scope.candidates.items()):
         stamp = stamps.get(session_id)
         previous = None if stamp is None else stamp.version
@@ -397,7 +400,9 @@ def plan_refresh(
             continue
         except SessionStoreCorruptError:
             # This Session's stored rows failed to decode. Keep its old stamp
-            # for a later repair; queries require stamps matching the source.
+            # for a later repair. Its old texts cannot supply new embeddings.
+            if stamp is not None:
+                deferred.append(stamp.session_ref)
             if unreadable.started(address):
                 _LOGGER.warning(
                     "Skipped unreadable Session during Recall indexing (agent=%s session=%s)",
@@ -409,13 +414,16 @@ def plan_refresh(
             _LOGGER.info(
                 "Restored Session reads for Recall (agent=%s session=%s)", agent_id, session_id
             )
-        if batch is None:  # Only a stale cursor yields no batch; a full read has none.
-            continue
         # The selection authorized only this generation and history. A replacement
         # may be Recall-hidden. Keep its old vectors for the next diff until a
         # later selection authorizes it (candidate_refs rejects stale stamps).
-        if (batch.cursor.generation_id, batch.cursor.history_revision) == version:
+        if (
+            batch is not None
+            and (batch.cursor.generation_id, batch.cursor.history_revision) == version
+        ):
             changes.append(_session_passages(session_id, previous, batch, incremental=incremental))
+        elif stamp is not None:
+            deferred.append(stamp.session_ref)
         # Don't hold two Sessions' full histories while loading the next batch.
         del batch
     if recheck_live and pruned:
@@ -430,6 +438,7 @@ def plan_refresh(
         stored_scope(project_id),
         tuple((session_id, stamps[session_id].version) for session_id in sorted(pruned)),
         tuple(changes),
+        tuple(deferred),
     )
 
 
@@ -870,7 +879,7 @@ class PassageCatalog:
         select_scopes: Callable[[], Mapping[tuple[str | None, str], RecallScope]],
         *,
         proceed: Callable[[], bool] | None = None,
-    ) -> None:
+    ) -> tuple[int, ...]:
         """Bring the whole catalog in line with *scopes*, keyed ``(project_id, agent_id)``.
 
         *select_scopes* reads every scope whose Sessions the catalog keeps,
@@ -878,7 +887,8 @@ class PassageCatalog:
         further read; each other scope is refreshed as by
         :meth:`refresh`. Indexed scopes missing from *scopes* are then evicted
         in one transaction. Between scopes, a false *proceed* stops the
-        refresh before the eviction.
+        refresh before the eviction. Return stale Session references to exclude
+        from the embedding queue for this pass.
         """
         stamps = await self._stamps(sessions.history_id, read_all_stamps)
         # Stamps added after selection must never be used to prune against it.
@@ -886,13 +896,16 @@ class PassageCatalog:
             scopes = await sessions.run_async(select_scopes)
         except Exception as error:
             raise SourceReadError(error) from error
+        deferred: list[int] = []
         for (project_id, agent_id), scope in scopes.items():
             if proceed is not None and not proceed():
-                return
+                return tuple(deferred)
             indexed = stamps.pop((stored_scope(project_id), agent_id), {})
-            await self._refresh_scope(sessions, agent_id, project_id, scope, indexed)
+            deferred.extend(
+                await self._refresh_scope(sessions, agent_id, project_id, scope, indexed)
+            )
         if not stamps or (proceed is not None and not proceed()):
-            return
+            return tuple(deferred)
         evicted = [
             CatalogPlan(
                 agent_id,
@@ -903,6 +916,7 @@ class PassageCatalog:
             for (project, agent_id), indexed in sorted(stamps.items())
         ]
         await self.write(lambda connection: [apply_plan(connection, plan) for plan in evicted])
+        return tuple(deferred)
 
     async def _stamps[T](self, history_id: str, select: Callable[[sqlite3.Connection], T]) -> T:
         """Read stamps with *select* once they follow the Session history *history_id*.
@@ -928,10 +942,10 @@ class PassageCatalog:
         stamps: Mapping[str, SessionStamp],
         *,
         recheck_live: bool = False,
-    ) -> None:
+    ) -> tuple[int, ...]:
         """Reread the changed candidates of one scope and write the plan."""
         if is_current(scope, stamps):
-            return
+            return ()
         try:
             plan = await sessions.run_async(
                 plan_refresh,
@@ -946,6 +960,7 @@ class PassageCatalog:
         except Exception as error:
             raise SourceReadError(error) from error
         await self.apply(plan)
+        return plan.deferred_refs
 
     async def apply(self, plan: CatalogPlan) -> None:
         """Write *plan* in one transaction; an empty plan writes nothing."""

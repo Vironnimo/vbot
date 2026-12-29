@@ -366,7 +366,7 @@ def passage_index_database_spec(path: Path) -> DatabaseSpec:
 
 
 def _masked_embedding_texts(
-    connection: sqlite3.Connection, rows: list[sqlite3.Row], masker: SecretMasker
+    connection: sqlite3.Connection, rows: list[sqlite3.Row], masker: SecretMasker, deferred: str
 ) -> list[tuple[str, str]]:
     """Mask before cutting a Message into passages, retaining its original vector keys."""
     result: dict[str, str] = {}
@@ -379,8 +379,9 @@ def _masked_embedding_texts(
         # A fork can share a Passage. One actual view of it gives all the windows
         # from this version of the Message, including windows already embedded.
         view = connection.execute(
-            "SELECT session_ref FROM passage_views WHERE passage_ref = ? LIMIT 1",
-            (row["passage_ref"],),
+            "SELECT session_ref FROM passage_views WHERE passage_ref = ? "
+            "AND session_ref NOT IN (SELECT value FROM json_each(?)) LIMIT 1",
+            (row["passage_ref"], deferred),
         ).fetchone()
         if view is None:
             raise DatabaseCorruptError("recall_index: pending Passage has no Session view")
@@ -499,39 +500,54 @@ class PassageIndex(PassageCatalog):
 
     # -- The embedding queue -------------------------------------------------------
 
-    async def pending_texts(self, *, limit: int) -> list[tuple[str, str]]:
+    async def pending_texts(
+        self, *, limit: int, deferred_refs: tuple[int, ...] = ()
+    ) -> list[tuple[str, str]]:
         """Return up to *limit* distinct ``(text_hash, text)`` still waiting for a vector.
 
-        Newest Passages come first; skipped texts are left out.
+        Newest Passages come first. A stale view alone cannot supply a text,
+        but another Session can still have a current view of the same Passage.
         """
 
         def select(connection: sqlite3.Connection) -> list[tuple[str, str]]:
+            deferred = json.dumps(deferred_refs)
+            visible = ""
+            if deferred_refs:
+                # Filter before grouping and limiting. Keep the ordinary queue
+                # scan free of view lookups when the catalog is current.
+                visible = """
+                    AND EXISTS (
+                      SELECT 1 FROM passage_views AS v WHERE v.passage_ref = q.passage_ref
+                      AND v.session_ref NOT IN (SELECT value FROM json_each(:deferred))
+                    )
+                """
             # CROSS JOIN keeps the queue first even when SQLite prefers the
             # catalog's text-hash index for GROUP BY. Sort only identifiers and
             # timestamps; carrying every text through that sort makes a full
             # rebuild expensive. MAX picks the newest row's bare passage_ref.
             rows = connection.execute(
-                """
+                f"""
                 WITH next_texts AS MATERIALIZED (
                     SELECT p.text_hash, p.passage_ref, MAX(p.end_timestamp) AS newest
                     FROM pending_vectors AS q
                     CROSS JOIN passages AS p ON p.passage_ref = q.passage_ref
                     WHERE p.text_hash NOT IN (SELECT text_hash FROM skipped_texts)
+                    {visible}
                     GROUP BY p.text_hash
                     ORDER BY newest DESC, p.text_hash
-                    LIMIT ?
+                    LIMIT :limit
                 )
                 SELECT n.text_hash, p.text, p.start_offset, p.source_length, p.message_index,
                        p.start_message_id, p.passage_ref FROM next_texts AS n
                 JOIN passages AS p ON p.passage_ref = n.passage_ref
                 ORDER BY n.newest DESC, n.text_hash
                 """,
-                (limit,),
+                {"limit": limit, "deferred": deferred},
             ).fetchall()
             masker = self._secret_masker()
             if not masker:
                 return [(row["text_hash"], row["text"]) for row in rows]
-            return _masked_embedding_texts(connection, rows, masker)
+            return _masked_embedding_texts(connection, rows, masker, deferred)
 
         return await self.read(select)
 

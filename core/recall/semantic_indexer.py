@@ -411,9 +411,11 @@ class SemanticIndexer:
             raise _HaltError(_classify(error or EmbeddingConfigurationError("unusable binding")))
         binding = VectorHeader.for_space(identity)
         batch_size = await TASK_BINDING_WORKERS.run(self._document_batch_size)
-        await self._refresh_catalog(revision)
+        deferred_refs = await self._refresh_catalog(revision)
         try:
-            await self._drain(binding, batch_size, _PassTotals(revision, local=identity.local))
+            await self._drain(
+                binding, batch_size, _PassTotals(revision, local=identity.local), deferred_refs
+            )
         finally:
             self._pace_started = None
             self._pace_texts = 0
@@ -423,7 +425,7 @@ class SemanticIndexer:
         preferred = self._embeddings.document_batch_size() if self._embeddings else None
         return min(self._batch_size, preferred) if preferred else self._batch_size
 
-    async def _refresh_catalog(self, revision: int) -> None:
+    async def _refresh_catalog(self, revision: int) -> tuple[int, ...]:
         """Bring every live scope's Recall-visible Sessions into the catalog.
 
         One Session read lists them all and one stamp read compares them with
@@ -431,9 +433,9 @@ class SemanticIndexer:
         """
         sessions = self._sessions
 
-        async def refresh() -> None:
+        async def refresh() -> tuple[int, ...]:
             try:
-                await self._index.refresh_scopes(
+                return await self._index.refresh_scopes(
                     sessions,
                     functools.partial(_index_scopes, sessions),
                     proceed=self._proceeding,
@@ -444,12 +446,18 @@ class SemanticIndexer:
                     _Classified("transient", IndexFailure.of("index_unavailable"))
                 ) from failure.error
 
-        await self._index.recovering(refresh, warning=self._warn_index_failure)
+        return await self._index.recovering(refresh, warning=self._warn_index_failure)
 
     def _proceeding(self) -> bool:
         return self._enabled and not self._closed
 
-    async def _drain(self, binding: VectorHeader, batch_size: int, totals: _PassTotals) -> None:
+    async def _drain(
+        self,
+        binding: VectorHeader,
+        batch_size: int,
+        totals: _PassTotals,
+        deferred_refs: tuple[int, ...],
+    ) -> None:
         started_at = self._monotonic()
         started = False
         header = await self._enter_space(binding, totals.revision)
@@ -468,7 +476,7 @@ class SemanticIndexer:
                     limit = min(limit, hint.limit)
                 else:
                     self._batch_hint = None
-            batch = await self._index.pending_texts(limit=limit)
+            batch = await self._index.pending_texts(limit=limit, deferred_refs=deferred_refs)
             self._require_current_pass(totals.revision)
             if not batch:
                 break
@@ -513,7 +521,7 @@ class SemanticIndexer:
         self._state = "idle"
         if not self._enabled or self._closed:
             return
-        if started or not self._completed_once:
+        if not deferred_refs and (started or not self._completed_once):
             async with self._rebuild_lock:
                 self._require_current_pass(totals.revision)
                 await self._index.mark_completed(self._clock())
