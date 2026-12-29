@@ -37,7 +37,10 @@ async def test_phone_offer_is_scoped_to_agent_project_and_live_capability(
     tools: ToolRegistry, computers: Mock
 ) -> None:
     computers.has_phone_grant.side_effect = lambda agent, project, capability: (
-        agent == "agent-1" and project is None and capability != "extension:android:contacts"
+        agent == "agent-1"
+        and project is None
+        and capability
+        in {"extension:android:files", "extension:android:calendar", "extension:android:use"}
     )
     computers.phone_ready.side_effect = lambda cap: cap != "extension:android:calendar"
 
@@ -47,7 +50,9 @@ async def test_phone_offer_is_scoped_to_agent_project_and_live_capability(
         )
         return [entry["name"] for entry in entries]
 
-    assert await offered("agent-1") == ["phone_files"]
+    assert await offered("agent-1") == ["phone_files", "phone_use"]
+    assert not tools.get("phone_location").parallel_safe
+    assert not tools.get("phone_status").parallel_safe
     assert await offered("agent-2") == []
     assert await offered("agent-1", "project") == []
     # A previous offer is no authority to make a later call.
@@ -292,3 +297,136 @@ async def test_contact_search_by_name_returns_numbers_and_emails(
     refused = await dispatch_as_executor(tools, ctx, {"query": "  "})
     assert refused["error"]["code"] == "invalid_arguments"
     assert computers.call_phone.await_count == 3
+
+
+@pytest.mark.parametrize(
+    ("resource", "reading", "invalid"),
+    [
+        (
+            "status",
+            {"battery_percent": 71, "charging": True, "power_source": "usb"},
+            {"battery_percent": True},
+        ),
+        (
+            "location",
+            {"latitude": 52.53, "longitude": 13.42, "accuracy_m": 1500, "age_seconds": 18},
+            {"age_seconds": 61},
+        ),
+    ],
+)
+async def test_phone_readings_reject_unreliable_data(
+    tools: ToolRegistry, computers: Mock, resource: str, reading: JsonObject, invalid: JsonObject
+) -> None:
+    ctx = make_context(f"phone_{resource}", programmatic=True)
+    computers.call_phone.side_effect = [
+        reading,
+        {**reading, **invalid},
+        {**reading, "unrelated": "data"},
+    ]
+    result = await dispatch_as_executor(tools, ctx, {"device": "Pixel"})
+    assert result["data"] == reading
+    computers.call_phone.assert_awaited_once_with(
+        ctx, "Pixel", f"extension:android:{resource}", "get", {}
+    )
+    for _ in range(2):
+        rejected = await dispatch_as_executor(tools, ctx, {})
+        assert rejected["error"]["code"] == "phone_invalid_result"
+        assert rejected["data"] is None
+
+
+@pytest.mark.parametrize(
+    ("resource", "operation", "arguments", "params", "status"),
+    [
+        (
+            "clock",
+            "timer",
+            {"action": "timer", "durationSeconds": "120", "label": "Tea 🍵"},
+            {"seconds": 120, "label": "Tea 🍵"},
+            "opened",
+        ),
+        (
+            "clock",
+            "alarm",
+            {"action": "alarm", "alarmTime": "7:30 pm"},
+            {"time": "19:30"},
+            "notified",
+        ),
+        (
+            "map",
+            "show",
+            {"address": " Straße 1 & 2, Köln "},
+            {"query": "Straße 1 & 2, Köln"},
+            "opened",
+        ),
+    ],
+)
+async def test_phone_app_handoff_reports_only_the_confirmed_step(
+    tools: ToolRegistry,
+    computers: Mock,
+    resource: str,
+    operation: str,
+    arguments: JsonObject,
+    params: JsonObject,
+    status: str,
+) -> None:
+    ctx = make_context(f"phone_{resource}", programmatic=True)
+    computers.call_phone.return_value = {"status": status}
+    result = await dispatch_as_executor(tools, ctx, arguments)
+    assert result["data"] == {"status": status}
+    computers.call_phone.assert_awaited_once_with(
+        ctx, None, f"extension:android:{resource}", operation, params
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("phone_clock", {"action": "alarm", "time": "24:00"}),
+        ("phone_clock", {"action": "alarm", "time": "07:30", "date": "2030-01-01"}),
+        ("phone_clock", {"action": "alarm", "time": "07:30", "day_of_week": "Saturday"}),
+        ("phone_clock", {"action": "alarm", "time": "07:30", "tz": "UTC"}),
+        ("phone_clock", {"action": "timer", "seconds": 60, "start_at": "13:00"}),
+        ("phone_clock", {"action": "timer", "seconds": 60, "time": "13:00"}),
+        ("phone_clock", {"action": "timer", "seconds": 120, "duration_seconds": 240}),
+        ("phone_clock", {"action": "timer", "seconds": 86401}),
+        ("phone_map", {"query": "   "}),
+        ("phone_map", {"query": "Berlin", "destination": "Bonn"}),
+        ("phone_map", {"query": "London", "lat": -29, "lon": 25}),
+        ("phone_map", {"query": "London", "app": "com.example.maps"}),
+        ("phone_map", {"query": "London", "route": "walking"}),
+    ],
+)
+async def test_phone_app_handoff_refuses_ambiguous_or_invalid_requests_before_dispatch(
+    tools: ToolRegistry, computers: Mock, name: str, arguments: JsonObject
+) -> None:
+    result = await dispatch_as_executor(tools, make_context(name), arguments)
+    assert result["error"]["code"] == "invalid_arguments"
+    computers.call_phone.assert_not_awaited()
+
+
+async def test_phone_app_handoff_leaves_inert_labels_out_of_the_intent(
+    tools: ToolRegistry, computers: Mock
+) -> None:
+    ctx = make_context("phone_map", programmatic=True)
+    computers.call_phone.return_value = {"status": "opened"}
+    result = await dispatch_as_executor(
+        tools, ctx, {"query": "London", "transition": "Looking up London"}
+    )
+    assert result["data"]["status"] == "opened"
+    assert "transition" in result["data"]["note"]
+    computers.call_phone.assert_awaited_once_with(
+        ctx, None, "extension:android:map", "show", {"query": "London"}
+    )
+
+
+@pytest.mark.parametrize("reply", [{"status": "set"}, {"status": "opened", "unexpected": True}])
+async def test_phone_app_handoff_never_replays_an_unconfirmed_alarm(
+    tools: ToolRegistry, computers: Mock, reply: JsonObject
+) -> None:
+    computers.call_phone.return_value = reply
+    result = await dispatch_as_executor(
+        tools, make_context("phone_clock", programmatic=True), {"action": "alarm", "time": "08:00"}
+    )
+    assert result["error"]["code"] == "phone_invalid_result"
+    assert result["data"] is None
+    computers.call_phone.assert_awaited_once()

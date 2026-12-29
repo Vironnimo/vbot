@@ -4,6 +4,34 @@ import { t } from './i18n.js';
 
 const COMPUTERS_CONTEXT = Symbol('computers');
 const WAKEWORD_ROUTING = 'extension:wakeword:routing';
+const PHONE_CONTROL = 'extension:android:use';
+
+function phoneCapabilityLabel(name) {
+  switch (name) {
+    case 'extension:android:files':
+      return t('computers.phone.files');
+    case 'extension:android:calendar':
+      return t('computers.phone.calendar');
+    case 'extension:android:contacts':
+      return t('computers.phone.contacts');
+    case 'extension:android:status':
+      return t('computers.phone.status');
+    case 'extension:android:location':
+      return t('computers.phone.location');
+    case 'extension:android:clock':
+      return t('computers.phone.clock');
+    case 'extension:android:map':
+      return t('computers.phone.map');
+    case PHONE_CONTROL:
+      return t('computers.phone.use');
+    default:
+      return t('computers.phone.other');
+  }
+}
+
+export function phoneControlActive(computer) {
+  return computer.online && computer.capabilities?.includes(PHONE_CONTROL);
+}
 
 // Mirrors the server: only an absent grant list allows just the default. A
 // stored list can omit the default, for example a Sub-Agent whose Parent
@@ -40,6 +68,17 @@ export function computerName(computer) {
 
 export function computerDescription(computer) {
   if (!computer?.known) return t('computers.availabilityUnknown');
+  if (computer.platform === 'android') {
+    // A disconnected phone can retain an expired, temporary offer in the catalog.
+    const labels = (computer.capabilities ?? []).map(phoneCapabilityLabel);
+    return t('computers.phone.description', {
+      capabilities: !computer.online
+        ? t('computers.offline')
+        : labels.length
+          ? labels.join(', ')
+          : t('computers.noCapabilities'),
+    });
+  }
   // Wakeword destinations are independent of Computer sharing.
   const capabilities = (computer.capabilities ?? []).filter(
     (name) => name !== WAKEWORD_ROUTING,
@@ -53,11 +92,6 @@ export function computerDescription(computer) {
     const labels = capabilities.map((name) => {
       if (name === 'terminal') return 'Terminal';
       if (name === 'computer_use') return 'Computer Use';
-      if (name === 'extension:android:files') return t('computers.phone.files');
-      if (name === 'extension:android:calendar')
-        return t('computers.phone.calendar');
-      if (name === 'extension:android:contacts')
-        return t('computers.phone.contacts');
       return name;
     });
     description = t('computers.capabilitiesEnabled', {
@@ -74,11 +108,6 @@ export function computerDescription(computer) {
     description = t('computers.computerUseOnly');
   } else {
     description = t('computers.noCapabilities');
-  }
-  if (computer.platform === 'android') {
-    description = t('computers.phone.description', {
-      capabilities: description,
-    });
   }
   return computer.online
     ? description

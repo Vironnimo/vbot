@@ -23,6 +23,23 @@ Studio or run `./gradlew installDebug` with that device connected. Debug builds
 use `dev.vbot.android.debug`, so they can coexist with a Play installation.
 Each has its own server sign-in, permissions and settings.
 
+## Private Handy-Use test
+
+Run `./gradlew testHandyUnitTest lintHandy assembleHandy` to build
+`app/build/outputs/apk/handy/app-handy.apk`. This variant uses the local debug
+signing key and installs as **vBot Handy** (`dev.vbot.android.handy`).
+Use `./gradlew installHandy` on an isolated emulator. The debug and Play
+release builds compile the inactive implementation in `src/standard`. Only
+`src/handy` declares the accessibility service, app discovery and Stop receiver.
+Keep the private APK separate from Play delivery.
+
+Follow [Handy-Use setup](../USAGE.md#android-app) on a test server. Use a
+different phone name if the standard app is paired too. Start with one allowed
+test Agent and a supported app such as Clock. Verify inspection, launch, a tap,
+scrolling and typing into a test field. Check that an old reference fails after
+a change, that switching apps exposes no other app's controls and that Stop
+withdraws access even with Android Accessibility still enabled.
+
 ## Testing a private server
 
 For installed servers see [Android app](../USAGE.md#android-app). For an isolated
@@ -42,6 +59,12 @@ that a new pairing has no grants, then share an empty local folder and grant
 one test Agent access. Check creating, editing and reading a file, withdrawing
 access during a Session, reopening from a notification and revoking the Device.
 Re-pairing should reuse the Computer and require fresh grants.
+
+Check battery status, supply a simulated location fix and verify location
+withdrawal when leaving vBot. With **Background connection** on, request a
+timer and a map search. Check the local review, expiry and revocation before
+confirmation. Use synthetic labels and locations. The receiving apps may
+send searches to their own services.
 
 With background access off, have a test proxy answer a native WebSocket
 upgrade with HTTP 503 and `Retry-After: 30`. Put the app in the background
@@ -100,7 +123,8 @@ Prepare the Play declarations for [contacts](https://support.google.com/googlepl
 and [foreground service use](https://support.google.com/googleplay/android-developer/answer/13392821).
 The current app requests read access for Agent name lookups without an interactive
 contact selection per request. Acceptance of that use by Google is unverified.
-Include the optional calendar and contact lookups, shared folder, server destination
+Include the optional calendar and contact lookups, shared folder, approximate
+foreground location, battery readings, clock and maps handoffs, server destination
 and possible onward processing by a Model Provider in the privacy review. Record
 how the operator starts and stops the private background connection.
 

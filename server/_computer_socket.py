@@ -7,7 +7,7 @@ import json
 from contextlib import suppress
 from typing import Any
 
-from core.computers import ComputerError, ComputerRegistry
+from core.computers import PHONE_CAPABILITIES, ComputerError, ComputerRegistry
 from core.computers.computers import ComputerConnection
 from core.utils.native_capabilities import MAX_FRAME_BYTES, decode_binary_result
 from core.utils.workers import cancel_and_wait, settle_before_cancelling
@@ -105,6 +105,8 @@ async def _exchange(
     }
     if binary_results:
         welcome["binary_results"] = True
+    if connection.info.platform == "android":
+        welcome["phone_capabilities"] = sorted(PHONE_CAPABILITIES)
     await _write(websocket, welcome)
     sender = asyncio.create_task(
         _send(websocket, connection), name=f"computer-link:{connection.info.id}"

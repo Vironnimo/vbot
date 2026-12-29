@@ -107,6 +107,7 @@ class MainActivity : Activity() {
             }
         }
         val origin = app.servers.current
+        app.phoneIntents.open(this, message?.action)
         val target = Alerts.destination(message?.action, origin)
         if (message?.action == "vpn" && origin != null) {
             // A cold start needs a page behind the dialog, even if the operator dismisses it.
@@ -130,6 +131,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         app.hide(this)
+        app.phoneIntents.hide(this)
         settings.hide()
         if (app.servers.lock) {
             prompt?.dismiss()

@@ -218,7 +218,7 @@ A server started from a development checkout keeps its access mode in its data d
 
 ### Android app
 
-The app connects to an existing vBot server. It needs Android 8 or later and an up-to-date Android System WebView. The first release is intended for the Google Play internal test track. The [Android build guide](android/README.md) covers development and test releases.
+The app connects to an existing vBot server. It needs Android 8 or later and an up-to-date Android System WebView. The first release is intended for the Google Play internal test track. The [Android build guide](android/README.md) covers development and test releases, including the separate private Handy-Use APK.
 
 **Connect over your private network**
 
@@ -247,13 +247,27 @@ The server supplies the WebUI, including your Chats, Sessions, Projects and Sett
 
 **Let an Agent use this phone**
 
-Phone sharing starts off. Enable only the capabilities you need on the phone and allow a specific Agent under **Settings > System > Computers > Agent access**. The Agent's own Tool selection still applies. These permissions also apply when the Agent is working in another Session. Results can reach the server, Session history and the Agent's Model Provider. Use an empty folder for testing.
+Phone sharing starts off. In **Android settings > Agent access**, enable the features you need. Allow a specific Agent under **Settings > System > Computers > Agent access** in vBot. The Agent's own Tool selection still applies. The grant covers features you share now and later, across that Agent's Sessions, including when you work from Desktop. Results can reach the server, Session history and the Agent's Model Provider.
 
+- **Battery** lets `phone_status` check the battery percentage, charging state and power source.
+- **Approximate location** lets `phone_location` request a reading while vBot is open on the phone. Each result gives the coordinates, accuracy and age. Readings older than a minute are rejected.
+- **Alarms and timers** lets `phone_clock` request a countdown or the next occurrence of a time on the phone's clock. The clock app decides whether to ask for confirmation or start immediately.
+- **Maps** lets `phone_map` open a place, address or coordinates in a maps app. It does not require sharing the phone's location with the Agent.
 - **Files** lets `phone_files` list, read, create and edit UTF-8 text files up to 128 KiB in the selected folder and its subfolders. Edits replace one exact match. Deletion is unavailable. Android document providers may interrupt writes, so keep a backup of important files.
 - **Calendar** lets `phone_calendar` read events from visible calendars for up to 31 days per query.
 - **Contacts** lets `phone_contacts` look up phone numbers and email addresses by name. Both lookups are read-only.
 
-Turn a capability off on the phone to withdraw it for all Agents on that server, or revoke a single Agent in **Computers**. A request already in progress may have taken effect. Sharing a phone gives no access to its shell, screen or other apps.
+With **Background connection** on, a clock or map request while vBot is in the background opens a notification for you to review. Tap it and confirm within five minutes and before the requested alarm time. Sending a request to another app does not confirm its outcome.
+
+Turn a capability off on the phone to withdraw it for all Agents on that server, or revoke a single Agent in **Computers**. Already delivered requests can include a notification awaiting your decision. Dismiss it or turn off that feature locally to cancel. The standard app grants no access to the screen or shell. Older servers support only Files, Calendar and Contacts.
+
+**Handy-Use in the private test APK**
+
+Use **vBot Handy** on a test device with test data. It has its own pairing and grants. Enable **Background connection** and open **Android settings > Agent access > Handy-Use**. Enable the vBot Handy-Use service in Android Accessibility, return to vBot and choose one app. Review the Agent list in **Computers** before allowing ten minutes of access.
+
+All allowed Agents with `phone_use` can open that app, read its visible controls, tap, replace field contents and scroll. A tap can send a message or change data without another prompt. The selection covers visible accounts and profiles in that app. Some apps expose few usable controls. Password fields marked by Android, arbitrary screen coordinates and screenshots are unavailable.
+
+For example, share Clock and ask your Agent on Desktop to open it and read the visible alarms. To end access immediately, use **Stop Handy-Use** on the phone or in its notification, or lock the phone. Access also ends on disconnect or after ten minutes. You can disable the service separately in Android Accessibility.
 
 ### Development checkout
 

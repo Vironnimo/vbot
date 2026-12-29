@@ -89,7 +89,16 @@ CANONICAL_BUILTIN_TOOLS = [
 HOME_ASSISTANT_TOOLS = ["ha_call_service", "ha_get_state", "ha_list_entities", "ha_list_services"]
 
 # Registered at startup, ready only with a connected phone and a matching grant.
-PHONE_TOOLS = ["phone_calendar", "phone_contacts", "phone_files"]
+PHONE_TOOLS = [
+    "phone_calendar",
+    "phone_clock",
+    "phone_contacts",
+    "phone_files",
+    "phone_location",
+    "phone_map",
+    "phone_status",
+    "phone_use",
+]
 COMPUTER_USE_TOOLS = ["computer", "computer_apps", "computer_batch"]
 FACTORY_TOOLS = ["factory"]
 

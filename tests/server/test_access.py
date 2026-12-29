@@ -26,6 +26,7 @@ import server.app as server_app
 from core.access.config import AccessConfig, access_config
 from core.access.devices import DeviceStore
 from core.attachments import AttachmentStore
+from core.computers import PHONE_CAPABILITIES
 from server._bind import ServerBindState
 from server.access import (
     AccessError,
@@ -492,7 +493,9 @@ def test_android_pairing_needs_https_and_revocation_closes_the_phone_link(
             assert websocket.receive_json()["error"]["code"] == "computer_identity_conflict"
     with client.websocket_connect("/ws/computers", headers=bearer) as websocket:
         websocket.send_json(hello)
-        assert websocket.receive_json()["type"] == "welcome"
+        welcome = websocket.receive_json()
+        assert welcome["type"] == "welcome"
+        assert welcome["phone_capabilities"] == sorted(PHONE_CAPABILITIES)
         revoked = _rpc(client, "devices.revoke", {"id": device_id})
         assert device_id in revoked["result"]["revoked"]
         with pytest.raises(WebSocketDisconnect) as ended:

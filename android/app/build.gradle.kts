@@ -39,6 +39,12 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-dev"
         }
+        // This private test APK has a separate installation and never uses Play signing.
+        create("handy") {
+            applicationIdSuffix = ".handy"
+            versionNameSuffix = "-handy"
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             if (uploadStore.isPresent) signingConfig = signingConfigs.getByName("upload")
             isMinifyEnabled = true
@@ -46,6 +52,13 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }
+    for (build in listOf("debug", "release")) {
+        sourceSets.named(build) { kotlin.directories += "src/standard/java" }
+    }
+}
+
+androidComponents.beforeVariants(androidComponents.selector().withBuildType("handy")) { variant ->
+    variant.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = true
 }
 
 dependencies {

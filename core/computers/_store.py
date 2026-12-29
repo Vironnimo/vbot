@@ -49,9 +49,16 @@ _FIELDS = {
 }
 _ENTRY = json_object(_FIELDS, {"android_agents": json_map(OPAQUE)})
 _SHAPE = json_document({"computers"}, {"computers": json_list(_ENTRY, key="id")})
-_PHONE_CAPABILITIES = frozenset(
+_STORED_PHONE_CAPABILITIES = frozenset(
     {"extension:android:files", "extension:android:calendar", "extension:android:contacts"}
 )
+PHONE_CAPABILITIES = _STORED_PHONE_CAPABILITIES | {
+    "extension:android:status",
+    "extension:android:location",
+    "extension:android:clock",
+    "extension:android:map",
+    "extension:android:use",
+}
 
 
 def _read_entry(item: dict[str, Any]) -> dict[str, Any]:
@@ -135,7 +142,7 @@ def validate_description(value: dict[str, Any]) -> None:
 
 def validate_capabilities(platform: str, capabilities: Any) -> None:
     validate_capability_ids(capabilities)
-    if platform == "android" and not _PHONE_CAPABILITIES.issuperset(capabilities):
+    if platform == "android" and not PHONE_CAPABILITIES.issuperset(capabilities):
         raise ValueError("Invalid Android capability")
 
 
@@ -230,6 +237,11 @@ class ComputerStore:
                 identity["registration_id"] = existing["registration_id"]
         candidate = {**description, **identity, "actor": actor, "key_hash": digest}
         if android:
+            # Earlier Generation 1 readers reject the entire store for an unknown
+            # phone capability. The registry publishes the full live hello separately.
+            candidate["capabilities"] = [
+                cap for cap in description["capabilities"] if cap in _STORED_PHONE_CAPABILITIES
+            ]
             # A fresh pairing needs fresh consent even with the same installation key.
             candidate["android_agents"] = (
                 existing["android_agents"] if existing and existing["actor"] == actor else {}

@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.view.View
 import android.widget.TextView
 import dev.vbot.android.Servers.Companion.FILE_FLAGS
+import dev.vbot.android.phone.HandyAccess
 import dev.vbot.android.phone.PhoneActions
 import dev.vbot.android.vpn.VpnController
 
@@ -25,6 +26,7 @@ internal class PhoneSettings(private val owner: MainActivity, private val app: V
     private var folderDialog: AlertDialog? = null
 
     fun hide() {
+        HandyAccess.hide(owner)
         folderDialog?.dismiss()
         folderDialog = null
     }
@@ -62,6 +64,11 @@ internal class PhoneSettings(private val owner: MainActivity, private val app: V
             }
         }
         button("Return to vBot", primary = true, first = true) { owner.leaveSettings() }
+        val active = PhoneActions(owner, s::grants).available()
+        lateinit var access: View
+        button("Agent access · ${active.size} enabled") {
+            view.smoothScrollTo(0, access.top - dp(10))
+        }
         button("VPN connections") {
             VpnController(owner, prefs).showSettings(owner) { owner.retryAfterVpn(s) }
         }
@@ -90,9 +97,27 @@ internal class PhoneSettings(private val owner: MainActivity, private val app: V
                 owner.confirmLock(value) { redraw(s) }
             }
         }
-        section("Agent access")
-        paragraph("These permissions apply to all Agents you allow for this phone in Settings → System → Computers. Results go to this server and can reach the Agent’s Model provider.", 6)
-        val active = PhoneActions(owner, s::grants).available()
+        access = title("Agent access", 28)
+        paragraph("Choose Agents in Settings → System → Computers. All allowed Agents can use what you share here. Results go to this server and can reach the Agent’s Model provider.", 8)
+        val supported = app.supportedCapabilities
+        if (supported == null || PhoneActions.USE in supported) HandyAccess.render(this, owner, s)
+        if (supported != null && !supported.containsAll(PhoneActions.savedCapabilities)) {
+            paragraph("Update this vBot server to use all phone features. Saved choices apply when supported.", color = copper)
+        }
+        section("Device")
+        toggle("Battery", "Read the battery level, charging state and power source.",
+            PhoneActions.STATUS in active) { enable(s, PhoneActions.STATUS, it) }
+        toggle("Approximate location", "Share a recent position on request while vBot is open. No background tracking.",
+            PhoneActions.LOCATION in active) {
+            grant(s, PhoneActions.LOCATION, it, Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        section("Open on this phone")
+        paragraph("When vBot is in the background, tap the notification and confirm the request within 5 minutes.", 6)
+        toggle("Alarms and timers", "Send requests to your clock app. It can start a timer or set an alarm immediately.",
+            PhoneActions.CLOCK in active) { enable(s, PhoneActions.CLOCK, it) }
+        toggle("Maps", "Open a place or address in your maps app.",
+            PhoneActions.MAP in active) { enable(s, PhoneActions.MAP, it) }
+        section("Files and personal data")
         val tree = prefs.getString(PhoneActions.FILES, null)
         toggle("Files", if (tree == null) "Read, create and edit text files in a folder you choose. No deletion."
             else "Shared folder · ${Uri.parse(tree).lastPathSegment}", PhoneActions.FILES in active) { value ->
@@ -146,10 +171,15 @@ internal class PhoneSettings(private val owner: MainActivity, private val app: V
     private fun grant(server: Server, capability: String, enable: Boolean, permission: String) {
         fun update(granted: Boolean) {
             if (enable && !granted) owner.feedback("Permission denied. Check Android permissions to allow access.")
-            server.prefs.edit().putString(capability, if (enable && granted) "enabled" else null).apply()
-            redraw(server)
+            this@PhoneSettings.enable(server, capability, enable && granted)
         }
         if (!enable) update(false) else request(server, permission, ::update)
+    }
+
+    private fun enable(server: Server, capability: String, value: Boolean) {
+        if (server !== app.server) return
+        server.prefs.edit().putString(capability, if (value) "enabled" else null).apply()
+        redraw(server)
     }
 
     private fun request(s: Server, permission: String, done: (Boolean) -> Unit) {

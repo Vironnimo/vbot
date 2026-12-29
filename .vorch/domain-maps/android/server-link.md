@@ -25,3 +25,11 @@ Stopping background access with the notification's Stop action disables it. A pr
 `transport/NoticeFeed` tracks replay and Session activity in memory. With work span information, hold a reply until the Session is idle. A later cancellation supersedes that reply even when the operator's stop is itself silent (`sessions/runs.md`). Check terminal ordering so a late stop cannot erase a newer reply.
 
 `LinkService` and `Alerts` share `NotificationActions` for the active server selection. Switching servers invalidates pending Stop actions and Session destinations. Each Session address (Agent including Project, Session id) reuses one opaque Android notification tag and action until opened. Beyond 64 destinations withdraw the least recently updated alert with its destination.
+
+`PhoneIntents` opens fixed clock/map intents only from a visible vBot Activity. In the background it posts an opaque single-use notification for local review after App Lock. A posted request has completed its server call. Removing the Agent grant stops future requests but does not retract that local prompt. A pending request blocks another of its kind until dismissed, confirmed or expired. Recheck the original offer and local grant at confirmation. Expire after five minutes or by the alarm time, clear on background stop or detach, and never log the place or label.
+
+## Temporary app control
+
+Only the private APK can publish `extension:android:use`. Enabling Android Accessibility alone grants nothing to the server. `HandyAccess` requires local confirmation of one eligible app installation, an active background connection and a verified Stop notification. Keep the grant in memory for at most ten minutes. Invalidate it on Stop, screen lock/off, disconnect or service loss. A new grant cannot reuse queued work or references. The selection covers visible accounts and profiles for that package.
+
+`HandyService` inspects the selected, focused application window on demand. Events invalidate captures without retaining content. `HandyScreen` skips password and marked sensitive subtrees. Each one-use reference belongs to one grant, window, revision and bounded inspection. Recheck the tree, node, window and access before acting. Keep callbacks and the Stop control responsive while the phone worker waits on Android. See `tools/phone.md` for the wire result.
