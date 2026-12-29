@@ -429,6 +429,14 @@
       return newSessionDisabled;
     },
     newSession: navigation.handleNewSession,
+    get otherAreaLabel() {
+      return otherArea?.label;
+    },
+    onSessionDeleted: navigation.handleSessionDeleted,
+    onSessionDeleteStarted: navigation.beginSessionDeletion,
+    get onCompactionPolicyChange() {
+      return chatController.applySessionCompactionPolicy;
+    },
   };
   $effect(() => {
     const report = onMenuSessionsSource;

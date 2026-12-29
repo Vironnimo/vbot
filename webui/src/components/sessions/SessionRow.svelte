@@ -7,7 +7,6 @@
   import RowMenuButton from '../ui/RowMenuButton.svelte';
   import {
     asText,
-    autofocusRename,
     sessionHoverDetails,
     unreadRunDetails,
     sessionActivityDetails,
@@ -16,6 +15,7 @@
   } from './presentation.js';
   import { tooltip } from '$lib/tooltip.js';
   import { sessionKindIcon } from './kindIcons.js';
+  import SessionRename from './SessionRename.svelte';
   import SessionKindIcon from './SessionKindIcon.svelte';
 
   let {
@@ -25,24 +25,18 @@
     agentNames,
     rosterAgents,
     list,
-    actions,
+    rowMenu,
     approvalPending,
     menuOpen,
-    onOpenMenu,
   } = $props();
   const marker = $derived(sessionMarker(session));
   const address = $derived(session.agent_address || asText(agentId));
-  const editing = $derived(
-    actions.editingSessionId === session.id &&
-      actions.editingAgentAddress === address,
-  );
+  const editing = $derived(rowMenu.isEditing(session));
   const selected = $derived(list.rowSelected(session));
   const label = $derived(session.display_name || sessionDisplayName(session));
 
   function openMenu(event) {
-    if (editing || event.defaultPrevented) return;
-    event.preventDefault();
-    onOpenMenu(session, event);
+    if (!editing) rowMenu.openRow(session, event);
   }
 </script>
 
@@ -57,25 +51,7 @@
   oncontextmenu={openMenu}
 >
   {#if editing}
-    <div class="session-row__edit">
-      <input
-        class="session-row__edit-input"
-        type="text"
-        value={actions.editValue}
-        aria-invalid={Boolean(actions.renameError)}
-        placeholder={t('sessions.rename_placeholder')}
-        aria-label={t('sessions.rename_label')}
-        disabled={actions.renameSaving}
-        oninput={(event) => (actions.editValue = event.currentTarget.value)}
-        onkeydown={actions.handleRenameKeydown}
-        use:autofocusRename
-      />
-      {#if actions.renameError}
-        <p class="session-row__edit-error" role="alert">
-          {actions.renameError}
-        </p>
-      {/if}
-    </div>
+    <SessionRename actions={rowMenu.actions} />
   {:else}
     {#snippet selectSession()}
       <button

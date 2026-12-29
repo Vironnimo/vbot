@@ -1,3 +1,7 @@
+<script module>
+  const loadActionDialogs = () => import('./SessionActionDialogs.svelte');
+</script>
+
 <script>
   import { getContext } from 'svelte';
   import { t } from '$lib/i18n.js';
@@ -7,6 +11,11 @@
     approvalSessionKey,
   } from '$lib/permissionApprovals.js';
   import Button from '../ui/Button.svelte';
+  import ContextMenu from '../ui/ContextMenu.svelte';
+  import { isContextMenuKey } from '../ui/contextMenu.js';
+  import LazyContent from '../ui/LazyContent.svelte';
+  import SessionRename from './SessionRename.svelte';
+  import { createSessionRowMenu } from './menus.svelte.js';
   import {
     sessionActivityDetails,
     sessionActivityLabel,
@@ -19,11 +28,12 @@
     // The Chat area App follows supplies `roster` ({address, name}, the
     // Session list's All agents roster), `reloadToken`, `invalidations`,
     // `liveActivity`, `sessionActivity`, `shownSession` ({agentAddress,
-    // sessionId} or null) and `newSessionDisabled`.
+    // sessionId} or null) and the Session list's action callbacks.
     source,
     // Whether Chat is the shown view, so its shown Session is marked.
     chatShown = false,
     onOpenSession = () => {},
+    onOpenInSplit = null,
     onNewSession = () => {},
   } = $props();
 
@@ -51,6 +61,25 @@
       return source?.sessionActivity;
     },
   });
+
+  const rowMenu = createSessionRowMenu({
+    get otherArea() {
+      return (
+        onOpenInSplit && { label: source.otherAreaLabel, open: onOpenInSplit }
+      );
+    },
+    loadSessions: recent.reload,
+    get onSessionDeleted() {
+      return source.onSessionDeleted;
+    },
+    get onSessionDeleteStarted() {
+      return source.onSessionDeleteStarted;
+    },
+    get onCompactionPolicyChange() {
+      return source.onCompactionPolicyChange;
+    },
+  });
+  const { actions } = rowMenu;
 
   const permissionApprovals = getContext('permissionApprovals');
   const approvalKeys = $derived(
@@ -90,6 +119,9 @@
     </Button>
   </div>
 
+  {#if actions.actionError}
+    <p class="sidebar-sessions__state" role="alert">{actions.actionError}</p>
+  {/if}
   {#if recent.error}
     <p class="sidebar-sessions__state" role="alert">
       {t('navigation.recentSessionsError')}
@@ -97,49 +129,57 @@
   {/if}
   <div class="sidebar-sessions__scroll">
     <ul class="sidebar-sessions__list">
-      {#each recent.sessions as session (`${session.agent_address}::${session.id}`)}
+      {#each recent.sessions as session (rowMenu.keyFor(session))}
         {@const shown = chatShown && isShown(session)}
         <li>
-          <button
-            type="button"
-            class="sidebar-sessions__row"
-            class:sidebar-sessions__row--active={shown}
-            aria-current={shown ? 'page' : undefined}
-            onclick={() => onOpenSession(session)}
-            use:tooltip={() =>
-              sessionHoverDetails(session, {
-                ownerName: session.agent_name,
-                sessions: recent.sessions,
-                agents: source?.roster,
-              })}
-          >
-            {#if approvalKeys.has(`${session.agent_address}::${session.id}`)}
-              <span
-                class="tab-indicator tab-indicator--approval"
-                role="img"
-                aria-label={t('sessions.awaitingApproval')}
-              ></span>
-            {:else if session.activity_state === 'working' || session.activity_state === 'waiting'}
-              <span
-                class="tab-indicator"
-                class:tab-indicator--running={session.activity_state ===
-                  'working'}
-                class:tab-indicator--waiting={session.activity_state ===
-                  'waiting'}
-                role="img"
-                aria-label={sessionActivityLabel(session)}
-                use:tooltip={() => sessionActivityDetails(session)}
-              ></span>
-            {:else if session.unread_marker && !shown}
-              <span
-                class="tab-indicator tab-indicator--unread"
-                role="img"
-                aria-label={t('sessions.unreadCompletion')}
-                use:tooltip={() => unreadRunDetails(session)}
-              ></span>
-            {/if}
-            <span class="sidebar-sessions__name">{session.display_name}</span>
-          </button>
+          {#if rowMenu.isEditing(session)}
+            <SessionRename {actions} />
+          {:else}
+            <button
+              type="button"
+              class="sidebar-sessions__row"
+              class:sidebar-sessions__row--active={shown}
+              aria-current={shown ? 'page' : undefined}
+              onclick={() => onOpenSession(session)}
+              oncontextmenu={(event) => rowMenu.openRow(session, event)}
+              onkeydown={(event) => {
+                if (isContextMenuKey(event)) rowMenu.openRow(session, event);
+              }}
+              use:tooltip={() =>
+                sessionHoverDetails(session, {
+                  ownerName: session.agent_name,
+                  sessions: recent.sessions,
+                  agents: source?.roster,
+                })}
+            >
+              {#if approvalKeys.has(rowMenu.keyFor(session))}
+                <span
+                  class="tab-indicator tab-indicator--approval"
+                  role="img"
+                  aria-label={t('sessions.awaitingApproval')}
+                ></span>
+              {:else if session.activity_state === 'working' || session.activity_state === 'waiting'}
+                <span
+                  class="tab-indicator"
+                  class:tab-indicator--running={session.activity_state ===
+                    'working'}
+                  class:tab-indicator--waiting={session.activity_state ===
+                    'waiting'}
+                  role="img"
+                  aria-label={sessionActivityLabel(session)}
+                  use:tooltip={() => sessionActivityDetails(session)}
+                ></span>
+              {:else if session.unread_marker && !shown}
+                <span
+                  class="tab-indicator tab-indicator--unread"
+                  role="img"
+                  aria-label={t('sessions.unreadCompletion')}
+                  use:tooltip={() => unreadRunDetails(session)}
+                ></span>
+              {/if}
+              <span class="sidebar-sessions__name">{session.display_name}</span>
+            </button>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -175,3 +215,12 @@
     {/if}
   </div>
 </div>
+
+<ContextMenu menu={rowMenu.current} onClose={rowMenu.close} />
+{#if actions.deleteConfirmSession || actions.policySession}
+  <LazyContent load={loadActionDialogs}>
+    {#snippet children(SessionActionDialogs)}
+      <SessionActionDialogs {actions} />
+    {/snippet}
+  </LazyContent>
+{/if}

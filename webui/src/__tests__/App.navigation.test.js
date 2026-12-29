@@ -24,6 +24,7 @@ import {
   createSettingsRpcMock,
   createSubAgentNavigationRpcMock,
   listSessionActivityMock,
+  listSessionsMock,
   resetAppHarness,
   returnToCurrentSessionButton,
   rpcMock,
@@ -1781,6 +1782,66 @@ describe('App navigation', () => {
       expect(insightsShown()).toBe(false);
       expect(isCurrent('chat')).toBe(true);
     });
+  });
+
+  it('opens a Recent Session from another view and reuses the second area while split', async () => {
+    rpcMock.mockImplementation(
+      createAppRpcMock({
+        agents: [
+          { id: 'alpha', name: 'Alpha', current_session_id: 'first' },
+          { id: 'beta', name: 'Beta', current_session_id: 'other' },
+        ],
+        history: ({ session_id }) =>
+          assistantHistory(`answer-${session_id}`, `History for ${session_id}`),
+      }),
+    );
+    listSessionsMock.mockResolvedValue({
+      sessions: ['second', 'third'].map((id) => ({
+        id,
+        title: id,
+        agent_address: 'beta',
+      })),
+    });
+    mountApp();
+    const histories = () =>
+      [...document.querySelectorAll('.chat-view:not([hidden]) .messages')].map(
+        (node) => node.textContent,
+      );
+    await waitForCondition(() =>
+      expect(histories()).toEqual([
+        expect.stringContaining('History for first'),
+      ]),
+    );
+    sidebarNavButton('statistics').click();
+    await waitForCondition(() => expect(isCurrent('statistics')).toBe(true));
+
+    for (const [id, label] of [
+      ['second', t('split.openInSplit')],
+      ['third', t('split.openInOtherArea')],
+    ]) {
+      const row = () =>
+        [...document.querySelectorAll('.sidebar-sessions__row')].find(
+          (item) => item.textContent.trim() === id,
+        );
+      await waitForCondition(() => expect(row()).toBeTruthy());
+      const event = new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+      });
+      row().dispatchEvent(event);
+      flushSync();
+      expect(event.defaultPrevented).toBe(true);
+      const item = document.querySelector('.context-menu [role="menuitem"]');
+      expect(item.textContent.trim()).toBe(label);
+      item.click();
+      await waitForCondition(() =>
+        expect(histories()).toEqual([
+          expect.stringContaining('History for first'),
+          expect.stringContaining(`History for ${id}`),
+        ]),
+      );
+      expect(window.location.hash).toBe('#chat/alpha/first');
+    }
   });
 
   it('keeps Chat initialized while another main view is active', async () => {

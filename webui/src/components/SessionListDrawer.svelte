@@ -20,15 +20,14 @@
   import NewSessionIcon from './chat/NewSessionIcon.svelte';
 
   import { createSessionListFilters } from '$lib/sessionListView.js';
-  import { contextMenuAnchor } from './ui/contextMenu.js';
   import ContextMenu from './ui/ContextMenu.svelte';
-  import ConfirmDialog from './ui/ConfirmDialog.svelte';
-  import ArchiveDeleteOption from './archive/ArchiveDeleteOption.svelte';
-  import SessionCompactionPolicyDialog from './sessions/SessionCompactionPolicyDialog.svelte';
+  import SessionActionDialogs from './sessions/SessionActionDialogs.svelte';
   import { getContext, untrack } from 'svelte';
   import { createSessionList } from './sessions/list.svelte.js';
-  import { createSessionActions } from './sessions/actions.svelte.js';
-  import { createSessionMenus } from './sessions/menus.svelte.js';
+  import {
+    createSessionRowMenu,
+    createSessionMenus,
+  } from './sessions/menus.svelte.js';
   import { sessionListWidth } from './sessions/width.svelte.js';
   import PaneResizeHandle from './ui/PaneResizeHandle.svelte';
   import './sessions/sessions.css';
@@ -106,19 +105,13 @@
       ),
     ),
   );
-  // The open row menu (./ui/ContextMenu.svelte) and the row it belongs to.
-  let rowMenu = $state(null);
-  let rowMenuKey = $state(null);
-  const closeRowMenu = () => {
-    rowMenu = null;
-    rowMenuKey = null;
-  };
-  const actions = createSessionActions({
+  const rowMenu = createSessionRowMenu({
+    closeFilterMenu: menus.closeFilterMenu,
+    get otherArea() {
+      return otherArea;
+    },
     get agentId() {
       return agentId;
-    },
-    get closeMenu() {
-      return closeRowMenu;
     },
     get loadSessions() {
       return list.loadSessions;
@@ -133,6 +126,8 @@
       return onCompactionPolicyChange;
     },
   });
+
+  const { actions } = rowMenu;
 
   let filters = $state({
     ...createSessionListFilters(),
@@ -243,63 +238,6 @@
   let drawerElement = $state(null);
   let resizing = $state(false);
 
-  function openMenu(menu, key = null) {
-    menus.closeFilterMenu();
-    rowMenuKey = key;
-    rowMenu = menu;
-  }
-
-  const openRowMenu = (session, event) => {
-    const openElsewhere = otherArea
-      ? [
-          {
-            id: 'open-in-other-area',
-            label: otherArea.label,
-            group: 'open',
-            onSelect: () =>
-              otherArea.open({
-                agentAddress: session.agent_address || asText(agentId),
-                sessionId: session.id,
-                subAgent: session.is_subagent_session === true,
-              }),
-          },
-        ]
-      : [];
-
-    openMenu(
-      {
-        ...contextMenuAnchor(event),
-        label: t('sessions.actions'),
-        items: [
-          ...openElsewhere,
-          {
-            id: 'pin',
-            label: session.pinned_at ? t('sessions.unpin') : t('sessions.pin'),
-            onSelect: () => actions.togglePin(session),
-          },
-          {
-            id: 'rename',
-            label: t('sessions.rename'),
-            onSelect: () => actions.startRename(session),
-          },
-          {
-            id: 'compaction-policy',
-            label: t('sessions.compactionPolicy'),
-            onSelect: () => actions.startPolicyEdit(session),
-          },
-          {
-            id: 'delete',
-            label: t('sessions.delete'),
-            danger: true,
-            group: 'delete',
-            onSelect: () => actions.requestDelete(session),
-          },
-        ],
-      },
-      sessionRowKey(session),
-    );
-  };
-
   // Close the filter dropdown on an outside click or Escape, mirroring the
   // Dropdown primitive. Its panel is portaled, so the original trigger area
   // and the document-root panel count as inside.
@@ -360,25 +298,21 @@
       list.loadMoreSessions();
     }
   };
-
-  const sessionRowKey = (session) =>
-    `${session.agent_address || asText(agentId)}::${session.id}`;
 </script>
 
 {#snippet rows(sessions, agentNames = null)}
-  {#each sessions as session (sessionRowKey(session))}
-    {@const key = sessionRowKey(session)}
+  {#each sessions as session (rowMenu.keyFor(session))}
+    {@const key = rowMenu.keyFor(session)}
     <SessionRow
       {session}
       {agentId}
       {list}
-      {actions}
+      {rowMenu}
       {rosterAgents}
       {agentNames}
       rowSessions={agentNames ? sessions : list.sessionsWithLiveActivity}
-      menuOpen={rowMenuKey === key}
+      menuOpen={rowMenu.current?.rowKey === key}
       approvalPending={approvalSessions.has(key)}
-      onOpenMenu={openRowMenu}
     />
   {/each}
 {/snippet}
@@ -593,7 +527,7 @@
       onCollapsedChange={(keys) => setFilter('collapsedProjects', keys)}
       {onReorderProjects}
       {onNewSessionInProject}
-      onOpenMenu={openMenu}
+      onOpenMenu={rowMenu.open}
       {rows}
     />
   {:else if list.sessionState.error}
@@ -648,25 +582,5 @@
   class="session-drawer__resize"
 />
 
-<ContextMenu menu={rowMenu} onClose={closeRowMenu} />
-
-{#if actions.deleteConfirmSession}
-  <ConfirmDialog
-    title={actions.deleteConfirmTitle}
-    body={actions.deleteConfirmMessage}
-    confirmLabel={actions.deletePermanently
-      ? t('archive.deletePermanently')
-      : t('common.delete')}
-    onConfirm={actions.confirmDelete}
-    onCancel={actions.cancelDelete}
-  >
-    {#snippet bodyExtra()}
-      <ArchiveDeleteOption
-        permanent={actions.deletePermanently}
-        onChange={(next) => (actions.deletePermanently = next)}
-      />
-    {/snippet}
-  </ConfirmDialog>
-{/if}
-
-<SessionCompactionPolicyDialog {actions} />
+<ContextMenu menu={rowMenu.current} onClose={rowMenu.close} />
+<SessionActionDialogs {actions} />

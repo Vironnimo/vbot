@@ -34,7 +34,6 @@
     get agentId() {
       return agentId;
     },
-    closeMenu() {},
     loadSessions: () => onChanged(),
     onCompactionPolicyChange: (...args) => onCompactionPolicyChange(...args),
   });

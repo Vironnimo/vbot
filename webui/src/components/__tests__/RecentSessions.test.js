@@ -6,14 +6,17 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { init, t } from '../../lib/i18n.js';
 import { reactiveProps } from './reactiveProps.support.svelte.js';
 
-const api = vi.hoisted(() => ({ listSessions: vi.fn() }));
+const api = vi.hoisted(() => ({
+  listSessions: vi.fn(),
+  deleteSession: vi.fn(),
+}));
 vi.mock(
   'svelte',
   async () => import('../../../node_modules/svelte/src/index-client.js'),
 );
 vi.mock('$lib/api.js', async (importOriginal) => ({
   ...(await importOriginal()),
-  listSessions: api.listSessions,
+  ...api,
 }));
 const { default: RecentSessions } =
   await import('../sessions/RecentSessions.svelte');
@@ -29,6 +32,7 @@ beforeEach(() => {
   document.body.innerHTML = '';
   init('en');
   api.listSessions.mockReset();
+  api.deleteSession.mockReset();
 });
 
 afterEach(async () => {
@@ -74,6 +78,7 @@ describe('RecentSessions', () => {
           id: 'a-1',
           agent_address: 'alpha',
           title: 'Older topic',
+          pinned_at: '2026-12-07T10:00:00Z',
           last_active_at: '2026-12-05T10:00:00Z',
           local_unread_count: 1,
           unread_marker: {
@@ -134,6 +139,58 @@ describe('RecentSessions', () => {
     flushSync();
     expect(rows()[1].querySelector('.tab-indicator--unread')).toBeNull();
     expect(rows()[0].querySelector('.tab-indicator--unread')).not.toBeNull();
+  });
+
+  it('offers Session actions by keyboard and archives the addressed row without selecting it', async () => {
+    const row = { id: 'b-1', agent_address: ROSTER[1].address, title: 'Topic' };
+    api.listSessions
+      .mockResolvedValueOnce({ sessions: [row] })
+      .mockResolvedValue({ sessions: [] });
+    api.deleteSession.mockResolvedValue({ next_session_id: 'b-2' });
+    const props = await mountRecents({ onOpenInSplit: vi.fn() });
+    props.source.otherAreaLabel = t('split.openInSplit');
+    props.source.onSessionDeleted = vi.fn();
+
+    const key = new KeyboardEvent('keydown', {
+      key: 'F10',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    rows()[0].focus();
+    rows()[0].dispatchEvent(key);
+    flushSync();
+    expect(key.defaultPrevented).toBe(true);
+    const items = [
+      ...document.querySelectorAll('.context-menu [role="menuitem"]'),
+    ];
+    expect(items.map((item) => item.textContent.trim())).toEqual([
+      t('split.openInSplit'),
+      t('sessions.pin'),
+      t('sessions.rename'),
+      t('sessions.compactionPolicy'),
+      t('sessions.delete'),
+    ]);
+    items.at(-1).click();
+    flushSync();
+    await vi.dynamicImportSettled();
+    await settle();
+    expect(api.deleteSession).not.toHaveBeenCalled();
+    const buttons = [...document.querySelectorAll('[role="dialog"] button')];
+    buttons
+      .find((item) => item.textContent.trim() === t('common.delete'))
+      .click();
+    await settle();
+    expect(api.deleteSession).toHaveBeenCalledWith(row.agent_address, row.id, {
+      permanent: false,
+    });
+    expect(props.source.onSessionDeleted).toHaveBeenCalledWith({
+      agentAddress: row.agent_address,
+      deletedSessionId: row.id,
+      nextSessionId: 'b-2',
+    });
+    expect(rows()).toHaveLength(0);
+    expect(props.onOpenSession).not.toHaveBeenCalled();
   });
 
   it('shows ten Sessions, pages through more and back, and reloads with the Session list', async () => {

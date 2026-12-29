@@ -160,6 +160,7 @@ export function createRecentSessions(context) {
   });
 
   return {
+    reload: () => reloads.run(['refresh']),
     retry: () => reloads.run(),
     get sessions() {
       return sessions;
