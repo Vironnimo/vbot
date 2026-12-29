@@ -762,7 +762,7 @@ class CommandManager:
                 for record in self._records.values()
                 if record.execution_owner is not None and _group_key(record.execution_owner) == key
             ]
-            await self._stop_scope([record for record in matching if not record.finished])
+            await self._stop_scope(matching)
             await self._flush_commands(recovered | {record.command_id for record in matching})
         finally:
             # Each epoch key is used once and its launches are drained above.
@@ -824,13 +824,9 @@ class CommandManager:
         recovered = self._checkpoints.withdraw(matches) if self._checkpoints is not None else set()
         await _settle([task for task, launch in self._pending.items() if matches(launch.owner)])
         matching = [record for record in self._records.values() if matches(record.owner)]
-        running = [record for record in matching if not record.finished]
-        for record in matching:
-            if record.finished:
-                record.withdraw_delivery()
-        await self._stop_scope(running)
+        stopped = await self._stop_scope(matching)
         await self._flush_commands(recovered | {record.command_id for record in matching})
-        return len(running)
+        return stopped
 
     async def _flush_commands(self, command_ids: set[str]) -> None:
         if self._checkpoints is not None:
@@ -843,14 +839,21 @@ class CommandManager:
             ):
                 raise error
 
-    async def _stop_scope(self, records: list[CommandRecord]) -> None:
-        """Stop records for a lifecycle close; an unconfirmed kill is logged, not raised."""
+    async def _stop_scope(self, records: list[CommandRecord]) -> int:
+        """Stop live commands and withdraw unclaimed results, even after process exit."""
+        running = []
+        for record in records:
+            if record.finished:
+                record.withdraw_delivery()
+            else:
+                running.append(record)
         try:
-            await self._stop_records(records, "scope")
+            await self._stop_records(running, "scope")
         except CommandStopError as error:
             _LOGGER.warning(
                 "A command survived the close of its scope (%s); it stays listed", error
             )
+        return len(running)
 
     async def _stop_records(self, records: list[CommandRecord], reason: StopReason) -> None:
         """Stop every record; raise the first failure once all were stopped or tried."""
