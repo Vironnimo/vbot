@@ -353,6 +353,12 @@ class NetworkChannelAdapter(ChannelAdapter):
             "Channel returned an invalid response", retryable=not write, possibly_delivered=write
         )
 
+    def mismatched_destination(self, index: int, field: str) -> ChannelError:
+        cause = f"{self.platform_display_name} reported a different {field} for part {index + 1}."
+        if index:
+            cause += f" Earlier parts confirmed: {index}."
+        return ChannelError(cause, possibly_delivered=True)
+
     def check_send(self, message: str | None, files: list[FileData] | None, buttons: Any) -> None:
         if buttons is not None:
             raise ChannelError(f"Buttons are not supported on {self.platform_display_name}")

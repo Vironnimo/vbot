@@ -10,7 +10,7 @@ The injected `ReceivedMessageStore` (the service's `ChannelStateStore`, table `c
 
 Outbound text for all three platforms is chunked at 3500 characters through `NetworkChannelAdapter.message_chunks` (the shared Markdown-aware splitter, see `channels.md`). Slack and Mattermost outbound retries run at each individual post/upload step through the shared bounded policy. Exhaustion ends immediate retries. Durable retry of a wholly unsent answer follows `reply-delivery.md`. Connection and pool failures before transmission are retryable. Uncertain write failures, including read timeouts and upload HTTP 5xx responses, remain non-retryable. Allocation and byte transfer cannot publish a message, so staging failures by themselves never imply delivery. Earlier acknowledged posts still count.
 
-Slack and Mattermost retry the destination lookup before posting if it fails to identify the conversation kind or DM peer. A failed lookup leaves the message unsent and no guessed destination in the Session.
+Slack and Mattermost retry the destination lookup before posting if it fails to identify the conversation kind or DM peer. A failed lookup leaves the message unsent and no guessed destination in the Session. If a post receipt names a different chat or thread, stop with unconfirmed delivery for that part. Neither adapter requires optional destination fields or compares server-formatted text.
 
 The same bounded read policy covers invalid file metadata and incomplete downloads. These adapters request whole files. A 206 response or Content-Range header requires a single range covering the entire file and the matching transfer size.
 

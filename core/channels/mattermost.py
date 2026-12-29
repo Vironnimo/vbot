@@ -203,6 +203,10 @@ class MattermostChannelAdapter(NetworkChannelAdapter):
                     payload["file_ids"] = file_ids
                 post = await retry_send_part(self.api, "POST", "/posts", json=payload)
                 self._receipt_id(post)
+                if post.get("channel_id", platform_target) != platform_target:
+                    raise self.mismatched_destination(index, "chat")
+                if "root_id" in post and (post["root_id"] or None) != (thread_id or None):
+                    raise self.mismatched_destination(index, "thread")
                 if index == 0 and file_ids and "file_ids" in post:
                     confirmed = post["file_ids"]
                     if not isinstance(confirmed, list) or not all(

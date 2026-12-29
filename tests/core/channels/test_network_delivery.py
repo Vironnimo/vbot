@@ -60,6 +60,40 @@ async def test_incomplete_destination_never_posts_or_caches_a_guess(
         await h.adapter.stop()
 
 
+@pytest.mark.parametrize("platform", ["slack", "mattermost"])
+@pytest.mark.parametrize("mismatch", ["chat", "thread"])
+async def test_contradictory_post_receipt_stops_without_replaying(
+    tmp_path: Path, platform: str, mismatch: str
+) -> None:
+    def receipt(request: httpx.Request) -> httpx.Response | None:
+        if not _is_message_post(request):
+            return None
+        first = _message_text(request).startswith("x")
+        chat = "C2" if not first and mismatch == "chat" else "C1"
+        thread = "B" if not first and mismatch == "thread" else "A"
+        if platform == "slack":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "channel": chat,
+                    "message": {"thread_ts": thread, "text": "reformatted"},
+                },
+            )
+        return httpx.Response(
+            201, json={"id": "P1", "channel_id": chat, "root_id": thread, "message": "reformatted"}
+        )
+
+    h = make_adapter(tmp_path, platform, http=receipt)
+    try:
+        with pytest.raises(ChannelError) as error:
+            await h.adapter.send("x" * 3500 + "y" * 3500 + "tail", "C1", thread_id="A")
+        assert error.value.possibly_delivered and not error.value.retryable
+        assert h.posted_texts() == ["x" * 3500, "y" * 3500]
+    finally:
+        await h.adapter.stop()
+
+
 async def test_slack_upload_flow_threads_and_auth(tmp_path: Path) -> None:
     def slack(request: httpx.Request) -> None:
         if request.url.host == "files.slack.com":
