@@ -828,11 +828,12 @@ def test_stop_server_finishes_only_the_recorded_process_while_no_listener_answer
 
 
 @pytest.mark.parametrize(
-    ("patient", "control", "cooperative", "ok", "message", "calls"),
+    ("patient", "control", "listener_pid", "cooperative", "ok", "message", "calls"),
     [
         pytest.param(
             httpx.Response(200, json={"status": "ok"}),
             True,
+            456,
             True,
             True,
             "stopped",
@@ -840,11 +841,19 @@ def test_stop_server_finishes_only_the_recorded_process_while_no_listener_answer
             id="late-answer-shuts-down-cooperatively",
         ),
         pytest.param(
-            None, True, True, True, "stopped", [("wait", 2.0)], id="unresponsive-is-asked-first"
+            None,
+            True,
+            456,
+            True,
+            True,
+            "stopped",
+            [("wait", 2.0)],
+            id="unresponsive-is-asked-first",
         ),
         pytest.param(
             None,
             True,
+            456,
             False,
             True,
             "stopped",
@@ -852,7 +861,17 @@ def test_stop_server_finishes_only_the_recorded_process_while_no_listener_answer
             id="unresponsive-refusal-terminates-before-any-kill",
         ),
         pytest.param(
-            None, False, False, False, UNRESPONSIVE_LISTENER_MESSAGE, [], id="unrecorded-is-left"
+            None,
+            False,
+            456,
+            False,
+            False,
+            UNRESPONSIVE_LISTENER_MESSAGE,
+            [],
+            id="unrecorded-is-left",
+        ),
+        pytest.param(
+            None, True, 789, False, False, UNRESPONSIVE_LISTENER_MESSAGE, [], id="other-listener"
         ),
     ],
 )
@@ -861,6 +880,7 @@ def test_stop_server_asks_a_busy_listener_to_shut_down_instead_of_killing_it(
     monkeypatch: pytest.MonkeyPatch,
     patient: httpx.Response | None,
     control: bool,
+    listener_pid: int,
     cooperative: bool,
     ok: bool,
     message: str,
@@ -877,15 +897,17 @@ def test_stop_server_asks_a_busy_listener_to_shut_down_instead_of_killing_it(
 
     script_busy_listener(monkeypatch, instance, patient)
     record = SimpleNamespace(pid=456, process_create_time=1000.25) if control else None
+    listener = process if listener_pid == process.pid else FakeProcess(pid=listener_pid)
     monkeypatch.setattr(server_management, "read_server_control", lambda *_args: record)
     monkeypatch.setattr(server_management.psutil, "Process", lambda _pid: process)
-    monkeypatch.setattr(server_management, "find_listening_process", lambda _instance: process)
+    monkeypatch.setattr(server_management, "find_listening_process", lambda _instance: listener)
     monkeypatch.setattr(server_management, "_request_cooperative_shutdown", request_shutdown)
 
     result = stop_server(instance, shutdown_timeout_seconds=2.0)
 
     assert (result.ok, result.message, result.forced) == (ok, message, False)
     assert process.calls == calls
+    assert listener.calls == calls
     assert requested == ([456] if ok else [])
 
 

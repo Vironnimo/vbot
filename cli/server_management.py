@@ -312,7 +312,7 @@ def stop_server(
         # only the exact process of the control record may be stopped. It still gets
         # the cooperative request first: a merely busy server honors it.
         process = _resolve_control_process(instance)
-        if process is None:
+        if process is None or not _listens_as_recorded(instance, process):
             return CommandResult(
                 ok=False,
                 message=UNRESPONSIVE_LISTENER_MESSAGE,
