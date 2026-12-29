@@ -149,10 +149,11 @@ class FakeMailbox:
     def fetch_headers(self, uid: int) -> bytes:
         return self.folders[self.selected].mails[uid].partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
 
-    def idle(self, seconds: float) -> None:
+    def idle(self, seconds: float) -> bool:
         self.idling.set()
         if self.interrupted.wait(5):
             raise OSError("connection shut down")
+        return True
 
     def interrupt(self) -> None:
         self.interrupted.set()
@@ -1609,9 +1610,15 @@ async def test_idle_downgrade_receives_mail_and_probes_again(
     monkeypatch.setattr(email_module, "_sleep", polls.sleep)
     monkeypatch.setattr(email_module, "monotonic", lambda: now)
     attempts = 0
+    skipped = False
 
-    def idle(_seconds: float) -> None:
-        nonlocal attempts
+    def idle(_seconds: float) -> bool:
+        nonlocal attempts, skipped
+        # Mail arrived during selection on the second connection. The
+        # immediate sync must not erase the first connection's IDLE abort.
+        if not refused and attempts == 1 and not skipped:
+            skipped = True
+            return False
         attempts += 1
         if now > 1000:
             raise ChannelConfigError("probe reached")
@@ -1715,7 +1722,7 @@ def test_imap_mailbox_reads_without_changing_the_mailbox(monkeypatch: pytest.Mon
     # another notification, so the adapter must resume syncing immediately.
     FakeImapClient.last.selected_uid_next = 9
     assert mailbox.select("Entwürfe") == 3
-    mailbox.idle(15)
+    assert not mailbox.idle(15)
     assert mailbox.status("Entwürfe") == FolderStatus(uid_validity=3, uid_next=8)
     assert mailbox.select("Entwürfe") == 3
     with pytest.raises(IdleRejectedError):

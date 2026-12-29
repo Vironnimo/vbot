@@ -58,8 +58,8 @@ class MailboxConnection(Protocol):
     def fetch_headers(self, uid: int) -> bytes:
         """Fetch the headers independently of an inconsistent full message."""
 
-    def idle(self, seconds: float) -> None:
-        """Wait in IDLE until the selected folder changes or ``seconds`` pass."""
+    def idle(self, seconds: float) -> bool:
+        """Wait for a change or timeout. Return False if selection skipped IDLE."""
 
     def interrupt(self) -> None:
         """End a blocking read from another thread; the connection is unusable afterwards."""
@@ -261,19 +261,20 @@ class ImapMailbox:
                 return body
         raise ChannelError("IMAP fetch failed", retryable=True)
 
-    def idle(self, seconds: float) -> None:
+    def idle(self, seconds: float) -> bool:
         # A consistently stale STATUS must not turn the wait into a busy loop.
         if self._selection_change is not None and self._selection_change != self._last_rescan:
             self._last_rescan = self._selection_change
-            return
+            return False
         self._last_rescan = None
         try:
             with self._client.idle(duration=seconds) as idler:
                 for typ, _data in idler:
                     if typ.upper() in {"EXISTS", "RECENT"}:
-                        return
+                        break
                     if typ.upper() == "BYE":
                         raise imaplib.IMAP4.abort("Server disconnected during IDLE")
+            return True
         except imaplib.IMAP4.error as error:
             # imaplib reports a tagged NO as an error and a tagged BAD during
             # the handshake as an abort, alongside unrelated socket aborts.

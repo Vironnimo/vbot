@@ -252,7 +252,11 @@ class EmailChannelAdapter(ChannelAdapter):
         if started >= next_retry:
             return
         try:
-            await self._mailbox_io(mailbox, mailbox.idle, min(seconds, next_retry - started))
+            if not await self._mailbox_io(
+                mailbox, mailbox.idle, min(seconds, next_retry - started)
+            ):
+                # Selection already saw a change. We have not tested IDLE yet.
+                return
         except IdleRejectedError:
             self._defer_idle()
             await _sleep(min(POLL_SECONDS, max(0.0, next_retry - monotonic())))
