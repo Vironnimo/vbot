@@ -85,6 +85,7 @@ class FakeWire:
     ) -> None:
         self.queue: asyncio.Queue[Any] = asyncio.Queue()
         self.sent: list[tuple[Any, ...]] = []
+        self.notice_ids: list[str] = []
         self.focus_changes = 0
         self.audio: list[bytes] = []
         self.audio_error: Exception | None = None
@@ -113,8 +114,9 @@ class FakeWire:
     async def focus_changed(self) -> None:
         self.focus_changes += 1
 
-    async def announce(self, text: str) -> None:
+    async def announce(self, text: str, *, notice_id: str = "") -> None:
         self.sent.append(("announce", text))
+        self.notice_ids.append(notice_id)
 
     async def send_audio(self, pcm: bytes) -> None:
         if self.audio_error is not None:
@@ -849,7 +851,7 @@ async def test_a_request_with_text_starts_immediately(monkeypatch):
 @pytest.mark.asyncio
 async def test_run_notices_are_spoken_once_live_and_reach_later_requests():
     wire, host, backend = FakeWire(), FakeHost(), FakeBackend()
-    call, _voice = _call(wire, host, backend)
+    call, voice = _call(wire, host, backend)
 
     call.announce_run(_notice("early"))
     wire.push(WireStarted(None))
@@ -857,6 +859,10 @@ async def test_run_notices_are_spoken_once_live_and_reach_later_requests():
     call.announce_run(_notice("run-1"))
     call.announce_run(_notice("run-1"))
     await _until(lambda: sum(s[0] == "announce" for s in wire.sent) == 2)
+    assert wire.notice_ids == ["early", "run-1"]
+    wire.push(
+        WireProblem("notification_failed", "private", notice_ids=(*wire.notice_ids, "unknown"))
+    )
     wire.push(WireDelegation("i", "What did coder say?"))
     await _until(lambda: len(backend.requests) == 1)
     await call.close()
@@ -864,6 +870,15 @@ async def test_run_notices_are_spoken_once_live_and_reach_later_requests():
     # The notice from before the call was live is spoken once it is.
     assert [s[1] for s in wire.sent if s[0] == "announce"] == [NOTICE_TEXT] * 2
     assert backend.requests[0].updates == f"{NOTICE_TEXT}\n{NOTICE_TEXT}"
+    assert [u for u in host.updates if u.get("type") == "error"] == [
+        {
+            "type": "error",
+            "code": "notification_failed",
+            "fatal": False,
+            "announcements": ["coder@web (early)", "coder@web (run-1)"],
+        }
+    ]
+    assert [text for role, text in voice.records if role == "note"][:2] == [NOTICE_TEXT] * 2
 
 
 @pytest.mark.asyncio

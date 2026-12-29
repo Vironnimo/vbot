@@ -205,7 +205,7 @@ class XaiLiveWire:
             await self._send(self._session.deliver(delegation_id, text))
         self._state_changed.set()
 
-    async def announce(self, text: str) -> None:
+    async def announce(self, text: str, *, notice_id: str = "") -> None:
         async with self._lock:
             await self._send(self._session.announce(text))
         self._state_changed.set()

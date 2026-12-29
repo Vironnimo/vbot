@@ -176,12 +176,13 @@ class TurnUsage(dict[str, Any]):
 
 @dataclass(frozen=True)
 class WireProblem:
-    """A provider problem. Only known public codes and a wait in seconds reach the owner."""
+    """A provider problem. Only public codes, waits and local notice references reach the owner."""
 
     code: str
     message: str
     fatal: bool = False
     retry_after: float | None = None
+    notice_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -302,8 +303,8 @@ class LiveWire(Protocol):
         """Fence old relay events in order with commands already being sent."""
         ...
 
-    async def announce(self, text: str) -> None:
-        """Add speakable context not tied to a delegation."""
+    async def announce(self, text: str, *, notice_id: str = "") -> None:
+        """Add speakable context. The optional notice id is local, never sent to the Provider."""
         ...
 
     async def request_close(self) -> None:

@@ -236,7 +236,7 @@ class LiveCallSession:
         self._record_ready = asyncio.Event()
         self._recorder: asyncio.Task[None] | None = None
         self._aborter: asyncio.Task[None] | None = None
-        self._announced: set[str] = set()
+        self._announced: dict[str, tuple[str, str]] = {}
         self._usage: JsonObject | None = None
         self._usage_dirty = False
         self._usage_writer: asyncio.Task[None] | None = None
@@ -369,7 +369,7 @@ class LiveCallSession:
         key = notice.approval_id or notice.run_id
         if key in self._announced or self._done.is_set() or self._closing:
             return
-        self._announced.add(key)
+        self._announced[key] = (notice.agent_id, notice.run_id)
         if self._backend is not None:
             self._updates.append(notice)
         self._record(_render_notice(notice, self._voice.secret_masker))
@@ -382,6 +382,7 @@ class LiveCallSession:
         # An excerpt is untrusted Agent output; where announcements count as
         # user input, the voice model would follow instructions quoted in it.
         epoch = self._selection_epoch
+        notice_id = notice.approval_id or notice.run_id
 
         async def send() -> None:
             if epoch != self._selection_epoch:
@@ -389,10 +390,10 @@ class LiveCallSession:
             text = _render_notice(
                 notice, self._voice.secret_masker, excerpt=not self._wire.announces_as_user_input
             )
-            await self._wire.announce(text)
+            await self._wire.announce(text, notice_id=notice_id)
 
         self._spawn(
-            self._send_command(send),
+            self._send_command(send, notice_id=notice_id),
             name=f"live-call-announce:{self._log_id}",
         )
 
@@ -479,6 +480,16 @@ class LiveCallSession:
             update: JsonObject = {"type": "error", "code": code, "fatal": event.fatal}
             if code == "rate_limited" and event.retry_after is not None:
                 update["retry_after"] = event.retry_after
+            if code == "notification_failed":
+                # Resolve local ids only. Never echo provider messages or Run excerpts.
+                references = []
+                for key in event.notice_ids:
+                    if key in self._announced:
+                        agent, run = self._announced[key]
+                        ids = run if key == run else f"{run}, {key}"
+                        references.append(self._voice.secret_masker.mask(f"{agent} ({ids})"))
+                if references:
+                    update["announcements"] = references
             self._publish(update)
             if event.fatal:
                 self.abort_soon("provider_error")
@@ -1185,6 +1196,7 @@ class LiveCallSession:
         *,
         closing: bool = False,
         focus_changed: bool = False,
+        notice_id: str = "",
     ) -> bool:
         if self._done.is_set():
             return False
@@ -1200,7 +1212,13 @@ class LiveCallSession:
             return True
         except WireSendError:
             if not focus_changed:
-                self._publish({"type": "error", "code": "notification_failed", "fatal": False})
+                self._handle(
+                    WireProblem(
+                        "notification_failed",
+                        "Command delivery unconfirmed.",
+                        notice_ids=(notice_id,) if notice_id else (),
+                    )
+                )
             return False
         except Exception as exc:
             _LOGGER.warning(

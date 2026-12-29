@@ -132,6 +132,8 @@ export default Object.freeze({
   'live.error.uiAction': 'Live voice could not change the view as requested.',
   'live.error.notification':
     'Live voice could not confirm delivery of an announcement. Check the chat for updates.',
+  'live.error.notificationRuns':
+    'Live voice could not confirm announcement delivery for {runs}. Check the chat for updates.',
   'live.error.link': 'vBot could not show it. It may no longer exist.',
   'live.error.conversationUnavailable':
     'Live voice cannot use this Session. Choose an available personal chat.',

@@ -84,7 +84,7 @@ export function createLiveVoiceState() {
 // `guard.isCurrent()` turns false once the requesting call stops.
 // `reportContext(context)` tells the running call what the app shows
 // (`{view, selected_agent_id, selected_project_id, chat_session}`); the call
-// sends it whenever its socket opens. `onNotice({code, severity, retryAfter?})`
+// sends it whenever its socket opens. `onNotice({code, severity, retryAfter?, announcements?})`
 // reports errors ('error'/'warn') and call endings the user did not request
 // ('info'). An optional `checkMicrophoneAccess()` runs before the microphone
 // opens and resolves a notice code that ends the start, or null to continue.
@@ -357,7 +357,13 @@ export function createLiveVoice({
     if (call.stopRequested) return;
     const code = isText(frame.code) ? frame.code : 'provider_error';
     if (frame.fatal !== true) {
-      notify(code, 'warn');
+      const announcements =
+        code === 'notification_failed' && Array.isArray(frame.announcements)
+          ? frame.announcements.filter(isText)
+          : [];
+      if (announcements.length)
+        onNotice({ code, severity: 'warn', announcements });
+      else notify(code, 'warn');
       return;
     }
     if (call.errorReported) return;

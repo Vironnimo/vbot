@@ -686,6 +686,18 @@ describe('Live call frames', () => {
       code: 'announcement_failed',
       severity: 'warn',
     });
+    const announcements = ['coder (run-1)', 'reviewer (run-2)'];
+    f.frame({
+      type: 'error',
+      code: 'notification_failed',
+      fatal: false,
+      announcements,
+    });
+    expect(f.onNotice).toHaveBeenLastCalledWith({
+      code: 'notification_failed',
+      severity: 'warn',
+      announcements,
+    });
     expect(f.state.phase).toBe('live');
   });
 

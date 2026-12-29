@@ -117,7 +117,7 @@
     invalid_offer: () => t('live.error.invalidOffer'),
     access_denied: () => t('live.error.access'),
     model_unavailable: () => t('live.error.modelUnavailable'),
-    rate_limited: (retryAfter) =>
+    rate_limited: ({ retryAfter }) =>
       retryAfter
         ? t('live.error.rateLimitedWait', {
             seconds: retryAfter.toLocaleString(activeLocaleTag()),
@@ -137,7 +137,10 @@
     media_mismatch: () => t('live.error.mediaMismatch'),
     desktop_restart_required: () => t('live.error.desktopRestart'),
     ui_action_failed: () => t('live.error.uiAction'),
-    notification_failed: () => t('live.error.notification'),
+    notification_failed: ({ announcements }) =>
+      announcements?.length
+        ? t('live.error.notificationRuns', { runs: announcements.join(', ') })
+        : t('live.error.notification'),
     link_failed: () => t('live.error.link'),
     replaced: () => t('live.notice.replaced'),
     ended: () => t('live.notice.ended'),
@@ -150,9 +153,10 @@
   };
   const TOAST_VARIANTS = { error: 'error', warn: 'warn', info: 'info' };
 
-  function showNotice({ code, severity = 'error', retryAfter }) {
+  function showNotice(notice) {
+    const { code, severity = 'error' } = notice;
     const message =
-      MESSAGES[code]?.(retryAfter) ??
+      MESSAGES[code]?.(notice) ??
       t('live.error.generic', {
         code,
       });

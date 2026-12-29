@@ -753,15 +753,19 @@ async def test_go_away_moves_the_idle_session_to_a_resumed_connection_unnoticed(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("attempt", ["unsent", "playback", "unknown", "sent", "switch"])
+@pytest.mark.parametrize("attempt", ["unsent", "playback", "unknown", "accepted", "sent", "switch"])
 async def test_resumption_replays_only_announcement_batches_never_passed_to_the_socket(attempt):
     class InterruptedSocket(FakeSocket):
         state = State.OPEN
 
         @override
         async def send(self, message: str) -> None:
-            if "clientContent" in json.loads(message) and attempt in {"unknown", "switch"}:
-                raise _closed(1006, "unknown")
+            if "clientContent" in json.loads(message):
+                assert "run-" not in message
+                if attempt in {"unknown", "switch", "accepted"}:
+                    if attempt == "accepted":
+                        await super().send(message)
+                    raise _closed(1006, "unknown")
             await super().send(message)
 
     first = InterruptedSocket(_handle(), _said("Speaking"))
@@ -773,8 +777,11 @@ async def test_resumption_replays_only_announcement_batches_never_passed_to_the_
         await wire.update_playback(PlaybackReceipt(1, 0, enabled=True))
         first.push(_audio())
     assert await anext(events) == WireCaption("assistant", "Speaking", final=False)
-    await wire.announce(LIVE_FOCUS_UPDATE if attempt == "switch" else "First")
-    await wire.announce("Second")
+    if attempt == "switch":
+        await wire.announce(LIVE_FOCUS_UPDATE)
+    else:
+        await wire.announce("First", notice_id="run-1")
+    await wire.announce("Second", notice_id="run-2")
     if attempt in {"unsent", "playback"}:
         first.state = State.CLOSED
     first.push(_turn_complete())
@@ -785,6 +792,9 @@ async def test_resumption_replays_only_announcement_batches_never_passed_to_the_
         assert cleared == [WirePlaybackClear(2)]
     first.push(_closed(1006, ""))
     if attempt == "switch":
+        warning = await anext(events)
+        assert isinstance(warning, WireProblem) and warning.code == "notification_failed"
+        assert warning.notice_ids == ("run-2",)
         problem = await anext(events)
         assert isinstance(problem, WireProblem) and problem.fatal
         assert not any(
@@ -793,15 +803,19 @@ async def test_resumption_replays_only_announcement_batches_never_passed_to_the_
         assert not second.sent
         await wire.aclose()
         return
-    if attempt == "unknown":
+    if attempt in {"unknown", "accepted"}:
         problem = await anext(events)
         assert isinstance(problem, WireProblem) and not problem.fatal
         assert problem.code == "notification_failed"
+        assert problem.notice_ids == ("run-1", "run-2")
     if attempt != "playback":
         assert await anext(events) == WireCaption("assistant", "Speaking", final=True)
     assert await anext(events) == WireConnection(True)
     assert await anext(events) == WireConnection(False)
-    assert _announcements(first.sent) == ([["First", "Second"]] if attempt == "sent" else [])
+    assert second.sent[0]["setup"]["sessionResumption"] == {"handle": "h1"}
+    assert _announcements(first.sent) == (
+        [["First", "Second"]] if attempt in {"sent", "accepted"} else []
+    )
     await wire.announce("Third")
     second.push(_turn_complete())
     second.push(_closed(1000, ""))
