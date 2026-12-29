@@ -492,18 +492,28 @@ def test_tray_runs_a_handed_server_request_once_and_reports_its_result(
         host.processes,
         "start",
         lambda current: host.CommandResult(
-            False, "occupied", host.processes.target(current), recovery_report=report
+            False, "failed", host.processes.target(current), process_id=56, recovery_report=report
         ),
     )
-    with pytest.raises(ApplicationError, match="occupied"):
+    with pytest.raises(ApplicationError, match="failed"):
         facade.answer_server_request(request)
     answer = json.loads(result_file.read_text(encoding="utf-8"))
     assert (answer["state"], answer["ok"]) == ("done", False)
-    assert "occupied" in answer["message"]
+    assert answer["process_id"] == 56 and "failed" in answer["message"]
     # The requester and the tray menu both point the user at the failed start's report.
     assert answer["recovery_report"] == str(report)
     assert answer["forced"] is True
     assert facade.state().recovery_report == str(report)
+
+    def fail_launch(_install: Installation) -> host.CommandResult:
+        raise OSError("launch failed")
+
+    monkeypatch.setattr(host.processes, "start", fail_launch)
+    with pytest.raises(ApplicationError, match="launch failed"):
+        facade.answer_server_request(request)
+    answer = json.loads(result_file.read_text(encoding="utf-8"))
+    assert answer["forced"] is True
+    assert answer["recovery_report"] is None and answer["process_id"] is None
 
     monkeypatch.setattr(
         host.processes,

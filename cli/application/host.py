@@ -304,9 +304,7 @@ class ApplicationFacade:
             exclusive(self._install.root, "operation"),
         ):
             install = load_installation(self._install.root)
-            stopped = processes.stop(install, initiator="tray_restart")
-            self._require_success(stopped)
-            result = processes.start(install).after_stop(stopped)
+            result = processes.restart(install, initiator="tray_restart")
             self._require_success(result)
         self._recovery_report = None
         self._clear_status_error()
@@ -331,6 +329,7 @@ class ApplicationFacade:
                 request,
                 ok=False,
                 message=str(error) or type(error).__name__,
+                process_id=failure.process_id if failure else None,
                 recovery_report=failure.recovery_report if failure else None,
                 forced=failure.forced if failure else False,
             )

@@ -58,6 +58,14 @@ def local_error_output(
     return message
 
 
+def print_settings_recovery(args: argparse.Namespace) -> None:
+    """Show the Settings inspection for the same data directory."""
+    command: tuple[str, ...] = ("vbot", "doctor", "settings")
+    if getattr(args, "data_dir", None):
+        command += ("--data-dir", args.data_dir)
+    print(f"Next: {format_command(command)}", file=sys.stderr)
+
+
 def with_command_output[**P](function: Callable[P, int]) -> Callable[P, int]:
     """Own presentation for every command, including injected operations in tests."""
 
@@ -109,10 +117,7 @@ def with_command_output[**P](function: Callable[P, int]) -> Callable[P, int]:
                         file=sys.stderr,
                     )
                     if isinstance(error, ConfigError):
-                        command: tuple[str, ...] = ("vbot", "doctor", "settings")
-                        if getattr(parsed, "data_dir", None):
-                            command += ("--data-dir", parsed.data_dir)
-                        print(f"Next: {format_command(command)}", file=sys.stderr)
+                        print_settings_recovery(parsed)
                     code = FAILURE_EXIT_CODE
                 except KeyboardInterrupt:
                     interrupted = (
@@ -535,8 +540,10 @@ def exit_code_for(command: str, result: CommandResult) -> int:
 def _running_text(result: CommandResult) -> str:
     if result.message in {UNRESPONSIVE_LISTENER_MESSAGE, UNRESPONSIVE_SERVER_MESSAGE}:
         return "unknown"
-    if result.message == UNRECORDED_SERVER_MESSAGE:
+    if result.message in {UNRECORDED_SERVER_MESSAGE, NON_VBOT_LISTENER_MESSAGE}:
         return "no"
+    if not result.ok and result.health is None:
+        return "unknown"
     if result.health and result.health.is_vbot:
         return "yes"
     if result.message in {"already running", "running", "started"}:

@@ -48,8 +48,10 @@ from cli._server_target import (
     probe_webui,
     resolve_instance,
 )
+from cli.formatting import inline_text
 from core.access.config import AccessConfigError
 from core.storage.layout import initialize_data_directory
+from core.utils.errors import ConfigError
 from core.utils.file_status import exists_strict
 from core.utils.logging import LogManager
 from core.utils.outside_job import start_outside_foreign_job
@@ -137,7 +139,7 @@ def start_server(
                 attention=recorded_note,
             )
         if state != "absent":
-            message = _start_refusal_message(state, initial_health)
+            message = start_refusal_message(state, initial_health)
             logger.warning(
                 "Refusing CLI-managed background server start at %s: %s", instance.url, message
             )
@@ -228,16 +230,21 @@ def start_server(
         manager.close()
 
 
-def _start_refusal_message(state: ServerState, health: HealthProbeResult) -> str:
-    """Name what holds the target when ``start_server`` must not spawn."""
+def start_refusal_message(
+    state: ServerState,
+    health: HealthProbeResult,
+    *,
+    other_server: str = UNRECORDED_SERVER_MESSAGE,
+) -> str:
+    """Distinguish a silent listener from a known server or a non-vBot responder."""
 
     if state == "unresponsive":
         return UNRESPONSIVE_SERVER_MESSAGE
-    if health.is_vbot:
-        return UNRECORDED_SERVER_MESSAGE
-    if health.reachable:
+    if health.unresponsive:
+        return UNRESPONSIVE_LISTENER_MESSAGE
+    if health.reachable and not health.is_vbot:
         return NON_VBOT_LISTENER_MESSAGE
-    return UNRESPONSIVE_LISTENER_MESSAGE
+    return other_server
 
 
 def _create_cli_log_manager(instance: ServerInstance) -> LogManager:
@@ -656,6 +663,25 @@ def _request_cooperative_shutdown(
     return response.status_code == httpx.codes.ACCEPTED
 
 
+def start_after_stop(
+    stopped: CommandResult,
+    start: Callable[[ServerInstance], CommandResult],
+    *,
+    resolve: Callable[[], ServerInstance] | None = None,
+) -> CommandResult:
+    """Keep the stop outcome even if resolving or launching the next server fails."""
+    if not stopped.ok:
+        return stopped
+    instance = stopped.instance
+    try:
+        if resolve is not None:
+            instance = resolve()
+        result = start(instance)
+    except (OSError, ValueError, ConfigError) as error:
+        result = CommandResult(ok=False, message=inline_text(error), instance=instance)
+    return replace(result, forced=True) if stopped.forced else result
+
+
 def restart_server(
     instance: ServerInstance,
     *,
@@ -667,7 +693,7 @@ def restart_server(
     stop_result = stop(instance)
     if not stop_result.ok:
         return replace(stop_result, message=f"restart aborted: {stop_result.message}")
-    result = start(instance).after_stop(stop_result)
+    result = start_after_stop(stop_result, start)
     return replace(
         result, message="restarted" if result.ok else f"restart failed: {result.message}"
     )
@@ -737,10 +763,7 @@ def _restart_target(instance: ServerInstance) -> CommandResult:
         return restart_server(instance, stop=partial(stop_server, initiator="scheduled_restart"))
     try:
         with exclusive(install.root):
-            stopped = processes.stop(install, initiator="scheduled_restart")
-            if not stopped.ok:
-                return stopped
-            return processes.start(install).after_stop(stopped)
+            return processes.restart(install, initiator="scheduled_restart")
     except ApplicationError as exc:
         return CommandResult(ok=False, message=str(exc), instance=instance)
 
@@ -832,6 +855,8 @@ __all__ = [
     "confined_server_warning",
     "start_server_process",
     "start_server",
+    "start_after_stop",
+    "start_refusal_message",
     "find_listening_process",
     "ServerState",
     "classify_server",

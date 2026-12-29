@@ -16,7 +16,7 @@ from cli.application.autostart import UNIT_NAME, owned_unit, run_command
 from cli.application.operations import child_environment
 from cli.application.state import ApplicationError, Installation, discover, exclusive
 from cli.server_management import (
-    UNRESPONSIVE_SERVER_MESSAGE,
+    UNRECORDED_SERVER_MESSAGE,
     CommandResult,
     HealthProbeResult,
     ServerInstance,
@@ -28,6 +28,8 @@ from cli.server_management import (
     probe_startup_health,
     probe_webui,
     resolve_instance,
+    start_after_stop,
+    start_refusal_message,
     stop_server,
 )
 from core.utils.logging import CONSOLE_LOGGING_ENV_VAR, get_logger
@@ -141,15 +143,20 @@ def start(
         # Never spawn next to a server: a duplicate cannot claim the target, and the
         # readiness check would then report the existing server as started.
         ready = state == "running" and not verification
+        if ready:
+            message = "already running"
+        elif (
+            state == "foreign"
+            and current.is_vbot
+            and classify_server(instance, health=current) == "foreign"
+        ):
+            # The listener is foreign even without the installed version and mode checks.
+            message = UNRECORDED_SERVER_MESSAGE
+        else:
+            message = start_refusal_message(state, current, other_server=OCCUPIED_MESSAGE)
         return CommandResult(
             ok=ready,
-            message=(
-                "already running"
-                if ready
-                else UNRESPONSIVE_SERVER_MESSAGE
-                if state == "unresponsive"
-                else OCCUPIED_MESSAGE
-            ),
+            message=message,
             instance=instance,
             health=current,
             webui=probe_webui(instance) if ready else None,
@@ -254,6 +261,7 @@ def start(
             f"and {instance.data_dir / 'logs'}"
         ),
         instance=instance,
+        process_id=process.pid,
     )
     # A failed verification start is the updater's to handle: it rolls back.
     return failed if verification else _with_recovery_report(failed)
@@ -352,6 +360,11 @@ def stop(install: Installation, *, initiator: str = "cli") -> CommandResult:
     return result
 
 
+def restart(install: Installation, *, initiator: str = "cli") -> CommandResult:
+    """Restart the installed server under the caller's operation lock."""
+    return start_after_stop(stop(install, initiator=initiator), lambda _: start(install))
+
+
 def start_or_restart(install: Installation, command: str) -> CommandResult:
     """Run ``vbot server start`` or ``restart`` (``command``) for a CLI caller.
 
@@ -381,9 +394,4 @@ def start_or_restart(install: Installation, command: str) -> CommandResult:
                 recovery_report=Path(report) if isinstance(report, str) and report else None,
             )
     with exclusive(install.root):
-        if command == "restart":
-            stopped = stop(install)
-            if not stopped.ok:
-                return stopped
-            return start(install).after_stop(stopped)
-        return start(install)
+        return restart(install) if command == "restart" else start(install)

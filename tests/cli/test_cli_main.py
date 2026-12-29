@@ -22,6 +22,7 @@ from cli.server_management import (
     WebUIProbeResult,
 )
 from core.utils.config import VBOT_ROOT, Config
+from core.utils.errors import ConfigError
 from tests.cli.cli_test_support import make_instance
 
 TARGET_FLAGS = ("--host", "localhost", "--port", "8765", "--data-dir", "data")
@@ -487,16 +488,29 @@ def test_server_command_announces_the_action_before_dispatch(
 
 
 @pytest.mark.parametrize(
-    ("stopped", "json_output"), [("stopped", False), ("stopped", True), ("not running", True)]
+    ("stopped", "json_output", "failure"),
+    [
+        ("stopped", False, None),
+        ("stopped", True, None),
+        ("not running", True, None),
+        ("stopped", True, "resolve"),
+        ("stopped", True, "start"),
+    ],
 )
 def test_restart_stops_then_resolves_again_and_starts(
-    tmp_path: Path, stopped: str, json_output: bool, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    stopped: str,
+    json_output: bool,
+    failure: str | None,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     calls: list[str] = []
     instances = iter([make_instance(tmp_path, port=8001), make_instance(tmp_path, port=8002)])
 
     def resolve(*, host: str, port: int | None, data_dir: str | None) -> ServerInstance:
         calls.append(f"resolve:{host}:{port}:{data_dir}")
+        if failure == "resolve" and "stop:8001" in calls:
+            raise ConfigError("settings unreadable")
         return next(instances)
 
     def stop(instance: ServerInstance) -> CommandResult:
@@ -507,6 +521,8 @@ def test_restart_stops_then_resolves_again_and_starts(
 
     def start(instance: ServerInstance) -> CommandResult:
         calls.append(f"start:{instance.port}")
+        if failure == "start":
+            raise OSError("unavailable executable")
         return CommandResult(ok=True, message="started", instance=instance)
 
     exit_code = cli_main.run(
@@ -524,17 +540,22 @@ def test_restart_stops_then_resolves_again_and_starts(
         stop=stop,
     )
 
-    assert exit_code == 0
-    output = capsys.readouterr().out
+    assert exit_code == (1 if failure else 0)
+    output, errors = capsys.readouterr()
+    if failure == "resolve":
+        assert "vbot doctor settings --data-dir data" in errors
     if json_output:
-        assert json.loads(output)["result"]["forced"] is (stopped == "stopped")
+        result = json.loads(output)["result"]
+        assert result["forced"] is (stopped == "stopped")
+        assert result["running"] is (None if failure else True)
+        assert result["url"].endswith(":8001" if failure == "resolve" else ":8002")
     else:
         assert "forced: true" in output.splitlines()
     assert calls == [
         "resolve:127.0.0.1:8765:data",
         "stop:8001",
         "resolve:127.0.0.1:8765:data",
-        "start:8002",
+        *([] if failure == "resolve" else ["start:8002"]),
     ]
 
 
