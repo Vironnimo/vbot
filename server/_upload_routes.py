@@ -38,7 +38,7 @@ _NO_STORE = {"Cache-Control": "no-store"}
 
 def register_upload_routes(app: FastAPIType) -> None:
     @app.post("/api/skills/install")
-    async def upload_skill(request: Request) -> JsonObject:
+    async def upload_skill(request: Request, response: Response) -> JsonObject:
         params: JsonObject = dict(request.query_params)
         if set(params) - {
             "scope",
@@ -66,7 +66,11 @@ def register_upload_routes(app: FastAPIType) -> None:
                 request.app.state, params, data=data, filename=file.filename or "upload.skill"
             )
         except RpcError as error:
-            raise HTTPException(status_code=400, detail=error.message) from error
+            response.status_code = 400
+            refusal: JsonObject = {"detail": error.message}
+            if error.data is not None:
+                refusal["data"] = error.data
+            return refusal
         finally:
             await file.close()
 

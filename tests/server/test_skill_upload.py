@@ -78,6 +78,7 @@ def test_skill_archive_upload_previews_installs_and_replaces_in_each_scope(
             )
             assert unchanged["operation"] == "unchanged"
             assert stale_replace["status"] == without_replace["status"] == 400
+            assert stale_replace["data"] == {"reason": "skill_source_changed"}
             assert replaced["operation"] == "replaced"
 
 

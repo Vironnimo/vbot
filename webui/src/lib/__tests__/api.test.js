@@ -1474,6 +1474,17 @@ describe('HTTP media transfers', () => {
       { code: RPC_ERROR_HTTP, message: 'upload-error-sentinel', status: 413 },
     ],
     [
+      'a changed Skill source with its retry reason',
+      jsonResponse(
+        { detail: 'changed', data: { reason: 'skill_source_changed' } },
+        { ok: false, status: 400 },
+      ),
+      {
+        code: RPC_ERROR_HTTP,
+        details: { data: { reason: 'skill_source_changed' } },
+      },
+    ],
+    [
       'a success without operation',
       jsonResponse({}),
       { code: RPC_ERROR_RESPONSE },
