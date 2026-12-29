@@ -176,6 +176,7 @@ def test_cmd_merge_merges_removes_worktree_and_branch(real_repo, monkeypatch, ca
     # Tags with the same spelling must not divert a merge or its cleanup.
     _git(real_repo, "tag", "task-a")
     _git(real_repo, "tag", "main")
+    parents = _git_output(real_repo, "rev-parse", "HEAD", "refs/heads/task-a").splitlines()
     data_dir = real_repo.parent / "data" / "task-a"
     data_dir.mkdir(parents=True)
     (data_dir / "sentinel.txt").write_text("keep if unowned", encoding="utf-8")
@@ -196,7 +197,10 @@ def test_cmd_merge_merges_removes_worktree_and_branch(real_repo, monkeypatch, ca
         ).returncode
         != 0
     )
-    assert "merge: task-a" in _git_output(real_repo, "log", "--format=%s", "-1")
+    subject, merged_parents = _git_output(real_repo, "log", "--format=%s%n%P", "-1").splitlines()
+    assert subject == "merge: task-a"
+    assert merged_parents.split() == parents
+    assert _list_porcelain(real_repo) == []
     assert _landings(real_repo) == []
     assert ".landing-" not in _git_output(real_repo, "worktree", "list", "--porcelain")
     if owned:
@@ -234,14 +238,28 @@ def test_cmd_merge_reports_conflict_hints_and_keeps_main_intact(capfd, real_repo
 
 
 def _reject_commits(repo):
-    """Install a commit check that rejects every commit, as both hooks .githooks has."""
+    """Record where Git checks the commit and main's state before rejecting it."""
     hooks = repo.parent / "hooks"
     hooks.mkdir()
+    observed = repo.parent / "observed.txt"
+    main = repo.as_posix()
+    script = (
+        "#!/bin/sh\n"
+        "unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_COMMON_DIR\n"
+        "{\n"
+        '  echo "cwd=$(pwd)"\n'
+        f"  git --no-optional-locks -C '{main}' status --porcelain || exit 1\n"
+        f"  test -f '{main}/.git/MERGE_HEAD' && echo 'main is mid-merge'\n"
+        f"}} >> '{observed.as_posix()}'\n"
+        "echo 'FAIL: mypy' >&2\n"
+        "exit 1\n"
+    )
     for name in ("pre-commit", "pre-merge-commit"):
         hook = hooks / name
-        hook.write_bytes(b"#!/bin/sh\necho 'FAIL: mypy' >&2\nexit 1\n")
+        hook.write_bytes(script.encode("utf-8"))
         hook.chmod(0o755)  # git skips a hook that is not executable on POSIX
     subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath", str(hooks)], check=True)
+    return observed
 
 
 def test_cmd_merge_rejected_by_the_merge_check_keeps_main_intact(capsys, real_repo, monkeypatch):
@@ -249,13 +267,17 @@ def test_cmd_merge_rejected_by_the_merge_check_keeps_main_intact(capsys, real_re
     _patch_repo_globals(monkeypatch, module, real_repo)
     worktree = _create_task_worktree(module, real_repo, "task-a")
     _commit_file(worktree, "feature.txt", "new\n", "a edit")
-    _reject_commits(real_repo)
+    observed = _reject_commits(real_repo)
     main_head = _git_output(real_repo, "rev-parse", "HEAD")
 
     result = module.merges.merge(argparse.Namespace(name="task-a", message=None, wait_timeout=60))
     captured = capsys.readouterr()
 
     assert result == worktree_merge.MERGE_CONFLICT_EXIT_CODE
+    # Even while the real hook runs, main must be clean and outside a merge.
+    where, *during = observed.read_text(encoding="utf-8").splitlines()
+    assert "/.worktrees/.landing-task-a-" in where
+    assert during == []
     assert _git_output(real_repo, "rev-parse", "HEAD") == main_head
     assert not (real_repo / "feature.txt").exists()
     assert worktree.exists()
@@ -380,54 +402,6 @@ def test_cmd_merge_leaves_main_webui_packages_alone_when_the_merge_does_not_land
     # Only the landing checkout installed packages; main's stay as they are.
     assert installs == [(["ci"], ".landing", main_head, LOCKED_AFTER)]
     assert "python scripts/worktree.py merge task-a" in captured.out
-
-
-def _observe_main_during_the_check(repo):
-    """Install a commit hook that records where it runs and main's state meanwhile."""
-    hooks = repo.parent / "hooks"
-    hooks.mkdir()
-    observed = repo.parent / "observed.txt"
-    main = repo.as_posix()
-    script = (
-        "#!/bin/sh\n"
-        "{\n"
-        '  echo "cwd=$(pwd)"\n'
-        "  (\n"
-        "    unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_PREFIX GIT_COMMON_DIR\n"
-        f"    git --no-optional-locks -C '{main}' status --porcelain\n"
-        f"    test -f '{main}/.git/MERGE_HEAD' && echo 'main is mid-merge'\n"
-        "  )\n"
-        f"}} >> '{observed.as_posix()}'\n"
-        "exit 0\n"
-    )
-    for name in ("pre-commit", "pre-merge-commit"):
-        hook = hooks / name
-        hook.write_bytes(script.encode("utf-8"))
-        hook.chmod(0o755)  # git skips a hook that is not executable on POSIX
-    subprocess.run(["git", "-C", str(repo), "config", "core.hooksPath", str(hooks)], check=True)
-    return observed
-
-
-def test_cmd_merge_checks_the_merge_commit_while_main_stays_as_it_was(real_repo, monkeypatch):
-    module = _worktree_manager()
-    _patch_repo_globals(monkeypatch, module, real_repo)
-    worktree = _create_task_worktree(module, real_repo, "task-a")
-    _commit_file(worktree, "feature.txt", "a\n", "a file")
-    main_head = _git_output(real_repo, "rev-parse", "HEAD")
-    branch_head = _git_output(worktree, "rev-parse", "HEAD")
-    observed = _observe_main_during_the_check(real_repo)
-
-    result = module.merges.merge(argparse.Namespace(name="task-a", message=None, wait_timeout=60))
-
-    assert result == 0
-    # A merge killed during its check therefore leaves main as it was.
-    where, *during = observed.read_text(encoding="utf-8").splitlines()
-    assert "/.worktrees/.landing-task-a-" in where
-    assert during == []
-    assert _git_output(real_repo, "rev-parse", "HEAD^1") == main_head
-    assert _git_output(real_repo, "rev-parse", "HEAD^2") == branch_head
-    assert _list_porcelain(real_repo) == []
-    assert _landings(real_repo) == []
 
 
 def test_cmd_merge_merges_again_onto_a_main_that_moved_during_the_check(
