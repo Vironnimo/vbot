@@ -24,6 +24,10 @@ def test_search_groups_accepts_complete_ids_and_unique_labels_before_loading_cat
     assert search_groups("mcp_work files", groups) == {"mcp_work"}
     assert search_groups("work_files", groups) == {"mcp_work_files"}
     assert not search_groups("files for blender artwork", groups)
+    labels = {"mcp_plan": "Ku\u0308chenplan", "mcp_lists": "Geräteliste", "mcp_gera": ""}
+    assert search_groups("Küchenplan", labels) == {"mcp_plan"}
+    assert search_groups("Gera\u0308teliste", labels) == {"mcp_lists"}
+    assert not search_groups("Kuchenplan", labels)
     # Every spelling of one name finds the app. An exact spelling decides between two.
     home = {"mcp_home_assistant": "", "mcp_time": ""}
     for name in ("home assistant", "home-assistant", "Home_Assistant", "homeassistant"):

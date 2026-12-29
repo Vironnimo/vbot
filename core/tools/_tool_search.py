@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from typing import Any
@@ -31,8 +32,15 @@ def _singular(word: str) -> str:
 
 
 def _words(text: str) -> set[str]:
+    text = unicodedata.normalize("NFC", text)
     words = _WORD.findall(_CAMEL.sub(" ", text).casefold())
     return {_singular(word) for word in words if word not in _IGNORE}
+
+
+def _identifiers(query: str) -> list[str]:
+    # A decomposed accent would split a word before ranking or even select a
+    # different app from the pieces.
+    return _IDENTIFIER.findall(unicodedata.normalize("NFC", query))
 
 
 def search_groups(query: str, groups: Mapping[str, str]) -> set[str]:
@@ -60,14 +68,14 @@ def _scope(query: str, groups: Mapping[str, str]) -> tuple[set[str], set[str], l
             ids["".join(identifier[1:])].add(group)
         # A short application label can identify a connection with an arbitrary ID.
         # Never infer a group from individual words in server guidance.
-        if _WORD.fullmatch(label := summary.strip()):
+        if _WORD.fullmatch(label := unicodedata.normalize("NFC", summary.strip())):
             aliases[label.casefold()].add(group)
     aliases.update(ids)  # An ID takes precedence over another connection's label.
     aliases.pop("", None)
 
     # Preserve app and action identifiers. Splitting get_scene_info would
     # select an unrelated app named "scene" and could even start its server.
-    words = _IDENTIFIER.findall(query)
+    words = _identifiers(query)
     folded = [word.casefold() for word in words]
     joined = ["".join(_WORD.findall(word)) for word in folded]
     selected = {exact[word] for word in folded if word in exact}
@@ -181,7 +189,7 @@ def _written_names(
 
     written = {
         word.casefold(): position
-        for position, word in enumerate(_IDENTIFIER.findall(query))
+        for position, word in enumerate(_identifiers(query))
         if "_" in word
     }
     found: dict[str, int] = {}

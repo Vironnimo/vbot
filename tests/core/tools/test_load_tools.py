@@ -151,7 +151,9 @@ async def test_search_limits_results_to_matching_permitted_live_actions() -> Non
     for index in range(10):
         registry.register(
             f"remote_{index}",
-            "Capture an image." if index != 8 else "Panorama. " + "details " * 1600,
+            "Capture an image."
+            if index != 8
+            else "Panorama. Geräteliste. Ku\u0308chenplan. " + "details " * 1600,
             _FETCH_PARAMETERS,
             lambda _c, _a: tool_success({}),
             summary=f"takeWindowScreenshot{index}",
@@ -204,6 +206,9 @@ async def test_search_limits_results_to_matching_permitted_live_actions() -> Non
     assert "tools.call(name, arguments)" in complete and "call_tool" not in complete
     oversized = await load(query="panorama")
     assert "remote_8" in oversized and "details " not in oversized
+    assert "remote_8" in await load(query="Gera\u0308teliste")
+    assert "remote_8" in await load(query="Küchenplan")
+    assert "remote_8" not in await load(query="Kuchenplan")
     assert (await load(names=["remote_8"])).count("details") == 1600
     combined = await load(query="takeWindowScreenshot9", names=["web_search"])
     assert "remote_9" in combined and _SEARCH_SECTION in combined

@@ -239,9 +239,20 @@ async def tool_is_ready_async(
 async def current_tool_readiness(tools: Sequence[Tool]) -> dict[str, bool]:
     """Measure one catalog snapshot by Tool name under a single deadline."""
     deadline = monotonic() + _READINESS_TIMEOUT
-    readiness = await asyncio.gather(
-        *(tool_is_ready_async(tool, fresh=True, deadline=deadline) for tool in tools)
-    )
+    skipped = 0
+
+    async def check(tool: Tool) -> bool:
+        nonlocal skipped
+        # A pause while submitting earlier checks can exhaust the catalog budget.
+        # Do not fill the owner's workers with checks that can no longer succeed.
+        if tool.ready is not None and monotonic() > deadline:
+            skipped += 1
+            return False
+        return await tool_is_ready_async(tool, fresh=True, deadline=deadline)
+
+    readiness = await asyncio.gather(*(check(tool) for tool in tools))
+    if skipped:
+        _LOGGER.warning("Tool catalog readiness deadline expired (skipped=%d)", skipped)
     return {tool.name: ready for tool, ready in zip(tools, readiness, strict=True)}
 
 
