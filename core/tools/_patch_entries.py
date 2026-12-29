@@ -16,8 +16,9 @@ from pathlib import Path
 
 from core.tools._patch_syntax import _PatchError, quoted
 from core.tools._ssh_files import FileStamp, FileTarget, SshFile, SshFiles, content_stamp
-from core.tools._tool_context import PathResolveAccess, UnusablePathError, is_link_entry
+from core.tools._tool_context import PathResolveAccess, UnusablePathError
 from core.tools.tools import ToolContext
+from core.utils.file_status import is_link_status
 
 
 @dataclass(frozen=True)
@@ -52,7 +53,7 @@ def _snapshot(path: FileTarget) -> _Snapshot:
         info = path.lstat()
     except FileNotFoundError:
         return _ABSENT
-    if is_link_entry(path):
+    if is_link_status(info):
         return _Snapshot(None, link=os.readlink(path))
     if not stat.S_ISREG(info.st_mode):
         raise _PatchError(
@@ -89,24 +90,6 @@ def _resolve(
         raise _PatchError("invalid_path", path=path, reason=error.reason) from error
     except (ValueError, OSError, RuntimeError) as error:
         raise _PatchError("invalid_path", path=path, reason=str(error)) from error
-
-
-def _entry_path(
-    context: ToolContext,
-    name: str,
-    content: FileTarget,
-    *,
-    destination: bool,
-    ssh: SshFiles | None = None,
-) -> FileTarget:
-    """Return the entry a Delete/Move names instead of the file behind a final link.
-
-    A move destination keeps its requested final-name spelling, so a rename that
-    only changes letter case still names a different entry on Windows.
-    """
-    entry = _resolve(context, name, access="write", follow_final_link=False, ssh=ssh)
-    linked = entry.is_link() if isinstance(entry, SshFile) else is_link_entry(entry)
-    return entry if destination or linked else content
 
 
 def _renames_entry(source: FileTarget, destination: FileTarget, snapshot: _Snapshot) -> bool:

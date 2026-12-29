@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Literal
 
 from core.tools.contracts import ToolContractError
 from core.tools.model_names import model_tool_name
-from core.utils.file_status import is_link_status
 from core.utils.paths import file_url_path
 
 if TYPE_CHECKING:
@@ -121,15 +120,6 @@ def _drive_relative_problem(text: str, candidate: Path) -> str:
         f'"{drive}" needs "/" after it. Send "{drive}/{rest}" for that path on drive {drive}, '
         f'or "{rest}" for one in the working directory'
     )
-
-
-def is_link_entry(path: Path) -> bool:
-    """Return whether the final path component is a symbolic link or Windows junction."""
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-    return is_link_status(info)
 
 
 def path_target(context: ToolContext, path: str | Path, *, access: PathResolveAccess) -> Path:

@@ -211,12 +211,6 @@ class SshFile(PurePosixPath):
     def read_stamp(self) -> bytes:
         return content_stamp(self.read_bytes())
 
-    def is_link(self) -> bool:
-        try:
-            return stat.S_ISLNK(self.info(follow_links=False).mode)
-        except FileNotFoundError:
-            return False
-
     def make_parents(self) -> None:
         missing = []
         for parent in self.parents:

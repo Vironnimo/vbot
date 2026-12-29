@@ -8,7 +8,7 @@ from pathlib import Path
 from core.computers.ssh import SshOutcomeUnknown
 from core.permissions import PermissionDenied
 from core.tools._change_effects import ChangeBatch, _error_data
-from core.tools._patch_entries import _entry_path, _resolve
+from core.tools._patch_entries import _resolve
 from core.tools._patch_syntax import _PatchError
 from core.tools._ssh_files import FileTarget, SshFile, SshFiles
 from core.tools._tool_context import _local_path_text, _path_argument
@@ -68,14 +68,10 @@ def _move_destination_error(
 ) -> JsonObject | None:
     """Refuse an unusable move destination before any hunk changes the source."""
     try:
-        target = _current_path(
-            context, target_name, entry=True, destination=True, locked=locked, ssh=batch.ssh
-        )
+        target = _current_path(context, target_name, entry=True, locked=locked, ssh=batch.ssh)
         if target in overlaps:
             raise _PatchError("overlapping_paths", path=target)
-        source = _current_path(
-            context, source_name, entry=True, destination=False, locked=locked, ssh=batch.ssh
-        )
+        source = _current_path(context, source_name, entry=True, locked=locked, ssh=batch.ssh)
         if isinstance(target, SshFile):
             if target == source:
                 return None
@@ -102,7 +98,6 @@ def _current_path(
     name: str,
     *,
     entry: bool,
-    destination: bool,
     locked: set[FileTarget],
     ssh: SshFiles | None,
 ) -> FileTarget:
@@ -111,9 +106,9 @@ def _current_path(
     A Delete or Move earlier in the patch can remove or rename a link, so a later
     Add at that name creates a file there instead of writing to the old target.
     """
-    path = _resolve(context, name, access="write", ssh=ssh)
-    if entry:
-        path = _entry_path(context, name, path, destination=destination, ssh=ssh)
+    # Delete and Move always address the entry. A missing or unreadable link
+    # must never redirect them to a target observed earlier in this call.
+    path = _resolve(context, name, access="write", follow_final_link=not entry, ssh=ssh)
     if path not in locked:
         raise _PatchError("path_redirected", path=name)
     return path

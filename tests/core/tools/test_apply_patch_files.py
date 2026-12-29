@@ -493,6 +493,7 @@ def _linked_file(tmp_path: Path) -> tuple[Path, Path]:
     ("operation", "content", "moved"),
     [
         ("*** Delete File: link.txt", "Deleted link.txt.", None),
+        pytest.param("*** Delete File: link.txt", None, None, id="unreadable-link-entry"),
         ("*** Move File: link.txt -> moved.txt", "Moved link.txt to moved.txt.", "moved.txt"),
         # A later Add at the name creates a file there, never writing through the old link.
         (
@@ -507,14 +508,23 @@ def _linked_file(tmp_path: Path) -> tuple[Path, Path]:
         ),
     ],
 )
-def test_delete_and_move_act_on_the_link_and_keep_its_target(tmp_path, operation, content, moved):
+def test_delete_and_move_act_on_the_link_and_keep_its_target(
+    tmp_path, operation, content, moved, deny_access, monkeypatch
+):
     link, target = _linked_file(tmp_path)
     state = FileReadState()
     # The Session knows the target, so no read guard stands between the Add and it.
     state.record_read("session-test", target.resolve())
+    if content is None:
+        deny_access(link)
 
     result = apply(tmp_path, operation, state=state)
 
+    if content is None:
+        monkeypatch.undo()
+        assert result["error"]["code"] == "file_read_error"
+        assert link.is_symlink() and target.read_bytes() == b"precious\n"
+        return
     assert text(result) == content
     if "Add File" in operation:
         assert not link.is_symlink() and link.read_bytes() == b"fresh\n"

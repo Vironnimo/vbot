@@ -54,7 +54,6 @@ from core.tools._edit_engine import with_literal_readings
 from core.tools._line_diff import TextLineDiff
 from core.tools._patch_entries import (
     _ABSENT,
-    _entry_path,
     _observe_renamed,
     _rename_entry,
     _renames_entry,
@@ -486,15 +485,14 @@ def run_operations(
                 except _PatchError as error:
                     resolution_errors[name] = _error_data(error, batch)
     # Delete and Move act on the named entry: a final link itself, not its target.
-    entries: dict[tuple[str, bool], FileTarget] = {}
+    entries: dict[str, FileTarget] = {}
     for operation in operations:
         if operation.action in {"delete", "move"} or operation.destination:
-            roles = [(operation.path, False), (operation.destination, True)]
-            for name, is_destination in roles:
-                if name in resolved and (name, is_destination) not in entries:
+            for name in (operation.path, operation.destination):
+                if name is not None and name in resolved and name not in entries:
                     try:
-                        entries[name, is_destination] = _entry_path(
-                            context, name, resolved[name], destination=is_destination, ssh=batch.ssh
+                        entries[name] = _resolve(
+                            context, name, access="write", follow_final_link=False, ssh=batch.ssh
                         )
                     except _PatchError as error:
                         resolution_errors[name] = _error_data(error, batch)
@@ -503,7 +501,7 @@ def run_operations(
     all_paths = set(resolved.values()) | set(entries.values())
     # A refused folder spelling is not also a request to create a file there.
     targets = {path for name, path in resolved.items() if name not in resolution_errors}
-    targets.update(path for (name, _), path in entries.items() if name not in resolution_errors)
+    targets.update(path for name, path in entries.items() if name not in resolution_errors)
     overlaps: set[FileTarget] = set()
     for target in targets:
         for parent in target.parents:
@@ -539,7 +537,7 @@ def run_operations(
                     for name in (op.path, op.destination):
                         if name in resolved:
                             batch.blocked.add(resolved[name])
-                        entry = entries.get((name, name == op.destination))
+                        entry = entries.get(name)
                         if entry is not None:
                             batch.blocked.add(entry)
                     outcome = _StepResult(op.action, op.path, op.path, op.edits())
@@ -565,7 +563,6 @@ def run_operations(
                             context,
                             name,
                             entry=first.action in {"delete", "move"} or first.replace_entry,
-                            destination=name == first.destination,
                             locked=all_paths,
                             ssh=batch.ssh,
                         )
