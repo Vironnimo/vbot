@@ -14,6 +14,7 @@ import pytest
 from core.attachments import AttachmentStore
 from core.chat import ChatMessage, ReplySurface
 from core.chat.block_resolver import ContentBlockResolver
+from core.extensions import ExtensionRegistry
 from core.runs import (
     MODEL_STEP_USAGE_EVENT,
     TOOL_CALL_RESULT_EVENT,
@@ -413,26 +414,89 @@ async def test_tool_result_persistence_callback_observes_durable_result(tmp_path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entry", ["start_run", "queue_run"])
+@pytest.mark.parametrize(
+    ("entry", "failure"),
+    [
+        ("start_run", None),
+        ("queue_run", None),
+        ("start_run", "stop_after_commit"),
+        ("start_run", "before_input"),
+        ("start_run", "first_write"),
+        ("start_run", "both_writes"),
+        ("start_run", "until_run_end"),
+    ],
+)
 async def test_internal_input_persistence_callback_observes_the_durable_note(
-    tmp_path: Path, entry: str
+    tmp_path: Path, entry: str, failure: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runtime = tool_runtime(tmp_path, None, [final("handled")], allowed_tools=[])
     observed_roles: list[list[str]] = []
     loop = build_chat_loop(runtime)
     runtime.chat_sessions.create("coder", session_id="session-one")
+    committed, release = asyncio.Event(), asyncio.Event()
+    attempts = 0
+    if failure == "before_input":
+        add_note = ChatSession.add_note_message
+
+        def fail_input(self: ChatSession, note: ChatMessage) -> None:
+            if note.content == "background result":
+                raise RuntimeError("input write failed")
+            add_note(self, note)
+
+        monkeypatch.setattr(ChatSession, "add_note_message", fail_input)
+    elif failure:
+        if failure == "until_run_end":
+            runtime.extensions = ExtensionRegistry()
+        append = ChatSession.append_many_async
+
+        async def write_input(self: ChatSession, messages: list[ChatMessage], **kwargs: Any) -> Any:
+            nonlocal attempts
+            has_input = any(m.content == "background result" for m in messages)
+            if has_input:
+                attempts += 1
+                if failure in ("both_writes", "until_run_end") and attempts <= 2:
+                    raise RuntimeError("input write failed")
+                if failure == "first_write" and attempts == 1:
+                    raise RuntimeError("input write failed")
+            result = await append(self, messages, **kwargs)
+            if has_input and failure == "stop_after_commit":
+                committed.set()
+                await release.wait()
+            return result
+
+        monkeypatch.setattr(ChatSession, "append_many_async", write_input)
 
     started = await getattr(loop, entry)(
         "coder",
         "background result",
         session_id="session-one",
         internal=True,
+        context_note="earlier note" if failure == "before_input" else None,
         input_persisted_hook=lambda: observed_roles.append(persisted_roles(history(runtime))),
     )
     run = await started.future if entry == "queue_run" else started
-    await run.wait()
+    if failure == "stop_after_commit":
+        await asyncio.wait_for(committed.wait(), timeout=WAIT_SECONDS)
+        run.request_cancel("shutdown")
+        release.set()
+        with pytest.raises(RunCancelledError):
+            await run.wait()
+    elif failure:
+        with pytest.raises(RuntimeError, match="input write failed"):
+            await run.wait()
+        if failure == "before_input":
+            assert any(m.content == "earlier note" for m in history(runtime))
+        else:
+            assert attempts == (3 if failure == "until_run_end" else 2)
+    else:
+        await run.wait()
 
-    assert observed_roles == [["note"]]
+    if failure:
+        assert not runtime.adapter.requests
+        expected = [] if failure in ("before_input", "both_writes") else [1]
+        assert [roles.count("note") for roles in observed_roles] == expected
+    else:
+        assert observed_roles == [["note"]]
 
 
 @pytest.mark.asyncio
