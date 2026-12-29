@@ -191,19 +191,8 @@ export function createComposerSubmission(context) {
     } catch (error) {
       recordFailure(snapshot, error);
     } finally {
-      if (
-        !accepted &&
-        snapshot.preview &&
-        !snapshot.recalled &&
-        !destroyed &&
-        context.draftKey === snapshot.draftKey &&
-        !context.content &&
-        !context.recalled
-      ) {
-        context.refreshMovedDraft(snapshot.draftKey);
-        if (context.content === snapshot.content)
-          context.inputOrigin = snapshot.inputOrigin;
-      }
+      if (!accepted && snapshot.preview && !snapshot.recalled && !destroyed)
+        context.refreshDraft(snapshot.draftKey, snapshot);
       snapshot.preview?.finish();
       inFlight = false;
       pendingSnapshot = null;
@@ -361,7 +350,7 @@ export function createComposerSubmission(context) {
     }
     // A composer already showing the Session shows what moved there; one
     // that has not switched yet loads it when it does.
-    context.refreshMovedDraft(toKey);
+    context.refreshDraft(toKey);
   };
 
   // A recalled entry belongs to a separate editing slot, even if its text

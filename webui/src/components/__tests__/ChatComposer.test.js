@@ -388,6 +388,43 @@ describe('ChatComposer', () => {
       },
     );
 
+    it.each([
+      ['another composer', 'new text', false],
+      ['another composer during recall', 'new text', true],
+      ['a refused send during recall', '', true],
+    ])(
+      'restores the live draft from %s while previewing a send',
+      async (_case, next, recall) => {
+        const send = Promise.withResolvers();
+        pushHistory('agent', 'previous');
+        composer.mount({
+          ...sessionProps,
+          onPreviewMessage: () => ({ finish() {} }),
+          onSendMessage: () => send.promise,
+        });
+        typeInComposer('outgoing');
+        submitComposer();
+        expect(composerInput().value).toBe('');
+        if (recall) {
+          pressKey('ArrowUp');
+          pressKey('ArrowDown');
+          expect(getDraft(sessionProps.draftKey)).toBe('outgoing');
+          pressKey('ArrowUp');
+        }
+        if (next) {
+          setDraft(sessionProps.draftKey, next);
+          send.resolve(true);
+        } else send.reject(new Error('refused'));
+        await settle(2);
+        if (recall) {
+          expect(composerInput().value).toBe('previous');
+          pressKey('ArrowDown');
+        }
+        expect(composerInput().value).toBe(next || 'outgoing');
+        expect(getDraft(sessionProps.draftKey)).toBe(next || 'outgoing');
+      },
+    );
+
     it('sends /secret with a value without keeping it and opens the Secret form for a bare /secret', async () => {
       const onSendMessage = vi.fn().mockResolvedValue(true);
       const onOpenSecretForm = vi.fn();
