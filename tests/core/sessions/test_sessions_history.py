@@ -627,24 +627,27 @@ async def test_lone_surrogates_are_stored_as_replacement_characters(manager, tmp
                 '[{"id": "call-one", "name": "read", "arguments": {"path": "\ufffd"}}]',
             )
         ]
+    call_id = f"call-{lone}"
     assistant = ChatMessage.assistant(
         model="test",
         content=f"answer {lone}",
-        tool_calls=[ToolCall(id="call-one", name="read", arguments={f"path{lone}": [lone]})],
+        tool_calls=[ToolCall(id=call_id, name="read", arguments={f"path{lone}": [lone]})],
     )
+    assistant = replace(assistant, id=f"assistant-{lone}")
     writer.append_many([ChatMessage.user(f"question {lone}"), assistant])
+    assert session.load_since().cursor.last_message_id == "assistant-\ufffd"
     writer.assistant_message_id = assistant.id
     payload = ToolResultPayload(payload_id="res_one", owner_name="mcp", payload_json=f'"{lone}"')
     writer.append_many(
         [
             ChatMessage.tool(
-                tool_call_id="call-one",
+                tool_call_id=call_id,
                 name="read",
                 content=f"result {lone}",
                 tool_display={"summary": f"read {lone}"},
             )
         ],
-        tool_results={"call-one": ToolResultFacts("completed", True, payloads=(payload,))},
+        tool_results={call_id: ToolResultFacts("completed", True, payloads=(payload,))},
     )
 
     user, stored_assistant, tool = session.load()

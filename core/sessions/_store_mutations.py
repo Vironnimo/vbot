@@ -402,7 +402,10 @@ def append_messages(
     floor = int(state["cursor_floor_seq"])
     keys: list[int] = []
     reply_target = _store_values.subagent_reply_target(state)
-    for message in messages:
+    for original in messages:
+        message, serialized = _store_codec.storable(
+            replace(original, subagent_reply_target=reply_target)
+        )
         for receipt in message.completion_receipts:
             if receipt.startswith("subagent:"):
                 connection.execute(
@@ -415,9 +418,6 @@ def append_messages(
                     "(SELECT run_key FROM runs WHERE session_key = ?) AND delivered = 0",
                     (receipt.removeprefix("video:"), session_key),
                 )
-        message, serialized = _store_codec.storable(
-            replace(message, subagent_reply_target=reply_target)
-        )
         entry_key, _ = _store_codec.insert_entry(
             connection, session_key, seq, message, serialized, run_key=run_key
         )
@@ -429,7 +429,7 @@ def append_messages(
                 message,
                 run_key=run_key,
                 assistant_message_id=assistant_message_id,
-                facts=facts.get(str(message.tool_call_id)),
+                facts=facts.get(str(original.tool_call_id)),
             )
         elif message.role == "agent_takeover":
             floor = seq + 1
@@ -439,7 +439,8 @@ def append_messages(
         message.role == "assistant" and not message.programmatic for message in messages
     ):
         connection.execute("DELETE FROM run_stream_drafts WHERE run_key = ?", (run_key,))
-    last = messages[-1]
+    # The cursor must anchor the stored id, including any Unicode repairs.
+    last = message
     connection.execute(
         "UPDATE sessions SET next_seq = ?, last_activity_at = ?, last_entry_id = ?, "
         "cursor_floor_seq = ?, history_revision = history_revision + 1, "

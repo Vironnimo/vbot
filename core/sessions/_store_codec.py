@@ -508,7 +508,7 @@ def link_tool_result(
         values.append(run_key)
     if assistant_message_id is not None:
         clauses.append("e.entry_id = ?")
-        values.append(assistant_message_id)
+        values.append(replace_lone_surrogates(assistant_message_id))
     rows = connection.execute(
         "SELECT c.call_key, c.result_entry_key, c.name, e.run_key, "
         "(e.run_key IS NULL OR (r.status = 'running' AND r.inherited = 0)) AS can_link, "
