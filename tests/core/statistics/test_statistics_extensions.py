@@ -142,10 +142,18 @@ def test_windowed_report_keeps_only_groups_with_in_window_activity(
     [extension] = all_time["extensions"]["extensions"]
     assert [group["group_id"] for group in extension["groups"]] == ["swr_new", "swr_old"]
 
-    # A new Tool start keeps an otherwise old group visible before any Result
-    # exists. A later record outside the window must not hide its activity.
-    started_at = BASE + timedelta(minutes=1)
-    _admit(manager, address, "pending", at=started_at)
+    # A Run already counts as activity before its first record or request.
+    admitted_at = BASE + timedelta(minutes=1)
+    _admit(manager, address, "pending", at=admitted_at)
+    [extension] = service.report(since=BASE, sections=["extensions"])["extensions"]["extensions"]
+    assert [group["group_id"] for group in extension["groups"]] == ["swr_old", "swr_new"]
+    assert extension["groups"][0]["activity"]["last_activity"] == format_canonical_timestamp(
+        admitted_at
+    )
+
+    # A later Tool start advances that activity before any Result exists.
+    # A later record outside the window must not hide its activity.
+    started_at = BASE + timedelta(minutes=2)
     writer = manager.get(address).for_run("pending")
     asyncio.run(
         writer.start_tool_invocation_async(
