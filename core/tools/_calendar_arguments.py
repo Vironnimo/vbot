@@ -333,30 +333,25 @@ def _take_offsets(value: dict[str, Any]) -> list[tuple[str, Any]]:
     return fields
 
 
-def _read_reminder_minutes(
-    value: dict[str, Any], fields: list[tuple[str, Any]], contract: ToolContract
-) -> None:
-    selected: list[int] | None = None
+def _reminder_lists(fields: list[tuple[str, Any]], contract: ToolContract) -> list[list[Any]]:
+    """Check delivery across all aliases before suggesting a minutes-only retry."""
+    groups: list[list[Any]] = []
+    unsupported_options = False
     for key, item in fields:
         if isinstance(item, dict) and ("overrides" in item or "useDefault" in item):
             if (
                 set(item) - {"useDefault", "overrides"}
                 or item.get("useDefault", False) is not False
             ):
-                raise ToolContractError(
-                    REFUSAL_PREFIX + "default reminder settings and custom delivery options "
-                    "are unavailable. Pass the requested minutes in reminder_minutes."
-                )
+                unsupported_options = True
             item = item.get("overrides", [])
         if item is None or item == "":
             continue
         if item is False and spelling(key) in _REMINDER_KEYS:
             item = []
-        offsets: list[int] = []
         items = contract.normalize_arguments({"reminder_minutes": item})["reminder_minutes"]
         if not isinstance(items, list):
             items = [items]
-        # A minutes-only retry would silently switch the requested delivery.
         for offset in items:
             if isinstance(offset, dict) and offset.get("method", "popup") != "popup":
                 method = json.dumps(offset["method"], ensure_ascii=False)
@@ -364,6 +359,21 @@ def _read_reminder_minutes(
                     REFUSAL_PREFIX + f"reminder delivery method {method} is unavailable. "
                     "Use reminder_minutes only if the user accepts the default delivery instead."
                 )
+        groups.append(items)
+    if unsupported_options:
+        raise ToolContractError(
+            REFUSAL_PREFIX + "default reminder settings and custom delivery options "
+            "are unavailable. Pass the requested minutes in reminder_minutes."
+        )
+    return groups
+
+
+def _read_reminder_minutes(
+    value: dict[str, Any], fields: list[tuple[str, Any]], contract: ToolContract
+) -> None:
+    selected: list[int] | None = None
+    for items in _reminder_lists(fields, contract):
+        offsets: list[int] = []
         for offset in items:
             if isinstance(offset, dict) and set(offset) <= {"method", "minutes"}:
                 repaired = contract.normalize_arguments(

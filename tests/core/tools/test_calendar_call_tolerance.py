@@ -743,6 +743,11 @@ def test_conflicting_zone_aliases_do_not_choose_one_for_a_mutation(tool: Calenda
         {"reminders": {"useDefault": True}},
         {"reminders": {"overrides": [{"method": "email", "minutes": 15}]}},
         {"reminders": {"overrides": [{"minutes": 0.5}, {"method": "email", "minutes": 0}]}},
+        {
+            "reminder_minutes": [-1],
+            "reminders": {"overrides": [{"method": "email", "minutes": 10}]},
+        },
+        {"reminders": {"useDefault": True, "overrides": [{"method": "email", "minutes": 10}]}},
         {"reminder_minutes": [10, -1]},
         {"reminder_minutes": [60], "minutes_before": 10},
         {"action": "create_reminder", "kind": "event"},
