@@ -18,6 +18,7 @@ from core.agents import LIVE_VOICE_AGENT_ID
 from core.chat import ChatMessage
 from core.model_tasks._live_wire import (
     WireCaption,
+    WireConnection,
     WireDelegation,
     WirePlaybackClear,
     WireSendError,
@@ -192,6 +193,11 @@ async def test_only_explicit_switches_replace_the_pin_and_never_retarget_waiting
     async with _call(tmp_path, monkeypatch, adapter) as call:
         await call.frame("sessions")
         switch = {"call_id": call.wire.call_id, **_pin(call.other)}
+        call.wire.push(WireConnection(True))
+        assert (await call.frame("connection"))["reconnecting"]
+        assert await call.rpc("live.focus", switch) == {"error": "focus_failed"}
+        call.wire.push(WireConnection(False))
+        assert not (await call.frame("connection"))["reconnecting"]
         stale = {**switch, "generation_id": call.selected.generation_id}
         assert await call.rpc("live.focus", stale) == {"error": "conversation_unavailable"}
         assert await call.rpc(
@@ -229,6 +235,12 @@ async def test_only_explicit_switches_replace_the_pin_and_never_retarget_waiting
         )
         assert "Other request" in switched
         assert (await call.frame("sessions"))["work"]["session_id"] == call.other.id
+        assert call.wire.focus_changes == 3
+        same = await call.wire.answer(
+            WireToolCall("e", "live_session", {"action": "switch", "target": "Networking"})
+        )
+        assert "Other request" in same
+        assert call.wire.focus_changes == 3
         assert not adapter.requests
         assert [m.content for m in call.selected.load_active()] == ["Original request"]
         assert [m.content for m in call.other.load_active()] == ["Other request"]
@@ -253,7 +265,7 @@ async def test_lost_switch_announcement_closes_before_waiting_actions_can_run(
 
         monkeypatch.setattr(call.wire, "announce", lose_announcement)
         response = await call.rpc("live.focus", {"call_id": call.wire.call_id, **_pin(call.other)})
-        assert response == {"error": "conversation_unavailable"}
+        assert response == {"error": "focus_failed"}
         assert (await call.frame("closed"))["reason"] == "connection_lost"
         assert not adapter.requests
         assert [m.content for m in call.selected.load_active()] == ["Original request"]

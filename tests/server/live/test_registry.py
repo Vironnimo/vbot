@@ -22,7 +22,13 @@ from starlette.websockets import WebSocketDisconnect  # type: ignore[import-not-
 
 from core.activity import SessionActivityState, WaitingFor
 from core.chat import ChatMessage
-from core.model_tasks.live import LiveCallHost, LiveRunNotice, LiveStartRejected, PlaybackReceipt
+from core.model_tasks.live import (
+    LiveCallHost,
+    LiveFocusError,
+    LiveRunNotice,
+    LiveStartRejected,
+    PlaybackReceipt,
+)
 from core.secrets.agent_secrets import SecretMasker
 from server._app_lifecycle import _build_live_call_registry
 from server.app import create_app
@@ -91,8 +97,8 @@ class FakeCall:
         self.announce_error: Exception | None = None
         self._closed = asyncio.Event()
 
-    async def focus(self, selection: JsonObject) -> bool:
-        return self.host.conversation is not None
+    async def focus(self, selection: JsonObject) -> LiveFocusError | None:
+        return None if self.host.conversation is not None else "conversation_unavailable"
 
     async def close(self) -> None:
         self.close_calls += 1

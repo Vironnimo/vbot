@@ -231,9 +231,10 @@ class GoogleLiveWire:
     def announces_as_user_input(self) -> bool:
         return True
 
-    def focus_changed(self) -> None:
+    async def focus_changed(self) -> None:
         """Retire work buffered by this wire before the new Session was selected."""
-        self._session.focus_changed()
+        async with self._lock:
+            self._session.focus_changed()
         self._state_changed.set()
 
     async def events(self) -> AsyncIterator[WireEvent]:

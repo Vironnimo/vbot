@@ -155,8 +155,11 @@ class LiveCallRegistry:
         entry = self._active
         if entry is None or entry.call_id != call_id or not entry.active or entry.call is None:
             return {"error": "no_live_call"}
-        if entry.conversation is None or not await entry.call.focus(selection):
+        if entry.conversation is None:
             return {"error": "conversation_unavailable"}
+        error = await entry.call.focus(selection)
+        if error is not None:
+            return {"error": error}
         if entry is not self._active or not entry.active:
             return {"error": "no_live_call"}
         return {"ok": True}

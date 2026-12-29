@@ -117,6 +117,7 @@ __all__ = [
     "LiveCall",
     "LiveCallHost",
     "LiveConversation",
+    "LiveFocusError",
     "LiveRunNotice",
     "LiveRuntime",
     "LiveStartRejected",
@@ -246,6 +247,9 @@ class LiveRunNotice:
     approval_id: str = ""
 
 
+type LiveFocusError = Literal["conversation_unavailable", "no_live_call", "focus_failed"]
+
+
 class LiveCall(Protocol):
     """One running Live call.
 
@@ -267,8 +271,8 @@ class LiveCall(Protocol):
     @property
     def media(self) -> JsonObject: ...
 
-    async def focus(self, selection: JsonObject) -> bool:
-        """Switch an active conversation to an explicitly selected Chat Session."""
+    async def focus(self, selection: JsonObject) -> LiveFocusError | None:
+        """Switch an active conversation and return a refusal code on failure."""
         ...
 
     async def close(self) -> None:

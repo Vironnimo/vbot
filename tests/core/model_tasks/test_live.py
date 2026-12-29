@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -55,6 +57,7 @@ from core.tools import called_tool_name
 from core.tools.live import LiveToolHosts
 from core.usage import UsageRecorder
 from core.utils.errors import ConfigError, VBotError
+from tests.core.model_tasks import test__live_google, test__live_xai
 from tests.core.model_tasks.model_tasks_test_support import configured_task_target
 from tests.core.usage.usage_test_support import read_ledger
 
@@ -81,6 +84,7 @@ class FakeWire:
     ) -> None:
         self.queue: asyncio.Queue[Any] = asyncio.Queue()
         self.sent: list[tuple[Any, ...]] = []
+        self.focus_changes = 0
         self.audio: list[bytes] = []
         self.audio_error: Exception | None = None
         self.confirm_close = confirm_close
@@ -105,8 +109,8 @@ class FakeWire:
     async def deliver_result(self, delegation_id: str, text: str) -> None:
         self.sent.append(("result", delegation_id, text))
 
-    def focus_changed(self) -> None:
-        """Fence outstanding relay events from the previously selected Session."""
+    async def focus_changed(self) -> None:
+        self.focus_changes += 1
 
     async def announce(self, text: str) -> None:
         self.sent.append(("announce", text))
@@ -313,6 +317,31 @@ NOTICE_TEXT = (
     'vBot update: {"run": "completed", "agent": "coder@web", "session": "s3", '
     '"result_excerpt": "All tests pass.", "excerpt_truncated": false}'
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("relay", [test__live_google, test__live_xai], ids=["google", "xai"])
+async def test_relay_focus_change_waits_for_an_in_flight_send(relay, monkeypatch):
+    socket = relay.FakeSocket()
+    wire = await relay._open(relay.FakeConnect(socket))
+    if relay is test__live_xai:
+        socket.push({"type": "session.updated", "session": {}})
+    async with aclosing(wire.events()) as events:
+        assert isinstance(await anext(events), WireStarted)
+        release = asyncio.Event()
+
+        async def blocked_send(message: str) -> None:
+            await release.wait()
+
+        monkeypatch.setattr(socket, "send", blocked_send)
+        announcement = asyncio.create_task(wire.announce("Previous selection"), eager_start=True)
+        switch = asyncio.create_task(wire.focus_changed(), eager_start=True)
+        try:
+            assert not announcement.done()
+            assert not switch.done()
+        finally:
+            release.set()
+            await asyncio.gather(announcement, switch)
 
 
 @pytest.mark.asyncio
@@ -715,6 +744,31 @@ async def test_a_request_without_text_waits_for_user_speech_to_settle():
     assert backend.requests[0].request is None
     assert backend.requests[0].conversation == "User: Start two terminals"
     await call.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handoff", ["Check progress", None])
+async def test_bound_handoff_keeps_final_speech_it_did_not_wait_for(handoff):
+    wire, host = FakeWire(), FakeHost()
+    handle = AsyncMock(return_value=live_success("Done."))
+    host.conversation = SimpleNamespace(work={}, active_run_id=lambda: None, handle=handle)
+    call, _voice = _call(wire, host, user_settle_timeout=0)
+    try:
+        wire.push(
+            WireStarted(None),
+            WireCaption("user", "Actually", final=False),
+            WireDelegation("first", handoff),
+        )
+        await _until(lambda: "first" in wire.results())
+        assert handle.await_count == (1 if handoff else 0)
+        wire.push(
+            WireCaption("user", "Actually, stop.", final=True),
+            WireDelegation("second", None),
+        )
+        await _until(lambda: "second" in wire.results())
+        assert handle.await_args_list[-1].kwargs["recent"] == "User: Actually, stop."
+    finally:
+        await call.close()
 
 
 @pytest.mark.asyncio
