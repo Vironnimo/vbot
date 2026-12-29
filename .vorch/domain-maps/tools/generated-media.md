@@ -30,6 +30,7 @@ Tool definitions, display metadata, result shaping, failure projection, and regi
 
 | Text | Reason |
 |---|---|
+| `Saved video <n>. Video 1 was unreadable.` / `Videos 1-<n-1> were unreadable.` | The Tool result and deferred Session notice name a later clip and the skipped positions. Otherwise the Agent could report the wrong variant as the first one or submit another paid job. |
 | `Generate a video from a text prompt and save it as a local file.` / `Generate a music track ...` | Names the outcome, a saved file, so the Agent reports the path instead of describing an unseen video or track. |
 | `Generate a video from a text prompt and optional local frame images and save it as a local file.` | Profiles with frame input also advertise image-to-video generation. The prompt is required in every profile. |
 | `Use generate_audio: false for a silent video or true for a video with audio.` / `If that choice is required, tell the user before generating.` | Preserve an explicit sound requirement when a switch is ambiguous or unavailable. |

@@ -25,6 +25,7 @@ from core.model_tasks.artifacts import OutputDirectoryError, OutputWriteError
 from core.model_tasks.music import MusicTrackCountError
 from core.model_tasks.video import VideoProfile
 from core.model_tasks.video_recovery import VideoDelivery
+from core.model_tasks.video_types import video_selection_note
 from core.tools._image_inputs import (
     UnusableImageError,
     normalize_generate_music_arguments,
@@ -392,7 +393,10 @@ def make_generate_video_handler(video_service: Any):
         except (OutputDirectoryError, OutputWriteError) as exc:
             return _output_failure(exc, "video", explicit_dir=output.explicit)
         context.add_display_media(artifact.file_path, artifact.media_type)
-        return tool_success({"video": _artifact_payload(artifact)})
+        result: JsonObject = {"video": _artifact_payload(artifact)}
+        if artifact.index:
+            result["note"] = video_selection_note(artifact.index)
+        return tool_success(result)
 
     return handler
 
@@ -532,6 +536,7 @@ def register_generate_video_tool(registry: ToolRegistry, video_service: Any) -> 
                     "additionalProperties": False,
                 },
                 "status": {"const": "pending"},
+                "note": {"type": "string", "minLength": 1},
                 "job_id": {"type": "string", "minLength": 1},
                 "message": {"type": "string", "minLength": 1},
             },

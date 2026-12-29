@@ -15,7 +15,7 @@ import errno
 import stat
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -283,6 +283,7 @@ class GeneratedMediaArtifact:
     media_type: str
     size_bytes: int
     file_path: Path
+    index: int = field(default=0, kw_only=True)
 
 
 # English causes by error number; the system's own message follows the host
@@ -398,6 +399,7 @@ def write_generated_media_artifact(
     extension: str,
     media_type: str,
     file_path: Path | None = None,
+    index: int = 0,
 ) -> GeneratedMediaArtifact:
     """Write generated media exclusively, never overwriting an existing file."""
 
@@ -418,4 +420,5 @@ def write_generated_media_artifact(
         media_type=media_type,
         size_bytes=len(payload),
         file_path=destination / file_path.name,
+        index=index,
     )

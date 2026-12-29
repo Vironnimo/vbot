@@ -158,7 +158,11 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
 
     service = VideoService(Tasks({}), cast(Any, runtime), recovery=recovery)
     result = VideoGenerationResult(
-        data=b"existing video", media_type="video/mp4", model="v/m", job_id="paid-job"
+        data=b"existing video",
+        media_type="video/mp4",
+        model="v/m",
+        job_id="paid-job",
+        index=1 if outcome == "published" else 0,
     )
     client = AsyncMock()
 
@@ -234,9 +238,10 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
             await service.aclose()
             manager.close()
         if outcome == "recover":
-            # Older databases had these receipts before the nullable Usage column.
+            # Earlier receipts had neither a Usage reference nor a video index.
             with closing(sqlite3.connect(data / "sessions.db")) as database:
                 database.execute("ALTER TABLE session_video_jobs DROP COLUMN usage_call_id")
+                database.execute("ALTER TABLE session_video_jobs DROP COLUMN video_index")
                 database.commit()
         manager = runtime.chat_sessions = ChatSessionManager(data)
         try:
@@ -303,6 +308,7 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
                 manager.close()
                 manager = runtime.chat_sessions = ChatSessionManager(data)
                 (job,) = manager.video_jobs.pending()
+                assert job.video_index == result.index
                 runtime.trigger_service.submit_completion.reset_mock()
                 runtime.trigger_service.submit_completion.side_effect = deliver
                 if outcome == "video-replaced":
@@ -319,6 +325,8 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
                 assert path.name not in (manager.get(address).load()[-1].content or "")
                 assert manager.video_jobs.pending()[0].state == "finished"
             elif outcome in {"recover", "active", "published", "fallback"}:
+                notice = manager.get(address).load()[-1].content or ""
+                assert ("video 2" in notice) == (outcome == "published")
                 # A second crash after publishing the notice still has its atomic receipt.
                 manager.close()
                 manager = runtime.chat_sessions = ChatSessionManager(data)
