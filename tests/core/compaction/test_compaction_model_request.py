@@ -496,6 +496,7 @@ async def test_compaction_calibrates_from_the_final_physical_request(last) -> No
         (["late-drop"], ["cancelled"], [None]),
         (["rejected"], ["failed"], ["provider"]),
         (["refused", "charged"], ["failed", "failed"], ["rejected", "provider"]),
+        (["refused", "charged-on-stop"], ["failed", "cancelled"], ["rejected", None]),
         (["overflow"], ["failed"], ["rejected"]),
         (["dropped", "stop"], ["failed", "completed"], ["network", None]),
         (["dropped", "dropped"], ["failed", "failed"], ["network", "network"]),
@@ -510,6 +511,7 @@ async def test_compaction_calibrates_from_the_final_physical_request(last) -> No
         "stop-replaced-with-retryable-error",
         "fatal-provider-error",
         "charge-on-failed-completed-response",
+        "charge-on-cancelled-completed-response",
         "unreducible-context-overflow",
         "dropped-once",
         "dropped-twice",
@@ -532,7 +534,15 @@ async def test_compaction_attempts_retain_usage_and_retry_a_transient_failure_on
 
     class FlakyAdapter(StubAdapter):
         async def send(self, messages, **kwargs):
-            assert remaining.pop(0) == "charged"
+            outcome = remaining.pop(0)
+            assert outcome in {"charged", "charged-on-stop"}
+            if outcome == "charged-on-stop":
+                task = asyncio.current_task()
+                assert task is not None
+                task.cancel()
+                # The Adapter replaces cancellation with its own failure.
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.sleep(0)
             failure = ProviderError("Failed after accepting the request")
             failure.failure_usage = {"input_tokens": 75, "reported_cost_usd": 0.02}
             raise failure
@@ -607,7 +617,7 @@ async def test_compaction_attempts_retain_usage_and_retry_a_transient_failure_on
     assert [call["failure_class"] for call in recorder.calls] == failures
     for outcome, call in zip(outcomes, recorder.calls, strict=True):
         expected = {"input_tokens": 75, "usage_call_id": call["id"]}
-        if outcome == "charged":
+        if outcome in {"charged", "charged-on-stop"}:
             expected["reported_cost_usd"] = 0.02
         assert call["usage"] == expected
     # Every attempt's measured input teaches the calibration, failed or not.

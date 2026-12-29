@@ -393,6 +393,7 @@ async def _stream_attempt(
     estimate; a measured input teaches it to the input estimate calibration.
     """
     accumulator = StreamingAccumulator()
+    failure_usage = None
     call_id = (
         await usage_recorder.start(
             model=model,
@@ -474,15 +475,19 @@ async def _stream_attempt(
                             model,
                             type(error).__name__,
                         )
-        except ProviderStreamingUnsupportedError as error:
+        except Exception as error:
+            if plain and isinstance(error, ProviderError | NetworkError):
+                # A buffered request can still report a charge when cancellation
+                # or the deadline supersedes the Provider's failure below.
+                failure_usage = error.failure_usage
             _check_request_active(budget)
-            if accumulator.has_model_output:
+            if (
+                isinstance(error, ProviderStreamingUnsupportedError)
+                and accumulator.has_model_output
+            ):
                 raise CompactionIncompleteError(
                     "Summary stream failed after Model output"
                 ) from error
-            raise
-        except Exception as error:
-            _check_request_active(budget)
             if (
                 decide_stream_recovery(
                     error,
@@ -508,10 +513,7 @@ async def _stream_attempt(
         response = accumulator.finalize_assistant_fields().to_response_dict()
     except BaseException as exc:
         if usage_recorder is not None and call_id is not None:
-            usage = accumulator.usage
-            if plain and usage is None and isinstance(exc, ProviderError | NetworkError):
-                # A completed-response fallback can fail before yielding its Usage.
-                usage = exc.failure_usage
+            usage = accumulator.usage or failure_usage
             await usage_recorder.finish(
                 call_id,
                 usage,
