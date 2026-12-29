@@ -1,4 +1,4 @@
-"""Reentrant Session write leases and chat-history cursors."""
+"""Session worker read admission, reentrant write leases and chat-history cursors."""
 
 from __future__ import annotations
 
@@ -8,12 +8,46 @@ import contextvars
 import hashlib
 import json
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Self
+from typing import Any, Self
 from weakref import WeakValueDictionary
 
 from core.sessions._metadata import _validate_session_id
 from core.sessions._types import _CHAT_HISTORY_CURSOR_PREFIX, SessionAddress
+from core.utils.workers import worker_call_name
+
+_READ_PATIENCE_S = 20.0
+_READ_JOB = threading.local()
+
+
+def session_worker_job[Result](
+    function: Callable[..., Result], *arguments: Any, **keyword_arguments: Any
+) -> Callable[[], Result]:
+    """Bind a job for a worker that reads Sessions, including a projection's own worker.
+
+    Only connection checkout may wait. Never replay a job that may also write or publish.
+    The deadline starts on the executing thread and stays there even if a callback
+    passes its context back to the Event Loop.
+    """
+
+    def run() -> Result:
+        if hasattr(_READ_JOB, "deadline"):
+            return function(*arguments, **keyword_arguments)
+        _READ_JOB.deadline = time.monotonic() + _READ_PATIENCE_S
+        try:
+            return function(*arguments, **keyword_arguments)
+        finally:
+            del _READ_JOB.deadline
+
+    run.__qualname__ = worker_call_name(function)
+    return run
+
+
+def _read_patience() -> float:
+    deadline = getattr(_READ_JOB, "deadline", None)
+    return max(0.0, deadline - time.monotonic()) if deadline is not None else 0.0
 
 
 class _SessionWriteLocks:

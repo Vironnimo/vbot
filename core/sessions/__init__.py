@@ -41,7 +41,7 @@ if TYPE_CHECKING:
         ArchiveScope,
         ArchiveTree,
     )
-    from core.sessions._io import SessionWriteLeaseScope
+    from core.sessions._io import SessionWriteLeaseScope, session_worker_job
     from core.sessions._store_schema import compact_session_database, session_database_spec
     from core.sessions._takeovers import (
         TAKEOVER_TASK_INPUT_PREFIX,
@@ -167,6 +167,7 @@ _EXPORT_MODULES = {
     "BootstrapRunReceipt": "core.sessions._types",
     "BOOTSTRAP_WORK_ID_PREFIX": "core.sessions._types",
     "session_database_spec": "core.sessions._store_schema",
+    "session_worker_job": "core.sessions._io",
     "compact_session_database": "core.sessions._store_schema",
     "AGENT_DEFAULT_PROJECT": "core.sessions._types",
     "ARCHIVE_ENTRIES_DIR": "core.sessions._archive_types",
@@ -323,6 +324,7 @@ __all__ = [
     "SkippedSubAgentResume",
     "BOOTSTRAP_WORK_ID_PREFIX",
     "session_database_spec",
+    "session_worker_job",
     "compact_session_database",
     "ARCHIVE_ENTRIES_DIR",
     "ARCHIVE_KIND_AGENT",

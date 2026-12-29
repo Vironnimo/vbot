@@ -23,6 +23,11 @@ partial totals surviving a rebuild or fallback. The wait limit is one
 second for both the SQLite writer and a competing read of the same
 index, which can hold its lock for minutes during a rebuild.
 
+`StatisticsIndex.run_async` wraps the complete worker call in `session_worker_job`.
+Canonical Session reads share the Session reader admission budget
+(`sessions/storage.md`) on the existing index worker. A busy Session pool
+does not replay reconciliation or change the index's own wait limit.
+
 ## Index failures
 
 Index failures are classified with the kernel's `projection_failure`: busy or locked raises `StatisticsUnavailableError` and never discards; damage (corruption, a missing table, a violated constraint) discards and rebuilds the file once per failure (`DisposableDatabase.discard_for`): when the same failure returns after its rebuild, a defect a rebuild cannot cure, reads fail with it and log an ERROR for the rest of the process instead of rebuilding again; an unavailable file (for example an unwritable directory) or another failure after the rebuild computes the read from a transient in-memory index with the same code, which loads every listed Session. A closed `StatisticsIndex` (Runtime shutdown awaits `aclose()`, which waits for a running read on the pool) is unavailable instead: reads and `run_async` raise `DatabaseUnavailableError`.
