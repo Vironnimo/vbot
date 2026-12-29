@@ -323,9 +323,24 @@ _GROUP_TITLE_JOIN = """
 
 
 def statistics_sessions(
-    connection: sqlite3.Connection, *, include_skills: bool
+    connection: sqlite3.Connection,
+    *,
+    include_skills: bool,
+    addresses: Sequence[SessionAddress] | None,
 ) -> Callable[[], tuple[list[JsonObject], list[OwnedSessionSummary]]]:
-    """All live Session labels, ownership and history versions from one read."""
+    """Live Session labels, ownership and history versions from one read."""
+    selection = ""
+    parameters: tuple[str, ...] = ()
+    if addresses is not None:
+        # Bind a single array so even large trees use the live address index
+        # without reaching SQLite's variable limit.
+        selection = """
+            AND (s.project_id, s.agent_id, s.session_id) IN (
+                SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+                       json_extract(value, '$[2]') FROM json_each(?)
+            )
+        """
+        parameters = (json.dumps([_store_values._scope(address) for address in addresses]),)
     skill_columns = ""
     if include_skills:
         skill_columns = (
@@ -340,9 +355,10 @@ def statistics_sessions(
         "SELECT s.project_id, s.agent_id, s.session_id, s.generation_id, s.history_revision, "
         f"s.title, s.created_at, s.is_subagent, {_OWNER_LABELS}{skill_columns} "
         "FROM sessions AS s LEFT JOIN temporary_session_bindings AS b ON b.session_key = s.session_key "
-        f"{_GROUP_TITLE_JOIN} WHERE s.state = 'live' "
+        f"{_GROUP_TITLE_JOIN} WHERE s.state = 'live' {selection} "
         "ORDER BY b.owner_name, b.group_id, CASE WHEN b.owner_name IS NULL THEN s.last_activity_at END DESC, "
-        "CASE WHEN b.owner_name IS NOT NULL THEN s.session_key END, s.session_id"
+        "CASE WHEN b.owner_name IS NOT NULL THEN s.session_key END, s.session_id",
+        parameters,
     ).fetchall()
 
     def decode() -> tuple[list[JsonObject], list[OwnedSessionSummary]]:
