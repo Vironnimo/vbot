@@ -103,7 +103,7 @@ class ObjectFields:
 
     properties: dict[str, Any]
     required: tuple[str, ...]
-    # Whether a ``properties`` keyword declared them at all.
+    # Whether the schema declares a parameter list, including selectors.
     declared: bool
     # Whether an explicit ``additionalProperties`` other than false, or
     # ``patternProperties``, accepts undeclared names.
@@ -126,25 +126,37 @@ def object_fields(
     ``None`` when a branch cannot be read (a reference to an anchor or outside
     the schema): the names it declares would be missing.
     """
-    parts = _schema_parts(schema, root)
-    if parts is None:
+    unconditional = _schema_parts(schema, root)
+    if unconditional is None:
         return None
     fields: dict[str, Any] = {}
     required: dict[str, None] = {}
     declared = is_open = False
-    unconditional = len(parts)
-    visited = {id(part) for part in parts}
+    # The same reference can serve both as a predicate and as a constraint.
+    parts = [(part, False) for part in unconditional]
+    visited = {(id(part), predicate) for part, predicate in parts}
+    selectors: set[str] = set()
     # Append below so common declarations take precedence over alternatives.
-    for index, part in enumerate(parts):
+    for index, (part, predicate) in enumerate(parts):
+        # Presence alone can select a branch. Dropping a selector as an
+        # unknown label before validation could change which branch applies.
+        selectors.update(part.get("dependentSchemas", {}))
+        if predicate:
+            selectors.update(part.get("required", ()))
         properties = part.get("properties")
         if isinstance(properties, dict):
             declared = True
-            for name, value in properties.items():
-                fields.setdefault(name, value)
-        if part.get("additionalProperties", False) is not False:
+            if predicate:
+                # The predicate tests a value but does not constrain it on
+                # both branches, nor can it open the enclosing parameter list.
+                selectors.update(properties)
+            else:
+                for name, value in properties.items():
+                    fields.setdefault(name, value)
+        if not predicate and part.get("additionalProperties", False) is not False:
             is_open = True
         if "patternProperties" in part:
-            if index < unconditional:
+            if index < len(unconditional):
                 is_open = True
             else:
                 # A pattern local to one alternative declares matching names,
@@ -152,25 +164,34 @@ def object_fields(
                 declared = True
                 for name in supplied or ():
                     if name not in fields and (constraints := field_declarations(part, name)):
-                        fields[name] = _conjunction(constraints)
-        for branch in _conditional_branches(part, supplied, matches):
-            if not isinstance(branch, Mapping) or id(branch) in visited:
+                        if predicate:
+                            selectors.add(name)
+                        else:
+                            fields[name] = _conjunction(constraints)
+        for branch, is_test in _conditional_branches(
+            part, supplied, None if predicate else matches
+        ):
+            as_predicate = predicate or is_test
+            if not isinstance(branch, Mapping) or (id(branch), as_predicate) in visited:
                 continue
             extra = _schema_parts(branch, root)
             if extra is None:
                 return None
             for nested in extra:
-                if id(nested) not in visited:
-                    visited.add(id(nested))
-                    parts.append(nested)
-    for part in parts[:unconditional]:
+                if (id(nested), as_predicate) not in visited:
+                    visited.add((id(nested), as_predicate))
+                    parts.append((nested, as_predicate))
+    for name in sorted(selectors):
+        fields.setdefault(name, {})
+    declared |= bool(selectors)
+    for part in unconditional:
         listed = part.get("required")
         if isinstance(listed, list):
             required.update((name, None) for name in listed if isinstance(name, str))
     for name in required:
         if name in fields:
             continue
-        for part in parts:
+        for part, _ in parts:
             if matches_for_name := field_declarations(part, name):
                 fields[name] = _conjunction(matches_for_name)
                 break
@@ -181,21 +202,22 @@ def _conditional_branches(
     part: Mapping[str, Any],
     supplied: Mapping[str, Any] | None,
     matches: Callable[[Any], bool] | None,
-) -> Iterator[Any]:
-    """Preserve every candidate before validation, then admit only active declarations."""
+) -> Iterator[tuple[Any, bool]]:
+    """Yield branches and whether each tests the selection rather than constraining it."""
     for keyword in ("anyOf", "oneOf"):
         for branch in part.get(keyword, ()):
             if matches is None or matches(branch):
-                yield branch
+                yield branch, False
     if "if" in part:
+        yield part["if"], True
         if matches is None:
-            yield part.get("then")
-            yield part.get("else")
+            yield part.get("then"), False
+            yield part.get("else"), False
         else:
-            yield part.get("then" if matches(part["if"]) else "else")
+            yield part.get("then" if matches(part["if"]) else "else"), False
     for trigger, branch in part.get("dependentSchemas", {}).items():
         if matches is None or (supplied is not None and trigger in supplied):
-            yield branch
+            yield branch, False
 
 
 def _schema_parts(schema: Mapping[str, Any], root: Any) -> list[Mapping[str, Any]] | None:

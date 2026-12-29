@@ -944,7 +944,8 @@ async def test_dispatch_accepts_only_the_selected_operations_fields(
 
 
 @pytest.mark.asyncio
-async def test_dispatch_keeps_an_optional_filter_only_for_its_trigger() -> None:
+@pytest.mark.parametrize("condition", ["if", "dependentSchemas"])
+async def test_dispatch_keeps_an_optional_filter_only_for_its_trigger(condition: str) -> None:
     registry = ToolRegistry()
     received: list[JsonObject] = []
 
@@ -952,17 +953,27 @@ async def test_dispatch_keeps_an_optional_filter_only_for_its_trigger() -> None:
         received.append(arguments)
         return tool_success({})
 
-    schema = {
+    zone = {"properties": {"zone": {"type": "string"}}}
+    schema: JsonObject = {
         "type": "object",
         "properties": {"inventory": {"type": "string"}},
-        "dependentSchemas": {"inventory": {"properties": {"zone": {"type": "string"}}}},
     }
+    unfiltered = {"inventory": "shelves"}
+    if condition == "if":
+        # With label missing the predicate succeeds. Removing "summary"
+        # would activate a filter that was invalid on the received call.
+        schema["if"] = {"properties": {"label": {"const": "details"}}, "additionalProperties": True}
+        schema["then"] = zone
+        unfiltered["label"] = "summary"
+    else:
+        schema["dependentSchemas"] = {"label": zone}
     registry.register("sample", "Sample.", schema, handler, open_input_schema=True)
-    filtered = {"inventory": "shelves", "zone": "North"}
+    filtered = {"inventory": "shelves", "label": "details", "zone": "North"}
     await registry.dispatch(make_context("sample"), filtered, ["sample"])
+    await registry.dispatch(make_context("sample"), unfiltered, ["sample"])
     with pytest.raises(ToolContractError):
-        await registry.dispatch(make_context("sample"), {"zone": "North"}, ["sample"])
-    assert received == [filtered]
+        await registry.dispatch(make_context("sample"), unfiltered | {"zone": "North"}, ["sample"])
+    assert received == [filtered, unfiltered]
 
 
 @pytest.mark.asyncio
