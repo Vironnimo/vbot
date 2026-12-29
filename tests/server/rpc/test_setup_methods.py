@@ -78,6 +78,11 @@ async def test_existing_model_and_manual_defaults_complete_setup(tmp_path: Path)
     )
     await rpc_result(fresh, "settings.update", defaults={"agent": {"model": "openai/gpt-5.2"}})
     assert SetupStateStore(tmp_path / "fresh").read().status == "completed"
+    assert resource_changes(fresh, "setup") == [{"kind": "setup"}]
+    await rpc_result(
+        fresh, "settings.patch", operations=[{"op": "unset", "path": "defaults.agent.model"}]
+    )
+    assert resource_changes(fresh, "setup") == [{"kind": "setup"}]
 
 
 @pytest.mark.asyncio

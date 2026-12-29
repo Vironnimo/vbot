@@ -49,7 +49,8 @@ class SettingsChangeEffects:
     Skill inventory may differ. ``agents_changed``: the shared Agent defaults
     (``defaults.agent``, the default Permission Rules included) changed, so
     every Agent's effective configuration may differ. ``model_favorites_changed``:
-    the favorite Models changed, so open Model pickers may differ. The error
+    the favorite Models changed, so open Model pickers may differ.
+    ``setup_changed``: saved Agent defaults changed shared first-setup progress. The error
     carries the first failed live effect so the caller can report it after
     publishing the successful invalidations.
     """
@@ -58,6 +59,7 @@ class SettingsChangeEffects:
     skills_changed: bool = False
     agents_changed: bool = False
     model_favorites_changed: bool = False
+    setup_changed: bool = False
     error: Exception | None = None
 
 
@@ -264,10 +266,18 @@ async def apply_settings_change(
         # Provider traffic capture is a privacy-relevant mode an operator must see.
         _LOGGER.info("Debug Mode %s", "enabled" if debug_enabled else "disabled")
 
+    setup_changed = False
+
+    async def observe_defaults() -> None:
+        nonlocal setup_changed
+        setup_changed = await runtime.chat_sessions.run_async(
+            observe_setup, runtime, actor="settings"
+        )
+
     agents_changed = await apply_effect(
         "defaults.agent",
         _agent_defaults(previous) != _agent_defaults(current),
-        lambda: runtime.chat_sessions.run_async(observe_setup, runtime, actor="settings"),
+        observe_defaults,
     )
     if not still_current():
         return SettingsChangeEffects()
@@ -276,6 +286,7 @@ async def apply_settings_change(
         skills_changed=extension_catalog_changed or skills_changed,
         agents_changed=agents_changed,
         model_favorites_changed=previous.get("model_favorites") != current.get("model_favorites"),
+        setup_changed=setup_changed,
         error=errors[0] if errors else None,
     )
 

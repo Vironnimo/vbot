@@ -44,6 +44,7 @@ from server.events import (
     RESOURCE_KIND_EXTENSIONS,
     RESOURCE_KIND_MODEL_FAVORITES,
     RESOURCE_KIND_SETTINGS,
+    RESOURCE_KIND_SETUP,
     RESOURCE_KIND_SKILLS,
 )
 from server.rpc._mutations import serialized_mutation, serialized_read
@@ -414,6 +415,8 @@ def _publish_settings_effects(state: Any, effects: SettingsChangeEffects) -> Non
         publish_resource_changed(state, RESOURCE_KIND_SKILLS)
     if effects.agents_changed:
         publish_resource_changed(state, RESOURCE_KIND_AGENTS)
+    if effects.setup_changed:
+        publish_resource_changed(state, RESOURCE_KIND_SETUP)
     if effects.model_favorites_changed:
         publish_resource_changed(state, RESOURCE_KIND_MODEL_FAVORITES)
 
