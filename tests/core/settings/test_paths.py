@@ -33,6 +33,7 @@ def test_parse_settings_path_preserves_dotted_and_quoted_segments() -> None:
         ".web_search.provider",
         "web_search..provider",
         "web_search[provider]",
+        pytest.param("web_search[" + "9" * 5000 + "]", id="oversized-unquoted-number"),
         'web_search[""]',
         'web_search["provider"',
     ],

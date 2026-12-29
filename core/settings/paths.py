@@ -97,13 +97,14 @@ def parse_settings_path(raw_path: str) -> SettingsPath:
             position = match.end()
             continue
         if marker == "[":
+            if not raw_path.startswith('"', position + 1):
+                raise SettingsPathError("bracket path segments must be non-empty JSON strings")
             try:
-                value, consumed = json.JSONDecoder().raw_decode(raw_path[position + 1 :])
+                value, closing = json.JSONDecoder().raw_decode(raw_path, position + 1)
             except json.JSONDecodeError as error:
                 raise SettingsPathError(
                     f"invalid quoted key at position {position}: {error.msg}"
                 ) from error
-            closing = position + 1 + consumed
             if closing >= len(raw_path) or raw_path[closing] != "]":
                 raise SettingsPathError(f"quoted key at position {position} is missing closing ]")
             if not isinstance(value, str) or not value:
@@ -238,7 +239,14 @@ def parse_patch_operations(raw_operations: Any) -> list[SettingsPatchOperation]:
                 raise SettingsPathError(f"operations[{index}] set requires value")
             value = raw_operation["value"]
             _validate_value(resolved.definition, value, resolved.canonical_path)
-            operations.append(SettingsPatchOperation("set", resolved, deepcopy(value)))
+            try:
+                copied_value = deepcopy(value)
+            except RecursionError as error:
+                # The JSON decoder can accept deeper values than a copy can visit.
+                raise SettingsPathError(
+                    f"operations[{index}].value exceeds JSON nesting limits"
+                ) from error
+            operations.append(SettingsPatchOperation("set", resolved, copied_value))
             continue
 
         if "value" in raw_operation:
