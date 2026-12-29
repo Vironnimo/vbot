@@ -267,6 +267,7 @@ class AutoResumeCoordinator:
         self._goal_service: GoalService | None = None
         self._run_relay: Callable[[Run, ReplySurface], Awaitable[None]] | None = None
         self._plan = AutoResumePlan.empty()
+        self._unassigned_terminal_notices: set[SessionAddress] = set()
         self._prepared = False
         self._activated = False
         self._closed = False
@@ -323,6 +324,7 @@ class AutoResumeCoordinator:
             self._plan = AutoResumePlan.empty()
             return self._plan
         self._plan = build_plan(snapshot)
+        self._unassigned_terminal_notices.update(self._plan.closed_terminals_by_session)
         self._hold_cron_jobs()
         if self._plan.resuming_addresses:
             self._trigger_service.hold_completion_wakes(self._plan.resuming_addresses)
@@ -356,7 +358,7 @@ class AutoResumeCoordinator:
         )
         self._activation_task.add_done_callback(self._log_task_failure)
 
-    def stop(self) -> None:
+    def _stop_tasks(self) -> None:
         self._closed = True
         self._recover_answers = None
         self._release_pending_cron_holds()
@@ -366,8 +368,15 @@ class AutoResumeCoordinator:
         for task in tuple(self._watchers):
             task.cancel()
 
+    def stop(self) -> None:
+        self._stop_tasks()
+        # Synchronous startup can end after prepare() but before activation.
+        for address in self._unassigned_terminal_notices:
+            self._write_closed_terminals_note(address)
+        self._unassigned_terminal_notices.clear()
+
     async def aclose(self) -> None:
-        self.stop()
+        self._stop_tasks()
         tasks: list[asyncio.Task[Any]] = list(self._watchers)
         if self._activation_task is not None and not self._activation_task.done():
             tasks.append(self._activation_task)
@@ -375,6 +384,9 @@ class AutoResumeCoordinator:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._activation_task = None
         self._watchers.clear()
+        # Activation may have stopped before some Sessions got a turn.
+        for address in tuple(self._unassigned_terminal_notices):
+            await self._persist_closed_terminals_note(address)
 
     async def wait_until_idle(self) -> None:
         task = self._activation_task
@@ -392,10 +404,10 @@ class AutoResumeCoordinator:
 
             resuming_now = {c.address for c in candidates}
             # Report closed Terminals for Sessions that are not auto-resuming.
-            for address, terminals in plan.closed_terminals_by_session.items():
+            for address in plan.closed_terminals_by_session:
                 if address in resuming_now:
                     continue
-                await self._persist_closed_terminals_note(address, terminals)
+                await self._persist_closed_terminals_note(address)
 
             # Start children before their Parents, including nested delegations.
             # Only admitted children can promise a later answer.
@@ -465,16 +477,17 @@ class AutoResumeCoordinator:
             return frozenset()
         return cron.startup.system_continuation_addresses()
 
-    async def _persist_closed_terminals_note(
-        self, address: SessionAddress, terminals: tuple[ClosedTerminalRecord, ...]
-    ) -> None:
-        if not terminals:
-            return
+    async def _persist_closed_terminals_note(self, address: SessionAddress) -> None:
+        await self._sessions.run_async(self._write_closed_terminals_note, address)
+        self._unassigned_terminal_notices.discard(address)
+
+    def _write_closed_terminals_note(self, address: SessionAddress) -> None:
+        terminals = self._plan.closed_terminals_by_session[address]
         body = format_closed_terminals_section(terminals)
         generation_id = terminals[0].generation_id
         delivery_id = f"restart-terminals:{self._startup_id}"
 
-        def deliver() -> None:
+        try:
             try:
                 self._sessions.append_notes_once(
                     address, delivery_id, [body], generation_id=generation_id
@@ -486,9 +499,6 @@ class AutoResumeCoordinator:
                     self._sessions.append_notes_once(
                         moved, delivery_id, [body], generation_id=generation_id
                     )
-
-        try:
-            await self._sessions.run_async(deliver)
         except SessionNotFoundError:
             return
         except Exception:
@@ -573,10 +583,8 @@ class AutoResumeCoordinator:
                     )
             return False
         finally:
-            # Selection drained the checkpoints. Until admission, this is
-            # the only path left to deliver the notice.
-            if run is None and terminals:
-                await self._persist_closed_terminals_note(address, terminals)
+            if address in self._unassigned_terminal_notices:
+                await self._persist_closed_terminals_note(address)
             if release := self._pending_cron_holds.pop(candidate.run_id, None):
                 release()
             self._trigger_service.release_completion_wakes((address,))
@@ -613,7 +621,7 @@ class AutoResumeCoordinator:
 
         async def keep_notice_if_unwritten(_status: RunStatus) -> None:
             if not persisted.is_set():
-                await self._persist_closed_terminals_note(address, terminals)
+                await self._persist_closed_terminals_note(address)
 
         def check_target() -> None:
             if (
@@ -656,14 +664,13 @@ class AutoResumeCoordinator:
                 ),
                 **(_ceiling_kwargs(job) if job else {}),
             )
+            # Hand off before waiting: shutdown can cancel this wait while Chat
+            # still saves the input. Notification can close before status changes.
+            if terminals and (
+                persisted.is_set() or run.add_completion_observer(keep_notice_if_unwritten)
+            ):
+                self._unassigned_terminal_notices.discard(address)
             await run.wait_admitted()
-            # Admission records the Run, not its input. Chat can stop during
-            # preparation, even before wait_admitted returns to us.
-            if terminals and not persisted.is_set():
-                if run.status == RunStatus.RUNNING:
-                    run.add_completion_observer(keep_notice_if_unwritten)
-                else:
-                    await keep_notice_if_unwritten(run.status)
             return run, job
 
     async def _start_session_resume(self, candidate: AutoResumeCandidate, message: str) -> Run:

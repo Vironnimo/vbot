@@ -375,8 +375,9 @@ class _FakeChatLoop:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("notifications_closed", [False, True])
 async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_saved(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, notifications_closed: bool
 ) -> None:
     sessions = _make_sessions(tmp_path)
     manager = ChatRunManager(persistence=sessions)
@@ -384,6 +385,9 @@ async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_s
     manager.add_run_started_callback(started.append)
     chat = _FakeChatLoop(manager)
     chat.fail_before_input = True
+    if notifications_closed:
+        # Late cancellation cleanup can keep a Run running after notification closed.
+        monkeypatch.setattr(Run, "add_completion_observer", lambda _run, _observer: False)
     triggers = TriggerService(chat, manager, None, sessions=sessions)  # type: ignore[arg-type]
     coordinator = AutoResumeCoordinator(
         sessions=sessions,
@@ -416,6 +420,59 @@ async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_s
         for address, terminal in ((moved, "term_original"), (failing, "term_failing")):
             notes = [m for m in sessions.get(address).load_active() if m.role == "note"]
             assert sum(terminal in (m.content or "") for m in notes) == 1
+    finally:
+        await coordinator.aclose()
+        await triggers.aclose()
+        await manager.aclose()
+        sessions.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_at", ["prepared", "activating", "admitting"])
+async def test_shutdown_preserves_only_unassigned_terminal_notices(
+    tmp_path: Path, stop_at: str
+) -> None:
+    sessions = _make_sessions(tmp_path)
+    manager = ChatRunManager(persistence=sessions)
+    started: asyncio.Future[Run] = asyncio.get_running_loop().create_future()
+    manager.add_run_started_callback(started.set_result)
+    chat = _FakeChatLoop(manager)
+    triggers = TriggerService(chat, manager, None, sessions=sessions)  # type: ignore[arg-type]
+    coordinator = AutoResumeCoordinator(
+        sessions=sessions,
+        chat_loop=chat,  # type: ignore[arg-type]
+        trigger_service=triggers,
+        startup_id="restart",
+    )
+    address = SessionAddress(None, "main", "stopped")
+    try:
+        _admit_and_finish(sessions, address, run_id="run_stopped")
+        sessions.open_terminal_put(
+            address,
+            terminal_id="term_stopped",
+            call_name="shell",
+            program="pwsh",
+            computer_id="server",
+            started_at=_ts(-5),
+        )
+        coordinator.prepare(enabled=True)
+        if stop_at == "prepared":
+            coordinator.stop()
+        else:
+            coordinator.activate()
+            if stop_at == "admitting":
+                # Cancel the coordinator's wait, leaving the Run to save its input.
+                await started
+            await coordinator.aclose()
+        if stop_at == "admitting":
+            await started.result().wait()
+            assert "term_stopped" in chat.calls[0]["content"]
+        else:
+            assert not chat.calls
+        notes = [m for m in sessions.get(address).load_active() if m.role == "note"]
+        assert sum("term_stopped" in (m.content or "") for m in notes) == int(
+            stop_at != "admitting"
+        )
     finally:
         await coordinator.aclose()
         await triggers.aclose()
@@ -534,6 +591,9 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
         assert "Anna" in parent_call["content"]
 
         assert "term_child" in child_call["content"]
+        await coordinator.aclose()
+        parent_notes = [m for m in sessions.get(parent).load_active() if m.role == "note"]
+        assert not any("term_parent" in (m.content or "") for m in parent_notes)
         child_notes = [m for m in sessions.get(child).load_active() if m.role == "note"]
         assert sum("term_child" in (m.content or "") for m in child_notes) == int(superseded)
 
