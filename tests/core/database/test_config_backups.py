@@ -113,6 +113,42 @@ def test_a_backup_holds_the_configuration_files_and_nothing_else(data_dir: Path)
     assert summary["latest"]["backup_id"] == backup_id
 
 
+@pytest.mark.durable
+def test_publication_and_restore_wait_for_durable_backup_paths(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = config_backup_root(data_dir)
+    settings = _write(data_dir, "settings.json", _settings("UTC"))
+    original = _backup(data_dir)
+    _write(data_dir, "settings.json", _settings("Europe/Berlin"))
+    bucket = root / "objects" / hashlib.sha256(settings.read_bytes()).hexdigest()[:2]
+    synced: list[Path] = []
+
+    def fail_sync(directory: Path) -> None:
+        synced.append(directory)
+        if directory == data_dir:
+            raise OSError("injected directory sync failure")
+
+    with monkeypatch.context() as failed:
+        failed.setattr(config_backups_module, "fsync_dir", fail_sync)
+        with pytest.raises(OSError):
+            capture_config_backup(data_dir, reason="interrupted")
+        assert bucket in synced and bucket.parent in synced and root in synced
+        assert [item.backup_id for item in list_config_backups(data_dir)] == [original]
+
+    # The retry finds the intact object. A restore reusing this backup as
+    # its undo point must still establish durability before any replacement.
+    monkeypatch.setattr(config_backups_module, "fsync_dir", synced.append)
+    synced.clear()
+    _backup(data_dir)
+    assert bucket in synced and data_dir in synced
+    monkeypatch.setattr(config_backups_module, "fsync_dir", fail_sync)
+    with pytest.raises(OSError):
+        restore_config_backup(data_dir, original)
+    assert read_maintenance(data_dir) is None
+    assert _read(data_dir, "settings.json") == _settings("Europe/Berlin")
+
+
 def test_only_a_changed_configuration_is_backed_up_and_unchanged_contents_are_shared(
     data_dir: Path,
 ) -> None:

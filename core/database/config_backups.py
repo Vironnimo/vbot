@@ -50,7 +50,12 @@ from typing import TYPE_CHECKING, Any
 
 # A module import: ``core.json_documents`` imports the kernel's snapshot freeze in turn.
 import core.json_documents as json_documents
-from core.database._files import directories_present, file_digest_and_mode, fsync_dir
+from core.database._files import (
+    directories_present,
+    directory_sync_order,
+    file_digest_and_mode,
+    fsync_dir,
+)
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseUnavailableError,
@@ -527,11 +532,24 @@ def _capture_config_backup_locked(
     }
     root = config_backup_root(data_dir)
     backups, unreadable = scan_config_backups(data_dir)
+    unchanged = bool(backups and backups[0].files == files)
+    directories: set[Path] = set()
     # Repair altered objects even when nothing changed since the newest backup.
     for path, (content, _mode) in sorted(contents.items()):
-        _store_object(root, files[path].sha256, content)
+        target = _object_path(root, files[path].sha256)
+        written = _store_object(target, content)
+        if written or not unchanged or keep:
+            directories.add(target.parent)
+    if not unchanged or keep or directories:
+        # A retry can find intact objects from an interrupted capture. Persist
+        # the entire path before publishing or relying on a restore undo point.
+        manifests = root / _BACKUPS_DIRECTORY
+        manifests.mkdir(parents=True, exist_ok=True)
+        directories.add(manifests)
+        for directory in directory_sync_order(data_dir, directories):
+            fsync_dir(directory)
     moment = datetime.now(UTC) if now is None else now
-    if backups and backups[0].files == files:
+    if unchanged:
         # A previous capture may have published its manifest before retention failed.
         _prune(root, backups, unreadable=len(unreadable), now=moment, keep=keep)
         return backups[0], False
@@ -554,7 +572,6 @@ def _capture_config_backup_locked(
         files=files,
     )
     manifest = _manifest_path(root, backup.backup_id)
-    manifest.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(manifest, json.dumps(_manifest_payload(backup), indent=2) + "\n")
     fsync_dir(manifest.parent)
     _prune(root, [backup, *backups], unreadable=len(unreadable), now=moment, keep=keep)
@@ -623,20 +640,19 @@ def _changed_count(previous: Mapping[str, ConfigFile], current: Mapping[str, Con
     )
 
 
-def _store_object(root: Path, digest: str, content: bytes) -> None:
-    """Store one content durably under its hash; an existing intact object stays.
+def _store_object(target: Path, content: bytes) -> bool:
+    """Return whether the caller needs to sync the object's directory.
 
     An existing object whose content no longer matches its hash (torn, zeroed or
     altered on disk) is replaced, so a backup never references a broken copy.
     """
-    target = _object_path(root, digest)
     try:
-        if hashlib.sha256(_read_backup_file(target)).hexdigest() == digest:
-            return
+        if hashlib.sha256(_read_backup_file(target)).hexdigest() == target.name:
+            return False
     except FileNotFoundError:
         pass
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{digest}.{uuid.uuid4().hex}.tmp")
+    temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     # Objects held plaintext credentials before the Secret Store: owner-only from creation.
     descriptor = os.open(
         temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600
@@ -650,7 +666,7 @@ def _store_object(root: Path, digest: str, content: bytes) -> None:
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise
-    fsync_dir(target.parent)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -703,6 +719,9 @@ def _prune(
             _manifest_path(root, backup.backup_id).unlink(missing_ok=True)
     if unreadable:
         return
+    # Include retries after a failed sync. No manifest can reappear after
+    # a crash once its objects have been deleted.
+    fsync_dir(root / _BACKUPS_DIRECTORY)
     _delete_unreferenced_objects(
         root,
         {digest for backup in backups if backup.backup_id in kept for digest in backup.objects()},
@@ -819,6 +838,7 @@ def _delete_unreferenced_objects(root: Path, referenced: set[str]) -> bool:
                 continue
             if not stat.S_ISDIR(status.st_mode):
                 continue
+            removed = False
             with os.scandir(directory.path) as entries:
                 for entry in entries:
                     status = entry.stat(follow_symlinks=False)
@@ -826,6 +846,9 @@ def _delete_unreferenced_objects(root: Path, referenced: set[str]) -> bool:
                         complete = False
                     elif entry.name not in referenced and stat.S_ISREG(status.st_mode):
                         Path(entry.path).unlink(missing_ok=True)
+                        removed = True
+            if removed:
+                fsync_dir(Path(directory.path))
     return complete
 
 
