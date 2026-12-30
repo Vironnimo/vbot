@@ -475,6 +475,12 @@ async def test_mistral_tts_decodes_json_audio_and_sends_its_own_voice_field() ->
             id="unfinished-stream",
         ),
         pytest.param(b'data: {"type":"error"}\n\n', id="stream-error"),
+        pytest.param(
+            b'data: {"type":"speech.audio.delta","audio_data":"AQABAA=="}\n\n'
+            b'data: {"type":"speech.audio.done","error":{"code":500},'
+            b'"usage":{"prompt_tokens":8}}\n\n',
+            id="done-with-error",
+        ),
         pytest.param(b"data: []\n\n", id="non-object-event"),
     ],
 )
@@ -490,14 +496,17 @@ async def test_mistral_tts_rejects_unusable_results_without_repeating_generation
         else httpx.Response(200, json=body)
     )
     route = respx.post(MISTRAL_BASE + "/audio/speech").mock(return_value=response)
+    observer = AsyncMock()
     with pytest.raises(ProviderOutcomeUnknownError) as error:
-        await _client("mistral", "test-tts").synthesize(
+        await _client("mistral", "test-tts", usage_observer=observer).synthesize(
             "test speech",
             options={"response_format": "pcm"},
             on_audio=AsyncMock() if streaming else None,
         )
     assert not error.value.retryable
     assert route.call_count == 1
+    if streaming and b'"usage"' in body:
+        observer.update_latest.assert_awaited_once_with({"prompt_tokens": 8})
 
 
 @pytest.mark.parametrize(
@@ -572,6 +581,15 @@ async def test_openrouter_tts_sends_json_and_returns_audio_bytes(
     [
         pytest.param(httpx.Response(502, text="invalid upstream response"), id="ambiguous-502"),
         pytest.param(httpx.Response(200, content=b""), id="empty-success"),
+        pytest.param(httpx.Response(200, html="<h1>Maintenance</h1>"), id="html-success"),
+        pytest.param(
+            httpx.Response(
+                200,
+                headers={"content-type": "Application/Problem+JSON; charset=utf-8"},
+                json={"error": "failure", "usage": {"prompt_tokens": 7}},
+            ),
+            id="json-error-with-usage",
+        ),
         pytest.param(
             httpx.Response(200, content=b"\x00\x01", headers={"content-type": "audio/pcm"}),
             id="pcm-with-unknown-rate",
@@ -596,6 +614,7 @@ async def test_openrouter_tts_sends_json_and_returns_audio_bytes(
 async def test_openrouter_tts_never_replays_an_unknown_outcome(
     response: httpx.Response, streaming: bool
 ) -> None:
+    observer = AsyncMock()
     if streaming:
         response = httpx.Response(
             response.status_code,
@@ -609,13 +628,15 @@ async def test_openrouter_tts_never_replays_an_unknown_outcome(
         chunks.append(chunk)
 
     with pytest.raises(ProviderOutcomeUnknownError) as raised:
-        await _client("openrouter", "openai/gpt-4o-mini-tts").synthesize(
+        await _client("openrouter", "openai/gpt-4o-mini-tts", usage_observer=observer).synthesize(
             "hello", options={"voice": "alloy"}, on_audio=on_audio if streaming else None
         )
 
     assert raised.value.retryable is False
     assert route.call_count == 1
     assert chunks == []
+    if "+JSON" in response.headers.get("content-type", ""):
+        assert observer.finish.await_args.kwargs["usage"] == {"prompt_tokens": 7}
 
 
 @pytest.mark.parametrize(
@@ -1058,11 +1079,46 @@ async def test_google_streamed_tts_plays_l16_chunks_and_keeps_the_latest_usage()
     )
 
 
+def _wav_audio(pcm: bytes, rate: int = 24000) -> bytes:
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        wav.writeframes(pcm)
+    return output.getvalue()
+
+
+def _google_audio_answer(audio: bytes, mime_type: str, finish: str | None = None) -> dict[str, Any]:
+    candidate: dict[str, Any] = {
+        "content": {
+            "role": "model",
+            "parts": [
+                {"inlineData": {"mimeType": mime_type, "data": base64.b64encode(audio).decode()}}
+            ],
+        }
+    }
+    if finish is not None:
+        candidate["finishReason"] = finish
+    return {
+        "candidates": [candidate],
+        "usageMetadata": {"promptTokenCount": 13, "candidatesTokenCount": 129},
+    }
+
+
 @pytest.mark.parametrize(
     ("body", "error"),
     [
         pytest.param(
             {"candidates": [{"finishReason": "STOP"}]}, ProviderOutcomeUnknownError, id="no-audio"
+        ),
+        pytest.param(
+            _google_audio_answer(_wav_audio(b"\x01\x00" * 8)[:-4], "audio/wav", "STOP"),
+            ProviderOutcomeUnknownError,
+            id="truncated-wav",
+        ),
+        pytest.param(
+            'data: {"error":{"code":500},"usageMetadata":{"promptTokenCount":8}}\n\n',
+            ProviderOutcomeUnknownError,
+            id="stream-error-with-usage",
         ),
         pytest.param(
             {"candidates": [{"finishReason": "MAX_TOKENS"}]},
@@ -1093,32 +1149,18 @@ async def test_google_tts_reports_refusals_and_unusable_results_without_replay(
     body: Any, error: type[ProviderError]
 ) -> None:
     streaming = isinstance(body, str)
+    observer = AsyncMock()
     route = respx.post(url__regex=r".*/models/gemini-3\.8-flash-tts:.*").mock(
         return_value=httpx.Response(200, text=body) if streaming else httpx.Response(200, json=body)
     )
     with pytest.raises(error) as raised:
-        await _client("google", "gemini-3.8-flash-tts").synthesize(
+        await _client("google", "gemini-3.8-flash-tts", usage_observer=observer).synthesize(
             "Hello", options={}, on_audio=AsyncMock() if streaming else None
         )
     assert not raised.value.retryable
     assert route.call_count == 1
-
-
-def _google_audio_answer(audio: bytes, mime_type: str, finish: str | None = None) -> dict[str, Any]:
-    candidate: dict[str, Any] = {
-        "content": {
-            "role": "model",
-            "parts": [
-                {"inlineData": {"mimeType": mime_type, "data": base64.b64encode(audio).decode()}}
-            ],
-        }
-    }
-    if finish is not None:
-        candidate["finishReason"] = finish
-    return {
-        "candidates": [candidate],
-        "usageMetadata": {"promptTokenCount": 13, "candidatesTokenCount": 129},
-    }
+    if streaming and "usageMetadata" in body:
+        assert observer.update_latest.await_args.args[0]["input_tokens"] == 8
 
 
 def _form_parts(request: httpx.Request) -> dict[str, object]:
@@ -1152,14 +1194,6 @@ def _speech_done() -> bytes:
     return (
         b'data: {"type":"speech.audio.done","usage":{"prompt_tokens":3,"completion_tokens":5}}\n\n'
     )
-
-
-def _wav_audio(pcm: bytes, rate: int = 24000) -> bytes:
-    output = io.BytesIO()
-    with wave.open(output, "wb") as wav:
-        wav.setparams((1, 2, rate, 0, "NONE", "not compressed"))
-        wav.writeframes(pcm)
-    return output.getvalue()
 
 
 def _client(provider_id: str, model_id: str, **kwargs: Any) -> ProviderSpeechClient:
