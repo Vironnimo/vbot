@@ -28,6 +28,7 @@ class ScanResult:
     shadowed: tuple[AgentProfile, ...] = ()
     sources: tuple[dict[str, Any], ...] = ()
     team_complete: bool = True
+    disabled_skill_packages: frozenset[tuple[str, str]] = frozenset()
 
 
 def scan_project(
@@ -36,11 +37,17 @@ def scan_project(
     sources: list[SourceSelection],
     adapters: dict[str, AgentAdapter] | None = None,
     detected: list[DetectedSource] | None = None,
+    disabled_skill_packages: frozenset[tuple[str, str]] = frozenset(),
     previous_team: Sequence[AgentProfile] = (),
     source_path: Callable[[Path], str] = str,
 ) -> ScanResult:
     detected = (
-        detect_sources(root, adapters=adapters, selections=sources)
+        detect_sources(
+            root,
+            adapters=adapters,
+            selections=sources,
+            disabled_skill_packages=disabled_skill_packages,
+        )
         if detected is None
         else detected
     )
@@ -146,6 +153,7 @@ def scan_project(
         tuple(shadowed),
         tuple(source_rows),
         team_complete,
+        disabled_skill_packages,
     )
 
 

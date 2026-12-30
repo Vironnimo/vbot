@@ -820,12 +820,12 @@ async def _skill_set_disabled(state: Any, params: JsonObject) -> JsonObject:
         )
     except AgentNotFoundError as exc:
         raise RpcError(RPC_ERROR_AGENT_NOT_FOUND, str(exc)) from exc
+    except (SkillPolicyError, ProjectError) as exc:
+        # ProjectError is a ValueError too. A refused Anchor write must remain
+        # distinguishable from a package that vanished after the last inventory.
+        raise RpcError(RPC_ERROR_DOMAIN, str(exc)) from exc
     except ValueError as exc:
         raise RpcError(RPC_ERROR_SKILL_NOT_FOUND, str(exc)) from exc
-    except (SkillPolicyError, ProjectError) as exc:
-        # An unreadable or invalid policy document is refused rather than
-        # overwritten; report it as an expected domain failure.
-        raise RpcError(RPC_ERROR_DOMAIN, str(exc)) from exc
     if result["project_id"] is None:
         await state.runtime.reload_skills_async()
     else:

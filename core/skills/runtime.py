@@ -60,18 +60,26 @@ from core.utils.ssh_authority import ssh_work_authority
 _SSH_REQUIREMENTS_RETRY_SECONDS = 15.0
 
 
-def _disabled_project_packages(project: Project) -> frozenset[tuple[Path, str]]:
-    """Apply a Project disable to its own sources before resolving name collisions."""
-    return frozenset(
-        (root, name) for root in project.skill_roots for name in project.skills_project_disabled
-    )
+def _project_skill_roots(project: Project) -> tuple[list[Path], list[frozenset[str]]]:
+    """Bind the Project's stable Source selectors to this scan's ordered roots."""
+    sources = project.skill_sources
+    disabled: dict[str, set[str]] = {}
+    for source, directory in project.disabled_skill_packages:
+        disabled.setdefault(source, set()).add(directory)
+    return [root for _, root in sources], [
+        frozenset(disabled.get(source, ())) for source, _ in sources
+    ]
+
+
+def _excluded_project_names(project: Project, roots: list[Path]) -> frozenset[tuple[Path, str]]:
+    """Apply Project Skill Selection across all of its Sources."""
+    return frozenset((root, name) for root in roots for name in project.skills_project_disabled)
 
 
 @dataclass(frozen=True)
 class _ProjectSkillBundle:
     registry: SkillRegistry
-    # The manager must retain disabled packages even when their names fall
-    # through to a different source in the runtime registry.
+    # Project pool winners before the separate name-wide Project Skill Selection.
     own_skills: tuple[SkillMetadata, ...]
     # The Project record the bundle was built from, Sources included.
     project: Project
@@ -98,6 +106,7 @@ class _ProjectSkillBundle:
             and self.project.display_name == project.display_name
             and self.project.sources == project.sources
             and self.project.skills_project_disabled == project.skills_project_disabled
+            and self.project.disabled_skill_packages == project.disabled_skill_packages
         )
 
     def same_as(self, other: _ProjectSkillBundle) -> bool:
@@ -455,17 +464,13 @@ class SkillRuntime:
         return self.skills_for(project_id, identity_agent_id)
 
     def project_own_skills(self, project_id: str) -> list[SkillMetadata]:
-        """Return a Project's own skills for explicit Project Context loading.
-
-        Scans only the Project's enabled repository Skill directories (the Source
-        location), so the result is exactly the Project-owned Skills with their
-        ``SKILL.md`` paths. The Project Tool lists them in its persisted result, and
-        Chat routes later Skill activation through that loaded Project context. A
-        missing directory yields an empty list.
-        """
+        """Scan the Project's enabled packages for Statistics, without personal grants."""
         project = self._projects.refresh_sources(project_id)
         environment = self._skill_environment(self._storage.load_environment())
-        registry = load_project_skill_registry(project.skill_roots, [], environment)
+        roots, disabled = _project_skill_roots(project)
+        registry = load_project_skill_registry(
+            roots, [], environment, disabled_directories=disabled
+        )
         if project.ssh_directory is not None:
             registry.bind_ssh_resources(project.repository_root(), project.ssh_directory)
         return registry.list_all()
@@ -512,7 +517,7 @@ class SkillRuntime:
         Only that package changes: a same-named package of another source stays
         as it is, and one that this package hid from the same pool loads again.
         A Project's own Skill is turned off in its Project
-        (``skills_project_disabled``); every other package in the Skill Policy.
+        (``disabled_skill_packages``); every other package in the Skill Policy.
         Returns ``name``, ``disabled`` and the ``project_id`` of a Project Skill
         (``None`` otherwise). The caller reloads the global registry for a policy
         change. Raises ``ValueError`` for an unknown or unloadable package, and
@@ -550,7 +555,7 @@ class SkillRuntime:
         """Return the Project's own scanned Skills, sorted by name.
 
         Project Skills are active unless listed in ``skills_project_disabled``.
-        Skills disabled by the Skill Policy are absent.
+        Packages switched off in the manager are absent.
         """
         return list(self._project_skill_bundle(project_id).own_skills)
 
@@ -733,13 +738,17 @@ class SkillRuntime:
         origins: list[str | None] = [SKILL_ORIGIN_AGENT]
         package_sources: list[tuple[str, str | None]] = [("agent", agent_id)]
         project_allowed_names: set[str] = set()
+        disabled_directories: list[frozenset[str]] = []
         if project_id is not None:
             project = project or self._projects.refresh_sources(project_id, skill_scan=scan)
             if project.ssh_directory is not None:
                 project = replace(project, source_snapshot=project.repository_root())
-            roots.extend(project.skill_roots)
-            package_sources.extend([("folder", None)] * len(project.skill_roots))
-            origins.extend([project_skill_origin(project.display_name)] * len(project.skill_roots))
+            project_roots, disabled = _project_skill_roots(project)
+            roots.extend(project_roots)
+            # The first scan root is the Agent's private home.
+            disabled_directories = [frozenset(), *disabled]
+            package_sources.extend([("folder", None)] * len(project_roots))
+            origins.extend([project_skill_origin(project.display_name)] * len(project_roots))
             project_bundle = project_bundle or self._project_skill_bundle(project_id)
             project_allowed_names.update(
                 effective_project_allowed_skills(
@@ -787,8 +796,9 @@ class SkillRuntime:
             )
             - removed_own_names
         )
-        if project is not None:
-            excluded_packages |= _disabled_project_packages(project)
+        if project_id is not None:
+            assert project is not None
+            excluded_packages |= _excluded_project_names(project, project_roots)
         registry = SkillRegistry.load(
             roots[0],
             extra_dirs=roots[1:],
@@ -797,6 +807,7 @@ class SkillRuntime:
             origins=origins,
             package_sources=package_sources,
             excluded_packages=excluded_packages,
+            disabled_directories=disabled_directories,
             allowlist_exclusions=exclusions,
             scan=scan,
         )
@@ -926,24 +937,27 @@ class SkillRuntime:
         environment = self._skill_environment(self._storage.load_environment())
         origin = project_skill_origin(project.display_name)
         # A configured global folder can also be a Project source. Only
-        # Project-local disables stay in the pool as inactive choices.
+        # name exclusions stay in the pool as inactive choices.
         policy_exclusions = self._disabled_packages(global_roots)
+        project_roots, disabled = _project_skill_roots(project)
         own = load_project_skill_registry(
-            project.skill_roots,
+            project_roots,
             [],
             environment,
             project_origin=origin,
             excluded_packages=policy_exclusions,
+            disabled_directories=disabled,
             scan=scan,
         )
         registry = load_project_skill_registry(
-            project.skill_roots,
+            project_roots,
             scan_roots,
             environment,
             project_origin=origin,
             bundled_origins=_origin_layers(global_roots),
             bundled_package_sources=[(root.kind, root.location) for root in global_roots],
-            excluded_packages=policy_exclusions | _disabled_project_packages(project),
+            excluded_packages=policy_exclusions | _excluded_project_names(project, project_roots),
+            disabled_directories=disabled,
             scan=scan,
         )
         facts = UNCHECKED
@@ -954,10 +968,8 @@ class SkillRuntime:
                 # which reports each package independently of runtime precedence.
                 packages = (
                     skill.requirements
-                    for root in project.skill_roots
-                    for skill in SkillRegistry.load(
-                        root, scan=scan, environment=environment
-                    ).list_all()
+                    for root in project_roots
+                    for skill, _ in scan.project_packages(root)[0]
                 )
                 result = probe_requirements(project.ssh_directory, packages)
                 if result is None:
@@ -971,7 +983,7 @@ class SkillRuntime:
                         facts = cached.ssh_requirements
             registry.bind_ssh_resources(project.repository_root(), project.ssh_directory, facts)
             own.bind_ssh_resources(project.repository_root(), project.ssh_directory, facts)
-            self._inventory.remember_catalog(project, own)
+            self._inventory.remember_catalog(project, scan)
         return _ProjectSkillBundle(
             registry=self._scope_mailbox_skill(registry),
             own_skills=tuple(own.list_all()),

@@ -53,6 +53,7 @@ class TeamResolution:
             _project_root(project),
             adapters=self._owner._source_adapters,
             sources=project.sources,
+            disabled_skill_packages=project.disabled_skill_packages,
             previous_team=previous,
             source_path=project.source_path,
         )
@@ -101,7 +102,12 @@ class TeamResolution:
 
     def cached_scan(self, project: Project) -> ScanResult:
         """Use cached Team membership with a report that reflects current configuration."""
-        return self._with_live_report(project, self._cached_structure(project))
+        result = self._cached_structure(project)
+        # A package switch changes Source counts and collision findings without
+        # changing Team identity or releasing any previously known member.
+        if result.disabled_skill_packages != project.disabled_skill_packages:
+            result = self._refresh_structure(project)
+        return self._with_live_report(project, result)
 
     def _cached_structure(self, project: Project) -> ScanResult:
         if project.ssh_directory is not None:

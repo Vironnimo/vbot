@@ -266,6 +266,15 @@ class SkillScan:
             raise result
         return result
 
+    def project_packages(
+        self, root: Path
+    ) -> tuple[list[tuple[SkillMetadata, list[str]]], list[SkillDiagnostic]]:
+        """Read every package in one Project Source before resolving duplicate names."""
+        packages: list[tuple[SkillMetadata, list[str]]] = []
+        loaded = RegistryScan(self, None, _LOGGED_SKILL_WARNINGS, inventory=packages)
+        loaded.load_root(root, None, ("folder", None))
+        return packages, loaded.diagnostics
+
     def metadata(self, path: Path, resolved: Path) -> tuple[SkillMetadata | None, ValidationResult]:
         # A selected package stays a package for this scan. If its document
         # disappears before a shared layer loads it, never scan its children.
@@ -344,6 +353,7 @@ class SkillRegistry:
         excluded_packages: Collection[tuple[Path, str]] | None = None,
         allowlist_exclusions: Iterable[str] | None = None,
         scan: SkillScan | None = None,
+        disabled_directories: Sequence[frozenset[str]] = (),
     ) -> SkillRegistry:
         """Load all valid skills from immediate subdirectories of scan roots.
 
@@ -359,6 +369,8 @@ class SkillRegistry:
         ``package_sources`` parallels those roots with internal source/location
         pairs for recorded activations; the loaded package directory supplies
         the name. An unspecified source defaults to the resolved folder root.
+        ``disabled_directories`` parallels the roots with excluded child directory
+        names (or "." for the root itself), independent of a Skill's declared name.
         ``excluded_packages`` (the packages the Skill Policy turns off) names
         packages by the Skill home directory that contains them and their
         Skill name. Such a package is skipped before it claims its name, so a
@@ -379,7 +391,10 @@ class SkillRegistry:
                 if package_sources is not None and index < len(package_sources)
                 else None
             )
-            loaded.load_root(scan_root, origin, source)
+            disabled = (
+                disabled_directories[index] if index < len(disabled_directories) else frozenset()
+            )
+            loaded.load_root(scan_root, origin, source, disabled)
 
         return cls(
             loaded.skills,
@@ -706,6 +721,7 @@ def load_project_skill_registry(
     bundled_package_sources: Sequence[tuple[str, str | None]] | None = None,
     excluded_packages: Collection[tuple[Path, str]] | None = None,
     scan: SkillScan | None = None,
+    disabled_directories: Sequence[frozenset[str]] = (),
 ) -> SkillRegistry:
     """Load ordered Project roots before the ordinary global pool."""
     roots = [*project_roots, *bundled_scan_roots]
@@ -724,6 +740,7 @@ def load_project_skill_registry(
             *(bundled_package_sources or [("folder", None)] * len(bundled_scan_roots)),
         ],
         excluded_packages=excluded_packages,
+        disabled_directories=disabled_directories,
         scan=scan,
     )
 
@@ -779,10 +796,16 @@ def scan_project_skill_names(
     environment: Mapping[str, str] | None = None,
     *,
     scan: SkillScan | None = None,
+    disabled_directories: frozenset[str] = frozenset(),
 ) -> frozenset[str]:
-    return frozenset(
-        name for root in project_roots for name in scan_skill_names(root, environment, scan=scan)
+    registry = load_project_skill_registry(
+        project_roots,
+        [],
+        environment,
+        scan=scan,
+        disabled_directories=[disabled_directories] * len(project_roots),
     )
+    return frozenset(skill.name for skill in registry.list_all())
 
 
 def resolve_package_resource(root: Path, resource: str) -> Path:

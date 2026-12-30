@@ -54,12 +54,15 @@ class RegistryScan:
         scan: SkillScan,
         excluded_packages: Collection[tuple[Path, str]] | None,
         logged: LoggedConditions,
+        *,
+        inventory: list[tuple[SkillMetadata, list[str]]] | None = None,
     ) -> None:
         self._scan = scan
         self._excluded = frozenset(
             (scan.path_key(home), name) for home, name in excluded_packages or ()
         )
         self._logged = logged
+        self._inventory = inventory
         self.skills: dict[str, SkillMetadata] = {}
         self.diagnostics: list[SkillDiagnostic] = []
         self.skipped: dict[str, SkillMetadata] = {}
@@ -76,7 +79,11 @@ class RegistryScan:
                 )
 
     def load_root(
-        self, skills_dir: Path, origin: str | None, package_source: tuple[str, str | None] | None
+        self,
+        skills_dir: Path,
+        origin: str | None,
+        package_source: tuple[str, str | None] | None,
+        disabled_directories: frozenset[str] = frozenset(),
     ) -> None:
         try:
             skill_directories = self._scan.directories(skills_dir)
@@ -105,6 +112,11 @@ class RegistryScan:
             return
 
         for skill_dir in skill_directories:
+            if (
+                disabled_directories
+                and ("." if skill_dir == skills_dir else skill_dir.name) in disabled_directories
+            ):
+                continue
             self._load_directory(skill_dir, homes, origin, package_source)
 
     def _load_directory(
@@ -155,6 +167,11 @@ class RegistryScan:
         # Match the resolved home even when the selected package itself is a link.
         if any((home, skill.name) in self._excluded for home in homes):
             self.skipped.setdefault(skill.name, skill)
+            return
+        if self._inventory is not None:
+            # Each directory is independently selectable in the Project inventory,
+            # including one hidden by an earlier package from the same Source.
+            self._inventory.append((skill, warnings))
             return
         duplicate = skill.name in self.skills
         if duplicate:

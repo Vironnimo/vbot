@@ -161,6 +161,7 @@ def detect_sources(
     adapters: dict[str, AgentAdapter] | None = None,
     skill_scan: SkillScan | None = None,
     selections: list[SourceSelection] | None = None,
+    disabled_skill_packages: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[DetectedSource]:
     """Detect the catalog Sources present in ``root`` plus the Skill folders ``selections`` add."""
     from core.skills import scan_project_skill_names
@@ -177,7 +178,7 @@ def detect_sources(
     ]
     skill_folders = [path for item in definitions if item.kind == "skills" for path in item.paths]
     active_ids = {item.id for item in selections or () if item.enabled}
-    active_folders = _selected_skill_folders(selections or [])
+    active_folders = [path for _, path in _selected_skill_folders(selections or [])]
     detected: list[DetectedSource] = []
     for definition in definitions:
         paths: list[str] = []
@@ -206,7 +207,13 @@ def detect_sources(
                 agents = tuple(adapters[definition.ecosystem].scan(root))
             elif definition.kind == "skills":
                 skill_names = scan_project_skill_names(
-                    [root / relative for relative in skill_paths], scan=skill_scan
+                    [root / relative for relative in skill_paths],
+                    scan=skill_scan,
+                    disabled_directories=frozenset(
+                        directory
+                        for source, directory in disabled_skill_packages
+                        if source == definition.id
+                    ),
                 )
             detected.append(DetectedSource(definition, agents, skill_names, tuple(paths)))
         except (OSError, SourceError) as error:
@@ -261,13 +268,23 @@ def initial_sources(detected: list[DetectedSource]) -> list[SourceSelection]:
 
 
 def skill_roots(root: Path, selections: list[SourceSelection]) -> list[Path]:
-    folders = _selected_skill_folders(selections)
-    return [root / path for path in folders if not _links_to_other(root, path, folders)]
+    return [path for _, path in skill_source_roots(root, selections)]
 
 
-def _selected_skill_folders(selections: list[SourceSelection]) -> list[str]:
+def skill_source_roots(root: Path, selections: list[SourceSelection]) -> list[tuple[str, Path]]:
+    """Keep the owning Source id through link filtering and repository moves."""
+    selected = _selected_skill_folders(selections)
+    folders = [path for _, path in selected]
     return [
-        path
+        (source, root / path)
+        for source, path in selected
+        if not _links_to_other(root, path, folders)
+    ]
+
+
+def _selected_skill_folders(selections: list[SourceSelection]) -> list[tuple[str, str]]:
+    return [
+        (selection.id, path)
         for selection in selections
         if selection.enabled
         if (definition := source_definition(selection.id)) is not None

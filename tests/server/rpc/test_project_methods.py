@@ -1008,6 +1008,7 @@ async def test_project_skill_cache_follows_settings_and_repo_changes(
         state = SimpleNamespace(
             runtime=runtime,
             event_bus=ServerEventBus(),
+            agent_delete_lock=asyncio.Lock(),
             server_bind={"listen_host": "127.0.0.1", "listen_port": 8420, "port_source": "default"},
         )
         repo = _make_repo(tmp_path, "repo")
@@ -1070,6 +1071,48 @@ async def test_project_skill_cache_follows_settings_and_repo_changes(
         assert runtime.skills_for("other", "main") is not unrelated
         assert runtime.skills_for("other", "main").get("global-playbook").description == (
             "Changed fixture"
+        )
+
+        # A package switch and an existing name-wide Project exclusion are
+        # independent, even for a client that never sends package selections.
+        _write_skill(repo / ".agents/skills", "project-playbook", "Alternate")
+        await rpc_result(
+            state,
+            "project.set",
+            project_id="p",
+            sources=[{"id": "opencode.skills"}, {"id": "shared.skills"}],
+            skills_project_disabled=["project-playbook"],
+        )
+        inventory = await rpc_result(state, "skill.inventory", include_usage=False)
+        entries = {
+            row["source_label"]: row["id"]
+            for row in inventory["skills"]
+            if row["project_id"] == "p" and row["name"] == "project-playbook"
+        }
+        original = entries[".opencode/skills/project-playbook"]
+        alternate = entries[".agents/skills/project-playbook"]
+        pool = next(project for project in inventory["projects"] if project["project_id"] == "p")
+        assert pool["skills"][-1] == {
+            "name": "project-playbook",
+            "active": False,
+            "package_id": original,
+            "next_package_id": alternate,
+        }
+        await rpc_result(state, "skill.set_disabled", id=original, disabled=True)
+        assert allowed() == {"beta"}
+        listed = await rpc_result(state, "project.list", include_scan=True)
+        scan = next(row["scan"] for row in listed["projects"] if row["project_id"] == "p")
+        assert not any(
+            finding["type"] == "skill_collision" for finding in scan["report"]["findings"]
+        )
+        assert runtime.projects.get("p").skills_project_disabled == ["project-playbook"]
+        shown = await rpc_result(state, "project.set", project_id="p", skills_project_disabled=[])
+        assert shown["scan"]["skills"][-1]["description"] == "Alternate"
+        assert runtime.skills_for("p", "main").get("project-playbook").description == "Alternate"
+        await rpc_result(state, "skill.set_disabled", id=original, disabled=False)
+        assert (
+            runtime.skills_for("p", "main").get("project-playbook").description
+            == "Project instructions"
         )
     finally:
         await runtime.aclose()

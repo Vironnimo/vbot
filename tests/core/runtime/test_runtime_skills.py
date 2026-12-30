@@ -685,7 +685,9 @@ def test_a_package_turned_off_leaves_every_scope_but_spares_same_named_packages(
     project_deploy = _package_id(runtime, "deploy", "A project playbook.")
     result = runtime.set_skill_package_disabled(project_deploy, disabled=True)
     assert result == {"name": "deploy", "disabled": True, "project_id": project.project_id}
-    assert runtime.projects.get(project.project_id).skills_project_disabled == ["deploy"]
+    stored = runtime.projects.get(project.project_id)
+    assert stored.skills_project_disabled == []
+    assert stored.disabled_skill_packages == {("opencode.skills", "deploy")}
     assert "deploy" not in {skill.name for skill in runtime.project_context_skills("p")}
     states = {
         entry["description"]: entry["disabled"]
@@ -703,6 +705,88 @@ def test_a_package_turned_off_leaves_every_scope_but_spares_same_named_packages(
     assert bundled in _names(runtime.skills)
     with pytest.raises(ValueError):
         runtime.set_skill_package_disabled("no-such-package", disabled=True)
+
+
+def test_project_package_switch_follows_the_source_and_directory(
+    runtime: Runtime, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    shared = repo / ".agents/skills"
+    write_skill(shared, "review", "First").rename(shared / "a")
+    write_skill(shared, "review", "Second").rename(shared / "b")
+    write_skill(repo / ".claude/skills", "review", "Third")
+    runtime.projects.create(
+        "p", "P", repo, sources=[{"id": "shared.skills"}, {"id": "claude.skills"}]
+    )
+    runtime.agents.update("main", root_project_id="p", allowed_skills=[])
+    inventory = runtime.skill_inventory()
+    packages = {
+        row["description"]: row["id"] for row in inventory["skills"] if row["project_id"] == "p"
+    }
+    assert inventory["projects"][0]["skills"] == [
+        {
+            "name": "review",
+            "package_id": packages["First"],
+            "next_package_id": packages["Second"],
+            "active": True,
+        }
+    ]
+    assert runtime.skills_for("p", "main").get("review").description == "First"
+    runtime.set_skill_package_disabled(packages["Second"], disabled=True)
+    inventory = runtime.skill_inventory()
+    assert inventory["projects"][0]["skills"][0]["next_package_id"] == packages["Third"]
+    runtime.set_skill_package_disabled(packages["First"], disabled=True)
+    assert runtime.skills_for("p").for_project_team().get("review").description == "Third"
+    assert runtime.skills_for("p", "main").get("review").description == "Third"
+    assert [skill.description for skill in runtime.project_context_skills("p")] == ["Third"]
+    inventory = runtime.skill_inventory()
+    assert inventory["projects"][0]["skills"] == [
+        {"name": "review", "package_id": packages["Third"], "active": True}
+    ]
+    [agent] = inventory["agents"]
+    assert (
+        next(row["package_id"] for row in agent["skills"] if row["name"] == "review")
+        == packages["Third"]
+    )
+
+    # A Source can disappear and return at the new location. A declaration
+    # change in its old directory must not turn that package back on.
+    moved = tmp_path / "moved"
+    write_skill(moved / ".agents/skills", "renamed", "Renamed").rename(moved / ".agents/skills/a")
+    write_skill(moved / ".agents/skills", "review", "New")
+    runtime.projects.set_override("p", "member", "model", "openai/gpt-5")
+    runtime.projects.update("p", cwd=moved, sources=[])
+    assert runtime.project_skill_names("p") == {"review"}
+    assert runtime.skills_for("p", "main").get("review").description == "New"
+    assert runtime.projects.get("p").to_dict()["disabled_skill_packages"] == [
+        ["shared.skills", "a"],
+        ["shared.skills", "b"],
+    ]
+    with pytest.raises(ValueError):
+        runtime.set_skill_package_disabled(packages["First"], disabled=False)
+    runtime.set_skill_package_disabled(_package_id(runtime, "renamed", "Renamed"), disabled=False)
+    assert runtime.project_skill_names("p") == {"review", "renamed"}
+
+    # One folder Source points directly at a package another Source scans as a child.
+    runtime.projects.update(
+        "p", sources=[{"id": "folder:.agents/skills/review"}, {"id": "shared.skills"}]
+    )
+    direct, child = [
+        row
+        for row in runtime.skill_inventory()["skills"]
+        if row["project_id"] == "p" and row["name"] == "review"
+    ]
+    assert direct["source_label"] == child["source_label"] + "/."
+    runtime.set_skill_package_disabled(direct["id"], disabled=True)
+    assert runtime.project_skill_names("p") == {"review", "renamed"}
+    runtime.set_skill_package_disabled(child["id"], disabled=True)
+    assert runtime.project_skill_names("p") == {"renamed"}
+    # A newly discovered Source can supply a name that every older package released.
+    write_project_skill(moved, "review", "Discovered")
+    assert {skill.description for skill in runtime.project_context_skills("p")} == {
+        "Discovered",
+        "Renamed",
+    }
 
 
 def test_malformed_skill_policy_does_not_break_startup(config: Config) -> None:
@@ -884,13 +968,23 @@ async def test_ssh_project_inventory_survives_restart_without_dialling_or_exposi
     files.files[".agents/skills/ship/SKILL.md"] = (
         b"---\nname: ship\ndescription: Deploy a build.\n---\nPrivate body marker."
     )
+    files.files[".claude/skills/ship/SKILL.md"] = (
+        b"---\nname: ship\ndescription: Alternate.\n---\nAlternate body."
+    )
     monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(files))
     first = Runtime(config, safe_startup_mode="test")
     first.start()
     try:
-        registered = first.projects.create("p", "Build", "/repo", ssh_directory=directory)
+        registered = first.projects.create(
+            "p",
+            "Build",
+            "/repo",
+            ssh_directory=directory,
+            sources=[{"id": "shared.skills"}, {"id": "claude.skills"}],
+        )
         first.refresh_project_skills(registered)
         live = next(row for row in first.skill_inventory()["skills"] if row["project_id"] == "p")
+        first.set_skill_package_disabled(live["id"], disabled=True)
     finally:
         await first.aclose()
     second = Runtime(config, safe_startup_mode="test")
@@ -918,6 +1012,14 @@ async def test_ssh_project_inventory_survives_restart_without_dialling_or_exposi
                 "Deploy a build.",
                 "last_scanned",
             )
+            assert cold["disabled"] and cold["source_label"] == ".agents/skills/ship"
+            inventory = second.skill_inventory()
+            alternate = next(
+                row for row in inventory["skills"] if row["source_label"] == ".claude/skills/ship"
+            )
+            assert inventory["projects"][0]["skills"] == [
+                {"name": "ship", "package_id": alternate["id"], "active": True}
+            ]
             assert (
                 b"Private body marker"
                 not in (

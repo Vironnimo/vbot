@@ -15,7 +15,7 @@ from core.projects import Project, effective_project_allowed_skills
 from core.projects._ssh_repository import require_source_access
 from core.projects.projects import SshProjectAccessError
 from core.skills._authoring_documents import _document_revision
-from core.skills._global_scanning import _origin_layers
+from core.skills._global_scanning import _origin_layers, _package_exclusions
 from core.skills.authoring import SkillAuthoringError, SkillRecord
 from core.skills.policy import SkillPackageRef, SkillPolicy
 from core.skills.skills import (
@@ -34,6 +34,7 @@ from core.utils.atomic import atomic_write_bytes
 from core.utils.ssh_authority import ssh_work_scope
 
 if TYPE_CHECKING:
+    from core.skills._global_scanning import _GlobalRoot
     from core.skills.runtime import SkillRuntime, _ProjectSkillBundle
 
 
@@ -63,28 +64,26 @@ class SkillInventory:
             "sources": [source.to_dict() for source in project.sources],
         }
 
-    def remember_catalog(self, project: Project, registry: SkillRegistry) -> None:
+    def remember_catalog(self, project: Project, scan: SkillScan) -> None:
         """Persist only human inventory metadata from a completed SSH configuration scan."""
         directory = project.ssh_directory
         assert directory is not None
         require_source_access(directory)
         entries = []
-        root = project.repository_root()
-        for skill in registry.list_all():
-            ref = skill.package_ref
-            if not skill.path.is_relative_to(root) or ref is None or ref.location is None:
-                continue
-            remote = directory.resolve(skill.path.relative_to(root).as_posix())
-            document = f"ssh://{directory.host}{remote}"
-            identity = hashlib.sha256(f"{ref.location}\0{document}\0".encode()).hexdigest()
-            entries.append(
-                {
-                    "id": identity,
-                    "name": skill.name,
-                    "description": skill.description,
-                    "package": ref.to_dict(),
-                }
-            )
+        for source in _project_sources(project):
+            for skill, _ in scan.project_packages(source.root)[0]:
+                assert skill.package_ref is not None
+                entries.append(
+                    {
+                        "id": source.physical_id(skill, scan.path_key),
+                        "name": skill.name,
+                        "description": skill.description,
+                        "package": replace(skill.package_ref, location=source.location).to_dict(),
+                        "source": source.source_id,
+                        "directory": source.directory(skill),
+                        "source_label": source.project_label(skill),
+                    }
+                )
         data = json.dumps(
             {"binding": self._catalog_binding(project), "skills": entries}, ensure_ascii=False
         ).encode()
@@ -119,6 +118,12 @@ class SkillInventory:
                 package = SkillPackageRef.from_dict(entry["package"])
                 if package.source != "folder":
                     return None
+                if project.disabled_skill_packages and "source" not in entry:
+                    # A winner-only catalog predates directory switches.
+                    return None
+                selector = (entry.get("source"), entry.get("directory"))
+                if not isinstance(entry.get("source_label", ""), str):
+                    return None
                 rows.append(
                     {
                         "id": _project_entry_id(entry["id"], project.project_id),
@@ -128,12 +133,12 @@ class SkillInventory:
                         "origin": project_skill_origin(project.display_name),
                         "project_id": project.project_id,
                         "source_kind": "project",
-                        "source_label": None,
+                        "source_label": entry.get("source_label"),
                         "editable_scope": None,
                         "owner_id": None,
                         "shared": False,
                         "shared_with": [],
-                        "disabled": entry["name"] in project.skills_project_disabled,
+                        "disabled": selector in project.disabled_skill_packages,
                         "status": "last_scanned",
                         "missing": [],
                         "optional_missing": [],
@@ -168,30 +173,17 @@ class SkillInventory:
 
     def _manager_sources(
         self,
-        projects: list[Project] | None = None,
+        global_roots: list[_GlobalRoot],
+        projects: list[Project],
         agents: list[Agent] | None = None,
         resolve: Callable[[Path], Path] = Path.resolve,
     ) -> list[_ManagerSource]:
-        global_roots = self._owner._global_roots(self._owner._storage.load_settings())
         origins = _origin_layers(global_roots)
         sources = [
             _ManagerSource(root.root, origin, None, None, root.kind, root.location)
             for root, origin in zip(global_roots, origins, strict=True)
         ]
-        sources.extend(
-            _ManagerSource(
-                root,
-                project_skill_origin(project.display_name),
-                None,
-                project.project_id,
-                "project",
-                f"ssh://{project.ssh_directory.host}{project.source_path(root)}"
-                if project.ssh_directory is not None
-                else None,
-            )
-            for project in (self.available_projects() if projects is None else projects)
-            for root in project.skill_roots
-        )
+        sources.extend(source for project in projects for source in _project_sources(project))
         sources.extend(
             _ManagerSource(
                 self._owner.agent_skills_dir(agent.id), SKILL_ORIGIN_AGENT, agent.id, None, "agent"
@@ -206,13 +198,14 @@ class SkillInventory:
 
     def _inventoried_package(
         self, entry_id: str, *, loadable_only: bool = False
-    ) -> tuple[_ManagerSource, Path, str]:
-        """Find one inventoried package: its source, ``SKILL.md`` path and name.
+    ) -> tuple[_ManagerSource, SkillMetadata | SkillDiagnostic]:
+        """Find one inventoried package with its original scan directory.
 
         Raises ``ValueError`` when no current package has that inventory id.
         """
         environment = self._owner._skill_environment(self._owner._storage.load_environment())
-        projects = self.available_projects()
+        scan = SkillScan()
+        projects = self.available_projects(scan)
         available = {project.project_id for project in projects}
         for project in self._owner._projects.list():
             if project.project_id not in available and any(
@@ -222,22 +215,22 @@ class SkillInventory:
                 assert project.ssh_directory is not None
                 with ssh_work_scope(project.ssh_directory):
                     projects.append(self._owner._projects.refresh_sources(project.project_id))
-        previous_matches: list[tuple[_ManagerSource, Path, str]] = []
-        scan = SkillScan()
-        for source in self._manager_sources(projects, resolve=scan.path_key):
+        previous_matches: list[tuple[_ManagerSource, SkillMetadata | SkillDiagnostic]] = []
+        global_roots = self._owner._global_roots(self._owner._storage.load_settings())
+        for source in self._manager_sources(global_roots, projects, resolve=scan.path_key):
             previous_id = (
                 _project_entry_id(entry_id, source.project_id) if source.project_id else None
             )
-            registry = SkillRegistry.load(source.root, environment=environment, scan=scan)
-            packages: list[SkillMetadata | SkillDiagnostic] = [*registry.list_all()]
+            candidates, diagnostics = source.packages(scan, environment)
+            packages: list[SkillMetadata | SkillDiagnostic] = [skill for skill, _ in candidates]
             if not loadable_only:
-                packages.extend(registry.invalid_diagnostics())
+                packages.extend(diagnostics)
             for skill in packages:
                 current_id = source.entry_id(skill, scan.path_key)
                 if current_id == entry_id:
-                    return source, skill.path, skill.name
+                    return source, skill
                 if current_id == previous_id:
-                    previous_matches.append((source, skill.path, skill.name))
+                    previous_matches.append((source, skill))
         if len(previous_matches) == 1:
             return previous_matches[0]
         if previous_matches:
@@ -250,12 +243,12 @@ class SkillInventory:
     @contextmanager
     def _package_for_edit(
         self, entry_id: str, expected_incarnation: str | None, *, loadable_only: bool = False
-    ) -> Iterator[tuple[_ManagerSource, Path, str]]:
+    ) -> Iterator[tuple[_ManagerSource, SkillMetadata | SkillDiagnostic]]:
         package = self._inventoried_package(entry_id, loadable_only=loadable_only)
         if expected_incarnation is None:
             yield package
             return
-        source, _, _ = package
+        source, _ = package
         if source.owner_id is None:
             raise ValueError("An Agent incarnation requires a private Skill package.")
         with self._owner._agents.incarnation_guard(source.owner_id, expected_incarnation):
@@ -265,8 +258,8 @@ class SkillInventory:
         self, entry_id: str, *, expected_incarnation: str | None = None
     ) -> dict[str, Any]:
         """Read exactly one currently inventoried package without activating it."""
-        with self._package_for_edit(entry_id, expected_incarnation) as (_, path, _):
-            content = path.read_text(encoding="utf-8")
+        with self._package_for_edit(entry_id, expected_incarnation) as (_, skill):
+            content = skill.path.read_text(encoding="utf-8")
             return {
                 "id": entry_id,
                 "content": content,
@@ -281,7 +274,7 @@ class SkillInventory:
         Only that package changes: a same-named package of another source stays
         as it is, and one that this package hid from the same pool loads again.
         A Project's own Skill is turned off in its Project
-        (``skills_project_disabled``); every other package in the Skill Policy.
+        (``disabled_skill_packages``); every other package in the Skill Policy.
         Returns ``name``, ``disabled`` and the ``project_id`` of a Project Skill
         (``None`` otherwise). The caller reloads the global registry for a policy
         change. Raises ``ValueError`` for an unknown or unloadable package, and
@@ -289,18 +282,18 @@ class SkillInventory:
         """
         with self._package_for_edit(entry_id, expected_incarnation, loadable_only=True) as (
             source,
-            _,
-            name,
+            skill,
         ):
+            name = skill.name
             ref = source.package_ref(name)
-            if ref is None and source.project_id is not None:
-                project = self._owner._projects.get(source.project_id)
-                names = [entry for entry in project.skills_project_disabled if entry != name]
-                if disabled:
-                    names.append(name)
-                self._owner._projects.update(project.project_id, skills_project_disabled=names)
-                self._owner.invalidate_project_skills(project.project_id)
-            elif ref is not None:
+            if source.project is not None:
+                assert source.source_id is not None
+                self._owner._projects.set_skill_package_disabled(
+                    source.project, source.source_id, source.directory(skill), disabled=disabled
+                )
+                self._owner.invalidate_project_skills(source.project.project_id)
+            else:
+                assert ref is not None
                 self._owner._policy.set_package_disabled(ref, disabled=disabled)
             return {"name": name, "disabled": disabled, "project_id": source.project_id}
 
@@ -330,9 +323,13 @@ class SkillInventory:
         policy = self._owner._policy.load()
         scan = SkillScan()
         projects = self.available_projects(scan)
-        project_disabled = {
-            project.project_id: frozenset(project.skills_project_disabled) for project in projects
-        }
+        # A configured folder can also be a Project Source. Its policy switches
+        # exclude candidates even when the Project itself allows the package.
+        global_roots = self._owner._global_roots(self._owner._storage.load_settings())
+        exclusions = _package_exclusions(
+            global_roots, self._owner.agent_skills_dir, policy.disabled_packages
+        )
+        policy_exclusions = {(scan.path_key(home), name) for home, name in exclusions}
         agents = [
             agent if agent.incarnation is not None else self._owner._agents.identify(agent.id)
             for agent in self._owner._agents.list()
@@ -350,24 +347,23 @@ class SkillInventory:
                 if source.kind == "project"
                 else (source.kind, source.owner_id or source.location)
             )
-            registry = SkillRegistry.load(
-                source.root, environment=environment, scan=scan, package_sources=[package_source]
-            )
-            for skill in registry.list_all():
-                raw_entries.append((skill, source, registry.warnings_for(skill.name), True))
-            for diagnostic in registry.invalid_diagnostics():
+            packages, diagnostics = source.packages(scan, environment)
+            for skill, warnings in packages:
+                raw_entries.append((skill, source, warnings, True))
+            for diagnostic in diagnostics:
                 placeholder = SkillMetadata(
                     name=diagnostic.name,
                     description="",
                     path=diagnostic.path,
                     package_ref=diagnostic.package_ref,
+                    scanned_directory=diagnostic.scanned_directory,
                 )
                 raw_entries.append((placeholder, source, diagnostic.warnings, False))
             merged_roots.append(source.root)
             merged_origins.append(source.origin)
             merged_sources.append(package_source)
 
-        for source in self._manager_sources(projects, agents, scan.path_key):
+        for source in self._manager_sources(global_roots, projects, agents, scan.path_key):
             add_root(source)
 
         merged = SkillRegistry.load(
@@ -396,6 +392,9 @@ class SkillInventory:
         creations: dict[str, dict[str, Any]] = {}
         skills: list[dict[str, Any]] = []
         package_ids: _PackageIds = {}
+        project_candidates: dict[str, dict[str, list[str]]] = {
+            project.project_id: {} for project in projects
+        }
         for skill, source, warnings, loadable in raw_entries:
             root, origin, owner_id = source.root, source.origin, source.owner_id
             if loadable:
@@ -408,11 +407,12 @@ class SkillInventory:
                 optional_missing = []
                 status = "invalid"
             ref = source.package_ref(skill.name)
-            disabled = (
-                ref in policy.disabled_packages
-                if ref is not None
-                else skill.name in project_disabled.get(source.project_id or "", frozenset())
-            )
+            disabled = ref in policy.disabled_packages if ref is not None else False
+            if source.project is not None and skill.scanned_directory is not None:
+                disabled = (
+                    source.source_id,
+                    source.directory(skill),
+                ) in source.project.disabled_skill_packages
             if disabled:
                 # A package turned off outranks every other state in display.
                 status = "disabled"
@@ -436,6 +436,14 @@ class SkillInventory:
                     package = replace(package, location=source.location)
                 if loadable:
                     package_ids.setdefault((package, source.project_id), entry_id)
+                    if (
+                        source.project is not None
+                        and not disabled
+                        and (scan.path_key(root), skill.name) not in policy_exclusions
+                    ):
+                        project_candidates[source.project.project_id].setdefault(
+                            skill.name, []
+                        ).append(entry_id)
             editable_scope = (
                 (f"agent:{owner_id}" if owner_id else "global" if source.kind == "home" else None)
                 if loadable and skill.scanned_directory != root
@@ -455,7 +463,9 @@ class SkillInventory:
                     "package": package.to_dict(),
                     "editable_scope": editable_scope,
                     "source_kind": source.kind,
-                    "source_label": (root.parent.name if root.name == "skills" else root.name)
+                    "source_label": source.project_label(skill)
+                    if source.project is not None
+                    else (root.parent.name if root.name == "skills" else root.name)
                     if origin == SKILL_ORIGIN_GLOBAL and scan.path_key(root) != global_root
                     else None,
                     "name": skill.name,
@@ -476,7 +486,7 @@ class SkillInventory:
             )
         projects_by_id = {project.project_id: project for project in projects}
         project_pools = [
-            self._project_skill_access(project, package_ids, bundles[project.project_id])
+            self._project_skill_access(project, project_candidates[project.project_id])
             for project in sorted(
                 projects,
                 key=lambda project: (project.display_name.casefold(), project.project_id),
@@ -488,21 +498,11 @@ class SkillInventory:
             rows = self._last_seen(cold)
             if rows is not None:
                 skills.extend(rows)
-                project_pools.append(
-                    {
-                        "project_id": cold.project_id,
-                        "name": cold.display_name,
-                        "skills_project_disabled": list(cold.skills_project_disabled),
-                        "skills": [
-                            {
-                                "name": row["name"],
-                                "package_id": row["id"],
-                                "active": not row["disabled"],
-                            }
-                            for row in rows
-                        ],
-                    }
-                )
+                candidates: dict[str, list[str]] = {}
+                for row in rows:
+                    if not row["disabled"]:
+                        candidates.setdefault(row["name"], []).append(row["id"])
+                project_pools.append(self._project_skill_access(cold, candidates))
         archived, unavailable = self._archived_entries(agents)
         return {
             "skills": skills,
@@ -629,29 +629,27 @@ class SkillInventory:
             "skills": skills,
         }
 
+    @staticmethod
     def _project_skill_access(
-        self,
         project: Project,
-        package_ids: _PackageIds,
-        bundle: _ProjectSkillBundle,
+        candidates: dict[str, list[str]],
     ) -> dict[str, Any]:
-        """Project one Project's own Skills and which ones are active."""
-        active = set(effective_project_allowed_skills(project, bundle.names))
+        """Rank eligible packages in Source and directory order, then apply name selection."""
+        active = set(effective_project_allowed_skills(project, frozenset(candidates)))
         entries = [
             {
-                "name": skill.name,
-                "package_id": package_ids.get((skill.package_ref, project.project_id))
-                if skill.package_ref is not None
-                else None,
-                "active": skill.name in active,
+                "name": name,
+                "package_id": ids[0],
+                **({"next_package_id": ids[1]} if len(ids) > 1 else {}),
+                "active": name in active,
             }
-            for skill in bundle.own_skills
+            for name, ids in sorted(candidates.items())
         ]
         return {
             "project_id": project.project_id,
             "name": project.display_name,
             "skills_project_disabled": list(project.skills_project_disabled),
-            "skills": sorted(entries, key=lambda entry: str(entry["name"])),
+            "skills": entries,
         }
 
     def _stale_shared_entries(
@@ -673,6 +671,21 @@ class SkillInventory:
         return stale
 
 
+def _project_sources(project: Project) -> Iterator[_ManagerSource]:
+    for source_id, root in project.skill_sources:
+        yield _ManagerSource(
+            root,
+            project_skill_origin(project.display_name),
+            None,
+            project,
+            "project",
+            f"ssh://{project.ssh_directory.host}{project.source_path(root)}"
+            if project.ssh_directory is not None
+            else None,
+            source_id,
+        )
+
+
 @dataclass(frozen=True)
 class _ManagerSource:
     """One inventoried Skill root: its origin tag, owning Agent or Project, and kind.
@@ -687,11 +700,54 @@ class _ManagerSource:
     root: Path
     origin: str | None
     owner_id: str | None
-    project_id: str | None
+    project: Project | None
     kind: str
     location: str | None = None
+    source_id: str | None = None
+
+    @property
+    def project_id(self) -> str | None:
+        return self.project.project_id if self.project is not None else None
+
+    def directory(self, skill: SkillMetadata | SkillDiagnostic) -> str:
+        assert skill.scanned_directory is not None
+        return skill.scanned_directory.relative_to(self.root).as_posix()
+
+    def project_label(self, skill: SkillMetadata) -> str:
+        assert self.project is not None
+        package = skill.scanned_directory or self.root
+        root = self.project.repository_root()
+        label = (
+            package.relative_to(root).as_posix()
+            if package.is_relative_to(root)
+            else package.as_posix()
+        )
+        # A folder Source may point straight at a package already discovered
+        # as a child of a different Source. The two selections stay separate.
+        return f"{label}/." if skill.scanned_directory == self.root else label
+
+    def packages(
+        self, scan: SkillScan, environment: dict[str, str]
+    ) -> tuple[list[tuple[SkillMetadata, list[str]]], list[SkillDiagnostic]]:
+        if self.project is not None:
+            return scan.project_packages(self.root)
+        registry = SkillRegistry.load(
+            self.root,
+            environment=environment,
+            scan=scan,
+            package_sources=[(self.kind, self.owner_id or self.location)],
+        )
+        return [
+            (skill, registry.warnings_for(skill.name)) for skill in registry.list_all()
+        ], registry.invalid_diagnostics()
 
     def entry_id(
+        self, skill: SkillMetadata | SkillDiagnostic, resolve: Callable[[Path], Path]
+    ) -> str:
+        package_id = self.physical_id(skill, resolve)
+        return _project_entry_id(package_id, self.project_id) if self.project_id else package_id
+
+    def physical_id(
         self, skill: SkillMetadata | SkillDiagnostic, resolve: Callable[[Path], Path]
     ) -> str:
         if self.kind == "project" and self.location is not None:
@@ -710,8 +766,7 @@ class _ManagerSource:
             ):
                 document += f"\0{ref.name}"
         identity = f"{root}\0{document}\0{self.owner_id or ''}"
-        package_id = hashlib.sha256(identity.encode("utf-8")).hexdigest()
-        return _project_entry_id(package_id, self.project_id) if self.project_id else package_id
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
     def package_ref(self, name: str) -> SkillPackageRef | None:
         """The Skill Policy entry that turns this root's package ``name`` off.

@@ -105,7 +105,7 @@ Effective Skills are:
 discovered Project Skills - explicitly disabled Project Skills - {"*"}
 ```
 
-Project Skill Selection excludes each name in `skills_project_disabled` across all active Skill Sources of that Project before name collisions resolve (`core/skills/runtime.py` -> `_disabled_project_packages`). Another Source in that Project cannot supply a disabled name. For the separate package-level disable requirement see `skills/policy.md` -> Disables, exclusions and shares.
+The Skill manager can switch off one package before Source precedence resolves a name (`skills/policy.md` -> Disables, exclusions and shares). Project Skill Selection independently excludes each name in `skills_project_disabled` across all active Sources of that Project (`core/skills/runtime.py` -> `_excluded_project_names`). A replacement package cannot bypass that selection.
 
 The `"*"` sentinel is configuration syntax, never an effective Skill name. Project Agents see only these active Project Skills (further narrowed by Profile Skill rules), never bundled or global vBot Skills (user decision 2026-12-06).
 
