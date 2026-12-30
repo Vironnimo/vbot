@@ -283,6 +283,9 @@ def test_pairing_shows_a_code_and_stores_the_approved_device_token(tmp_path: Pat
     [device] = server.devices.values()
     assert access.header(REMOTE.url) == f"Bearer {device.token}"
 
+    another = access.start_pairing(REMOTE, "Work\ud800 laptop")
+    assert server.pairings[another.request_id].name == "Work laptop"
+
 
 @pytest.mark.parametrize("decision", ["denied", "expired"])
 def test_a_pairing_the_server_ends_reports_how(tmp_path: Path, decision: str) -> None:
@@ -293,12 +296,19 @@ def test_a_pairing_the_server_ends_reports_how(tmp_path: Path, decision: str) ->
     assert access.signed_in(REMOTE) is False
 
 
-def test_a_pairing_expires_at_its_deadline_without_another_poll(tmp_path: Path) -> None:
+@pytest.mark.parametrize("delayed", [False, True])
+def test_a_pairing_expires_at_its_deadline_without_another_poll(
+    tmp_path: Path, delayed: bool
+) -> None:
     server, access, fake_time, request = _start(tmp_path, expires_in=9)
+    if delayed:
+        server.scripted["/api/auth/pair/poll"] = [
+            httpx.Response(429, headers={"Retry-After": "120"})
+        ]
 
     assert access.await_pairing(request, threading.Event()).status == "expired"
-    assert fake_time.waits == [2.0, 2.0, 2.0, 2.0, 1.0]
-    assert _polls(server) == 4
+    assert fake_time.waits == ([2.0, 7.0] if delayed else [2.0, 2.0, 2.0, 2.0, 1.0])
+    assert _polls(server) == (1 if delayed else 4)
 
 
 @pytest.mark.parametrize("retry_after", [7.0, 120.0])
@@ -311,12 +321,14 @@ def test_a_pairing_poll_without_an_answer_is_repeated(tmp_path: Path, retry_afte
             headers={"Retry-After": str(retry_after)},
             json={"ok": False, "error": {"code": "rate_limited"}},
         ),
-        httpx.Response(502, text="Bad gateway"),  # a proxy while the server restarts
+        httpx.Response(429, text="Too many requests", headers={"Retry-After": "12"}),
+        httpx.Response(503, text="Restarting", headers={"Retry-After": "10"}),
+        httpx.Response(502, text="Bad gateway"),
     ]
 
     assert access.await_pairing(request, threading.Event()).status == "approved"
-    # Unreachable, rate limited (waits as long as asked), proxy error, approved.
-    assert fake_time.waits == [2.0, 2.0, retry_after, 2.0]
+    # An intermediary can supply a delay without a vBot error envelope.
+    assert fake_time.waits == [2.0, 2.0, retry_after, 12.0, 10.0, 2.0]
 
 
 def test_a_cancelled_pairing_stops_polling(tmp_path: Path) -> None:
