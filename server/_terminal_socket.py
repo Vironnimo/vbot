@@ -179,8 +179,8 @@ async def _merge(
                         event = {**event, "input_ack": True}
                     yield event
         finally:
-            for task in (pending_event, pending_reply):
-                if task is not None:
-                    task.cancel()
-                    with suppress(asyncio.CancelledError, StopAsyncIteration):
-                        await task
+            # A failed snapshot must not strand the reply reader on disconnect.
+            with suppress(StopAsyncIteration):
+                await cancel_and_wait(
+                    *(task for task in (pending_event, pending_reply) if task is not None)
+                )

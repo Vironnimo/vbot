@@ -381,11 +381,11 @@ class StubTerminalWebsocketManager:
         return unsubscribe
 
     def watch_for_operator(self, terminal_id: str) -> AsyncIterator[dict[str, Any]]:
-        if terminal_id.startswith("missing"):
-            raise TerminalNotFoundError(f"Terminal Session not found: {terminal_id}")
         return self._frames(terminal_id)
 
     async def _frames(self, terminal_id: str) -> AsyncIterator[dict[str, Any]]:
+        if terminal_id.startswith("missing"):
+            raise TerminalNotFoundError(f"Terminal Session not found: {terminal_id}")
         yield {
             "type": "terminal_ready",
             "sequence": 2,
@@ -521,6 +521,20 @@ def test_terminal_websocket_closes_cleanly_when_subscription_setup_fails(
 
     assert exc_info.value.code == 1008
     assert len(exc_info.value.reason.encode("utf-8")) <= 123
+
+
+@pytest.mark.asyncio
+async def test_terminal_disconnect_during_failed_snapshot_releases_both_readers() -> None:
+    class Socket:
+        async def receive(self) -> dict[str, str]:
+            return {"type": "websocket.disconnect"}
+
+    before = asyncio.all_tasks()
+    async with asyncio.timeout(1):
+        await serve_terminal_socket(
+            cast(Any, Socket()), cast(Any, StubTerminalWebsocketManager()), "missing"
+        )
+    assert not (asyncio.all_tasks() - before)
 
 
 @pytest.mark.asyncio
