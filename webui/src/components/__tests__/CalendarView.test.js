@@ -133,10 +133,10 @@ function focusWithKeyboard(element) {
   flushSync();
 }
 
-function serveWindow(window, jobs = []) {
+function serveWindow(window, jobs = [], created = { event: calendarEvent() }) {
   rpcMock.mockImplementation((method) => {
     if (method === 'calendar.create') {
-      return Promise.resolve({ event: calendarEvent() });
+      return Promise.resolve(created);
     }
     if (method === 'calendar.window') {
       return Promise.resolve(window);
@@ -1181,9 +1181,14 @@ describe('CalendarView', () => {
     it.each(['appointment', 'reminder'])(
       'creates a %s with reminder delivery in one request',
       async (kind) => {
-        serveWindow(calendarWindow());
+        serveWindow(calendarWindow(), [], {
+          event: calendarEvent(),
+          durability_warning: 'Unconfirmed flush',
+        });
         const listeners = new Set();
+        const onToast = vi.fn();
         const props = reactiveProps({
+          onToast,
           agentsRefreshToken: 0,
           subscribeAgentRenames(listener) {
             listeners.add(listener);
@@ -1243,6 +1248,15 @@ describe('CalendarView', () => {
             : t('calendar.form.create'),
         ).click();
         await waitForCondition(() => rpcCalls('calendar.create').length === 1);
+        await waitForCondition(() => onToast.mock.calls.length > 0);
+        expect(onToast).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            variant: 'warn',
+            autoDismiss: false,
+            message: expect.stringContaining('evt-1'),
+          }),
+        );
+        expect(rpcCalls('calendar.create')).toHaveLength(1);
         const [payload] = rpcCalls('calendar.create');
         expect(payload.target).toBe('desk');
         if (kind === 'reminder') {
@@ -1322,17 +1336,7 @@ describe('CalendarView', () => {
       );
     });
 
-    it('deletes only the chosen occurrence of a repeating event by its id', async () => {
-      serveWindow(weeklyStandup(), [eventJob()]);
-      mountedComponent = await mountCalendarView();
-      // The entry's card names how the series repeats.
-      focusWithKeyboard(
-        document.querySelector('.calendar-cell .calendar-entry'),
-      );
-      expect(tooltipRows()).toContainEqual([
-        t('calendar.form.recurrence'),
-        t('calendar.repeat.weekly', { days: 'Wednesday' }),
-      ]);
+    function openDeleteDialog() {
       document.querySelector('.calendar-cell .calendar-entry').click();
       flushSync();
 
@@ -1351,6 +1355,49 @@ describe('CalendarView', () => {
       expect(document.querySelector('.calendar-delete-jobs').textContent).toBe(
         t('calendar.deleteJob'),
       );
+    }
+
+    it('refreshes a deleted event even if its jobs could not be removed', async () => {
+      serveWindow(weeklyStandup(), [eventJob()]);
+      const onToast = vi.fn();
+      mountedComponent = await mountCalendarView({ onToast });
+      openDeleteDialog();
+      serveWindow(calendarWindow());
+      const failure = Object.assign(
+        new Error('Event deleted. Check storage.'),
+        {
+          details: { data: { id: 'evt-1', deleted: true } },
+        },
+      );
+      rpcMock.mockRejectedValueOnce(failure);
+      button(
+        t('calendar.deleteSeriesAction'),
+        document.querySelector('.modal-footer'),
+      ).click();
+
+      await waitForCondition(
+        () => !document.querySelector('.calendar-cell .calendar-entry'),
+      );
+      expect(rpcCalls('calendar.delete')).toEqual([{ id: 'evt-1' }]);
+      expect(onToast).toHaveBeenCalledExactlyOnceWith({
+        title: t('calendar.errors.jobsNotRemoved'),
+        message: failure.message,
+        variant: 'error',
+      });
+    });
+
+    it('deletes only the chosen occurrence of a repeating event by its id', async () => {
+      serveWindow(weeklyStandup(), [eventJob()]);
+      mountedComponent = await mountCalendarView();
+      // The entry's card names how the series repeats.
+      focusWithKeyboard(
+        document.querySelector('.calendar-cell .calendar-entry'),
+      );
+      expect(tooltipRows()).toContainEqual([
+        t('calendar.form.recurrence'),
+        t('calendar.repeat.weekly', { days: 'Wednesday' }),
+      ]);
+      openDeleteDialog();
       document
         .querySelectorAll('.calendar-delete-choice input[type="radio"]')[1]
         .click();

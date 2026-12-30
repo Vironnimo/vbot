@@ -96,6 +96,9 @@
     get loadJobs() {
       return loadJobs;
     },
+    get onToast() {
+      return onToast;
+    },
     get showToast() {
       return showToast;
     },
@@ -767,6 +770,7 @@
                     activity={scheduleActivity[editor.selectedJobId]}
                     {onOpenSession}
                     onRead={onRefreshActivity}
+                    {onToast}
                   />
                 {/if}
               </div>

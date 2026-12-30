@@ -42,6 +42,7 @@
     projectsRefreshToken,
     subscribeAgentRenames,
     onOpenSession,
+    onToast,
     occurrenceJobs,
   } = $props();
 
@@ -558,6 +559,7 @@
         {projectsRefreshToken}
         {subscribeAgentRenames}
         onChanged={controller.jobChanged}
+        {onToast}
         {onOpenSession}
       />
     {/snippet}

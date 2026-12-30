@@ -11,6 +11,7 @@ import {
   weekdayCode,
 } from '$lib/calendarEventForm.js';
 import { t } from '$lib/i18n.js';
+import { reportCronChange } from '../cron/presentation.js';
 
 const FORM_PROBLEMS = {
   title: () => t('calendar.errors.titleRequired'),
@@ -229,6 +230,7 @@ export function createCalendarEventEditor(context) {
         }
       } else {
         const result = await context.controller.createEvent(payload);
+        reportCronChange(context.onToast, result);
         if (!isCurrent()) return;
         formMode = 'edit';
         formEventId = result.event.id;
@@ -276,17 +278,22 @@ export function createCalendarEventEditor(context) {
     }
     detailOpen = false;
     try {
-      await context.controller.deleteEvent(
+      const result = await context.controller.deleteEvent(
         occurrence.recurring && deleteOccurrenceOnly
           ? occurrence.id
           : occurrence.event_id,
       );
+      reportCronChange(context.onToast, result);
     } catch (error) {
+      const deleted = error?.details?.data?.deleted === true;
       context.onToast({
-        title: t('calendar.errors.delete'),
+        title: deleted
+          ? t('calendar.errors.jobsNotRemoved')
+          : t('calendar.errors.delete'),
         message: error?.message ?? String(error),
         variant: 'error',
       });
+      if (deleted) await context.controller.load({ silent: true });
     }
   }
 

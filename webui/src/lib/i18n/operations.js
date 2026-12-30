@@ -255,6 +255,7 @@ export default Object.freeze({
     'Please check the repetition settings and make sure the end date is on or after the start date.',
   'calendar.errors.weekdays': 'Choose at least one weekday.',
   'calendar.errors.delete': 'The event could not be deleted.',
+  'calendar.errors.jobsNotRemoved': 'Event deleted. Check its jobs.',
   'calendar.jobs.heading': 'Agent jobs',
   'calendar.jobs.help':
     'An Agent job gives an Agent its instruction at a time relative to this event, at every occurrence. Without a chosen Session, each Run starts a new one. Agent jobs are Schedules, so you also find them under Schedules.',
@@ -750,6 +751,9 @@ export default Object.freeze({
     'A change check needs a command, or a URL that starts with http:// or https://.',
   'cron.errors.missingRequired':
     'Agent, prompt, and a complete schedule are required: a time, at least one day for weekly schedules, a valid day, minute, or interval, and for an event job a time within 31 days of the event. The repeat limit must be a positive whole number.',
+  'cron.messages.applied': 'Change applied.',
+  'cron.messages.durabilityWarning':
+    'A crash or power loss could undo the change to {id}. Do not repeat the change. Check server storage.',
   'cron.messages.created': 'Automation created.',
   'cron.messages.deleted': 'Automation deleted.',
   'cron.messages.enabled': 'Automation enabled.',

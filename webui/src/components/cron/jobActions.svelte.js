@@ -8,7 +8,7 @@ import {
 } from '$lib/api.js';
 import { CRON_STATUS_ACTIVE } from '$lib/cronView.js';
 import { t } from '$lib/i18n.js';
-import { isTerminalJob } from './presentation.js';
+import { isTerminalJob, reportCronChange } from './presentation.js';
 
 export function createJobActions(
   context,
@@ -25,15 +25,17 @@ export function createJobActions(
     if (!job?.id || state.mutatingJobId) return false;
     state.mutatingJobId = job.id;
     try {
-      if (delivery) {
-        const result = await retryCronDelivery(job.id, { delivery });
-        context.showToast(
-          t('cron.delivery.rebound', {
-            count: result.rebound_notifications ?? 0,
-          }),
-          'success',
-        );
-      } else await retryCronDelivery(job.id);
+      const result = delivery
+        ? await retryCronDelivery(job.id, { delivery })
+        : await retryCronDelivery(job.id);
+      reportCronChange(context.onToast, result, {
+        id: job.id,
+        title: delivery
+          ? t('cron.delivery.rebound', {
+              count: result.rebound_notifications ?? 0,
+            })
+          : undefined,
+      });
       await context.loadJobs({ silent: true });
       return true;
     } catch (error) {
@@ -49,7 +51,10 @@ export function createJobActions(
     state.mutatingJobId = job.id;
     try {
       // A newer alert may already be waiting while the list refreshes.
-      await markCronRead(job.id, { alert_at: job.unread_alert.at });
+      const result = await markCronRead(job.id, {
+        alert_at: job.unread_alert.at,
+      });
+      reportCronChange(context.onToast, result, { id: job.id });
       await context.loadJobs({ silent: true });
     } catch (error) {
       context.showToast(t('cron.alert.acknowledgeError'), 'error', error);
@@ -64,14 +69,16 @@ export function createJobActions(
     state.mutatingJobId = job.id;
 
     try {
-      if (job.status === CRON_STATUS_ACTIVE) {
-        await disableCronJob(job.id);
-        context.showToast(t('cron.messages.disabled'));
-      } else {
-        await enableCronJob(job.id);
-        context.showToast(t('cron.messages.enabled'));
-      }
-
+      const active = job.status === CRON_STATUS_ACTIVE;
+      const result = active
+        ? await disableCronJob(job.id)
+        : await enableCronJob(job.id);
+      reportCronChange(context.onToast, result, {
+        id: job.id,
+        title: active
+          ? t('cron.messages.disabled')
+          : t('cron.messages.enabled'),
+      });
       await context.loadJobs({ silent: true });
     } catch (error) {
       context.showToast(t('cron.errors.toggle'), 'error', error);
@@ -92,10 +99,13 @@ export function createJobActions(
       state.mutatingJobId = job.id;
       state.convertingJobId = job.id;
       try {
-        const { job: converted } = await convertCronToReminder(job.id);
-        if (!context.destroyed) onConverted(job.id, converted);
+        const result = await convertCronToReminder(job.id);
+        if (!context.destroyed) onConverted(job.id, result.job);
+        reportCronChange(context.onToast, result, {
+          id: job.id,
+          title: t('calendar.converted'),
+        });
         await context.loadJobs({ silent: true, external: true });
-        context.showToast(t('calendar.converted'));
       } catch (error) {
         context.showToast(t('calendar.errors.convert'), 'error', error);
       } finally {
@@ -126,8 +136,11 @@ export function createJobActions(
     state.mutatingJobId = job.id;
 
     try {
-      await deleteCronJob(job.id);
-      context.showToast(t('cron.messages.deleted'));
+      const result = await deleteCronJob(job.id);
+      reportCronChange(context.onToast, result, {
+        id: job.id,
+        title: t('cron.messages.deleted'),
+      });
       await context.loadJobs({ silent: true });
       onDeleted(job.id);
     } catch (error) {

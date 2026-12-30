@@ -35,6 +35,7 @@ import {
   cronSessionError,
   describeCron,
   isTerminalJob,
+  reportCronChange,
 } from './presentation.js';
 import { automationPlace } from './navigation.js';
 
@@ -569,11 +570,14 @@ export function createCronEditor(context) {
         targetJobId = typeof created?.id === 'string' ? created.id : '';
         // Created, also when the view closed meanwhile: nothing to continue.
         context.newJobDraft = null;
-        context.showToast(t('cron.messages.created'));
+        reportCronChange(context.onToast, created, {
+          title: t('cron.messages.created'),
+        });
       } else {
         const updated = await updateCronJob(
           buildUpdateCronPayload(formValues, savedValues),
         );
+        reportCronChange(context.onToast, updated, { id: targetJobId });
         // A failed or superseded list refresh must not restore the old binding.
         if (!context.destroyed && updated?.id === targetJobId) {
           context.viewState.jobs = context.viewState.jobs.map((job) =>

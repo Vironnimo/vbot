@@ -757,5 +757,6 @@
   {projectsRefreshToken}
   {subscribeAgentRenames}
   {onOpenSession}
+  {onToast}
   {occurrenceJobs}
 />

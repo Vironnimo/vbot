@@ -59,6 +59,7 @@
     eventTimeLabel,
     eventUnitOptions,
     outcomeLabel,
+    reportCronChange,
     statusChipVariant,
     statusLabel,
   } from './cron/presentation.js';
@@ -77,6 +78,7 @@
     agentsRefreshToken = 0,
     projectsRefreshToken = 0,
     subscribeAgentRenames = null,
+    onToast = () => {},
     onChanged = () => {},
     onOpenSession = null,
   } = $props();
@@ -284,6 +286,7 @@
           delivery: { kind: CRON_DELIVERY_APP },
         });
       }
+      reportCronChange(onToast, saved);
       saved = pendingSave.resolveJob(saved);
       const fresh = pendingSave.renamed
         ? await onChanged(saved.id, saved, { waitForJobs: true })
@@ -319,7 +322,8 @@
     busy = true;
     deleteError = '';
     try {
-      await deleteCronJob(id);
+      const result = await deleteCronJob(id);
+      reportCronChange(onToast, result, { id });
       deleting = null;
       if (editor?.id === id) editor = null;
       await onChanged(id, null);

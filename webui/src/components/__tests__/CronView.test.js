@@ -1358,7 +1358,10 @@ describe('CronView', () => {
       .mockResolvedValueOnce({ jobs: [] })
       .mockResolvedValueOnce({ jobs: [] })
       .mockResolvedValue({ jobs: [createdJob] });
-    createCronJobMock.mockResolvedValue(createdJob);
+    createCronJobMock.mockResolvedValue({
+      ...createdJob,
+      durability_warning: 'Unconfirmed flush',
+    });
     const props = reactiveProps({ onToast: toastMock, cronRefreshToken: 0 });
     mountedComponent = mount(CronView, { target: document.body, props });
     flushSync();
@@ -1434,6 +1437,13 @@ describe('CronView', () => {
     expect(document.querySelector('.save-status button')).toBeNull();
     expect(createCronJobMock).toHaveBeenCalledOnce();
     expect(updateCronJobMock).not.toHaveBeenCalled();
+    expect(toastMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        variant: 'warn',
+        autoDismiss: false,
+        message: expect.stringContaining(createdJob.id),
+      }),
+    );
   });
 
   it('follows consumed Runs through saves and refreshes without overwriting newer edits', async () => {
