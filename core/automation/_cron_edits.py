@@ -124,7 +124,13 @@ async def edit(
                 if candidate.schedule_type == "webhook" and job.schedule_type != "webhook":
                     issued = True
                     await settle_before_cancelling(service._webhooks.prepare(job_id))
-                # A fire may have changed the job while its references were checked.
+                if candidate.schedule_type == "task" and (
+                    job.schedule_type != "task" or target_changed
+                ):
+                    candidate.ssh_target = directory
+                    issued_task = candidate
+                    await settle_before_cancelling(service.tasks.issue(candidate))
+                # A fire may have changed the job during validation or credential issuance.
                 job, candidate, changed_fields, restart_task = stage_update(
                     service, job_id, fields, validate_references=False, rename=rename, actor=actor
                 )
@@ -137,11 +143,6 @@ async def edit(
                     changed_fields.append("ssh_target")
                 if actor == "rpc" and (target_changed or "operator_approval" in changed_fields):
                     candidate.operator_approval = candidate.approval_scope()
-            if candidate.schedule_type == "task" and (
-                job.schedule_type != "task" or target_changed
-            ):
-                issued_task = candidate
-                await settle_before_cancelling(service.tasks.issue(candidate))
             if expected_before_conversion is not None:
                 if job != expected_before_conversion or not service.ready_for_reminder_conversion(
                     job
@@ -233,16 +234,22 @@ async def apply_edit(
         None if candidate.email is None else candidate.email.channel_id
     )
 
+    pending = None
+    if not reset_email:
+        # Apply the staged fields and reserve publication before yielding to a fire.
+        publish()
+        pending = service._save_edit(undo)
+
     async def finish() -> None:
         nonlocal warning
-        if reset_email:
+        if pending is None:
             await service._emails.discard_after(
                 job_id,
                 save,
                 previous_binding=None if job.email is None else job.email.channel_id,
             )
         else:
-            warning = await service._save_edit(undo)
+            warning = await pending
         if job.schedule_type == "webhook" and candidate.schedule_type != "webhook":
             await service._webhooks.discard(job_id)
         if job.schedule_type == "task" and (
@@ -252,9 +259,6 @@ async def apply_edit(
         if watch_check_changed(job, candidate, rename=rename):
             await renew_watch(service, candidate)
 
-    if not reset_email:
-        # Apply the staged fields before yielding to a concurrent fire.
-        publish()
     await settle_before_cancelling(finish())
     return job, candidate, changed_fields, warning
 

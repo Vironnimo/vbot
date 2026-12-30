@@ -146,6 +146,7 @@ class CronCatalog(ABC):
         self._calendar_changed = asyncio.Event()
         self._started = False
         self._edits = asyncio.Lock()
+        self._pending_edit: asyncio.Event | None = None
 
     @abstractmethod
     def _load_jobs(self) -> tuple[dict[str, CronJob], list[Any]]:
@@ -424,7 +425,7 @@ class CronCatalog(ABC):
             return
         live.same_session_generation = generation
         live.same_session_id = session_id
-        await settle_before_cancelling(self._save_jobs_async())
+        await settle_before_cancelling(self._save_checkpoint())
 
     def list_all_owned_jobs(self) -> list[CronJob]:
         """Every Extension's jobs, for cleaning up after removed Extensions."""
@@ -837,7 +838,23 @@ class CronCatalog(ABC):
         """Snapshot before yielding. Propagate errors including unconfirmed publication."""
         await self._writer.call_async(partial(self._write_jobs, self._jobs_snapshot()))
 
-    async def _save_edit(self, undo: Callable[[], object]) -> CronDurabilityError | None:
+    async def _save_checkpoint(self) -> None:
+        """Never queue a snapshot containing an edit that can still be rolled back."""
+        while self._pending_edit is not None:
+            await self._pending_edit.wait()
+        await self._save_jobs_async()
+
+    def _save_edit(self, undo: Callable[[], object]) -> Awaitable[CronDurabilityError | None]:
+        """Reserve publication in the same loop turn as the in-memory edit.
+
+        The caller holds _edits. A checkpoint can run before settle_before_cancelling
+        starts its task, so install the barrier before returning the awaitable.
+        """
+        assert self._pending_edit is None
+        self._pending_edit = asyncio.Event()
+        return self._commit_edit(undo)
+
+    async def _commit_edit(self, undo: Callable[[], object]) -> CronDurabilityError | None:
         """Roll back only unpublished edits. Report uncertainty after completing side effects."""
         warning = None
         try:
@@ -847,6 +864,10 @@ class CronCatalog(ABC):
         except Exception:
             undo()
             raise
+        finally:
+            assert self._pending_edit is not None
+            self._pending_edit.set()
+            self._pending_edit = None
         self._notify_changed()
         return warning
 

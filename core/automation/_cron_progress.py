@@ -301,7 +301,7 @@ class CronProgress:
 
     async def _save_jobs_after_fire(self, job_id: str) -> Checkpoint:
         try:
-            await self._owner._save_jobs_async()
+            await self._owner._save_checkpoint()
         except CronDurabilityError:
             outcome = Checkpoint.PUBLISHED
         except CronStorageError as error:

@@ -41,7 +41,7 @@ from core.projects import (
     ResolutionProjectNotFoundError,
 )
 from core.runs import RunCancelledError
-from core.secrets import WEBHOOK_SECRETS
+from core.secrets import WEBHOOK_SECRETS, SecretStoreError
 from core.sessions import AGENT_DEFAULT_PROJECT, ChatSessionManager, SessionAddress
 from core.utils.atomic import AtomicWriteSyncError
 from tests.core.automation.cron_test_support import (
@@ -834,6 +834,31 @@ async def test_published_edits_keep_only_the_selected_trigger_credential(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_credential_write_never_publishes_a_program_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, _ = make_service(tmp_path)
+    store = secret_store(tmp_path)
+    service.set_webhook_secrets(store)
+    first = await service.create_job(
+        agent_id="agent-one", prompt="Check", schedule_type="interval", interval_seconds=60
+    )
+    issue = service.tasks.issue
+
+    async def issue_then_fail(job: cron_module.CronJob) -> str:
+        await issue(job)
+        # Another job finishes as the Secret Store reports a directory flush error.
+        await service._execution._save_jobs_after_fire(first.id)
+        raise SecretStoreError("directory unavailable")
+
+    monkeypatch.setattr(service.tasks, "issue", issue_then_fail)
+    with pytest.raises(SecretStoreError):
+        await service.create_job(agent_id="agent-one", name="Task", schedule_type="task")
+    assert service.list_jobs() == make_service(tmp_path)[0].list_jobs() == [first]
+    assert not store.entry_names(WEBHOOK_SECRETS)
+
+
+@pytest.mark.asyncio
 async def test_save_refuses_a_jobs_file_that_stopped_loading(tmp_path: Path) -> None:
     service, _trigger_service = make_service(tmp_path)
     job = await service.create_job(
@@ -1033,7 +1058,10 @@ async def test_edits_validate_target_and_owned_session_off_the_loop(
 
 
 @pytest.mark.asyncio
-async def test_a_fire_while_an_edit_checks_its_references_is_kept(tmp_path: Path) -> None:
+@pytest.mark.parametrize("during", ["references", "task_credential"])
+async def test_a_fire_while_an_edit_is_prepared_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
     resolver = SimpleNamespace(
         resolve_agent=Mock(return_value=SimpleNamespace(id="agent-one")),
         resolve_working_project=Mock(return_value=None),
@@ -1048,17 +1076,31 @@ async def test_a_fire_while_an_edit_checks_its_references_is_kept(tmp_path: Path
     )
     fired_at = "2026-09-30T09:00:00+00:00"
 
-    async def fired_meanwhile(function: Any, *args: Any) -> Any:
-        # A fire records its outcome on the stored job while the edit waits.
+    def fire() -> None:
         stored = service._jobs[job.id]
         stored.last_fired_at, stored.remaining_runs = fired_at, 2
+
+    async def fired_meanwhile(function: Any, *args: Any) -> Any:
+        fire()
         return function(*args)
 
-    service._sessions = cast(Any, SimpleNamespace(run_async=fired_meanwhile))
-    updated = await service.update_job(job.id, prompt="Pong")
+    if during == "references":
+        service._sessions = cast(Any, SimpleNamespace(run_async=fired_meanwhile))
+        updated = await service.update_job(job.id, prompt="Pong")
+        assert updated.prompt == "Pong"
+    else:
+        service.set_webhook_secrets(secret_store(tmp_path))
+        issue = service.tasks.issue
 
-    assert (updated.prompt, updated.last_fired_at, updated.remaining_runs) == ("Pong", fired_at, 2)
-    assert service.list_jobs() == [updated]
+        async def issue_while_firing(candidate: cron_module.CronJob) -> str:
+            fire()
+            return await issue(candidate)
+
+        monkeypatch.setattr(service.tasks, "issue", issue_while_firing)
+        updated = await service.update_job(job.id, schedule_type="task")
+        assert updated.schedule_type == "task"
+    assert (updated.last_fired_at, updated.remaining_runs) == (fired_at, 2)
+    assert service.list_jobs() == make_service(tmp_path)[0].list_jobs() == [updated]
 
 
 @pytest.mark.asyncio
@@ -1080,18 +1122,27 @@ async def test_a_failed_edit_save_keeps_a_fire_recorded_meanwhile(
     )
     fired_at = "2026-09-30T09:00:00+00:00"
 
+    save = service._save_jobs_async
+    checkpoints: list[asyncio.Task[Any]] = []
+
     async def fire_then_fail() -> None:
         # A fire spends one run of the edited job while the edit's save fails.
         stored = service._jobs[job.id]
         assert stored.remaining_runs is not None
         stored.last_fired_at, stored.remaining_runs = fired_at, stored.remaining_runs - 1
+        monkeypatch.setattr(service, "_save_jobs_async", save)
+        checkpoints.append(
+            asyncio.create_task(service._execution._save_jobs_after_fire(job.id), eager_start=True)
+        )
         raise CronStorageError("disk full")
 
     monkeypatch.setattr(service, "_save_jobs_async", fire_then_fail)
     with pytest.raises(CronStorageError):
         await service.update_job(job.id, **fields)
 
+    await asyncio.gather(*checkpoints)
     restored = service.get_job(job.id)
+    assert make_service(tmp_path)[0].get_job(job.id) == restored
     assert (restored.prompt, restored.last_fired_at, restored.remaining_runs) == (
         "Ping",
         fired_at,

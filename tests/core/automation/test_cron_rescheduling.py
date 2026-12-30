@@ -213,9 +213,10 @@ async def test_failed_once_reschedule_keeps_a_fire_admitted_during_its_save(
     async def start(*args: Any, **kwargs: Any) -> Any:
         queued.set()
         await admit.wait()
+        # Admission precedes the checkpoint, which waits for the edit to settle.
+        running.set()
 
         async def wait() -> None:
-            running.set()
             await finish.wait()
 
         return SimpleNamespace(id="admitted-run", wait=wait)
@@ -242,6 +243,7 @@ async def test_failed_once_reschedule_keeps_a_fire_admitted_during_its_save(
             await asyncio.wait_for(saving.wait(), 5)
             admit.set()
             await asyncio.wait_for(running.wait(), 5)
+            assert service.get_job(job.id).last_run_id == "admitted-run"
             fail_save.set()
             with pytest.raises(CronStorageError):
                 await editing

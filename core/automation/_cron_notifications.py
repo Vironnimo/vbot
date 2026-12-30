@@ -291,7 +291,7 @@ class CronNotifications:
         if not persist:
             return True
         try:
-            await settle_before_cancelling(self._owner._save_jobs_async())
+            await settle_before_cancelling(self._owner._save_checkpoint())
         except CronDurabilityError:
             # A send needs a durable claim. The unsent compensation can
             # still safely replace a visible but unconfirmed sending marker.

@@ -372,27 +372,23 @@ class CronService(_CronCatalog):
             )
             await self._prepare_new_job(job, actor, allowed_ssh_directory)
             self._validate_capacity(job)
-            self._jobs[job.id] = job
 
             def undo() -> None:
                 self._jobs.pop(job.id, None)
 
             async def save() -> CronDurabilityError | None:
-                if job.schedule_type in {"webhook", "task"}:
-                    try:
-                        if job.schedule_type == "task":
-                            await self.tasks.issue(job)
-                        else:
-                            await self._webhooks.issue_secret(job.id)
-                    except BaseException:
-                        self._jobs.pop(job.id, None)
-                        raise
                 try:
+                    # A concurrent checkpoint must not publish an uncredentialed job.
+                    if job.schedule_type == "task":
+                        await self.tasks.issue(job)
+                    elif job.schedule_type == "webhook":
+                        await self._webhooks.issue_secret(job.id)
+                    self._jobs[job.id] = job
                     warning = await self._save_edit(undo)
                 except BaseException:
                     if job.schedule_type == "webhook":
                         await self._webhooks.discard_secret(job.id)
-                    elif job.schedule_type == "task":
+                    elif job.schedule_type == "task" and self.tasks.store is not None:
                         await self.tasks.discard(job)
                     raise
                 if self._started and job.status == "active":
@@ -678,8 +674,10 @@ class CronService(_CronCatalog):
                 if self._started and removed.status == "active":
                     self._scheduler._restart_job_task(removed)
 
+            pending = self._save_edit(undo)
+
             async def save() -> CronDurabilityError | None:
-                warning = await self._save_edit(undo)
+                warning = await pending
                 if warning is None:
                     # A crash could still restore the old job. Keep its replay guard.
                     await self._writer.call_async(
