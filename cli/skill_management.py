@@ -479,10 +479,11 @@ def skill_inventory(instance: ServerInstance) -> CommandResult:
         groups["unavailable_archives"] = payload.data["unavailable_archives"]
     if "skills" not in payload.data or not all(isinstance(rows, list) for rows in groups.values()):
         return CommandResult(False, "The server returned no valid Skill inventory.", instance)
+    packages = _project_package_details(payload.data)
     return grouped_list_result(
         instance,
         groups,
-        lambda page: _format_inventory(instance, page, has_skills=bool(groups["skills"])),
+        lambda page: _format_inventory(instance, page, packages, has_skills=bool(groups["skills"])),
     )
 
 
@@ -511,12 +512,16 @@ def skill_set_disabled(instance: ServerInstance, target: str, disabled: bool) ->
         if skill.get("name") == target and skill.get("status") != "invalid"
     ]
     if len(matches) > 1:
-        lines = [f"several skill packages are named {target}; repeat with one id:"]
-        lines.extend(
-            f"- {skill.get('id')}  [{_string_or_default(skill.get('origin'), '-')}"
-            f"{' of ' + str(skill['owner_id']) if skill.get('owner_id') else ''}]"
-            for skill in matches
-        )
+        packages = _project_package_details(inventory.data)
+        lines = [f"several skill packages are named {inline_text(target)}; repeat with one id:"]
+        for skill in matches:
+            origin = _string_or_default(skill.get("origin"), "-")
+            if skill.get("owner_id"):
+                origin += f" of {skill['owner_id']}"
+            line = f"- {skill['id']}  [{origin}]"
+            if details := packages.get(skill["id"]):
+                line += f"  {details}"
+            lines.append(inline_text(line))
         return CommandResult(ok=False, message="\n".join(lines), instance=instance)
     entry_id = matches[0]["id"] if matches else target
     payload = _rpc_call(instance, "skill.set_disabled", {"id": entry_id, "disabled": disabled})
@@ -527,9 +532,12 @@ def skill_set_disabled(instance: ServerInstance, target: str, disabled: bool) ->
         return failed
     state = "disabled" if disabled else "enabled"
     name = _string_or_default(payload.data.get("name"), target)
+    message = f"{state} skill {name}"
+    if details := _project_package_details(inventory.data, switched_id=entry_id).get(entry_id):
+        message += f"  [{details}]"
     return CommandResult(
         ok=True,
-        message=f"{state} skill {name}",
+        message=inline_text(message),
         instance=instance,
         data={"id": entry_id, "name": name, "disabled": disabled},
     )
@@ -819,7 +827,60 @@ def _format_archived(entry: Mapping[str, Any]) -> str:
     )
 
 
-def _format_inventory(instance: ServerInstance, data: object, *, has_skills: bool = False) -> str:
+def _project_package_details(
+    inventory: Mapping[str, Any], *, switched_id: str | None = None
+) -> dict[str, str]:
+    """Resolve Project precedence across pages. A switch invalidates the old ordering."""
+    packages = {
+        skill["id"]: skill
+        for skill in _records(inventory.get("skills"))
+        if skill.get("source_kind") == "project"
+        and isinstance(skill.get("id"), str)
+        and (switched_id is None or switched_id == skill["id"])
+    }
+    if not packages:
+        return {}
+    choices = {}
+    excluded = set()
+    for project in _records(inventory.get("projects")):
+        project_id = _string_or_default(project.get("project_id"), "")
+        for name in _string_list(project.get("skills_project_disabled")):
+            excluded.add((project_id, name))
+        for choice in _records(project.get("skills")):
+            choices[project_id, _string_or_default(choice.get("name"), "")] = choice
+
+    details = {}
+    for entry_id, skill in packages.items():
+        project_id = _string_or_default(skill.get("project_id"), "?")
+        key = (project_id, _string_or_default(skill.get("name"), ""))
+        choice = choices.get(key, {})
+        fields = [f"project: {project_id}"]
+        if label := skill.get("source_label"):
+            fields.append(f"package: {label}")
+        blocked = key in excluded or choice.get("active") is False
+        if switched_id is None:
+            winner = choice.get("package_id")
+            successor = _string_or_default(choice.get("next_package_id"), "")
+            if skill.get("disabled"):
+                fields.append("package off")
+            elif winner == entry_id:
+                fields.append("first in order" if blocked else "active in project")
+                if successor:
+                    label = packages.get(successor, {}).get("source_label") or successor
+                    fields.append(f"next: {label}")
+            elif successor == entry_id:
+                fields.append("next in order")
+            elif winner and skill.get("status") != "invalid":
+                fields.append("shadowed")
+        if blocked:
+            fields.append("name excluded in project")
+        details[entry_id] = "; ".join(fields)
+    return details
+
+
+def _format_inventory(
+    instance: ServerInstance, data: object, packages: Mapping[str, str], *, has_skills: bool
+) -> str:
     """Render the manager inventory payload as deterministic plain text."""
 
     if not isinstance(data, dict):
@@ -831,7 +892,7 @@ def _format_inventory(instance: ServerInstance, data: object, *, has_skills: boo
     if skills:
         lines.append("skills:")
         for skill in skills:
-            lines.append(_format_inventory_row(skill))
+            lines.append(_format_inventory_row(skill, packages))
     elif not has_skills:
         lines.append("no skills found in any source")
     for scope in data.get("unavailable_archives", []):
@@ -870,7 +931,7 @@ def _format_inventory(instance: ServerInstance, data: object, *, has_skills: boo
     return "\n".join(lines)
 
 
-def _format_inventory_row(skill: object) -> str:
+def _format_inventory_row(skill: object, packages: Mapping[str, str]) -> str:
     if not isinstance(skill, dict):
         return "- invalid inventory entry"
     name = _string_or_default(skill.get("name"), "?")
@@ -886,6 +947,8 @@ def _format_inventory_row(skill: object) -> str:
         f"owner: {owner_id}",
         f"shared_with: {shared_with}",
     ]
+    if package := packages.get(_string_or_default(skill.get("id"), "")):
+        details.append(package)
     if skill.get("editable_scope"):
         details.append(f"created_by: {_string_or_default(skill.get('created_by'), 'unknown')}")
         details.append(f"pinned: {'yes' if skill.get('pinned') else 'no'}")
@@ -901,7 +964,11 @@ def _format_inventory_row(skill: object) -> str:
     warnings = _string_list(skill.get("warnings"))
     if warnings:
         details.append(f"warnings: {'; '.join(warnings)}")
-    return f"- {name}  {description}  [{origin}]\n    " + "; ".join(details)
+    return (
+        inline_text(f"- {name}  {description}  [{origin}]")
+        + "\n    "
+        + inline_text("; ".join(details))
+    )
 
 
 def _format_receiver_list(value: object, fallback: Sequence[str]) -> str:

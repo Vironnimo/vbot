@@ -244,6 +244,10 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `Unloaded Skill packages (labels may be folder names):` / `Some Skill packages could not be loaded. Retry the read.` | Packages that failed during discovery appear separately, so the caller knows which documents may be missing. |
 | `Could not list the Skill Archive in ...` / `reason unknown` | A read failure must not be interpreted as an empty archive or a deletion. |
 | `The server returned no valid Skill inventory.` | An unreadable package row can hide a second match. Stop before changing the selected package or reporting that it is missing. |
+| `skill inventory` and ambiguous-name choices show `project:`, `package:` and the server's order (`active in project`, `first in order`, `next:`, `next in order`, `shadowed`, `package off`). | Same-named packages can share a Project and even a Source. The path tells the Agent which id to use and the order identifies the replacement. |
+| `name excluded in project` on package rows and switch results | An enabled package can still be excluded by name. A package switch alone cannot restore Project access. |
+| `references/skills.md` - `Another enabled package with the same name can take its place.` | A disabled package does not reserve its name. A replacement still depends on the eligible packages in that scope. |
+| `references/skills.md` - `In a Project, --disabled-project-skills excludes the listed names across all Sources, even after enable.` | An Agent must distinguish changing one package from changing which names the Project permits. |
 | `Could not confirm whether ... exists in ...` | The folder name in a diagnostic does not establish whether the requested Skill is present. |
 | `Could not read SKILL.md for ...` / `Some Skill files could not be read. Retry the read.` | An unreadable document cannot be used as empty source for an edit. Unaffected files remain available in a scope read. |
 | `undo with: vbot skill revert <revision>...` retains the original target and scope. | Revision numbers belong to one Skill home on one server. |
