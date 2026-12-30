@@ -432,6 +432,9 @@ export function projectSwitchHint(entry) {
 }
 
 function shadowState(row, { byId, agents, projects }) {
+  if (row.active === false || row.grant === 'excluded')
+    return { text: t('skills.access.excluded') };
+  if (row.grant === 'not_selected') return { text: t('skills.access.blocked') };
   const winner = byId.get(row.package_id);
   return {
     text: winner
@@ -566,12 +569,7 @@ function projectAccessRow(entry, project, context) {
       },
     };
   if (row.package_id !== entry.id)
-    return {
-      ...base,
-      state: row.active
-        ? shadowState(row, context)
-        : { text: t('skills.access.excluded') },
-    };
+    return { ...base, state: shadowState(row, context) };
   return { ...base, allowed: row.active, locked: false, kind: 'project' };
 }
 
@@ -675,12 +673,13 @@ export function skillDuplicateNotes(
   entry,
   { inventory = [], agents = [], projects = [] } = {},
 ) {
-  const usesPackage = (projection, id) =>
+  const usesPackage = (projection, other) =>
+    other.status !== 'last_scanned' &&
     (projection.skills ?? []).some(
       (row) =>
         row.name === entry.name &&
-        row.package_id === id &&
-        row.active !== false,
+        row.package_id === other.id &&
+        ('active' in row ? row.active : GRANTED.has(row.grant)),
     );
   return inventory
     .filter((other) => other.name === entry.name && other.id !== entry.id)
@@ -692,7 +691,7 @@ export function skillDuplicateNotes(
         return projectSwitchHint(entry);
       const copy = skillCopyLabel(other, agents, projects);
       const inProjects = projects
-        .filter((project) => usesPackage(project, other.id))
+        .filter((project) => usesPackage(project, other))
         .map((project) =>
           t('skills.detail.inProject', {
             name: project.name || project.project_id,
@@ -700,7 +699,7 @@ export function skillDuplicateNotes(
         )
         .join(', ');
       const forAgents = agents
-        .filter((agent) => usesPackage(agent, other.id))
+        .filter((agent) => usesPackage(agent, other))
         .map((agent) => agent.name || agent.id)
         .join(', ');
       if (inProjects && forAgents)

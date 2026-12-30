@@ -45,6 +45,10 @@
 
   async function loadSkillCatalog() {
     const request = ++skillCatalogRequest;
+    // A scan can change the winning copy without changing any Skill name
+    // or emitting a resource event. Never offer the previous scan's actions.
+    skillCatalog = { skills: [], agents: [], projects: [] };
+    if (!projectsState.activeScanSkills.length) return;
     try {
       const result = await skillInventory();
       if (destroyed || request !== skillCatalogRequest) return;
@@ -55,7 +59,7 @@
     }
   }
 
-  // Loads once and again on every Skill, Agent or Project change.
+  // Read after each Project scan and on Skill, Agent or Project changes.
   $effect(() => {
     void [skillsRefreshToken, agentsRefreshToken, projectsRefreshToken];
     void loadSkillCatalog();

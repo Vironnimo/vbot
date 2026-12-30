@@ -1800,6 +1800,7 @@ describe('ProjectsView Skill whitelist', () => {
       warnings: [],
       ...extra,
     });
+    let winner = 'pkg-backup';
     const catalogRpc = rpcMock.getMockImplementation();
     rpcMock.mockImplementation((method, params) => {
       if (method === 'skill.inventory')
@@ -1831,8 +1832,9 @@ describe('ProjectsView Skill whitelist', () => {
                 { name: 'lint', package_id: 'pkg-lint', active: false },
                 {
                   name: 'deploy',
-                  package_id: 'pkg-deploy',
-                  next_package_id: 'pkg-backup',
+                  package_id: winner,
+                  next_package_id:
+                    winner === 'pkg-deploy' ? 'pkg-backup' : 'pkg-deploy',
                   active: true,
                 },
               ],
@@ -1869,7 +1871,14 @@ describe('ProjectsView Skill whitelist', () => {
     );
     flushSync();
 
-    // An active Project Skill offers Deactivate and opens the Skill page.
+    // Rescanning the repository can replace a package without changing
+    // the listed names or delivering a separate Skill invalidation.
+    winner = 'pkg-deploy';
+    buttonByTestId('project-repository-rescan').click();
+    flushSync();
+    await waitForCondition(
+      () => !buttonByTestId('project-repository-rescan').disabled,
+    );
     await openMenu('deploy');
     expect(menuItem('Deactivate in Demo')).toBeTruthy();
     expect(menuItem('Open skill')).toBeTruthy();
