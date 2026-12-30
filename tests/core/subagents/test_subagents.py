@@ -1107,6 +1107,8 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
     ("progression", "outcome"),
     [
         ("answer", "Its turn completed."),
+        ("restart-answer", "Its turn completed."),
+        ("restart-silent", None),
         ("partial-answer", "Its turn was cancelled."),
         ("compaction", "Its turn completed."),
         ("steering", "Its turn was cancelled."),
@@ -1116,7 +1118,7 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
     ],
 )
 async def test_a_stopped_turn_forwards_its_latest_progression_outcome(
-    harness: SubAgentHarness, progression: str, outcome: str
+    harness: SubAgentHarness, progression: str, outcome: str | None
 ) -> None:
     data = await harness.spawn("review")
     await harness.settle()
@@ -1126,7 +1128,9 @@ async def test_a_stopped_turn_forwards_its_latest_progression_outcome(
     async def execute(run: Run) -> ChatMessage:
         session = (await harness.sessions.get_async(child)).for_run(run.id)
         answer = ChatMessage.assistant(
-            model="fixture", content="All fixed.", interrupted=progression == "partial-answer"
+            model="fixture",
+            content=SILENT_ANSWER if progression == "restart-silent" else "All fixed.",
+            interrupted=progression == "partial-answer",
         )
         messages = [answer]
         if progression == "compaction":
@@ -1163,6 +1167,8 @@ async def test_a_stopped_turn_forwards_its_latest_progression_outcome(
             messages.append(ChatMessage.assistant(model="fixture", content="Follow-up fixed."))
         await session.append_many_async(messages)
         answered.set()
+        if progression.startswith("restart-"):
+            raise RunInterruptedError("process_restart")
         # Compaction after the answer, for example, until Stop arrives.
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
@@ -1171,10 +1177,16 @@ async def test_a_stopped_turn_forwards_its_latest_progression_outcome(
         child, execute, admission=RunAdmission(run_kind=RunKind.SYSTEM)
     )
     await answered.wait()
-    run.request_cancel()
+    if not progression.startswith("restart-"):
+        run.request_cancel()
     await harness.settle()
 
-    body = harness.triggers.to(harness.parent)[-1].body
+    forwarded = [n for n in harness.triggers.to(harness.parent) if n.origin_run_id == run.id]
+    if outcome is None:
+        assert not forwarded
+        return
+    [notice] = forwarded
+    body = notice.body
     assert outcome in body
     assert body.count("All fixed.") == 1
     if progression == "steering-answer":

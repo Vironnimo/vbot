@@ -52,6 +52,7 @@ async def _turn_outcome(
     result = run.result
     outcome = "completed"
     continuation: str | None = FORWARDED_CONTINUE_TEXT
+    restarted = False
     if run.status == RunStatus.CANCELLED:
         if run.cancel_reason == USER_CANCEL_REASON:
             outcome = "was cancelled by the user"
@@ -62,6 +63,7 @@ async def _turn_outcome(
             outcome = "was cancelled"
     elif run.status == RunStatus.INTERRUPTED:
         if isinstance(run.error, RunInterruptedError) and run.error.cause == PROCESS_RESTART_REASON:
+            restarted = True
             outcome = "stopped before it was complete because vBot restarted"
         else:
             outcome = "was interrupted"
@@ -96,9 +98,9 @@ async def _turn_outcome(
         return None
     ended_silent = bool(progression) and _is_silent_answer(progression[-1])
     # A successor admitted by Auto-Resume owns the unfinished follow-up.
-    # A stop during Compaction after a final answer also leaves it complete.
+    # Stop or a crash during Compaction after a final answer leaves it complete.
     if answers_only or (
-        run.status == RunStatus.CANCELLED
+        (run.status == RunStatus.CANCELLED or restarted)
         and (ended_silent or (progression and _is_complete_answer(progression[-1])))
     ):
         outcome = "completed"
