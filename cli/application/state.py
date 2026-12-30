@@ -412,7 +412,7 @@ def discover(root: Path | None = None) -> Installation | None:
 
 
 def ensure_not_removing(root: Path) -> None:
-    if contained(root, "removal-pending.json").exists():
+    if exists_strict(contained(root, "removal-pending.json"), follow_symlinks=False):
         raise ApplicationError(
             "Application removal is pending. Finish the uninstaller, or after an interrupted "
             "removal inspect the installation and run vbot application removal-reset"

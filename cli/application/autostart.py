@@ -25,6 +25,7 @@ from typing import Any
 
 from cli.application.state import ApplicationError, Installation, ensure_not_removing
 from core.utils.atomic import atomic_write_text
+from core.utils.file_status import exists_strict
 from core.utils.logging import CONSOLE_LOGGING_ENV_VAR
 from core.utils.processes import subprocess_creation_flags
 from core.utils.server_control import SHUTDOWN_FAILED_EXIT_CODE, STARTUP_FAILED_EXIT_CODE
@@ -454,7 +455,7 @@ def _unit_enabled(run: Runner) -> bool:
 
 def _unit_autostart(install: Installation, action: str, run: Runner, units: Path) -> dict[str, Any]:
     path = units / UNIT_NAME
-    exists = path.exists()
+    exists = exists_strict(path, follow_symlinks=False)
     owned = owned_unit(install, unit_dir=units) is not None
     if exists and not owned:
         raise ApplicationError(
