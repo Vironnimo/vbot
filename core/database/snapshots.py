@@ -52,7 +52,7 @@ from core.database._snapshot_manifest import (
     _SNAPSHOT_ID_PATTERN,
     _write_manifest,
     capture_order,
-    next_capture_sequence,
+    read_capture_counter,
 )
 from core.database._snapshot_manifest import (
     MANIFEST_VERSION as MANIFEST_VERSION,
@@ -580,16 +580,27 @@ def create_data_snapshot(
         if missing is not None:
             _record_snapshot_health(data_dir, "degraded", reason=missing)
             return None
-        latest = _latest_capture_locked(data_dir, list_raw_update_checkpoints(data_dir))
+        counter = read_capture_counter(data_dir)
+        # A fresh operator capture can outnumber a damaged pending checkpoint.
+        # Reuse and update settlement still require the complete inventory.
+        pending = list_raw_update_checkpoints(
+            data_dir, skip_damaged=not (update_checkpoint or reuse_unchanged)
+        )
+        latest = _latest_capture_locked(data_dir, pending)
         source = read_offline_source(data_dir) if reuse_unchanged else None
         source_fingerprint = None
         if source is not None:
+            # A gap can be an interrupted attempt or a damaged newer record.
+            # Never adopt an older capture behind one that could reappear.
+            candidate = latest
+            if latest is not None and (latest.capture_sequence or 0) < counter.last:
+                candidate = None
             reused, source_fingerprint = _compare_offline_snapshot(
-                data_dir, latest, marker, source, known_specs, retain_as, cancelled
+                data_dir, candidate, marker, source, known_specs, retain_as, cancelled
             )
             if reused is not None:
                 return reused
-        capture_sequence = next_capture_sequence(latest)
+        capture_sequence = counter.reserve(latest)
         try:
             root.mkdir(parents=True, exist_ok=True)
             needed = sum(

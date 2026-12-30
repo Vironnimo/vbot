@@ -88,7 +88,32 @@ def test_pending_checkpoints_keep_capture_order_through_reverse_publication(
     ]
 
 
-@pytest.mark.parametrize("obstacle", ["manifest", "raw", "exhausted"])
+@pytest.mark.parametrize("raw", [False, True], ids=["published", "pending"])
+def test_repaired_capture_cannot_displace_a_newer_manual_snapshot(
+    data_dir: Path, raw: bool
+) -> None:
+    _closed_database(data_dir)
+    pending = None
+    if raw:
+        pending = capture_update_checkpoint(data_dir, operation_id="upd_pending")
+        assert pending is not None and pending.raw
+        directory = checkpoint_module.raw_update_checkpoint_path(data_dir, pending.snapshot_id)
+        metadata = directory / checkpoint_module.RAW_CHECKPOINT_MANIFEST_NAME
+    else:
+        previous = create_data_snapshot(data_dir, reason="previous")
+        assert previous is not None
+        metadata = previous / "manifest.json"
+    original = metadata.read_bytes()
+    metadata.write_bytes(b"{")
+    manual = create_data_snapshot(data_dir, reason="manual")
+    assert manual is not None and manifest_payload(manual)["capture_sequence"] == 2
+    metadata.write_bytes(original)
+    if pending is not None:
+        finalize_update_snapshot(data_dir, pending)
+    assert list_data_snapshots(data_dir)[0] == manual
+
+
+@pytest.mark.parametrize("obstacle", ["manifest", "raw", "counter", "exhausted"])
 def test_a_capture_cannot_guess_or_wrap_its_sequence(
     data_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -107,6 +132,8 @@ def test_a_capture_cannot_guess_or_wrap_its_sequence(
             checkpoint_module.raw_update_checkpoint_path(data_dir, pending.snapshot_id)
             / "checkpoint.json"
         )
+    elif obstacle == "counter":
+        (snapshot_root(data_dir) / "capture-sequence.json").write_bytes(b"{")
     else:
         rewrite_manifest(previous, lambda payload: payload.update(capture_sequence=2**63 - 1))
 
@@ -116,6 +143,8 @@ def test_a_capture_cannot_guess_or_wrap_its_sequence(
     monkeypatch.undo()
     assert list_data_snapshots(data_dir) == [previous]
     if obstacle != "exhausted":
+        if obstacle == "counter":
+            (snapshot_root(data_dir) / "capture-sequence.json").unlink()
         retry = create_data_snapshot(data_dir, reason="retry")
         assert retry is not None
         assert manifest_payload(retry)["capture_sequence"] == (3 if obstacle == "raw" else 2)

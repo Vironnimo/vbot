@@ -439,7 +439,7 @@ async def test_a_capture_an_event_loop_write_disturbed_is_retried_a_bounded_numb
             "note_count": disturbed_attempts
         }
         assert sorted(path.name for path in snapshot_root(data_dir).iterdir()) == sorted(
-            [published.name, SNAPSHOT_HEALTH_FILE_NAME]
+            [published.name, SNAPSHOT_HEALTH_FILE_NAME, "capture-sequence.json"]
         )
     else:
         assert published is None
@@ -694,6 +694,7 @@ def test_snapshot_ordering_and_retention_use_manifest_time_only_for_unnumbered_c
 
     assert list_data_snapshots(data_dir) == [newer, older]
     assert _status_snapshot_ids(data_dir) == [newer.name, older.name]
+    (snapshot_root(data_dir) / "capture-sequence.json").unlink()
     monkeypatch.setattr(snapshots_module, "SNAPSHOT_KEEP_COUNT", 2)
     past = "2000-01-01T00:00:00.000000Z"
     monkeypatch.setattr(snapshots_module, "utc_now_timestamp", lambda: past)

@@ -25,8 +25,8 @@ from core.database._snapshot_manifest import (
     _SNAPSHOT_ID_PATTERN,
     _is_count,
     member_file_name,
-    next_capture_sequence,
     parse_capture_sequence,
+    read_capture_counter,
     snapshot_root,
 )
 from core.database._snapshot_retention import retain_snapshot_for_publication_locked
@@ -232,13 +232,21 @@ def raw_update_checkpoint_ids(data_dir: Path) -> set[str]:
         raise DatabaseUnavailableError("the update checkpoint inventory cannot be read") from exc
 
 
-def list_raw_update_checkpoints(data_dir: Path) -> list[RawUpdateCheckpoint]:
+def list_raw_update_checkpoints(
+    data_dir: Path, *, skip_damaged: bool = False
+) -> list[RawUpdateCheckpoint]:
     """Read the published raw records under the caller's data-store operation lock."""
-    return [
-        checkpoint
-        for snapshot_id in sorted(raw_update_checkpoint_ids(data_dir))
-        if (checkpoint := read_raw_update_checkpoint(data_dir, snapshot_id)) is not None
-    ]
+    pending = []
+    for snapshot_id in sorted(raw_update_checkpoint_ids(data_dir)):
+        try:
+            checkpoint = read_raw_update_checkpoint(data_dir, snapshot_id)
+        except DatabaseCorruptError:
+            if not skip_damaged:
+                raise
+            continue
+        if checkpoint is not None:
+            pending.append(checkpoint)
+    return pending
 
 
 def _write_raw_checkpoint_metadata(directory: Path, checkpoint: RawUpdateCheckpoint) -> None:
@@ -340,7 +348,8 @@ def capture_raw_update_checkpoint(
     needed = sum(status.size for status in source.state.values() if status is not None)
     if not _raw_and_final_fit(data_dir, root, needed):
         return None
-    capture_sequence = next_capture_sequence(_latest_capture_locked(data_dir, pending))
+    counter = read_capture_counter(data_dir)
+    capture_sequence = counter.reserve(_latest_capture_locked(data_dir, pending))
     marker_hash = sha256_file(marker_path(data_dir))
     snapshot_id = _new_snapshot_id()
     final = raw_update_checkpoint_path(data_dir, snapshot_id)

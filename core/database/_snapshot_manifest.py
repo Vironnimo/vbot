@@ -15,7 +15,7 @@ from core.database._documents import (
     documents_payload,
     parse_documents,
 )
-from core.database._files import directories_present, fsync_file
+from core.database._files import directories_present, fsync_dir, fsync_file
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseUnavailableError,
@@ -26,6 +26,8 @@ from core.database.marker import (
 from core.database.spec import (
     validate_database_name,
 )
+from core.utils.atomic import atomic_write_text, read_replaced_text
+from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import is_safe_id
 from core.utils.timestamps import (
     parse_canonical_timestamp,
@@ -41,6 +43,7 @@ SNAPSHOT_MANIFEST_NAME = "manifest.json"
 MANIFEST_VERSION = 1
 
 _MAX_CAPTURE_SEQUENCE = 2**63 - 1
+_COUNTER_NAME = "capture-sequence.json"
 
 _SNAPSHOT_ID_PATTERN = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 
@@ -140,12 +143,63 @@ def parse_capture_sequence(payload: Mapping[str, Any]) -> int | None:
     return value
 
 
-def next_capture_sequence(latest: SnapshotManifest | RawUpdateCheckpoint | None) -> int:
-    if latest is None or latest.capture_sequence is None:
-        return 1
-    if latest.capture_sequence == _MAX_CAPTURE_SEQUENCE:
-        raise DatabaseUnavailableError("snapshot capture sequence exhausted")
-    return latest.capture_sequence + 1
+@dataclass(frozen=True)
+class CaptureCounter:
+    """One allocation under the operation lock, independent of restorable data."""
+
+    path: Path
+    last: int
+    record: Mapping[str, Any]
+
+    def reserve(self, latest: SnapshotManifest | RawUpdateCheckpoint | None) -> int:
+        # Observe both inventories when upgrading a store without a counter.
+        observed = latest.capture_sequence if latest is not None else None
+        previous = max(self.last, observed or 0)
+        if previous == _MAX_CAPTURE_SEQUENCE:
+            raise DatabaseUnavailableError("snapshot capture sequence exhausted")
+        sequence = previous + 1
+        payload = {**self.record, "format_version": 1, "capture_sequence": sequence}
+        try:
+            atomic_write_text(
+                self.path,
+                json.dumps(payload, indent=2) + "\n",
+                mode=0o600,
+                write_through=True,
+            )
+            # The atomic writer syncs snapshots/. Also persist its entry in
+            # the data directory before either capture can become visible.
+            fsync_dir(self.path.parent.parent)
+        except (OSError, ValueError, RecursionError) as exc:
+            raise DatabaseUnavailableError(
+                f"cannot save snapshot order in {SNAPSHOT_ROOT_NAME}/{_COUNTER_NAME}"
+            ) from exc
+        return sequence
+
+
+def read_capture_counter(data_dir: Path) -> CaptureCounter:
+    """A damaged counter cannot prove that a temporarily hidden capture is older."""
+    path = snapshot_root(data_dir) / _COUNTER_NAME
+    try:
+        directories_present(path.parent)
+        status = stat_or_none(path, follow_symlinks=False)
+        if status is None:
+            return CaptureCounter(path, 0, {})
+        if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+            raise ValueError("invalid counter file")
+        record = json.loads(read_replaced_text(path))
+        if (
+            not isinstance(record, dict)
+            or type(record.get("format_version")) is not int
+            or record["format_version"] != 1
+            or (sequence := parse_capture_sequence(record)) is None
+        ):
+            raise ValueError("invalid counter")
+        return CaptureCounter(path, sequence, record)
+    except (OSError, ValueError, RecursionError, DatabaseCorruptError) as exc:
+        raise DatabaseUnavailableError(
+            f"cannot establish snapshot order because {SNAPSHOT_ROOT_NAME}/{_COUNTER_NAME} "
+            "is invalid or unreadable"
+        ) from exc
 
 
 def snapshot_root(data_dir: Path) -> Path:
