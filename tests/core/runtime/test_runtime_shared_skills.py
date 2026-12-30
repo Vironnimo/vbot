@@ -40,6 +40,7 @@ from core.utils.config import Config
 from server.events import ServerEventBus
 from server.rpc import agent_methods, learning_methods, skill_methods
 from server.rpc.errors import RpcError
+from tests.core.automation.cron_test_support import fail_cron_sync
 from tests.core.runtime.runtime_test_support import (
     call_rpc,
     tool_context,
@@ -714,6 +715,7 @@ async def test_shared_skill_mutations_target_the_package_that_activation_resolve
         "own_shadow",
         "write_error",
         "owner_write_error",
+        "automation_sync_error",
         "disabled_target",
         "own_target",
         "shared_target",
@@ -841,11 +843,14 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
         before = {path: path.read_bytes() for path in protected_files}
         history_before = runtime.skill_authoring.history(home, "deploy-web")
 
-        result = await runtime.tools.dispatch(
-            context,
-            {"action": "delete", "name": "deploy-web", "absorbed_into": "deploy"},
-            ["skill_manage"],
-        )
+        with monkeypatch.context() as interrupted:
+            if selection == "automation_sync_error":
+                fail_cron_sync(interrupted, data_dir)
+            result = await runtime.tools.dispatch(
+                context,
+                {"action": "delete", "name": "deploy-web", "absorbed_into": "deploy"},
+                ["skill_manage"],
+            )
         if selection == "late_share":
             monkeypatch.setattr(skills, "merge_guard", guard)
 
@@ -879,8 +884,9 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
             assert loaded["data"]["status"] == "loaded"
             return
 
+        assert result["ok"] is True
+        assert ("durability_warning" in result["data"]) is (selection == "automation_sync_error")
         if selection in {"write_error", "owner_write_error"}:
-            assert result["ok"] is True
             assert "\nWarning:" in result["data"]["content"]
             failure_label = f"Agent '{runtime.agents.get(failing_agent).name}'"
             assert failure_label in result["data"]["content"].split("\nWarning:", 1)[1]

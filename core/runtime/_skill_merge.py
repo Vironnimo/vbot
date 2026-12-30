@@ -22,6 +22,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from core.automation import AutomationReferences
+from core.automation.cron import CronDurabilityError
 from core.skills import SkillPolicyError, SkillPolicyService, SkillReference
 from core.tools.tools import run_tool_worker
 from core.utils.logging import get_logger
@@ -96,6 +97,7 @@ async def follow_skill_merge(
         )
 
         failed: list[SkillReference] = []
+        unconfirmed: list[str] = []
 
         def prepare_and_delete() -> tuple[tuple[SkillReference, ...], tuple[str, ...], bool]:
             with services.mutation_guard():
@@ -120,6 +122,9 @@ async def follow_skill_merge(
         for reference, followed in zip(automations, triggers, strict=True):
             try:
                 await automation.rename_skill_triggers(owner_id, reference, name, target)
+            except CronDurabilityError:
+                # The trigger names the successor. Keep genuine refusals separate.
+                unconfirmed.append(reference.id)
             except Exception as error:
                 # Each automation owner refuses with its own error type.
                 _LOGGER.error(
@@ -144,6 +149,8 @@ async def follow_skill_merge(
             len(permitted),
             len(failed),
         )
+    if unconfirmed:
+        raise CronDurabilityError(*unconfirmed, result=tuple(failed))
     return tuple(failed)
 
 
