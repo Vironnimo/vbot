@@ -24,6 +24,7 @@ export function loadHistory(sessionState, messages, options = {}) {
     if (sessionState.notificationGeneration === sessionState.historyGeneration)
       resetSessionCompletionActivity(sessionState, options.generation);
     sessionState.workProjection = null;
+    sessionState.subAgentBackgroundCommands = [];
     sessionState.compactionSubmitting = false;
     sessionState.reflectionTasks = {};
     sessionState.reflectionDetails = {};
@@ -184,7 +185,10 @@ export function loadHistory(sessionState, messages, options = {}) {
     options,
   );
   // Complete in every response that carries it.
-  if (Array.isArray(options.subAgentBackgroundCommands)) {
+  if (
+    (changedGeneration || !options.preserveSubAgentCommands) &&
+    Array.isArray(options.subAgentBackgroundCommands)
+  ) {
     sessionState.subAgentBackgroundCommands =
       options.subAgentBackgroundCommands.flatMap(subAgentBackgroundCommand);
   }

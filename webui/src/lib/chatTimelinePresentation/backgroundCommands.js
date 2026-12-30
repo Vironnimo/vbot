@@ -109,7 +109,7 @@ export function laterCommandState(left, right) {
 
 // The background commands a Session's Sub-Agents (at every depth) still run,
 // by the id of the Session's own Sub-Agent above them, as `{ kind: 'command',
-// id, label }`: those its last History read listed (`{ subAgentId,
+// id, label }`: those its last History or chat.work read listed (`{ subAgentId,
 // sessionId, commandId, label }`, all running or leaving processes running
 // then) that no live state of their own Session (`commandStatuses`, by
 // Session id) shows ended since.
@@ -197,15 +197,41 @@ export const backgroundCommandRowState = (
     fullCommand,
     description: description.replace(/\s+/g, ' '),
     needsRaw,
+    callEnded: Boolean(callEnd),
+    ...commandOutcome(state),
+  };
+};
+
+// Without the Tool row chat.work supplies a short label, which can be a
+// description or a truncated command. Never offer it as a command to copy.
+export function commandWithoutTool(command, backgroundStatuses, liveStatuses) {
+  const state = laterCommandState(
+    liveStatuses?.[command.id] ?? command,
+    backgroundStatuses?.[command.id],
+  );
+  if (!state || (state.status !== 'running' && !state.stillRunning))
+    return null;
+  return {
+    commandId: command.id,
+    description: command.label,
+    command: '',
+    fullCommand: '',
+    needsRaw: false,
+    callEnded: false,
+    ...commandOutcome(state),
+  };
+}
+
+function commandOutcome(state) {
+  return {
     dotStatus: state.stillRunning
       ? 'running'
       : COMMAND_DOT_STATUSES[state.status],
     outcomeDotStatus: COMMAND_DOT_STATUSES[state.status],
     stillRunning: state.stillRunning,
     processes: state.stillRunning ? (state.processes ?? []) : [],
-    callEnded: Boolean(callEnd),
   };
-};
+}
 
 function commandPreview(command) {
   return (
@@ -286,7 +312,7 @@ export const backgroundCommandToolStatusLabel = (
     return '';
   }
   if (rowState.stillRunning) {
-    const data = parseJsonValue(tool.result)?.data;
+    const data = parseJsonValue(tool?.result)?.data;
     const status = executionStateTitle(rowState.outcomeDotStatus);
     const outcome =
       data?.status === 'exited' && Number.isFinite(data.exit_code)

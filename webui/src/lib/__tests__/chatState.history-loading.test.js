@@ -576,6 +576,20 @@ describe('History reads', () => {
     const { chatState, controller, listQueue } = setupController({
       operationOverrides: {
         loadChatHistory,
+        getSessionWork: async () => ({
+          background_work_running: true,
+          running: [
+            {
+              kind: 'command',
+              id: 'cmd_child',
+              session_id: 'child',
+              subagent_id: 'sub_child',
+              direct_subagent_id: 'sub_child',
+              label: 'Build',
+              status: 'running',
+            },
+          ],
+        }),
         loadReflectionRuns: vi.fn().mockReturnValue(reflections.promise),
       },
       isDisplayedSession: () => true,
@@ -619,6 +633,10 @@ describe('History reads', () => {
     const loading = controller.loadHistoryForSession('alpha', 'source');
     const changedPolicy = { ...policy, enabled: false };
     controller.applySessionCompactionPolicy('alpha', 'source', changedPolicy);
+    controller.syncSessionWork(source);
+    await vi.waitFor(() =>
+      expect(source.subAgentBackgroundCommands).toHaveLength(1),
+    );
     appendRunEvent(source, {
       type: 'model_step_usage',
       run_id: 'run-live',
@@ -634,6 +652,7 @@ describe('History reads', () => {
       messages: [{ id: 'next', role: 'assistant', content: 'Next' }],
       incremental: true,
       compaction_policy: policy,
+      subagent_background_commands: [],
       last_usage: { input_tokens: 12 },
       run_usage: { input_tokens: 12 },
       session_usage: { input_tokens: 12 },
@@ -642,6 +661,7 @@ describe('History reads', () => {
     });
     await loading;
     expect(source.compactionPolicy).toBe(changedPolicy);
+    expect(source.subAgentBackgroundCommands[0].commandId).toBe('cmd_child');
     expect(source.usage).toEqual({ input_tokens: 20 });
     expect(source.sessionUsage).toEqual({ input_tokens: 30 });
     expect(source.runUsage).toEqual({ input_tokens: 25 });
@@ -679,6 +699,7 @@ describe('History reads', () => {
     formerQueue.resolve({ items: [{ id: 'former', content: 'Stale' }] });
     await formerQueue.promise;
     expect(source.queue.map((item) => item.id)).toEqual(['current']);
+    expect(source.subAgentBackgroundCommands).toEqual([]);
     expect(source.usage).toBeNull();
     expect(source.sessionUsage).toEqual({ input_tokens: 0 });
     expect(source.runUsage).toBeNull();

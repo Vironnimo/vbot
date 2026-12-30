@@ -25,6 +25,7 @@ import {
 import {
   backgroundCommandRowState,
   backgroundCommandToolStatusLabel,
+  commandWithoutTool,
 } from './backgroundCommands.js';
 
 function isVisibleRunChild(child) {
@@ -213,9 +214,30 @@ export const backgroundTasks = (
   commandStatuses = {},
   subAgentCommands = {},
   subAgentTree = [],
+  sessionWork = null,
 ) => {
-  const tasks = [];
+  // The live Run and History can overlap. Keep the latest Tool per public
+  // id and use the same key when work arrives before its Tool.
+  const byId = new Map();
   let order = 0;
+  function addCommand(rowState, tool = null, runId = null) {
+    const id = `command:${rowState.commandId}`;
+    byId.set(id, {
+      id,
+      kind: 'command',
+      tool,
+      dotStatus: rowState.dotStatus,
+      label: rowState.description || rowState.command,
+      description: rowState.description,
+      command: rowState.command,
+      fullCommand: rowState.fullCommand,
+      runId,
+      commandId: rowState.commandId,
+      rowState,
+      target: null,
+      order: order++,
+    });
+  }
   for (const [itemIndex, item] of (timelineItems ?? []).entries()) {
     if (item?.type !== 'assistant_run') {
       continue;
@@ -232,11 +254,12 @@ export const backgroundTasks = (
           (subAgentId && subAgentCommands?.[subAgentId]) || [];
         const workRunning =
           runDotStatus !== 'running' && runningCommands.length > 0;
-        tasks.push({
+        const id = subAgentId
+          ? `subagent:${subAgentId}`
+          : `${item.id ?? itemIndex}:${child.id ?? child.toolCallId ?? childIndex}`;
+        byId.set(id, {
           subAgentId,
-          id: subAgentId
-            ? `subagent:${subAgentId}`
-            : `${item.id ?? itemIndex}:${child.id ?? child.toolCallId ?? childIndex}`,
+          id,
           kind: 'subagent',
           tool: child,
           dotStatus: workRunning ? 'running' : runDotStatus,
@@ -261,39 +284,29 @@ export const backgroundTasks = (
         backgroundCommandStatuses,
         commandStatuses,
       );
-      if (!commandRowState) {
-        continue;
-      }
-      tasks.push({
-        id: `command:${commandRowState.commandId}`,
-        kind: 'command',
-        tool: child,
-        dotStatus: commandRowState.dotStatus,
-        label: commandRowState.description || commandRowState.command,
-        description: commandRowState.description,
-        command: commandRowState.command,
-        fullCommand: commandRowState.fullCommand,
-        runId: item.runId,
-        commandId: commandRowState.commandId,
-        rowState: commandRowState,
-        target: null,
-        order,
-      });
-      order += 1;
+      if (commandRowState) addCommand(commandRowState, child, item.runId);
     }
   }
 
-  // A retained live Run can overlap its persisted History until reconciliation
-  // confirms the full Run. Both describe the same Sub-Agent or background
-  // command; the panel must show it once, otherwise its keyed rows cannot mount
-  // when opened. Prefer the latest occurrence, keeping its current Tool
-  // projection and order.
-  const byId = new Map(tasks.map((task) => [task.id, task]));
+  // A program can start work outside the loaded window of Run children.
+  // The Session work snapshot also feeds the closed panel's indicator.
+  for (const command of sessionWork?.commands ?? []) {
+    if (byId.has(`command:${command.id}`)) continue;
+    const row = commandWithoutTool(
+      command,
+      backgroundCommandStatuses,
+      commandStatuses,
+    );
+    if (row) addCommand(row);
+  }
   // The durable tree supplies every direct child, including those whose
   // spawn call is outside both History windows. A known child follows its
   // current Session, including later Runs; new live calls appear before the
   // tree refreshes. The original Tool remains available as provenance only.
-  for (const entry of subAgentTree ?? []) {
+  const tree = sessionWork?.subAgents?.length
+    ? [...sessionWork.subAgents, ...(subAgentTree ?? [])]
+    : (subAgentTree ?? []);
+  for (const entry of tree) {
     if (entry?.parent_id || !entry?.id || !entry.agent_id || !entry.session_id)
       continue;
     const id = `subagent:${entry.id}`;

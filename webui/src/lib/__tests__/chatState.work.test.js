@@ -33,6 +33,44 @@ describe('Session work projection', () => {
     expect(session.workProjection.background_work_running).toBe(true);
   });
 
+  it('retires a withdrawn send without resetting newer child work', async () => {
+    vi.useFakeTimers();
+    const running = ['one', 'two'].map((id) => ({
+      kind: 'subagent',
+      id,
+      agent_id: 'worker',
+      session_id: id,
+      status: 'queued',
+      generation_id: `g-${id}`,
+      item_id: `send-${id}`,
+    }));
+    const next = deferred();
+    const getSessionWork = vi
+      .fn()
+      .mockResolvedValueOnce({ background_work_running: true, running })
+      .mockReturnValueOnce(next.promise);
+    const setup = setupController({ operationOverrides: { getSessionWork } });
+    controller = setup.controller;
+    const session = ensureSessionState(setup.chatState, 'alpha', 'root');
+    controller.syncSessionWork(session);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setup.chatState.subAgentStatuses['workQueue:one']).toBe('send-one');
+    controller.syncSessionWork(session);
+    await vi.advanceTimersByTimeAsync(100);
+    controller.applySubAgentStatusUpdates({
+      'session:worker::two': 'running',
+      'sessionRun:worker::two': 'successor',
+    });
+    next.resolve({ background_work_running: false, running: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(setup.chatState.subAgentStatuses).toMatchObject({
+      'session:worker::one': 'idle',
+      'workQueue:one': '',
+      'session:worker::two': 'running',
+      'sessionRun:worker::two': 'successor',
+    });
+  });
+
   it('starts the new Session read immediately and ignores departed or destroyed reads', async () => {
     vi.useFakeTimers();
     const old = deferred();
