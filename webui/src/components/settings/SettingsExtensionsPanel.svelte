@@ -106,13 +106,10 @@
     toggleDetails(extension);
   }
 
-  let panelBusy = $derived(
-    loading ||
-      reloading ||
-      actionName.length > 0 ||
-      savingConfigNames.length > 0 ||
-      savingSecret.length > 0,
+  let rowBusy = $derived(
+    loading || reloading || actionName.length > 0 || savingSecret.length > 0,
   );
+  let panelBusy = $derived(rowBusy || savingConfigNames.length > 0);
   const autosaveContext = useAutosaveContext();
   const extensionConfigAutosave = createAutosaveParticipant({
     cancelPending: clearAllAutoSaveTimers,
@@ -148,40 +145,20 @@
     autoSaveTimers.clear();
   }
 
-  // Whether the extension's declared non-secret settings differ from what is
-  // persisted — the dirty test that gates autosave. Extensions without a
-  // schema expose no configuration surface.
-  function extensionConfigDirty(extension) {
-    if (!hasSettingsSchema(extension)) {
-      return false;
-    }
-    const built = buildSchemaConfigFromForm(
-      extension.settingsSchema,
-      formStates[extension.name] ?? {},
-    );
-    if (!built.ok) {
-      return false;
-    }
-    return !configsMatch(built.config, extension.config);
-  }
-
-  function configsMatch(left, right) {
-    return (
-      JSON.stringify(left ?? {}) ===
-      JSON.stringify(right && typeof right === 'object' ? right : {})
-    );
-  }
-
+  // Compare both forms in the same schema order and wire format. A saved
+  // "2.50" becomes 2.5, and a default toggle can be absent from the config.
   function extensionDraftHasChanges(extension) {
     if (!hasSettingsSchema(extension)) {
       return false;
     }
-    return (
-      JSON.stringify(formStates[extension.name] ?? {}) !==
-      JSON.stringify(
-        buildSchemaFormState(extension.settingsSchema, extension.config),
-      )
+    const { settingsSchema, name, config } = extension;
+    const draft = buildSchemaConfigFromForm(settingsSchema, formStates[name]);
+    if (!draft.ok) return true;
+    const saved = buildSchemaConfigFromForm(
+      settingsSchema,
+      buildSchemaFormState(settingsSchema, config),
     );
+    return JSON.stringify(draft.config) !== JSON.stringify(saved.config);
   }
 
   function extensionAutosaveSnapshot() {
@@ -191,11 +168,14 @@
     }));
   }
 
-  // Debounce a non-secret-config autosave for one extension after an edit. A
-  // clean or invalid form never schedules a save; a fresh edit resets the timer.
+  // A return to the old value during a write is a new edit. The participant
+  // checks it against the acknowledged baseline after the write settles.
   function scheduleExtensionAutoSave(extension) {
     clearAutoSaveTimer(extension.name);
-    if (!extensionConfigDirty(extension)) {
+    if (
+      !savingConfigNames.includes(extension.name) &&
+      !extensionDraftHasChanges(extension)
+    ) {
       return;
     }
     const timer = scheduleAutosave(() => {
@@ -240,7 +220,8 @@
   // replaces every configuration form: pending edits save first, or the
   // shared prompt discards them. They also apply to the reloaded Extensions.
   function afterPendingEdits(action) {
-    if (panelBusy) {
+    // A running configuration save joins the transition like a queued one.
+    if (rowBusy) {
       return false;
     }
     return autosaveContext.requestTransition(action);
@@ -375,7 +356,6 @@
     }
 
     let invalid = false;
-    let hasPersistentChanges = false;
     const nextFormFieldErrors = { ...formFieldErrors };
     const nextConfigs = new SvelteMap();
 
@@ -391,15 +371,11 @@
       }
       delete nextFormFieldErrors[extension.name];
       nextConfigs.set(extension.name, built.config);
-      hasPersistentChanges ||= !configsMatch(built.config, extension.config);
     }
 
     formFieldErrors = nextFormFieldErrors;
     if (invalid) {
       return false;
-    }
-    if (!hasPersistentChanges) {
-      return true;
     }
 
     savingConfigNames = [...nextConfigs.keys()];
@@ -552,11 +528,6 @@
        details. -->
   <div class="s-group s-ext-list">
     {#each extensions as extension, index (extension.rowKey)}
-      {@const rowBusy =
-        loading ||
-        reloading ||
-        actionName.length > 0 ||
-        savingSecret.length > 0}
       {@const isOverridden = extension.status === 'overridden'}
       {@const capabilityParts = extensionCapabilityParts(
         extension.capabilities,
@@ -797,7 +768,9 @@
                       {:else}
                         <TextField
                           id={formField.controlId}
-                          type={field.type === 'number' ? 'number' : 'text'}
+                          inputmode={field.type === 'number'
+                            ? 'decimal'
+                            : undefined}
                           value={formStates[extension.name]?.[field.key] ?? ''}
                           disabled={rowBusy}
                           invalid={formField.invalid}

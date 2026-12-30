@@ -380,12 +380,12 @@ export function buildSchemaConfigFromForm(schema, formState) {
 }
 
 function parseSchemaNumber(text) {
-  // Integer text (no dot) parses to an int; anything else to a float. In JS
-  // both are ``number``; JSON then serializes ``8123`` vs ``80.5`` faithfully.
-  if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(text)) {
+  // String(number) can render saved values in scientific notation.
+  const normalized = text.replace(',', '.');
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(normalized)) {
     return null;
   }
-  const value = Number(text);
+  const value = Number(normalized);
   return Number.isFinite(value) ? value : null;
 }
 
