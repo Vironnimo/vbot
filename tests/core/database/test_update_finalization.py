@@ -46,6 +46,7 @@ from tests.core.database.database_test_support import (
     add_note,
     notes_spec,
     raw_execute,
+    rewrite_manifest,
     write_document,
 )
 
@@ -122,9 +123,22 @@ def test_finalization_compacts_captured_data_while_live_data_stays_available(
     assert verified.members["notes"].facts == {"note_count": 1}
     assert (output / "documents" / "settings.json").read_text(encoding="utf-8") == _SETTINGS
     assert not raw.exists()
-    assert finalize_update_snapshot(data_dir, captured, specs=(spec,)) == rollback
+
+
+def test_rollback_after_raw_retirement_requires_the_full_original_capture(data_dir: Path) -> None:
+    with closing(open_database(notes_spec(data_dir, name="ext.sample.data"))) as extension:
+        add_note(extension, "also captured")
+    captured = _capture(data_dir)
+    output = snapshot_root(data_dir) / captured.snapshot_id
+    rollback = finalize_update_snapshot(data_dir, captured)
+    assert finalize_update_snapshot(data_dir, captured) == rollback
     with pytest.raises(DatabaseCorruptError):
-        finalize_update_snapshot(data_dir, replace(captured, member_hashes={}), specs=(spec,))
+        finalize_update_snapshot(data_dir, replace(captured, member_hashes={}))
+    # The saved raw digest alone cannot show that the compact inventory still
+    # covers every captured database. Rollback would retire an omitted member.
+    rewrite_manifest(output, lambda record: record["members"].pop("ext.sample.data"))
+    with pytest.raises(DatabaseCorruptError):
+        finalize_update_snapshot(data_dir, captured)
 
 
 @pytest.mark.parametrize("damaged_member", ["database", "documents", "missing", "schema"])

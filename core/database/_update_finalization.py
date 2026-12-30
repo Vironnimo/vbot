@@ -366,7 +366,11 @@ def finalize_update_snapshot(
                     raise DatabaseUnavailableError("the pre-update checkpoint is unavailable")
                 manifest = read_verified_manifest(data_dir, destination, specs=known_specs)
                 if manifest is None or (
-                    expected is not None and manifest.update_checkpoint_sha256 != expected
+                    expected_raw_hashes is not None
+                    and (
+                        manifest.update_checkpoint_sha256 != expected
+                        or manifest.members.keys() != expected_raw_hashes.keys()
+                    )
                 ):
                     raise DatabaseCorruptError("the published update snapshot does not match")
                 return manifest
