@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import errno
+import os
 import stat
+import sys
 from collections.abc import Iterable, Iterator
 from functools import lru_cache
 from pathlib import Path
@@ -54,6 +56,19 @@ def _blob_chunks(source: Path, size: int) -> Iterator[bytes]:
             raise OSError("Attachment blob changed size during Session delivery")
 
 
+def _comparison_revision(path: Path, status: os.stat_result) -> tuple[int, ...]:
+    """Detect in-place restores that preserve the file size and modification time."""
+    if sys.platform == "win32":
+        # Windows path stat can report creation time as ctime. As for downloads,
+        # get the change time from the handle before consulting the cache.
+        with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+        if file_revision(opened)[:4] != file_revision(status)[:4]:
+            raise OSError("Attachment changed during Session delivery")
+        status = opened
+    return file_revision(status)
+
+
 @lru_cache(maxsize=2048)
 def _same_contents(
     source: Path,
@@ -89,7 +104,11 @@ def publish(data_dir: Path, generation_id: str, record: AttachmentRecord) -> Pat
         if is_link_status(status) or not stat.S_ISREG(status.st_mode):
             raise OSError("Session attachment path is not a regular file")
         if status.st_size == record.size_bytes and _same_contents(
-            source, target, record.size_bytes, file_revision(original), file_revision(status)
+            source,
+            target,
+            record.size_bytes,
+            _comparison_revision(source, original),
+            _comparison_revision(target, status),
         ):
             return target
 

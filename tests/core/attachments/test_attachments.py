@@ -762,8 +762,10 @@ def test_session_attachment_delivery_refreshes_same_size_changes(
     copy = deliver()
     assert deliver().read_bytes() == b"original"
     edited = blob if changed == "original" else copy
+    status = edited.stat()
     edited.write_bytes(b"modified")
-    os.utime(edited, (1_700_000_000, 1_700_000_000))
+    # In-place restores can preserve the modification time as well as the size.
+    os.utime(edited, ns=(status.st_atime_ns, status.st_mtime_ns))
 
     assert deliver() == copy
     expected = b"modified" if changed == "original" else b"original"
