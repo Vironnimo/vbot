@@ -224,7 +224,6 @@ def test_default_desktop_and_another_profile_share_one_mixer(
     from desktop.speech._ducking_ownership import DuckingOwnership
 
     other_joined = threading.Event()
-    other_still_recording = threading.Event()
     handed_over = threading.Event()
     writes: list[float] = []
 
@@ -237,13 +236,6 @@ def test_default_desktop_and_another_profile_share_one_mixer(
             elif other_joined.is_set():
                 handed_over.set()
             return acquired
-
-        @override
-        def has_interest(self) -> bool:
-            interested = super().has_interest()
-            if interested:
-                other_still_recording.set()
-            return interested
 
     monkeypatch.setattr(audio_ducking, "DuckingOwnership", ObservedOwnership)
     monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
@@ -273,8 +265,10 @@ def test_default_desktop_and_another_profile_share_one_mixer(
         assert other_joined.wait(1)
         first()
         resume.set()
-        assert other_still_recording.wait(1)
+        # The first owner must finish its ramp for the other recording before
+        # handing over. The second profile's own level would give 0.4.
         wait_until(lambda: _approx(backend, "music#1", 0.2))
+        assert not handed_over.is_set()
         installed.close()
         assert handed_over.wait(1)
         second()
