@@ -810,6 +810,14 @@ def test_restore_holds_the_operation_lock_until_every_file_and_the_guard_are_set
 def test_purging_retired_files_rewrites_the_backups_and_deletes_their_contents(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The first capture can stop after storing bytes but before creating
+    # the manifest directory. Cleanup must also find those orphaned copies.
+    content = "KEY=plaintext\n"
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    _write(config_backup_root(data_dir), f"objects/{digest[:2]}/{digest}", content)
+    assert purge_config_backup_files(data_dir, (".env",)).complete
+    assert not _objects(data_dir)
+
     # Backups an older vBot took, when plaintext credentials were configuration files.
     with monkeypatch.context() as older:
         older.setattr(
@@ -867,9 +875,10 @@ def test_backup_object_collection_never_follows_directory_links(
     operator_file = bucket / "operator-file.txt"
     operator_file.write_text("must survive", encoding="utf-8")
     link_directory(link, target)
-    (root / "backups").mkdir(parents=True, exist_ok=True)
-
-    assert not purge_config_backup_files(data_dir, (".env", "oauth/*.json")).complete
+    for with_manifests in (False, True):
+        if with_manifests:
+            (root / "backups").mkdir(parents=True, exist_ok=True)
+        assert not purge_config_backup_files(data_dir, (".env", "oauth/*.json")).complete
 
     assert operator_file.read_text(encoding="utf-8") == "must survive"
 

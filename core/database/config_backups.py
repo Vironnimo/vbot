@@ -862,9 +862,13 @@ def _purge_locked(data_dir: Path, patterns: tuple[str, ...]) -> ConfigBackupPurg
     directory = root / _BACKUPS_DIRECTORY
     current = _patterns()
     try:
-        if not directories_present(root, directory):
-            return ConfigBackupPurge()
-        names = sorted(entry.name for entry in os.scandir(directory))
+        # The first backup can leave plaintext objects behind before it even
+        # creates the manifest directory. An absent directory has no references.
+        names = (
+            sorted(entry.name for entry in os.scandir(directory))
+            if directories_present(root, directory)
+            else []
+        )
     except NotADirectoryError:
         return ConfigBackupPurge(complete=False)
     except OSError as exc:
