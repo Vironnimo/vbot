@@ -274,9 +274,12 @@ class _ReplyState:
             rows = connection.execute(
                 "SELECT reply_id, platform_target, thread_id, reply_to_message_id, agent_id, "
                 "session_id, run_id, binding_id, owner, created_at, retry_keyboard_json, "
-                "retry_at, recovery_notice, recovery_bot_id, origin_generation_id, "
+                "retry_at, recovery_notice, COALESCE(recovery_bot_id, "
+                "(SELECT b.bot_id FROM channel_run_buttons b WHERE p.run_id IS NULL "
+                "AND b.channel_id = p.channel_id AND b.binding_id = p.binding_id)), "
+                "origin_generation_id, "
                 "origin_agent_identity, recovery_token_env_var "
-                "FROM channel_pending_replies "
+                "FROM channel_pending_replies p "
                 f"WHERE {where} ORDER BY created_at, reply_id",
                 args,
             ).fetchall()
