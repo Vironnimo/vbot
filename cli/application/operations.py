@@ -264,7 +264,8 @@ def request_update(
     handoff_ticket = _claimed_handoff(install, handoff_token)
     with exclusive(install.root, "dispatch", timeout=5):
         ensure_not_removing(install.root)
-        pending = [item for item in operations(install) if not item.terminal]
+        history = operations(install)
+        pending = [item for item in history if not item.terminal]
         if pending:
             operation = pending[0]
             if (
@@ -304,6 +305,7 @@ def request_update(
                 package = install.version(point.previous_version)
             operation = create_operation(
                 install,
+                latest=history[0] if history else None,
                 package=str(package.expanduser().resolve()) if package else None,
                 local_package=package is not None,
                 restart=restart,
@@ -714,14 +716,14 @@ class OperationObserver:
                 record = cached[1]
                 if isinstance(record, ApplicationError):
                     failure = record
-                elif latest is None or record.created_at > latest.created_at:
+                elif latest is None or record.order_key > latest.order_key:
                     latest, latest_entry = record, entry
             self._records = records
             if failure is not None:
                 raise failure
             if latest is None or latest_entry is None:
                 return None
-            # An operation keeps its creation timestamp. Only the winner can
+            # An operation keeps its dispatch order. Only the winner can
             # affect the displayed result without changing the directory listing.
             cached = self._record(latest_entry, latest.id, records[latest.id], verify_identity=True)
             records[latest.id] = cached
