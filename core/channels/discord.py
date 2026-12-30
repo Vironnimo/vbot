@@ -34,6 +34,7 @@ from core.channels.engine import ChannelConversationEngine
 from core.chat.content_blocks import ContentBlock, TextBlock
 from core.extensions import InteractionButton
 from core.utils.logging import get_logger
+from core.utils.retry import retry_async
 
 _LOGGER = get_logger("channels.discord")
 
@@ -702,12 +703,26 @@ class DiscordChannelAdapter(ChannelAdapter):
 
         # Discord reports the size in the attachment metadata, so an oversized file is
         # refused before read() ever pulls it into memory; store() re-checks as a backstop.
-        reported_size = getattr(attachment, "size", None)
-        attachment_store.ensure_within_limit(
-            reported_size if isinstance(reported_size, int) else None
-        )
+        size = getattr(attachment, "size", None)
+        if size is not None and (type(size) is not int or size < 0):
+            raise ChannelError("Discord returned an invalid attachment size")
+        attachment_store.ensure_within_limit(size)
 
-        payload = await attachment.read()
+        async def download() -> bytes:
+            try:
+                payload: bytes = await attachment.read()
+            except Exception as error:
+                classified = self._delivery.classify_error(error)
+                raise ChannelError(
+                    f"Discord attachment download failed ({_error_label(error)})",
+                    retryable=classified.retryable,
+                    retry_after=classified.retry_after,
+                ) from None
+            if size is not None and len(payload) < size:
+                raise ChannelError("Discord attachment download incomplete", retryable=True)
+            return payload
+
+        payload = await retry_async(download)
         return await store_inbound_attachment(
             attachment_store,
             filename.strip(),

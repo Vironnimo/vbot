@@ -406,6 +406,34 @@ async def test_inbound_attachments_become_canonical_blocks(tmp_path: Path) -> No
     await h.adapter.stop()
 
 
+@pytest.mark.parametrize("recovers", [True, False])
+async def test_incomplete_attachment_is_retried_before_storage(
+    tmp_path: Path, recovers: bool
+) -> None:
+    channel = FakeChannel(100, guild=None, recipient_id=50)
+    store = AttachmentStore(tmp_path)
+    h = make_adapter(tmp_path, target=channel, attachment_store=store)
+    data = b"\x89PNG\r\n\x1a\nDATA"
+    file = FakeAttachment(300, "image.png", data)
+    message = make_message(channel, message_id=200, author_id=50, content=None, attachments=[file])
+    try:
+        if recovers:
+            file.read.side_effect = [TimeoutError(), data[:-1], data]
+            (block,) = await h.adapter.build_media_blocks(message)
+            assert isinstance(block, MediaBlock)
+            assert Path(store.get(block.attachment_id).file_path).read_bytes() == data
+            assert file.read.await_count == 3
+        else:
+            file.read.return_value = data[:-1]
+            with pytest.raises(ChannelError) as failure:
+                await h.adapter.build_media_blocks(message)
+            assert failure.value.retryable
+            assert file.read.await_count == MAX_RETRIES + 1
+            assert not list((tmp_path / "artifacts" / "attachments").glob("*"))
+    finally:
+        await h.adapter.stop()
+
+
 async def test_oversized_inbound_attachment_rejected_before_download(tmp_path: Path) -> None:
     channel = FakeChannel(100, guild=None, recipient_id=50)
     h = make_adapter(
