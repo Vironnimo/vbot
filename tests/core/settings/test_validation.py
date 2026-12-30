@@ -206,6 +206,25 @@ def test_doctor_discovery_reports_unreadable_paths_and_keeps_healthy_documents(
     )
 
 
+def test_doctor_reports_dangling_links_to_extension_roots_and_manifests(tmp_path: Path) -> None:
+    root = tmp_path / "extensions"
+    package = tmp_path / "extra" / "example"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    manifest = package / "extension.json"
+    try:
+        root.symlink_to("missing", target_is_directory=True)
+        manifest.symlink_to("missing.json")
+    except OSError as exc:
+        pytest.skip(f"Cannot create symlinks: {exc}")
+    (tmp_path / "settings.json").write_text(
+        json.dumps({"format_version": 1, "extension_directories": [str(package.parent)]})
+    )
+
+    failures = {report.file_path for report in validate_data_dir_config(tmp_path) if not report.ok}
+    assert failures == {root, manifest}
+
+
 @pytest.mark.parametrize("target", ["cron/jobs.json", "agents/broken/agent.json", "settings.json"])
 def test_doctor_reports_a_directory_in_place_of_a_document(tmp_path: Path, target: str) -> None:
     path = tmp_path / target
