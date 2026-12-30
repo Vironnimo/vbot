@@ -1326,12 +1326,33 @@ def test_manager_lists_inspects_and_evaluates_each_same_name_package(
             assert entry["editable_scope"] == scope
             inspection = runtime.inspect_skill(entry["id"])
             assert inspection["id"] == entry["id"]
+            assert "canonical_id" not in inspection
             assert f"description: {label}" in inspection["content"]
             assert (
                 inspection["content_revision"]
                 == hashlib.sha256(inspection["content"].encode()).hexdigest()
             )
         assert runtime.skills_for(None, "main").availability_for("duplicate").state == "available"
+
+        # An old bookmark can still read its document. Only uniquely matched
+        # global entries can redirect the manager to a current inventory row.
+        for root, label, _ in packages:
+            folder = root.resolve().as_posix()
+            owner = label if label in {"main", "two"} else ""
+            old_id = hashlib.sha256(
+                f"{folder}\0{folder}/duplicate/SKILL.md\0{owner}".encode()
+            ).hexdigest()
+            current_id = entries[label]["id"]
+            if owner:
+                assert current_id == old_id
+                continue
+            assert current_id != old_id
+            old = runtime.inspect_skill(old_id)
+            assert old["id"] == old_id
+            assert f"description: {label}" in old["content"]
+            assert old.get("canonical_id") == (None if label == "project" else current_id)
+            with pytest.raises(ValueError):
+                runtime.set_skill_package_disabled(old_id, disabled=True)
 
         # Turning each package off outranks every other state but keeps the
         # details; ids are stable across inventory passes.
@@ -1634,12 +1655,43 @@ def test_manager_projects_each_projects_skill_pool(runtime: Runtime, tmp_path: P
     }
     runtime.projects.update("a-project", sources=[])
     assert runtime.inspect_skill(previous_id)["content"] == document.read_text(encoding="utf-8")
+    with pytest.raises(ValueError):
+        runtime.set_skill_package_disabled(previous_id, disabled=True)
 
     # A configured folder may overlap a Project source. Its Skill Policy
     # disable must not leave a Project grant for the bundled fallback.
     runtime.storage.save_settings(
         {**runtime.storage.load_settings(), "skill_directories": [str(external), str(project_root)]}
     )
+
+    def folder_id() -> str:
+        return next(
+            str(row["id"])
+            for row in runtime.skill_inventory()["skills"]
+            if row["source_kind"] == "folder" and row["name"] == "project-playbook"
+        )
+
+    configured_id = folder_id()
+    assert configured_id not in {previous_id, package_ids["project-playbook"]}
+    overlap = runtime.inspect_skill(previous_id)
+    assert overlap["content"] == document.read_text(encoding="utf-8")
+    assert "canonical_id" not in overlap
+    with pytest.raises(ValueError):
+        runtime.set_skill_package_disabled(previous_id, disabled=True)
+
+    # Policy keys follow the configured spelling even if the same root resolves.
+    settings = runtime.storage.load_settings()
+    runtime.storage.save_settings(
+        {**settings, "skill_directories": [str(external), f" {project_root} "]}
+    )
+    assert folder_id() != configured_id
+    with pytest.raises(ValueError):
+        runtime.set_skill_package_disabled(configured_id, disabled=True)
+    runtime.storage.save_settings({**settings, "skill_directories": [str(external)]})
+    with pytest.raises(ValueError):
+        runtime.set_skill_package_disabled(configured_id, disabled=False)
+    assert runtime.inspect_skill(package_ids["project-playbook"])["content"] == overlap["content"]
+    runtime.storage.save_settings(settings)
     package = SkillPackageRef("folder", shadowed, str(project_root))
     runtime.skill_policy.set_package_disabled(package, disabled=True)
     runtime.reload_skills()

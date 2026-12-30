@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 
 type _PackageIds = dict[tuple[SkillPackageRef, str | None], str]
+type _PackageMatch = tuple[_ManagerSource, SkillMetadata | SkillDiagnostic, str | None]
 
 
 class SkillInventory:
@@ -196,44 +197,48 @@ class SkillInventory:
             unique_sources.setdefault(key, source)
         return list(unique_sources.values())
 
-    def _inventoried_package(
-        self, entry_id: str, *, loadable_only: bool = False
-    ) -> tuple[_ManagerSource, SkillMetadata | SkillDiagnostic]:
-        """Find one inventoried package with its original scan directory.
-
-        Raises ``ValueError`` when no current package has that inventory id.
-        """
+    def _inventoried_package(self, entry_id: str, *, for_switch: bool) -> _PackageMatch:
+        """Match a current id or inspect an old document id without granting a switch."""
         environment = self._owner._skill_environment(self._owner._storage.load_environment())
         scan = SkillScan()
         projects = self.available_projects(scan)
         available = {project.project_id for project in projects}
         for project in self._owner._projects.list():
             if project.project_id not in available and any(
-                row["id"] in (entry_id, _project_entry_id(entry_id, project.project_id))
+                row["id"] == entry_id
+                or (not for_switch and row["id"] == _project_entry_id(entry_id, project.project_id))
                 for row in self._last_seen(project) or []
             ):
                 assert project.ssh_directory is not None
                 with ssh_work_scope(project.ssh_directory):
                     projects.append(self._owner._projects.refresh_sources(project.project_id))
-        previous_matches: list[tuple[_ManagerSource, SkillMetadata | SkillDiagnostic]] = []
+        previous_matches: list[_PackageMatch] = []
         global_roots = self._owner._global_roots(self._owner._storage.load_settings())
         for source in self._manager_sources(global_roots, projects, resolve=scan.path_key):
-            previous_id = (
-                _project_entry_id(entry_id, source.project_id) if source.project_id else None
-            )
             candidates, diagnostics = source.packages(scan, environment)
             packages: list[SkillMetadata | SkillDiagnostic] = [skill for skill, _ in candidates]
-            if not loadable_only:
+            if not for_switch:
                 packages.extend(diagnostics)
             for skill in packages:
-                current_id = source.entry_id(skill, scan.path_key)
+                physical_id = source.physical_id(skill, scan.path_key)
+                current_id = source.entry_id(physical_id)
                 if current_id == entry_id:
-                    return source, skill
-                if current_id == previous_id:
-                    previous_matches.append((source, skill))
+                    return source, skill, None
+                if not for_switch and physical_id == entry_id:
+                    # Old global and Project rows shared the same physical id.
+                    # Only a unique global row can repair a global bookmark.
+                    previous_matches.append((source, skill, None if source.project else current_id))
+        if for_switch:
+            raise ValueError(
+                "This Skill inventory ID is missing or out of date. "
+                "Run 'vbot skill inventory' and use the current ID for the intended source."
+            )
         if len(previous_matches) == 1:
             return previous_matches[0]
         if previous_matches:
+            for source, skill, _ in previous_matches:
+                if source.project is None:
+                    return source, skill, None
             raise ValueError(
                 "This Skill inventory id matches several Projects. "
                 "Select a Project entry from the current inventory."
@@ -241,14 +246,14 @@ class SkillInventory:
         raise ValueError("Skill is no longer present in the inventory")
 
     @contextmanager
-    def _package_for_edit(
-        self, entry_id: str, expected_incarnation: str | None, *, loadable_only: bool = False
-    ) -> Iterator[tuple[_ManagerSource, SkillMetadata | SkillDiagnostic]]:
-        package = self._inventoried_package(entry_id, loadable_only=loadable_only)
+    def _selected_package(
+        self, entry_id: str, expected_incarnation: str | None, *, for_switch: bool
+    ) -> Iterator[_PackageMatch]:
+        package = self._inventoried_package(entry_id, for_switch=for_switch)
         if expected_incarnation is None:
             yield package
             return
-        source, _ = package
+        source, _, _ = package
         if source.owner_id is None:
             raise ValueError("An Agent incarnation requires a private Skill package.")
         with self._owner._agents.incarnation_guard(source.owner_id, expected_incarnation):
@@ -258,10 +263,15 @@ class SkillInventory:
         self, entry_id: str, *, expected_incarnation: str | None = None
     ) -> dict[str, Any]:
         """Read exactly one currently inventoried package without activating it."""
-        with self._package_for_edit(entry_id, expected_incarnation) as (_, skill):
+        with self._selected_package(entry_id, expected_incarnation, for_switch=False) as (
+            _,
+            skill,
+            canonical_id,
+        ):
             content = skill.path.read_text(encoding="utf-8")
             return {
                 "id": entry_id,
+                **({"canonical_id": canonical_id} if canonical_id is not None else {}),
                 "content": content,
                 "content_revision": _document_revision(content),
             }
@@ -280,9 +290,10 @@ class SkillInventory:
         change. Raises ``ValueError`` for an unknown or unloadable package, and
         ``SkillPolicyError`` or ``ProjectError`` when the change cannot be saved.
         """
-        with self._package_for_edit(entry_id, expected_incarnation, loadable_only=True) as (
+        with self._selected_package(entry_id, expected_incarnation, for_switch=True) as (
             source,
             skill,
+            _,
         ):
             name = skill.name
             ref = source.package_ref(name)
@@ -420,7 +431,7 @@ class SkillInventory:
             shared_receivers = policy.shared.get(private, {}).get(skill.name) if private else None
             shared_receivers = shared_receivers or frozenset()
             unconfirmed = policy.unconfirmed.get(private, {}).get(skill.name) if private else None
-            entry_id = source.entry_id(skill, scan.path_key)
+            entry_id = source.entry_id(source.physical_id(skill, scan.path_key))
             # Activations and history follow the scanned package directory, even
             # if resolving its document leads into a different package or home.
             package = skill.package_ref
@@ -741,11 +752,14 @@ class _ManagerSource:
             (skill, registry.warnings_for(skill.name)) for skill in registry.list_all()
         ], registry.invalid_diagnostics()
 
-    def entry_id(
-        self, skill: SkillMetadata | SkillDiagnostic, resolve: Callable[[Path], Path]
-    ) -> str:
-        package_id = self.physical_id(skill, resolve)
-        return _project_entry_id(package_id, self.project_id) if self.project_id else package_id
+    def entry_id(self, physical_id: str) -> str:
+        """Bind each global row to the same source that owns its policy switch."""
+        if self.project_id is not None:
+            return _project_entry_id(physical_id, self.project_id)
+        if self.owner_id is not None:
+            return physical_id
+        identity = f"global\0{self.kind}\0{self.location or ''}\0{physical_id}"
+        return hashlib.sha256(identity.encode()).hexdigest()
 
     def physical_id(
         self, skill: SkillMetadata | SkillDiagnostic, resolve: Callable[[Path], Path]
