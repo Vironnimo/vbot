@@ -388,7 +388,7 @@ def test_real_runtime_serves_a_fresh_data_directory_and_stops_with_the_app(
         _ = runtime.storage
 
 
-@pytest.mark.parametrize("close", ["stop", "aclose", "aclose_fails"])
+@pytest.mark.parametrize("close", ["stop", "aclose", "aclose_fails", "device_timeout"])
 def test_stub_runtime_lifespan_wires_state_and_closes_services(tmp_path: Path, close: str) -> None:
     preload = Mock()
     speech = SimpleNamespace(preload_configured=preload)
@@ -413,7 +413,9 @@ def test_stub_runtime_lifespan_wires_state_and_closes_services(tmp_path: Path, c
         )
     )
     app = create_app(runtime=runtime, on_ready=on_ready, on_stopped=on_stopped)
-    engine = _AsyncCloseDeviceFlowEngine()
+    engine = SimpleNamespace(
+        aclose=AsyncMock(side_effect=TimeoutError if close == "device_timeout" else None)
+    )
 
     with TestClient(app):
         # The ready hook receives the Runtime once, after startup finished.
@@ -429,14 +431,15 @@ def test_stub_runtime_lifespan_wires_state_and_closes_services(tmp_path: Path, c
         assert runtime.bootstrap_activated is True
         app.state.device_flow_engine = engine
 
-    assert engine.aclose_called is True
+    engine.aclose.assert_awaited_once_with()
+    assert app.state.device_flow_engine is None
     assert runtime._extension_notification_publisher is None
     assert runtime._extension_change_publisher is None
     assert runtime._new_tools_publisher is None
     # The stopped hook runs once, after the Runtime closed, and learns whether it
     # closed cleanly. The Runtime logged a failed step, so leaving the lifespan
     # raises nothing that uvicorn would log again.
-    assert closed_when_stopped == [(True, close != "aclose_fails")]
+    assert closed_when_stopped == [(True, close in {"stop", "aclose"})]
     # A runtime with async close is closed that way instead of stopped.
     assert runtime.stopped is not async_close
     assert getattr(runtime, "aclose_called", False) is async_close
@@ -729,11 +732,3 @@ class _AsyncCloseRuntime(ServerStubRuntime):
         self.aclose_called = True
         if self._fails:
             raise RuntimeError("shutdown step failed")
-
-
-class _AsyncCloseDeviceFlowEngine:
-    def __init__(self) -> None:
-        self.aclose_called = False
-
-    async def aclose(self) -> None:
-        self.aclose_called = True

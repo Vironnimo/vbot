@@ -15,7 +15,7 @@ On Windows the server process listens for session end itself, including when lau
 
 Once `await Runtime.start_async()` succeeds, lifespan cleanup also runs after a later startup failure and closes only services whose initialization was reached. Cleanup failures are logged and mark the stop unclean while remaining cleanup steps and Runtime shutdown still run; they do not replace the original startup error. Runtime startup recovery handles failures and cancellation during `start_async()` (`tests/server/test_app.py`).
 
-Even a partial app start releases the event subscriptions it installed. Runtime-bound publishers, the server port and Extension Services remain bound through Runtime shutdown, then detach before `on_stopped`. A cancelled child operation counts as a failed cleanup step. Cancellation of the lifespan or cleanup task propagates after the remaining app owners, Runtime shutdown and `on_stopped` callback finish.
+Even a partial app start releases the event subscriptions it installed. Runtime-bound publishers, the server port and Extension Services remain bound through Runtime shutdown, then detach before `on_stopped`. A cancelled child operation or a timeout closing Live calls, the log viewer or the OAuth device flow engine counts as a failed cleanup step. The app discards the closed engine so the next lifespan can start a fresh sign-in. Cancellation of the lifespan or cleanup task propagates after the remaining app owners, Runtime shutdown and `on_stopped` callback finish.
 
 ## `create_app` hooks
 
