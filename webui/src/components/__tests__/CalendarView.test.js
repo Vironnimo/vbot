@@ -1178,6 +1178,30 @@ describe('CalendarView', () => {
       );
     });
 
+    it('waits for a complete Automation list before reporting an event has no Agent jobs', async () => {
+      const jobs = Promise.withResolvers();
+      serveWindow(weeklyStandup(), [eventJob()]);
+      rpcMock.mockReturnValueOnce(jobs.promise);
+      mountedComponent = await mountCalendarView();
+      document.querySelector('.calendar-cell .calendar-entry').click();
+      flushSync();
+      expect(document.querySelector('.calendar-jobs-empty')).toBeNull();
+
+      jobs.resolve({ jobs: [], catalog_incomplete: true });
+      await waitForCondition(() =>
+        document.querySelector('.calendar-jobs .banner--warn'),
+      );
+      expect(document.querySelector('.calendar-jobs-empty')).toBeNull();
+      button(
+        t('common.retry'),
+        document.querySelector('.calendar-jobs'),
+      ).click();
+      await waitForCondition(() =>
+        document.querySelector('[data-testid="calendar-job-cron-1"]'),
+      );
+      expect(document.querySelector('.calendar-jobs .banner')).toBeNull();
+    });
+
     it.each(['appointment', 'reminder'])(
       'creates a %s with reminder delivery in one request',
       async (kind) => {

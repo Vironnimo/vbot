@@ -72,6 +72,8 @@
     jobs = [],
     // Why the jobs could not be read, or ''.
     jobsError = '',
+    jobsComplete = true,
+    onRetry,
     timeZone = 'UTC',
     serverUnavailable = false,
     // Bumped when the Agents change, such as a new name.
@@ -452,9 +454,17 @@
     <h3 id="calendar-jobs-heading">{t('calendar.jobs.heading')}</h3>
     <InfoHint text={t('calendar.jobs.help')} />
   </div>
-  {#if jobsError}
-    <Banner variant="error">{t('calendar.jobs.loadError')} {jobsError}</Banner>
-  {:else if shownJobs.length === 0}
+  {#if jobsError || jobsComplete === false}
+    <Banner variant={jobsError ? 'error' : 'warn'} role="status">
+      <span
+        >{jobsError
+          ? t('calendar.jobs.loadError')
+          : t('calendar.jobs.incomplete')}
+        {jobsError}</span
+      >
+      <Button variant="tertiary" onClick={onRetry}>{t('common.retry')}</Button>
+    </Banner>
+  {:else if jobsComplete && shownJobs.length === 0}
     <p class="calendar-jobs-empty">{t('calendar.jobs.empty')}</p>
   {/if}
   {#if shownJobs.length > 0}

@@ -74,8 +74,7 @@ export default Object.freeze({
   'cron.dashboard.fireCountCapped': '{count}+×',
   'cron.dashboard.firesThatDayCapped': 'At least {count} Runs planned that day',
   'cron.dashboard.plannedMore': 'Runs again within this hour',
-  'cron.dashboard.upcomingIncomplete':
-    'Some Automations run too often to list every date.',
+  'cron.dashboard.upcomingIncomplete': 'Some planned Runs may be missing.',
   'cron.dashboard.filter.label': 'Show Runs',
   'cron.dashboard.filter.all': 'All',
   'cron.dashboard.filter.failed': 'Failed',
@@ -193,6 +192,8 @@ export default Object.freeze({
   'calendar.deleteScope': 'What to delete',
   'calendar.deleteJob': 'Its Agent job is deleted with it.',
   'calendar.deleteJobs': 'Its {count} Agent jobs are deleted with it.',
+  'calendar.deleteUnknownJobs':
+    'Deleting this event stops all its Agent jobs, including any missing from the list.',
   'calendar.form.createTitle': 'New calendar entry',
   'calendar.form.editTitle': 'Edit event',
   'calendar.form.title': 'Title',
@@ -271,6 +272,8 @@ export default Object.freeze({
   'calendar.jobs.deleteBody': 'It no longer runs for this event.',
   'calendar.jobs.empty': 'No Agent jobs yet.',
   'calendar.jobs.loadError': 'Agent jobs could not be loaded.',
+  'calendar.jobs.incomplete':
+    'Some Agent jobs may be missing. Check Automation storage on the server.',
   'calendar.jobs.unavailableAgent': '{agent} (unavailable)',
   'calendar.jobs.targetsPartial':
     'Some Project Agent targets could not be loaded.',
@@ -468,6 +471,8 @@ export default Object.freeze({
   'cron.noAgents': 'Create an Agent before adding Automations.',
   'cron.loading': 'Loading Automations…',
   'cron.emptyTitle': 'No automations yet',
+  'cron.list.incomplete':
+    'Some Automations could not be loaded. Check Automation storage on the server.',
   'cron.list.finished': 'Finished ({count})',
   'cron.list.ariaLabel': 'Automations',
   'cron.time.today': 'Today {time}',

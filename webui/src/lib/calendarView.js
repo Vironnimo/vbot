@@ -369,6 +369,8 @@ export function createCalendarViewState() {
     // returns them; `jobsError` says why they could not be read.
     jobs: [],
     jobsError: '',
+    // Unknown until the first catalog arrives, independent of the Run preview.
+    jobsComplete: null,
     systemTimeZone: 'UTC',
     timeZoneResolved: false,
     showCronLayer: false,
@@ -459,9 +461,12 @@ export function createCalendarController({ state }) {
         (job) => job.schedule_type === 'event',
       );
       state.jobsError = '';
+      state.jobsComplete = result?.catalog_incomplete !== true;
     } catch (error) {
-      if (request === jobsRequest)
+      if (request === jobsRequest) {
         state.jobsError = error?.message ?? String(error);
+        state.jobsComplete = false;
+      }
     } finally {
       if (request === jobsRequest) jobsRequest = null;
     }
@@ -514,6 +519,7 @@ export function createCalendarController({ state }) {
   return {
     show,
     load,
+    loadJobs,
     toggleJobs,
     renameAgent,
     jobChanged,

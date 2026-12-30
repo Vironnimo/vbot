@@ -117,6 +117,7 @@
       ? {
           agents: remembered.agents,
           jobs: remembered.jobs,
+          jobsIncomplete: remembered.jobsIncomplete,
           systemTimezone: remembered.systemTimezone,
         }
       : {}),
@@ -162,6 +163,7 @@
     memory.write({
       agents: viewState.agents,
       jobs: viewState.jobs,
+      jobsIncomplete: viewState.jobsIncomplete,
       systemTimezone: viewState.systemTimezone,
       channels,
     });
@@ -180,6 +182,16 @@
   let jobs = $derived(
     visibleCronJobs(viewState.jobs, viewState.systemTimezone),
   );
+  // A partial catalog cannot prove that a linked Automation was deleted.
+  let unresolvedPlace = $derived.by(() => {
+    if (!viewState.jobsIncomplete) return false;
+    const target = readAutomationPlace(navigation.place);
+    return Boolean(
+      target &&
+      target !== NEW_JOB_PLACE &&
+      !jobs.some((job) => job.id === target),
+    );
+  });
   let currentJobs = $derived(jobs.filter((job) => !isTerminalJob(job)));
   let finishedJobs = $derived(jobs.filter(isTerminalJob));
   const finishedPreference = 'vbot.automations.finishedExpanded';
@@ -241,6 +253,7 @@
   $effect(() => {
     const place = navigation.place;
     if (!placeReady) return;
+    const unresolved = unresolvedPlace;
     untrack(() => {
       const target = readAutomationPlace(place);
       if (target === NEW_JOB_PLACE && hasAgents) {
@@ -264,7 +277,7 @@
       } else {
         editor.isCreating = false;
         editor.selectedJobId = '';
-        if (place.length) navigation.replace([]);
+        if (place.length && !unresolved) navigation.replace([]);
       }
     });
   });
@@ -272,7 +285,13 @@
   $effect(() => {
     const listed = jobs;
     const selected = editor.selectedJobId;
-    if (!placeReady || editor.isCreating || !selected || editor.submittingForm)
+    if (
+      !placeReady ||
+      unresolvedPlace ||
+      editor.isCreating ||
+      !selected ||
+      editor.submittingForm
+    )
       return;
     if (!listed.some((job) => job.id === selected)) navigation.replace([]);
   });
@@ -585,6 +604,17 @@
           </p>
         {/if}
 
+        {#if viewState.jobsIncomplete && !viewState.jobsError && !serverUnavailable}
+          <Banner variant="warn" role="status">
+            <span>{t('cron.list.incomplete')}</span>
+            <Button
+              variant="tertiary"
+              onClick={() => loadJobs({ external: true })}
+            >
+              {t('common.retry')}
+            </Button>
+          </Banner>
+        {/if}
         {#if isLoading && !placeReady && !serverUnavailable}
           <p class="cron-list-state loading-delayed" role="status">
             {t('cron.loading')}
@@ -598,7 +628,7 @@
               {t('common.retry')}
             </Button>
           </div>
-        {:else if jobs.length === 0}
+        {:else if jobs.length === 0 && !viewState.jobsIncomplete}
           <EmptyState density="compact" description={t('cron.emptyTitle')} />
         {:else}
           {#if currentJobs.length}
@@ -646,10 +676,11 @@
       </div>
     </SecondaryPane>
 
-    {#if !editor.showDetailForm && !serverUnavailable && jobsLoaded && !viewState.jobsError}
+    {#if !editor.showDetailForm && !serverUnavailable && jobsLoaded && !viewState.jobsError && (!viewState.jobsIncomplete || jobs.length)}
       <div class="cron-detail-pane">
         <CronDashboard
           {jobs}
+          jobsIncomplete={viewState.jobsIncomplete}
           timezone={viewState.systemTimezone}
           {scheduleActivity}
           onSelect={editor.selectJob}

@@ -2447,14 +2447,40 @@ describe('CronView', () => {
     expect(inputById('cron-job-prompt').value).toBe('Unsaved draft');
   });
 
-  it('shows a contextual retry state when cron.list fails', async () => {
-    listCronJobsMock.mockRejectedValue(new Error('server unavailable'));
-    mountView();
+  it('keeps a linked Automation through failed and incomplete reads until Retry recovers it', async () => {
+    const navigation = createStandaloneNavigation(['job-missing', 'settings']);
+    listCronJobsMock
+      .mockRejectedValueOnce(new Error('server unavailable'))
+      .mockResolvedValueOnce({ jobs: [], catalog_incomplete: true })
+      .mockResolvedValueOnce({ jobs: [cronJob()], catalog_incomplete: true })
+      .mockResolvedValueOnce({
+        jobs: [cronJob(), cronJob({ id: 'job-missing' })],
+      });
+    mountView({ navigation });
 
     await waitForCondition(() => document.querySelector('.cron-load-error'));
 
     expect(document.body.textContent).toContain('server unavailable');
     expect(document.querySelector('.cron-list-scroll .empty-state')).toBeNull();
+
+    buttonByText(t('common.retry')).click();
+    const warning = () =>
+      document.querySelector('.cron-list-scroll .banner--warn');
+    await waitForCondition(warning);
+    expect(document.querySelector('.cron-list-scroll .empty-state')).toBeNull();
+    expect(document.querySelector('.cron-dashboard')).toBeNull();
+
+    buttonByText(t('common.retry')).click();
+    await waitForCondition(() =>
+      document.querySelector('[data-testid="cron-item-job-default"]'),
+    );
+    expect(warning()).toBeTruthy();
+    expect(navigation.place).toEqual(['job-missing', 'settings']);
+    buttonByText(t('common.retry')).click();
+    await waitForCondition(() =>
+      document.querySelector('[data-testid="cron-toggle-job-missing"]'),
+    );
+    expect(warning()).toBeNull();
   });
 
   it('defers transport failures to the global outage notice while offline', async () => {
