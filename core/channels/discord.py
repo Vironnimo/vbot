@@ -179,13 +179,7 @@ class DiscordChannelAdapter(ChannelAdapter):
         normalized_target = str(target_id)
         conversation = self._known_conversations.get(normalized_target)
         if conversation is None:
-            client = self._require_client()
-            target = client.get_channel(target_id)
-            if target is None:
-                raise ChannelConfigError(
-                    "Discord platform_target is not cached; send to it before recording "
-                    "outbound context"
-                )
+            target = await self._lookup_channel(target_id, cache_only=True)
             conversation = self._conversation_facts_for_target(target)
             self._remember_conversation(conversation)
         else:
@@ -232,7 +226,10 @@ class DiscordChannelAdapter(ChannelAdapter):
         target = await self._resolve_target(platform_target)
         if getattr(target, "guild", None) is None:
             return False
-        message = await target.fetch_message(int(message_id))
+        target_message = _parse_platform_target(message_id)
+        message = await target.fetch_message(target_message)
+        if not _matches_message(message, str(target_message), str(target.id)):
+            return False
         await message.delete()
         return True
 
@@ -619,10 +616,15 @@ class DiscordChannelAdapter(ChannelAdapter):
 
     # -- Outbound helpers -------------------------------------------------------------
 
-    async def _lookup_channel(self, target_id: int) -> Any:
+    async def _lookup_channel(self, target_id: int, *, cache_only: bool = False) -> Any:
         client = self._require_client()
         target = client.get_channel(target_id)
         if target is None:
+            if cache_only:
+                raise ChannelConfigError(
+                    "Discord platform_target is not cached; send to it before recording "
+                    "outbound context"
+                )
             try:
                 target = await client.fetch_channel(target_id)
             except Exception as error:
@@ -634,6 +636,8 @@ class DiscordChannelAdapter(ChannelAdapter):
                     f"Discord target lookup failed ({_error_label(error)})",
                     user_message=f"Cannot resolve the Discord platform_target: {error}",
                 ) from None
+        if _snowflake_string(getattr(target, "id", None)) != str(target_id):
+            raise ChannelError("Discord target does not have a valid channel id", retryable=True)
         return target
 
     async def _resolve_target(self, platform_target: str) -> Any:
@@ -816,17 +820,20 @@ def _local_reply(message: Any) -> Any:
     return reference
 
 
+def _matches_message(original: Any, message_id: str | None, chat_id: str | None) -> bool:
+    channel = getattr(original, "channel", None)
+    return (
+        chat_id is not None
+        and message_id is not None
+        and _snowflake_string(getattr(original, "id", None)) == message_id
+        and _snowflake_string(getattr(channel, "id", None)) == chat_id
+    )
+
+
 def _matching_reply(original: Any, reference: Any, chat_id: str | None) -> Any:
     """Only the referenced post in this chat can supply a quote or address the bot."""
     message_id = _snowflake_string(getattr(reference, "message_id", None))
-    channel = getattr(original, "channel", None)
-    if (
-        chat_id is None
-        or message_id is None
-        or _snowflake_string(getattr(original, "id", None)) != message_id
-        or _snowflake_string(getattr(channel, "id", None)) != chat_id
-        or _message_author_id(original) is None
-    ):
+    if not _matches_message(original, message_id, chat_id) or _message_author_id(original) is None:
         return None
     return original
 
