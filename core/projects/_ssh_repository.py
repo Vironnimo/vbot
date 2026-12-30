@@ -250,6 +250,7 @@ class SshProjectSources:
                             temporary,
                             ssh_host=directory.host,
                             windows_target=directory.platform == "windows",
+                            folder_aliases=reader.folder_aliases,
                             rule_sources_changed=rule_sources_changed,
                         )
                         self._versions[version] = snapshot
@@ -277,6 +278,7 @@ class _RepositoryReader:
         self.stage = stage
         self.digest = hashlib.sha256(repr(directory).encode())
         self.entries: dict[str, str] = {}
+        self.folder_aliases: dict[str, str] = {}
         self.fingerprints: dict[str, bytes] = {}
         self.missing: set[str] = set()
         self.size = 0
@@ -354,6 +356,14 @@ class _RepositoryReader:
         self.digest.update(name.encode() + b"\0")
         if stat.S_ISDIR(attributes.mode):
             self.digest.update(b"D")
+            # Materialization replaces links with directories. Preserve the
+            # remote identity for deduplication, even when the bytes match a
+            # previously independent folder in a cached snapshot.
+            key = name.casefold() if self.directory.platform == "windows" else name
+            target = posixpath.relpath(normalized, root)
+            if target != key:
+                self.folder_aliases[key] = target
+                self.digest.update(b"\0" + target.encode() + b"\0")
             self.fingerprints[name] = b"D"
             if tree:
                 if local is not None:

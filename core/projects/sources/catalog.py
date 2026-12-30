@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from core.projects._source_cache import SnapshotPath
 from core.projects.paths import expand_local_path
 from core.projects.sources._reading import SourceError, is_dir_strict, is_file_strict
 from core.projects.sources.profile import AgentProfile, SourceSelection
@@ -176,21 +177,24 @@ def detect_sources(
             and (definition := source_definition(selection.id)) is not None
         ),
     ]
-    skill_folders = [path for item in definitions if item.kind == "skills" for path in item.paths]
+    skill_folders = [
+        (item.id, path) for item in definitions if item.kind == "skills" for path in item.paths
+    ]
     active_ids = {item.id for item in selections or () if item.enabled}
-    active_folders = [path for _, path in _selected_skill_folders(selections or [])]
+    active_duplicates = _duplicate_skill_folders(root, _selected_skill_folders(selections or []))
+    catalog_duplicates = _duplicate_skill_folders(root, skill_folders)
     detected: list[DetectedSource] = []
     for definition in definitions:
         paths: list[str] = []
         skill_paths: list[str] = []
-        peers = active_folders if definition.id in active_ids else skill_folders
+        duplicates = active_duplicates if definition.id in active_ids else catalog_duplicates
         try:
             if definition.kind == "agents" and definition.has_linked_parent(root):
                 raise SourceError("Linked source directories are not scanned.")
             for relative in definition.paths:
                 path = root / relative
                 if definition.kind == "skills":
-                    linked = _links_to_other(root, relative, peers)
+                    linked = (definition.id, relative) in duplicates
                     if linked and definition.ecosystem != "folder":
                         continue
                     if is_dir_strict(path):
@@ -274,12 +278,8 @@ def skill_roots(root: Path, selections: list[SourceSelection]) -> list[Path]:
 def skill_source_roots(root: Path, selections: list[SourceSelection]) -> list[tuple[str, Path]]:
     """Keep the owning Source id through link filtering and repository moves."""
     selected = _selected_skill_folders(selections)
-    folders = [path for _, path in selected]
-    return [
-        (source, root / path)
-        for source, path in selected
-        if not _links_to_other(root, path, folders)
-    ]
+    duplicates = _duplicate_skill_folders(root, selected)
+    return [(source, root / path) for source, path in selected if (source, path) not in duplicates]
 
 
 def _selected_skill_folders(selections: list[SourceSelection]) -> list[tuple[str, str]]:
@@ -293,34 +293,43 @@ def _selected_skill_folders(selections: list[SourceSelection]) -> list[tuple[str
     ]
 
 
-def _links_to_other(root: Path, relative: str, folders: list[str]) -> bool:
-    """Whether a folder is a link to another Skill folder, so both name one set.
+def _duplicate_skill_folders(root: Path, folders: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Prefer the direct path to a Skill folder, then the first Source in order.
 
-    Repositories often link one tool's Skill folder to the shared one
-    (``.claude/skills`` -> ``.agents/skills``); the real folder supplies them once.
-    When all Sources of that folder are links, the first one supplies them.
+    A link in a parent directory or a re-point to a formerly external folder
+    can also make two Sources name the same packages. The inventory offers one
+    switch for each, so the loader must never reintroduce them through an alias.
     """
-    path = root / relative
-    try:
-        if not is_link_status(path.lstat()):
-            return False
-        target = path.resolve()
-    except OSError:
-        return False
-    position = folders.index(relative)
-    for index, other in enumerate(folders):
-        if other == relative:
-            continue
-        other_path = root / other
+    winners: dict[Path | str, tuple[tuple[str, str], bool]] = {}
+    duplicates: set[tuple[str, str]] = set()
+    for entry in folders:
         try:
-            if other_path.resolve() == target and (
-                index < position or not is_link_status(other_path.lstat())
-            ):
-                return True
-        except OSError:
+            target, direct = _skill_folder_identity(root, entry[1])
+        except OSError, ValueError:
             # An unavailable candidate cannot establish that it supplies these Skills.
             continue
-    return False
+        if target in winners:
+            previous, was_direct = winners[target]
+            if was_direct or not direct:
+                duplicates.add(entry)
+                continue
+            duplicates.add(previous)
+        winners[target] = entry, direct
+    return duplicates
+
+
+def _skill_folder_identity(
+    root: Path, relative: str, *, strict: bool = True
+) -> tuple[Path | str, bool]:
+    if isinstance(root, SnapshotPath) and root.snapshot is not None:
+        name = PurePosixPath(relative).as_posix()
+        if root.snapshot.windows_target:
+            name = name.casefold()
+        target = root.snapshot.folder_aliases.get(name, name)
+        return target, target == name
+    path = root / relative
+    resolved = path.resolve(strict=strict)
+    return resolved, resolved == path.absolute()
 
 
 def normalize_sources(value: Any) -> list[SourceSelection]:
@@ -386,7 +395,7 @@ def adopt_folder_sources(
         added.append(stored)
         result.append(replace(selection, id=f"{FOLDER_SOURCE_PREFIX}{stored}"))
     claimed = {
-        (root / path).resolve()
+        _skill_folder_identity(root, path, strict=False)[0]
         for item in [
             *SOURCE_DEFINITIONS,
             *(source_definition(selection.id) for selection in selections if selection.id in known),
@@ -395,7 +404,7 @@ def adopt_folder_sources(
         for path in item.paths
     }
     for path in added:
-        target = (root / path).resolve()
+        target, _ = _skill_folder_identity(root, path)
         if target in claimed:
             raise ValueError(f"Skill folder {path} is already a Source of this Project.")
         claimed.add(target)

@@ -17,7 +17,7 @@ from core.computers.ssh import SshDirectory
 from core.projects import _ssh_repository
 from core.projects._ssh_repository import SshProjectSources
 from core.projects.projects import SshProjectAccessError
-from core.projects.sources import SourceSelection
+from core.projects.sources import SourceSelection, adopt_folder_sources
 from core.projects.sources.codex import CodexAdapter
 from core.projects.sources.opencode import OpenCodeAdapter
 from core.projects.store import ProjectStore
@@ -169,6 +169,42 @@ def test_bounded_snapshot_refuses_ambiguous_or_excessive_inputs(
     with pytest.raises(OSError, match="limit|collide"):
         cache.root(directory, [], [])
     assert cache.cached(directory, [], []) is None
+
+
+def test_remote_skill_sources_follow_folder_identity_across_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = SshDirectory("host", "/repo")
+    files = Files()
+    for folder in (".claude/skills", ".agents/skills"):
+        files.files[f"{folder}/x/SKILL.md"] = b"same"
+    monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(files))
+    store = ProjectStore(tmp_path)
+    try:
+        original = store.create("p", "P", "/repo", ssh_directory=directory)
+        assert [source for source, _ in original.skill_sources] == [
+            "claude.skills",
+            "shared.skills",
+        ]
+        # A directory link replaces an identical copy. The staged bytes alone
+        # must not resurrect the previous pair of independent Sources.
+        files.links[".claude/skills"] = ".agents/skills"
+        linked = store.refresh_sources("p")
+        assert [source for source, _ in linked.skill_sources] == ["shared.skills"]
+        extra = [SourceSelection("folder:extra")]
+        files.links["extra"] = ".agents/skills"
+        root = store.ssh_sources.root(directory, [], extra)
+        with pytest.raises(ValueError):
+            adopt_folder_sources(root, extra, known=set())
+        files.links.clear()
+        independent = store.refresh_sources("p")
+        assert [source for source, _ in independent.skill_sources] == [
+            "claude.skills",
+            "shared.skills",
+        ]
+        assert [source for source, _ in linked.skill_sources] == ["shared.skills"]
+    finally:
+        store.close()
 
 
 def test_snapshot_cache_releases_unused_versions_and_crashed_workspaces(
