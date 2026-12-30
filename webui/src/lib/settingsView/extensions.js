@@ -33,6 +33,7 @@ export function applyExtensionsPanelList(result) {
     .map((extension) => ({
       rowKey: rowKey(extension),
       name: extension.name,
+      invalidName: extension.invalid_name === true,
       // The manifest ``name`` reads as the title; the identity stays the
       // reference CLI, settings and docs use.
       label: textOrFallback(extension.display_name, extension.name),

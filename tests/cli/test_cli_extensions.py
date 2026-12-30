@@ -293,13 +293,18 @@ def test_extensions_disable_reads_again_after_a_concurrent_settings_change(
     ("name", "code", "shown"),
     [
         pytest.param("guard_bas", 1, "did you mean: guard_bash", id="unknown-name"),
+        pytest.param(" guard_bash ", 1, "name-error", id="invalid-name"),
         pytest.param("legacy", 0, "legacy", id="already-disabled"),
     ],
 )
-def test_extensions_disable_writes_nothing_for_an_unknown_or_disabled_extension(
+def test_extensions_disable_writes_nothing_for_an_invalid_or_disabled_extension(
     rpc: FakeRpc, run_cli: RunCli, name: str, code: int, shown: str
 ) -> None:
-    rpc.reply("extensions.list", {"extensions": _extensions_payload()})
+    rows = _extensions_payload()
+    rows.append(
+        _extension(" guard_bash ", "failed", invalid_name=True, error="name-error ' guard_bash '")
+    )
+    rpc.reply("extensions.list", {"extensions": rows})
     rpc.reply("settings.values", _extension_settings("legacy"))
 
     exit_code, out, _err = run_cli("extensions", "disable", name)

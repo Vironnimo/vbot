@@ -11,6 +11,7 @@ from dataclasses import replace
 from difflib import get_close_matches
 from typing import Any
 
+from core.extensions.settings_schema import extension_name_error
 from core.json_documents import OPAQUE, JsonShape, preserve_unknown_fields
 from core.model_tasks.constants import SUPPORTED_TASK_TYPES
 from core.settings._json_settings import settings_values_equal
@@ -282,7 +283,7 @@ def apply_settings_patch(
     _prepare_structured_patch(candidate, operations)
     changed_paths: list[str] = []
     for operation in operations:
-        raw_path = _raw_path(operation.resolved.path.values)
+        raw_path = _raw_path(operation.resolved.path.values, original)
         if operation.operation == "set":
             if operation.resolved.path.values == ("server", "port"):
                 before = next(
@@ -385,7 +386,7 @@ def setting_details(
     if effective is None:
         effective = build_effective_settings(raw_settings)
     public_values = resolved.path.values
-    raw_values = _raw_path(public_values)
+    raw_values = _raw_path(public_values, raw_settings)
     value = _lookup(effective, public_values, _MISSING)
     configured_value = _lookup(raw_settings, raw_values, _MISSING)
     if public_values == ("server", "port"):
@@ -526,6 +527,9 @@ def _match_definition(
 
 
 def _validate_dynamic_parameters(parameters: dict[str, Any]) -> None:
+    extension = parameters.get("extension")
+    if extension is not None and (error := extension_name_error(extension)):
+        raise SettingsPathError(error)
     task = parameters.get("task")
     if task is not None and task not in SUPPORTED_TASK_TYPES:
         allowed = ", ".join(sorted(SUPPORTED_TASK_TYPES))
@@ -557,6 +561,10 @@ def _validate_value(definition: SettingDefinition, value: Any, path: str) -> Non
     }.get(definition.value_type, False)
     if not valid:
         raise SettingsPathError(f"{path} must be {definition.value_type}")
+    if path == "extensions.disabled":
+        for name in value:
+            if isinstance(name, str) and (error := extension_name_error(name)):
+                raise SettingsPathError(error)
     if definition.non_empty and isinstance(value, str) and not value.strip():
         raise SettingsPathError(f"{path} must be a non-empty string")
     if definition.allowed_values and value not in definition.allowed_values:
@@ -621,7 +629,15 @@ def _tolerant_permission_settings(value: Any) -> JsonObject:
         return normalize_permission_settings(None)
 
 
-def _raw_path(public_path: tuple[str, ...]) -> tuple[str, ...]:
+def _raw_path(public_path: tuple[str, ...], raw_settings: JsonObject) -> tuple[str, ...]:
+    if public_path[:2] == ("extensions", "config"):
+        # A stored name can have padding. Address the same object that supplies
+        # the effective config, or a field patch would hide all its siblings.
+        config = _lookup(raw_settings, public_path[:2], None)
+        if isinstance(config, dict):
+            for key in reversed(config):
+                if key.strip() == public_path[2]:
+                    return (*public_path[:2], key, *public_path[3:])
     if public_path == ("server", "port"):
         return ("server_port",)
     if public_path == ("server", "keep_awake"):

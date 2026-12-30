@@ -146,10 +146,16 @@ describe('SettingsExtensionsPanel', () => {
         overridden_by: entry,
         capabilities: {},
       }),
+      {
+        ...brokenExtension(),
+        name: ' guard_bash ',
+        invalid_name: true,
+        error: 'test name error',
+      },
     ]);
     await mountPanel();
 
-    const [card, brokenCard, overridden] =
+    const [card, brokenCard, overridden, invalid] =
       document.querySelectorAll('.s-ext-card');
     // The manifest display name titles the row; the id moves to the details.
     expect(card.querySelector('.s-ext-name').textContent.trim()).toBe(
@@ -179,6 +185,12 @@ describe('SettingsExtensionsPanel', () => {
     expect(shadowedDetails.hidden).toBe(true);
     expect(shadowedDetails.textContent).toContain(entry);
     expect(overridden.querySelector('[role="switch"]')).toBeNull();
+    expect(brokenCard.querySelector('[role="switch"]')).not.toBeNull();
+    expect(invalid.querySelector('[role="switch"]')).toBeNull();
+    expect(invalid.textContent).toContain('test name error');
+    expect(invalid.querySelector('.s-ext-name').textContent.trim()).toBe(
+      '" guard_bash "',
+    );
     expect(details.textContent).toContain('v1.2.0');
     expect(
       Array.from(

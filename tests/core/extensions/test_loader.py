@@ -324,11 +324,17 @@ def test_each_load_failure_fails_only_its_extension(
         "    api.register_settings([{'key': 'b', 'type': 'text', 'label': 'B'}])\n",
     )
     write_extension(root, "healthy", marker_source(marker, "healthy"))
+    padded = write_extension(root, " healthy ", _import_marker_source("padded", imported))
+    package = write_package(
+        root, " healthy", _import_marker_source("package", imported), manifest={"name": "Healthy"}
+    )
 
     registry = ExtensionRegistry.load(root)
     fire_run_start(registry)
 
     expected = {
+        " healthy ": padded.as_posix(),
+        " healthy": package.as_posix(),
         "bad_json": "invalid JSON",
         "bad_json_integer": "invalid JSON",
         "bad_utf8": "not valid UTF-8",
@@ -351,8 +357,9 @@ def test_each_load_failure_fails_only_its_extension(
         expected, True
     )
     assert record(registry, "healthy").status == "loaded"
+    assert record(registry, " healthy").manifest is None
     assert marker_lines(marker) == ["healthy"]
-    # A newer api_version is refused before import: the module body never ran.
+    # Invalid names and unsupported manifests fail before import.
     assert marker_lines(imported) == []
 
 

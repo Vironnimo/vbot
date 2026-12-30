@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from core.config_validation import JsonDiagnostic, JsonValidationReport, discover_json_documents
-from core.extensions._loading import _discover_extension_paths, _name_conflict
+from core.extensions._loading import _discover_extension_paths, _discovery_name_error
 from core.extensions.dependencies import managed_site
 from core.utils.config import VBOT_ROOT
 from core.utils.file_status import exists_strict, is_dir_strict
@@ -61,8 +61,8 @@ def validate_extension_documents(
                 continue
             seen.add(name)
             candidate = copies[0]
-            if len(copies) > 1:
-                reports.append(_failure(candidate.entry_path, _name_conflict(copies)))
+            if name_error := _discovery_name_error(copies):
+                reports.append(_failure(candidate.entry_path, name_error))
                 continue
             if candidate.error:
                 reports.append(

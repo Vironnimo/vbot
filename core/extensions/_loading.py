@@ -31,6 +31,7 @@ from core.extensions._declarations import (
     _diagnose_capability,
 )
 from core.extensions.contributions import EXTENSION_FEATURES
+from core.extensions.settings_schema import extension_name_error
 from core.utils.file_status import is_dir_strict, is_file_strict
 from core.utils.ids import is_reserved_name
 from core.utils.logging import get_logger
@@ -129,8 +130,16 @@ def _discover_extension_paths(extensions_dir: Path) -> dict[str, list[_Discovere
     return by_name
 
 
-def _name_conflict(copies: Sequence[_DiscoveredExtension]) -> str:
+def _discovery_name_error(copies: Sequence[_DiscoveredExtension]) -> str | None:
     name = copies[0].name
+    if error := extension_name_error(name):
+        roots = ", ".join(repr(copy.root_path.as_posix()) for copy in copies)
+        return (
+            f"{error} Rename {roots} to use a unique name without surrounding whitespace, "
+            "then reload Extensions."
+        )
+    if len(copies) == 1:
+        return None
     paths = ", ".join(str(copy.entry_path) for copy in copies)
     if any(copy.error is not None for copy in copies):
         return (
@@ -164,8 +173,7 @@ def _register_extension(
     discovered = copies[0]
     name = discovered.name
     disabled = name in disabled_names
-    if len(copies) > 1:
-        message = _name_conflict(copies)
+    if message := _discovery_name_error(copies):
         _LOGGER.warning("%s", message)
         return _failed_record(discovered, message, disabled=disabled)
 

@@ -70,7 +70,7 @@ def test_parse_settings_update_normalizes_all_supported_sections() -> None:
                 }
             },
             "extensions": {
-                "disabled": [" legacy ", "old"],
+                "disabled": ["legacy", "old"],
                 "config": {"guard_bash": {"deny": ["rm -rf"], "nested": finite_values}},
             },
             "debug": {"enabled": True, "trace_limit": 100},

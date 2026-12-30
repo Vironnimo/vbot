@@ -246,6 +246,7 @@ async def test_extensions_list_projects_every_record_state() -> None:
             failed,
             _record("off", status="disabled"),
             _record("homeassistant", status="overridden", overridden_by=overridden_by),
+            _record(" guard_bash ", status="failed", error="invalid name"),
         ],
         # The saved section keeps its own order and entries without a record.
         config={"guard_bash": {"deny": ["rm -rf"]}, "removed": {"level": 1}},
@@ -259,7 +260,7 @@ async def test_extensions_list_projects_every_record_state() -> None:
     assert "incomplete" not in result
     state.runtime.extensions.complete = False
     assert await rpc_result(state, "extensions.list") == {**result, "incomplete": True}
-    loaded, failed_item, disabled_item, overridden_item = result["extensions"]
+    loaded, failed_item, disabled_item, overridden_item, invalid = result["extensions"]
     assert loaded == {
         "name": "guard_bash",
         "status": "loaded",
@@ -298,6 +299,9 @@ async def test_extensions_list_projects_every_record_state() -> None:
     assert overridden_item["status"] == "overridden"
     assert overridden_item["disabled"] is False
     assert overridden_item["overridden_by"] == overridden_by
+    assert invalid["name"] == " guard_bash " and invalid["invalid_name"] is True
+    assert invalid["error"] == "invalid name"
+    assert invalid["config"] == {} and invalid["settings_schema"] is None
     assert result["settings"] == {
         "disabled": ["removed", "off"],
         "config": {"guard_bash": {"deny": ["rm -rf"]}, "removed": {"level": 1}},
@@ -628,7 +632,7 @@ async def test_set_secret_saves_or_clears_the_credential_without_logging_it(
         ),
         (
             "extensions.set_secret",
-            {"name": "nope", "key": "token", "value": "x"},
+            {"name": " homeassistant ", "key": "token", "value": "x"},
             "unknown extension",
         ),
         (

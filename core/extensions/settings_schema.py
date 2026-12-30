@@ -28,6 +28,13 @@ _ENV_KEY_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _FIELD_TYPES = ("text", "textarea", "number", "toggle", "secret")
 
 
+def extension_name_error(name: str) -> str | None:
+    """Discovery and Settings writes must agree on the exact owner name."""
+    if name != name.strip():
+        return f"Extension name {name!r} has leading or trailing whitespace."
+    return None
+
+
 @dataclass(frozen=True)
 class SettingsFieldDeclaration:
     """One declared settings field on an extension's schema.

@@ -1049,7 +1049,14 @@ def test_extension_documents_validate_without_running_the_extension(
     if validator == "validate:check":
         module = extension.with_suffix(".py")
         module.touch()
+        padded = extension.with_name(" example")
+        padded.mkdir()
+        padded_manifest = padded / "extension.json"
+        padded_manifest.write_text((extension / "extension.json").read_text())
         reports = validate_data_dir_config(tmp_path)
+        [invalid] = [item for item in reports if item.file_path == padded_manifest]
+        assert not invalid.ok
+        assert padded.as_posix() in invalid.diagnostics[0].message
         [conflict] = [
             item for item in reports if item.file_path in {module, extension / "__init__.py"}
         ]

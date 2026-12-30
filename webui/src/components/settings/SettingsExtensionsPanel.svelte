@@ -577,7 +577,9 @@
               class="s-row-label s-ext-name"
               class:s-ext-name--off={extension.disabled}
             >
-              {extension.label}
+              {extension.invalidName
+                ? JSON.stringify(extension.name)
+                : extension.label}
             </div>
             {#if extension.description}
               <div
@@ -612,7 +614,7 @@
             {#if chip}
               <StatusChip variant={chip.variant}>{chip.label}</StatusChip>
             {/if}
-            {#if !isOverridden}
+            {#if !isOverridden && !extension.invalidName}
               <Toggle
                 checked={!extension.disabled}
                 disabled={rowBusy}

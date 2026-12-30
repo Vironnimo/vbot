@@ -310,7 +310,7 @@ def apply_extensions_settings(
     if not isinstance(extensions, Mapping):
         raise StorageError("Extensions settings must be a mapping")
 
-    normalized_extensions = normalize_extensions_settings(extensions)
+    normalized_extensions = normalize_extensions_settings(extensions, for_update=True)
     settings["extensions"] = normalized_extensions
     return dict(normalized_extensions)
 

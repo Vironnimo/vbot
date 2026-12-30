@@ -98,7 +98,7 @@ def _format_reload_summary(extensions: Sequence[Any]) -> str:
 
     failed = [ext for ext in extensions if isinstance(ext, dict) and ext.get("status") == "failed"]
     for ext in failed:
-        name = _string_or_default(ext.get("name"), "?")
+        name = _extension_label(ext)
         error = ext.get("error")
         detail = error if isinstance(error, str) and error else "unknown error"
         lines.append(f"  {name} failed: {detail}")
@@ -355,6 +355,13 @@ def _load_extension(instance: ServerInstance, name: str) -> dict[str, Any] | Com
     extensions, incomplete = catalog
     for extension in extensions:
         if isinstance(extension, dict) and extension.get("name") == name:
+            if extension.get("invalid_name") is True:
+                return CommandResult(
+                    False,
+                    inline_text(extension.get("error") or name),
+                    instance,
+                    data=_public_extension(extension),
+                )
             return extension
     if incomplete:
         return CommandResult(
@@ -419,6 +426,7 @@ def _public_extension(row: object) -> dict[str, Any]:
     result = public_fields(
         row,
         "name",
+        "invalid_name",
         "status",
         "version",
         "description",
@@ -533,11 +541,16 @@ def _format_extension_rows(extensions: Sequence[object]) -> str:
     return "\n".join(lines)
 
 
+def _extension_label(extension: dict[str, Any]) -> str:
+    name = _string_or_default(extension.get("name"), "?")
+    return repr(name) if extension.get("invalid_name") is True else inline_text(name)
+
+
 def _format_extension_row(extension: object) -> list[str]:
     if not isinstance(extension, dict):
         return ["- invalid extension entry"]
 
-    name = _string_or_default(extension.get("name"), "?")
+    name = _extension_label(extension)
     status = _string_or_default(extension.get("status"), "?")
     header = f"- {name}  {status}"
     version = extension.get("version")

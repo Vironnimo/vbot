@@ -361,9 +361,10 @@ def test_unset_prunes_only_empty_task_option_containers(options, option_path, re
     assert updated == {"model_tasks": {"text_to_speech": expected}}
 
 
-def test_unset_prunes_empty_extension_config() -> None:
+@pytest.mark.parametrize("stored_name", ["example", " example "])
+def test_unset_prunes_empty_extension_config(stored_name: str) -> None:
     updated, _changed = apply_settings_patch(
-        {"extensions": {"config": {"example": {"field": True}}}},
+        {"extensions": {"config": {stored_name: {"field": True}}}},
         parse_patch_operations([{"op": "unset", "path": 'extensions.config["example"]["field"]'}]),
     )
 

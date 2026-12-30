@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, cast
 
+from core.extensions.settings_schema import extension_name_error
 from core.fetch_config import parse_web_fetch_settings
 from core.model_tasks._binding_config import normalize_fallbacks
 from core.model_tasks.constants import (
@@ -731,13 +732,13 @@ def _coerce_model_tasks_section(model_tasks: Any) -> dict[str, Any]:
     return dict(model_tasks)
 
 
-def normalize_extensions_settings(extensions: Any) -> dict[str, Any]:
+def normalize_extensions_settings(extensions: Any, *, for_update: bool = False) -> dict[str, Any]:
     """Return the normalized ``extensions`` section (disabled list + config map).
 
-    Used at startup and for live changes. ``disabled``
-    is a deduplicated list of non-empty names (order preserved); ``config`` maps
-    each extension name to a deep-validated JSON object passed to its
-    ``register()``.
+    Preserve the meaning of stored padded keys, including disabled owners.
+    Reject them on writes so a requested name cannot target a different owner.
+    ``disabled`` deduplicates names in saved order. ``config`` maps each name
+    to a validated JSON object passed to its ``register()``.
     """
     section = _coerce_extensions_section(extensions)
 
@@ -750,6 +751,8 @@ def normalize_extensions_settings(extensions: Any) -> dict[str, Any]:
     for name in disabled_value:
         if not isinstance(name, str) or not name.strip():
             raise StorageError("settings.extensions.disabled entries must be non-empty strings")
+        if for_update and (error := extension_name_error(name)):
+            raise StorageError(error)
         normalized_name = name.strip()
         if normalized_name not in disabled:
             disabled.append(normalized_name)
@@ -763,6 +766,8 @@ def normalize_extensions_settings(extensions: Any) -> dict[str, Any]:
     for name, value in config_value.items():
         if not isinstance(name, str) or not name.strip():
             raise StorageError("settings.extensions.config keys must be non-empty strings")
+        if for_update and (error := extension_name_error(name)):
+            raise StorageError(error)
         config[name.strip()] = normalize_json_object(value, f"settings.extensions.config.{name}")
 
     return {"disabled": disabled, "config": config}
