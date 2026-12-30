@@ -83,12 +83,29 @@ export function createCronEditor(context) {
 
   const autosaveContext = useAutosaveContext();
 
+  // A refresh held behind an unrelated draft can predate an acknowledged edit.
+  function applyJobChange(id, update) {
+    if (context.destroyed) return;
+    const apply = (jobs) =>
+      update
+        ? jobs.map((job) => (job.id === id ? update(job) : job))
+        : jobs.filter((job) => job.id !== id);
+    context.viewState.jobs = apply(context.viewState.jobs);
+    if (pendingJobsResult?.jobs)
+      pendingJobsResult = {
+        ...pendingJobsResult,
+        jobs: apply(pendingJobsResult.jobs),
+      };
+  }
+
   const actions = createJobActions(context, {
     autosaveContext,
-    onConverted(jobId, converted) {
-      if (!isCreating && selectedJobId === jobId) selectJobNow(converted);
+    onChanged: applyJobChange,
+    onConverted(jobId) {
+      if (!isCreating && selectedJob?.id === jobId) selectJobNow(selectedJob);
     },
     onDeleted(jobId) {
+      applyJobChange(jobId, null);
       if (!isCreating && selectedJobId === jobId) {
         selectedJobId = '';
         context.navigation.replace([]);
@@ -305,6 +322,7 @@ export function createCronEditor(context) {
 
   function renameAgent(oldId, newId) {
     pendingSave?.renameAgent(oldId, newId);
+    actions.renameAgent(oldId, newId);
     const renamed = (job) => renameCronJob(job, oldId, newId);
     context.viewState.jobs = context.viewState.jobs.map(renamed);
     if (pendingJobsResult?.jobs)

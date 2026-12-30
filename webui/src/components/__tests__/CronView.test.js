@@ -1125,9 +1125,27 @@ describe('CronView', () => {
     await waitForCondition(() =>
       document.querySelector('[data-testid="cron-toggle-job-active"]'),
     );
+    disableCronJobMock.mockResolvedValue({
+      ...cronJob({ id: 'job-active', status: 'paused' }),
+      durability_warning: 'Unconfirmed flush',
+    });
+    listCronJobsMock.mockRejectedValueOnce(new Error('reload failed'));
     buttonByTestId('cron-toggle-job-active').click();
-    await waitForCondition(() => disableCronJobMock.mock.calls.length === 1);
+    await waitForCondition(() => document.querySelector('.cron-load-error'));
     expect(disableCronJobMock).toHaveBeenCalledWith('job-active');
+    expect(
+      buttonByTestId('cron-toggle-job-active').getAttribute('aria-checked'),
+    ).toBe('false');
+    expect(toastMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        variant: 'warn',
+        autoDismiss: false,
+      }),
+    );
+    buttonByText(t('common.retry')).click();
+    await waitForCondition(() =>
+      document.querySelector('[data-testid="cron-item-job-paused"]'),
+    );
 
     buttonByTestId('cron-item-job-paused').click();
     flushSync();
