@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -369,7 +369,6 @@ _IN_FLIGHT_BUDGET = {
 _VERIFIED_503_POLICY = TaskRequestRetryPolicy(
     replay_safe=False, verified_safe_retry_status_codes=frozenset({503})
 )
-_DEEPLY_NESTED_JSON = b"[" * 20_000 + b"]" * 20_000
 
 
 @pytest.mark.parametrize(
@@ -406,22 +405,6 @@ _DEEPLY_NESTED_JSON = b"[" * 20_000 + b"]" * 20_000
             1,
             "206",
             id="partial-content-is-not-a-complete-generation",
-        ),
-        pytest.param(
-            [httpx.Response(403, content=_DEEPLY_NESTED_JSON)],
-            DEFAULT_TASK_REQUEST_RETRY_POLICY,
-            ProviderAuthError,
-            1,
-            "403",
-            id="invalid-error-json-preserves-status",
-        ),
-        pytest.param(
-            [httpx.Response(200, content=_DEEPLY_NESTED_JSON)],
-            NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
-            ProviderOutcomeUnknownError,
-            1,
-            None,
-            id="non-idempotent-json-nesting-limit",
         ),
         pytest.param(
             httpx.DecodingError("invalid compression"),
@@ -640,6 +623,46 @@ async def test_post_retries_only_what_its_policy_proves_safe(
         f"Bearer t{attempt}" for attempt in range(1, len(sent) + 1)
     ]
     assert all("idempotency-key" not in headers for headers in sent)
+
+
+@pytest.mark.parametrize(
+    ("status", "retry_policy", "expected"),
+    [
+        (403, DEFAULT_TASK_REQUEST_RETRY_POLICY, ProviderAuthError),
+        (200, NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY, ProviderOutcomeUnknownError),
+    ],
+)
+@pytest.mark.parametrize("streaming", [False, True], ids=["buffered", "streamed"])
+@respx.mock
+@pytest.mark.asyncio
+async def test_json_nesting_limit_preserves_http_errors_and_prevents_replay(
+    status: int,
+    retry_policy: TaskRequestRetryPolicy,
+    expected: type[ProviderError],
+    streaming: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The same nesting depth can decode successfully on one Python build and fail on another.
+    decode = Mock(side_effect=RecursionError)
+    monkeypatch.setattr(httpx.Response, "json", decode)
+    route = respx.post(_THINGS_URL).mock(
+        return_value=httpx.Response(status, stream=httpx.ByteStream(b"[]"))
+    )
+    with pytest.raises(expected) as raised:
+        await _counting_client().post_and_parse(
+            "/things",
+            timeout=5.0,
+            parse=_json,
+            consume=_consume_json if streaming else None,
+            retry_policy=retry_policy,
+        )
+    decode.assert_called()
+    assert route.call_count == 1
+    assert raised.value.retryable is False
+    if isinstance(raised.value, ProviderOutcomeUnknownError):
+        assert raised.value.operation_key
+    else:
+        assert "403" in str(raised.value)
 
 
 @pytest.mark.parametrize(
