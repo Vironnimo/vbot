@@ -50,6 +50,42 @@ def test_settings_round_trip_as_a_versioned_sorted_document(tmp_path: Path) -> N
     assert json.loads(text)["format_version"] == 1
 
 
+def test_settings_keep_the_effective_extension_config_when_stored_names_collide(
+    tmp_path: Path,
+) -> None:
+    storage = StorageManager(tmp_path)
+    shadowed = {"value": 1, "old": True}
+    # Recursive sorting would make the inactive config win after an unrelated save.
+    config = {"sample": shadowed, " sample ": {"value": 2}}
+    _write_raw(storage, json.dumps({"format_version": 1, "extensions": {"config": config}}))
+    storage.update_settings_sections({"server": {"keep_awake": True}})
+    section = storage.load_extensions_settings()
+    assert section["config"] == {"sample": {"value": 2}}
+
+    # Enable/disable writes the complete effective section back.
+    storage.update_settings_sections(
+        {"extensions": {**section, "disabled": ["other"]}}, base={"extensions": section}
+    )
+    assert _on_disk(storage)["extensions"]["config"] == config
+
+    path = 'extensions.config["sample"]["value"]'
+    storage.patch_settings(parse_patch_operations([{"op": "set", "path": path, "value": 3}]))
+    assert storage.load_extensions_settings()["config"] == {"sample": {"value": 3}}
+    storage.patch_settings(parse_patch_operations([{"op": "unset", "path": path}]))
+    assert storage.load_extensions_settings()["config"] == {"sample": {}}
+    assert _on_disk(storage)["extensions"]["config"] == {"sample": shadowed, " sample ": {}}
+
+    # Neither a patch nor a full section replacement can silently delete hidden data.
+    saved = storage.settings_path.read_bytes()
+    with pytest.raises(SettingsPathError):
+        storage.patch_settings(
+            parse_patch_operations([{"op": "unset", "path": 'extensions.config["sample"]'}])
+        )
+    with pytest.raises(StorageError):
+        storage.update_settings_sections({"extensions": {}})
+    assert storage.settings_path.read_bytes() == saved
+
+
 @pytest.mark.parametrize("mutation", ["save", "update", "patch"])
 def test_settings_reads_continue_while_a_write_waits_for_a_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str

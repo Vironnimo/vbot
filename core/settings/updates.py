@@ -32,6 +32,7 @@ from core.settings.normalizers import (
     coerce_defaults_section,
     coerce_defaults_update,
     coerce_skills_update,
+    extension_config_collision_message,
     normalize_agent_default_value,
     normalize_agent_defaults,
     normalize_appearance_settings,
@@ -56,6 +57,7 @@ from core.settings.normalizers import (
     normalize_subagent_integer,
     normalize_web_fetch_settings,
     normalize_web_search_settings,
+    stored_extension_config_keys,
     validate_supported_agent_default_fields,
 )
 from core.settings.paths import SUBAGENT_SETTING_DEFAULTS, build_effective_settings
@@ -311,8 +313,20 @@ def apply_extensions_settings(
         raise StorageError("Extensions settings must be a mapping")
 
     normalized_extensions = normalize_extensions_settings(extensions, for_update=True)
-    settings["extensions"] = normalized_extensions
-    return dict(normalized_extensions)
+    # A section save (including enable/disable) sends only the effective config.
+    # Preserve the original keys and the inactive data the caller never saw.
+    stored = dict(normalized_extensions["config"])
+    for name, keys in stored_extension_config_keys(settings).items():
+        if name not in stored:
+            if len(keys) > 1:
+                raise StorageError(extension_config_collision_message(keys))
+            continue
+        value = stored.pop(name)
+        for key in keys[:-1]:
+            stored[key] = settings["extensions"]["config"][key]
+        stored[keys[-1]] = value
+    settings["extensions"] = {**normalized_extensions, "config": stored}
+    return normalized_extensions
 
 
 def apply_recall_settings(
@@ -678,6 +692,9 @@ def stale_setting_paths(
     candidate_settings = deepcopy(dict(settings))
     apply_settings_update(candidate_settings, settings_update)
     believed_settings = deepcopy(dict(settings))
+    if "extensions" in base:
+        # A replacement section in the caller's view does not remove stored keys.
+        believed_settings.pop("extensions", None)
     apply_settings_update(believed_settings, base)
     believed = build_effective_settings(believed_settings)
     return tuple(

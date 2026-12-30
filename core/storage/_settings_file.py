@@ -7,7 +7,7 @@ import os
 import time
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from threading import Lock, RLock
@@ -28,6 +28,7 @@ from core.settings import (
     SettingsValidationError,
     unusable_settings_fallback,
 )
+from core.settings.normalizers import stored_extension_config_keys
 from core.settings.validation import decode_runtime_settings_json
 from core.storage.errors import StorageError
 from core.utils.atomic import AtomicWriteSyncError
@@ -127,6 +128,10 @@ class SettingsFile:
 
     def save(self, settings: Mapping[str, Any], operation: _SettingsOperation) -> None:
         """Run the same document checks for both passes. Only writes affect the cache."""
+        fmt = SETTINGS_FORMAT
+        # Sorting keys can change which stored Extension config wins on reload.
+        if any(len(keys) > 1 for keys in stored_extension_config_keys(settings).values()):
+            fmt = replace(fmt, sort_keys=False)
         if operation == "write":
             self.ensure_directories()
             self._cache_stamp = None
@@ -134,7 +139,7 @@ class SettingsFile:
             committed = write_json_document(
                 self.settings_path,
                 settings,
-                SETTINGS_FORMAT,
+                fmt,
                 data_dir=self.data_dir,
                 operation=operation,
             )
@@ -148,7 +153,7 @@ class SettingsFile:
             # The new entry is visible even if it is temporarily unreadable.
             # Unknown fields merged by the writer do not enter the runtime view.
             self._remember_saved_settings(
-                render_json_document(settings, version=SETTINGS_FORMAT.version, sort_keys=True)
+                render_json_document(settings, version=fmt.version, sort_keys=fmt.sort_keys)
             )
             raise StorageError(
                 f"Settings were saved to {self.settings_path}, but vBot could not confirm "

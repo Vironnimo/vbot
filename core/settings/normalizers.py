@@ -732,6 +732,27 @@ def _coerce_model_tasks_section(model_tasks: Any) -> dict[str, Any]:
     return dict(model_tasks)
 
 
+def stored_extension_config_keys(settings: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Group stored spellings in file order. The last key supplies the live config."""
+    section = settings.get("extensions")
+    config = section.get("config") if isinstance(section, Mapping) else None
+    keys: dict[str, list[str]] = {}
+    if isinstance(config, Mapping):
+        for key in config:
+            if isinstance(key, str):
+                keys.setdefault(key.strip(), []).append(key)
+    return keys
+
+
+def extension_config_collision_message(keys: list[str]) -> str:
+    names = ", ".join(repr(key) for key in keys)
+    return (
+        f"Cannot remove Extension config. The keys {names} in settings.json refer to "
+        "the same Extension. Reconcile these entries under one name without surrounding "
+        "whitespace before retrying."
+    )
+
+
 def normalize_extensions_settings(extensions: Any, *, for_update: bool = False) -> dict[str, Any]:
     """Return the normalized ``extensions`` section (disabled list + config map).
 
@@ -818,6 +839,7 @@ __all__ = [
     "coerce_defaults_section",
     "coerce_defaults_update",
     "coerce_skills_update",
+    "extension_config_collision_message",
     "extra_extension_directories",
     "is_absolute_or_home_relative_path",
     "normalize_agent_defaults",
@@ -850,5 +872,6 @@ __all__ = [
     "normalize_transcription_audio_settings",
     "normalize_web_search_settings",
     "normalize_web_fetch_settings",
+    "stored_extension_config_keys",
     "validate_supported_agent_default_fields",
 ]
