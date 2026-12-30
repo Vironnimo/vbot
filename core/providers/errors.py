@@ -605,7 +605,10 @@ def classify_in_band_error_type(
         rejected = classify_rejection(classifier, numeric_code, message)
         if rejected is not None:
             return rejected
-    hints: Mapping[str, Any] = availability or {}
+    raw_wait = availability.get("retry_after") if availability else None
+    # Retry scheduling and route cooldowns both add this delay to a float
+    # clock. A JSON integer can exceed the range of that clock.
+    retry_after = _finite_number(raw_wait) if isinstance(raw_wait, int) and raw_wait > 0 else None
 
     def _build(retryable: bool) -> ProviderError:
         provider_error = ProviderError(message, retryable=retryable)
@@ -622,13 +625,7 @@ def classify_in_band_error_type(
         if numeric_code is not None and 400 <= numeric_code <= 599:
             provider_error.status_code = numeric_code
         if retryable:
-            retry_after = hints.get("retry_after")
-            if (
-                isinstance(retry_after, int)
-                and not isinstance(retry_after, bool)
-                and retry_after > 0
-            ):
-                provider_error.retry_after = retry_after
+            provider_error.retry_after = retry_after
         return provider_error
 
     if classifier in IN_BAND_AUTH_ERROR_CODES or numeric_code in (401, 403):
@@ -637,7 +634,9 @@ def classify_in_band_error_type(
     if classifier in QUOTA_EXHAUSTED_ERROR_CODES:
         return _build(False)
     if classifier in IN_BAND_RATE_LIMIT_ERROR_CODES or numeric_code == 429:
-        return _rate_limit_error(message, hints)
+        rate_limit_error = ProviderRateLimitError(message)
+        rate_limit_error.retry_after = retry_after
+        return rate_limit_error
     if classifier in IN_BAND_TIMEOUT_ERROR_CODES or numeric_code == 504:
         return ProviderTimeoutError(message)
     if classifier in IN_BAND_TRANSIENT_ERROR_CODES or numeric_code in {502, 503}:
@@ -652,17 +651,9 @@ def classify_in_band_error_type(
         return overflow
     if classifier in IN_BAND_FATAL_ERROR_CODES:
         return _build(False)
-    if hints.get("retryable") is True:
+    if availability and availability.get("retryable") is True:
         return _build(True)
     return _build(lenient_unknown)
-
-
-def _rate_limit_error(message: str, availability: Mapping[str, Any]) -> ProviderRateLimitError:
-    rate_limit_error = ProviderRateLimitError(message)
-    retry_after = availability.get("retry_after")
-    if isinstance(retry_after, int) and not isinstance(retry_after, bool) and retry_after > 0:
-        rate_limit_error.retry_after = retry_after
-    return rate_limit_error
 
 
 # ---------------------------------------------------------------------------
@@ -711,7 +702,12 @@ def usage_limit_error(
             f"Subscription usage limit reached; no reset time was reported: {detail}"
         )
     wait = max(0.0, (resets_at - current).total_seconds())
-    reset_text = resets_at.astimezone(display_timezone).strftime("%Y-%m-%d %H:%M %Z")
+    try:
+        local_reset = resets_at.astimezone(display_timezone)
+    except OverflowError:
+        # The local offset can put a representable UTC instant outside years 1-9999.
+        local_reset = resets_at
+    reset_text = local_reset.strftime("%Y-%m-%d %H:%M %Z")
     if wait <= MAX_RETRY_AFTER_SECONDS:
         rate_limit_error = ProviderRateLimitError(
             f"Subscription usage limit reached; it resets at {reset_text}, "
@@ -734,12 +730,12 @@ def _reported_reset(
             return datetime.fromtimestamp(resets_at, UTC)
         except OverflowError, OSError, ValueError:
             pass
-    for seconds in (_finite_number(error.get("resets_in_seconds")), reported_wait):
+    for seconds in (_finite_number(error.get("resets_in_seconds")), _finite_number(reported_wait)):
         if seconds is not None and seconds >= 0:
             try:
                 return now + timedelta(seconds=seconds)
             except OverflowError:
-                return None
+                continue
     return None
 
 

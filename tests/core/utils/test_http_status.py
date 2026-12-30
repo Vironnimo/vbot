@@ -143,6 +143,14 @@ def _anthropic_limit(limit: str, remaining: str, reset: str) -> dict[str, str]:
         pytest.param(_openai_limit("Requests", "0", "30"), None, id="bare-number-is-no-duration"),
         pytest.param(_openai_limit("Requests", "0", "-1s"), None, id="negative-duration"),
         pytest.param(
+            {
+                **_openai_limit("Requests", "0", "7s"),
+                **_openai_limit("Tokens", "0", "9" * 308 + "h"),
+            },
+            7.0,
+            id="overflowing-duration-does-not-hide-a-valid-reset",
+        ),
+        pytest.param(
             _anthropic_limit("ratelimit-tokens", "0", "2026-10-19T12:00:42"),
             None,
             id="timestamp-without-offset",
