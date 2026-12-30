@@ -451,11 +451,18 @@ async def test_remote_io_recovers_safe_reads_and_does_not_replay_unconfirmed_inp
     await link.connect()
     assert factory.adapters[0].writes == ["once"]
     link.fail_next["release"] = "computer_connection_lost"
-    factory.adapters[0].finish(0)
-    await eventually(lambda: manager.list_for_operator()[0]["finished_at"] is not None)
-    # The final state is published before the worker sends its release. Reconnect
-    # only after the controlled failure, or the first release can fail on the new link.
-    await eventually(lambda: "release" not in link.fail_next)
+    # The reconnect can leave a read in flight. The final state event follows
+    # both the drain through EOF and the attempted release on this link.
+    async with aclosing(manager.watch_for_operator(terminal_id)) as stream:
+        assert (await anext(stream))["type"] == "terminal_ready"
+        factory.adapters[0].finish(0)
+        async for event in stream:
+            if event["type"] == "terminal_state" and event["terminal"]["state"] == "exited":
+                break
+        else:
+            pytest.fail("Terminal ended without reporting the process exit")
+    assert manager.list_for_operator()[0]["finished_at"] is not None
+    assert "release" not in link.fail_next
     assert link.native._processes  # the failed release did not abort the server's exit state
     assert "\x1b[32mcontinued output\x1b[m" in (await manager.read(terminal_id))["screen"]
     if remove:
