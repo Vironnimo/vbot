@@ -125,6 +125,8 @@ class FirstInstall:
             for name in dict.fromkeys((install.bootstrap.name, "vBot.GUI.exe", "vBot.exe"))
             if _file(source / "runtime" / name)
         }
+        if install.bootstrap.name not in self.bootstrap_sources:
+            raise ApplicationError("Application bootstrap is missing")
         self.bootstrap_digests = {
             name: digest(path) for name, path in self.bootstrap_sources.items()
         }

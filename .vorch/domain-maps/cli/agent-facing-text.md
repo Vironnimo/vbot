@@ -745,6 +745,9 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | `The vBot tray requires Windows.` / `Use vbot server status to inspect the installed server.` | A Linux operator gets a supported inspection path before opening a native tray. |
 | `Run vbot update --no-restart to prepare the update` | Gives installations without a tray or running server a way to review verified bundled notices when the release asset is unavailable. |
 | `An update is being prepared.` / `An update checkpoint is being finalized.` | Names the work holding removal and tells the operator when to retry. |
+| First installation: `Choose a server data directory outside the installation payload` | The installer removes the temporary payload after setup, including any data stored inside. |
+| First installation: `The server data path is blocked by a file at ...` | Identifies the existing file preventing the server from using the proposed data directory, including when a parent is the obstacle. |
+| First installation: `Application bootstrap is missing` | An otherwise consistent package without a launcher cannot produce a runnable installation. |
 | `Invalid full uninstall receipt; data removal refused` | The receipt cannot establish whether this installation already removed its data. Repeating deletion could erase a newly created data directory. |
 | `Cannot identify the directory selected for data removal: ...` | The installer needs a stable directory identity to recognize the same tree after an interruption. |
 | `An interrupted data removal names a different directory.` | The current data path differs from the one the installation recorded for the unfinished operation. |

@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-from contextlib import suppress
+import stat
 from pathlib import Path
 
 from cli.application._data_removal import forget_finished_uninstall
@@ -29,7 +29,7 @@ from core.access.config import (
     load_tls_context,
 )
 from core.utils.config import DEFAULT_PORT
-from core.utils.file_status import exists_strict, is_link_status, stat_or_none
+from core.utils.file_status import is_dir_strict, is_link_status, stat_or_none
 
 #: Global Agent defaults a new data directory starts with. An install-time seed,
 #: not a Runtime fallback: an existing data directory keeps its settings.
@@ -90,12 +90,19 @@ def install_payload(
                 "Release public key must be base64 raw Ed25519 public key"
             ) from exc
     resolved_data = (data_dir or Path.home() / ".vbot").expanduser().resolve()
-    if shape != "desktop-client" and (
-        resolved_data == root
-        or resolved_data.is_relative_to(root)
-        or root.is_relative_to(resolved_data)
-    ):
-        raise ApplicationError("Application and server data directories must be separate")
+    if shape != "desktop-client":
+        if resolved_data.is_relative_to(root) or root.is_relative_to(resolved_data):
+            raise ApplicationError("Application and server data directories must be separate")
+        if resolved_data.is_relative_to(payload):
+            raise ApplicationError(
+                "Choose a server data directory outside the installation payload"
+            )
+        # A missing path below a file cannot be initialized either.
+        for path in (resolved_data, *resolved_data.parents):
+            if (status := stat_or_none(path)) is not None:
+                if not stat.S_ISDIR(status.st_mode):
+                    raise ApplicationError(f"The server data path is blocked by a file at {path}")
+                break
     install = Installation(
         root,
         shape,
@@ -121,8 +128,10 @@ def install_payload(
                 transaction.reserve()
             forget_finished_uninstall(root)
             transaction.publish_payload()
-            transaction.publish_bootstraps()
-            if install.owns_server and not exists_strict(resolved_data):
+        # A resumed installation can already be active but missing a launcher.
+        transaction.publish_bootstraps()
+        if not active:
+            if install.owns_server and not is_dir_strict(resolved_data):
                 _initialize_data(resolved_data)
             transaction.publish_controls()
         if not defer_completion:
@@ -207,10 +216,13 @@ def _initialize_data(data_dir: Path) -> None:
     settings = json.loads(INITIAL_SETTINGS_DOCUMENT)
     settings["defaults"] = {"agent": dict(FRESH_AGENT_DEFAULTS)}
     # A directory that appeared after the existence check belongs to its creator.
-    with suppress(FileExistsError):
+    try:
         initialize_data_directory(
             data_dir, require_new=True, new_root_settings=json.dumps(settings, indent=2) + "\n"
         )
+    except FileExistsError:
+        if not is_dir_strict(data_dir):
+            raise
 
 
 def main(argv: list[str] | None = None) -> int:
