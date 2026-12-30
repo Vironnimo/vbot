@@ -13,7 +13,7 @@ import pytest
 
 from core.automation import TriggerService
 from core.automation._cron_progress import Checkpoint
-from core.automation.cron import CronDelivery, CronDurabilityError, CronService
+from core.automation.cron import CronDelivery, CronDurabilityError, CronService, CronStorageError
 from core.automation.inputs import (
     DirectInputNotFoundError,
     DirectInputUnavailableError,
@@ -571,7 +571,18 @@ async def test_task_secret_rotation_pause_and_revocation(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_task_claim_and_budget_follow_the_published_catalog(tmp_path, monkeypatch):
+@pytest.mark.parametrize("published", [False, True])
+async def test_task_claim_and_budget_follow_the_published_catalog(tmp_path, monkeypatch, published):
+    def interrupt(patch):
+        if published:
+            fail_cron_sync(patch, tmp_path)
+        else:
+
+            def unavailable(_jobs):
+                raise CronStorageError("unavailable")
+
+            patch.setattr(service, "_write_jobs", unavailable)
+
     adapter = HeldAdapter()
     async with harness(tmp_path, adapter) as (runtime, service, store, loop):
         job = await service.create_job(
@@ -584,28 +595,36 @@ async def test_task_claim_and_budget_follow_the_published_catalog(tmp_path, monk
         )
         tasks = service.tasks
         with monkeypatch.context() as interrupted:
-            fail_cron_sync(interrupted, tmp_path)
+            interrupt(interrupted)
             with pytest.raises(DirectInputUnavailableError):
                 await tasks.submit(job.id, {"prompt": "First"}, request_id="one")
         pending = service.get_job(job.id)
-        assert pending.pending_task_id is not None and pending.remaining_runs == 2
+        assert (pending.pending_task_id is not None) is published and pending.remaining_runs == 2
         assert pending == make_service(tmp_path, runtime, loop, store).get_job(job.id)
         with pytest.raises(DirectInputNotFoundError):
             await tasks.result(job.id, "one")
 
-        # A missing receipt allows the next submission. Fail the directory
-        # flush only after Chat has accepted that request.
+        # A missing receipt allows the next submission. Interrupt the next
+        # catalog write only after Chat has accepted that request.
         submit = tasks.chat.submit_accessor_input
         with monkeypatch.context() as interrupted:
 
             async def accept_then_interrupt(*args, **kwargs):
                 result = await submit(*args, **kwargs)
-                fail_cron_sync(interrupted, tmp_path)
+                interrupt(interrupted)
                 return result
 
             interrupted.setattr(tasks.chat, "submit_accessor_input", accept_then_interrupt)
             with pytest.raises(CronDurabilityError) as accepted:
                 await tasks.submit(job.id, {"prompt": "First"}, request_id="one")
+            if not published:
+                with pytest.raises(CronDurabilityError) as repeated:
+                    await tasks.submit(job.id, {"prompt": "First"}, request_id="one")
+                assert repeated.value.result["session_id"] == accepted.value.result["session_id"]
+                with pytest.raises(DirectInputUnavailableError):
+                    await tasks.submit(job.id, {"prompt": "Second"}, request_id="two")
+        if not published:
+            await tasks.submit(job.id, {"prompt": "First"}, request_id="one")
         adapter.release.set()
         settled = service.get_job(job.id)
         assert settled.pending_task_id is None and settled.remaining_runs == 1
