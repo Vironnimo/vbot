@@ -220,17 +220,20 @@ async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
     return {**_cron_job_response(state.runtime.cron_service, job), **_cron_warning(uncertain)}
 
 
-def _cron_list(state: Any, params: JsonObject) -> JsonObject:
+async def _cron_list(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("automation.list"), "automation.list")
 
+    cron_service = state.runtime.cron_service
     try:
-        jobs = state.runtime.cron_service.list_jobs()
+        await cron_service.load_projection()
+        jobs = cron_service.list_jobs()
+        incomplete = cron_service.catalog_incomplete
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    cron_service = state.runtime.cron_service
     return {
         "jobs": [_cron_job_response(cron_service, job) for job in jobs],
         "system_timezone": cron_service.system_timezone_name(),
+        **({"catalog_incomplete": True} if incomplete else {}),
     }
 
 

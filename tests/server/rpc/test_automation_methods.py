@@ -76,6 +76,8 @@ def _cron_state(cron_service: Any | None = None, *, resolver: Any | None = None)
         resolver.resolve_agent.return_value = SimpleNamespace(id="main")
     if cron_service is None:
         cron_service = Mock()
+        cron_service.load_projection = AsyncMock()
+        cron_service.catalog_incomplete = False
         cron_service.format_schedule.side_effect = CronService.format_schedule
         cron_service.next_fire_at.return_value = None
         cron_service.bound_event.return_value = SimpleNamespace(title="Standup")
@@ -405,6 +407,8 @@ async def test_cron_create_passes_the_normalized_job_to_the_service(
 @pytest.mark.asyncio
 async def test_cron_list_projects_each_job_with_its_next_fire_time() -> None:
     cron_service = Mock()
+    cron_service.load_projection = AsyncMock()
+    cron_service.catalog_incomplete = True
     cron_service.list_jobs.return_value = [
         _cron_job(
             id="job-1",
@@ -435,6 +439,7 @@ async def test_cron_list_projects_each_job_with_its_next_fire_time() -> None:
     result = await rpc_result(_cron_state(cron_service), "automation.list")
 
     assert result == {
+        "catalog_incomplete": True,
         "jobs": [
             {
                 "id": "job-1",

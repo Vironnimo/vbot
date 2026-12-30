@@ -10,6 +10,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal, override
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -327,7 +328,10 @@ async def test_stalled_project_memory_read_leaves_other_owners_available(
         history_root=tmp_path / "agents", project_history_root=tmp_path / "projects"
     )
     state.runtime.cron_service = SimpleNamespace(
-        list_jobs=lambda: [], system_timezone_name=lambda: "UTC"
+        load_projection=AsyncMock(),
+        list_jobs=lambda: [],
+        catalog_incomplete=False,
+        system_timezone_name=lambda: "UTC",
     )
     for name in ("slow", "healthy"):
         repo = tmp_path / "repos" / name
