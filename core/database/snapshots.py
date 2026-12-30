@@ -108,6 +108,8 @@ from core.database.errors import (
     DatabaseUnavailableError,
 )
 from core.database.marker import (
+    DataStoreMarker,
+    MarkerEntry,
     acquire_operation_lock,
     describe_missing_databases,
     missing_database_reason,
@@ -583,7 +585,7 @@ def create_data_snapshot(
         source_fingerprint = None
         if source is not None:
             reused, source_fingerprint = _compare_offline_snapshot(
-                data_dir, latest, source, known_specs, retain_as, cancelled
+                data_dir, latest, marker, source, known_specs, retain_as, cancelled
             )
             if reused is not None:
                 return reused
@@ -728,6 +730,7 @@ def create_data_snapshot(
 def _compare_offline_snapshot(
     data_dir: Path,
     manifest: SnapshotManifest | RawUpdateCheckpoint | None,
+    marker: DataStoreMarker,
     source: OfflineSnapshotSource,
     specs: Mapping[str, DatabaseSpec],
     retain_as: str | None,
@@ -751,6 +754,13 @@ def _compare_offline_snapshot(
             return None, None
         return None, source.content_fingerprint(data_dir, cancelled=cancelled)
 
+    # The source fingerprint covers the live marker, not the manifest. An
+    # omitted member would retire a registered database on complete rollback.
+    if marker.databases != {
+        name: MarkerEntry(member.database_id, member.format_generation)
+        for name, member in manifest.members.items()
+    }:
+        return None, None
     modes = source.document_modes()
     if manifest.documents.keys() != modes.keys():
         return None, None

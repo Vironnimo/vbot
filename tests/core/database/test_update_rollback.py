@@ -266,17 +266,20 @@ def test_a_changed_layout_can_be_captured_without_hashing_and_later_reused(
 
 
 @pytest.mark.parametrize(
-    "unusable", ["old-manifest", "database", "document", "permissions", "missing"]
+    "unusable", ["old-manifest", "omitted-member", "database", "document", "permissions", "missing"]
 )
 def test_an_unusable_reuse_candidate_is_replaced(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, unusable: str
 ) -> None:
     first = _snapshot(data_dir)
     directory = snapshot_root(data_dir) / first.snapshot_id
-    if unusable == "old-manifest":
+    if unusable in {"old-manifest", "omitted-member"}:
         manifest = manifest_payload(directory)
-        del manifest["source_fingerprint"]
-        del manifest["source_layout"]
+        if unusable == "omitted-member":
+            del manifest["members"]["tasks"]
+        else:
+            del manifest["source_fingerprint"]
+            del manifest["source_layout"]
         (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     elif unusable == "permissions":
         (directory / "documents" / "settings.json").chmod(0o400)
@@ -291,12 +294,13 @@ def test_an_unusable_reuse_candidate_is_replaced(
             contents = bytearray(path.read_bytes())
             contents[-2] ^= 0xFF
             path.write_bytes(contents)
-    if unusable in {"old-manifest", "permissions", "missing"}:
+    if unusable in {"old-manifest", "omitted-member", "permissions", "missing"}:
         monkeypatch.setattr(
             snapshot_source, "_sha256", lambda *_a, **_kw: pytest.fail("must skip source hashing")
         )
     second = create_update_snapshot(data_dir, operation_id="upd_2")
     assert second is not None and second.snapshot_id != first.snapshot_id
+    assert set(second.member_hashes) == {"notes", "tasks"}
 
 
 @pytest.mark.parametrize("deferred", [False, True])
