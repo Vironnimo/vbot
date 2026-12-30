@@ -69,7 +69,6 @@ export function createChatController({
   let runStartCursor = 0;
   const earlyRunStarts = new Set();
 
-  const work = createChatWork({ operations });
   const childTasks = createChatChildTasks({
     chatState,
     operations,
@@ -86,6 +85,7 @@ export function createChatController({
     stopCommand,
     stopSubAgentWork,
   } = childTasks;
+  const work = createChatWork({ operations, chatState, reconcileSubAgentTree });
   const activity = createChatActivity({
     chatState,
     operations,

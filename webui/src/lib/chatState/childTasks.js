@@ -777,11 +777,30 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
   // The tree itself owns the history of finished tasks. Only active or
   // already tracked children need to update the live selection used by
   // Timeline rows and stop controls. Neither path requires an inspection.
-  function reconcileSubAgentTree(entries, previousStatuses) {
+  function reconcileSubAgentTree(entries, previousStatuses, previousWork = []) {
     const statuses = chatState.subAgentStatuses;
     const previousToolRevision =
       snapshotToolRevisions.get(previousStatuses) ?? 0;
     const updates = {};
+    // A send withdrawn in another window never starts a Run, so no terminal
+    // event retires its selection. Only a complete work snapshot can do so,
+    // and only while the very same Queue item is still selected.
+    if (previousWork.some((child) => child.status === 'queued')) {
+      const active = new Set(entries.map((child) => child.id));
+      for (const child of previousWork) {
+        if (child.status !== 'queued' || active.has(child.id)) continue;
+        const key = `${child.agent_id}::${child.session_id}`;
+        if (
+          statuses[`session:${key}`] !== 'queued' ||
+          statuses[`workGeneration:${child.id}`] !== child.generation_id ||
+          statuses[`workQueue:${child.id}`] !== (child.item_id ?? '') ||
+          !selectionCurrent(key, child.id, previousStatuses)
+        )
+          continue;
+        updates[`session:${key}`] = 'idle';
+        updates[`workQueue:${child.id}`] = '';
+      }
+    }
     for (const entry of entries ?? []) {
       if (
         entry?.parent_id ||

@@ -12,6 +12,7 @@ import {
 import {
   backgroundTasks,
   currentPlan,
+  laterCommandState,
   runningSubAgentCommands,
 } from '$lib/chatTimelinePresentation.js';
 import { formatAgentAddress, qualifyAgentAddress } from '$lib/agentAddress.js';
@@ -44,9 +45,16 @@ export function createChatViewActivity(context) {
   });
   // The live state of the displayed Session's own background commands; a
   // fork's History names its source's commands, which never run for it.
-  let displayedCommandStatuses = $derived(
-    chatState.commandStatuses[target.activeSessionState?.sessionId] ?? {},
-  );
+  let displayedCommandStatuses = $derived.by(() => {
+    const session = target.activeSessionState;
+    const live = chatState.commandStatuses[session?.sessionId] ?? {};
+    const commands = session?.workProjection?.commands;
+    if (!commands?.length) return live;
+    const statuses = { ...live };
+    for (const command of commands)
+      statuses[command.id] = laterCommandState(live[command.id], command);
+    return statuses;
+  });
   // The background commands the displayed Session's Sub-Agents (at every
   // depth) still run, by the id of its own Sub-Agent above them; each follows
   // the live state of the Session that runs it.

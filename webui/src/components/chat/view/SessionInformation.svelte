@@ -32,6 +32,7 @@
   id={`${componentId}-info`}
   toggleId={`${componentId}-info-toggle`}
   timelineItems={activity.toolRuns}
+  sessionWork={session?.workProjection}
   subAgentStatuses={chatState.subAgentStatuses}
   subAgentWork={chatState.subAgentWork}
   onSubAgentWorkWanted={actions.handleSubAgentWorkWanted}

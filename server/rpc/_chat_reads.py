@@ -38,7 +38,7 @@ from core.sessions import (
     WorkingProjectChoice,
 )
 from core.skills import SkillRegistry
-from core.subagents.links import descendants
+from core.subagents.links import descendants, direct_subagent_ids
 from core.tools.shell import (
     COMMAND_STATUS_NOTE_MARKER,
     COMMAND_STATUS_TOOL_NAMES,
@@ -633,13 +633,7 @@ def _subagent_sessions(state: Any, address: SessionAddress) -> dict[SessionAddre
 
     Stop all reaches every descendant even when a Sub-Agent replies to the user.
     """
-    above: dict[SessionAddress, str] = {}
-    # Breadth first: a Parent's Session is known before its children's.
-    for link in descendants(state.runtime.chat_sessions, address):
-        direct = link.id if link.parent == address else above.get(link.parent)
-        if direct is not None:
-            above[link.session] = direct
-    return above
+    return direct_subagent_ids(descendants(state.runtime.chat_sessions, address))
 
 
 async def _session_agent(state: Any, address: SessionAddress) -> Any | None:

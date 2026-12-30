@@ -1172,6 +1172,171 @@ describe('ChatView Runs', () => {
     });
   });
 
+  it('keeps Code Mode work visible and stoppable across the loaded Tool window', async () => {
+    const child = {
+      id: 'sub_code',
+      agent_id: 'worker',
+      project_id: 'demo',
+      session_id: 'child',
+      status: 'running',
+    };
+    const command = {
+      kind: 'command',
+      id: 'cmd_code',
+      label: 'Check artifacts',
+      agent_id: 'alpha',
+      session_id: 'session-1',
+      status: 'completed',
+      still_running: true,
+    };
+    const running = [
+      {
+        ...child,
+        kind: 'subagent',
+        label: 'Review changes',
+        generation_id: 'g',
+        run_id: 'child-run',
+      },
+      command,
+      {
+        ...child,
+        kind: 'subagent',
+        id: 'nested',
+        parent_id: child.id,
+        session_id: 'nested',
+      },
+      { kind: 'terminal', id: 'term' },
+    ];
+    const fallback = createChatRpcMock();
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'chat.work')
+        return { run_active: false, background_work_running: true, running };
+      if (method === 'subagent.tree') return { subagents: [] };
+      if (method === 'subagent.stop') return { stopped: 1 };
+      if (method === 'subagent.inspect')
+        return { status: 'cancelled', run_id: 'child-run' };
+      if (method === 'chat.stop_command')
+        return { status: 'completed', stopped: true };
+      return fallback(method, params);
+    });
+    await chat.mountChat(alphaProps());
+    const toggle = document.querySelector('.chat-header__info-toggle');
+    await waitForCondition(
+      () =>
+        toggle.getAttribute('aria-label') ===
+        t('chat.activity.openManyRunning', { count: 2 }),
+    );
+    toggle.click();
+    await waitForText('Review changes');
+    const tasks = () =>
+      document.querySelectorAll(
+        '.chat-activity__group--running .chat-activity__task-row',
+      );
+    expect(tasks()).toHaveLength(2);
+    await waitForText('Check artifacts');
+    document.querySelector('[data-cancel-kind="subagent"]').click();
+    await waitForCondition(() => tasks().length === 1);
+    expect(rpcCalls('subagent.stop')).toEqual([
+      {
+        id: child.id,
+        agent_id: 'worker@demo',
+        session_id: 'child',
+        expected_generation_id: 'g',
+        scope: 'turn',
+        run_id: 'child-run',
+      },
+    ]);
+
+    // Paging in the program adds its actual Tool details, without duplicating
+    // either task or reviving the already stopped child.
+    const program = { programmatic: true, parentToolCallId: 'code' };
+    loadHistory(testChatStateRefs[0].sessions['alpha::session-1'], [], {
+      items: [
+        assistantRun(
+          'parent',
+          [
+            toolItem({ id: 'code', name: 'code_mode', result: { ok: true } }),
+            toolItem({
+              ...program,
+              id: 'spawn',
+              name: 'subagent',
+              result: { ok: true, data: child },
+            }),
+            toolItem({
+              ...program,
+              id: 'shell',
+              name: 'bash',
+              arguments: { command: 'check --all' },
+              result: {
+                ok: true,
+                data: { command_id: command.id, status: 'running' },
+              },
+            }),
+          ],
+          { status: 'completed' },
+        ),
+      ],
+    });
+    flushSync();
+    expect(tasks()).toHaveLength(1);
+    expect(tasks()[0].textContent).toContain('check --all');
+    document.querySelector('[data-cancel-kind="command"]').click();
+    await waitForCondition(() => tasks().length === 0);
+    expect(rpcCalls('chat.stop_command')).toEqual([
+      { session_id: 'session-1', command_id: command.id },
+    ]);
+    document.querySelector('.chat-activity__finished-toggle').click();
+    flushSync();
+    expect(document.querySelectorAll('.chat-activity__task-row')).toHaveLength(
+      2,
+    );
+  });
+
+  it('counts a branch once while only a nested background command runs outside History', async () => {
+    const child = {
+      id: 'sub_code',
+      agent_id: 'worker',
+      session_id: 'child',
+      title: 'Review changes',
+      status: 'idle',
+    };
+    const commands = ['cmd_a', 'cmd_b'].map((id) => ({
+      kind: 'command',
+      id,
+      status: 'running',
+      label: id,
+      agent_id: 'worker',
+      session_id: 'deep',
+      subagent_id: 'sub_deep',
+      direct_subagent_id: child.id,
+    }));
+    const fallback = createChatRpcMock();
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'chat.work')
+        return {
+          run_active: false,
+          background_work_running: true,
+          running: commands,
+        };
+      if (method === 'subagent.tree') return { subagents: [child] };
+      return fallback(method, params);
+    });
+    await chat.mountChat(alphaProps());
+    const toggle = document.querySelector('.chat-header__info-toggle');
+    await waitForCondition(
+      () =>
+        toggle.getAttribute('aria-label') === t('chat.activity.openOneRunning'),
+    );
+    toggle.click();
+    await waitForText(t('chat.subAgentCommandsRunning'));
+    const tasks = document.querySelectorAll('.chat-activity__task-row');
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].textContent).toContain(child.title);
+    expect(
+      tasks[0].querySelector('[data-cancel-kind="subagent"]'),
+    ).not.toBeNull();
+  });
+
   describe('Stop all', () => {
     const labelledButton = (label) =>
       document.querySelector(`button[aria-label="${label}"]`);

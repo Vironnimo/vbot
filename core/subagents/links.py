@@ -128,6 +128,15 @@ def descendants(
     return found
 
 
+def direct_subagent_ids(links: Sequence[SubAgentLink]) -> dict[SessionAddress, str]:
+    """Group a descendants walk by the root's direct Sub-Agent on each branch."""
+    above: dict[SessionAddress, str] = {}
+    # Breadth first: every Parent except the root is already in the walk.
+    for link in links:
+        above[link.session] = above.get(link.parent, link.id)
+    return above
+
+
 def ancestors(
     sessions: ChatSessionManager, address: SessionAddress, *, strict: bool = False
 ) -> list[SessionAddress]:
@@ -253,6 +262,7 @@ __all__ = [
     "children",
     "depth_limit_reached",
     "descendants",
+    "direct_subagent_ids",
     "find_link",
     "link_session",
     "read_link",

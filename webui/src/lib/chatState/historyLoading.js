@@ -258,6 +258,7 @@ export function createChatHistory({
     const version = ++reads.latest;
     const snapshotVersion = sessionState.historySnapshotVersion;
     const compactionPolicy = sessionState.compactionPolicy;
+    const subAgentCommands = sessionState.subAgentBackgroundCommands;
     const usage = sessionState.usage;
     const sessionUsage = sessionState.sessionUsage;
     const runUsage = sessionState.runUsage;
@@ -273,6 +274,10 @@ export function createChatHistory({
         if (sessionState.compactionPolicy !== compactionPolicy) {
           delete options.compactionPolicy;
         }
+        // A live chat.work read may already have reported a command that
+        // started after History decided which descendant Sessions to read.
+        if (sessionState.subAgentBackgroundCommands !== subAgentCommands)
+          options.preserveSubAgentCommands = true;
         // Output from the live Run may have advanced since the read began.
         if (sessionState.usage !== usage) options.preserveUsage = true;
         if (sessionState.runUsage !== runUsage) options.preserveRunUsage = true;

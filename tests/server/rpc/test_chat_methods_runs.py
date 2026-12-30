@@ -553,7 +553,7 @@ async def test_work_lists_descendant_and_command_addresses_without_timeline_page
             harness.use_commands(commands.manager)
             active = await harness.manager.start(deep, _hold_until_cancelled)
             await active.wait_admitted()
-            command_id, _ = await commands.launch(owner=child, description="Build")
+            command_id, _ = await commands.launch(owner=deep, description="Build")
             commands.manager.to_background(command_id, deliver=True)
             unrelated_id, _ = await commands.launch(
                 owner=SessionAddress("other", "worker", "child")
@@ -590,9 +590,10 @@ async def test_work_lists_descendant_and_command_addresses_without_timeline_page
                 "status": "running",
                 "still_running": False,
                 "agent_id": "worker",
-                "session_id": "child",
+                "session_id": "deep",
                 "project_id": "vbot",
-                "subagent_id": "sub-child",
+                "subagent_id": "sub-deep",
+                "direct_subagent_id": "sub-child",
             }
     finally:
         await harness.close()

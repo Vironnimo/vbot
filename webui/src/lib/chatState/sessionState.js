@@ -347,8 +347,8 @@ export function ensureSessionState(state, agentId, sessionId) {
       // an incremental read that leaves out a `running` it held.
       backgroundCommandStatuses: {},
       // The background commands the Session's Sub-Agents (at every depth)
-      // still ran at the last History read, from `chat.history`'s
-      // `subagent_background_commands`: `{ subAgentId, sessionId, commandId,
+      // still ran at the last History or chat.work read:
+      // `{ subAgentId, sessionId, commandId,
       // label }`, `subAgentId` naming the Session's own Sub-Agent above the
       // Session that runs it. Live statuses settle the ones that ended since.
       subAgentBackgroundCommands: [],

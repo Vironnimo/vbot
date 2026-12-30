@@ -33,6 +33,7 @@
 
   let {
     timelineItems = [],
+    sessionWork = null,
     subAgentStatuses = {},
     // Last inspected Run settings, reply target and remaining work by
     // Sub-Agent id. A row refreshes them on hover or focus.
@@ -113,6 +114,7 @@
       commandStatuses,
       subAgentCommands,
       subAgentTree,
+      sessionWork,
     ),
   );
   // Index nested children once per tree, shared by every visible row.
@@ -126,7 +128,15 @@
   );
   // Running work first, then finished work; each entry names its kind.
   let sections = $derived(activitySections(tasks, reflectionTasks));
-  let runningTaskCount = $derived(sections.running.length);
+  // A command can outlive its Sub-Agent's Run. Its direct parent can be
+  // missing from the loaded History until opening the panel reads the tree.
+  let runningTaskCount = $derived.by(() => {
+    let count = Object.keys(subAgentCommands).length;
+    for (const { task } of sections.running) {
+      if (!task?.subAgentId || !subAgentCommands[task.subAgentId]) count++;
+    }
+    return count;
+  });
   $effect(() => {
     onRunningCountChange(runningTaskCount);
   });
@@ -228,7 +238,7 @@
 
   // Only visible running work needs the clock.
   let needsClock = $derived(
-    open && !collapsedCards.tasks && runningTaskCount > 0,
+    open && !collapsedCards.tasks && sections.running.length > 0,
   );
   let nowMs = $state(Date.now());
   $effect(() => {

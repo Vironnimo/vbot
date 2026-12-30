@@ -36,6 +36,7 @@ from core.subagents.forwarding import (
 from core.subagents.links import (
     SubAgentLink,
     descendants,
+    direct_subagent_ids,
     read_link,
     read_links,
 )
@@ -356,6 +357,7 @@ class SubAgentTreeControl:
                     }
                 )
             if commands is not None:
+                direct = direct_subagent_ids(links)
                 running.extend(
                     {
                         "kind": "command",
@@ -363,6 +365,7 @@ class SubAgentTreeControl:
                         "label": report.label,
                         "status": report.status,
                         "still_running": bool(report.still_running),
+                        "direct_subagent_id": direct.get(report.owner),
                         **owner_fields(report.owner),
                     }
                     for report in commands.commands(tree)

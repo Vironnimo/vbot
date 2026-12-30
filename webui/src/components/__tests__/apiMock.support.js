@@ -296,6 +296,8 @@ export function rpcBackedApiMock(rpcMock, overrides = {}) {
       }),
     getSubAgentTree: (agentId, sessionId) =>
       call('subagent.tree', { agent_id: agentId, session_id: sessionId }),
+    inspectSubAgentWork: (params) => call('subagent.inspect', params),
+    stopSubAgent: (params) => call('subagent.stop', params),
     getStatisticsSessionUsage: (agentId, sessionId) =>
       call('statistics.session_usage', {
         agent_id: agentId,
