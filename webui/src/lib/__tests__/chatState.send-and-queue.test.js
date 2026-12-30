@@ -364,10 +364,14 @@ describe('send and edit admission', () => {
 
   it('retires the shared retry identity in both an embed and Open in Chat', async () => {
     const values = new Map();
+    let cleanupBlocked = true;
     vi.stubGlobal('sessionStorage', {
       getItem: (key) => values.get(key) ?? null,
       setItem: (key, value) => values.set(key, value),
-      removeItem: (key) => values.delete(key),
+      removeItem(key) {
+        if (cleanupBlocked) throw new Error('Storage unavailable');
+        values.delete(key);
+      },
     });
     const startChatRun = vi
       .fn()
@@ -391,8 +395,12 @@ describe('send and edit admission', () => {
     startChatRun.mockResolvedValue({ accepted: true, session_available: true });
     expect(await main()).toMatchObject({ kind: 'accepted' });
     expect(startChatRun.mock.lastCall[0]).toEqual(first);
+    // A stale browser record must not turn the next deliberate Send into a retry.
+    expect(values.size).toBe(1);
+    cleanupBlocked = false;
     expect(await embed()).toMatchObject({ kind: 'accepted' });
     expect(startChatRun.mock.lastCall[0].input_id).not.toBe(first.input_id);
+    expect(values.size).toBe(0);
   });
 
   it('reconciles a retained acceptance from History and Queue without attaching an old Run', async () => {
