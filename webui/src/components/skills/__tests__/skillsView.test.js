@@ -538,9 +538,50 @@ describe('Skills manager', () => {
     expect(view.querySelector('.skills-page')).not.toBeNull();
   });
 
+  it.each([
+    ['ambiguous', 'all', null],
+    ['outside the collection', 'global', 'bundled'],
+    ['absent from the Agent selection', 'agent:main', 'disabled'],
+    ['no longer selected', 'all', 'bundled'],
+  ])(
+    'drops a legacy package link when %s',
+    async (reason, scope, canonical_id) => {
+      const id = 'f'.repeat(64);
+      let resolve;
+      rpcMock.mockImplementation(async (method, params) => {
+        if (method === 'skill.inspect' && params.id === id)
+          return new Promise((done) => {
+            resolve = done;
+          });
+        return defaultRpc(method, params);
+      });
+      const navigation = createStandaloneNavigation([scope, id]);
+      await render({ navigation });
+      const moved = reason === 'no longer selected';
+      if (moved) navigation.navigate(['overview']);
+      resolve({ id, canonical_id });
+      await settle();
+      expect(navigation.place).toEqual([moved ? 'overview' : scope]);
+      expect(calls('skill.inspect').map((call) => call.id)).toEqual([id]);
+    },
+  );
+
   it('shows collection, package and folder pages as its places', async () => {
-    const navigation = createStandaloneNavigation(['all', 'private']);
+    const old = 'a'.repeat(64);
+    rpcMock.mockImplementation(async (method, params) => {
+      if (method === 'skill.inspect' && params.id === old)
+        return { id: old, canonical_id: 'bundled', content: 'old content' };
+      return defaultRpc(method, params);
+    });
+    const navigation = createStandaloneNavigation(['all', old]);
     await render({ navigation });
+    expect(navigation.place).toEqual(['all', 'bundled']);
+    expect(document.querySelector('.skills-content').textContent).toContain(
+      'content-bundled',
+    );
+    expect(calls('skill.set_disabled')).toEqual([]);
+    navigation.navigate(['all', 'private']);
+    await settle();
     expect(document.querySelector('.skills-content').textContent).toContain(
       'content-private',
     );
@@ -559,6 +600,7 @@ describe('Skills manager', () => {
     navigation.navigate(['global', 'gone']);
     await settle();
     expect(navigation.place).toEqual(['global']);
+    expect(calls('skill.inspect').map((call) => call.id)).not.toContain('gone');
     expect(document.querySelector('#skills-title').textContent.trim()).toBe(
       'Global',
     );
