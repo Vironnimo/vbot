@@ -338,14 +338,16 @@ class ChannelConnections:
         self._failure_reasons.pop(normalized_id, None)
 
         task = self._adapter_tasks.pop(normalized_id, None)
-        self._adapters.pop(normalized_id, None)
+        adapter = self._adapters.pop(normalized_id, None)
         self._connected_channels.discard(normalized_id)
         self._adapter_task_created.pop(normalized_id, None)
         engine = self._engines.pop(normalized_id, None)
         running = task is not None and not task.done()
 
         if running or engine is not None:
-            if task is not None and running:
+            # A connection that ended on its own already withdrew the adapter
+            # and entered stop(). Drain it without interrupting that cleanup.
+            if task is not None and running and adapter is not None:
                 task.cancel()
             loop = _get_running_loop_or_none()
             if loop is not None:
@@ -614,6 +616,8 @@ class ChannelConnections:
             raise ChannelError(f"Channel adapter start aborted: {channel_id}") from error
         finally:
             # Replies wait for the next adapter instead of failing on this one.
+            if self._adapters.get(channel_id) is adapter:
+                self._adapters.pop(channel_id)
             engine.set_connected(False)
             try:
                 if engine.config.platform in ALLOWED_CHANNEL_PLATFORMS:
