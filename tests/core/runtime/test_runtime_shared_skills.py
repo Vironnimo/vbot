@@ -716,6 +716,7 @@ async def test_shared_skill_mutations_target_the_package_that_activation_resolve
         "write_error",
         "owner_write_error",
         "automation_sync_error",
+        "cancel_after_delete",
         "disabled_target",
         "own_target",
         "shared_target",
@@ -846,11 +847,28 @@ async def test_a_deleted_skills_shares_and_automations_follow_it_or_are_named(
         with monkeypatch.context() as interrupted:
             if selection == "automation_sync_error":
                 fail_cron_sync(interrupted, data_dir)
-            result = await runtime.tools.dispatch(
+            merge = runtime.tools.dispatch(
                 context,
                 {"action": "delete", "name": "deploy-web", "absorbed_into": "deploy"},
                 ["skill_manage"],
             )
+            if selection == "cancel_after_delete":
+                loop = asyncio.get_running_loop()
+                move_shared = runtime.skill_policy.move_shared
+
+                def cancel_after_delete(*args: Any) -> Any:
+                    # Cancel while the worker is moving the deleted Skill's shares.
+                    loop.call_soon_threadsafe(task.cancel)
+                    return move_shared(*args)
+
+                interrupted.setattr(runtime.skill_policy, "move_shared", cancel_after_delete)
+                task = asyncio.create_task(merge)
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                assert not (home / "deploy-web").exists()
+                assert runtime.cron_service.get_job(job.id).prompt == "/deploy tonight"
+                return
+            result = await merge
         if selection == "late_share":
             monkeypatch.setattr(skills, "merge_guard", guard)
 
