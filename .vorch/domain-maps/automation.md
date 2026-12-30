@@ -12,7 +12,7 @@ Two kinds of jobs stay outside user management. A system-owned startup job conti
 
 ## Interfaces
 
-- `CronService` returns detached records. Calendar consumers use its read-only `CronProjection`. The shared `cron` resource reports committed catalog changes to clients.
+- `CronService` returns detached records. Calendar consumers use its read-only `CronProjection`. The shared `cron` resource reports published catalog changes to clients. `CronDurabilityError` carries the result of an already applied change (`automation/cron.md` -> Once claims, failures and edits).
 - Calendar stores events and expands occurrences. Cron schedules the bound jobs and delivers personal reminders. Calendar never imports automation (`automation/event-jobs.md` -> Calendar wiring).
 - `TriggerService.trigger_run` uses Runtime's ChatLoop and the ordinary Run SSE stream. Preserve the caller's Tool restrictions, reply surface and activity policy through Queue admission. Without a Session id, Chat validates target, Model and Provider before creation. A rejected start must leave no empty Session. Internal input and Run kind do not by themselves suppress Agent activity.
 - Background Bash, Terminal and Sub-Agent results use `submit_completion` with the full Session address. The coordinator joins an active Run at the next Model-request boundary or starts an internal follow-up for unconsumed results. A user-cancelled origin gets a note without a new Run. Delivery respects the bound Session generation across moves (`automation/completion-delivery.md`).

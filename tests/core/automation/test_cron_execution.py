@@ -39,6 +39,7 @@ from core.secrets._references import SecretMasker
 from core.sessions import SessionAddress, SessionNotFoundError
 from tests.core.automation.cron_test_support import (
     FakeChats,
+    fail_cron_sync,
     make_service,
     scripted_runs,
 )
@@ -995,19 +996,20 @@ async def test_once_job_cannot_be_created_or_moved_into_the_past(tmp_path: Path)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("persistent_failure", "run_fails", "rearm"),
+    ("failure", "run_fails", "rearm"),
     [
-        (False, False, False),
-        (False, True, False),
-        (True, False, False),
-        (True, True, False),
-        (True, True, True),
+        ("transient", False, False),
+        ("transient", True, False),
+        ("persistent", False, False),
+        ("persistent", True, False),
+        ("persistent", True, True),
+        ("sync", False, False),
     ],
 )
 async def test_run_once_job_retries_completed_save_without_refiring(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    persistent_failure: bool,
+    failure: str,
     run_fails: bool,
     rearm: bool,
 ) -> None:
@@ -1020,24 +1022,29 @@ async def test_run_once_job_retries_completed_save_without_refiring(
         run_at=(datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
     )
     _reach_once_fire(monkeypatch, job)
-    monkeypatch.setattr(cron_timing, "_sleep", AsyncMock())
+    sleep = AsyncMock()
+    monkeypatch.setattr(cron_timing, "_sleep", sleep)
     if run_fails:
         _admitted_run_fails(trigger_service)
     save_attempts = 0
 
     original_write_jobs = service._write_jobs
+    persistent_failure = failure == "persistent"
 
     def fail_first_save_after_fire(jobs: list[object]) -> None:
         nonlocal save_attempts
         save_attempts += 1
-        if persistent_failure or save_attempts == 1:
+        if persistent_failure or (failure == "transient" and save_attempts == 1):
             raise CronStorageError("disk full")
         original_write_jobs(jobs)
 
     monkeypatch.setattr(service, "_write_jobs", fail_first_save_after_fire)
 
     # Act
-    await service._scheduler._run_once_job(job)
+    with monkeypatch.context() as interrupted:
+        if failure == "sync":
+            fail_cron_sync(interrupted, tmp_path)
+        await service._scheduler._run_once_job(job)
 
     # Assert
     trigger_service.trigger_run.assert_awaited_once_with(
@@ -1056,11 +1063,13 @@ async def test_run_once_job_retries_completed_save_without_refiring(
         context_note_factory=ANY,
     )
     assert save_attempts > 1
+    if failure == "sync":
+        sleep.assert_not_awaited()
     updated = service.get_job(job.id)
     assert updated.status == ("failed" if run_fails else "completed")
     assert updated.last_fired_at is not None
     claim = cron_claims.path_for(service._once_fire_claims_dir, job.id)
-    assert claim.exists() is persistent_failure
+    assert claim.exists() is (failure != "transient")
     stored = json.loads((tmp_path / "cron" / "jobs.json").read_text(encoding="utf-8"))["jobs"][0]
     assert stored["status"] == ("active" if persistent_failure else updated.status)
 
@@ -1081,7 +1090,7 @@ async def test_run_once_job_retries_completed_save_without_refiring(
     assert restarted.get_job(job.id).status == (
         "active" if rearm else "completed" if persistent_failure else updated.status
     )
-    assert claim.exists() is rearm
+    assert claim.exists() is (rearm or failure == "sync")
     await restarted.aclose()
 
 

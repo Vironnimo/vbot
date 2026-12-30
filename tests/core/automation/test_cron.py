@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
@@ -22,6 +22,7 @@ from core.automation import _cron_schedule as cron_schedule
 from core.automation import _cron_timing as cron_timing
 from core.automation.cron import (
     CronDelivery,
+    CronDurabilityError,
     CronJobNotFoundError,
     CronJobStatus,
     CronJobValidationError,
@@ -40,11 +41,14 @@ from core.projects import (
     ResolutionProjectNotFoundError,
 )
 from core.runs import RunCancelledError
+from core.secrets import WEBHOOK_SECRETS
 from core.sessions import AGENT_DEFAULT_PROJECT, ChatSessionManager, SessionAddress
 from core.utils.atomic import AtomicWriteSyncError
 from tests.core.automation.cron_test_support import (
     FakeChats,
+    fail_cron_sync,
     make_service,
+    secret_store,
 )
 from tests.core.sessions.history_fixtures import settle_run
 from tests.directory_links import link_directory
@@ -740,28 +744,93 @@ async def test_unknown_fields_are_kept_when_jobs_are_saved(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retry_fails", [False, True])
 async def test_a_catalog_sync_retry_keeps_the_published_edit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retry_fails: bool
 ) -> None:
     service, _ = make_service(tmp_path)
-    await service.load_projection()
+    first = await service.create_job(
+        agent_id="agent-one", prompt="First", schedule_type="interval", interval_seconds=60
+    )
+    await service.start()
     write = cron_module.write_json_document
     flushed: list[Path] = []
+    changed = Mock()
+    service.add_changed_callback(changed)
 
     def publish(*args: Any, **kwargs: Any) -> None:
         write(*args, **kwargs)
         raise AtomicWriteSyncError("directory flush failed")
 
-    with monkeypatch.context() as interrupted:
-        interrupted.setattr(cron_module, "write_json_document", publish)
-        interrupted.setattr(cron_module, "sync_directory", flushed.append)
-        job = await service.create_job(
-            agent_id="agent-one", prompt="Check", schedule_type="interval", interval_seconds=300
-        )
+    def flush(directory: Path) -> None:
+        flushed.append(directory)
+        if retry_fails:
+            raise OSError("still unavailable")
 
+    try:
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(cron_module, "write_json_document", publish)
+            interrupted.setattr(cron_module, "sync_directory", flush)
+            create = service.create_job(
+                agent_id="agent-one", prompt="Check", schedule_type="interval", interval_seconds=300
+            )
+            if retry_fails:
+                with pytest.raises(CronDurabilityError) as published:
+                    await create
+                job = published.value.result
+                assert published.value.job_id == job.id
+            else:
+                job = await create
+
+        assert flushed == [tmp_path / "cron"]
+        changed.assert_called_once_with()
+        assert service.get_job(job.id) == make_service(tmp_path)[0].get_job(job.id) == job
+        assert set(service._job_tasks) == {first.id, job.id}
+        third = await service.create_job(
+            agent_id="agent-one", prompt="Third", schedule_type="interval", interval_seconds=120
+        )
+        reopened, _ = make_service(tmp_path)
+        assert {item.id for item in reopened.list_jobs()} == {first.id, job.id, third.id}
+        assert reopened.list_jobs() == service.list_jobs()
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_kind", ["webhook", "task"])
+async def test_published_edits_keep_only_the_selected_trigger_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_kind: Literal["task", "webhook"]
+) -> None:
+    service, _ = make_service(tmp_path)
+    store = secret_store(tmp_path)
+    service.set_webhook_secrets(store)
+    fail_cron_sync(monkeypatch, tmp_path)
+    with pytest.raises(CronDurabilityError) as created:
+        await service.create_job(
+            agent_id="agent-one",
+            prompt="Check" if first_kind == "webhook" else "",
+            schedule_type=first_kind,
+        )
+    job = created.value.result
+    first_secret = await service.webhook_secret(job.id)
+    assert first_secret == store.entry(WEBHOOK_SECRETS, job.id)
+    other = "task" if first_kind == "webhook" else "webhook"
+    with pytest.raises(CronDurabilityError) as changed:
+        await service.update_job(
+            job.id, schedule_type=other, prompt="Check" if other == "webhook" else ""
+        )
     reopened, _ = make_service(tmp_path)
-    assert flushed == [tmp_path / "cron"]
-    assert service.list_jobs() == reopened.list_jobs() == [job]
+    reopened.set_webhook_secrets(secret_store(tmp_path))
+    assert changed.value.result == service.get_job(job.id) == reopened.get_job(job.id)
+    assert changed.value.result.schedule_type == other
+    second_secret = await reopened.webhook_secret(job.id)
+    assert second_secret != first_secret and second_secret == await service.webhook_secret(job.id)
+    assert store.entry(WEBHOOK_SECRETS, job.id) is None
+    with pytest.raises(CronDurabilityError) as removed:
+        await service.delete_job(job.id)
+    assert removed.value.job_id == job.id and removed.value.result is None
+    assert not store.entry_names(WEBHOOK_SECRETS)
+    assert service.list_jobs() == make_service(tmp_path)[0].list_jobs() == []
 
 
 @pytest.mark.asyncio

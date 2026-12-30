@@ -308,19 +308,23 @@ class CalendarService(CalendarProjection, EventTimeResolver):
                                 "Check the entry before retrying."
                             ) from error
                         raise
-                    try:
-                        await self._commit_events({**self._events, event.id: event})
-                    except CalendarSyncError:
-                        raise
-                    except CalendarStorageError:
-                        if not await self._recover_bound_event(event):
-                            raise
+                    await self._commit_bound_event(event, staged=True)
                     return result
                 finally:
                     self._binding = None
 
             bound = await settle_before_cancelling(commit())
         return _created_event(event, fields.get("actor", _DEFAULT_ACTOR)), bound
+
+    async def _commit_bound_event(self, event: CalendarEvent, *, staged: bool) -> None:
+        """Publish the event after its jobs, recovering an interrupted promotion once."""
+        try:
+            await self._commit_events({**self._events, event.id: event})
+        except CalendarSyncError:
+            raise
+        except CalendarStorageError:
+            if not staged or not await self._recover_bound_event(event):
+                raise
 
     async def _recover_bound_event(self, event: CalendarEvent) -> bool:
         try:
@@ -436,13 +440,14 @@ class CalendarService(CalendarProjection, EventTimeResolver):
         try:
             try:
                 await change_reminders(_clone_event(candidate), prepare)
-                if previous != candidate:
-                    await self._commit_events({**self._events, candidate.id: candidate})
-            except CalendarSyncError:
-                raise
             except Exception:
-                if not staged or not await self._recover_bound_event(candidate):
-                    raise
+                # A job write can take effect and still report a failed directory
+                # sync. Resolve the staged event but preserve the owner's warning.
+                if staged:
+                    await self._recover_bound_event(candidate)
+                raise
+            if previous != candidate:
+                await self._commit_bound_event(candidate, staged=staged)
         finally:
             self._binding = None
 

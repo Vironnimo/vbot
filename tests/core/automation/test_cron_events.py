@@ -17,7 +17,9 @@ from core.automation import TriggerService
 from core.automation import _cron_events as cron_events
 from core.automation import _cron_timing as cron_timing
 from core.automation import cron as cron_module
+from core.automation._cron_progress import Checkpoint
 from core.automation.cron import (
+    CronDurabilityError,
     CronJob,
     CronJobValidationError,
     CronOccurrence,
@@ -43,7 +45,7 @@ from core.projects import ResolutionAgentNotFoundError, ResolutionProjectNotFoun
 from core.runs import RunKind, RunStatus, WaitingWorkLimitError
 from core.sessions import SessionAddress
 from core.utils.file_status import exists_strict
-from tests.core.automation.cron_test_support import make_service, scripted_runs
+from tests.core.automation.cron_test_support import fail_cron_sync, make_service, scripted_runs
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 
 _ZONE = "Europe/Berlin"
@@ -454,7 +456,7 @@ async def test_event_admission_rechecks_the_occurrence_after_waiting(
     save = services.cron._execution._save_jobs_after_fire
     first = True
 
-    async def held_save(job_id: str) -> bool:
+    async def held_save(job_id: str) -> Checkpoint:
         nonlocal first
         result = await save(job_id)
         if first:
@@ -1240,6 +1242,46 @@ async def test_reminder_conversion_refuses_duplicated_or_lost_ticks_before_writi
         agent_id="agent-one", prompt=_PROMPT, schedule_type="cron", cron_expression=expression
     )
     assert convertible_reminder(cron, later, cron.next_fire_at(later)) is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conversion", [False, True], ids=("new", "converted"))
+async def test_reminder_publication_survives_a_failed_job_directory_sync(
+    tmp_path: Path, services: _Services, monkeypatch: pytest.MonkeyPatch, conversion: bool
+) -> None:
+    calendar, cron = services.calendar, services.cron
+    original = (
+        await cron.create_job(
+            agent_id="agent-one", prompt="Call", schedule_type="once", run_at="2031-01-10T09:00:00Z"
+        )
+        if conversion
+        else None
+    )
+    fail_cron_sync(monkeypatch, tmp_path)
+    with pytest.raises(CronDurabilityError) as applied:
+        if original:
+            await convert_to_reminder(calendar, cron, original.id, actor="rpc", operator=True)
+        else:
+            await create_with_reminders(
+                calendar, cron, _SINGLE, (15, 30), actor="rpc", job_fields={"agent_id": "agent-one"}
+            )
+    event, binding = applied.value.result
+    jobs = cron.list_jobs(event_id=event.id)
+    assert (
+        event
+        == calendar.get_event(event.id)
+        == CalendarService(tmp_path, tz=_ZONE).get_event(event.id)
+    )
+    assert applied.value.event_id == event.id
+    assert set(applied.value.job_ids) == {job.id for job in jobs}
+    assert binding == (jobs[0] if original else jobs)
+    assert jobs == make_service(tmp_path, tz=_ZONE)[0].list_jobs()
+    with pytest.raises(CronDurabilityError) as deleted:
+        await calendar.delete_event(event.id)
+    assert deleted.value.event_id == event.id
+    assert deleted.value.result == tuple(BoundJob(job.id, job.name) for job in jobs)
+    assert calendar.list_events() == CalendarService(tmp_path, tz=_ZONE).list_events() == []
+    assert cron.list_jobs() == make_service(tmp_path, tz=_ZONE)[0].list_jobs() == []
 
 
 @pytest.mark.asyncio

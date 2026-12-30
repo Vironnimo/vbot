@@ -15,12 +15,14 @@ from core.automation import _cron_timing as _timing
 from core.automation._cron_execution import _POST_FIRE_SAVE_RETRY_SECONDS
 from core.automation._cron_jobs import (
     _SCHEDULE_FIELDS,
+    CronDurabilityError,
     CronJob,
     CronJobValidationError,
     CronStorageError,
     ScheduleType,
     _parse_iso_datetime,
 )
+from core.automation._cron_progress import Checkpoint
 from core.calendar import CalendarStorageError
 from core.database import DatabaseError
 from core.utils.logging import get_logger
@@ -215,6 +217,9 @@ class CronScheduler:
         if needs_save:
             try:
                 self._owner._write_jobs(self._owner._serialize_jobs(jobs, invalid))
+            except CronDurabilityError:
+                # Publish the reconciled state but retain the claims across power loss.
+                pass
             except CronStorageError as error:
                 # jobs.json was readable; a failed write is not invalid storage.
                 # Reconciled state stays in memory (none of it is scheduled), and
@@ -611,9 +616,10 @@ class CronScheduler:
         ready: tuple[CronJob, _events.EventDue] | None = None
         saved = False
         try:
-            saved = await settle_before_cancelling(
+            checkpoint = await settle_before_cancelling(
                 self._owner._execution._save_jobs_after_fire(job.id)
             )
+            saved = checkpoint is Checkpoint.DURABLE
             if saved:
                 ready = self._current_event_fire(before, claimed, due)
         finally:

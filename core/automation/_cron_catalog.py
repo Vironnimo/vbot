@@ -29,6 +29,7 @@ from core.automation._cron_jobs import (
     OWNED_SCHEDULE_TYPES,
     TERMINAL_CRON_JOB_STATUSES,
     CronDelivery,
+    CronDurabilityError,
     CronJob,
     CronJobNotFoundError,
     CronJobValidationError,
@@ -670,11 +671,13 @@ class CronCatalog(ABC):
         before = self._move_notifications(agent_id, new_agent_id)
         if before:
             try:
-                self._save_jobs()
+                warning = self._save_jobs()
             except Exception:
                 self._restore_notifications(before)
                 raise
             self._notify_changed()
+            if warning is not None:
+                raise CronDurabilityError(*before, result=tuple(before)) from warning
         return tuple(before)
 
     async def retarget_notifications_async(
@@ -685,9 +688,11 @@ class CronCatalog(ABC):
             self._ensure_jobs_loaded()
             before = self._move_notifications(agent_id, new_agent_id)
             if before:
-                await settle_before_cancelling(
+                warning = await settle_before_cancelling(
                     self._save_edit(lambda: self._restore_notifications(before))
                 )
+                if warning is not None:
+                    raise CronDurabilityError(*before, result=tuple(before)) from warning
         return tuple(before)
 
     def _move_notifications(
@@ -733,8 +738,10 @@ class CronCatalog(ABC):
                     if job.unread_alert is None:
                         job.unread_alert = alert
 
-                await settle_before_cancelling(self._save_edit(undo))
+                warning = await settle_before_cancelling(self._save_edit(undo))
                 _LOGGER.info("Cron job alert acknowledged (job=%s actor=%s)", job_id, actor)
+                if warning is not None:
+                    raise CronDurabilityError(job_id, result=self._clone_job(job)) from warning
             return self._clone_job(job)
 
     async def _record_alert(
@@ -814,26 +821,34 @@ class CronCatalog(ABC):
                 "Repair the duplicate before deleting the job."
             )
 
-    def _save_jobs(self) -> None:
+    def _save_jobs(self) -> CronDurabilityError | None:
         """Persist the jobs, blocking until this and every earlier write landed.
 
         Only for offline callers and worker threads: on a running Event Loop the wait
         would block the loop for as long as a data snapshot holds the file.
         """
-        self._writer.call(partial(self._write_jobs, self._jobs_snapshot()))
+        try:
+            self._writer.call(partial(self._write_jobs, self._jobs_snapshot()))
+        except CronDurabilityError as error:
+            return error
+        return None
 
     async def _save_jobs_async(self) -> None:
-        """Event-Loop-safe :meth:`_save_jobs`; the snapshot is taken before the first await."""
+        """Snapshot before yielding. Propagate errors including unconfirmed publication."""
         await self._writer.call_async(partial(self._write_jobs, self._jobs_snapshot()))
 
-    async def _save_edit(self, undo: Callable[[], object]) -> None:
-        """Persist an edit already applied in memory; call ``undo`` when the save fails."""
+    async def _save_edit(self, undo: Callable[[], object]) -> CronDurabilityError | None:
+        """Roll back only unpublished edits. Report uncertainty after completing side effects."""
+        warning = None
         try:
             await self._save_jobs_async()
+        except CronDurabilityError as error:
+            warning = error
         except Exception:
             undo()
             raise
         self._notify_changed()
+        return warning
 
     def _jobs_snapshot(self) -> list[Any]:
         return self._serialize_jobs(self._jobs, self._invalid_job_entries)

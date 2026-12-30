@@ -19,7 +19,7 @@ from core.automation._cron_jobs import (
     CronJob,
     CronStorageError,
 )
-from core.automation._cron_progress import CronProgress, CronRunOutcome
+from core.automation._cron_progress import Checkpoint, CronProgress, CronRunOutcome
 from core.automation._cron_progress import _missing_session_text as _missing_session_text
 from core.automation._cron_progress import end_failure_alert as end_failure_alert
 from core.runs import (
@@ -675,8 +675,9 @@ class CronExecution(CronProgress):
         the next successful save anywhere re-syncs the file.
         """
         for _attempt in range(_POST_FIRE_SAVE_MAX_ATTEMPTS):
-            if await self._save_jobs_after_fire(job_id):
-                return True
+            checkpoint = await self._save_jobs_after_fire(job_id)
+            if checkpoint is not Checkpoint.FAILED:
+                return checkpoint is Checkpoint.DURABLE
             await _timing._sleep(_POST_FIRE_SAVE_RETRY_SECONDS)
         _LOGGER.error(
             "Cron job state could not be persisted after %d attempts (job=%s); "

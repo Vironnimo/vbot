@@ -15,6 +15,7 @@ from core.automation._cron_jobs import (
     TERMINAL_CRON_JOB_STATUSES,
     CronConversionRequiredError,
     CronDelivery,
+    CronDurabilityError,
     CronJob,
     CronJobValidationError,
     CronStorageError,
@@ -202,27 +203,16 @@ class CronEventBinding:
                 cron._scheduler._cancel_job_task(key)
                 del cron._jobs[key]
             cron._jobs.update(added)
-            try:
-                await cron._save_jobs_async()
-            except CronStorageError as error:
-                # A directory sync can fail after the atomic replace. Reconcile memory with
-                # the same durable evidence Calendar will use, before admitting another edit.
-                try:
-                    persisted = await cron._writer.call_async(
-                        lambda: self.has_persisted_event_binding(event.id, witness_id)
-                    )
-                except CalendarStorageError:
-                    cron._degrade_invalid_storage(error)
-                    raise error from None
-                if persisted != bool(added):
-                    for key in added:
-                        cron._jobs.pop(key, None)
-                    cron._jobs.update(removed)
-                    for job in removed.values():
-                        if cron._started and job.status == "active":
-                            cron._scheduler._restart_job_task(job)
-                    raise
-            cron._notify_changed()
+
+            def undo() -> None:
+                for key in added:
+                    cron._jobs.pop(key, None)
+                cron._jobs.update(removed)
+                for job in removed.values():
+                    if cron._started and job.status == "active":
+                        cron._scheduler._restart_job_task(job)
+
+            warning = await cron._save_edit(undo)
             if cron._started and previous == event:
                 for job in added.values():
                     cron._scheduler._start_job_task(job)
@@ -233,6 +223,13 @@ class CronEventBinding:
                 ",".join(removed),
                 actor,
             )
+            if warning is not None:
+                raise CronDurabilityError(
+                    *added,
+                    *removed,
+                    event_id=event.id,
+                    result=event if prepare is not None else None,
+                ) from warning
 
     async def check_event_change(
         self,
@@ -314,7 +311,7 @@ class CronEventBinding:
                     if self._owner._started and job.status == "active":
                         self._owner._scheduler._restart_job_task(job)
 
-            await settle_before_cancelling(self._owner._save_edit(undo))
+            warning = await settle_before_cancelling(self._owner._save_edit(undo))
         ordered = sorted(removed.values(), key=lambda item: (item.created_at, item.id))
         for job in ordered:
             _LOGGER.info(
@@ -323,7 +320,10 @@ class CronEventBinding:
                 event_id,
                 actor,
             )
-        return tuple(BoundJob(id=job.id, name=job.name) for job in ordered)
+        result = tuple(BoundJob(id=job.id, name=job.name) for job in ordered)
+        if warning is not None:
+            raise CronDurabilityError(*removed, event_id=event_id, result=result) from warning
+        return result
 
     def _on_calendar_changed(self) -> None:
         """Wake the event jobs, and tell listeners their next fires may have moved."""

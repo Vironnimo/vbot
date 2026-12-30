@@ -21,6 +21,7 @@ from core.automation._cron_delivery import (
 )
 from core.automation._cron_jobs import (
     CronDelivery,
+    CronDurabilityError,
     CronJob,
     CronJobValidationError,
 )
@@ -166,8 +167,10 @@ class CronNotifications:
             if job.unread_alert is None:
                 job.unread_alert = alert
 
-        await self._owner._save_edit(undo)
+        warning = await self._owner._save_edit(undo)
         self.wake()
+        if warning is not None:
+            raise CronDurabilityError(job_id, result=len(replacements)) from warning
         return len(replacements)
 
     async def _reselect(self, job: CronJob, delivery: CronDelivery) -> dict[str, CronNotification]:
@@ -289,6 +292,10 @@ class CronNotifications:
             return True
         try:
             await settle_before_cancelling(self._owner._save_jobs_async())
+        except CronDurabilityError:
+            # A send needs a durable claim. The unsent compensation can
+            # still safely replace a visible but unconfirmed sending marker.
+            return False
         except Exception as error:
             _LOGGER.error(
                 "Cron notification state not saved (job=%s notification=%s cause=%s)",

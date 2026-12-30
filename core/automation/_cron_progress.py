@@ -5,11 +5,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum, auto
 from typing import TYPE_CHECKING
 
 from core.automation import _cron_delivery as _delivery
 from core.automation import _cron_timing as _timing
 from core.automation._cron_jobs import (
+    CronDurabilityError,
     CronJob,
     CronResult,
     CronStorageError,
@@ -28,6 +30,14 @@ from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
     from core.automation.cron import CronService
+
+
+class Checkpoint(Enum):
+    """Only an unpublished checkpoint can be retried. Only a durable one releases a claim."""
+
+    FAILED = auto()
+    PUBLISHED = auto()
+    DURABLE = auto()
 
 
 @dataclass(frozen=True)
@@ -85,9 +95,10 @@ class CronProgress:
     async def _save_terminal(self, job: CronJob) -> bool:
         # Preserve the Run or watch outcome across a transient write error.
         # Retry only the catalog write, never the Run or the check.
-        if await self._save_jobs_after_fire(job.id):
-            return True
-        return await self._save_jobs_after_fire(job.id)
+        outcome = await self._save_jobs_after_fire(job.id)
+        if outcome is Checkpoint.FAILED:
+            outcome = await self._save_jobs_after_fire(job.id)
+        return outcome is not Checkpoint.FAILED
 
     async def record_failure(
         self,
@@ -288,15 +299,18 @@ class CronProgress:
         self._owner._notifications.wake()
         return saved
 
-    async def _save_jobs_after_fire(self, job_id: str) -> bool:
+    async def _save_jobs_after_fire(self, job_id: str) -> Checkpoint:
         try:
             await self._owner._save_jobs_async()
+        except CronDurabilityError:
+            outcome = Checkpoint.PUBLISHED
         except CronStorageError as error:
             _log_fire_save_failure(job_id, error)
-            return False
-
+            return Checkpoint.FAILED
+        else:
+            outcome = Checkpoint.DURABLE
         self._owner._notify_changed()
-        return True
+        return outcome
 
 
 @dataclass(frozen=True, slots=True)
