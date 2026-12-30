@@ -43,6 +43,7 @@ from cli.application.state import (
 from cli.application.state import (
     child_environment as child_environment,
 )
+from core.utils.file_status import exists_strict
 from core.utils.outside_job import confining_job, start_outside_job
 from core.utils.processes import ForeignJob, outside_service_unit, subprocess_creation_flags
 from core.utils.server_control import process_started
@@ -448,7 +449,7 @@ def request_server(install: Installation, command: str) -> dict[str, Any] | None
     # One request at a time: a pending one is consumed within a tray poll.
     while True:
         with exclusive(install.root, "dispatch", timeout=5):
-            if not request.exists():
+            if not exists_strict(request, follow_symlinks=False):
                 write_json(request, {"schema_version": 1, "server": command, "request": request_id})
                 break
         if time.monotonic() >= deadline:
@@ -458,12 +459,20 @@ def request_server(install: Installation, command: str) -> dict[str, Any] | None
         while not result.exists():
             if not request.exists() or time.monotonic() >= deadline:
                 # The tray consumes a request and accepts it under this lock.
-                with exclusive(install.root, "dispatch", timeout=5):
-                    if result.exists():
-                        break
-                    if _dispatch_matches(request, "request", request_id):
-                        request.unlink(missing_ok=True)
-                    return None
+                try:
+                    with exclusive(install.root, "dispatch", timeout=5):
+                        if exists_strict(result, follow_symlinks=False):
+                            break
+                        if _dispatch_matches(request, "request", request_id):
+                            request.unlink(missing_ok=True)
+                        return None
+                except (ApplicationError, OSError) as exc:
+                    # A lost acknowledgement or failed withdrawal cannot authorize
+                    # a second start/restart in the requesting process.
+                    raise ApplicationError(
+                        f"The vBot tray may have accepted the server {command}. "
+                        "Check vbot server status before retrying."
+                    ) from exc
             _sleep(_HOST_DISPATCH_POLL_SECONDS)
         deadline = time.monotonic() + HOST_SERVER_SECONDS
         while True:
@@ -502,7 +511,7 @@ def answer_server_request(
     """Report the outcome of a server request to its waiting requester."""
 
     result = _server_result(install, request.id)
-    if not result.exists():
+    if not exists_strict(result, follow_symlinks=False):
         return
     with exclusive(install.root, "dispatch", timeout=5):
         if not _dispatch_matches(result, "request", request.id):
@@ -539,8 +548,10 @@ def _dispatch_matches(request: Path, field: str, identity: str) -> bool:
 
     try:
         return read_json(request, limit=4096).get(field) == identity
-    except ApplicationError:
-        return False
+    except ApplicationError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError):
+            return False
+        raise
 
 
 #: How a requester handed its worker over: to the running tray host (``True``), or

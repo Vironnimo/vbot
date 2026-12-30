@@ -680,6 +680,42 @@ def test_server_request_returns_the_trays_answer_or_none_when_no_tray_took_it(
     assert list(install.root.glob("host-server-result-*")) == []
 
 
+@pytest.mark.parametrize(
+    "accepted", [True, False], ids=["unreadable-receipt", "unreadable-request"]
+)
+def test_server_request_never_authorizes_local_replay_on_uncertain_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accepted: bool
+) -> None:
+    install = _install(tmp_path)
+    request_file = install.root / operations.DISPATCH_REQUEST
+    original_stat = os.stat
+    original_exists = os.path.exists
+
+    def poll(_seconds: float) -> None:
+        if accepted:
+            assert operations.dispatch_requested(install) is not None
+            (unavailable,) = install.root.glob("host-server-result-*.json")
+        else:
+            unavailable = request_file
+
+        def stat(path, *args, **kwargs) -> os.stat_result:
+            if path == unavailable:
+                raise PermissionError("dispatch record inaccessible")
+            return original_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", stat)
+        monkeypatch.setattr(
+            os.path, "exists", lambda path: path != unavailable and original_exists(path)
+        )
+
+    monkeypatch.setattr(operations, "_sleep", poll)
+    with pytest.raises(ApplicationError) as error:
+        operations.request_server(install, "restart")
+    assert "vbot server status" in str(error.value)
+    monkeypatch.undo()
+    assert request_file.exists() is not accepted
+
+
 def test_tray_consumes_dispatch_requests_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
