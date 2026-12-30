@@ -917,11 +917,16 @@ async def test_an_unreadable_job_catalog_blocks_only_changes_to_event_times(
         title="Review",
         start="2030-10-27T02:15+02:00",
         end="2030-10-27T02:30+02:00",
-        rrule="FREQ=DAILY;COUNT=2",
+        rrule="FREQ=DAILY;COUNT=3",
     )
     first = occurrence_id(event.id, event.start)
     second = occurrence_id(event.id, "2030-10-28T02:15:00")
+    third = occurrence_id(event.id, "2030-10-29T02:15:00")
     await services.calendar.update_occurrence(second, start="2030-10-28T12:00")
+    # The series catches up with a previous exception. Editing its text must
+    # still leave the overridden time alone.
+    await services.calendar.update_occurrence(third, end="2030-10-29T02:45")
+    event = await services.calendar.update_event(event.id, end="2030-10-27T02:45+02:00")
     job = await _event_job(services, event.id)
     services.clock.now = _local("2030-11-01T12:00")
     assert not services.cron.can_fire(job)
@@ -936,10 +941,13 @@ async def test_an_unreadable_job_catalog_blocks_only_changes_to_event_times(
     await calendar.update_event(event.id, title="Renamed", rrule=event.rrule, timezone=_ZONE)
     await calendar.update_occurrence(first, description="Brief")
     await calendar.update_occurrence(second, location="Office")
+    await calendar.update_occurrence(third, title="Exception")
     before = calendar.get_event(event.id)
     assert before.title == "Renamed"
     assert calendar.get_occurrence(first).description == "Brief"
     assert calendar.get_occurrence(second).location == "Office"
+    assert calendar.get_occurrence(third).title == "Exception"
+    assert before.same_schedule(event)
 
     for fields in (
         {"start": "2030-11-10T09:00", "title": "Refused"},
@@ -1370,6 +1378,19 @@ async def test_reminder_recovery_uses_only_durable_job_bindings(
     assert calendar_path.read_bytes() == staged
 
     cron_path.write_bytes(committed)
+    # A restart can find the new jobs before it can read the staged entry.
+    # Deleting its job must not erase the evidence needed for recovery.
+    unavailable = CalendarService(tmp_path, tz=_ZONE)
+    guarded, _ = make_service(tmp_path, calendar=unavailable, tz=_ZONE)
+
+    def unreadable(_path: Path) -> None:
+        raise CalendarStorageError("Calendar temporarily unavailable")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(calendar_document, "_load_events_document", unreadable)
+        with pytest.raises(CronStorageError):
+            await guarded.delete_job(guarded.list_jobs()[0].id)
+    assert calendar_path.read_bytes() == staged and cron_path.read_bytes() == committed
     assert {item.id for item in reopen().list_events()} == {existing.id, event.id}
     assert "pending_event" not in json.loads(calendar_path.read_bytes())
     assert {item.id for item in reopen().list_events()} == {existing.id, event.id}

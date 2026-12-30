@@ -13,7 +13,7 @@ import pytest
 
 from core.automation import CronPreview
 from core.automation.cron import CronOccurrence, CronStorageError
-from core.calendar import BoundJob, CalendarService, CalendarStorageError
+from core.calendar import BoundJob, CalendarService, CalendarStorageError, CalendarSyncError
 from server._app_lifecycle import _register_calendar_change_bridge
 from server.events import ServerEventBus
 from tests.server.rpc_test_support import resource_changes, rpc_error, rpc_result
@@ -510,9 +510,17 @@ async def test_invalid_reminder_leaves_both_catalogs_unchanged(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failures", [1, 2], ids=["immediate", "later"])
+@pytest.mark.parametrize(
+    ("failures", "after_replace"),
+    [(1, False), (2, False), (2, True)],
+    ids=["immediate", "later", "recovery-flush"],
+)
 async def test_reminder_final_write_recovery_reports_the_saved_id_and_wakes_consumers(
-    state: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
+    state: SimpleNamespace,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failures: int,
+    after_replace: bool,
 ) -> None:
     from tests.core.automation.cron_test_support import make_service
 
@@ -526,6 +534,9 @@ async def test_reminder_final_write_recovery_reports_the_saved_id_and_wakes_cons
         nonlocal remaining_failures
         if "pending_event" not in kwargs and remaining_failures:
             remaining_failures -= 1
+            if after_replace and not remaining_failures:
+                write(*args, **kwargs)
+                raise CalendarSyncError("Directory sync failed")
             raise CalendarStorageError("temporarily unavailable")
         write(*args, **kwargs)
 

@@ -350,6 +350,10 @@ class CalendarService(CalendarProjection, EventTimeResolver):
     async def check_binding_removal(self, event_id: str) -> None:
         """Keep durable binding evidence until a prepared Calendar write settles."""
         await self.load(allow_degraded=True)
+        if self._pending_binding_id is None:
+            # An unreadable document can hide a draft after restart. Only a
+            # known pending id lets us safely release other events' bindings.
+            self._ensure_events_loaded()
         if self._pending_binding_id == event_id or (
             self._binding is not None and self._binding.id == event_id
         ):
@@ -529,18 +533,20 @@ class CalendarService(CalendarProjection, EventTimeResolver):
     ) -> EventOccurrence:
         event, key = self._editable_occurrence(occurrence_id)
         current = await _CALENDAR_WORKERS.run(self._occurrence, event, key)
-        override = dict(event.overrides.get(key, {}))
-        override.update(text_changes(fields))
+        changes = text_changes(fields)
         if "start" in fields or "end" in fields:
             times = self._occurrence_times(
                 event, current, fields, times_in_event_zone=times_in_event_zone
             )
             if times is not None:
                 start, end, start_utc, end_utc = times
-                override.update(start=start, end=end)
+                changes.update(start=start, end=end)
                 if start_utc is not None:
-                    override.update(start_utc=start_utc, end_utc=end_utc)
-        override = without_series_values(event, key, override)
+                    changes.update(start_utc=start_utc, end_utc=end_utc)
+        # An earlier move can now match a changed series. A text patch must
+        # not remove that move or make the edit depend on the job catalog.
+        override = {k: v for k, v in event.overrides.get(key, {}).items() if k not in changes}
+        override.update(without_series_values(event, key, changes))
         candidate = _clone_event(event)
         if override:
             candidate.overrides[key] = override
@@ -713,8 +719,15 @@ class CalendarService(CalendarProjection, EventTimeResolver):
         try:
             self._ensure_storage_exists()
             events, pending, witness = self._document.read()
-            # The final atomic write may already have replaced the file before reporting failure.
-            recovered = self._binding is not None and self._binding == events.get(self._binding.id)
+            # A final write can replace the file before reporting a failed flush,
+            # including during recovery. A later retry then sees no draft.
+            recovered = (
+                self._binding is not None and self._binding == events.get(self._binding.id)
+            ) or (
+                pending is None
+                and self._pending_binding_id is not None
+                and self._pending_binding_id in events
+            )
             if pending is not None:
                 retained = events
                 event = self._document.pending_event(events, pending, witness)
