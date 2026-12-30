@@ -228,7 +228,8 @@ class CronOwner:
             raise CronJobValidationError(
                 f"owner.key must be a string of 1-{_OWNER_KEY_MAX_LENGTH} characters"
             )
-        return cls(extension=extension.strip(), key=key)
+        # Trimming a legacy name would hand its triggers to a different Extension.
+        return cls(extension=extension, key=key)
 
 
 @dataclass(frozen=True, slots=True)
