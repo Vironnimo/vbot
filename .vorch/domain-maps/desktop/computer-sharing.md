@@ -51,6 +51,8 @@ A network interruption keeps the same native scope and PTYs. The Computer Use ha
 
 The next connection waits for all active handlers' disconnect hooks to settle. One hook's failure is logged while the other hooks finish, including when a settings change wakes the reconnect loop. When a server scope ends, a failed close keeps its handler quarantined: Desktop retries cleanup with its reconnect backoff before creating handlers for the next scope. A name or credential change during local Extension reload still opens a new connection to register the changed metadata or sign-in.
 
+Failed readiness uses the same retirement budget and quarantine as a revoked grant. A disconnect during cleanup cannot discard the handler or admit a replacement while its cleanup is pending.
+
 The public status push `vbot-desktop-computer-sharing` is a single coalesced snapshot through `PageEventDispatcher`. Browser refreshes and navigation do not own the native connection. Connection and readiness failures belong to the selected server. Switching servers clears them, and late readiness failures cannot disable a capability after a switch or revocation.
 
 ## Closing and updating

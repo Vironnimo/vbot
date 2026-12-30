@@ -1175,7 +1175,9 @@ async def test_capability_errors_only_disable_the_current_grant(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["factory", "ready", "exit", "cleanup", "invalid_handler"])
+@pytest.mark.parametrize(
+    "failure", ["factory", "ready", "exit", "cleanup", "cleanup_cancelled", "invalid_handler"]
+)
 async def test_failed_capability_initialization_preserves_healthy_native_work_and_can_recover(
     tmp_path: Path, failure: str
 ) -> None:
@@ -1198,6 +1200,8 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
         async def close(self) -> None:
             if broken and failure == "cleanup":
                 raise OSError("private cleanup details")
+            if broken and failure == "cleanup_cancelled":
+                raise asyncio.CancelledError
             await super().close()
 
     def custom_factory(emit: EventSink) -> execution.ExecutionHandler:
@@ -1236,6 +1240,7 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
             "ready": "RuntimeError",
             "exit": "SystemExit",
             "cleanup": "Device unavailable; close: OSError",
+            "cleanup_cancelled": "Device unavailable; close: CancelledError",
             "invalid_handler": "TypeError",
         }[failure]
         status = sharing.status()
@@ -1244,7 +1249,7 @@ async def test_failed_capability_initialization_preserves_healthy_native_work_an
         assert status["available"] == {"terminal": True, "z_custom": False}
         assert status["capability_errors"] == {"z_custom": expected}
         assert any(state["capability_errors"] == {"z_custom": expected} for state in published)
-        assert all(handler.closed == (failure != "cleanup") for handler in attempted)
+        assert all(handler.closed == (not failure.startswith("cleanup")) for handler in attempted)
         assert not healthy.closed
 
         broken = False

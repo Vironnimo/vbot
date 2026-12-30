@@ -75,20 +75,14 @@ class ExecutionScope:
             # One budget covers the entire batch. A timed-out close or admitted
             # call remains owned and quarantined; cancelling its await could hide
             # a still-running worker and incorrectly admit a second handler.
+            loop = asyncio.get_running_loop()
+            started = loop.time()
             await _wait_for_retirement(self.retirement_tasks.values(), timeout=retirement_timeout)
-        for capability, task in tuple(self.retirement_tasks.items()):
-            if not task.done():
-                errors[capability] = "retirement: timeout; cleanup still pending"
-                continue
-            self.retirement_tasks.pop(capability)
-            if task.cancelled():
-                errors[capability] = "close: CancelledError"
-                continue
-            try:
-                task.result()
-                self.retiring.pop(capability)
-            except Exception as error:
-                errors[capability] = f"close: {type(error).__name__}"
+            retirement_timeout = max(0.0, retirement_timeout - (loop.time() - started))
+        for capability in tuple(self.retirement_tasks):
+            if failure := self._collect_retirement(capability):
+                errors[capability] = failure
+        failed_initializations: set[str] = set()
         for capability in sorted(enabled):
             if capability in self.retiring:
                 continue
@@ -133,12 +127,36 @@ class ExecutionScope:
             self.ready.discard(capability)
             self.declarations.pop(capability, None)
             if failed is not None and callable(getattr(failed, "close", None)):
-                try:
-                    await failed.close()
-                except (Exception, SystemExit) as error:
-                    errors[capability] += f"; close: {type(error).__name__}"
-                    self.retiring[capability] = failed, declarations[capability]
+                # A live reconfiguration may be cancelled by a socket loss. Keep
+                # ownership until cleanup settles, just as for a revoked grant.
+                self.retiring[capability] = failed, declarations[capability]
+                self.retirement_tasks[capability] = asyncio.create_task(
+                    self._retire_handler(capability, failed)
+                )
+                failed_initializations.add(capability)
+        if failed_initializations:
+            await _wait_for_retirement(
+                [self.retirement_tasks[name] for name in failed_initializations],
+                timeout=retirement_timeout,
+            )
+            for capability in failed_initializations:
+                if failure := self._collect_retirement(capability):
+                    errors[capability] += f"; {failure}"
         return errors
+
+    def _collect_retirement(self, capability: str) -> str | None:
+        task = self.retirement_tasks[capability]
+        if not task.done():
+            return "retirement: timeout; cleanup still pending"
+        self.retirement_tasks.pop(capability)
+        if task.cancelled():
+            return "close: CancelledError"
+        try:
+            task.result()
+        except Exception as error:
+            return f"close: {type(error).__name__}"
+        self.retiring.pop(capability)
+        return None
 
     def _start_retirements(self, retired: set[str]) -> None:
         for capability in retired:
