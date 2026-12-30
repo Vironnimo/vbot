@@ -19,6 +19,7 @@ import pytest
 
 from core.chat import ChatMessage, ToolCall
 from core.chat.messages import ModelFallback
+from core.chat.output_files import AssistantFileReference
 from core.extensions import _callbacks as extension_callbacks
 from core.extensions.extensions import (
     CommandDeclaration,
@@ -857,15 +858,6 @@ async def test_extension_operation_error_boundary(kind: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-class _ProjectedMessage:
-    def __init__(self, role: str, payload: JsonObject) -> None:
-        self.role = role
-        self._payload = payload
-
-    def to_dict(self) -> JsonObject:
-        return dict(self._payload)
-
-
 class _HistoryDelivery:
     def project_message(self, message: JsonObject) -> JsonObject:
         if message.get("role") != "assistant" or not message.get("output_files"):
@@ -892,24 +884,25 @@ _CONTEXT_USAGE = {
 async def test_extension_page_history_projects_only_bound_visible_history(
     before_cursor: str | None,
 ) -> None:
+    marker = "file:report.txt"
     snapshot = SimpleNamespace(
         runs=(),
         generation_id="generation",
         after_cursor="after",
         incremental=False,
         has_newer=False,
-        page=SimpleNamespace(
+        page=SessionMessagePage(
             record_sequences=(0, 1, 2),
             record_run_ids=("run", "run", "run"),
             messages=(
-                _ProjectedMessage(
-                    "assistant",
-                    {
-                        "role": "assistant",
-                        "content": "raw",
-                        "output_files": [{"path": "/private/report.txt"}],
-                        "reasoning_meta": {"secret": True},
-                    },
+                ChatMessage(
+                    id="answer",
+                    timestamp="2026-09-08T09:00:00+00:00",
+                    role="assistant",
+                    model="provider/model",
+                    content=marker,
+                    output_files=[AssistantFileReference(0, "/private/report.txt", 0, len(marker))],
+                    reasoning_meta={"secret": True},
                 ),
                 ChatMessage.note("private"),
                 ChatMessage(
@@ -969,7 +962,10 @@ async def test_extension_page_history_projects_only_bound_visible_history(
     assert result == {
         "messages": [
             {
+                "id": "answer",
+                "timestamp": "2026-09-08T09:00:00+00:00",
                 "role": "assistant",
+                "model": "provider/model",
                 "content": "[report](/api/files/capability.signature)",
                 "history_sequence": 0,
                 "history_run_id": "run",
