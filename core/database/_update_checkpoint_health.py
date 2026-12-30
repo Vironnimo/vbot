@@ -7,6 +7,7 @@ import logging
 import stat
 from pathlib import Path
 
+from core.database._snapshot_manifest import capture_order
 from core.database._snapshot_verification import UNUSABLE_COPY_ERRORS
 from core.database._update_checkpoint import (
     _directory_present,
@@ -112,12 +113,13 @@ def pending_update_checkpoint_status(
 ) -> tuple[list[dict[str, str | None]], str | None]:
     """Summarize private checkpoints independently of verified snapshot inventory."""
     try:
-        ids = sorted(raw_update_checkpoint_ids(data_dir))
+        ids = raw_update_checkpoint_ids(data_dir)
     except DatabaseError:
         return [], "The update checkpoint inventory is unavailable."
-    pending: list[dict[str, str | None]] = []
-    problem: str | None = None
+    entries: list[tuple[tuple[int, str, str], dict[str, str | None]]] = []
     for snapshot_id in ids:
+        # Keep unreadable captures visible after the ordered inventory.
+        order = (-1, "", snapshot_id)
         captured_at: str | None = None
         try:
             checkpoint = read_raw_update_checkpoint(data_dir, snapshot_id)
@@ -125,6 +127,7 @@ def pending_update_checkpoint_status(
                 # The verified copy has been published and the raw one retired.
                 continue
             captured_at = checkpoint.created_at
+            order = capture_order(checkpoint)
             failure = read_checkpoint_verification_failure(data_dir, snapshot_id)
         except DatabaseError, OSError:
             state = "unavailable"
@@ -134,9 +137,15 @@ def pending_update_checkpoint_status(
             details = (
                 {key: failure[key] for key in ("code", "reason", "observed_at")} if failure else {}
             )
-        if "reason" in details and problem is None:
-            problem = f"Update checkpoint {snapshot_id}. {details['reason']}"
-        pending.append(
-            {"snapshot_id": snapshot_id, "captured_at": captured_at, "state": state, **details}
+        entries.append(
+            (
+                order,
+                {"snapshot_id": snapshot_id, "captured_at": captured_at, "state": state, **details},
+            )
         )
-    return pending, problem
+    entries.sort(key=lambda entry: entry[0], reverse=True)
+    pending = [item for _, item in entries]
+    for item in pending:
+        if "reason" in item:
+            return pending, f"Update checkpoint {item['snapshot_id']}. {item['reason']}"
+    return pending, None

@@ -6,6 +6,7 @@ import hashlib
 import sqlite3
 import stat
 import sys
+from collections.abc import Callable
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
@@ -18,6 +19,7 @@ from core.database import (
     capture_update_checkpoint,
     create_data_snapshot,
     create_update_snapshot,
+    data_store_status,
     find_update_snapshot,
     list_data_snapshots,
     open_database,
@@ -30,6 +32,7 @@ from core.database._snapshot_retention import retained_snapshot_id
 from core.database._update_checkpoint_health import record_checkpoint_verification_failure
 from core.database.update_rollback import (
     data_changed_since,
+    finalize_update_snapshot,
     has_raw_update_checkpoint,
     pending_update_checkpoints,
     update_checkpoint_member_identity,
@@ -37,7 +40,13 @@ from core.database.update_rollback import (
     update_checkpoint_state,
 )
 from core.utils import atomic
-from tests.core.database.database_test_support import add_note, notes_spec, write_document
+from tests.core.database.database_test_support import (
+    add_note,
+    manifest_payload,
+    notes_spec,
+    rewrite_manifest,
+    write_document,
+)
 
 
 def _closed_database(data_dir: Path, name: str = "notes") -> Path:
@@ -45,6 +54,71 @@ def _closed_database(data_dir: Path, name: str = "notes") -> Path:
     with closing(open_database(spec)) as database:
         add_note(database, f"before update in {name}")
     return spec.path
+
+
+def test_pending_checkpoints_keep_capture_order_through_reverse_publication(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _closed_database(data_dir)
+    # Sorting by ascending id or descending wall time would put the first capture first.
+    early = "2000-01-01T00:00:00.000000Z"
+    late = "2099-01-01T00:00:00.000000Z"
+    ids = iter(["20000101T000000Z-00000001", "20990101T000000Z-00000002"])
+    times = iter([late, early])
+    monkeypatch.setattr(checkpoint_module, "_new_snapshot_id", lambda: next(ids))
+    monkeypatch.setattr(checkpoint_module, "utc_now_timestamp", lambda: next(times))
+    first = capture_update_checkpoint(data_dir, operation_id="upd_first")
+    second = capture_update_checkpoint(data_dir, operation_id="upd_second")
+    assert first and first.raw and second and second.raw
+    assert pending_update_checkpoints(data_dir) == [
+        ("upd_second", second.snapshot_id),
+        ("upd_first", first.snapshot_id),
+    ]
+    pending = data_store_status(data_dir)["snapshot_health"]["pending_update_checkpoints"]
+    assert [(item["snapshot_id"], item["captured_at"]) for item in pending] == [
+        (second.snapshot_id, early),
+        (first.snapshot_id, late),
+    ]
+
+    finalize_update_snapshot(data_dir, second)
+    finalize_update_snapshot(data_dir, first)
+    assert [path.name for path in list_data_snapshots(data_dir)] == [
+        second.snapshot_id,
+        first.snapshot_id,
+    ]
+
+
+@pytest.mark.parametrize("obstacle", ["manifest", "raw", "exhausted"])
+def test_a_capture_cannot_guess_or_wrap_its_sequence(
+    data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deny_access: Callable[[Path], None],
+    obstacle: str,
+) -> None:
+    _closed_database(data_dir)
+    previous = create_data_snapshot(data_dir, reason="before")
+    assert previous is not None
+    if obstacle == "manifest":
+        deny_access(previous / "manifest.json")
+    elif obstacle == "raw":
+        pending = capture_update_checkpoint(data_dir, operation_id="upd_pending")
+        assert pending is not None and pending.raw
+        deny_access(
+            checkpoint_module.raw_update_checkpoint_path(data_dir, pending.snapshot_id)
+            / "checkpoint.json"
+        )
+    else:
+        rewrite_manifest(previous, lambda payload: payload.update(capture_sequence=2**63 - 1))
+
+    assert create_data_snapshot(data_dir, reason="cannot allocate") is None
+    with pytest.raises(DatabaseUnavailableError):
+        capture_update_checkpoint(data_dir, operation_id="upd_blocked")
+    monkeypatch.undo()
+    assert list_data_snapshots(data_dir) == [previous]
+    if obstacle != "exhausted":
+        retry = create_data_snapshot(data_dir, reason="retry")
+        assert retry is not None
+        assert manifest_payload(retry)["capture_sequence"] == (3 if obstacle == "raw" else 2)
 
 
 @pytest.mark.parametrize("raw", [False, True], ids=["verified", "raw"])

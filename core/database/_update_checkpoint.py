@@ -25,6 +25,8 @@ from core.database._snapshot_manifest import (
     _SNAPSHOT_ID_PATTERN,
     _is_count,
     member_file_name,
+    next_capture_sequence,
+    parse_capture_sequence,
     snapshot_root,
 )
 from core.database._snapshot_retention import retain_snapshot_for_publication_locked
@@ -32,7 +34,7 @@ from core.database._snapshot_source import SNAPSHOT_DATABASE_SUFFIXES, read_offl
 from core.database._staging import remove_staging_locked, snapshot_staging_path
 from core.database.errors import DatabaseCorruptError, DatabaseUnavailableError
 from core.database.marker import DataStoreMarker, marker_path, read_marker, valid_database_id
-from core.database.snapshots import _make_room, _new_snapshot_id
+from core.database.snapshots import _latest_capture_locked, _make_room, _new_snapshot_id
 from core.database.spec import canonical_relative_path
 from core.utils.atomic import replace_path
 from core.utils.file_status import is_link_status, stat_or_none
@@ -68,6 +70,7 @@ class RawUpdateCheckpoint:
     retention_owner: str | None
     marker_hash: str
     files: Mapping[str, tuple[int, int] | None]
+    capture_sequence: int | None = None
 
 
 def raw_update_work_root(data_dir: Path) -> Path:
@@ -182,6 +185,7 @@ def _parse_checkpoint(value: object, snapshot_id: str) -> RawUpdateCheckpoint:
         owner,
         value["marker_hash"],
         files,
+        capture_sequence=parse_capture_sequence(value),
     )
 
 
@@ -243,6 +247,7 @@ def _write_raw_checkpoint_metadata(directory: Path, checkpoint: RawUpdateCheckpo
         "snapshot_id": checkpoint.snapshot_id,
         "operation_id": checkpoint.operation_id,
         "created_at": checkpoint.created_at,
+        "capture_sequence": checkpoint.capture_sequence,
         "marker_hash": checkpoint.marker_hash,
         "files": checkpoint.files,
         "members": {
@@ -329,11 +334,13 @@ def capture_raw_update_checkpoint(
     root = raw_update_work_root(data_dir)
     _ensure_work_root(data_dir, root)
     remove_staging_locked(data_dir, snapshot_roots=(root,))
-    if any(item.operation_id == operation_id for item in list_raw_update_checkpoints(data_dir)):
+    pending = list_raw_update_checkpoints(data_dir)
+    if any(item.operation_id == operation_id for item in pending):
         raise DatabaseUnavailableError("this update already has a pending raw checkpoint")
     needed = sum(status.size for status in source.state.values() if status is not None)
     if not _raw_and_final_fit(data_dir, root, needed):
         return None
+    capture_sequence = next_capture_sequence(_latest_capture_locked(data_dir, pending))
     marker_hash = sha256_file(marker_path(data_dir))
     snapshot_id = _new_snapshot_id()
     final = raw_update_checkpoint_path(data_dir, snapshot_id)
@@ -369,6 +376,7 @@ def capture_raw_update_checkpoint(
             retain_as,
             marker_hash,
             files,
+            capture_sequence=capture_sequence,
         )
         _write_raw_checkpoint_metadata(partial, checkpoint)
         fsync_dir(partial)

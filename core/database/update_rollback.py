@@ -33,7 +33,7 @@ from typing import overload
 
 from core.database._documents import DocumentMember, document_modes_match, live_document_files
 from core.database._files import sha256_file
-from core.database._snapshot_manifest import SnapshotManifest
+from core.database._snapshot_manifest import SnapshotManifest, capture_order
 from core.database._snapshot_retention import (
     release_snapshot_retentions_locked,
     retain_snapshot_locked,
@@ -42,6 +42,7 @@ from core.database._snapshot_retention import (
 )
 from core.database._snapshot_source import SNAPSHOT_DATABASE_SUFFIXES
 from core.database._update_checkpoint import (
+    RawUpdateCheckpoint,
     capture_raw_update_checkpoint,
     list_raw_update_checkpoints,
     raw_update_checkpoint_ids,
@@ -66,10 +67,10 @@ from core.database.marker import (
 )
 from core.database.recovery import SnapshotRestore, _restore_data_snapshot_locked
 from core.database.snapshots import (
+    _inventory_entries,
     create_data_snapshot,
     read_manifest,
     read_snapshot_health,
-    snapshot_inventory,
     snapshot_root,
 )
 from core.database.spec import DatabaseSpec, canonical_database_path, canonical_relative_path
@@ -269,8 +270,9 @@ def pending_update_checkpoints(
                     raise
                 continue
             if record is not None:
-                pending.append((record.operation_id, record.snapshot_id))
-    return pending
+                pending.append(record)
+    pending.sort(key=capture_order, reverse=True)
+    return [(record.operation_id, record.snapshot_id) for record in pending]
 
 
 def update_checkpoint_retries(data_dir: Path) -> dict[str, str]:
@@ -508,20 +510,15 @@ def _find_update_snapshot_locked(data_dir: Path, operation_id: str) -> str | Non
         retained_raw = read_raw_update_checkpoint(data_dir, retained)
         if retained_raw is not None and retained_raw.operation_id == operation_id:
             return retained
-    raw = [
+    candidates: list[RawUpdateCheckpoint | SnapshotManifest] = [
         item for item in list_raw_update_checkpoints(data_dir) if item.operation_id == operation_id
     ]
-    if raw:
-        return max(raw, key=lambda item: item.created_at).snapshot_id
     reason = update_snapshot_reason(operation_id)
-    return next(
-        (
-            str(summary["snapshot_id"])
-            for summary in snapshot_inventory(data_dir)
-            if summary["reason"] == reason
-        ),
-        None,
+    candidates.extend(
+        manifest for _, manifest in _inventory_entries(data_dir) if manifest.reason == reason
     )
+    latest = max(candidates, key=capture_order, default=None)
+    return latest.snapshot_id if latest is not None else None
 
 
 def update_checkpoint_member_identity(

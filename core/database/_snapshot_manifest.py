@@ -7,9 +7,8 @@ import re
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.database._documents import (
     DocumentMember,
@@ -32,11 +31,16 @@ from core.utils.timestamps import (
     parse_canonical_timestamp,
 )
 
+if TYPE_CHECKING:
+    from core.database._update_checkpoint import RawUpdateCheckpoint
+
 SNAPSHOT_ROOT_NAME = "snapshots"
 
 SNAPSHOT_MANIFEST_NAME = "manifest.json"
 
 MANIFEST_VERSION = 1
+
+_MAX_CAPTURE_SEQUENCE = 2**63 - 1
 
 _SNAPSHOT_ID_PATTERN = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 
@@ -110,6 +114,8 @@ class SnapshotManifest:
     update_checkpoint: bool = False
     #: The raw database digests verified while compacting a deferred update checkpoint.
     update_checkpoint_sha256: str | None = None
+    #: Assigned once at capture, including for checkpoints verified later.
+    capture_sequence: int | None = None
 
     @property
     def total_size(self) -> int:
@@ -117,8 +123,29 @@ class SnapshotManifest:
             document.file_size for document in self.documents.values()
         )
 
-    def created_instant(self) -> datetime:
-        return parse_canonical_timestamp(self.created_at)
+
+def capture_order(record: SnapshotManifest | RawUpdateCheckpoint) -> tuple[int, str, str]:
+    """Numbered captures follow all older records, which use their canonical UTC time."""
+    if record.capture_sequence is None:
+        return 0, record.created_at, record.snapshot_id
+    return record.capture_sequence, "", record.snapshot_id
+
+
+def parse_capture_sequence(payload: Mapping[str, Any]) -> int | None:
+    if "capture_sequence" not in payload:
+        return None
+    value = payload["capture_sequence"]
+    if type(value) is not int or not 1 <= value <= _MAX_CAPTURE_SEQUENCE:
+        raise DatabaseCorruptError("invalid snapshot capture sequence")
+    return value
+
+
+def next_capture_sequence(latest: SnapshotManifest | RawUpdateCheckpoint | None) -> int:
+    if latest is None or latest.capture_sequence is None:
+        return 1
+    if latest.capture_sequence == _MAX_CAPTURE_SEQUENCE:
+        raise DatabaseUnavailableError("snapshot capture sequence exhausted")
+    return latest.capture_sequence + 1
 
 
 def snapshot_root(data_dir: Path) -> Path:
@@ -248,6 +275,7 @@ def _parse_manifest(
         source_layout=payload.get("source_layout"),
         update_checkpoint=update_checkpoint,
         update_checkpoint_sha256=payload.get("update_checkpoint_sha256"),
+        capture_sequence=parse_capture_sequence(payload),
     )
 
 
@@ -263,6 +291,11 @@ def _manifest_payload(manifest: SnapshotManifest) -> dict[str, Any]:
         "snapshot_id": manifest.snapshot_id,
         "reason": manifest.reason,
         "created_at": manifest.created_at,
+        **(
+            {"capture_sequence": manifest.capture_sequence}
+            if manifest.capture_sequence is not None
+            else {}
+        ),
         "vbot_version": manifest.vbot_version,
         "sqlite_version": manifest.sqlite_version,
         "sqlite_source_id": manifest.sqlite_source_id,

@@ -185,8 +185,9 @@ def test_finalization_reclaims_an_unprotected_snapshot_when_space_runs_low(
     assert not raw_update_checkpoint_path(data_dir, captured.snapshot_id).exists()
 
 
+@pytest.mark.parametrize("damage", ["document", "sequence"])
 def test_lost_worker_rechecks_the_published_copy_before_retiring_raw_bytes(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
     captured = _capture(data_dir)
     raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
@@ -195,13 +196,19 @@ def test_lost_worker_rechecks_the_published_copy_before_retiring_raw_bytes(
     _interrupt_after_publication(data_dir, captured, monkeypatch)
 
     assert destination.is_dir() and raw.is_dir()
-    document = destination / "documents" / "settings.json"
-    document.write_text("changed", encoding="utf-8")
+    path = destination / ("documents/settings.json" if damage == "document" else "manifest.json")
+    original = path.read_bytes()
+    if damage == "document":
+        path.write_text("changed", encoding="utf-8")
+    else:
+        payload = json.loads(original)
+        payload["capture_sequence"] += 1
+        path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(DatabaseCorruptError):
         finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
     assert raw.is_dir()
 
-    document.write_text(_SETTINGS, encoding="utf-8", newline="\n")
+    path.write_bytes(original)
     assert finalization.finalize_update_snapshot(data_dir, captured.snapshot_id).snapshot_id == (
         captured.snapshot_id
     )
