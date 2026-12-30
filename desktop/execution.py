@@ -186,6 +186,7 @@ class ComputerSharing:
             self._server_url = address.url if address else ""
             self._connected = False
             self._error_code = None
+            self._capability_errors.clear()
             self._wake()
         self._report()
 
@@ -616,6 +617,7 @@ class ComputerSharing:
                 self._changed.clear()
                 with self._lock:
                     origin, server_url = self._origin, self._server_url
+                    selection = self._selection
                     settings = self._settings
                     grants = enabled_grants(settings, origin, self._capabilities)
                     enabled = {
@@ -665,7 +667,7 @@ class ComputerSharing:
                     scope.closing = True
                     continue
                 except Exception as error:
-                    self._set_connection(False, _connection_error(error))
+                    self._set_connection(False, _connection_error(error), selection=selection)
                     if self._welcomes != welcomes:
                         retry_seconds = 1.0  # a working link lost later starts a fresh backoff
                 if self._closed or self._changed.is_set():
@@ -778,12 +780,17 @@ class ComputerSharing:
             retirement_timeout=RETIREMENT_TIMEOUT,
         )
         with self._lock:
+            # Readiness may have finished after a server switch or grant revocation.
+            if scope.closing or self._closed or self._origin != scope.origin:
+                return
+            for name in scope.revoked:
+                errors.pop(name, None)
             self._capability_errors = errors
             scope.catalog_revision = revision
             if self._catalog_revision == revision and not live:
                 self._reloading = False
         self._report()
-        if not scope.handlers and not live:
+        if not scope.handlers and errors and not live:
             raise SharingError(
                 "computer_capability_unavailable", "The shared capabilities are unavailable"
             )
@@ -829,7 +836,7 @@ class ComputerSharing:
                         socket, scope, binary_results=welcome.get("binary_results") is True
                     )
                     self._link = link
-                self._set_connection(True, None)
+                self._set_connection(True, None, selection=selection)
                 await link.serve(self._call)
         except Exception as error:
             refusal = _access_refusal(error)
@@ -984,8 +991,12 @@ class ComputerSharing:
         with self._lock:
             self._scope = None
 
-    def _set_connection(self, connected: bool, error_code: str | None) -> None:
+    def _set_connection(
+        self, connected: bool, error_code: str | None, *, selection: int | None = None
+    ) -> None:
         with self._lock:
+            if selection is not None and selection != self._selection:
+                return
             previous = self._connected, self._error_code
             self._connected, self._error_code = connected, error_code
         if previous == (connected, error_code):

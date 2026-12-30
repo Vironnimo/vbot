@@ -1124,6 +1124,57 @@ async def test_identity_failure_on_first_connection_retries_after_recovery(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["switch", "switch_during_ready", "disable_during_ready"])
+async def test_capability_errors_only_disable_the_current_grant(
+    tmp_path: Path, change: str
+) -> None:
+    first, second = "https://one.example/", "https://two.example/"
+    failed = asyncio.Event()
+    reported: list[Mapping[str, Any]] = []
+
+    def publish(status: Mapping[str, Any]) -> None:
+        reported.append(status)
+        if status["error_code"]:
+            failed.set()
+
+    class Unready(Capability):
+        async def ready(self) -> str:
+            if change == "switch_during_ready":
+                sharing.set_server_url(second)
+            elif change == "disable_during_ready":
+                sharing.update({"printer": False}, expected_server=first)
+            return "Device unavailable"
+
+    handler = Unready()
+    sharing = ComputerSharing(
+        settings_path=tmp_path / "settings.json",
+        identities=DeviceTokenStore(tmp_path / "device-tokens.json"),
+        authorization=Authorization(),
+        factories={"printer": lambda _emit: handler},
+        publish=publish,
+        connector=Connections(),
+    )
+    sharing.set_server_url(first)
+    sharing.update({"printer": True}, expected_server=first)
+    running = asyncio.create_task(sharing.run())
+    try:
+        if change == "switch":
+            await asyncio.wait_for(failed.wait(), timeout=2)
+            assert not sharing.status()["available"]["printer"]
+            sharing.set_server_url(second)
+        else:
+            await asyncio.wait_for(handler.release.wait(), timeout=2)
+    finally:
+        sharing.close()
+        await asyncio.wait_for(running, timeout=2)
+    assert not sharing.status()["capabilities"]["printer"]
+    assert sharing.status()["available"]["printer"]
+    for status in reported:
+        if not status["capabilities"]["printer"]:
+            assert not status["capability_errors"] and status["error_code"] is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["factory", "ready", "exit", "cleanup", "invalid_handler"])
 async def test_failed_capability_initialization_preserves_healthy_native_work_and_can_recover(
     tmp_path: Path, failure: str
