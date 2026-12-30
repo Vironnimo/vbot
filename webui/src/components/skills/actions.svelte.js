@@ -215,16 +215,37 @@ export function createSkillActions(context) {
     }
   }
 
-  // The off switch of this one package, for every Agent and Project.
-  function setDisabled(entry, disabled) {
-    return run(
+  // Report the actual Project winner after refreshing. Precedence and
+  // exclusions can change between the displayed preview and the mutation.
+  async function setDisabled(entry, disabled) {
+    const name =
+      entry.project_id && entry.source_label ? entry.source_label : entry.name;
+    const success = () =>
+      disabled
+        ? t('skills.disabledToast', { name })
+        : t('skills.enabledToast', { name });
+    const changed = await run(
       () => setSkillDisabled(entry.id, disabled, entry.ownerBinding),
       () => t('skills.toggleError'),
-      () =>
-        disabled
-          ? t('skills.disabledToast', { name: entry.name })
-          : t('skills.enabledToast', { name: entry.name }),
+      entry.project_id ? null : success,
     );
+    if (!changed || !entry.project_id) return changed;
+    let title = success();
+    const refreshed = context.inventory.find((item) => item.id === entry.id);
+    const selection = refreshed?.projectSelection;
+    if (refreshed?.disabled === disabled && selection) {
+      if (selection.active === false)
+        title += ' ' + t('skills.projectExcludedToast', { name: entry.name });
+      else if (
+        refreshed.status !== 'last_scanned' &&
+        selection.currentPath &&
+        selection.package_id !== entry.id
+      )
+        title +=
+          ' ' + t('skills.projectActiveToast', { path: selection.currentPath });
+    }
+    context.onToast({ title, variant: 'success' });
+    return true;
   }
 
   // Saves an Agent's next allowlist pair; only changed fields are sent.

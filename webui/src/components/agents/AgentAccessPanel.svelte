@@ -102,6 +102,9 @@
   // and Open skill shows the Skill's page in the Skills manager.
   const profileBinding = useAgentProfileBinding();
   const skillActions = createSkillActions({
+    get inventory() {
+      return skillCatalog.skills;
+    },
     get agents() {
       return skillCatalog.agents;
     },

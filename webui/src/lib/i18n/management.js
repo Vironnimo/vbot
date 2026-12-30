@@ -114,12 +114,14 @@ export default Object.freeze({
   'skills.source.project': 'Project',
   'skills.source.privateOf': 'Private skill of {name}',
   'skills.source.projectOf': 'Project skill of {name}',
+  'skills.source.projectPath': 'Project {name} · {path}',
   'skills.source.bundled': 'Bundled with vBot',
   'skills.source.global': 'Global skill',
   'skills.source.extension': '{name} extension',
   'skills.source.globalFrom': 'Global skill from {name}',
   'skills.copy.private': '{name}’s private copy',
   'skills.copy.project': 'the copy in project {name}',
+  'skills.copy.projectPath': 'the copy at {path} in project {name}',
   'skills.copy.bundled': 'the bundled copy',
   'skills.copy.global': 'the global copy',
   'skills.copy.source': 'the {name} copy',
@@ -140,7 +142,7 @@ export default Object.freeze({
   'skills.subtitle.agent':
     'Skills {name} can use. Changes to its skill selection are saved immediately.',
   'skills.subtitle.project':
-    'Skills active in project {name}. Project skills are on by default; bundled and global skills are opt-in.',
+    'Choose skills by name for project {name}. Unticking a name excludes every copy. To switch individual copies, open All skills.',
   'skills.empty.all': 'No skills yet',
   'skills.empty.allHelp':
     'Use + to install or create a skill, or to add a skill folder.',
@@ -157,7 +159,7 @@ export default Object.freeze({
     'Use + to install or create a skill, or give this Agent a private skill.',
   'skills.empty.project': 'No skills available in this project',
   'skills.empty.projectHelp':
-    'Add skills to the project’s skill folder, or add a skill folder on the project.',
+    'Check All skills for copies that are turned off, or add a skill folder to the project.',
   'skills.searchLibrary': 'Search names, descriptions, or owners…',
   'skills.filter.label': 'Filter by status',
   'skills.filter.all': 'All statuses',
@@ -178,6 +180,7 @@ export default Object.freeze({
   'skills.page.backTo': 'Back to {name}',
   'skills.page.backHint': 'Back (Esc)',
   'skills.row.toggle': 'Use {name}',
+  'skills.row.toggleCopy': 'Use {name} from {source}',
   'skills.row.onHint':
     'On: Agents and projects that use this skill get it. Turn it off to stop it for all of them.',
   'skills.row.offHint':
@@ -193,6 +196,9 @@ export default Object.freeze({
   'skills.menu.nameCopied': 'Copied {name}',
   'skills.menu.copyFailed': 'The name could not be copied.',
   'skills.menu.turnOn': 'Turn this skill on',
+  'skills.menu.turnOnCopy': 'Turn on {path}',
+  'skills.menu.turnOffCopy': 'Turn off {path}',
+  'skills.menu.useNextCopy': 'Turn off {path} and use {next}',
   'skills.menu.delete': 'Delete…',
   'skills.menu.turnOnFor': 'Turn on for {name}',
   'skills.menu.turnOffFor': 'Turn off for {name}',
@@ -210,16 +216,17 @@ export default Object.freeze({
   'skills.readOnlyReason.folder':
     'This skill is loaded from the skill folder {name}; change its files there.',
   'skills.readOnlyReason.project':
-    'Project skills belong to the Project’s repository; edit them there.',
+    'Edit this Project skill in its source folder.',
   'skills.readOnlyReason.other': 'This package cannot be edited here.',
   'skills.readOnlyHint.invalid': 'Cannot be loaded',
   'skills.readOnlyHint.bundled': 'Ships with vBot',
   'skills.readOnlyHint.extension': 'Comes with the {name} extension',
   'skills.readOnlyHint.folder': 'From skill folder {name}',
-  'skills.readOnlyHint.project': 'Lives in the project repository',
+  'skills.readOnlyHint.project': 'From a Project source',
   'skills.readOnlyHint.other': 'Not editable here',
   'skills.details.source': 'Source',
   'skills.details.access': 'Access',
+  'skills.details.next': 'If turned off',
   'skills.details.notes': 'Requirements',
   'skills.details.missing': 'Missing',
   'skills.collectionHint.all': 'Every installed skill',
@@ -237,6 +244,8 @@ export default Object.freeze({
     'Its owner has this private skill unless it turns it off here. Tick other Agents to share it: they use and can edit this original, if their own skill selection allows it.',
   'skills.access.poolHelp':
     'Tick an Agent to allow this skill in its skill selection. Project grants are fixed here; change them on the project.',
+  'skills.access.projectHelp':
+    'The Project checkbox controls every copy with this name. Use the button above to turn just this copy on or off.',
   'skills.access.agents': 'Agents',
   'skills.access.projects': 'Projects',
   'skills.access.noAgents': 'No Agents yet.',
@@ -270,11 +279,24 @@ export default Object.freeze({
   'skills.summary.ownerOffSharedBlocked':
     'Off for {name}, {count} shared ({blocked} blocked)',
   'skills.summary.projectActive': 'Active in {name}',
+  'skills.summary.projectNext': 'Next in {name}',
+  'skills.summary.projectShadowed': 'Shadowed in {name}',
+  'skills.summary.projectExcluded': 'Name excluded in {name}',
   'skills.summary.projectOff': 'Off in {name}',
   'skills.summary.agents': '{count} of {total} Agents',
   'skills.summary.agentsOfOne': '{count} of 1 Agent',
   'skills.summary.noAgents': 'No Agents',
   'skills.detail.turnOff': 'Turn this skill off',
+  'skills.detail.turnOffCopy': 'Turn off this copy',
+  'skills.detail.turnOnCopy': 'Turn on this copy',
+  'skills.detail.projectNext':
+    'If you turn off this copy, the Project will use {path}.',
+  'skills.detail.projectExcluded':
+    'The Project excludes all copies of “{name}”. Switching this copy leaves that exclusion in place.',
+  'skills.detail.projectSwitch':
+    'Only this copy changes. The Project uses the first enabled copy in source order.',
+  'skills.detail.copyOffBanner':
+    'This copy is off. The Project keeps its skill selection and any other copies.',
   'skills.detail.turnOffHelp':
     'Stops this skill for all Agents and projects. Skills with the same name from other sources are not affected. Instructions are kept.',
   'skills.detail.turnOn': 'Turn on',
@@ -851,7 +873,7 @@ export default Object.freeze({
   'projects.manage.autoLoadBrowse': 'Add file…',
   'projects.manage.autoLoadRemove': 'Remove {file}',
   'projects.manage.allowedSkillsHelp':
-    'Project skills are active for every Agent that works in this project. Turn off any you do not want loaded.',
+    'Project skills apply to every Agent working in this project. Unticking a name excludes every copy. Use All skills in the Skills manager to switch copies individually.',
   'projects.manage.saveError': 'Project changes could not be saved.',
   'projects.remove': 'Remove',
   'projects.removeTitle': 'Remove project',
@@ -1274,6 +1296,8 @@ export default Object.freeze({
   'skills.status.invalid': 'Invalid',
   'skills.enabledToast': 'Skill “{name}” turned on.',
   'skills.disabledToast': 'Skill “{name}” turned off.',
+  'skills.projectActiveToast': 'The Project uses {path}.',
+  'skills.projectExcludedToast': 'The Project still excludes “{name}”.',
   'skills.toggleError': 'The skill could not be changed.',
   'skills.readError': 'The skill could not be read.',
   'skills.shareError': 'Sharing could not be changed.',

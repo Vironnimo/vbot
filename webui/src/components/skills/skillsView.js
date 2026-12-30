@@ -19,16 +19,42 @@ export function bindSkillOwners(entries, agents) {
   });
 }
 
-// Agents and Skills must bind each package to the same roster snapshot.
+// All three editors use the same inventory snapshot for ownership and
+// Project precedence. A name can stay excluded even with every copy off.
 export function skillCatalogFromInventory(result) {
   const agents = Array.isArray(result?.agents) ? result.agents : [];
-  return {
-    skills: bindSkillOwners(
-      Array.isArray(result?.skills) ? result.skills : [],
-      agents,
-    ),
+  const projects = Array.isArray(result?.projects) ? result.projects : [];
+  const skills = bindSkillOwners(
+    Array.isArray(result?.skills) ? result.skills : [],
     agents,
-    projects: Array.isArray(result?.projects) ? result.projects : [],
+  );
+  const paths = new Map(
+    skills
+      .filter((entry) => entry.project_id)
+      .map((entry) => [entry.id, entry.source_label]),
+  );
+  const selections = new Map();
+  for (const project of projects) {
+    const byName = new Map();
+    for (const name of project.skills_project_disabled ?? [])
+      byName.set(name, { active: false });
+    for (const row of project.skills ?? []) {
+      byName.set(row.name, {
+        ...row,
+        currentPath: paths.get(row.package_id),
+        nextPath: paths.get(row.next_package_id),
+      });
+    }
+    selections.set(project.project_id, byName);
+  }
+  return {
+    skills: skills.map((entry) => {
+      if (!entry.project_id) return entry;
+      const selection = selections.get(entry.project_id)?.get(entry.name);
+      return { ...entry, projectSelection: selection };
+    }),
+    agents,
+    projects,
   };
 }
 
@@ -77,7 +103,8 @@ export function humanizeSourceLabel(label) {
 /** The quiet source label of a library row. */
 export function skillSourceLabel(entry) {
   if (entry.owner_id) return t('skills.source.private');
-  if (entry.origin?.startsWith('project:')) return t('skills.source.project');
+  if (entry.project_id || entry.origin?.startsWith('project:'))
+    return entry.source_label || t('skills.source.project');
   if (entry.origin === 'bundled') return t('skills.library.bundled');
   const label = humanizeSourceLabel(entry.source_label);
   if (label && entry.source_kind === 'extension')
@@ -91,10 +118,12 @@ export function skillSourceDetail(entry, agents = [], projects = []) {
     return t('skills.source.privateOf', {
       name: agentDisplayName(entry.owner_id, agents),
     });
-  if (entry.origin?.startsWith('project:'))
-    return t('skills.source.projectOf', {
-      name: projectDisplayName(entry, projects),
-    });
+  if (entry.project_id || entry.origin?.startsWith('project:')) {
+    const name = projectDisplayName(entry, projects);
+    return entry.source_label
+      ? t('skills.source.projectPath', { name, path: entry.source_label })
+      : t('skills.source.projectOf', { name });
+  }
   if (entry.origin === 'bundled') return t('skills.source.bundled');
   const label = humanizeSourceLabel(entry.source_label);
   return label
@@ -108,10 +137,12 @@ export function skillCopyLabel(entry, agents = [], projects = []) {
     return t('skills.copy.private', {
       name: agentDisplayName(entry.owner_id, agents),
     });
-  if (entry.origin?.startsWith('project:'))
-    return t('skills.copy.project', {
-      name: projectDisplayName(entry, projects),
-    });
+  if (entry.project_id || entry.origin?.startsWith('project:')) {
+    const name = projectDisplayName(entry, projects);
+    return entry.source_label
+      ? t('skills.copy.projectPath', { name, path: entry.source_label })
+      : t('skills.copy.project', { name });
+  }
   if (entry.origin === 'bundled') return t('skills.copy.bundled');
   const label = humanizeSourceLabel(entry.source_label);
   return label

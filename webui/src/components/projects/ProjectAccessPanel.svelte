@@ -10,6 +10,7 @@
     projectSkillView,
   } from '../skills/skillAccess.js';
   import { projectRowMenu } from '../skills/skillMenus.js';
+  import { skillCatalogFromInventory } from '../skills/skillsView.js';
   import TextField from '../ui/TextField.svelte';
   import PathField from '../ui/PathField.svelte';
   import ProjectSourceList from './ProjectSourceList.svelte';
@@ -47,11 +48,7 @@
     try {
       const result = await skillInventory();
       if (destroyed || request !== skillCatalogRequest) return;
-      skillCatalog = {
-        skills: Array.isArray(result?.skills) ? result.skills : [],
-        agents: Array.isArray(result?.agents) ? result.agents : [],
-        projects: Array.isArray(result?.projects) ? result.projects : [],
-      };
+      skillCatalog = skillCatalogFromInventory(result);
     } catch {
       // Without the inventory the rows keep their toggles; menus offer only
       // the Project switch and Copy name.
@@ -65,6 +62,9 @@
   });
 
   const skillActions = createSkillActions({
+    get inventory() {
+      return skillCatalog.skills;
+    },
     get agents() {
       return skillCatalog.agents;
     },
@@ -89,7 +89,8 @@
       projectSkillRows.map((row) => ({
         ...row,
         active: row.enabled,
-        packageId: packageIds.get(row.name) ?? null,
+        packageId: packages.get(row.name)?.id ?? null,
+        source: packages.get(row.name)?.source_label,
       })),
     ),
   );
@@ -104,15 +105,16 @@
 
   // The package each row's name resolves to in this Project (the inventory's
   // Project pool), so the row menu acts on the copy the Project uses.
-  let packageIds = $derived(
-    new Map(
+  let packages = $derived.by(() => {
+    const byId = new Map(skillCatalog.skills.map((entry) => [entry.id, entry]));
+    return new Map(
       (
         skillCatalog.projects.find(
           (project) => project.project_id === projectsState.selectedProjectId,
         )?.skills ?? []
-      ).map((row) => [row.name, row.package_id]),
-    ),
-  );
+      ).map((row) => [row.name, byId.get(row.package_id)]),
+    );
+  });
 
   let skillMenu = $state(null);
 
@@ -127,9 +129,7 @@
             projectsState.editForm.display_name ||
             projectsController.selectedProject()?.display_name ||
             projectId,
-          entry:
-            skillCatalog.skills.find((entry) => entry.id === item.packageId) ??
-            null,
+          entry: packages.get(item.name),
           toggle: (on) => setProjectSkills([item.name], on),
         },
         {

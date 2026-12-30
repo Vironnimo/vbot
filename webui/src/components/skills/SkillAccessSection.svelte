@@ -82,7 +82,9 @@
     <InfoHint
       text={entry.owner_id
         ? t('skills.access.privateHelp')
-        : t('skills.access.poolHelp')}
+        : entry.project_id
+          ? t('skills.access.projectHelp')
+          : t('skills.access.poolHelp')}
     />
   </h3>
   <div class="s-check-panel">

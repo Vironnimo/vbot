@@ -17,10 +17,15 @@
   import StatusChip from '../ui/StatusChip.svelte';
   import Toggle from '../ui/Toggle.svelte';
   import { isContextMenuKey } from '../ui/contextMenu.js';
-  import { skillAccessSummary, skillRowDetails } from './skillAccess.js';
+  import {
+    projectSwitchHint,
+    skillAccessSummary,
+    skillRowDetails,
+  } from './skillAccess.js';
   import {
     skillDiagnosticLines,
     skillReadOnlyReason,
+    skillSourceDetail,
     skillSourceLabel,
     skillStatusLabel,
     skillStatusVariant,
@@ -121,7 +126,11 @@
                   >{t('skills.requirementNotes')}</Badge
                 >{/if}
               <span class="skills-row-meta">
-                <span class="skills-row-source">{skillSourceLabel(entry)}</span>
+                <span
+                  class="skills-row-source"
+                  class:skills-row-path={entry.project_id && entry.source_label}
+                  >{skillSourceLabel(entry)}</span
+                >
                 <span class="skills-row-summary"
                   >{skillAccessSummary(entry, agents, projects)}</span
                 >
@@ -130,14 +139,21 @@
             <span class="skills-row-actions">
               <span
                 class="tooltip-anchor skills-row-switch"
-                use:tooltip={entry.disabled
-                  ? t('skills.row.offHint')
-                  : t('skills.row.onHint')}
+                use:tooltip={entry.project_id
+                  ? projectSwitchHint(entry)
+                  : entry.disabled
+                    ? t('skills.row.offHint')
+                    : t('skills.row.onHint')}
                 ><Toggle
                   size="sm"
                   checked={!entry.disabled}
                   disabled={busy}
-                  ariaLabel={t('skills.row.toggle', { name: entry.name })}
+                  ariaLabel={entry.project_id
+                    ? t('skills.row.toggleCopy', {
+                        name: entry.name,
+                        source: skillSourceDetail(entry, agents, projects),
+                      })
+                    : t('skills.row.toggle', { name: entry.name })}
                   onChange={(on) => onSetDisabled(entry, !on)}
                 /></span
               >

@@ -10,6 +10,7 @@
 // packages. Agent and Project rows pass the package they list (null for a
 // saved name without one) and a `toggle(on)` that applies the row's own rule.
 import { t } from '$lib/i18n.js';
+import { nextProjectCopy } from './skillAccess.js';
 import { skillReadOnlyHint } from './skillsView.js';
 
 function packageItems(entry, actions, openLabel) {
@@ -33,26 +34,33 @@ function copyItem(name, actions) {
   };
 }
 
-// The package's own off switch, for every Agent and Project.
+// Project selection applies by name. The separate package switch targets
+// this one path, including when it appears in an Agent or Project editor.
+function switchLabel(entry) {
+  if (entry.project_id && entry.source_label) {
+    const path = entry.source_label;
+    if (entry.disabled) return t('skills.menu.turnOnCopy', { path });
+    const next = nextProjectCopy(entry);
+    return next
+      ? t('skills.menu.useNextCopy', { path, next })
+      : t('skills.menu.turnOffCopy', { path });
+  }
+  return entry.disabled ? t('skills.menu.turnOn') : t('skills.detail.turnOff');
+}
+
 function switchItem(entry, actions) {
-  return entry.disabled
-    ? {
-        id: 'turn-on',
-        label: t('skills.menu.turnOn'),
-        group: 'switch',
-        onSelect: () => actions.setDisabled(entry, false),
-      }
-    : {
-        id: 'turn-off',
-        label: t('skills.detail.turnOff'),
-        group: 'switch',
-        onSelect: () => actions.setDisabled(entry, true),
-      };
+  const disabled = !entry.disabled;
+  return {
+    id: disabled ? 'turn-off' : 'turn-on',
+    label: switchLabel(entry),
+    group: 'switch',
+    onSelect: () => actions.setDisabled(entry, disabled),
+  };
 }
 
 // Edit and Delete are offered for every package wherever it is listed, so a
 // Skill can be managed where it is seen. A package that cannot be edited
-// (bundled, from an Extension or skill folder, in a Project repository, or
+// (bundled, from an Extension or skill folder, from a Project Source, or
 // unloadable) keeps both items disabled with the reason as their hint.
 function editItem(entry, actions) {
   return {
@@ -93,6 +101,7 @@ function packageMenuItems(entry, name, actions, openLabel) {
 /** A library row: Open, Edit, Copy name | Turn this skill off/on | Delete. */
 export function libraryRowMenu(entry, actions) {
   return {
+    wrapLabels: Boolean(entry.project_id),
     label: t('skills.menu.label', { name: entry.name }),
     items: packageMenuItems(entry, entry.name, actions, t('skills.menu.open')),
   };
@@ -106,6 +115,7 @@ export function libraryRowMenu(entry, actions) {
  */
 export function agentRowMenu(item, { agentName, entry, toggle }, actions) {
   return {
+    wrapLabels: Boolean(entry?.project_id),
     label: t('skills.menu.label', { name: item.name }),
     items: [
       {
@@ -133,6 +143,7 @@ export function agentRowMenu(item, { agentName, entry, toggle }, actions) {
 /** A row of a Project's skill selection: (de)activate, then the package items. */
 export function projectRowMenu(item, { projectName, entry, toggle }, actions) {
   return {
+    wrapLabels: true,
     label: t('skills.menu.label', { name: item.name }),
     items: [
       {
