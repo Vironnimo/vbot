@@ -83,6 +83,7 @@ class CronWebhooks(CronInbox[WebhookRequest]):
         self._base_url: str | None = None
         self._reach: WebhookReach | None = None
         self._secrets: dict[str, str] = {}
+        self._secret_generation = 0
         # Refused requests for unknown jobs cost the same check as a wrong secret.
         self._decoy_secret = _events.new_secret()
 
@@ -92,6 +93,7 @@ class CronWebhooks(CronInbox[WebhookRequest]):
 
     def set_secret_store(self, store: SecretStore | None) -> None:
         self._store = store
+        self._secret_generation += 1
         self._secrets.clear()
 
     def bind_url(self, base_url: str | None, reach: WebhookReach | None) -> None:
@@ -136,6 +138,9 @@ class CronWebhooks(CronInbox[WebhookRequest]):
         try:
             await _WEBHOOK_WORKERS.run(store.set_entry, WEBHOOK_SECRETS, name, secret)
         except SecretStoreError as error:
+            # The store can report a failed flush after publishing a rotation.
+            # Retire both the cache and reads of the previous value in flight.
+            self._forget_secret(job_id)
             raise CronStorageError(f"The webhook secret could not be stored: {error}") from error
         self._secrets[job_id] = secret
         return secret
@@ -161,21 +166,29 @@ class CronWebhooks(CronInbox[WebhookRequest]):
 
     async def secret(self, job_id: str) -> str | None:
         """The job's secret; None when none is stored. Raises ``CronStorageError``."""
-        cached = self._secrets.get(job_id)
-        if cached is not None:
-            return cached
-        store = self._require_store()
-        try:
-            secret = await _WEBHOOK_WORKERS.run(
-                store.entry, WEBHOOK_SECRETS, self._secret_entry(job_id)
-            )
-        except SecretStoreError as error:
-            raise CronStorageError(f"The webhook secret could not be read: {error}") from error
-        if secret is not None:
-            # A rotation may publish its new secret while this worker read is
-            # returning. A stale read must not reactivate the replaced secret.
-            secret = self._secrets.setdefault(job_id, secret)
-        return secret
+        while job_id not in self._secrets:
+            store = self._require_store()
+            generation = self._secret_generation
+            try:
+                secret = await _WEBHOOK_WORKERS.run(
+                    store.entry, WEBHOOK_SECRETS, self._secret_entry(job_id)
+                )
+            except SecretStoreError as error:
+                raise CronStorageError(f"The webhook secret could not be read: {error}") from error
+            if generation != self._secret_generation:
+                current = self._owner._jobs.get(job_id)
+                if current is None or current.schedule_type != "webhook":
+                    return None
+                continue
+            # A successful rotation may already have installed its replacement.
+            if secret is None:
+                return self._secrets.get(job_id)
+            self._secrets.setdefault(job_id, secret)
+        return self._secrets[job_id]
+
+    def _forget_secret(self, job_id: str) -> None:
+        self._secret_generation += 1
+        self._secrets.pop(job_id, None)
 
     @override
     async def discard(
@@ -203,7 +216,7 @@ class CronWebhooks(CronInbox[WebhookRequest]):
         await self.issue_secret(job_id)
 
     async def discard_secret(self, job_id: str, *, task_credential: bool = False) -> None:
-        self._secrets.pop(job_id, None)
+        self._forget_secret(job_id)
         store = self._store
         if store is None:
             return
