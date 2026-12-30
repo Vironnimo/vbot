@@ -995,6 +995,51 @@ async def test_list_with_scan_reports_cached_teams_without_rescanning(tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_listing_checks_team_preloads_after_a_package_switch_without_dialling_ssh(
+    initialized_runtime_config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import nullcontext
+
+    from core.computers.ssh import SshDirectory
+    from server.access import bound_principal
+    from server.access._principal import HOST
+    from tests.core.projects.ssh_repository_support import Files
+
+    files = Files()
+    files.files[".claude/agents/reviewer.md"] = (
+        b"---\nname: reviewer\ndescription: Review.\nskills: [check]\n---\nReview."
+    )
+    for source in (".agents", ".claude"):
+        files.files[f"{source}/skills/check/SKILL.md"] = (
+            b"---\nname: check\ndescription: Check.\n---\nBody."
+        )
+    runtime = Runtime(initialized_runtime_config, safe_startup_mode="test")
+    runtime.start()
+    try:
+        state = SimpleNamespace(
+            runtime=runtime, event_bus=ServerEventBus(), agent_delete_lock=asyncio.Lock()
+        )
+        with bound_principal(HOST):
+            monkeypatch.setattr(SshDirectory, "sftp", lambda *_: nullcontext(files))
+            runtime.projects.create("p", "P", "/repo", ssh_directory=SshDirectory("work", "/repo"))
+            shown = await rpc_result(state, "project.show", project_id="p")
+            assert _team(shown) == ["reviewer"]
+            inventory = await rpc_result(state, "skill.inventory", include_usage=False)
+            packages = [entry["id"] for entry in inventory["skills"] if entry["project_id"] == "p"]
+            monkeypatch.setattr(SshDirectory, "sftp", lambda *_: pytest.fail("unexpected SSH read"))
+            for package, expected in zip(packages, ["ready", "limited"], strict=True):
+                await rpc_result(state, "skill.set_disabled", id=package, disabled=True)
+                listed = await rpc_result(state, "project.list", include_scan=True)
+                scan = listed["projects"][0]["scan"]
+                assert scan["team"][0]["status"] == expected
+                assert not any(
+                    item["type"] == "skill_collision" for item in scan["report"]["findings"]
+                )
+    finally:
+        await runtime.aclose()
+
+
+@pytest.mark.asyncio
 async def test_project_skill_cache_follows_settings_and_repo_changes(
     tmp_path: Path, initialized_runtime_config: Config
 ) -> None:

@@ -620,10 +620,24 @@ class Runtime(RuntimeProviders):
         )
 
     def profile_skill_content(self, project_id: str, name: str, allowed: list[str]) -> str | None:
+        return self._profile_skill_content(self.skills_for(project_id), name, allowed)
+
+    def preview_skill_preloads(self, project: Project, names: set[str]) -> dict[str, bool]:
+        """Map selected Team preloads to readability using the listing's repository snapshot."""
+        registry = self._skill_operations().preview_team_skills(project)
+        allowed = [skill.name for skill in registry.list_all()]
+        return {
+            name: self._profile_skill_content(registry, name, allowed) is not None
+            for name in names.intersection(allowed)
+        }
+
+    @staticmethod
+    def _profile_skill_content(
+        registry: SkillRegistry, name: str, allowed: list[str]
+    ) -> str | None:
         from core.skills.skill_validator import split_skill_document
         from core.tools.skill import SKILL_BASE_DIR_MARKER
 
-        registry = self.skills_for(project_id)
         try:
             metadata = registry.get(name)
             if name not in {skill.name for skill in registry.filter_allowed(allowed)}:

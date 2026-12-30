@@ -568,6 +568,25 @@ class SkillRuntime:
             return frozenset()
         return self._project_skill_bundle(project_id).names
 
+    def preview_team_skills(self, project: Project) -> SkillRegistry:
+        """Check preloads against a listed Project without refreshing its repository or host."""
+        require_source_access(project.ssh_directory)
+        if project.ssh_directory is not None:
+            snapshot = project.cached_repository_root
+            if snapshot is None:
+                return SkillRegistry({})
+            project = replace(project, source_snapshot=snapshot)
+        with self._cache_lock:
+            cached = self._project_skills.get(project.project_id)
+            if cached is not None and cached.matches_configuration(project):
+                return cached.registry.for_project_team()
+        # A package switch can invalidate the Skill registry while the pinned
+        # repository remains usable. Keep this passive view out of live caches.
+        bundle = self._build_project_skill_bundle(
+            project.project_id, project=project, probe_ssh=False
+        )
+        return bundle.registry.for_project_team()
+
     def invalidate_project_skills(self, project_id: str | None = None) -> None:
         """Drop the cached project skills for one project, or for all when ``None``.
 
