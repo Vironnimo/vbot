@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from core.automation.cron import cron_change_result
 from core.sessions import SessionAddress
 from core.tools.update_handoff import (
     CONTINUATION_DIRECTORY,
@@ -17,6 +18,7 @@ from core.utils.atomic import atomic_write_text
 from core.utils.logging import get_logger
 from core.utils.server_control import is_authorized_control_token
 from server.rpc.agent_refs import _agent_reference_lock
+from server.rpc.automation_methods import _cron_warning
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.errors import RPC_ERROR_DOMAIN, RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
@@ -144,23 +146,24 @@ async def _update_continuation(state: Any, params: JsonObject) -> JsonObject:
             and job.schedule_type == "startup"
             and job.startup_mode == "once"
         ]
-        created = False
+        uncertain = False
         if matching:
             job = matching[0]
         else:
-            job = await service.create_job(
-                agent_id=ticket.agent_id,
-                project_id=ticket.project_id,
-                session_id=ticket.session_id,
-                name=name,
-                prompt=UPDATE_CONTINUATION_PROMPT.format(operation_id=operation_id),
-                schedule_type="startup",
-                startup_mode="once",
-                system_owned=True,
-                allowed_ssh_directory="operator",
-                actor="application",
+            job, uncertain = await cron_change_result(
+                service.create_job(
+                    agent_id=ticket.agent_id,
+                    project_id=ticket.project_id,
+                    session_id=ticket.session_id,
+                    name=name,
+                    prompt=UPDATE_CONTINUATION_PROMPT.format(operation_id=operation_id),
+                    schedule_type="startup",
+                    startup_mode="once",
+                    system_owned=True,
+                    allowed_ssh_directory="operator",
+                    actor="application",
+                )
             )
-            created = True
     atomic_write_text(
         receipt_path,
         json.dumps(
@@ -177,7 +180,12 @@ async def _update_continuation(state: Any, params: JsonObject) -> JsonObject:
         mode=0o600,
     )
     service.startup.follow_system_job(job.id)
-    return {"operation_id": operation_id, "bootstrap_job_id": job.id, "created": created}
+    return {
+        "operation_id": operation_id,
+        "bootstrap_job_id": job.id,
+        "created": not matching,
+        **_cron_warning(uncertain),
+    }
 
 
 async def _update_status(state: Any, params: JsonObject) -> JsonObject:

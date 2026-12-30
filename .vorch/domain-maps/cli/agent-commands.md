@@ -48,6 +48,8 @@ Operators can pass `--ssh <host> <absolute-path>` to `project add|set|detect`, `
 
 `cron_management.py` owns job lookup and mutations. `_cron_reports.py` pages report rows and Run history. `_cron_output.py` owns the job and webhook representations and RPC error rendering.
 
+When an applied Automation change returns `durability_warning`, preserve the result and exit 0. Show the warning even in plain mode and alongside a failed secret read. Structured JSON carries `warnings`. The raw `retry-delivery` JSON keeps `durability_warning`.
+
 The `system_timezone` from `automation.list` identifies the server zone for wall-clock schedules. The CLI keeps it on each list page alongside `jobs` and adds it to the selected job in `automation show`.
 
 For timed occurrences, `automation events` shows the Calendar's `start_utc` alongside the local time and zone so repeated wall times are distinct. All-day entries keep their local date. Ordering uses the instant and occurrence id; `--event` still takes the series id.

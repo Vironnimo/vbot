@@ -79,14 +79,27 @@ def _email_detail(detail: str) -> str:
     return detail
 
 
+def cron_warning(uncertain: bool) -> dict[str, str]:
+    if not uncertain:
+        return {}
+    return {
+        "durability_warning": (
+            "The change took effect, but a crash or power loss could undo it. "
+            "Do not repeat the change. Ask the user to check server storage."
+        )
+    }
+
+
 def _job_success(
     cron_service: CronService,
     job: CronJob,
     notes: list[str] | None = None,
     *,
     secret: str | None = None,
+    uncertain: bool,
 ) -> JsonObject:
     data = _job_fields(cron_service, job, named_timezone(cron_service.system_timezone_name()))
+    data.update(cron_warning(uncertain))
     if secret is not None:
         data["secret"] = secret
         data["authenticate"] = (

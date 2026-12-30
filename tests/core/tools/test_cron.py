@@ -34,6 +34,7 @@ from core.sessions import SessionAddress
 from core.tools import definition_change_announced
 from core.tools._cron_arguments import render_call
 from core.tools.cron import CRON_TOOL_NAME, CRON_TOOL_PARAMETERS
+from tests.core.automation.cron_test_support import fail_cron_sync
 from tests.core.tools.scheduling_tool_support import (
     WEBHOOK_BASE_URL,
     CronTool,
@@ -1354,7 +1355,11 @@ def test_a_webhook_job_shows_its_url_and_hands_out_its_secret_once(
     tool = cron_tool(tmp_path)
     timed_id = tool.add_job()
 
-    envelope, created = tool.call({"action": "create", "prompt": PROMPT, "schedule": "webhook"})
+    with monkeypatch.context() as patch:
+        fail_cron_sync(patch, tmp_path)
+        envelope, created = tool.call({"action": "create", "prompt": PROMPT, "schedule": "webhook"})
+    assert envelope["ok"] and envelope["data"]["durability_warning"] in created
+    assert "private-path" not in created
     job_id = envelope["data"]["id"]
     secret = asyncio.run(tool.service.webhook_secret(job_id))
     renamed = tool.succeeded({"action": "update", "id": job_id, "name": "GitHub events"})
@@ -1374,7 +1379,7 @@ def test_a_webhook_job_shows_its_url_and_hands_out_its_secret_once(
     assert f'"Authorization: Bearer {secret}"' in created
     assert "X-Hub-Signature-256" in created
     # The secret comes with the call that made the webhook, never again.
-    assert secret not in renamed
+    assert secret not in renamed and secret not in envelope["data"]["durability_warning"]
     assert f"secret: {switched_secret}" in switched
     assert received == "accepted"
     assert url in listed

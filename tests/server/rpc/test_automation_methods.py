@@ -39,7 +39,7 @@ from server.access import bound_principal
 from server.access._principal import HOST
 from server.events import ServerEventBus
 from server.rpc.validation import service_request_fields
-from tests.core.automation.cron_test_support import make_service, secret_store
+from tests.core.automation.cron_test_support import fail_cron_sync, make_service, secret_store
 from tests.server.rpc_test_support import rpc_error, rpc_result
 
 JsonObject = dict[str, Any]
@@ -895,14 +895,19 @@ async def test_cron_target_resolution_failure_maps_to_precise_code(
 
 
 @pytest.mark.asyncio
-async def test_a_webhook_secret_is_revealed_and_rotated_by_job(tmp_path: Path) -> None:
+async def test_a_webhook_secret_is_revealed_and_rotated_by_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cron_service, _trigger_service = make_service(tmp_path)
     cron_service.set_webhook_secrets(secret_store(tmp_path))
     cron_service.bind_webhook_url("http://127.0.0.1:8765", "computer")
     state = _cron_state(cron_service)
-    created = await rpc_result(
-        state, "automation.create", agent_id="main", prompt="Triage", schedule_type="webhook"
-    )
+    with monkeypatch.context() as patch:
+        fail_cron_sync(patch, tmp_path)
+        created = await rpc_result(
+            state, "automation.create", agent_id="main", prompt="Triage", schedule_type="webhook"
+        )
+    assert created["durability_warning"] and "private-path" not in str(created)
     timed = await rpc_result(state, "automation.create", **_CRON_PARAMS)
 
     revealed = await rpc_result(state, "automation.secret", id=created["id"])
@@ -920,6 +925,7 @@ async def test_a_webhook_secret_is_revealed_and_rotated_by_job(tmp_path: Path) -
         "dropped": 0,
     }
     assert revealed["secret"].startswith("vbw_")
+    assert revealed["secret"] not in str(created) and "secret" not in created
     assert revealed["webhook"] == created["webhook"]
     assert rotated["secret"] != revealed["secret"]
     assert current == rotated

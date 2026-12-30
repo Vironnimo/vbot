@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from core.automation import CronPreview
-from core.automation.cron import CronOccurrence
+from core.automation.cron import CronOccurrence, CronStorageError
 from core.calendar import BoundJob, CalendarService, CalendarStorageError
 from server._app_lifecycle import _register_calendar_change_bridge
 from server.events import ServerEventBus
@@ -262,6 +262,27 @@ async def test_calendar_event_create_update_delete_roundtrip(
 
 
 @pytest.mark.asyncio
+async def test_unavailable_jobs_block_occurrence_changes_but_not_event_deletion(
+    state: SimpleNamespace,
+) -> None:
+    service = state.runtime.calendar_service
+    service.bind_event_jobs(
+        SimpleNamespace(
+            check_event_change=AsyncMock(side_effect=CronStorageError("private-path")),
+            event_deleted=AsyncMock(side_effect=CronStorageError("private-path")),
+        )
+    )
+    event = service.create_event(**_WEEKLY_STANDUP)
+    item_id = f"{event.id}_20260914T0900"
+    refused = await rpc_error(state, "calendar.delete", id=item_id)
+    assert "data" not in refused and "private-path" not in refused["message"]
+    assert service.get_occurrence(item_id).event_id == event.id
+    partial = await rpc_error(state, "calendar.delete", id=event.id)
+    assert partial["data"] == {"id": event.id, "deleted": True}
+    assert service.list_events() == [] and "private-path" not in partial["message"]
+
+
+@pytest.mark.asyncio
 async def test_occurrence_id_changes_or_removes_one_occurrence(state: SimpleNamespace) -> None:
     created = await rpc_result(state, "calendar.create", **_WEEKLY_STANDUP)
     event_id = created["event"]["id"]
@@ -376,15 +397,19 @@ async def test_calendar_refusals_change_nothing(
 
 @pytest.mark.asyncio
 async def test_reminder_creation_and_conversion_preserve_the_job(
-    state: SimpleNamespace, tmp_path: Path
+    state: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tests.core.automation.cron_test_support import make_service
+    from tests.core.automation.cron_test_support import fail_cron_sync, make_service
 
     service = state.runtime.calendar_service
     cron, _ = make_service(tmp_path, calendar=service, tz="Europe/Berlin")
     state.runtime.cron_service = cron
     params = {"title": "Call", "start": "2032-01-15", "kind": "reminder", "target": "main"}
-    event = (await rpc_result(state, "calendar.create", **params))["event"]
+    with monkeypatch.context() as patch:
+        fail_cron_sync(patch, tmp_path)
+        created = await rpc_result(state, "calendar.create", **params)
+    assert created["durability_warning"] and "private-path" not in str(created)
+    event = created["event"]
     assert event["start"] == event["end"] and event["kind"] == "reminder"
     [notification] = cron.list_jobs(event_id=event["id"])
     assert notification.event_offset_minutes == 0
@@ -412,7 +437,10 @@ async def test_reminder_creation_and_conversion_preserve_the_job(
         cron_expression="15 8 * * MON-FRI",
         status="paused",
     )
-    converted = await rpc_result(state, "automation.convert_to_reminder", id=paused.id)
+    with monkeypatch.context() as patch:
+        fail_cron_sync(patch, tmp_path)
+        converted = await rpc_result(state, "automation.convert_to_reminder", id=paused.id)
+    assert converted["durability_warning"] and converted["job"]["id"] == paused.id
     assert converted["job"]["status"] == "paused"
     assert converted["event"]["rrule"] == "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
     for extra in (

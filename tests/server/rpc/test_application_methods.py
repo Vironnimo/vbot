@@ -6,6 +6,7 @@ import pytest
 
 from cli.application import operations, worker
 from cli.application.state import ApplicationError, Installation
+from core.automation.cron import CronDurabilityError
 from core.sessions import SessionNotFoundError
 from core.tools.update_handoff import HANDOFF_DIRECTORY, UpdateHandoffs
 from server.rpc.application_methods import method_handlers
@@ -16,6 +17,7 @@ from server.rpc.errors import RpcError
 class BootstrapStub:
     def __init__(self) -> None:
         self.jobs: list[SimpleNamespace] = []
+        self.sync_failed = False
         self.followed: list[str] = []
         self.startup = SimpleNamespace(follow_system_job=self.followed.append)
 
@@ -25,6 +27,8 @@ class BootstrapStub:
     async def create_job(self, **fields):
         job = SimpleNamespace(id="boot-one", **fields)
         self.jobs.append(job)
+        if self.sync_failed:
+            raise CronDurabilityError(job.id, result=job)
         return job
 
 
@@ -239,6 +243,7 @@ async def test_private_application_rpc_rejects_wrong_control_token(tmp_path: Pat
 @pytest.mark.asyncio
 async def test_update_continuation_is_unique_across_receipt_retry(tmp_path: Path) -> None:
     state, ticket, bootstrap = make_state(tmp_path)
+    bootstrap.sync_failed = True
     params = {
         "control_token": "secret",
         "operation_id": "operation-one",
@@ -250,7 +255,8 @@ async def test_update_continuation_is_unique_across_receipt_retry(tmp_path: Path
     second = await dispatch_method(
         state, "application.update_continuation", params, method_handlers()
     )
-    assert first["created"] is True
+    assert first["created"] is True and first["durability_warning"]
+    assert first["bootstrap_job_id"] == second["bootstrap_job_id"]
     assert second == {
         "operation_id": "operation-one",
         "bootstrap_job_id": "boot-one",

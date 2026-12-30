@@ -14,6 +14,7 @@ from core.automation.cron import (
     CronJobValidationError,
     CronService,
     CronWatch,
+    cron_change_result,
     cron_run_overrides,
     job_permission_rules,
 )
@@ -53,6 +54,17 @@ _OVERVIEW_WEEK = timedelta(days=7)
 # per local day up to a cap, beyond which the count is a lower bound.
 _OVERVIEW_FIRES_PER_DAY = 500
 _OVERVIEW_READS = BoundedWorkerPool(name="automation-overview", max_workers=1)
+
+
+def _cron_warning(uncertain: bool) -> dict[str, str]:
+    if not uncertain:
+        return {}
+    return {
+        "durability_warning": (
+            "The change took effect, but a crash or power loss could undo it. "
+            "Do not repeat the change. Check server storage."
+        )
+    }
 
 
 def _mutation_actor() -> str:
@@ -180,30 +192,32 @@ async def _cron_create(state: Any, params: JsonObject) -> JsonObject:
     try:
         async with _agent_reference_lock(state):
             await _check_target_identity(state, params, agent_id, project_id)
-            job = await state.runtime.cron_service.create_job(
-                agent_id=agent_id,
-                name=name,
-                prompt=prompt,
-                schedule_type=schedule_type,
-                cron_expression=cron_expression,
-                interval_seconds=interval_seconds,
-                run_at=run_at,
-                remaining_runs=repeat,
-                session_id=session_id,
-                project_id=project_id,
-                delivery=delivery,
-                notification_policy=params.get("notification_policy", "all"),
-                watch=watch,
-                email=email,
-                actor=_mutation_actor(),
-                allowed_ssh_directory="operator" if is_ssh_operator() else None,
-                **_execution_fields(params, creating=True),
-                **_job_permissions(params),
-                **event_fields,
+            job, uncertain = await cron_change_result(
+                state.runtime.cron_service.create_job(
+                    agent_id=agent_id,
+                    name=name,
+                    prompt=prompt,
+                    schedule_type=schedule_type,
+                    cron_expression=cron_expression,
+                    interval_seconds=interval_seconds,
+                    run_at=run_at,
+                    remaining_runs=repeat,
+                    session_id=session_id,
+                    project_id=project_id,
+                    delivery=delivery,
+                    notification_policy=params.get("notification_policy", "all"),
+                    watch=watch,
+                    email=email,
+                    actor=_mutation_actor(),
+                    allowed_ssh_directory="operator" if is_ssh_operator() else None,
+                    **_execution_fields(params, creating=True),
+                    **_job_permissions(params),
+                    **event_fields,
+                )
             )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return _cron_job_response(state.runtime.cron_service, job)
+    return {**_cron_job_response(state.runtime.cron_service, job), **_cron_warning(uncertain)}
 
 
 def _cron_list(state: Any, params: JsonObject) -> JsonObject:
@@ -436,10 +450,13 @@ async def _cron_mark_read(state: Any, params: JsonObject) -> JsonObject:
             )
             result: JsonObject = {"marked_read": count}
             if alert_at is not None:
-                job = await state.runtime.cron_service.acknowledge_alert(
-                    job_id, actor=_mutation_actor(), expected_at=alert_at
+                job, uncertain = await cron_change_result(
+                    state.runtime.cron_service.acknowledge_alert(
+                        job_id, actor=_mutation_actor(), expected_at=alert_at
+                    )
                 )
                 result["unread_alert_at"] = job.unread_alert.at if job.unread_alert else None
+                result.update(_cron_warning(uncertain))
             return result
     except Exception as error:
         raise _map_expected_error(error) from error
@@ -532,15 +549,17 @@ async def _cron_update(state: Any, params: JsonObject) -> JsonObject:
                 state, params, updates.get("agent_id"), updates.get("project_id")
             )
             _check_existing_job(state.runtime.cron_service, job_id)
-            job = await state.runtime.cron_service.update_job(
-                job_id,
-                actor=_mutation_actor(),
-                allowed_ssh_directory="operator" if is_ssh_operator() else None,
-                **updates,
+            job, uncertain = await cron_change_result(
+                state.runtime.cron_service.update_job(
+                    job_id,
+                    actor=_mutation_actor(),
+                    allowed_ssh_directory="operator" if is_ssh_operator() else None,
+                    **updates,
+                )
             )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return _cron_job_response(state.runtime.cron_service, job)
+    return {**_cron_job_response(state.runtime.cron_service, job), **_cron_warning(uncertain)}
 
 
 async def _cron_webhook_secret(state: Any, params: JsonObject) -> JsonObject:
@@ -582,10 +601,12 @@ async def _cron_delete(state: Any, params: JsonObject) -> JsonObject:
     try:
         async with _agent_reference_lock(state):
             _check_existing_job(state.runtime.cron_service, job_id)
-            await state.runtime.cron_service.delete_job(job_id, actor=_mutation_actor())
+            _, uncertain = await cron_change_result(
+                state.runtime.cron_service.delete_job(job_id, actor=_mutation_actor())
+            )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return {"ok": True}
+    return {"ok": True, **_cron_warning(uncertain)}
 
 
 async def _cron_enable(state: Any, params: JsonObject) -> JsonObject:
@@ -595,14 +616,16 @@ async def _cron_enable(state: Any, params: JsonObject) -> JsonObject:
     try:
         async with _agent_reference_lock(state):
             _check_existing_job(state.runtime.cron_service, job_id)
-            job = await state.runtime.cron_service.enable_job(
-                job_id,
-                actor=_mutation_actor(),
-                allowed_ssh_directory="operator" if is_ssh_operator() else None,
+            job, uncertain = await cron_change_result(
+                state.runtime.cron_service.enable_job(
+                    job_id,
+                    actor=_mutation_actor(),
+                    allowed_ssh_directory="operator" if is_ssh_operator() else None,
+                )
             )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return _cron_job_response(state.runtime.cron_service, job)
+    return {**_cron_job_response(state.runtime.cron_service, job), **_cron_warning(uncertain)}
 
 
 async def _cron_retry_delivery(state: Any, params: JsonObject) -> JsonObject:
@@ -619,10 +642,11 @@ async def _cron_retry_delivery(state: Any, params: JsonObject) -> JsonObject:
                 raise RpcError(
                     RPC_ERROR_INVALID_REQUEST, "Select a chat destination for the blocked messages"
                 )
-            rebound = await service.retry_delivery(
-                job_id, **({"delivery": delivery} if delivery else {})
+            rebound, uncertain = await cron_change_result(
+                service.retry_delivery(job_id, **({"delivery": delivery} if delivery else {}))
             )
             response = _cron_job_response(service, service.get_job(job_id))
+            response.update(_cron_warning(uncertain))
             if delivery is not None:
                 response["rebound_notifications"] = rebound
             return response
@@ -638,12 +662,12 @@ async def _cron_acknowledge_alert(state: Any, params: JsonObject) -> JsonObject:
     try:
         async with _agent_reference_lock(state):
             _check_existing_job(state.runtime.cron_service, job_id)
-            job = await state.runtime.cron_service.acknowledge_alert(
-                job_id, actor=_mutation_actor()
+            job, uncertain = await cron_change_result(
+                state.runtime.cron_service.acknowledge_alert(job_id, actor=_mutation_actor())
             )
     except Exception as error:
         raise _map_expected_error(error) from error
-    return _cron_job_response(state.runtime.cron_service, job)
+    return {**_cron_job_response(state.runtime.cron_service, job), **_cron_warning(uncertain)}
 
 
 async def _cron_disable(state: Any, params: JsonObject) -> JsonObject:
@@ -653,10 +677,12 @@ async def _cron_disable(state: Any, params: JsonObject) -> JsonObject:
     try:
         async with _agent_reference_lock(state):
             _check_existing_job(state.runtime.cron_service, job_id)
-            job = await state.runtime.cron_service.disable_job(job_id, actor=_mutation_actor())
+            job, uncertain = await cron_change_result(
+                state.runtime.cron_service.disable_job(job_id, actor=_mutation_actor())
+            )
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return _cron_job_response(state.runtime.cron_service, job)
+    return {**_cron_job_response(state.runtime.cron_service, job), **_cron_warning(uncertain)}
 
 
 _DELIVERY_FIELDS = frozenset(("kind", "channel_id", "platform", "platform_target", "thread_id"))

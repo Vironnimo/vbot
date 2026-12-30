@@ -21,7 +21,7 @@ from cli._cron_reports import cron_runs as cron_runs
 from cli._pagination import list_result
 from cli._recovery import format_command, target_options
 from cli.formatting import inline_text, record_fields
-from cli.rpc_client import public_fields
+from cli.rpc_client import RpcPayload, public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
@@ -64,16 +64,34 @@ CRON_UPDATE_FLAGS = (
 )
 
 
+def _applied_change(
+    payload: RpcPayload,
+    message: str,
+    *,
+    data: Mapping[str, Any],
+    as_json: bool = False,
+) -> CommandResult:
+    """Keep the mutation's normal result and flag an unconfirmed directory sync."""
+    warning = payload.data.get("durability_warning")
+    attention: tuple[str, ...] = ()
+    if isinstance(warning, str) and warning:
+        warning = inline_text(warning)
+        attention = (warning,)
+        # retry-delivery already includes the warning in its raw JSON result.
+        if not as_json:
+            message += f"\nWarning: {warning}"
+    return CommandResult(True, message, payload.instance, data=data, attention=attention)
+
+
 def cron_create(instance: ServerInstance, fields: Mapping[str, Any]) -> CommandResult:
     """Create an automation via `automation.create` RPC."""
 
     payload = _rpc_call(instance, "automation.create", dict(fields))
     if not payload.ok:
         return payload.to_command_result()
-    result = CommandResult(
-        True,
+    result = _applied_change(
+        payload,
         _format_job_operation("created", payload.data),
-        instance,
         data=_job_data(payload.data),
     )
     if fields.get("schedule_type") in {"webhook", "task"}:
@@ -174,7 +192,7 @@ def cron_mark_read(
             message += f" The alert from {inline_text(remaining)} remains unread."
         else:
             message += " The server did not confirm the alert state. Check automation show."
-    return CommandResult(True, message, instance, data=data)
+    return _applied_change(payload, message, data=data)
 
 
 def cron_convert_to_reminder(instance: ServerInstance, job_id: str) -> CommandResult:
@@ -199,10 +217,9 @@ def cron_convert_to_reminder(instance: ServerInstance, job_id: str) -> CommandRe
         f"Created reminder {inline_text(event['id'])} for Automation {inline_text(job_id)}."
         f"\n{_format_job_row(job)}"
     )
-    return CommandResult(
-        True,
+    return _applied_change(
+        payload,
         message,
-        instance,
         data={
             "event_id": event["id"],
             "job": public_fields(job, "id", "name", "status", "schedule_type", "event_id"),
@@ -266,10 +283,9 @@ def cron_update(
     payload = _rpc_call(instance, "automation.update", {"id": job_id, **changes})
     if not payload.ok:
         return payload.to_command_result()
-    result = CommandResult(
-        True,
+    result = _applied_change(
+        payload,
         _format_job_operation("updated", payload.data, fallback_id=job_id),
-        instance,
         data=_job_data(payload.data),
     )
     if changes.get("schedule_type") in {"webhook", "task"}:
@@ -299,10 +315,9 @@ def cron_delete(instance: ServerInstance, job_id: str) -> CommandResult:
     payload = _rpc_call(instance, "automation.delete", {"id": job_id})
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(
-        ok=True,
-        message=f"deleted automation {inline_text(job_id)}",
-        instance=instance,
+    return _applied_change(
+        payload,
+        f"deleted automation {inline_text(job_id)}",
         data={"id": job_id, "deleted": True},
     )
 
@@ -332,7 +347,7 @@ def cron_retry_delivery(
                 for name in ("waiting", "uncertain", "platform_blocked")
             ]
         )
-    return CommandResult(ok=True, message=message, instance=instance, data=payload.data)
+    return _applied_change(payload, message, data=payload.data, as_json=as_json)
 
 
 def cron_enable(instance: ServerInstance, job_id: str) -> CommandResult:
@@ -341,10 +356,9 @@ def cron_enable(instance: ServerInstance, job_id: str) -> CommandResult:
     payload = _rpc_call(instance, "automation.enable", {"id": job_id})
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(
-        ok=True,
-        message=_format_job_operation("enabled", payload.data, fallback_id=job_id),
-        instance=instance,
+    return _applied_change(
+        payload,
+        _format_job_operation("enabled", payload.data, fallback_id=job_id),
         data=_job_data(payload.data),
     )
 
@@ -355,10 +369,9 @@ def cron_disable(instance: ServerInstance, job_id: str) -> CommandResult:
     payload = _rpc_call(instance, "automation.disable", {"id": job_id})
     if not payload.ok:
         return payload.to_command_result()
-    return CommandResult(
-        ok=True,
-        message=_format_job_operation("disabled", payload.data, fallback_id=job_id),
-        instance=instance,
+    return _applied_change(
+        payload,
+        _format_job_operation("disabled", payload.data, fallback_id=job_id),
         data=_job_data(payload.data),
     )
 
@@ -397,7 +410,9 @@ def _new_webhook_secret(result: CommandResult, job_id: object) -> CommandResult:
     """Keep the saved job and the outcome of reading its secret distinct."""
     if not isinstance(job_id, str) or not job_id or inline_text(job_id) != job_id:
         note = "The server returned no usable Automation id for reading its secret."
-        return replace(result, message=f"{result.message}\nNote: {note}", attention=(note,))
+        return replace(
+            result, message=f"{result.message}\nNote: {note}", attention=(*result.attention, note)
+        )
     payload = _rpc_call(result.instance, "automation.secret", {"id": job_id})
     if (
         not payload.ok
@@ -412,7 +427,7 @@ def _new_webhook_secret(result: CommandResult, job_id: object) -> CommandResult:
         return replace(
             result,
             message=f"{result.message}\nNote: {note} {reason}\nNext: {command}",
-            attention=(note,),
+            attention=(*result.attention, note),
             failure=payload.failure,
         )
     return replace(
