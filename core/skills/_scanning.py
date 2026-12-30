@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from core.skills.skills import SkillScan
 
 SKILL_FILENAME = "SKILL.md"
+SKILL_ORIGIN_PROJECT_PREFIX = "project:"
 _LOGGER = get_logger("skills")
 
 
@@ -55,6 +56,7 @@ class RegistryScan:
         excluded_packages: Collection[tuple[Path, str]] | None,
         logged: LoggedConditions,
         *,
+        project_exclusions: Collection[str] = (),
         inventory: list[tuple[SkillMetadata, list[str]]] | None = None,
     ) -> None:
         self._scan = scan
@@ -63,6 +65,8 @@ class RegistryScan:
         )
         self._logged = logged
         self._inventory = inventory
+        self._project_exclusions = frozenset(project_exclusions)
+        self.project_names: set[str] = set()
         self.skills: dict[str, SkillMetadata] = {}
         self.diagnostics: list[SkillDiagnostic] = []
         self.skipped: dict[str, SkillMetadata] = {}
@@ -164,10 +168,17 @@ class RegistryScan:
     def _add_package(
         self, skill: SkillMetadata, homes: tuple[Path, ...], warnings: list[str]
     ) -> None:
-        # Match the resolved home even when the selected package itself is a link.
-        if any((home, skill.name) in self._excluded for home in homes):
+        # Policy follows the resolved home. Project selection applies only to
+        # the Project layer, even when another layer scans that same home.
+        project = (skill.origin or "").startswith(SKILL_ORIGIN_PROJECT_PREFIX)
+        if (project and skill.name in self._project_exclusions) or any(
+            (home, skill.name) in self._excluded for home in homes
+        ):
             self.skipped.setdefault(skill.name, skill)
             return
+        if project:
+            # A private package can win the name and still use the Project grant.
+            self.project_names.add(skill.name)
         if self._inventory is not None:
             # Each directory is independently selectable in the Project inventory,
             # including one hidden by an earlier package from the same Source.

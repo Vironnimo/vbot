@@ -153,7 +153,7 @@ def test_project_skills_layer_between_the_agent_and_the_bundled_pool(
 def test_project_context_grants_its_active_project_skills(runtime: Runtime, tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
-    write_project_skill(repo, "active-project-skill", "Active Project workflow.")
+    active = write_project_skill(repo, "active-project-skill", "Active Project workflow.")
     write_project_skill(repo, "disabled-project-skill", "Disabled Project workflow.")
     write_project_skill(repo, "fallback", "Disabled Project package.")
     write_skill(runtime.global_skills_dir, "fallback", "Global package.")
@@ -182,6 +182,27 @@ def test_project_context_grants_its_active_project_skills(runtime: Runtime, tmp_
     assert runtime.project_skill_names(project.project_id) == frozenset(
         {"active-project-skill", "disabled-project-skill", "fallback"}
     )
+
+    # An external edit can leave a warm Project catalog while a fresh Identity
+    # scan sees only a global replacement. It needs its own personal grant.
+    (active / "SKILL.md").unlink()
+    write_skill(runtime.global_skills_dir, "active-project-skill", "Replacement.")
+    runtime.agents.create("second", "Second", allowed_skills=[])
+    fresh = runtime.skills_for(project.project_id, "second")
+    assert fresh.get("active-project-skill").origin == SKILL_ORIGIN_GLOBAL
+    assert not fresh.is_allowed("active-project-skill", [])
+    assert fresh.is_allowed("active-project-skill", ["*"])
+    assert runtime.project_context_skills(project.project_id, "second", ["*"]) == []
+
+    # A private home can also be a Project Source. Its name selection only
+    # affects the Project layer and cannot displace a private winner.
+    home = runtime.agent_skills_dir("main")
+    write_skill(home, "fallback", "Private package.")
+    runtime.projects.update(
+        "p", sources=[{"id": "opencode.skills"}, {"id": f"folder:{home.as_posix()}"}]
+    )
+    assert runtime.skills_for("p", "main").get("fallback").origin == SKILL_ORIGIN_AGENT
+    assert "fallback" not in _names(runtime.skills_for("p").for_project_team())
 
     # A claude-format project reads only ``.claude/skills/``; one format per project.
     claude_repo = tmp_path / "claude-repo"

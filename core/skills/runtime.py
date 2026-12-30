@@ -71,11 +71,6 @@ def _project_skill_roots(project: Project) -> tuple[list[Path], list[frozenset[s
     ]
 
 
-def _excluded_project_names(project: Project, roots: list[Path]) -> frozenset[tuple[Path, str]]:
-    """Apply Project Skill Selection across all of its Sources."""
-    return frozenset((root, name) for root in roots for name in project.skills_project_disabled)
-
-
 @dataclass(frozen=True)
 class _ProjectSkillBundle:
     registry: SkillRegistry
@@ -491,9 +486,9 @@ class SkillRuntime:
         """
         self._projects.refresh_sources(project_id)
         bundle = self._project_skill_bundle(project_id)
-        allowed_names = set(effective_project_allowed_skills(bundle.project, bundle.names))
         if identity_agent_id is None:
-            candidates = bundle.registry.list_all()
+            registry = bundle.registry
+            candidates = registry.list_all()
         else:
             registry = self.skills_for(project_id, identity_agent_id)
             if skill_ceiling is not None:
@@ -501,6 +496,9 @@ class SkillRuntime:
             candidates = registry.filter_allowed(
                 list(allowed_skills) if allowed_skills is not None else ["*"]
             )
+        allowed_names = set(
+            effective_project_allowed_skills(bundle.project, registry.project_names)
+        )
         return [skill for skill in candidates if skill.name in allowed_names]
 
     def inspect_skill(
@@ -737,7 +735,6 @@ class SkillRuntime:
         roots: list[Path] = [agent_root]
         origins: list[str | None] = [SKILL_ORIGIN_AGENT]
         package_sources: list[tuple[str, str | None]] = [("agent", agent_id)]
-        project_allowed_names: set[str] = set()
         disabled_directories: list[frozenset[str]] = []
         if project_id is not None:
             project = project or self._projects.refresh_sources(project_id, skill_scan=scan)
@@ -749,13 +746,6 @@ class SkillRuntime:
             disabled_directories = [frozenset(), *disabled]
             package_sources.extend([("folder", None)] * len(project_roots))
             origins.extend([project_skill_origin(project.display_name)] * len(project_roots))
-            project_bundle = project_bundle or self._project_skill_bundle(project_id)
-            project_allowed_names.update(
-                effective_project_allowed_skills(
-                    project,
-                    project_bundle.names,
-                )
-            )
         # Shared layer (own > project > shared > global > bundled): every other
         # owner's individually resolved shared package directories — never an
         # owner's whole skills home, so unshared neighbours cannot leak. They are
@@ -772,48 +762,33 @@ class SkillRuntime:
         roots.extend(scan_roots)
         origins.extend(_origin_layers(global_roots))
         package_sources.extend((root.kind, root.location) for root in global_roots)
-        # First-found-wins ordering makes agent skills win over project, project over
-        # shared, shared over bundled. The agent's own skills are always-allowed for
-        # it unless its ``excluded_skills`` turn them off, so they bypass the owner's
-        # ``allowed_skills`` filter without leaking to other agents (whose registries
-        # never scan this home). Project Context is itself the authorization to use
-        # that Project's effective Skill set: those exact Project-granted names also
-        # bypass the Identity Agent's unrelated personal allowlist and its exclusions
-        # while this project-scoped registry is active.
         excluded_packages = _package_exclusions(
             global_roots, self.agent_skills_dir, policy.disabled_packages
         )
-        # A disabled private package grants nothing to a same-named replacement.
-        agent_own_names = (
-            frozenset(
-                skill.name
-                for skill in SkillRegistry.load(
-                    agent_root,
-                    environment=environment,
-                    excluded_packages=excluded_packages,
-                    scan=scan,
-                ).list_all()
-            )
-            - removed_own_names
-        )
-        if project_id is not None:
-            assert project is not None
-            excluded_packages |= _excluded_project_names(project, project_roots)
         registry = SkillRegistry.load(
             roots[0],
             extra_dirs=roots[1:],
             environment=environment,
-            always_allowed=(agent_own_names - exclusions) | project_allowed_names,
             origins=origins,
             package_sources=package_sources,
             excluded_packages=excluded_packages,
             disabled_directories=disabled_directories,
+            project_exclusions=project.skills_project_disabled if project is not None else (),
             allowlist_exclusions=exclusions,
             scan=scan,
         )
+        # A cached Project bundle can predate an external repository edit.
+        # Never transfer its grant to a shared or global replacement.
+        registry.bind_agent_grants(
+            agent_id,
+            effective_project_allowed_skills(project, registry.project_names)
+            if project is not None
+            else (),
+            removed_own_names,
+        )
 
         if project is not None and project.ssh_directory is not None:
-            assert project_bundle is not None
+            project_bundle = project_bundle or self._project_skill_bundle(project.project_id)
             registry.bind_ssh_resources(
                 project.repository_root(), project.ssh_directory, project_bundle.ssh_requirements
             )
@@ -956,7 +931,8 @@ class SkillRuntime:
             project_origin=origin,
             bundled_origins=_origin_layers(global_roots),
             bundled_package_sources=[(root.kind, root.location) for root in global_roots],
-            excluded_packages=policy_exclusions | _excluded_project_names(project, project_roots),
+            excluded_packages=policy_exclusions,
+            project_exclusions=project.skills_project_disabled,
             disabled_directories=disabled,
             scan=scan,
         )
