@@ -93,10 +93,13 @@ async def iter_stream_lines(response: httpx.Response) -> AsyncIterator[str]:
     # A stream may start with a UTF-8 BOM split over several transport chunks.
     text_decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
     line_decoder = _StreamLineDecoder()
-    async for chunk in response.aiter_bytes():
-        stream_packet_received()
-        for line in line_decoder.decode(text_decoder.decode(chunk)):
-            yield line
+    try:
+        async for chunk in response.aiter_bytes():
+            stream_packet_received()
+            for line in line_decoder.decode(text_decoder.decode(chunk)):
+                yield line
+    except httpx.DecodingError as exc:
+        raise ProviderError("Could not decode the provider response", retryable=False) from exc
     for line in line_decoder.decode(text_decoder.decode(b"", final=True)):
         yield line
     for line in line_decoder.flush():

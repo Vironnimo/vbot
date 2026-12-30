@@ -722,7 +722,7 @@ def classify_task_response_for_retry_policy(
             raise
         if response.status_code in verified_status_codes:
             raise
-        if response.status_code >= 500 or exc.retryable:
+        if response.status_code == 206 or response.status_code >= 500 or exc.retryable:
             raise _outcome_unknown(
                 operation_key,
                 f"the provider returned an ambiguous HTTP {response.status_code} response: {exc}",
@@ -814,9 +814,9 @@ def classify_task_response(
     status policy (``ProviderAdapter.classify_task_http_status``).
     """
 
-    # A redirect can contain a complete JSON document or arbitrary bytes.
-    # Never hand that body to a task as its result or follow it with credentials.
-    if response.status_code < 400 and not response.is_success:
+    # A redirect or unsolicited byte range can contain valid JSON or audio.
+    # Never hand that body to a task as its result.
+    if response.status_code == 206 or (response.status_code < 400 and not response.is_success):
         unexpected = ProviderError(
             f"Unexpected provider HTTP status {response.status_code}", retryable=False
         )

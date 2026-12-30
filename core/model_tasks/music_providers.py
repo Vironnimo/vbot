@@ -167,19 +167,18 @@ class ProviderMusicClient(ProviderTaskClient):
             status: Literal["completed", "failed", "cancelled"] = "completed"
             failure: BaseException | None = None
             try:
-                response = await client.send(request, stream=True)
+                response = await client.send(request, stream=True, follow_redirects=False)
                 if response.status_code >= 400:
                     await response.aread()
                     if observer is not None:
                         usage.update(await self._observe_response_usage(response) or {})
-                if not response.is_success:
-                    classify_task_response_for_retry_policy(
-                        response,
-                        retry_policy=NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
-                        operation_key=operation_key,
-                        extra_retryable_status_codes=frozenset(),
-                        classify_status=self._classify_status,
-                    )
+                classify_task_response_for_retry_policy(
+                    response,
+                    retry_policy=NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
+                    operation_key=operation_key,
+                    extra_retryable_status_codes=frozenset(),
+                    classify_status=self._classify_status,
+                )
                 yield response
             except (httpx.TransportError, httpx.DecodingError) as exc:
                 status = "failed"

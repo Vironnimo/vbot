@@ -135,8 +135,16 @@ async def _send_request_body[T: httpx.Response | dict[str, Any]](
     """Send an encoded body, replaying it once as plain JSON if the wire rejects compression."""
 
     async def attempt(body: bytes, compression: RequestBodyCompression | None) -> T:
+        async def dispatch() -> T:
+            try:
+                return await send(body, compression)
+            except httpx.DecodingError as exc:
+                raise ProviderError(
+                    "Could not decode the provider response", retryable=False
+                ) from exc
+
         async def retry() -> T:
-            return await retry_async(lambda: send(body, compression))
+            return await retry_async(dispatch)
 
         return await auth_recovery.run(retry) if auth_recovery is not None else await retry()
 
@@ -162,6 +170,19 @@ async def _send_request_body[T: httpx.Response | dict[str, Any]](
                     request._encoding_rejection = rejected.status_code
                 return response
     return await attempt(body, None)
+
+
+async def _require_complete_response(response: httpx.Response) -> None:
+    # The Adapter has classified HTTP errors. A redirect body or an unsolicited
+    # byte range can still look like a whole answer, even a complete SSE event.
+    if response.is_success and response.status_code != 206:
+        return
+    await response.aclose()
+    error = ProviderError(
+        f"Unexpected provider HTTP status {response.status_code}", retryable=False
+    )
+    error.status_code = response.status_code
+    raise error
 
 
 def _dispatch_extensions(
@@ -241,7 +262,7 @@ async def connect_streaming_with_retry(
         )
         request.extensions.update(_dispatch_extensions(body, body_bytes, compression))
         try:
-            response = await client.send(request, stream=True)
+            response = await client.send(request, stream=True, follow_redirects=False)
         except httpx.TransportError as exc:
             raise wrap_transport_error(exc) from transport_error_cause(exc)
 
@@ -258,6 +279,7 @@ async def connect_streaming_with_retry(
             if auth_recovery is not None:
                 auth_recovery.record_response(response.status_code, headers, error_body)
             _raise_status(response, error_body, compression, handle_error_status)
+        await _require_complete_response(response)
         return response
 
     return await _send_request_body(body, _connect, auth_recovery)
@@ -290,7 +312,11 @@ async def post_json_with_retry(
         extensions = _dispatch_extensions(body, body_bytes, compression)
         try:
             response = await client.post(
-                endpoint_path, content=body_bytes, headers=headers, extensions=extensions
+                endpoint_path,
+                content=body_bytes,
+                headers=headers,
+                extensions=extensions,
+                follow_redirects=False,
             )
         except httpx.TransportError as exc:
             raise wrap_transport_error(exc) from transport_error_cause(exc)
@@ -301,6 +327,7 @@ async def post_json_with_retry(
             )
         if response.status_code >= 400:
             _raise_status(response, response.text, compression, handle_error_status)
+        await _require_complete_response(response)
         return decode_response_json(response, provider_context)
 
     return await _send_request_body(body, _do_request, auth_recovery)
