@@ -229,17 +229,28 @@ def test_one_time_schedule_refuses_another_repeat(
     tool.succeeded(corrected)
 
 
-def test_unreadable_catalog_is_not_an_empty_job_list(tmp_path: Path) -> None:
+@pytest.mark.parametrize("partial", [False, True])
+def test_unreadable_catalog_is_not_an_empty_job_list(tmp_path: Path, partial: bool) -> None:
     tool = cron_tool(tmp_path)
     catalog = tmp_path / "cron" / "jobs.json"
     catalog.parent.mkdir(exist_ok=True)
-    catalog.write_text("{", encoding="utf-8")
-    for arguments in ({"action": "list"}, {"action": "update", "id": "job", "name": "new"}):
+    contents = json.dumps({"format_version": 2, "jobs": [{"id": "job"}]}) if partial else "{"
+    catalog.write_text(contents, encoding="utf-8")
+    listed, text = tool.call({"action": "list"})
+    if partial:
+        assert listed["ok"] and listed["data"]["jobs"] == 0
+        assert listed["data"]["catalog_warning"] in text
+    else:
+        assert _error(listed)["code"] == "cron_service_error"
+    for arguments in (
+        {"action": "list", "id": "job"},
+        {"action": "update", "id": "job", "name": "new"},
+    ):
         result, _ = tool.call(arguments)
         error = _error(result)
         assert error["code"] == "cron_service_error"
         assert str(tmp_path) not in error["message"] and "storage" in error["message"]
-    assert catalog.read_text(encoding="utf-8") == "{"
+    assert catalog.read_text(encoding="utf-8") == contents
 
 
 def test_list_shows_every_job_as_a_readable_block(tmp_path: Path) -> None:

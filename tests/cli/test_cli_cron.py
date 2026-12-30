@@ -411,13 +411,25 @@ def test_cron_list_keeps_the_startup_budget_after_failure(rpc: FakeRpc, run_cli:
     )
 
 
-def test_cron_list_reports_the_empty_state(rpc: FakeRpc, run_cli: RunCli) -> None:
-    rpc.reply("automation.list", {"jobs": []})
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_cron_list_reports_the_empty_state(rpc: FakeRpc, run_cli: RunCli, incomplete: bool) -> None:
+    rpc.reply("automation.list", {"jobs": [], "catalog_incomplete": incomplete})
 
     code, out, _err = run_cli("automation", "list")
 
     assert code == 0
     assert out.strip()
+    code, data, _ = run_cli("automation", "list", "--limit", "1", "--json")
+    document = json.loads(data)
+    assert code == 0 and document["result"]["jobs"] == []
+    assert document["result"]["page"]["total"] == (None if incomplete else 0)
+    if incomplete:
+        assert document["result"]["incomplete"] is True
+        assert document["warnings"][0] in out
+        code, data, _ = run_cli("automation", "show", "unknown", "--json")
+        assert code == 1 and json.loads(data)["result"]["incomplete"] is True
+    else:
+        assert "incomplete" not in document["result"] and "warnings" not in document
 
 
 @pytest.mark.parametrize(

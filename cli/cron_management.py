@@ -25,6 +25,8 @@ from cli.rpc_client import RpcPayload, public_fields
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 
+_INCOMPLETE_LIST = "The Automation list is incomplete. Check Automation storage on the server."
+
 CRON_UPDATE_FLAGS = (
     "--agent",
     "--name",
@@ -106,7 +108,10 @@ def _jobs(instance: ServerInstance) -> tuple[list[Any], dict[str, Any]] | Comman
     jobs = payload.data.get("jobs")
     if not isinstance(jobs, list):
         return CommandResult(ok=False, message="RPC result missing jobs list", instance=instance)
-    return jobs, public_fields(payload.data, "system_timezone")
+    context = public_fields(payload.data, "system_timezone")
+    if payload.data.get("catalog_incomplete") is True:
+        context["incomplete"] = True
+    return jobs, context
 
 
 def cron_list(instance: ServerInstance) -> CommandResult:
@@ -120,6 +125,7 @@ def cron_list(instance: ServerInstance) -> CommandResult:
         instance,
         jobs,
         lambda rows: _format_job_rows(rows, context.get("system_timezone")),
+        incomplete_notice=_INCOMPLETE_LIST if context.get("incomplete") else None,
         project=lambda rows: {"jobs": rows, **context},
     )
 
@@ -130,8 +136,16 @@ def cron_show(instance: ServerInstance, job_id: str) -> CommandResult:
     if isinstance(catalog, CommandResult):
         return catalog
     jobs, context = catalog
+    incomplete = context.pop("incomplete", False)
     job = next((item for item in jobs if isinstance(item, dict) and item.get("id") == job_id), None)
     if job is None:
+        if incomplete:
+            return CommandResult(
+                ok=False,
+                message=f"Could not verify Automation {inline_text(job_id)}. {_INCOMPLETE_LIST}",
+                instance=instance,
+                data={"incomplete": True},
+            )
         return CommandResult(
             ok=False,
             message=f"Automation not found: {inline_text(job_id)}.",

@@ -52,6 +52,11 @@ def _handle_list(
         jobs = [job for job in jobs if job.status == arguments["status"]]
     zone = named_timezone(cron_service.system_timezone_name())
     data: JsonObject = {"jobs": len(jobs), "timezone": cron_service.system_timezone_name()}
+    if "id" not in arguments and cron_service.catalog_incomplete:
+        data["catalog_warning"] = (
+            "Some saved jobs could not be read. "
+            "Ask the user to check Automation storage before creating a replacement."
+        )
     if jobs:
         blocks = []
         remaining = MAX_RESPONSE_BYTES

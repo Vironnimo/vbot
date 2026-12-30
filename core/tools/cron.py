@@ -448,6 +448,13 @@ async def _run_cron_action(
         # ValueErrors, and a malformed target address is one too.
         return _target_failure(error)
     except CronJobNotFoundError:
+        if cron_service.catalog_incomplete:
+            return tool_failure(
+                "cron_service_error",
+                "No jobs were changed. The saved jobs could not be read in full, "
+                f'so job "{arguments.get("id")}" could not be verified. '
+                "Ask the user to check Automation storage.",
+            )
         return tool_failure(
             "job_not_found",
             f'{REFUSAL_PREFIX}no job has id "{arguments.get("id")}". '
