@@ -258,7 +258,23 @@ async def _deliver_send(
         ),
     )
 
+    async def confirm_start() -> bool:
+        if not item.future.done() or item.future.cancelled():
+            return False
+        run = item.future.result()
+        try:
+            await run.wait_admitted()
+        except Exception:
+            # The calling Tool reports the refusal while we still hold admission.
+            # A separate failure notice would wake the Parent for the same refusal.
+            coordinator._forwarding.silence(run.id)
+            raise
+        return True
+
     try:
+        # An idle Session installs a Run before its durable admission. A refusal
+        # must not change the child's settings. A queued send can start later.
+        started = await confirm_start()
         if overrides:
             await sessions.run_async(
                 runtime.agent_resolver.update_session_overrides, address, overrides
@@ -288,7 +304,8 @@ async def _deliver_send(
     finally:
         prepared.set()
     status, note = "queued", SUBAGENT_SEND_QUEUED_NOTE
-    if item.future.done() and not item.future.cancelled():
+    # The Queue can also drain while the accepted settings are being saved.
+    if started or await confirm_start():
         status, note = "started", SUBAGENT_SEND_STARTED_NOTE
     elif steerable:
         try:
