@@ -261,7 +261,11 @@ def normalize_terminal_arguments(arguments: Any) -> Any:
         enter_flag = None
     elif enter_flag is not None and not isinstance(enter_flag, bool):
         raise ValueError(_not_run("enter must be true or false."))
-    if enter_flag is False and normalized.get("key") == "enter":
+    # Ctrl+M sends exactly the same carriage return as the Enter key.
+    if (
+        enter_flag is False
+        and TERMINAL_INPUT_KEY_SEQUENCES.get(normalized.get("key", "")) == _ENTER
+    ):
         raise ValueError(
             _not_run(
                 "key asks for Enter and enter is false. Omit key to type without "
@@ -495,7 +499,10 @@ def _normalize_input(arguments: dict[str, Any], enter_flag: bool | None) -> None
                 )
             )
         arguments["key"] = "enter"
-    if arguments.get("key") in (None, "enter") and _submit_line_break(arguments):
+    # A following navigation key does not prevent the text's final CR from submitting it.
+    if (enter_flag is False or arguments.get("key") in (None, "enter")) and _submit_line_break(
+        arguments
+    ):
         if enter_flag is False:
             raise ValueError(
                 _not_run(

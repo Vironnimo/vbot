@@ -48,7 +48,11 @@ Operators can pass `--ssh <host> <absolute-path>` to `project add|set|detect`, `
 
 `cron_management.py` owns job lookup and mutations. `_cron_reports.py` pages report rows and Run history. `_cron_output.py` owns the job and webhook representations and RPC error rendering.
 
+When an applied Automation change returns `durability_warning`, preserve the result and exit 0. Show the warning even in plain mode and alongside a failed secret read. Structured JSON carries `warnings`. The raw `retry-delivery` JSON keeps `durability_warning`.
+
 The `system_timezone` from `automation.list` identifies the server zone for wall-clock schedules. The CLI keeps it on each list page alongside `jobs` and adds it to the selected job in `automation show`.
+
+When `automation.list` reports `catalog_incomplete`, the shared list renderer keeps readable jobs with a warning, `incomplete: true` and an unknown page total. A missing selection in `automation show` then fails with `incomplete: true`. An exact readable job remains available.
 
 For timed occurrences, `automation events` shows the Calendar's `start_utc` alongside the local time and zone so repeated wall times are distinct. All-day entries keep their local date. Ordering uses the instant and occurrence id; `--event` still takes the series id.
 
@@ -79,6 +83,7 @@ Every Memory command also accepts `--project`, which interprets the same positio
 ## Skill
 
 - `skill enable` and `skill disable` resolve package names and ids without waiting for Statistics. Their candidate lookups and the private Skill suggestions after a failed share request use `skill.inventory` with `include_usage=false`. The explicit `inventory` command keeps usage enabled.
+- For Project Skills, inventory text and ambiguous-name choices show the Project id and package path. Resolve the current and next package from the server's full Project selection before paging (`skills/manager.md`). A switch confirms the path and any separate Project name exclusion, omitting the old order. JSON keeps the original inventory groups and switch result.
 - `skill` writes only `global` / `agent:<id>` scopes (Project/bundled/Extension unwritable), takes content from a local `--file`, and requires `--yes` for `file remove` and `purge`. `delete` archives the Skill immediately and prints its archive id with the restore command for that scope and server. Restore and purge examples in archive listings also retain the server target. `inventory` reports every scanned package with origin, owner, status, warnings, shared-with receivers, exact package ids, and editable scopes, plus creator (`created_by`) and pin state of editable packages, last use when the server's Statistics answer, and the archived packages of every editable scope. `inspect <id>` reads any inventory package's original full Skill without activation; `read [name] --scope ...` optionally filters editable content.
 - `skill install <source> --scope own|global|agent:<id>` is an RPC client of `skill.install`; the `own` scope, local and remote source paths, `--dry-run`, `--path`, `--ref` and `--replace --yes`: `skills/installation.md`. Output distinguishes saved packages from effective Agent access.
 - `skill history [<name>] --scope ... [--limit 20]` prints revisions newest first (what, when, actor, Session and Run ids, changed files) and the revert command on the same target; `skill revert <revision>... --scope ...` prints the completed revisions. If a conflict names a later revision, include it in the same call. If a revert is pending, resolve the reported error and retry the exact revision set. `skill archived --scope ...` lists archived packages with the restore and purge commands; `skill restore <archive-id>`, `skill purge <archive-id> --yes` and `skill pin|unpin <name>` take `--scope` (contract: `skills/history.md`).

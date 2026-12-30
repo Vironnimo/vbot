@@ -10,6 +10,9 @@ import { t } from '../i18n.js';
 
 const STORAGE_KEY = 'vbot.pending-chat-inputs';
 const MAX_PENDING_INPUTS = 32;
+// A confirmed send can outlive a failed storage cleanup. All controllers in
+// this tab must retire its identity even while the stale record is readable.
+const retiredByStorage = new WeakMap();
 
 // The controller owns submissions. This private helper keeps an ordinary
 // message's exact prepared request and identity across uncertain acknowledgments.
@@ -33,9 +36,11 @@ export function createChatSubmissions(send, storage = browserStorage()) {
 
   function forget(record) {
     pending = pending.filter((entry) => entry.inputId !== record.inputId);
-    const stored = readPending(storage);
-    if (stored?.some((entry) => entry.inputId === record.inputId))
-      persist(stored.filter((entry) => entry.inputId !== record.inputId));
+    if (!record.persisted) return;
+    const retired = retiredByStorage.get(storage) ?? new Set();
+    retired.add(record.inputId);
+    retiredByStorage.set(storage, retired);
+    readPending(storage);
   }
 
   // Only the lookup scope follows a confirmed Identity Agent rename. The
@@ -81,6 +86,7 @@ export function createChatSubmissions(send, storage = browserStorage()) {
       );
     }
     const matches = (entry) =>
+      !retiredByStorage.get(storage)?.has(entry.inputId) &&
       entry.scope === scope &&
       (entry.request === request || inputIdentity(entry.request) === intent);
     let record = pending.find(matches);
@@ -234,6 +240,7 @@ function readPending(storage) {
   try {
     const entries = JSON.parse(storage.getItem(STORAGE_KEY) ?? '[]');
     if (!Array.isArray(entries)) return [];
+    const retired = retiredByStorage.get(storage);
     const safe = entries
       .filter(
         (entry) =>
@@ -241,14 +248,21 @@ function readPending(storage) {
           typeof entry.request === 'string' &&
           isSafeStoredRequest(entry.request) &&
           typeof entry.inputId === 'string' &&
+          !retired?.has(entry.inputId) &&
           entry.inputId.length > 0 &&
           entry.inputId.length <= 128,
       )
       .slice(-MAX_PENDING_INPUTS);
     if (safe.length !== entries.length) {
-      if (safe.length) storage.setItem(STORAGE_KEY, JSON.stringify(safe));
-      else storage.removeItem(STORAGE_KEY);
+      try {
+        if (safe.length) storage.setItem(STORAGE_KEY, JSON.stringify(safe));
+        else storage.removeItem(STORAGE_KEY);
+      } catch {
+        // Retry cleanup on the next read, keeping other live identities usable.
+        return safe;
+      }
     }
+    retiredByStorage.delete(storage);
     return safe;
   } catch {
     return null;

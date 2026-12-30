@@ -14,7 +14,7 @@ New `evt_` ids use the shared Object IDs convention. Claim against both the load
 
 A single event's occurrence has the event id. A repeating event uses its original local date or date-time to the second as the key. `occurrence_id` appends `_YYYYMMDD` or `_YYYYMMDDTHHMM` to the event id, with `SS` appended only for nonzero seconds. `parse_occurrence_id` reverses this. The nominal `original_start` stays the key even if a DST gap shifts the resolved start. `EventOccurrence` exposes local `start` and `end` in `timezone` (dates for all-day) and the corresponding `start_utc` and `end_utc` instants.
 
-An override can change title, description, location or the start and end. Omitted fields inherit the series value unless already overridden. Null clears description or location. Reverting to the series value removes the stored change. An occurrence always keeps the series' timed or all-day form.
+An override can change title, description, location or the start and end. Omitted fields inherit the series value unless already overridden. Null clears description or location. Reverting a field to the series value removes the stored change. A text edit preserves a time override even when a later series edit made the two spans coincide. An occurrence always keeps the series' timed or all-day form.
 
 ## Document and recovery
 
@@ -22,11 +22,11 @@ Storage: `<data_dir>/calendar/events.json`, an atomic Generation 1 document with
 
 Series IDs need an underscore so their occurrence IDs round-trip through `parse_occurrence_id`. An event ID cannot itself be an occurrence ID, including one exposed by a stored series without an underscore. Loading and `doctor config` check the whole catalog, including staged records, independent of row order. Invalid committed records stay on disk but out of the active calendar. A valid series stays available. A stored record claiming one of its occurrences blocks edits and deletion of that occurrence until repair, including equivalent spellings with zero seconds.
 
-After a final file replacement, a directory sync failure still publishes the new catalog, notifies subscribers and retires jobs of a deleted event. The caller gets `CalendarSyncError` because durability is unconfirmed. Writing a pending record alone never publishes the change.
+After a final file replacement, a directory sync failure still publishes the new catalog, notifies subscribers and retires jobs of a deleted event. The caller gets `CalendarSyncError` because durability is unconfirmed. Writing a pending record alone never publishes the change. If a recovery write replaces the file but its directory sync fails, the next successful load announces the recovered entry even though the pending record is already gone.
 
 ## Load retries
 
-Async catalog loads retry unreadable Calendar storage at most every 30 seconds. The last read error keeps mutations blocked until the entire document can be validated.
+Async catalog loads retry unreadable Calendar storage at most every 30 seconds. The last read error keeps mutations blocked until the entire document can be validated. Cron also preserves event bindings while Calendar cannot determine which event is pending. Once the pending ID is known, unrelated bindings can be removed.
 
 ## Limits
 

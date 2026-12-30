@@ -349,12 +349,14 @@ class ProviderSpeechClient(ProviderTaskClient):
                 nonlocal finished
                 async for raw in iter_sse_data(response):
                     event = parse_sse_json_data(raw, context="Google speech")
-                    if not isinstance(event, dict) or "error" in event:
+                    if not isinstance(event, dict):
                         raise ValueError("Google speech stream reported an error")
                     # Every event carries the cumulative usage so far.
                     usage = _normalize_gemini_usage(event.get("usageMetadata"))
                     if usage is not None and self._usage_observer is not None:
                         await self._usage_observer.update_latest(usage)
+                    if "error" in event:
+                        raise ValueError("Google speech stream reported an error")
                     candidate = _google_candidate(event, final=False)
                     finished = finished or (
                         candidate is not None and candidate.get("finishReason") == "STOP"
@@ -455,15 +457,15 @@ class ProviderSpeechClient(ProviderTaskClient):
                 event = parse_sse_json_data(raw, context="Mistral speech")
                 if not isinstance(event, dict):
                     raise ValueError("Mistral speech event must be an object")
+                usage = event.get("usage")
+                if self._usage_observer is not None and isinstance(usage, Mapping):
+                    await self._usage_observer.update_latest(usage)
+                if event.get("type") == "error" or event.get("error") is not None:
+                    raise ValueError("Mistral speech stream reported an error")
                 if event.get("type") == "speech.audio.delta":
                     yield _mistral_audio(event)
                 elif event.get("type") == "speech.audio.done":
-                    usage = event.get("usage")
-                    if self._usage_observer is not None and isinstance(usage, Mapping):
-                        await self._usage_observer.update_latest(usage)
                     return
-                elif event.get("type") == "error" or "error" in event:
-                    raise ValueError("Mistral speech stream reported an error")
             raise ValueError("Mistral speech stream ended before completion")
 
         async def consume(response: httpx.Response) -> SpeechSynthesisResult:
@@ -537,9 +539,7 @@ class ProviderSpeechClient(ProviderTaskClient):
         files = {"file": (normalized_filename, audio, media_type or "application/octet-stream")}
 
         def _parse(response: httpx.Response) -> SpeechTranscriptionResult:
-            content_type = (
-                response.headers.get("content-type", "").partition(";")[0].strip().lower()
-            )
+            content_type = _speech_media_type(response)
             if content_type in _TRANSCRIPT_TEXT_TYPES:
                 return SpeechTranscriptionResult(text=response.text)
             if content_type in {
@@ -600,6 +600,12 @@ class ProviderSpeechClient(ProviderTaskClient):
 
         async def _consume(response: httpx.Response) -> SpeechSynthesisResult:
             assert on_audio is not None
+            # A JSON error body can carry Usage even on a 2xx response.
+            # Let the shared observer read it without buffering audio streams.
+            if self._usage_observer is not None and _speech_media_type(response).endswith(
+                ("/json", "+json")
+            ):
+                await response.aread()
             content_type = _speech_content_type(response, response_format)
             audio_format = synthesis_format_from_media_type(content_type) or response_format
             rate, channels = (
@@ -651,11 +657,19 @@ def _insert_inline_audio(
     return b"".join(parts)
 
 
+def _speech_media_type(response: httpx.Response) -> str:
+    content_type: str = response.headers.get("content-type", "")
+    return content_type.partition(";")[0].strip().lower()
+
+
 def _speech_content_type(response: httpx.Response, response_format: str) -> str:
     content_type: str = response.headers.get("content-type", "")
-    media_type, separator, parameters = content_type.partition(";")
-    if media_type.strip().lower() in {"", "application/octet-stream", "binary/octet-stream"}:
+    media_type = _speech_media_type(response)
+    if media_type in {"", "application/octet-stream", "binary/octet-stream"}:
+        _, separator, parameters = content_type.partition(";")
         return _media_type_for_format(response_format) + (separator + parameters)
+    if media_type.startswith("text/") or media_type.endswith(("/json", "+json", "/xml", "+xml")):
+        raise ValueError("Speech synthesis response contains no audio")
     return content_type
 
 
@@ -952,6 +966,8 @@ def _google_audio(candidate: Mapping[str, Any] | None) -> list[tuple[bytes, int,
                     if reader.getsampwidth() != 2:
                         raise ValueError("Google speech WAV is not 16-bit PCM")
                     frames = reader.readframes(reader.getnframes())
+                    if len(frames) != reader.getnframes() * reader.getnchannels() * 2:
+                        raise EOFError
                     decoded.append((frames, reader.getframerate(), reader.getnchannels()))
             except (wave.Error, EOFError) as error:
                 raise ValueError("Google speech response has an unreadable WAV") from error

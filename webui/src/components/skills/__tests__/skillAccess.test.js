@@ -357,6 +357,14 @@ describe('skillAccessView', () => {
       ],
     ],
     [
+      'a copy shadowed by an excluded or unselected Skill',
+      entry('other-teach', 'teach'),
+      [
+        ['Main', 'locked', false, t('skills.access.excluded')],
+        ['Reviewer', 'locked', false, t('skills.access.blocked')],
+      ],
+    ],
+    [
       'a Project Skill: fixed for the root Agent, only in its Project',
       'p-lint',
       [
@@ -373,8 +381,9 @@ describe('skillAccessView', () => {
         ['Reviewer', 'locked', false, 'Not visible to this Agent'],
       ],
     ],
-  ])('presents %s', (_label, id, expected) => {
-    expect(rows(skillAccessView(byId(id), context))).toEqual(expected);
+  ])('presents %s', (_label, subject, expected) => {
+    const skill = typeof subject === 'string' ? byId(subject) : subject;
+    expect(rows(skillAccessView(skill, context))).toEqual(expected);
   });
 
   it('turns other Agents into sharing rows and offers Allow when blocked', () => {
@@ -422,7 +431,7 @@ describe('library summaries', () => {
     ['own-notes', { shared_with: [] }, [mainOff], 'Off for Main'],
     ['own-notes', {}, [mainOff, allowingReviewer], 'Off for Main, 1 shared'],
     ['p-lint', {}, agents, 'Active in Repo'],
-    ['p-lint', { id: 'shadowed-copy' }, agents, 'Off in Repo'],
+    ['p-lint', { id: 'shadowed-copy' }, agents, 'Shadowed in Repo'],
     ['g-deploy', { disabled: true }, agents, 'Turned off'],
     ['g-deploy', { status: 'invalid' }, agents, 'Not loadable'],
   ])('summarizes %s %j', (id, extra, agentList, text) => {
@@ -439,5 +448,22 @@ describe('library summaries', () => {
       'Also exists as the bundled copy.',
     ]);
     expect(skillDuplicateNotes(byId('b-teach'), context)).toEqual([]);
+
+    // Resolving a name alone does not prove the Agent has access or
+    // that a cached SSH Project still uses its last-scanned package.
+    expect(skillDuplicateNotes(entry('other-teach', 'teach'), context)).toEqual(
+      [t('skills.detail.duplicate', { copy: t('skills.copy.bundled') })],
+    );
+    const remote = { ...byId('p-lint'), status: 'last_scanned' };
+    expect(
+      skillDuplicateNotes(entry('other-lint', 'lint'), {
+        projects,
+        inventory: [remote],
+      }),
+    ).toEqual([
+      t('skills.detail.duplicate', {
+        copy: t('skills.copy.project', { name: repo.name }),
+      }),
+    ]);
   });
 });

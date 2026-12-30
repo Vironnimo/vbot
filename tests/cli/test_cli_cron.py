@@ -411,13 +411,25 @@ def test_cron_list_keeps_the_startup_budget_after_failure(rpc: FakeRpc, run_cli:
     )
 
 
-def test_cron_list_reports_the_empty_state(rpc: FakeRpc, run_cli: RunCli) -> None:
-    rpc.reply("automation.list", {"jobs": []})
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_cron_list_reports_the_empty_state(rpc: FakeRpc, run_cli: RunCli, incomplete: bool) -> None:
+    rpc.reply("automation.list", {"jobs": [], "catalog_incomplete": incomplete})
 
     code, out, _err = run_cli("automation", "list")
 
     assert code == 0
     assert out.strip()
+    code, data, _ = run_cli("automation", "list", "--limit", "1", "--json")
+    document = json.loads(data)
+    assert code == 0 and document["result"]["jobs"] == []
+    assert document["result"]["page"]["total"] == (None if incomplete else 0)
+    if incomplete:
+        assert document["result"]["incomplete"] is True
+        assert document["warnings"][0] in out
+        code, data, _ = run_cli("automation", "show", "unknown", "--json")
+        assert code == 1 and json.loads(data)["result"]["incomplete"] is True
+    else:
+        assert "incomplete" not in document["result"] and "warnings" not in document
 
 
 @pytest.mark.parametrize(
@@ -676,13 +688,13 @@ def test_cron_update_without_changes_names_every_option(rpc: FakeRpc, run_cli: R
 def test_cron_job_commands_address_the_job_by_id(
     rpc: FakeRpc, run_cli: RunCli, command: str
 ) -> None:
-    rpc.reply(f"automation.{command}", {"ok": True})
+    rpc.reply(f"automation.{command}", {"ok": True, "durability_warning": "Unconfirmed flush"})
 
     code, out, _err = run_cli("automation", command, "job-1")
 
     assert code == 0
     assert rpc.calls == [(f"automation.{command}", {"id": "job-1"})]
-    assert "job-1" in out
+    assert "job-1" in out and "Unconfirmed flush" in out
 
 
 @pytest.mark.parametrize(
@@ -715,8 +727,15 @@ def test_a_webhook_job_prints_its_url_and_secret(
 def test_a_created_webhook_job_names_how_to_show_an_unreadable_secret(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:
+    warning = "Unconfirmed directory flush"
     rpc.reply(
-        "automation.create", {"id": "job-1", "schedule_type": "webhook", "webhook": _webhook()}
+        "automation.create",
+        {
+            "id": "job-1",
+            "schedule_type": "webhook",
+            "webhook": _webhook(),
+            "durability_warning": warning,
+        },
     )
     rpc.fail("automation.secret", "storage_error", "The Secret Store is locked")
 
@@ -724,7 +743,8 @@ def test_a_created_webhook_job_names_how_to_show_an_unreadable_secret(
 
     assert code == 0
     assert "job-1" in out
-    assert "vbot automation secret job-1 --host" in out
+    assert "vbot automation secret job-1 --host" in out and warning in out
+    assert [method for method, _ in rpc.calls] == ["automation.create", "automation.secret"]
 
 
 @pytest.mark.parametrize(
@@ -820,7 +840,10 @@ def test_run_history_keeps_the_page_scope_and_acknowledges_only_seen_notificatio
     if job:
         rpc.reply("automation.mark_read", {"marked_read": 1})
         rpc.reply("automation.mark_read", {"marked_read": 0, "unread_alert_at": "newer-time"})
-        rpc.reply("automation.mark_read", {"marked_read": 0, "unread_alert_at": None})
+        rpc.reply(
+            "automation.mark_read",
+            {"marked_read": 0, "unread_alert_at": None, "durability_warning": "Unconfirmed flush"},
+        )
         assert (
             run_cli("automation", "mark-read", job, "--through", "8", "--alert-at", "timestamp")[0]
             == 0
@@ -834,6 +857,7 @@ def test_run_history_keeps_the_page_scope_and_acknowledges_only_seen_notificatio
         assert code == 0 and "newer-time" in out and "old-time" not in out
         code, out, _ = run_cli("automation", "mark-read", job, "--alert-at", "newer-time", "--json")
         assert code == 0 and json.loads(out)["result"]["unread_alert_at"] is None
+        assert json.loads(out)["warnings"] == ["Unconfirmed flush"]
 
 
 def test_reminder_conversion_and_event_discovery_use_the_series_id(

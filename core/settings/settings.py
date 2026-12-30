@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from core.extensions.settings_schema import extension_name_error
 from core.fetch_config import parse_web_fetch_settings
 from core.search_config import (
     FIRST_PARTY_WEB_SEARCH_PROVIDERS,
@@ -328,10 +329,10 @@ def _parse_extensions_update(extensions: Any) -> JsonObject:
         parsed_config = normalize_json_object(config, "params.extensions.config")
     except StorageError as error:
         raise SettingsValidationError(str(error)) from error
-    return {
-        "disabled": [name.strip() for name in disabled],
-        "config": parsed_config,
-    }
+    for name in (*disabled, *parsed_config):
+        if name_error := extension_name_error(name):
+            raise SettingsValidationError(name_error)
+    return {"disabled": list(disabled), "config": parsed_config}
 
 
 def _parse_web_search_update(web_search: Any) -> JsonObject:

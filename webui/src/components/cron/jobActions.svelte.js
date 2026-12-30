@@ -1,3 +1,4 @@
+import { SvelteSet } from 'svelte/reactivity';
 import {
   disableCronJob,
   enableCronJob,
@@ -6,13 +7,13 @@ import {
   convertCronToReminder,
   deleteCronJob,
 } from '$lib/api.js';
-import { CRON_STATUS_ACTIVE } from '$lib/cronView.js';
+import { CRON_STATUS_ACTIVE, trackCronRequest } from '$lib/cronView.js';
 import { t } from '$lib/i18n.js';
-import { isTerminalJob } from './presentation.js';
+import { isTerminalJob, reportCronChange } from './presentation.js';
 
 export function createJobActions(
   context,
-  { autosaveContext, onConverted, onDeleted },
+  { autosaveContext, onChanged, onConverted, onDeleted },
 ) {
   // Only the row with a pending mutation needs its controls disabled.
   const state = $state({
@@ -21,19 +22,41 @@ export function createJobActions(
     deleteConfirmJob: null,
   });
 
+  // The change is authoritative even if the following list read fails.
+  // Actions on different rows can overlap and cross an Agent rename.
+  const requests = new SvelteSet();
+  async function changeJob(job, submit) {
+    const request = trackCronRequest({ agent_id: job.agent_id });
+    requests.add(request);
+    try {
+      const result = await submit(job.id);
+      const saved = result?.job ?? result;
+      if (saved?.id === job.id)
+        onChanged(job.id, () => request.resolveJob(saved));
+      return result;
+    } finally {
+      requests.delete(request);
+    }
+  }
+
   async function retryDelivery(job, delivery = null) {
     if (!job?.id || state.mutatingJobId) return false;
     state.mutatingJobId = job.id;
     try {
-      if (delivery) {
-        const result = await retryCronDelivery(job.id, { delivery });
-        context.showToast(
-          t('cron.delivery.rebound', {
-            count: result.rebound_notifications ?? 0,
-          }),
-          'success',
-        );
-      } else await retryCronDelivery(job.id);
+      const result = await changeJob(
+        job,
+        delivery
+          ? (id) => retryCronDelivery(id, { delivery })
+          : retryCronDelivery,
+      );
+      reportCronChange(context.onToast, result, {
+        id: job.id,
+        title: delivery
+          ? t('cron.delivery.rebound', {
+              count: result.rebound_notifications ?? 0,
+            })
+          : undefined,
+      });
       await context.loadJobs({ silent: true });
       return true;
     } catch (error) {
@@ -49,7 +72,16 @@ export function createJobActions(
     state.mutatingJobId = job.id;
     try {
       // A newer alert may already be waiting while the list refreshes.
-      await markCronRead(job.id, { alert_at: job.unread_alert.at });
+      const result = await markCronRead(job.id, {
+        alert_at: job.unread_alert.at,
+      });
+      if (result?.unread_alert_at === null)
+        onChanged(job.id, (row) =>
+          row.unread_alert?.at === job.unread_alert.at
+            ? { ...row, unread_alert: null }
+            : row,
+        );
+      reportCronChange(context.onToast, result, { id: job.id });
       await context.loadJobs({ silent: true });
     } catch (error) {
       context.showToast(t('cron.alert.acknowledgeError'), 'error', error);
@@ -64,14 +96,17 @@ export function createJobActions(
     state.mutatingJobId = job.id;
 
     try {
-      if (job.status === CRON_STATUS_ACTIVE) {
-        await disableCronJob(job.id);
-        context.showToast(t('cron.messages.disabled'));
-      } else {
-        await enableCronJob(job.id);
-        context.showToast(t('cron.messages.enabled'));
-      }
-
+      const active = job.status === CRON_STATUS_ACTIVE;
+      const result = await changeJob(
+        job,
+        active ? disableCronJob : enableCronJob,
+      );
+      reportCronChange(context.onToast, result, {
+        id: job.id,
+        title: active
+          ? t('cron.messages.disabled')
+          : t('cron.messages.enabled'),
+      });
       await context.loadJobs({ silent: true });
     } catch (error) {
       context.showToast(t('cron.errors.toggle'), 'error', error);
@@ -92,10 +127,13 @@ export function createJobActions(
       state.mutatingJobId = job.id;
       state.convertingJobId = job.id;
       try {
-        const { job: converted } = await convertCronToReminder(job.id);
-        if (!context.destroyed) onConverted(job.id, converted);
+        const result = await changeJob(job, convertCronToReminder);
+        if (!context.destroyed) onConverted(job.id);
+        reportCronChange(context.onToast, result, {
+          id: job.id,
+          title: t('calendar.converted'),
+        });
         await context.loadJobs({ silent: true, external: true });
-        context.showToast(t('calendar.converted'));
       } catch (error) {
         context.showToast(t('calendar.errors.convert'), 'error', error);
       } finally {
@@ -126,10 +164,13 @@ export function createJobActions(
     state.mutatingJobId = job.id;
 
     try {
-      await deleteCronJob(job.id);
-      context.showToast(t('cron.messages.deleted'));
+      const result = await deleteCronJob(job.id);
+      if (!context.destroyed) onDeleted(job.id);
+      reportCronChange(context.onToast, result, {
+        id: job.id,
+        title: t('cron.messages.deleted'),
+      });
       await context.loadJobs({ silent: true });
-      onDeleted(job.id);
     } catch (error) {
       context.showToast(t('cron.errors.delete'), 'error', error);
     } finally {
@@ -139,6 +180,9 @@ export function createJobActions(
 
   return {
     state,
+    renameAgent(oldId, newId) {
+      for (const request of requests) request.renameAgent(oldId, newId);
+    },
     retryDelivery,
     acknowledgeAlert,
     toggleJob,

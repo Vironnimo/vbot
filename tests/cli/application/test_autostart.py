@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -173,7 +174,9 @@ def test_linux_autostart_owns_one_systemd_user_unit_that_runs_the_bootstrap_serv
     assert commands[0] == ["systemctl", "--user", "disable", UNIT_NAME]
 
 
-def test_linux_autostart_never_changes_another_installations_unit(tmp_path: Path) -> None:
+def test_linux_autostart_never_changes_another_installations_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     install = _install(tmp_path / "app")
     units = tmp_path / "units"
     units.mkdir()
@@ -188,6 +191,16 @@ def test_linux_autostart_never_changes_another_installations_unit(tmp_path: Path
             autostart(install, action, platform="linux", runner=runner, unit_dir=units)
 
     assert owned_unit(install, unit_dir=units) is None
+    original = os.stat
+
+    def unavailable(path, *args, **kwargs) -> os.stat_result:
+        if path == units / UNIT_NAME:
+            raise PermissionError("unit metadata unavailable")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", unavailable)
+    with pytest.raises(PermissionError):
+        autostart(install, "enable", platform="linux", runner=runner, unit_dir=units)
     assert (units / UNIT_NAME).read_text(encoding="utf-8") == foreign
 
 

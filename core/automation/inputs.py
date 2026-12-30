@@ -13,11 +13,13 @@ from typing import TYPE_CHECKING, Any
 
 from core.automation import _cron_delivery as delivery
 from core.automation._cron_jobs import (
+    CronDurabilityError,
     CronJob,
     CronJobNotFoundError,
     CronStorageError,
     patch_run_overrides,
 )
+from core.automation._cron_progress import Checkpoint
 from core.automation._cron_timing import _utc_now_iso
 from core.automation._cron_webhooks import WebhookReach, WebhookStatus
 from core.computers.ssh import SshDirectory
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
     from core.sessions import ChatSessionManager
 
 INPUT_PATH = "/api/inputs/"
+_CLAIM_UNAVAILABLE = "The task was not accepted. Its request could not be saved reliably."
 _OVERRIDES = {"model", "thinking_effort"}
 # The retired Provider default flag: accepted from older programs and ignored, so the
 # Run inherits the Agent's effort.
@@ -66,6 +69,10 @@ class DirectInputError(VBotError):
 
 class DirectInputNotFoundError(DirectInputError):
     """The authenticated input does not own this resource."""
+
+
+class DirectInputUnavailableError(DirectInputError):
+    """The catalog could not secure the request before admission."""
 
 
 def input_overrides(value: Any) -> AgentOverrides:
@@ -217,7 +224,9 @@ class ProgramTasks:
                 self._submit(identity, body, request_id=request_id)
             )
 
-    async def reconcile(self, job: CronJob, *, recovering: bool = False) -> None:
+    async def reconcile(
+        self, job: CronJob, *, recovering: bool = False
+    ) -> CronDurabilityError | None:
         """Resolve the previous in-flight checkpoint from Chat's durable receipt.
 
         No receipt means admission never happened. A committed receipt identifies
@@ -225,7 +234,7 @@ class ProgramTasks:
         The caller holds the catalog edit lock.
         """
         if job.pending_task_id is None:
-            return
+            return None
         record = await self.sessions.lookup_accessor_input_async(job.pending_task_id)
         if (
             recovering
@@ -272,19 +281,19 @@ class ProgramTasks:
                 job.same_session_id = record.address.session_id
                 job.same_session_generation = record.generation_id
         job.pending_task_id, job.pending_task_bind = None, False
-        try:
-            await self._owner._save_jobs_async()
-        except BaseException:
+
+        def undo() -> None:
             job.pending_task_id, job.pending_task_bind = claim, bind
             job.remaining_runs, job.same_session_id, job.same_session_generation = (
                 remaining,
                 bound,
                 generation,
             )
-            raise
-        self._owner._notify_changed()
+
+        warning = await settle_before_cancelling(self._owner._save_edit(undo))
         if job.remaining_runs == 0:
             await self._owner._execution._finalize_exhausted_job(job.id)
+        return warning
 
     async def _submit(
         self, identity: str, body: dict[str, Any], *, request_id: str
@@ -313,11 +322,15 @@ class ProgramTasks:
             ).encode()
         ).hexdigest()
         job = self.get(identity)
-        await self.reconcile(job)
         key = credential_key(job)
         input_id = f"{key}:{request_id}"
         prior = await self.chat.lookup_accessor_input(input_id, request_hash=digest)
+        claimed = False
         if prior is None:
+            try:
+                await self.reconcile(job)
+            except CronStorageError as error:
+                raise DirectInputUnavailableError(_CLAIM_UNAVAILABLE) from error
             if job.status != "active" or job.remaining_runs == 0:
                 raise DirectInputNotFoundError("Program automation is inactive")
             overrides = patch_run_overrides(job.run_overrides, requested) or AgentOverrides()
@@ -359,14 +372,22 @@ class ProgramTasks:
                     supplied_session is None and job.session_rule == "same" and target is None
                 )
                 claimed = bind_session or job.remaining_runs is not None
+                previous_attempt = job.last_attempt_at
                 job.last_attempt_at = _utc_now_iso()
                 if claimed:
                     job.pending_task_id, job.pending_task_bind = input_id, bind_session
-                    try:
-                        await self._owner._save_jobs_async()
-                    except BaseException:
+
+                    def undo() -> None:
+                        job.last_attempt_at = previous_attempt
                         job.pending_task_id, job.pending_task_bind = None, False
-                        raise
+
+                    try:
+                        pending = await self._owner._save_edit(undo)
+                    except CronStorageError as error:
+                        raise DirectInputUnavailableError(_CLAIM_UNAVAILABLE) from error
+                    if pending is not None:
+                        # No Chat receipt exists. Reconciliation will release this claim.
+                        raise DirectInputUnavailableError(_CLAIM_UNAVAILABLE) from pending
                 await self.chat.submit_accessor_input(
                     job.agent_id,
                     prompt,
@@ -383,11 +404,22 @@ class ProgramTasks:
                     schedule_scope=job.approval_scope(),
                     context_note=_task_input_note(job.name),
                 )
-            if claimed:
-                await self.reconcile(job)
-            else:
-                await self._owner._execution._save_jobs_after_fire(identity)
-        return await self.result(identity, request_id, credential_key=key)
+        # From here on Chat owns the request. Even an unpublished settlement
+        # leaves a durable claim for recovery and must not hide the receipt.
+        warning: CronStorageError | None = None
+        if prior is not None or claimed:
+            try:
+                warning = await self.reconcile(job)
+            except CronStorageError as error:
+                warning = error
+        else:
+            checkpoint = await self._owner._execution._save_jobs_after_fire(identity)
+            if checkpoint is not Checkpoint.DURABLE:
+                warning = CronDurabilityError()
+        result = await self.result(identity, request_id, credential_key=key)
+        if warning is not None:
+            raise CronDurabilityError(identity, result=result) from warning
+        return result
 
     async def budget_settled(self, job: CronJob) -> bool:
         pending, run_id, status = await self.sessions.program_task_progress_async(job.id)

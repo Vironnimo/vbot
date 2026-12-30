@@ -1139,16 +1139,22 @@ def test_temporary_profiles_keep_owner_tool_limits_and_materialize_skill_rules(
         assert overridden.tool_access.fixed
 
 
-@pytest.mark.parametrize("external_target", [False, True], ids=["real-source", "links-only"])
-def test_a_skill_folder_linked_to_another_supplies_its_skills_once(repo, external_target):
+@pytest.mark.parametrize("alias", ["real-source", "links-only", "linked-parent"])
+def test_a_skill_folder_linked_to_another_supplies_its_skills_once(repo, alias):
+    external_target = alias == "links-only"
     folder = repo.parent / "shared-skills" if external_target else repo / ".agents/skills"
     write(folder, "review/SKILL.md", "---\nname: review\ndescription: R.\n---\nR.")
-    (repo / ".claude").mkdir()
-    link_directory(repo / ".claude/skills", folder)
+    if alias == "linked-parent":
+        link_directory(repo / ".claude", folder.parent)
+    else:
+        (repo / ".claude").mkdir()
+        link_directory(repo / ".claude/skills", folder)
     if external_target:
         (repo / ".agents").mkdir()
         link_directory(repo / ".agents/skills", folder)
-    detected = {item.definition.id for item in detect_sources(repo)}
+    detected = {
+        item.definition.id for item in detect_sources(repo) if item.definition.kind == "skills"
+    }
     assert detected == {"claude.skills" if external_target else "shared.skills"}
     # Projects that already list the linked Source load the folder once.
     sources = [SourceSelection("claude.skills"), SourceSelection("shared.skills")]
@@ -1191,20 +1197,34 @@ def test_unavailable_skill_folder_does_not_break_a_different_linked_source(repo,
     assert alias in skill_roots(repo, sources)
 
 
-def test_custom_skill_source_deduplicated_as_a_link_is_still_detected(repo: Path) -> None:
+@pytest.mark.parametrize("repointed", [False, True], ids=["linked", "formerly-external"])
+def test_custom_skill_source_deduplicated_as_an_alias_is_still_detected(
+    repo: Path, repointed: bool
+) -> None:
     write(
         repo, ".agents/skills/review/SKILL.md", "---\nname: review\ndescription: Review.\n---\nR."
     )
-    link_directory(repo / "extra-skills", repo / ".agents" / "skills")
-    sources = [SourceSelection("folder:extra-skills"), SourceSelection("shared.skills")]
+    folder = repo / ".agents" / "skills"
+    if not repointed:
+        link_directory(repo / "extra-skills", folder)
+    source = SourceSelection(f"folder:{folder.as_posix()}" if repointed else "folder:extra-skills")
+    sources = [source, SourceSelection("shared.skills")]
 
     scan = scan_project(repo, sources=sources)
 
-    linked, real = scan.sources
-    assert linked["detected"] is True and linked["skills"] == 0
-    assert real["skills"] == 1
+    custom, shared = scan.sources
+    assert custom["detected"] is True
+    assert (custom["skills"], shared["skills"]) == ((1, 0) if repointed else (0, 1))
     assert not scan.report.findings
     assert skill_roots(repo, sources) == [repo / ".agents" / "skills"]
+    disabled = scan_project(
+        repo,
+        sources=sources,
+        disabled_skill_packages=frozenset(
+            {(source.id if repointed else "shared.skills", "review")}
+        ),
+    )
+    assert all(row["skills"] == 0 for row in disabled.sources)
 
 
 def test_skill_folder_sources_load_in_source_order_wherever_they_live(repo, tmp_path):

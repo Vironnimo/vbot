@@ -20,7 +20,7 @@ A Skill in one Identity Agent's private home. Another Agent needs an explicit sh
 
 ### Disabled Skill
 
-A package the user turned off for everyone through Skill Policy. Other packages of the same name remain eligible (`skills/policy.md` -> Disables, exclusions and shares).
+A package the user turned off for everyone through Skill Policy or, for a Project package, within its Project. Other packages of the same name remain eligible (`skills/policy.md` -> Disables, exclusions and shares).
 
 ### Agent Skill Exclusion
 

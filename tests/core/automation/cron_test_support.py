@@ -10,6 +10,8 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from core.automation.cron import (
     CronService,
     CronWatch,
@@ -22,6 +24,29 @@ from core.runs import RunStatus
 from core.secrets import KeyFileProtection, SecretStore
 from core.secrets._references import EMPTY_MASKER, SecretMasker
 from core.sessions import AGENT_DEFAULT_PROJECT, WorkingProjectChoice
+from core.utils import atomic
+
+
+def fail_cron_sync(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Fail both directory flushes after replacing jobs.json, allowing initialization."""
+    catalog = tmp_path / "cron" / "jobs.json"
+    initialized = catalog.is_file()
+    sync = atomic._fsync_replace_directories
+
+    def fail_replace_sync(temp: Path, target: Path) -> None:
+        nonlocal initialized
+        if target == catalog:
+            if initialized:
+                raise OSError("private-path")
+            initialized = True
+        sync(temp, target)
+
+    def fail_retry(directory: Path) -> None:
+        assert directory == catalog.parent
+        raise OSError("private-path")
+
+    monkeypatch.setattr(atomic, "_fsync_replace_directories", fail_replace_sync)
+    monkeypatch.setattr("core.automation.cron.sync_directory", fail_retry)
 
 
 def secret_store(tmp_path: Path) -> SecretStore:

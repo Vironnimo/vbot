@@ -73,6 +73,7 @@ def _diagnostics(data: object) -> list[tuple[str, str, str]]:
                 "auto_instructions": False,
                 "folder_instructions": True,
                 "skills_project_disabled": ["debugging"],
+                "disabled_skill_packages": [["shared.skills", "review"], ["folder:guide", "."]],
                 "overrides": {
                     "builder": {
                         "model": "openai/gpt-5",
@@ -191,6 +192,22 @@ def test_validate_project_data_accepts_only_identity_and_cwd() -> None:
             {"skills_project_disabled": ["debugging", "  "]},
             [("error", "$.skills_project_disabled[1]", "must be a non-empty string")],
             id="empty-disabled-project-skill",
+        ),
+        pytest.param(
+            {
+                "disabled_skill_packages": [
+                    ["shared.skills", "review"],
+                    ["shared.skills", "../other"],
+                ]
+            },
+            [
+                (
+                    "error",
+                    "$.disabled_skill_packages[1]",
+                    "must be a pair of Source id and package directory",
+                )
+            ],
+            id="invalid-disabled-project-package",
         ),
         pytest.param(
             {"overrides": ["builder"]},

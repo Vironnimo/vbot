@@ -155,6 +155,7 @@ class AgentResolver:
         source_adapters: dict[str, AgentAdapter] | None = None,
         project_skill_names: ProjectSkillNamesProvider | None = None,
         profile_skill_content: Callable[[str, str, list[str]], str | None] | None = None,
+        preview_skill_preloads: Callable[[Project, set[str]], dict[str, bool]] | None = None,
         skill_pool_names: Callable[[str | None], frozenset[str]] | None = None,
         tool_names: Callable[[], tuple[str, ...]] | None = None,
         temporary_agents: Any | None = None,
@@ -174,6 +175,7 @@ class AgentResolver:
         # project skills" so a resolver built without it degrades to bundled-only
         # rather than failing (the runtime always wires the real probe).
         self._project_skill_names = project_skill_names or _no_project_skills
+        self._preview_skill_preloads = preview_skill_preloads
         self._profile_skill_content = profile_skill_content or (
             lambda project_id, name, allowed: None
         )
@@ -967,6 +969,7 @@ def build_agent_resolver(
     source_adapters: dict[str, AgentAdapter] | None = None,
     project_skill_names: ProjectSkillNamesProvider | None = None,
     profile_skill_content: Callable[[str, str, list[str]], str | None] | None = None,
+    preview_skill_preloads: Callable[[Project, set[str]], dict[str, bool]] | None = None,
     skill_pool_names: Callable[[str | None], frozenset[str]] | None = None,
     tool_names: Callable[[], tuple[str, ...]] | None = None,
     temporary_agents: Any | None = None,
@@ -992,6 +995,7 @@ def build_agent_resolver(
         source_adapters=source_adapters,
         project_skill_names=project_skill_names,
         profile_skill_content=profile_skill_content,
+        preview_skill_preloads=preview_skill_preloads,
         skill_pool_names=skill_pool_names,
         tool_names=tool_names,
         temporary_agents=temporary_agents,

@@ -12,6 +12,7 @@ import pytest
 from tests.core.tools.read_test_support import (
     content,
     docx_bytes,
+    failure,
     make_context,
     pdf_bytes,
     read,
@@ -19,6 +20,46 @@ from tests.core.tools.read_test_support import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_excel_uses_the_referenced_workbook_and_shared_strings(tmp_path: Path) -> None:
+    path = tmp_path / "current.xlsx"
+    package = "http://schemas.openxmlformats.org/package/2006/relationships"
+    base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    # The conventional workbook and string table are still in the package but obsolete.
+    data = BytesIO(xlsx_bytes())
+    with ZipFile(data, "a") as archive:
+        archive.writestr(
+            "_rels/.rels",
+            f'<Relationships xmlns="{package}"><Relationship Id="a" '
+            f'Type="{base}/officeDocument" Target="/books/current.xml"/></Relationships>',
+        )
+    path.write_bytes(data.getvalue())
+    failure(await read(tmp_path, {"path": path.name}), "document_unreadable")
+    with ZipFile(data, "a") as archive:
+        archive.writestr(
+            "books/current.xml",
+            f'<workbook xmlns:r="{base}"><sheets><sheet name="Team" r:id="b"/></sheets></workbook>',
+        )
+        archive.writestr(
+            "books/_rels/current.xml.rels",
+            f'<Relationships xmlns="{package}"><Relationship Id="b" Type="{base}/worksheet" '
+            'Target="../xl/worksheets/sheet1.xml"/>'
+            f'<Relationship Id="c" Type="{base}/sharedStrings" Target="labels.xml"/>'
+            "</Relationships>",
+        )
+    path.write_bytes(data.getvalue())
+    partial = (await read(tmp_path, {"path": path.name, "pattern": "Bob"}))["data"]
+    assert partial["search_complete"] is False and "Team!A1" in partial["note"]
+    assert "Bob\t42" in partial["content"]
+    with ZipFile(data, "a") as archive:
+        archive.writestr(
+            "books/labels.xml", "<sst><si><t>Member</t></si><si><t>Years</t></si></sst>"
+        )
+    path.write_bytes(data.getvalue())
+    full = (await read(tmp_path, {"path": path.name}))["data"]
+    assert "note" not in full and "# Sheet: Team\nMember\tYears" in full["content"]
+    assert "Name\tAge" not in full["content"]
 
 
 @pytest.mark.parametrize("programmatic", [False, True])

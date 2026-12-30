@@ -342,7 +342,7 @@ def create_app(
                         with cleanup_step():
                             await close_services(app.state)
                         with cleanup_step():
-                            await _shutdown_live_calls(app.state, server_logger)
+                            await _shutdown_live_calls(app.state)
                         with cleanup_step():
                             await _shutdown_local_catalog_refresh(
                                 app.state.local_catalog_refresh_task,
@@ -359,13 +359,10 @@ def create_app(
                             unsubscribe()
                     if log_viewer is not None:
                         with cleanup_step():
-                            await _shutdown_log_viewer(log_viewer, server_logger)
+                            await _shutdown_log_viewer(log_viewer)
                     if state_initialized:
                         with cleanup_step():
-                            await _shutdown_device_flow_engine(
-                                getattr(app.state, "device_flow_engine", None),
-                                server_logger,
-                            )
+                            await _shutdown_device_flow_engine(app.state)
                         with cleanup_step():
                             await _shutdown_model_list_refreshes(app_runtime)
                     if portal_server is not None:

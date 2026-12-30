@@ -59,6 +59,7 @@
     eventTimeLabel,
     eventUnitOptions,
     outcomeLabel,
+    reportCronChange,
     statusChipVariant,
     statusLabel,
   } from './cron/presentation.js';
@@ -71,12 +72,15 @@
     jobs = [],
     // Why the jobs could not be read, or ''.
     jobsError = '',
+    jobsComplete = true,
+    onRetry,
     timeZone = 'UTC',
     serverUnavailable = false,
     // Bumped when the Agents change, such as a new name.
     agentsRefreshToken = 0,
     projectsRefreshToken = 0,
     subscribeAgentRenames = null,
+    onToast = () => {},
     onChanged = () => {},
     onOpenSession = null,
   } = $props();
@@ -284,6 +288,7 @@
           delivery: { kind: CRON_DELIVERY_APP },
         });
       }
+      reportCronChange(onToast, saved);
       saved = pendingSave.resolveJob(saved);
       const fresh = pendingSave.renamed
         ? await onChanged(saved.id, saved, { waitForJobs: true })
@@ -319,7 +324,8 @@
     busy = true;
     deleteError = '';
     try {
-      await deleteCronJob(id);
+      const result = await deleteCronJob(id);
+      reportCronChange(onToast, result, { id });
       deleting = null;
       if (editor?.id === id) editor = null;
       await onChanged(id, null);
@@ -448,9 +454,17 @@
     <h3 id="calendar-jobs-heading">{t('calendar.jobs.heading')}</h3>
     <InfoHint text={t('calendar.jobs.help')} />
   </div>
-  {#if jobsError}
-    <Banner variant="error">{t('calendar.jobs.loadError')} {jobsError}</Banner>
-  {:else if shownJobs.length === 0}
+  {#if jobsError || jobsComplete === false}
+    <Banner variant={jobsError ? 'error' : 'warn'} role="status">
+      <span
+        >{jobsError
+          ? t('calendar.jobs.loadError')
+          : t('calendar.jobs.incomplete')}
+        {jobsError}</span
+      >
+      <Button variant="tertiary" onClick={onRetry}>{t('common.retry')}</Button>
+    </Banner>
+  {:else if jobsComplete && shownJobs.length === 0}
     <p class="calendar-jobs-empty">{t('calendar.jobs.empty')}</p>
   {/if}
   {#if shownJobs.length > 0}

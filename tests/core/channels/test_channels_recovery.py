@@ -135,7 +135,7 @@ async def test_platform_factory_failure_is_supervised_without_blocking_other_cha
 
 
 @pytest.mark.parametrize(
-    "outcome", ["returned", "cancelled", "exit", "account", "deferred-account"]
+    "outcome", ["returned", "cancelled", "exit", "account", "deferred-account", "manual-restart"]
 )
 async def test_an_adapter_that_ends_while_enabled_is_restarted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
@@ -149,6 +149,7 @@ async def test_an_adapter_that_ends_while_enabled_is_restarted(
     service = make_service(tmp_path)
     original, replacement = BlockingAdapter(), BlockingAdapter()
     ended = asyncio.Event()
+    stopping, release = asyncio.Event(), asyncio.Event()
 
     async def connection() -> None:
         original._report_connected()
@@ -161,6 +162,14 @@ async def test_an_adapter_that_ends_while_enabled_is_restarted(
 
     adapters = iter((original, replacement))
     monkeypatch.setattr(original, "start", connection)
+    if outcome == "manual-restart":
+
+        async def cleanup() -> None:
+            stopping.set()
+            await release.wait()
+            original.stopped.set()
+
+        monkeypatch.setattr(original, "stop", cleanup)
     monkeypatch.setattr(service, "_preflight_adapter_start", lambda _config: None)
     monkeypatch.setattr(service, "_create_adapter", lambda _config: next(adapters))
     delays = _record_restart_delays(service, monkeypatch)
@@ -175,17 +184,25 @@ async def test_an_adapter_that_ends_while_enabled_is_restarted(
                     assert await service.restart_channel(config.id)
                 monkeypatch.setenv(config.token_env_var, "second")
             ended.set()
+            if outcome == "manual-restart":
+                await stopping.wait()
+                with pytest.raises(ChannelNotFoundError):
+                    await service.send(config.id, "hello", "12345")
+                assert await service.restart_channel(config.id)
+                release.set()
             await replacement.started.wait()
         assert original.stopped.is_set()
-        assert delays == ([] if outcome == "deferred-account" else [1.0])
-        if account_change:
+        assert delays == ([] if outcome in {"deferred-account", "manual-restart"} else [1.0])
+        if account_change or outcome == "manual-restart":
             assert service._connections.active_engine(config.id) is not engine
-            assert service._state.active_session_id(config.id, "chat") != "ses_first"
+            if account_change:
+                assert service._state.active_session_id(config.id, "chat") != "ses_first"
         else:
             assert service._connections.active_engine(config.id) is engine
         assert service.is_running("tg-assistant")
         assert service.failure_reason("tg-assistant") is None
     finally:
+        release.set()
         await service.aclose()
         service.close()
 

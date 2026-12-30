@@ -11,6 +11,7 @@ from dataclasses import replace
 from difflib import get_close_matches
 from typing import Any
 
+from core.extensions.settings_schema import extension_name_error
 from core.json_documents import OPAQUE, JsonShape, preserve_unknown_fields
 from core.model_tasks.constants import SUPPORTED_TASK_TYPES
 from core.settings._json_settings import settings_values_equal
@@ -37,6 +38,7 @@ from core.settings._path_types import (
 )
 from core.settings.agent_defaults import effective_agent_defaults
 from core.settings.normalizers import (
+    extension_config_collision_message,
     normalize_appearance_settings,
     normalize_archive_settings,
     normalize_compaction_settings,
@@ -60,6 +62,7 @@ from core.settings.normalizers import (
     normalize_transcription_audio_settings,
     normalize_web_fetch_settings,
     normalize_web_search_settings,
+    stored_extension_config_keys,
 )
 from core.settings.settings import (
     effective_timezone_name,
@@ -281,10 +284,14 @@ def apply_settings_patch(
     source = original if preservation_source is None else preservation_source
     _prepare_structured_patch(candidate, operations)
     changed_paths: list[str] = []
+    extension_keys = stored_extension_config_keys(original)
     for operation in operations:
-        raw_path = _raw_path(operation.resolved.path.values)
+        public_path = operation.resolved.path.values
+        extension = operation.resolved.parameters.get("extension")
+        keys = extension_keys.get(extension, []) if extension else []
+        raw_path = _raw_path(public_path, keys)
         if operation.operation == "set":
-            if operation.resolved.path.values == ("server", "port"):
+            if public_path == ("server", "port"):
                 before = next(
                     (original[key] for key in PORT_SETTING_KEYS if key in original),
                     _MISSING,
@@ -299,7 +306,7 @@ def apply_settings_patch(
             continue
 
         before = _lookup(original, raw_path, _MISSING)
-        if operation.resolved.path.values == ("server", "port"):
+        if public_path == ("server", "port"):
             before = next(
                 (original[key] for key in PORT_SETTING_KEYS if key in original),
                 _MISSING,
@@ -307,12 +314,17 @@ def apply_settings_patch(
             for key in PORT_SETTING_KEYS:
                 candidate.pop(key, None)
         elif (
-            len(operation.resolved.path.values) == 3
-            and operation.resolved.path.values[0] == "model_tasks"
-            and operation.resolved.path.values[-1] == "target"
+            len(public_path) == 3
+            and public_path[0] == "model_tasks"
+            and public_path[-1] == "target"
         ):
             before = _lookup(original, raw_path[:-1], _MISSING)
             _delete_nested(candidate, raw_path[:-1], preservation_source=source)
+        elif len(keys) > 1:
+            if len(public_path) == 3:
+                raise SettingsPathError(extension_config_collision_message(keys))
+            # Keep even an empty winning object so older settings stay inactive.
+            candidate["extensions"]["config"][keys[-1]].pop(raw_path[-1], None)
         else:
             _delete_nested(candidate, raw_path, preservation_source=source)
         if before is not _MISSING:
@@ -385,7 +397,9 @@ def setting_details(
     if effective is None:
         effective = build_effective_settings(raw_settings)
     public_values = resolved.path.values
-    raw_values = _raw_path(public_values)
+    extension = resolved.parameters.get("extension")
+    keys = stored_extension_config_keys(raw_settings).get(extension, []) if extension else []
+    raw_values = _raw_path(public_values, keys)
     value = _lookup(effective, public_values, _MISSING)
     configured_value = _lookup(raw_settings, raw_values, _MISSING)
     if public_values == ("server", "port"):
@@ -526,6 +540,9 @@ def _match_definition(
 
 
 def _validate_dynamic_parameters(parameters: dict[str, Any]) -> None:
+    extension = parameters.get("extension")
+    if extension is not None and (error := extension_name_error(extension)):
+        raise SettingsPathError(error)
     task = parameters.get("task")
     if task is not None and task not in SUPPORTED_TASK_TYPES:
         allowed = ", ".join(sorted(SUPPORTED_TASK_TYPES))
@@ -557,6 +574,10 @@ def _validate_value(definition: SettingDefinition, value: Any, path: str) -> Non
     }.get(definition.value_type, False)
     if not valid:
         raise SettingsPathError(f"{path} must be {definition.value_type}")
+    if path == "extensions.disabled":
+        for name in value:
+            if isinstance(name, str) and (error := extension_name_error(name)):
+                raise SettingsPathError(error)
     if definition.non_empty and isinstance(value, str) and not value.strip():
         raise SettingsPathError(f"{path} must be a non-empty string")
     if definition.allowed_values and value not in definition.allowed_values:
@@ -621,7 +642,11 @@ def _tolerant_permission_settings(value: Any) -> JsonObject:
         return normalize_permission_settings(None)
 
 
-def _raw_path(public_path: tuple[str, ...]) -> tuple[str, ...]:
+def _raw_path(public_path: tuple[str, ...], extension_keys: list[str]) -> tuple[str, ...]:
+    if extension_keys:
+        # A stored name can have padding. Address the same object that supplies
+        # the effective config, or a field patch would hide all its siblings.
+        return (*public_path[:2], extension_keys[-1], *public_path[3:])
     if public_path == ("server", "port"):
         return ("server_port",)
     if public_path == ("server", "keep_awake"):

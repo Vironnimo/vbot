@@ -63,6 +63,7 @@ from core.projects.projects import (
     project_config_fields,
     project_format,
     project_from_dict,
+    valid_skill_package_selector,
 )
 from core.settings import (
     is_valid_project_id,
@@ -330,7 +331,12 @@ class ProjectStore:
                 raise ProjectRepositoryChangedError
             project = self._project_from_document(before)
             root = project.repository_root(refresh=True)
-            detected = detect_sources(root, skill_scan=skill_scan, selections=project.sources)
+            detected = detect_sources(
+                root,
+                skill_scan=skill_scan,
+                selections=project.sources,
+                disabled_skill_packages=project.disabled_skill_packages,
+            )
             selections = refresh_sources(project.sources, detected, root=root)
             with self._change():
                 if self._get_document(project_id) != before:
@@ -489,6 +495,7 @@ class ProjectStore:
                 skills_project_disabled=changes.get(
                     "skills_project_disabled", list(project.skills_project_disabled)
                 ),
+                disabled_skill_packages=project.disabled_skill_packages,
                 # overrides is not a generic update field (it has its own atomic per-field
                 # set/clear seam below); always carry the current map through so an
                 # unrelated edit never drops an override.
@@ -540,6 +547,31 @@ class ProjectStore:
                 self._write_project(replace(rebuilt, updated_at=utc_now_timestamp()))
                 # Empty override entries survive only when they carry fields vBot does not model.
                 return self._read_project(self._config_path(project_id))
+
+    def set_skill_package_disabled(
+        self, scanned: Project, source: str, directory: str, *, disabled: bool
+    ) -> Project:
+        """Change one inventoried package without replacing the Project's name selection."""
+        if not valid_skill_package_selector(source, directory):
+            raise ProjectError("Invalid disabled Project Skill package")
+
+        def edit(project: Project) -> Project:
+            if (
+                project.cwd != scanned.cwd
+                or project.ssh_directory != scanned.ssh_directory
+                or project.sources != scanned.sources
+            ):
+                raise ValueError("Project Sources changed. Refresh the Skill inventory.")
+            packages = project.disabled_skill_packages
+            entry = (source, directory)
+            if (entry in packages) == disabled:
+                return project
+            return replace(
+                project,
+                disabled_skill_packages=packages | {entry} if disabled else packages - {entry},
+            )
+
+        return self._edit_project(scanned.project_id, edit)
 
     def set_override(
         self,
@@ -651,6 +683,7 @@ class ProjectStore:
             memory_enabled=project.memory_enabled,
             context_commands=list(project.context_commands),
             skills_project_disabled=list(project.skills_project_disabled),
+            disabled_skill_packages=project.disabled_skill_packages,
             overrides=overrides,
             created_at=project.created_at,
             updated_at=project.updated_at,

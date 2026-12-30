@@ -14,6 +14,7 @@ from core.automation._cron_jobs import (
     _RESTART_FIELDS,
     _SCHEDULE_FIELDS,
     TERMINAL_CRON_JOB_STATUSES,
+    CronDurabilityError,
     CronEmailTrigger,
     CronJob,
     CronJobNotFoundError,
@@ -46,10 +47,10 @@ async def edit(
     rename: bool = False,
     actor: str = _DEFAULT_ACTOR,
     allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
-) -> tuple[CronJob, CronJob, list[str]]:
-    """Apply ``fields`` to memory and the job tasks at once, then save; undo both on failure.
+) -> tuple[CronJob, CronJob, list[str], CronDurabilityError | None]:
+    """Apply ``fields`` to memory and job tasks, undoing both only before publication.
 
-    Returns the job before and after the edit and the names that changed.
+    Return both job versions, the fields that changed and any durability warning.
     A job that gets a webhook schedule gets a new secret before the save,
     and one that leaves it loses its secret and waiting requests after it.
     """
@@ -72,6 +73,7 @@ async def edit(
             await service._event_binding.check_binding_removal(job)
         issued = False
         issued_task: CronJob | None = None
+        warning = None
         try:
             if not rename and set(fields) != {"notification_policy"}:
                 await _targets.check_ssh_target(service, candidate, allowed_ssh_directory)
@@ -122,7 +124,13 @@ async def edit(
                 if candidate.schedule_type == "webhook" and job.schedule_type != "webhook":
                     issued = True
                     await settle_before_cancelling(service._webhooks.prepare(job_id))
-                # A fire may have changed the job while its references were checked.
+                if candidate.schedule_type == "task" and (
+                    job.schedule_type != "task" or target_changed
+                ):
+                    candidate.ssh_target = directory
+                    issued_task = candidate
+                    await settle_before_cancelling(service.tasks.issue(candidate))
+                # A fire may have changed the job during validation or credential issuance.
                 job, candidate, changed_fields, restart_task = stage_update(
                     service, job_id, fields, validate_references=False, rename=rename, actor=actor
                 )
@@ -135,11 +143,6 @@ async def edit(
                     changed_fields.append("ssh_target")
                 if actor == "rpc" and (target_changed or "operator_approval" in changed_fields):
                     candidate.operator_approval = candidate.approval_scope()
-            if candidate.schedule_type == "task" and (
-                job.schedule_type != "task" or target_changed
-            ):
-                issued_task = candidate
-                await settle_before_cancelling(service.tasks.issue(candidate))
             if expected_before_conversion is not None:
                 if job != expected_before_conversion or not service.ready_for_reminder_conversion(
                     job
@@ -151,7 +154,7 @@ async def edit(
                 candidate.same_session_id = job.same_session_id
                 candidate.same_session_generation = job.same_session_generation
             if changed_fields:
-                job, candidate, changed_fields = await apply_edit(
+                job, candidate, changed_fields, warning = await apply_edit(
                     service,
                     job_id,
                     job,
@@ -173,7 +176,7 @@ async def edit(
             if issued and service._jobs[job_id].schedule_type != "webhook":
                 await settle_before_cancelling(service._webhooks.discard_secret(job_id))
             raise
-    return service._clone_job(job), service._clone_job(candidate), changed_fields
+    return service._clone_job(job), service._clone_job(candidate), changed_fields, warning
 
 
 async def apply_edit(
@@ -187,10 +190,11 @@ async def apply_edit(
     *,
     rename: bool = False,
     actor: str = _DEFAULT_ACTOR,
-) -> tuple[CronJob, CronJob, list[str]]:
-    """Apply a staged edit to memory and the job tasks at once, then save; undo on failure."""
+) -> tuple[CronJob, CronJob, list[str], CronDurabilityError | None]:
+    """Complete every published edit, including credential and inbox changes."""
     directory = candidate.ssh_target
     edited = service._clone_job(candidate)
+    warning: CronDurabilityError | None = None
 
     def publish() -> None:
         service._jobs[job_id] = candidate
@@ -199,7 +203,7 @@ async def apply_edit(
             service._scheduler._restart_job_task(candidate)
 
     async def save() -> None:
-        nonlocal job, candidate, changed_fields, restart_task, edited
+        nonlocal job, candidate, changed_fields, restart_task, edited, warning
         # Runs and notification delivery can settle while the inbox
         # checkpoint writes. Apply only this edit to the current record.
         job, candidate, changed_fields, restart_task = stage_update(
@@ -216,7 +220,7 @@ async def apply_edit(
             candidate.operator_approval = candidate.approval_scope()
         edited = service._clone_job(candidate)
         publish()
-        await service._save_edit(undo)
+        warning = await service._save_edit(undo)
 
     def undo() -> None:
         if service._jobs.get(job_id) is candidate:
@@ -229,26 +233,34 @@ async def apply_edit(
     reset_email = (None if job.email is None else job.email.channel_id) != (
         None if candidate.email is None else candidate.email.channel_id
     )
-    if reset_email:
-        await settle_before_cancelling(
-            service._emails.discard_after(
+
+    pending = None
+    if not reset_email:
+        # Apply the staged fields and reserve publication before yielding to a fire.
+        publish()
+        pending = service._save_edit(undo)
+
+    async def finish() -> None:
+        nonlocal warning
+        if pending is None:
+            await service._emails.discard_after(
                 job_id,
                 save,
                 previous_binding=None if job.email is None else job.email.channel_id,
             )
-        )
-    else:
-        publish()
-        await settle_before_cancelling(service._save_edit(undo))
-    if job.schedule_type == "webhook" and candidate.schedule_type != "webhook":
-        await settle_before_cancelling(service._webhooks.discard(job_id))
-    if job.schedule_type == "task" and (
-        candidate.schedule_type != "task" or candidate.ssh_target != job.ssh_target
-    ):
-        await settle_before_cancelling(service.tasks.discard(job))
-    if watch_check_changed(job, candidate, rename=rename):
-        await renew_watch(service, candidate)
-    return job, candidate, changed_fields
+        else:
+            warning = await pending
+        if job.schedule_type == "webhook" and candidate.schedule_type != "webhook":
+            await service._webhooks.discard(job_id)
+        if job.schedule_type == "task" and (
+            candidate.schedule_type != "task" or candidate.ssh_target != job.ssh_target
+        ):
+            await service.tasks.discard(job)
+        if watch_check_changed(job, candidate, rename=rename):
+            await renew_watch(service, candidate)
+
+    await settle_before_cancelling(finish())
+    return job, candidate, changed_fields, warning
 
 
 async def renew_watch(service: CronService, job: CronJob) -> None:

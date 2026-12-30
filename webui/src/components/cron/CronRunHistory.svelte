@@ -7,10 +7,17 @@
   import { t } from '$lib/i18n.js';
   import { runStatusLabel, runStatusVariant } from '$lib/statisticsView.js';
   import { tooltip } from '$lib/tooltip.js';
+  import { reportCronChange } from './presentation.js';
   import Button from '../ui/Button.svelte';
   import Banner from '../ui/Banner.svelte';
 
-  let { jobId, activity = {}, onOpenSession, onRead = () => {} } = $props();
+  let {
+    jobId,
+    activity = {},
+    onOpenSession,
+    onRead = () => {},
+    onToast = () => {},
+  } = $props();
   let rows = $state([]);
   let nextBefore = $state(null);
   let wanted = 5;
@@ -66,7 +73,8 @@
   async function markRead(boundary) {
     reading = true;
     try {
-      await markCronRead(jobId, boundary);
+      const result = await markCronRead(jobId, boundary);
+      reportCronChange(onToast, result, { id: jobId });
       failedRead = null;
     } catch (failure) {
       failedRead = { boundary, message: failure.message };

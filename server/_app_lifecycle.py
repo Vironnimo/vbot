@@ -244,12 +244,9 @@ def _build_live_call_registry(state: Any) -> LiveCallRegistry:
     return LiveCallRegistry(events=state.event_bus, rpc=dispatch, output_masker=output_masker)
 
 
-async def _shutdown_live_calls(state: Any, logger: logging.Logger) -> None:
+async def _shutdown_live_calls(state: Any) -> None:
     """End Live calls before the runtime their Tools and providers rely on closes."""
-    try:
-        await asyncio.wait_for(state.live_calls.aclose(), LIVE_CALLS_SHUTDOWN_TIMEOUT_SECONDS)
-    except TimeoutError:
-        logger.warning("Timed out while ending Live calls")
+    await asyncio.wait_for(state.live_calls.aclose(), LIVE_CALLS_SHUTDOWN_TIMEOUT_SECONDS)
 
 
 def _register_run_event_bridge(state: Any) -> Callable[[], None]:
@@ -509,11 +506,8 @@ async def _shutdown_statistics_warmup(task: asyncio.Task[None] | None) -> None:
     await cancel_and_wait(task)
 
 
-async def _shutdown_log_viewer(log_viewer: LogViewer, logger: logging.Logger) -> None:
-    try:
-        await asyncio.wait_for(log_viewer.aclose(), timeout=1)
-    except TimeoutError:
-        logger.warning("Timed out while shutting down log viewer")
+async def _shutdown_log_viewer(log_viewer: LogViewer) -> None:
+    await asyncio.wait_for(log_viewer.aclose(), timeout=1)
 
 
 async def _fire_extension_startup(runtime: Any) -> None:
@@ -544,13 +538,14 @@ async def _shutdown_model_list_refreshes(runtime: Any) -> None:
     await runtime.shutdown_catalog_refreshes()
 
 
-async def _shutdown_device_flow_engine(engine: Any, logger: logging.Logger) -> None:
+async def _shutdown_device_flow_engine(state: Any) -> None:
+    engine = getattr(state, "device_flow_engine", None)
     if engine is None:
         return
-    aclose = getattr(engine, "aclose", None)
-    if not callable(aclose):
-        return
     try:
-        await asyncio.wait_for(aclose(), timeout=1)
-    except TimeoutError:
-        logger.warning("Timed out while shutting down OAuth device flow engine")
+        aclose = getattr(engine, "aclose", None)
+        if callable(aclose):
+            await asyncio.wait_for(aclose(), timeout=1)
+    finally:
+        # A closed engine cannot accept sign-ins in a later app lifespan.
+        state.device_flow_engine = None

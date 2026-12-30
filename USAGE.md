@@ -636,6 +636,8 @@ vbot data-store secrets reset --yes
 
 The canonical databases, such as the Session database `<data-dir>/sessions.db` and the Provider usage history `<data-dir>/provider-usage.db`, are authorized by `<data-dir>/data-store.json`, which records each database's identity and format generation. FTS, Recall, Vector, Statistics, data snapshots under `snapshots/`, and quarantine bundles under `quarantine/` are derived or recovery data and never replace canonical history. Runtime refuses an existing root without a valid marker and never searches legacy files to guess how to initialize it. A damaged or missing canonical database is restored automatically from the newest verified data snapshot; the damaged files move to quarantine and a recovery incident under `incidents/` records the possible loss interval.
 
+For recovery and retention, vBot orders new data snapshots by capture sequence. Setting the clock back or finishing verification later cannot move an older capture ahead of a newer one. Snapshots without a sequence remain available behind numbered snapshots, ordered by their recorded creation time.
+
 Session history stores large, compressible Tool output, Assistant reasoning and Tool-call fields losslessly. The message-search index lives in `<data-dir>/session-search.db`. vBot rebuilds it from Session history after loss or restore. Data snapshots include the canonical history and omit this index. Opening the new Session format records a compatibility marker. An older vBot that does not understand this format refuses to open it. Returning to that version requires its pre-update data snapshot and discards changes since that snapshot.
 
 Inspect the canonical databases and their recovery state through the live server or the local offline commands:
@@ -839,6 +841,8 @@ vbot session create orchestrator@my-project
 Project registration and Team scanning never write to the repository. Normal Agent Tools may write there during a Run when the Project is the working directory.
 
 Use `vbot project add` or `vbot project set` with `--disabled-project-skills` to replace the list of Skills disabled in that Project. Pass the flag without names to clear the list. `override set` and `override clear` manage one Project Agent's settings in vBot, such as Tool selection, Model, temperature, thinking effort or Compaction Policy, without editing the repository. `project remove --copy-rooted-agent-files` preserves `SOUL.md`, `USER.md`, and `MEMORY.md` before Identity Agents that use the Project as their default Project and have custom Workspaces are reset to their default Workspace; removal output lists every affected Agent and file effect. Identity Agent Sessions that work in the Project stay readable but cannot run until the Project is restored.
+
+In **Configure -> Skills**, turn off one Project Skill by its Source and package directory. If two Sources provide `review`, the manager shows which package will take over when you turn off the active one. The Project's selection by name still applies across all Sources. Clearing that selection leaves individual package switches in place.
 
 ### Working in a Project and Project Context Loading
 
@@ -1462,6 +1466,10 @@ vbot automation disable JOB_ID
 vbot automation delete JOB_ID
 ```
 
+If vBot reports that an Automation change took effect but might not survive a crash, keep the returned job ID and avoid repeating the change. Check the Automation after restarting. Repeating a creation can schedule a second job.
+
+While vBot cannot read the Automation catalog, you can still edit Calendar text such as the title or location. Wait until the catalog is available before changing event times, time zones or recurrence. These edits can reactivate linked jobs.
+
 Recurring expressions contain exactly five fields and have a minimum cadence of one minute. On create, omitting both `--session` and `--same-session` gives each fire a fresh Session. On update, omission preserves the target; `--clear-session` restores fresh Sessions. Use `show` to read the full prompt before replacing it. `--every` takes whole minutes; `--repeat` limits future fires. A fire missed while vBot was not running (server off, computer asleep) starts once when vBot runs again, for the most recent missed time; earlier missed times do not run separately, and the Run is told when it was due. `--event` binds the job to a calendar event: it runs once at every occurrence, at `--event-time` (`start` or `end`, optionally `+` or `-` up to 31 days such as `30m`, `2h` or `1d`; default `start`), follows moved occurrences and skips removed ones, and is deleted with its event. The Run receives the event's title, time, location and description with the prompt. An occurrence missed while vBot was not running still starts late while it is relevant: until the event starts when the job was due before it, until it ends when due during it, and otherwise until the next occurrence starts. Invalid individual job records are skipped and preserved for repair; a malformed Automation store disables scheduling and blocks mutations rather than overwriting the source.
 
 Use `--working-project <project-id>` or `--no-project` to fix where new Sessions of an Identity Agent work; omitting both on create fixes its current Default Project once, and omitting them on update keeps the saved choice. A pinned Session or Project Agent keeps its own Project. `--model` and `--thinking-effort` apply only to this job's Runs. Choose an effort level supported by the selected Model. Omit an override on create to inherit the Session or Agent setting. Updates preserve omitted overrides. `--clear-model` and `--clear-thinking-effort` restore inheritance individually.
@@ -1485,6 +1493,8 @@ The Run receives sender, recipients, subject, times, text (at most 16,000 charac
 ## Extensions and Home Assistant
 
 Extensions are trusted Python code loaded into the Runtime process. They may register Tools, hooks, Recall backends, System Prompt blocks, settings fields, Channel interaction handlers, and Skills. Because they run with the same OS permissions as vBot, install only code you trust.
+
+The server skips Extensions whose names start or end with whitespace. If vBot flags a file or directory for this reason, rename it to a unique name and reload Extensions. Check for another Extension with that name first. Existing settings and disabled entries keep their previous meaning.
 
 vBot scans direct children of `<data-dir>/extensions/` plus configured Extension roots. Supported entry points are a `.py` file, a package `__init__.py`, or a package `extension.py`. Code changes can be reloaded live:
 

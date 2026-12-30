@@ -583,6 +583,8 @@ class ChannelReplies(_ReplyDelivery):
         recovery_bot_id: int | None = None,
     ) -> _PendingItem:
         """Record durably that an admitted item is owed an answer, without blocking ingress."""
+        if isinstance(queued, _QueuedInternalPrompt) and queued.retry_keyboard is not None:
+            recovery_bot_id = queued.conversation.telegram_bot_id
         reply = PendingReply(
             id=uuid4().hex,
             reply_plan=reply_plan,
@@ -805,11 +807,25 @@ class ChannelReplies(_ReplyDelivery):
             if reply.binding_id is None and reply.retry_keyboard is None:
                 messages.append(reply)
                 continue
+            if reply.recovery_bot_id is not None:
+                # Restoring a binding makes the original action usable again.
+                # Wait for a verified bot before releasing that one-shot claim.
+                target = reply.reply_plan.platform_target
+                await self.ready_transport(target)
+                if not self._telegram_destination_allowed(target, None, reply.recovery_bot_id):
+                    await self._update_pending(self._pending_replies.settle_reply, reply.id)
+                    continue
             buttons = await self._recovery.restore_keyboard(reply)
             # Telegram removed the accepted keyboard. Releasing its binding alone
             # cannot make it usable; each retry message carries its own keyboard.
             text = _UNANSWERED_TAP_ONLY_REPLY if buttons else _UNANSWERED_TAP_UNAVAILABLE_REPLY
-            await self._deliver((reply.id,), reply.reply_plan, text, buttons=buttons)
+            await self._deliver(
+                (reply.id,),
+                reply.reply_plan,
+                text,
+                buttons=buttons,
+                recovery_bot_id=reply.recovery_bot_id,
+            )
         if messages:
             text = _UNANSWERED_MESSAGE_REPLY if len(messages) == 1 else _UNANSWERED_MESSAGES_REPLY
             await self._deliver(

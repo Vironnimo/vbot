@@ -29,6 +29,7 @@ from core.database import (
     Migration,
     SnapshotBarrier,
     SnapshotFacts,
+    capture_update_checkpoint,
     create_data_snapshot,
     data_store_status,
     list_data_snapshots,
@@ -48,6 +49,7 @@ from core.database import snapshots as snapshots_module
 from core.database.marker import begin_maintenance, operation_lock
 from core.database.snapshot_barrier import CAPTURE_ATTEMPTS, capture_members
 from core.database.snapshots import SNAPSHOT_HEALTH_FILE_NAME, SNAPSHOT_MANIFEST_NAME
+from core.database.update_rollback import finalize_update_snapshot
 from core.json_documents import document_change
 from tests.core.database.database_test_support import (
     NOTES_FACTS,
@@ -145,6 +147,7 @@ def test_a_snapshot_captures_every_registered_database_as_one_standalone_member_
         "snapshot_id",
         "reason",
         "created_at",
+        "capture_sequence",
         "vbot_version",
         "sqlite_version",
         "sqlite_source_id",
@@ -436,7 +439,7 @@ async def test_a_capture_an_event_loop_write_disturbed_is_retried_a_bounded_numb
             "note_count": disturbed_attempts
         }
         assert sorted(path.name for path in snapshot_root(data_dir).iterdir()) == sorted(
-            [published.name, SNAPSHOT_HEALTH_FILE_NAME]
+            [published.name, SNAPSHOT_HEALTH_FILE_NAME, "capture-sequence.json"]
         )
     else:
         assert published is None
@@ -603,6 +606,10 @@ def test_an_older_vbot_restores_from_a_manifest_with_fields_a_newer_one_added(
         # Valid ISO 8601, but a manifest is written canonical: anything else is damage.
         lambda payload: payload.update(created_at="2026-09-01T10:00:00Z"),
         lambda payload: payload.update(created_at="2026-09-01T12:00:00.000000+02:00"),
+        lambda payload: payload.update(capture_sequence=True),
+        lambda payload: payload.update(capture_sequence=0),
+        lambda payload: payload.update(capture_sequence=None),
+        lambda payload: payload.update(capture_sequence=2**63),
     ],
     ids=[
         "newer-version",
@@ -611,6 +618,10 @@ def test_an_older_vbot_restores_from_a_manifest_with_fields_a_newer_one_added(
         "missing-member-field",
         "non-canonical-created-at",
         "offset-created-at",
+        "boolean-sequence",
+        "zero-sequence",
+        "null-sequence",
+        "oversized-sequence",
     ],
 )
 def test_a_newer_damaged_or_incomplete_manifest_is_not_a_snapshot(
@@ -664,10 +675,10 @@ def test_a_snapshot_of_another_data_directory_is_excluded(data_dir: Path) -> Non
     assert list_data_snapshots(data_dir, expected={"notes": "f" * 32}) == []
 
 
-def test_snapshot_ordering_and_retention_use_the_manifest_creation_time(
+def test_snapshot_ordering_and_retention_use_manifest_time_only_for_unnumbered_captures(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Created later but stamped earlier: the manifest time decides the order.
+    # Two captures by a previous version, in reverse timestamp order.
     newer = snapshot_with_notes(data_dir, "two")
     older = snapshot_with_notes(data_dir, "one")
     for snapshot, created_at in (
@@ -676,17 +687,27 @@ def test_snapshot_ordering_and_retention_use_the_manifest_creation_time(
     ):
 
         def stamp(payload: dict[str, Any], value: str = created_at) -> None:
+            del payload["capture_sequence"]
             payload["created_at"] = value
 
         rewrite_manifest(snapshot, stamp)
 
     assert list_data_snapshots(data_dir) == [newer, older]
     assert _status_snapshot_ids(data_dir) == [newer.name, older.name]
+    (snapshot_root(data_dir) / "capture-sequence.json").unlink()
     monkeypatch.setattr(snapshots_module, "SNAPSHOT_KEEP_COUNT", 2)
+    past = "2000-01-01T00:00:00.000000Z"
+    monkeypatch.setattr(snapshots_module, "utc_now_timestamp", lambda: past)
     published = snapshot_with_notes(data_dir, "three")
-    assert published.exists()
+    assert manifest_payload(published)["capture_sequence"] == 1
+    assert list_data_snapshots(data_dir) == [published, newer]
+    assert _status_snapshot_ids(data_dir) == [published.name, newer.name]
+    assert snapshot_summaries(data_dir)[0]["created_at"] == past
     assert older.exists() is False
-    assert newer.exists() is True
+    latest = snapshot_with_notes(data_dir, "four")
+    assert manifest_payload(latest)["capture_sequence"] == 2
+    assert list_data_snapshots(data_dir) == [latest, published]
+    assert newer.exists() is False
 
 
 @pytest.mark.parametrize("error_message", ["database is locked", "disk I/O error"])
@@ -815,17 +836,18 @@ def test_update_retention_uses_capture_order_and_preserves_operator_policy(
         return snapshot
 
     manual = publish("update upd_custom_reason", 2)
-    newest = publish("update upd_new", 5, update=True)
+    oldest = publish("update upd_old", 5, update=True, owner="upd_old")
 
     # Older releases identified update-created copies through their capture evidence.
     def mark_legacy(payload: dict[str, Any]) -> None:
         del payload["update_checkpoint"]
+        del payload["capture_sequence"]
         payload["source_layout"] = "a" * 64
 
-    rewrite_manifest(newest, mark_legacy)
+    rewrite_manifest(oldest, mark_legacy)
     other_manual = publish("operator's backup", 4)
     reserve = publish("update upd_reserve", 3, update=True)
-    oldest = publish("update upd_old", 1, update=True, owner="upd_old")
+    newest = publish("update upd_new", 1, update=True)
     assert set(list_data_snapshots(data_dir)) == {oldest, manual, newest, other_manual, reserve}
 
     snapshots_module.release_snapshot_retention(data_dir, "upd_old")
@@ -837,8 +859,8 @@ def test_update_retention_uses_capture_order_and_preserves_operator_policy(
 def test_space_pressure_preserves_verified_update_reserve_and_raw_never_reclaims(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Retention follows capture timestamps, even when the host clock steps back.
-    seconds = count()
+    # The clock moves backwards through every capture.
+    seconds = count(59, -1)
     monkeypatch.setattr(
         snapshots_module,
         "utc_now_timestamp",
@@ -869,8 +891,15 @@ def test_named_retention_survives_count_and_disk_pressure_until_released(
     retained = create_data_snapshot(data_dir, reason="update", retain_as="upd_kept")
     assert retained is not None
     monkeypatch.setattr(snapshots_module, "SNAPSHOT_KEEP_COUNT", 1)
+    pending = capture_update_checkpoint(data_dir, operation_id="upd_pending")
+    assert pending is not None and pending.raw
     newest = snapshot_with_notes(data_dir, "new data")
     assert set(list_data_snapshots(data_dir)) == {retained, newest}
+    # The claim fills the operator quota. Publishing an older update must
+    # still leave the newest capture available for automatic recovery.
+    finalize_update_snapshot(data_dir, pending)
+    update = snapshot_root(data_dir) / pending.snapshot_id
+    assert list_data_snapshots(data_dir) == [newest, update, retained]
     real_usage = snapshots_module.shutil.disk_usage
     with monkeypatch.context() as patched:
         patched.setattr(
@@ -882,7 +911,7 @@ def test_named_retention_survives_count_and_disk_pressure_until_released(
     assert retained.is_dir() and newest.is_dir()
     snapshots_module.release_snapshot_retention(data_dir, "upd_kept")
     final = snapshot_with_notes(data_dir, "released")
-    assert list_data_snapshots(data_dir) == [final]
+    assert list_data_snapshots(data_dir) == [final, update]
 
 
 @pytest.mark.parametrize(
@@ -1100,13 +1129,12 @@ def test_a_restore_takes_the_newest_snapshot_whose_own_member_verifies(
     older = snapshot_with_notes(data_dir, "one")
     open_database(notes_spec(data_dir, name="tasks")).close()
     newer = snapshot_with_notes(data_dir, "two")
-    # The contract orders by manifest time; do not rely on the host clock moving
-    # forward between two rapidly created snapshots.
+    # A clock adjustment made the older copy look newer.
     rewrite_manifest(
-        older, lambda payload: payload.update(created_at="2026-09-01T10:00:00.000000Z")
+        older, lambda payload: payload.update(created_at="2026-09-01T10:00:01.000000Z")
     )
     rewrite_manifest(
-        newer, lambda payload: payload.update(created_at="2026-09-01T10:00:01.000000Z")
+        newer, lambda payload: payload.update(created_at="2026-09-01T10:00:00.000000Z")
     )
     # Only the newer snapshot holds a tasks member.
     notes_spec(data_dir, name="tasks").path.write_bytes(b"damaged")

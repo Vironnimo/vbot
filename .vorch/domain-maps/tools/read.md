@@ -52,7 +52,7 @@ Classic Word dropdowns within a paragraph use the zero-based `w:ddList/w:result`
 
 Word drawings keep the author's `wp:docPr/@descr` at the drawing. Ruby base text stays in the sentence with readings after the paragraph. Headers and footers follow internal relationships by type and id. Resolve inherited section references before applying `titlePg` per section and `evenAndOddHeaders` from settings. Each enabled part appears once after the body, identified on each line by the section where it first applies, variant and source. This is not pagination. Missing parts and layout-dependent visibility mark searches incomplete.
 
-An XLSX workbook selects sheets by internal worksheet relationship. Unreferenced ZIP entries cannot substitute for missing sheets. Only a package without `xl/workbook.xml` uses the files under `xl/worksheets/` directly.
+XLSX extraction follows internal relationships to the workbook and from there to its sheets and shared strings. Broken links never select unused ZIP entries. Minimal exports without `_rels/.rels` can use `xl/workbook.xml` and `xl/sharedStrings.xml` by convention. Only when the workbook is also absent does extraction use the files under `xl/worksheets/` directly.
 
 The main Word story and section references come only from the direct `body` child in the document's Word namespace. A missing or foreign body fails as `document_unreadable`.
 

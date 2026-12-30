@@ -212,11 +212,11 @@ async def test_an_owned_trigger_survives_a_restart_and_validates_without_an_agen
     tmp_path: Path, clock: _Clock
 ) -> None:
     service, _trigger = make_service(tmp_path)
-    job = await service.create_owned_job(
-        CronOwner("factory", "workflow:weekly"), name="Weekly", schedule="0 9 * * 1"
-    )
+    # A legacy name must not grant the neighboring Extension access on reload.
+    owner = CronOwner(" factory ", "workflow:weekly")
+    job = await service.create_owned_job(owner, name="Weekly", schedule="0 9 * * 1")
     updated = await service.update_owned_job(
-        "factory", job.id, schedule="0 10 * * 1", status="paused"
+        owner.extension, job.id, schedule="0 10 * * 1", status="paused"
     )
     assert (service.format_schedule(updated), updated.status) == ("0 10 * * 1", "paused")
     with pytest.raises(CronJobValidationError):
@@ -225,8 +225,11 @@ async def test_an_owned_trigger_survives_a_restart_and_validates_without_an_agen
         )
 
     reloaded, _ = make_service(tmp_path)
-    again = reloaded.get_job(job.id, owner="factory")
-    assert again.owner == CronOwner("factory", "workflow:weekly")
+    again = reloaded.get_job(job.id, owner=owner.extension)
+    assert again.owner == owner
+    assert reloaded.list_jobs(owner="factory") == []
+    with pytest.raises(CronJobNotFoundError):
+        await reloaded.update_owned_job("factory", job.id, name="Taken over")
     assert reloaded.list_jobs() == []
     assert reloaded.project_occurrences(clock.now, clock.now + timedelta(days=14)).occurrences == []
     report = validate_cron_jobs_file(tmp_path / "cron" / "jobs.json")

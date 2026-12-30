@@ -567,26 +567,18 @@ def _parse_xml(data: bytes) -> ElementTree.Element:
 
 
 def _office_targets(
-    archive: ZipFile, owner: str, budget: _ExtractionBudget, *, word: bool = False
-) -> dict[tuple[str, str], str]:
-    """Resolve only internal package members, relative to their source part."""
+    archive: ZipFile, owner: str, budget: _ExtractionBudget, *, workbook: bool = False
+) -> dict[tuple[str, str], str] | None:
+    """Resolve internal targets, distinguishing a missing relationship part from an empty one."""
     folder, name = posixpath.split(owner)
     member = posixpath.join(folder, "_rels", name + ".rels")
     raw = _zip_member(archive, member, budget)
     if raw is None:
-        # Minimal Word packages may use the conventional paths.
-        if not word:
-            return {}
-        if not owner:
-            return {("officeDocument", ""): "word/document.xml"}
-        return {
-            ("numbering", ""): posixpath.join(folder, "numbering.xml"),
-            ("styles", ""): posixpath.join(folder, "styles.xml"),
-        }
+        return None
     targets: dict[tuple[str, str], str] = {}
     for rel in _parse_xml(raw).iter(f"{{{_RELATIONSHIPS_NS}}}Relationship"):
         base, _, kind = rel.get("Type", "").rpartition("/")
-        if owner == "xl/workbook.xml" and "Type" not in rel.attrib:
+        if workbook and "Type" not in rel.attrib:
             # Minimal workbooks can link sheets by id without declaring a type.
             kind = "worksheet"
         elif base not in _OFFICE_RELATIONSHIPS:
@@ -600,8 +592,8 @@ def _office_targets(
             and rel.get("TargetMode", "Internal") == "Internal"
         ):
             targets[kind, key] = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/")
-        elif kind == "comments":
-            # Distinguish a broken note reference from a sheet with no notes.
+        elif kind in {"comments", "sharedStrings"}:
+            # A broken reference must never select a conventional fallback part.
             targets[kind, key] = ""
     return targets
 
@@ -609,7 +601,8 @@ def _office_targets(
 def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocument:
     from core.tools._read_word import document_body, page_references, paragraphs
 
-    main_part = _office_targets(archive, "", budget, word=True).get(("officeDocument", ""))
+    package = _office_targets(archive, "", budget)
+    main_part = "word/document.xml" if package is None else package.get(("officeDocument", ""))
     document_xml = _zip_member(archive, main_part, budget) if main_part else None
     body = document_body(_parse_xml(document_xml)) if document_xml is not None else None
     if not main_part or body is None:
@@ -620,7 +613,13 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
     needs_targets = has_page_parts or any(
         body.find(f".//{{*}}{name}") is not None for name in ("pStyle", "numPr")
     )
-    targets = _office_targets(archive, main_part, budget, word=True) if needs_targets else {}
+    targets = _office_targets(archive, main_part, budget) if needs_targets else {}
+    if targets is None:
+        folder = posixpath.dirname(main_part)
+        targets = {
+            ("numbering", ""): posixpath.join(folder, "numbering.xml"),
+            ("styles", ""): posixpath.join(folder, "styles.xml"),
+        }
 
     def part(kind: str) -> ElementTree.Element | None:
         member = targets.get((kind, ""))
@@ -704,10 +703,22 @@ class _Worksheet:
 
 def _extract_xlsx(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocument:
     """Render each worksheet as tab-separated rows, sheets separated by headers."""
-    shared_strings = _load_shared_strings(archive, budget)
-    workbook = _zip_member(archive, "xl/workbook.xml", budget)
+    package = _office_targets(archive, "", budget)
+    main_part = "xl/workbook.xml" if package is None else package.get(("officeDocument", ""), "")
+    workbook = _zip_member(archive, main_part, budget) if main_part else None
     document = _parse_xml(workbook) if workbook is not None else None
-    sheets = _resolve_worksheet_targets(archive, document, budget)
+    # Minimal exports without package relationships can use conventional paths.
+    # Explicit links always win, even when broken or external.
+    string_part = "xl/sharedStrings.xml" if package is None else ""
+    if document is None and package is None:
+        sheets = _fallback_worksheet_targets(archive)
+    elif document is not None and _local_name(document.tag) == "workbook":
+        targets = _office_targets(archive, main_part, budget, workbook=True) or {}
+        sheets = _resolve_worksheet_targets(document, targets)
+        string_part = targets.get(("sharedStrings", ""), string_part)
+    else:
+        sheets = []
+    shared_strings = _load_shared_strings(archive, string_part, budget) if string_part else []
 
     # A small shared-string table can be referenced millions of times. Bound the
     # expanded text independently of the archive before paging or searching.
@@ -794,7 +805,8 @@ def _cell_notes(
 ) -> str:
     """Read classic Excel notes independently of values and sparse worksheet rows."""
     try:
-        member = _office_targets(archive, sheet.member, budget).get(("comments", ""))
+        targets = _office_targets(archive, sheet.member, budget) or {}
+        member = targets.get(("comments", ""))
         if member is None:
             return ""
         raw = _zip_member(archive, member, budget) if member else None
@@ -867,27 +879,24 @@ def _defined_names(
         yield line
 
 
-def _load_shared_strings(archive: ZipFile, budget: _ExtractionBudget) -> list[str]:
+def _load_shared_strings(archive: ZipFile, part: str, budget: _ExtractionBudget) -> list[str]:
     """Read the workbook's shared-string table (cell text is stored once there)."""
-    member = _zip_member(archive, "xl/sharedStrings.xml", budget)
+    member = _zip_member(archive, part, budget)
     if member is None:
         return []
 
-    return [_spreadsheet_text(item) for item in _parse_xml(member) if _local_name(item.tag) == "si"]
+    root = _parse_xml(member)
+    if _local_name(root.tag) != "sst":
+        return []
+    return [_spreadsheet_text(item) for item in root if _local_name(item.tag) == "si"]
 
 
 def _resolve_worksheet_targets(
-    archive: ZipFile, workbook: ElementTree.Element | None, budget: _ExtractionBudget
+    workbook: ElementTree.Element, targets: dict[tuple[str, str], str]
 ) -> list[_Worksheet]:
     """Map sheet display names to their archive members in workbook order."""
-    if workbook is None:
-        return _fallback_worksheet_targets(archive)
-    if _local_name(workbook.tag) != "workbook":
-        return []
-
     # With a workbook, unreferenced ZIP entries can be stale or belong to
     # other parts. Never substitute them for missing sheet relationships.
-    targets = _office_targets(archive, "xl/workbook.xml", budget)
     sheets: list[_Worksheet] = []
     for sheet in workbook.iterfind("{*}sheets/{*}sheet"):
         name = sheet.attrib.get("name", "Sheet")

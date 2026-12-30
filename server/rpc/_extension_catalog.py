@@ -8,6 +8,7 @@ from typing import Any
 
 from core.extensions import ExtensionRecord, SettingsFieldDeclaration
 from core.extensions.extensions import ExtensionDeclarations
+from core.extensions.settings_schema import extension_name_error
 from core.tools._tool_readiness import tool_is_ready_async
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
 from server.events import (
@@ -151,6 +152,7 @@ def _extension_response(
     manifest = record.manifest
     return {
         "name": record.name,
+        **({"invalid_name": True} if extension_name_error(record.name) else {}),
         "status": record.status,
         "disabled": record.status == "disabled",
         "root": str(record.root_path),

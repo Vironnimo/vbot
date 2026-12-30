@@ -12,7 +12,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -412,7 +412,7 @@ def discover(root: Path | None = None) -> Installation | None:
 
 
 def ensure_not_removing(root: Path) -> None:
-    if contained(root, "removal-pending.json").exists():
+    if exists_strict(contained(root, "removal-pending.json"), follow_symlinks=False):
         raise ApplicationError(
             "Application removal is pending. Finish the uninstaller, or after an interrupted "
             "removal inspect the installation and run vbot application removal-reset"
@@ -481,6 +481,12 @@ class Operation:
     restore_snapshot: str | None = None
     data_snapshot: str | None = None
     data_restore_started: bool = False
+    order_at: str | None = None
+
+    @property
+    def order_key(self) -> str:
+        """Dispatch order even when the wall clock repeats or moves backwards."""
+        return self.order_at or self.created_at
 
     @property
     def terminal(self) -> bool:
@@ -508,6 +514,8 @@ class Operation:
         labels["reviewed_version_id"] = value.pop("reviewed_version_id")
         labels["candidate_manifest_sha256"] = value.pop("candidate_manifest_sha256")
         labels["candidate_notes_expected"] = value.pop("candidate_notes_expected")
+        if (order_at := value.pop("order_at")) is not None:
+            labels["order_at"] = order_at
         write_json(contained(install.root, f"operations/details/{safe_id(self.id)}.json"), labels)
         # Ordinary updates retain the original record shape. Explicit switches
         # also mark their target intent in the root record's schema version.
@@ -596,6 +604,8 @@ def load_operation(install: Installation, operation_id: str) -> Operation:
     for name in ("local_package", "restart", "server_was_running"):
         if type(value.get(name)) is not bool:
             raise ApplicationError("Invalid update operation policy")
+    if "order_at" in value:
+        raise ApplicationError("Invalid update operation metadata")
     for name in ("message", "created_at", "updated_at"):
         if not isinstance(value.get(name), str):
             raise ApplicationError("Invalid update operation metadata")
@@ -620,6 +630,17 @@ def load_operation(install: Installation, operation_id: str) -> Operation:
             raise ApplicationError("Required version switching details are unavailable") from exc
         labels = None
     if labels is not None:
+        if "order_at" in labels:
+            order_at = labels["order_at"]
+            if not isinstance(order_at, str) or order_at <= value["created_at"]:
+                raise ApplicationError("Invalid update operation metadata")
+            try:
+                ordered = datetime.fromisoformat(order_at)
+            except ValueError as exc:
+                raise ApplicationError("Invalid update operation metadata") from exc
+            if ordered.tzinfo != UTC or ordered.isoformat() != order_at:
+                raise ApplicationError("Invalid update operation metadata")
+            value["order_at"] = order_at
         if not set(_OPERATION_DETAILS).issubset(labels) and _requires_operation_details(
             install, value, schema
         ):
@@ -676,24 +697,29 @@ def operations(install: Installation) -> list[Operation]:
     # look empty to update admission, uninstall, or fallback-version retention.
     return sorted(
         (load_operation(install, path.stem) for path in entries if path.match("*.json")),
-        key=lambda value: value.created_at,
+        key=lambda value: value.order_key,
         reverse=True,
     )
 
 
-def create_operation(install: Installation, **kwargs: Any) -> Operation:
-    # Caller owns the dispatch lock; the exclusive claim additionally protects id reuse.
+def create_operation(
+    install: Installation, *, latest: Operation | None, **kwargs: Any
+) -> Operation:
+    # The caller holds the dispatch lock from inventory through atomic publication.
     directory = contained(install.root, "operations")
     directory.mkdir(parents=True, exist_ok=True)
 
     def claim(candidate: str) -> bool:
-        if (directory / f"{candidate}.json").exists():
-            return False
-        # Dispatch lock prevents concurrent claims; atomic complete JSON prevents
-        # readers and crash recovery observing an empty placeholder record.
-        Operation(id=candidate, **kwargs).save(install)
-        return True
+        return not exists_strict(directory / f"{candidate}.json", follow_symlinks=False)
 
-    operation = Operation(id=new_id("upd", claim=claim), **kwargs)
+    operation = Operation(id=new_id("upd", claim=claim), created_at=timestamp(), **kwargs)
+    if latest is not None and operation.created_at <= latest.order_key:
+        try:
+            previous = datetime.fromisoformat(latest.order_key)
+            operation.order_at = (previous + timedelta(microseconds=1)).isoformat()
+        except (ValueError, OverflowError) as exc:
+            raise ApplicationError("Invalid update operation metadata") from exc
+        if previous.tzinfo != UTC or operation.order_at <= latest.order_key:
+            raise ApplicationError("Invalid update operation metadata")
     operation.save(install)
     return operation

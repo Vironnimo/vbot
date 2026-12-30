@@ -150,7 +150,9 @@ async def test_compact_session_commits_the_checkpoint_and_closes_the_adapter(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("automatic", [False, True], ids=["manual", "automatic"])
-@pytest.mark.parametrize("phase", ["summary", "late-summary", "stored-commit", "refused-commit"])
+@pytest.mark.parametrize(
+    "phase", ["summary", "late-summary", "epoch-preparation", "stored-commit", "refused-commit"]
+)
 async def test_stop_during_compaction_settles_the_attempt_without_a_new_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, automatic: bool, phase: str
 ) -> None:
@@ -184,6 +186,18 @@ async def test_stop_during_compaction_settles_the_attempt_without_a_new_commit(
 
     if phase in {"summary", "late-summary"}:
         monkeypatch.setattr(service, "compact", blocked_summary)
+    if phase == "epoch-preparation":
+        from core.chat import compaction_host
+
+        prepare_epoch = compaction_host._prompt_epoch
+
+        async def blocked_epoch(*args: Any, **kwargs: Any) -> Any:
+            epoch = await prepare_epoch(*args, **kwargs)
+            reached.set()
+            assert await asyncio.to_thread(release.wait, 5)
+            return epoch
+
+        monkeypatch.setattr(compaction_host, "_prompt_epoch", blocked_epoch)
     monkeypatch.setattr(ChatSession, "commit_compaction", slow_commit)
     loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
 

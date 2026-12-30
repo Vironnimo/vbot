@@ -19,7 +19,7 @@
   import TabList from '../ui/TabList.svelte';
   import SkillAccessSection from './SkillAccessSection.svelte';
   import SkillHistory from './SkillHistory.svelte';
-  import { skillDuplicateNotes } from './skillAccess.js';
+  import { projectSwitchHint, skillDuplicateNotes } from './skillAccess.js';
   import { skillPageFacts } from './skillRecords.js';
   import {
     skillDiagnosticLines,
@@ -152,16 +152,23 @@
           <Button
             variant="secondary"
             disabled={busy}
+            tooltip={entry.project_id ? projectSwitchHint(entry) : ''}
             onClick={() => onSetDisabled(entry, false)}
-            >{t('skills.detail.turnOn')}</Button
+            >{entry.project_id
+              ? t('skills.detail.turnOnCopy')
+              : t('skills.detail.turnOn')}</Button
           >
         {:else}
           <Button
             variant="secondary"
             disabled={busy}
-            tooltip={t('skills.detail.turnOffHelp')}
+            tooltip={entry.project_id
+              ? projectSwitchHint(entry)
+              : t('skills.detail.turnOffHelp')}
             onClick={() => onSetDisabled(entry, true)}
-            >{t('skills.detail.turnOff')}</Button
+            >{entry.project_id
+              ? t('skills.detail.turnOffCopy')
+              : t('skills.detail.turnOff')}</Button
           >
         {/if}
         {#if entry.editable_scope}
@@ -236,9 +243,14 @@
     {#each duplicates as note, index (index)}
       <p class="skills-page-note">{note}</p>
     {/each}
+    {#if entry.projectSelection?.active === false}
+      <p class="skills-page-note">{projectSwitchHint(entry)}</p>
+    {/if}
     {#if entry.disabled}
       <Banner variant="warn" class="skills-page-off"
-        >{t('skills.detail.offBanner')}</Banner
+        >{entry.project_id
+          ? t('skills.detail.copyOffBanner')
+          : t('skills.detail.offBanner')}</Banner
       >
     {:else if entry.status !== 'last_scanned'}
       <SkillAccessSection

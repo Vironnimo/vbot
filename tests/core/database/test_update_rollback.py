@@ -22,6 +22,7 @@ from core.database import (
     UpdateRollbackRefusedError,
     UpdateSnapshot,
     begin_maintenance,
+    capture_update_checkpoint,
     create_data_snapshot,
     create_update_snapshot,
     data_changed_since,
@@ -38,7 +39,7 @@ from core.database import (
 from core.database import _snapshot_source as snapshot_source
 from core.database import snapshots as snapshots_module
 from core.database.recovery import quarantine_root
-from core.database.update_rollback import UPDATE_ROLLBACK_CAUSE
+from core.database.update_rollback import UPDATE_ROLLBACK_CAUSE, finalize_update_snapshot
 from tests.core.database.database_test_support import (
     add_note,
     manifest_payload,
@@ -86,7 +87,7 @@ def _candidate_writes(data_dir: Path) -> None:
 
 
 def test_the_update_snapshot_is_bound_to_its_operation_and_captures_everything(
-    data_dir: Path,
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     snapshot = _snapshot(data_dir)
 
@@ -98,6 +99,16 @@ def test_the_update_snapshot_is_bound_to_its_operation_and_captures_everything(
     assert data_changed_since(data_dir, snapshot) is None
     assert find_update_snapshot(data_dir, "upd_1") == snapshot.snapshot_id
     assert find_update_snapshot(data_dir, "upd_other") is None
+
+    # A named claim wins even if another snapshot also names the operation.
+    monkeypatch.setattr(
+        snapshots_module, "utc_now_timestamp", lambda: "2000-01-01T00:00:00.000000Z"
+    )
+    latest = create_data_snapshot(data_dir, reason="update upd_1", update_checkpoint=True)
+    assert latest is not None
+    assert find_update_snapshot(data_dir, "upd_1") == snapshot.snapshot_id
+    snapshots_module.release_snapshot_retention(data_dir, "upd_1")
+    assert find_update_snapshot(data_dir, "upd_1") == latest.name
 
 
 def test_an_update_snapshot_is_needed_exactly_when_databases_exist(
@@ -255,17 +266,20 @@ def test_a_changed_layout_can_be_captured_without_hashing_and_later_reused(
 
 
 @pytest.mark.parametrize(
-    "unusable", ["old-manifest", "database", "document", "permissions", "missing"]
+    "unusable", ["old-manifest", "omitted-member", "database", "document", "permissions", "missing"]
 )
 def test_an_unusable_reuse_candidate_is_replaced(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch, unusable: str
 ) -> None:
     first = _snapshot(data_dir)
     directory = snapshot_root(data_dir) / first.snapshot_id
-    if unusable == "old-manifest":
+    if unusable in {"old-manifest", "omitted-member"}:
         manifest = manifest_payload(directory)
-        del manifest["source_fingerprint"]
-        del manifest["source_layout"]
+        if unusable == "omitted-member":
+            del manifest["members"]["tasks"]
+        else:
+            del manifest["source_fingerprint"]
+            del manifest["source_layout"]
         (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     elif unusable == "permissions":
         (directory / "documents" / "settings.json").chmod(0o400)
@@ -280,26 +294,41 @@ def test_an_unusable_reuse_candidate_is_replaced(
             contents = bytearray(path.read_bytes())
             contents[-2] ^= 0xFF
             path.write_bytes(contents)
-    if unusable in {"old-manifest", "permissions", "missing"}:
+    if unusable in {"old-manifest", "omitted-member", "permissions", "missing"}:
         monkeypatch.setattr(
             snapshot_source, "_sha256", lambda *_a, **_kw: pytest.fail("must skip source hashing")
         )
     second = create_update_snapshot(data_dir, operation_id="upd_2")
     assert second is not None and second.snapshot_id != first.snapshot_id
+    assert set(second.member_hashes) == {"notes", "tasks"}
 
 
+@pytest.mark.parametrize("deferred", [False, True])
 def test_reuse_never_leaves_a_newer_different_snapshot_as_the_recovery_candidate(
-    data_dir: Path,
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, deferred: bool
 ) -> None:
+    monkeypatch.setattr(
+        snapshots_module, "utc_now_timestamp", lambda: "2099-01-01T00:00:00.000000Z"
+    )
     first = _snapshot(data_dir)
     write_document(data_dir, "settings.json", _SETTINGS.replace("dark", "lite"))
-    second = create_update_snapshot(data_dir, operation_id="upd_2")
-    assert second is not None and second.snapshot_id != first.snapshot_id
+    monkeypatch.setattr(
+        snapshots_module, "utc_now_timestamp", lambda: "2000-01-01T00:00:00.000000Z"
+    )
+    capture = capture_update_checkpoint if deferred else create_update_snapshot
+    second = capture(data_dir, operation_id="upd_2")
+    assert second is not None and second.snapshot_id != first.snapshot_id and second.raw is deferred
     write_document(data_dir, "settings.json", _SETTINGS)
     current = create_update_snapshot(data_dir, operation_id="upd_3")
     assert current is not None
     assert current.snapshot_id not in {first.snapshot_id, second.snapshot_id}
-    assert snapshots_module.snapshot_inventory(data_dir)[0]["snapshot_id"] == current.snapshot_id
+    if deferred:
+        finalize_update_snapshot(data_dir, second)
+    assert [item["snapshot_id"] for item in snapshots_module.snapshot_inventory(data_dir)] == [
+        current.snapshot_id,
+        second.snapshot_id,
+        first.snapshot_id,
+    ]
 
 
 @pytest.mark.parametrize("stage", ["reuse", "capture"])

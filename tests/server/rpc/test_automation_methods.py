@@ -39,7 +39,7 @@ from server.access import bound_principal
 from server.access._principal import HOST
 from server.events import ServerEventBus
 from server.rpc.validation import service_request_fields
-from tests.core.automation.cron_test_support import make_service, secret_store
+from tests.core.automation.cron_test_support import fail_cron_sync, make_service, secret_store
 from tests.server.rpc_test_support import rpc_error, rpc_result
 
 JsonObject = dict[str, Any]
@@ -76,6 +76,8 @@ def _cron_state(cron_service: Any | None = None, *, resolver: Any | None = None)
         resolver.resolve_agent.return_value = SimpleNamespace(id="main")
     if cron_service is None:
         cron_service = Mock()
+        cron_service.load_projection = AsyncMock()
+        cron_service.catalog_incomplete = False
         cron_service.format_schedule.side_effect = CronService.format_schedule
         cron_service.next_fire_at.return_value = None
         cron_service.bound_event.return_value = SimpleNamespace(title="Standup")
@@ -405,6 +407,8 @@ async def test_cron_create_passes_the_normalized_job_to_the_service(
 @pytest.mark.asyncio
 async def test_cron_list_projects_each_job_with_its_next_fire_time() -> None:
     cron_service = Mock()
+    cron_service.load_projection = AsyncMock()
+    cron_service.catalog_incomplete = True
     cron_service.list_jobs.return_value = [
         _cron_job(
             id="job-1",
@@ -435,6 +439,7 @@ async def test_cron_list_projects_each_job_with_its_next_fire_time() -> None:
     result = await rpc_result(_cron_state(cron_service), "automation.list")
 
     assert result == {
+        "catalog_incomplete": True,
         "jobs": [
             {
                 "id": "job-1",
@@ -895,14 +900,19 @@ async def test_cron_target_resolution_failure_maps_to_precise_code(
 
 
 @pytest.mark.asyncio
-async def test_a_webhook_secret_is_revealed_and_rotated_by_job(tmp_path: Path) -> None:
+async def test_a_webhook_secret_is_revealed_and_rotated_by_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cron_service, _trigger_service = make_service(tmp_path)
     cron_service.set_webhook_secrets(secret_store(tmp_path))
     cron_service.bind_webhook_url("http://127.0.0.1:8765", "computer")
     state = _cron_state(cron_service)
-    created = await rpc_result(
-        state, "automation.create", agent_id="main", prompt="Triage", schedule_type="webhook"
-    )
+    with monkeypatch.context() as patch:
+        fail_cron_sync(patch, tmp_path)
+        created = await rpc_result(
+            state, "automation.create", agent_id="main", prompt="Triage", schedule_type="webhook"
+        )
+    assert created["durability_warning"] and "private-path" not in str(created)
     timed = await rpc_result(state, "automation.create", **_CRON_PARAMS)
 
     revealed = await rpc_result(state, "automation.secret", id=created["id"])
@@ -920,6 +930,7 @@ async def test_a_webhook_secret_is_revealed_and_rotated_by_job(tmp_path: Path) -
         "dropped": 0,
     }
     assert revealed["secret"].startswith("vbw_")
+    assert revealed["secret"] not in str(created) and "secret" not in created
     assert revealed["webhook"] == created["webhook"]
     assert rotated["secret"] != revealed["secret"]
     assert current == rotated

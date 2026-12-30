@@ -108,6 +108,7 @@ def bootstrap_chat(
         permission_profiles=lambda: storage.load_settings().get("permission_profiles", {}),
         project_skill_names=runtime.project_skill_names,
         profile_skill_content=runtime.profile_skill_content,
+        preview_skill_preloads=runtime.preview_skill_preloads,
         skill_pool_names=lambda project_id: frozenset(
             skill.name for skill in runtime.skills_for(project_id).list_all()
         ),

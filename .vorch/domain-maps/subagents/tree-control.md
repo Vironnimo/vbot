@@ -61,6 +61,8 @@ The active Run supplies its current Model and rendered thinking effort, includin
 
 ## Tree projections and events
 
+Live Run and Queue projections exclude work admitted for a different child generation, even if the Session address was reused after reading the tree. Admissions without a generation precondition remain visible.
+
 `_tree.py` implements the control operations behind the coordinator. Tool consumers import `SubAgentTree` for annotations only and receive it through Runtime. The Tool layer handles aliases for list, status and stop (`tools/subagent.md`).
 
 - `subagents(caller)` returns frozen `SubAgentState` rows for all descendants, breadth first. A direct child's `parent_id` is null. Each row tracks the Session, last Tool, activity file, independent reply target and latest settled conversational Run's status and reason. `answer_pending` means a direct child is working or queued and currently targets Parent replies. An earlier answer may still be owed after a redirect (`subagents/forwarding.md` -> Session activity). `running_work(subagent)` lists commands, terminals and working children as `kind id (label)`.

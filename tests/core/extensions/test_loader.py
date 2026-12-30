@@ -10,6 +10,7 @@ marker, so behavior is observed through real dispatch.
 from __future__ import annotations
 
 import json
+import os
 import py_compile
 import sys
 import types
@@ -26,7 +27,7 @@ from core.extensions import (
     _loading,
     purge_extension_modules,
 )
-from core.utils.file_status import is_file_strict
+from core.utils.file_status import stat_or_none
 from tests.core.extensions.extension_test_support import (
     fire_run_start,
     marker_lines,
@@ -119,14 +120,17 @@ def test_missing_or_unreadable_roots_yield_no_records(
     assert str(root) in caplog.text
 
 
-@pytest.mark.parametrize("blocked", ["disabled", "file", "package", "entry"])
+@pytest.mark.parametrize(
+    "blocked",
+    ["disabled", "file", "package", "entry", "module_link", "entry_link", "manifest_link"],
+)
 def test_earlier_roots_shadow_bundled_copies_even_when_disabled(
     tmp_path: Path, deny_access: Callable[[Path], None], blocked: str
 ) -> None:
     data_dir, extra, bundled = tmp_path / "extensions", tmp_path / "extra", tmp_path / "bundled"
     marker = tmp_path / "marker.txt"
     write_extension(data_dir, "from_data", marker_source(marker, "from_data"))
-    if blocked in {"package", "entry"}:
+    if blocked in {"package", "entry", "entry_link", "manifest_link"}:
         gated = write_package(data_dir, "gated", marker_source(marker, "gated"))
         denied = gated if blocked == "package" else gated / "__init__.py"
         gated_entry = gated / "__init__.py"
@@ -139,7 +143,16 @@ def test_earlier_roots_shadow_bundled_copies_even_when_disabled(
     for name in ("from_data", "gated", "from_extra"):
         write_extension(bundled, name, _RAISES_ON_IMPORT)
 
-    if blocked != "disabled":
+    if blocked.endswith("_link"):
+        if blocked == "manifest_link":
+            denied = gated_entry.with_name("extension.json")
+        else:
+            denied.unlink()
+        try:
+            denied.symlink_to("unavailable")
+        except OSError as exc:
+            pytest.skip(f"Cannot create file symlinks: {exc}")
+    elif blocked != "disabled":
         deny_access(denied)
     registry = ExtensionRegistry.load(
         data_dir,
@@ -208,13 +221,13 @@ def test_unreadable_directory_with_py_suffix_keeps_both_possible_owners(
     package = write_package(root, "weather", "")
     dotted = write_package(root, "weather.py", "")
 
-    def unknown_kind(path: Path) -> bool:
+    def unknown_kind(path: Path, *, follow_symlinks: bool = True) -> os.stat_result | None:
         if path == dotted:
             raise PermissionError(path)
-        return is_file_strict(path)
+        return stat_or_none(path, follow_symlinks=follow_symlinks)
 
     with monkeypatch.context() as unavailable:
-        unavailable.setattr("core.extensions._loading.is_file_strict", unknown_kind)
+        unavailable.setattr(_loading, "stat_or_none", unknown_kind)
         registry = ExtensionRegistry.load(root)
     assert registry.installed_names() == {"weather", "weather.py"}
     conflict = record(registry, "weather")
@@ -324,11 +337,17 @@ def test_each_load_failure_fails_only_its_extension(
         "    api.register_settings([{'key': 'b', 'type': 'text', 'label': 'B'}])\n",
     )
     write_extension(root, "healthy", marker_source(marker, "healthy"))
+    padded = write_extension(root, " healthy ", _import_marker_source("padded", imported))
+    package = write_package(
+        root, " healthy", _import_marker_source("package", imported), manifest={"name": "Healthy"}
+    )
 
     registry = ExtensionRegistry.load(root)
     fire_run_start(registry)
 
     expected = {
+        " healthy ": padded.as_posix(),
+        " healthy": package.as_posix(),
         "bad_json": "invalid JSON",
         "bad_json_integer": "invalid JSON",
         "bad_utf8": "not valid UTF-8",
@@ -351,8 +370,9 @@ def test_each_load_failure_fails_only_its_extension(
         expected, True
     )
     assert record(registry, "healthy").status == "loaded"
+    assert record(registry, " healthy").manifest is None
     assert marker_lines(marker) == ["healthy"]
-    # A newer api_version is refused before import: the module body never ran.
+    # Invalid names and unsupported manifests fail before import.
     assert marker_lines(imported) == []
 
 

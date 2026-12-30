@@ -10,7 +10,11 @@ from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from core.automation import _cron_schedule
-from core.automation._cron_jobs import MAX_EVENT_OFFSET_MINUTES, CronJobValidationError
+from core.automation._cron_jobs import (
+    MAX_EVENT_OFFSET_MINUTES,
+    CronDurabilityError,
+    CronJobValidationError,
+)
 from core.calendar import CalendarValidationError
 from core.calendar.recurrence import is_event_year
 from core.utils.timestamps import named_timezone
@@ -49,11 +53,19 @@ async def create_with_reminders(
 
     await cron.load_projection(allow_degraded=False)
 
-    async def bind(event: CalendarEvent) -> None:
-        await cron.set_calendar_reminders(event, minutes, actor=actor, **job_fields)
+    async def bind(event: CalendarEvent) -> CronDurabilityError | None:
+        try:
+            await cron.set_calendar_reminders(event, minutes, actor=actor, **job_fields)
+        except CronDurabilityError as warning:
+            # The jobs exist. Publish the event before reporting the uncertainty.
+            return warning
+        return None
 
-    event, _ = await calendar.create_bound_event(bind, **fields, actor=actor)
-    return event, cron.list_jobs(event_id=event.id)
+    event, warning = await calendar.create_bound_event(bind, **fields, actor=actor)
+    result = event, cron.list_jobs(event_id=event.id)
+    if warning is not None:
+        raise CronDurabilityError(*warning.job_ids, event_id=event.id, result=result) from warning
+    return result
 
 
 def _calendar_rule(job: CronJob, first: datetime) -> str | None:
@@ -215,16 +227,24 @@ async def convert_to_reminder(
     if fields is None:
         raise CronJobValidationError("This job cannot be converted to an exact calendar reminder.")
 
-    async def bind(event: CalendarEvent) -> CronJob:
-        return await cron.update_job(
-            job_id,
-            schedule_type="event",
-            event_id=event.id,
-            event_edge="start",
-            event_offset_minutes=0,
-            expected_before_conversion=original,
-            actor=actor,
-            allowed_ssh_directory="operator" if operator else None,
-        )
+    async def bind(event: CalendarEvent) -> CronJob | CronDurabilityError:
+        try:
+            return await cron.update_job(
+                job_id,
+                schedule_type="event",
+                event_id=event.id,
+                event_edge="start",
+                event_offset_minutes=0,
+                expected_before_conversion=original,
+                actor=actor,
+                allowed_ssh_directory="operator" if operator else None,
+            )
+        except CronDurabilityError as warning:
+            return warning
 
-    return await calendar.create_bound_event(bind, **fields, actor=actor)
+    event, bound = await calendar.create_bound_event(bind, **fields, actor=actor)
+    if isinstance(bound, CronDurabilityError):
+        raise CronDurabilityError(
+            job_id, event_id=event.id, result=(event, bound.result)
+        ) from bound
+    return event, bound

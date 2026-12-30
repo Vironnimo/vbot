@@ -425,7 +425,7 @@ SECTION_UPDATES: dict[str, tuple[dict[str, Any], dict[str, Any], Read, Any]] = {
         {},
         {
             "extensions": {
-                "disabled": [" legacy ", "legacy", "old"],
+                "disabled": ["legacy", "legacy", "old"],
                 "config": {"guard_bash": {"deny": ["rm -rf"]}},
             }
         },
@@ -576,6 +576,8 @@ def test_shared_ui_layout_round_trips_and_survives_sparse_and_path_edits(tmp_pat
         pytest.param({"skills": {"directories": ["relative/skills"]}}, id="skills-relative"),
         pytest.param({"defaults": {"agent": {"temperature": 2.5}}}, id="defaults-out-of-range"),
         pytest.param({"recall": {"backend": "sqlite_fts", "x": 1}}, id="recall-unknown-field"),
+        pytest.param({"extensions": {"disabled": [" legacy "]}}, id="padded-disabled-name"),
+        pytest.param({"extensions": {"config": {" legacy ": {}}}}, id="padded-config-name"),
         pytest.param(
             {"extensions": {"config": {"guard_bash": {"bad": {1, 2}}}}},
             id="extensions-non-json-config",

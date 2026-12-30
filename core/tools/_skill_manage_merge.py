@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
+from core.automation.cron import cron_change_result
 from core.skills.authoring import (
     SkillMergeAccessError,
     SkillReference,
@@ -13,6 +14,7 @@ from core.skills.skills import (
     find_skill_package_dir,
     scan_skill_names,
 )
+from core.tools._cron_results import cron_warning
 from core.tools._skill_manage_calls import (
     _Call,
     _RefusalError,
@@ -124,7 +126,9 @@ async def _follow_delete(
                 checked = await run_tool_worker(apply_delete, (), True)
                 if not checked["ok"]:
                     return checked
-            failed = await follow_merge(context.skill_subject_id, name, target, delete)
+            failed, uncertain = await cron_change_result(
+                follow_merge(context.skill_subject_id, name, target, delete)
+            )
     except SkillMergeAccessError as error:
         blocked = "; ".join(
             f"Agent '{agent}'"
@@ -144,6 +148,7 @@ async def _follow_delete(
         _note_orphaned(result, name, failed)
     elif result.get("ok") is True and (planned or failed):
         _note_followed(result, name, target or name, planned, failed)
+        result["data"].update(cron_warning(uncertain))
     return result
 
 

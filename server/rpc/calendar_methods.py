@@ -5,16 +5,21 @@ from __future__ import annotations
 from typing import Any
 
 from core.automation import CronProjection
-from core.automation.cron import CronDelivery
+from core.automation.cron import (
+    CronConversionRequiredError,
+    CronDelivery,
+    CronStorageError,
+    cron_change_result,
+)
 from core.automation.reminders import convert_to_reminder, create_with_reminders, reminder_offsets
 from core.calendar import CalendarProjection, CalendarService, parse_occurrence_id
 from core.utils.workers import BoundedWorkerPool
 from server.rpc._session_execution import is_ssh_operator
 from server.rpc.agent_refs import _agent_reference_lock
-from server.rpc.automation_methods import _cron_job_response, _mutation_actor
+from server.rpc.automation_methods import _cron_job_response, _cron_warning, _mutation_actor
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.error_mapping import _map_expected_error
-from server.rpc.errors import RPC_ERROR_INVALID_REQUEST, RpcError
+from server.rpc.errors import RPC_ERROR_DOMAIN, RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.validation import (
     _reject_unsupported,
     _required_agent_address,
@@ -27,6 +32,25 @@ _CALENDAR_READS = BoundedWorkerPool(name="calendar-rpc", max_workers=2)
 
 # Texts a call may clear with null or "".
 _TEXT_FIELDS = ("description", "location", "rrule")
+
+
+def _job_storage_error(error: CronStorageError, *, deleted_id: str | None = None) -> RpcError:
+    recovery = (
+        error.recovery
+        if isinstance(error, CronConversionRequiredError)
+        else "Check Automation storage on the server."
+    )
+    if deleted_id is not None:
+        return RpcError(
+            RPC_ERROR_DOMAIN,
+            f"Event {deleted_id} was deleted. Its jobs could not be checked or removed. "
+            f"They can no longer run. {recovery}",
+            data={"deleted": True, "id": deleted_id},
+        )
+    return RpcError(
+        RPC_ERROR_DOMAIN,
+        f"Nothing was changed. vBot could not check or save the jobs for this event. {recovery}",
+    )
 
 
 def _calendar_service(state: Any) -> CalendarService:
@@ -88,29 +112,34 @@ async def _calendar_create(state: Any, params: JsonObject) -> JsonObject:
     kind = _required_string(params, "kind") if "kind" in params else "event"
     try:
         minutes = reminder_offsets(kind, params.get("reminder_minutes", []))
+        uncertain = False
         if minutes:
             agent_id, project_id = _required_agent_address(params, "target")
             async with _agent_reference_lock(state):
-                event, _ = await create_with_reminders(
-                    service,
-                    state.runtime.cron_service,
-                    {**fields, "kind": kind},
-                    minutes,
-                    actor=_mutation_actor(),
-                    job_fields={
-                        "agent_id": agent_id,
-                        "project_id": project_id,
-                        "delivery": CronDelivery(kind="app"),
-                        "allowed_ssh_directory": "operator" if is_ssh_operator() else None,
-                    },
+                (event, _), uncertain = await cron_change_result(
+                    create_with_reminders(
+                        service,
+                        state.runtime.cron_service,
+                        {**fields, "kind": kind},
+                        minutes,
+                        actor=_mutation_actor(),
+                        job_fields={
+                            "agent_id": agent_id,
+                            "project_id": project_id,
+                            "delivery": CronDelivery(kind="app"),
+                            "allowed_ssh_directory": "operator" if is_ssh_operator() else None,
+                        },
+                    )
                 )
         else:
             if "target" in params:
                 raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.target requires a reminder")
             event = await service.create_event_async(**fields, actor="rpc")
+    except CronStorageError as exc:
+        raise _job_storage_error(exc) from exc
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return {"event": _event_payload(event)}
+    return {"event": _event_payload(event), **_cron_warning(uncertain)}
 
 
 async def _calendar_update(state: Any, params: JsonObject) -> JsonObject:
@@ -143,6 +172,8 @@ async def _calendar_update(state: Any, params: JsonObject) -> JsonObject:
             else:
                 event = await service.update_event(item_id, actor="rpc", **fields)
                 result = {"event": _event_payload(event)}
+    except CronStorageError as exc:
+        raise _job_storage_error(exc) from exc
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return result
@@ -153,8 +184,9 @@ async def _calendar_delete(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("calendar.delete"), "calendar.delete")
     service = _calendar_service(state)
     item_id = _required_string(params, "id")
+    occurrence = parse_occurrence_id(item_id) is not None
     try:
-        if parse_occurrence_id(item_id) is not None:
+        if occurrence:
             # Without the occurrence, an earlier one's Cron job may catch up again.
             async with _agent_reference_lock(state):
                 removed = await service.delete_occurrence(item_id, actor="rpc")
@@ -165,12 +197,17 @@ async def _calendar_delete(state: Any, params: JsonObject) -> JsonObject:
             }
         else:
             async with _agent_reference_lock(state):
-                jobs = await service.delete_event(item_id, actor="rpc")
+                jobs, uncertain = await cron_change_result(
+                    service.delete_event(item_id, actor="rpc")
+                )
             result = {
                 "id": item_id,
                 "deleted": True,
                 "cron_jobs": [{"id": job.id, "name": job.name} for job in jobs],
+                **_cron_warning(uncertain),
             }
+    except CronStorageError as exc:
+        raise _job_storage_error(exc, deleted_id=None if occurrence else item_id) from exc
     except Exception as exc:
         raise _map_expected_error(exc) from exc
     return result
@@ -246,12 +283,20 @@ async def _convert_to_reminder(state: Any, params: JsonObject) -> JsonObject:
     try:
         async with _agent_reference_lock(state):
             await service.load()
-            event, job = await convert_to_reminder(
-                service, cron, job_id, actor=_mutation_actor(), operator=is_ssh_operator()
+            (event, job), uncertain = await cron_change_result(
+                convert_to_reminder(
+                    service, cron, job_id, actor=_mutation_actor(), operator=is_ssh_operator()
+                )
             )
+    except CronStorageError as exc:
+        raise _job_storage_error(exc) from exc
     except Exception as exc:
         raise _map_expected_error(exc) from exc
-    return {"event": _event_payload(event), "job": _cron_job_response(cron, job)}
+    return {
+        "event": _event_payload(event),
+        "job": _cron_job_response(cron, job),
+        **_cron_warning(uncertain),
+    }
 
 
 def method_handlers() -> dict[str, RpcMethodHandler]:

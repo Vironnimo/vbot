@@ -6,8 +6,11 @@ import pytest
 
 from cli.application import operations, worker
 from cli.application.state import ApplicationError, Installation
+from core.automation.cron import CronDurabilityError
 from core.sessions import SessionNotFoundError
 from core.tools.update_handoff import HANDOFF_DIRECTORY, UpdateHandoffs
+from core.utils import atomic
+from server.rpc import application_methods
 from server.rpc.application_methods import method_handlers
 from server.rpc.dispatcher import dispatch_method
 from server.rpc.errors import RpcError
@@ -16,6 +19,7 @@ from server.rpc.errors import RpcError
 class BootstrapStub:
     def __init__(self) -> None:
         self.jobs: list[SimpleNamespace] = []
+        self.sync_failed = False
         self.followed: list[str] = []
         self.startup = SimpleNamespace(follow_system_job=self.followed.append)
 
@@ -25,6 +29,8 @@ class BootstrapStub:
     async def create_job(self, **fields):
         job = SimpleNamespace(id="boot-one", **fields)
         self.jobs.append(job)
+        if self.sync_failed:
+            raise CronDurabilityError(job.id, result=job)
         return job
 
 
@@ -237,26 +243,88 @@ async def test_private_application_rpc_rejects_wrong_control_token(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_update_continuation_is_unique_across_receipt_retry(tmp_path: Path) -> None:
+@pytest.mark.parametrize("failure", ["catalog", "receipt", "transient", "unpublished"])
+async def test_update_continuation_is_unique_across_receipt_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
     state, ticket, bootstrap = make_state(tmp_path)
+    bootstrap.sync_failed = failure == "catalog"
     params = {
         "control_token": "secret",
         "operation_id": "operation-one",
         "handoff_ticket_id": ticket.ticket_id,
     }
-    first = await dispatch_method(
-        state, "application.update_continuation", params, method_handlers()
-    )
+
+    def unavailable(*args, **kwargs):
+        raise OSError("storage unavailable")
+
+    with monkeypatch.context() as patch:
+        if failure == "unpublished":
+            patch.setattr(application_methods, "atomic_write_text", unavailable)
+            with pytest.raises(OSError):
+                await dispatch_method(
+                    state, "application.update_continuation", params, method_handlers()
+                )
+            assert bootstrap.followed == ["boot-one"]
+        else:
+            if failure in {"receipt", "transient"}:
+                patch.setattr(atomic, "_fsync_replace_directories", unavailable)
+            if failure == "receipt":
+                patch.setattr(application_methods, "sync_directory", unavailable)
+            first = await dispatch_method(
+                state, "application.update_continuation", params, method_handlers()
+            )
+            assert first["created"] is True
+            assert first["bootstrap_job_id"] == "boot-one"
+            assert bool(first.get("durability_warning")) == (failure != "transient")
+            assert bootstrap.followed == ["boot-one"]
     second = await dispatch_method(
         state, "application.update_continuation", params, method_handlers()
     )
-    assert first["created"] is True
     assert second == {
         "operation_id": "operation-one",
         "bootstrap_job_id": "boot-one",
         "created": False,
     }
     assert len(bootstrap.jobs) == 1
+    if failure != "unpublished":
+        assert bootstrap.followed == ["boot-one"]
+
+
+@pytest.mark.asyncio
+async def test_update_continuation_finishes_arming_after_caller_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, ticket, bootstrap = make_state(tmp_path)
+    params = {
+        "control_token": "secret",
+        "operation_id": "operation-one",
+        "handoff_ticket_id": ticket.ticket_id,
+    }
+    published = asyncio.Event()
+    release = asyncio.Event()
+    create = bootstrap.create_job
+
+    async def hold_creation(**fields):
+        job = await create(**fields)
+        published.set()
+        await release.wait()
+        return job
+
+    monkeypatch.setattr(bootstrap, "create_job", hold_creation)
+    request = asyncio.create_task(
+        dispatch_method(state, "application.update_continuation", params, method_handlers())
+    )
+    await published.wait()
+    request.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert bootstrap.followed == ["boot-one"]
+    retry = await dispatch_method(
+        state, "application.update_continuation", params, method_handlers()
+    )
+    assert retry["created"] is False
     assert bootstrap.followed == ["boot-one"]
 
 

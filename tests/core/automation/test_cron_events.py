@@ -17,7 +17,9 @@ from core.automation import TriggerService
 from core.automation import _cron_events as cron_events
 from core.automation import _cron_timing as cron_timing
 from core.automation import cron as cron_module
+from core.automation._cron_progress import Checkpoint
 from core.automation.cron import (
+    CronDurabilityError,
     CronJob,
     CronJobValidationError,
     CronOccurrence,
@@ -35,6 +37,7 @@ from core.calendar import (
     CalendarStorageError,
     CalendarValidationError,
     EventJobTargetMissingError,
+    occurrence_id,
 )
 from core.calendar import _document as calendar_document
 from core.calendar import service as calendar_module
@@ -42,7 +45,7 @@ from core.projects import ResolutionAgentNotFoundError, ResolutionProjectNotFoun
 from core.runs import RunKind, RunStatus, WaitingWorkLimitError
 from core.sessions import SessionAddress
 from core.utils.file_status import exists_strict
-from tests.core.automation.cron_test_support import make_service, scripted_runs
+from tests.core.automation.cron_test_support import fail_cron_sync, make_service, scripted_runs
 from tests.core.chat.chat_loop_support import StubAdapter, StubAgent, StubRuntime, build_chat_loop
 
 _ZONE = "Europe/Berlin"
@@ -453,7 +456,7 @@ async def test_event_admission_rechecks_the_occurrence_after_waiting(
     save = services.cron._execution._save_jobs_after_fire
     first = True
 
-    async def held_save(job_id: str) -> bool:
+    async def held_save(job_id: str) -> Checkpoint:
         nonlocal first
         result = await save(job_id)
         if first:
@@ -703,9 +706,9 @@ async def test_an_unadmitted_event_stays_owed_and_retries_only_inside_its_window
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel_at", [None, "calendar-save", "cron-lock"])
+@pytest.mark.parametrize("scenario", ["live", "recovered", "calendar-save", "cron-lock"])
 async def test_deleting_an_event_deletes_its_jobs(
-    services: _Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_at: str | None
+    services: _Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
     event = services.calendar.create_event(**_SINGLE)
     other = services.calendar.create_event(title="Other", start="2030-01-11T09:00")
@@ -714,8 +717,19 @@ async def test_deleting_an_event_deletes_its_jobs(
     services.clock.now = services.clock.now.replace(minute=5)
     first = await _event_job(services, event.id, "start - 1h")
 
-    if cancel_at is None:
-        removed = await services.calendar.delete_event(event.id, actor="test")
+    if scenario in {"live", "recovered"}:
+        calendar = services.calendar
+        if scenario == "recovered":
+            path = tmp_path / "cron" / "jobs.json"
+            saved = path.read_bytes()
+            path.write_bytes(b"{")
+            calendar = CalendarService(tmp_path, tz=_ZONE)
+            cron, _ = make_service(tmp_path, tz=_ZONE, calendar=calendar)
+            await cron.load_projection()
+            assert cron.catalog_incomplete
+            path.write_bytes(saved)
+            monkeypatch.setattr("core.automation._cron_catalog.monotonic", lambda: float("inf"))
+        removed = await calendar.delete_event(event.id, actor="test")
         # In the order the jobs were created.
         assert removed == (BoundJob(second.id, second.name), BoundJob(first.id, first.name))
     else:
@@ -723,15 +737,15 @@ async def test_deleting_an_event_deletes_its_jobs(
         commit = services.calendar._commit_events
 
         async def paused_commit(events: Any) -> None:
-            if cancel_at == "calendar-save":
+            if scenario == "calendar-save":
                 entered.set()
                 await release.wait()
             await commit(events)
-            if cancel_at == "cron-lock":
+            if scenario == "cron-lock":
                 entered.set()
 
         monkeypatch.setattr(services.calendar, "_commit_events", paused_commit)
-        if cancel_at == "cron-lock":
+        if scenario == "cron-lock":
             await services.cron._edits.acquire()
         task = asyncio.create_task(services.calendar.delete_event(event.id, actor="test"))
         try:
@@ -739,7 +753,7 @@ async def test_deleting_an_event_deletes_its_jobs(
             task.cancel()
         finally:
             release.set()
-            if cancel_at == "cron-lock":
+            if scenario == "cron-lock":
                 services.cron._edits.release()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -902,6 +916,76 @@ async def test_moving_a_past_event_later_checks_the_target_of_the_job_it_revives
     else:
         await move
         assert cron.can_fire(job) is True
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_job_catalog_blocks_only_changes_to_event_times(
+    services: _Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first occurrence falls in the repeated hour. Even a move to the
+    # same local time on the second fold changes when its job can run.
+    event = services.calendar.create_event(
+        title="Review",
+        start="2030-10-27T02:15+02:00",
+        end="2030-10-27T02:30+02:00",
+        rrule="FREQ=DAILY;COUNT=3",
+    )
+    first = occurrence_id(event.id, event.start)
+    second = occurrence_id(event.id, "2030-10-28T02:15:00")
+    third = occurrence_id(event.id, "2030-10-29T02:15:00")
+    await services.calendar.update_occurrence(second, start="2030-10-28T12:00")
+    # The series catches up with a previous exception. Editing its text must
+    # still leave the overridden time alone.
+    await services.calendar.update_occurrence(third, end="2030-10-29T02:45")
+    event = await services.calendar.update_event(event.id, end="2030-10-27T02:45+02:00")
+    job = await _event_job(services, event.id)
+    services.clock.now = _local("2030-11-01T12:00")
+    assert not services.cron.can_fire(job)
+
+    path = tmp_path / "cron" / "jobs.json"
+    saved = path.read_bytes()
+    path.write_bytes(b"{")
+    calendar = CalendarService(tmp_path, tz=_ZONE)
+    cron, _ = make_service(tmp_path, tz=_ZONE, calendar=calendar)
+    await cron.load_projection()
+    assert cron.catalog_incomplete
+    await calendar.update_event(event.id, title="Renamed", rrule=event.rrule, timezone=_ZONE)
+    await calendar.update_occurrence(first, description="Brief")
+    await calendar.update_occurrence(second, location="Office")
+    await calendar.update_occurrence(third, title="Exception")
+    before = calendar.get_event(event.id)
+    assert before.title == "Renamed"
+    assert calendar.get_occurrence(first).description == "Brief"
+    assert calendar.get_occurrence(second).location == "Office"
+    assert calendar.get_occurrence(third).title == "Exception"
+    assert before.same_schedule(event)
+
+    for fields in (
+        {"start": "2030-11-10T09:00", "title": "Refused"},
+        {"end": "2030-10-27T02:30+01:00"},
+        {"timezone": "UTC"},
+        {"rrule": "FREQ=DAILY"},
+    ):
+        with pytest.raises(CronStorageError):
+            await calendar.update_event(event.id, **fields)
+    with pytest.raises(CronStorageError):
+        await calendar.update_occurrence(first, start="2030-10-27T02:15+01:00")
+    with pytest.raises(CronStorageError):
+        await calendar.update_occurrence(second, start="2030-11-10T09:00")
+    with pytest.raises(CronStorageError):
+        await calendar.delete_occurrence(second)
+    assert (
+        calendar.get_event(event.id)
+        == CalendarService(tmp_path, tz=_ZONE).get_event(event.id)
+        == before
+    )
+
+    path.write_bytes(saved)
+    monkeypatch.setattr("core.automation._cron_catalog.monotonic", lambda: float("inf"))
+    await cron.load_projection(allow_degraded=False)
+    assert not cron.can_fire(cron.get_job(job.id))
+    await calendar.update_event(event.id, start="2030-11-10T09:00")
+    assert cron.can_fire(cron.get_job(job.id))
 
 
 @pytest.mark.asyncio
@@ -1181,6 +1265,46 @@ async def test_reminder_conversion_refuses_duplicated_or_lost_ticks_before_writi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("conversion", [False, True], ids=("new", "converted"))
+async def test_reminder_publication_survives_a_failed_job_directory_sync(
+    tmp_path: Path, services: _Services, monkeypatch: pytest.MonkeyPatch, conversion: bool
+) -> None:
+    calendar, cron = services.calendar, services.cron
+    original = (
+        await cron.create_job(
+            agent_id="agent-one", prompt="Call", schedule_type="once", run_at="2031-01-10T09:00:00Z"
+        )
+        if conversion
+        else None
+    )
+    fail_cron_sync(monkeypatch, tmp_path)
+    with pytest.raises(CronDurabilityError) as applied:
+        if original:
+            await convert_to_reminder(calendar, cron, original.id, actor="rpc", operator=True)
+        else:
+            await create_with_reminders(
+                calendar, cron, _SINGLE, (15, 30), actor="rpc", job_fields={"agent_id": "agent-one"}
+            )
+    event, binding = applied.value.result
+    jobs = cron.list_jobs(event_id=event.id)
+    assert (
+        event
+        == calendar.get_event(event.id)
+        == CalendarService(tmp_path, tz=_ZONE).get_event(event.id)
+    )
+    assert applied.value.event_id == event.id
+    assert set(applied.value.job_ids) == {job.id for job in jobs}
+    assert binding == (jobs[0] if original else jobs)
+    assert jobs == make_service(tmp_path, tz=_ZONE)[0].list_jobs()
+    with pytest.raises(CronDurabilityError) as deleted:
+        await calendar.delete_event(event.id)
+    assert deleted.value.event_id == event.id
+    assert deleted.value.result == tuple(BoundJob(job.id, job.name) for job in jobs)
+    assert calendar.list_events() == CalendarService(tmp_path, tz=_ZONE).list_events() == []
+    assert cron.list_jobs() == make_service(tmp_path, tz=_ZONE)[0].list_jobs() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conversion", [False, True], ids=("new", "converted"))
 async def test_reminder_recovery_uses_only_durable_job_bindings(
     tmp_path: Path,
     services: _Services,
@@ -1265,6 +1389,19 @@ async def test_reminder_recovery_uses_only_durable_job_bindings(
     assert calendar_path.read_bytes() == staged
 
     cron_path.write_bytes(committed)
+    # A restart can find the new jobs before it can read the staged entry.
+    # Deleting its job must not erase the evidence needed for recovery.
+    unavailable = CalendarService(tmp_path, tz=_ZONE)
+    guarded, _ = make_service(tmp_path, calendar=unavailable, tz=_ZONE)
+
+    def unreadable(_path: Path) -> None:
+        raise CalendarStorageError("Calendar temporarily unavailable")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(calendar_document, "_load_events_document", unreadable)
+        with pytest.raises(CronStorageError):
+            await guarded.delete_job(guarded.list_jobs()[0].id)
+    assert calendar_path.read_bytes() == staged and cron_path.read_bytes() == committed
     assert {item.id for item in reopen().list_events()} == {existing.id, event.id}
     assert "pending_event" not in json.loads(calendar_path.read_bytes())
     assert {item.id for item in reopen().list_events()} == {existing.id, event.id}

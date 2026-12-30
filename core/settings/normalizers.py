@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, cast
 
+from core.extensions.settings_schema import extension_name_error
 from core.fetch_config import parse_web_fetch_settings
 from core.model_tasks._binding_config import normalize_fallbacks
 from core.model_tasks.constants import (
@@ -731,13 +732,34 @@ def _coerce_model_tasks_section(model_tasks: Any) -> dict[str, Any]:
     return dict(model_tasks)
 
 
-def normalize_extensions_settings(extensions: Any) -> dict[str, Any]:
+def stored_extension_config_keys(settings: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Group stored spellings in file order. The last key supplies the live config."""
+    section = settings.get("extensions")
+    config = section.get("config") if isinstance(section, Mapping) else None
+    keys: dict[str, list[str]] = {}
+    if isinstance(config, Mapping):
+        for key in config:
+            if isinstance(key, str):
+                keys.setdefault(key.strip(), []).append(key)
+    return keys
+
+
+def extension_config_collision_message(keys: list[str]) -> str:
+    names = ", ".join(repr(key) for key in keys)
+    return (
+        f"Cannot remove Extension config. The keys {names} in settings.json refer to "
+        "the same Extension. Reconcile these entries under one name without surrounding "
+        "whitespace before retrying."
+    )
+
+
+def normalize_extensions_settings(extensions: Any, *, for_update: bool = False) -> dict[str, Any]:
     """Return the normalized ``extensions`` section (disabled list + config map).
 
-    Used at startup and for live changes. ``disabled``
-    is a deduplicated list of non-empty names (order preserved); ``config`` maps
-    each extension name to a deep-validated JSON object passed to its
-    ``register()``.
+    Preserve the meaning of stored padded keys, including disabled owners.
+    Reject them on writes so a requested name cannot target a different owner.
+    ``disabled`` deduplicates names in saved order. ``config`` maps each name
+    to a validated JSON object passed to its ``register()``.
     """
     section = _coerce_extensions_section(extensions)
 
@@ -750,6 +772,8 @@ def normalize_extensions_settings(extensions: Any) -> dict[str, Any]:
     for name in disabled_value:
         if not isinstance(name, str) or not name.strip():
             raise StorageError("settings.extensions.disabled entries must be non-empty strings")
+        if for_update and (error := extension_name_error(name)):
+            raise StorageError(error)
         normalized_name = name.strip()
         if normalized_name not in disabled:
             disabled.append(normalized_name)
@@ -763,6 +787,8 @@ def normalize_extensions_settings(extensions: Any) -> dict[str, Any]:
     for name, value in config_value.items():
         if not isinstance(name, str) or not name.strip():
             raise StorageError("settings.extensions.config keys must be non-empty strings")
+        if for_update and (error := extension_name_error(name)):
+            raise StorageError(error)
         config[name.strip()] = normalize_json_object(value, f"settings.extensions.config.{name}")
 
     return {"disabled": disabled, "config": config}
@@ -813,6 +839,7 @@ __all__ = [
     "coerce_defaults_section",
     "coerce_defaults_update",
     "coerce_skills_update",
+    "extension_config_collision_message",
     "extra_extension_directories",
     "is_absolute_or_home_relative_path",
     "normalize_agent_defaults",
@@ -845,5 +872,6 @@ __all__ = [
     "normalize_transcription_audio_settings",
     "normalize_web_search_settings",
     "normalize_web_fetch_settings",
+    "stored_extension_config_keys",
     "validate_supported_agent_default_fields",
 ]

@@ -34,6 +34,7 @@ export function createCronViewState() {
     loadingJobs: false,
     agentsError: '',
     jobsError: '',
+    jobsIncomplete: false,
     systemTimezone: 'UTC',
   };
 }
@@ -52,6 +53,7 @@ export function applyAgentListResponse(state, result) {
 
 export function applyCronListResponse(state, result) {
   state.systemTimezone = optionalText(result?.system_timezone) ?? 'UTC';
+  state.jobsIncomplete = result?.catalog_incomplete === true;
   state.jobs = normalizeCronJobs(result?.jobs, state.systemTimezone);
   return state.jobs;
 }

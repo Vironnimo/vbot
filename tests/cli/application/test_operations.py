@@ -12,7 +12,7 @@ from typing import cast
 import psutil  # type: ignore[import-untyped]
 import pytest
 
-from cli.application import operations, rollback
+from cli.application import operations, rollback, state
 from cli.application.state import ApplicationError, Installation, Operation, load_operation
 from core.utils import processes as core_processes
 from core.utils.processes import ForeignJob
@@ -680,6 +680,42 @@ def test_server_request_returns_the_trays_answer_or_none_when_no_tray_took_it(
     assert list(install.root.glob("host-server-result-*")) == []
 
 
+@pytest.mark.parametrize(
+    "accepted", [True, False], ids=["unreadable-receipt", "unreadable-request"]
+)
+def test_server_request_never_authorizes_local_replay_on_uncertain_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accepted: bool
+) -> None:
+    install = _install(tmp_path)
+    request_file = install.root / operations.DISPATCH_REQUEST
+    original_stat = os.stat
+    original_exists = os.path.exists
+
+    def poll(_seconds: float) -> None:
+        if accepted:
+            assert operations.dispatch_requested(install) is not None
+            (unavailable,) = install.root.glob("host-server-result-*.json")
+        else:
+            unavailable = request_file
+
+        def stat(path, *args, **kwargs) -> os.stat_result:
+            if path == unavailable:
+                raise PermissionError("dispatch record inaccessible")
+            return original_stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "stat", stat)
+        monkeypatch.setattr(
+            os.path, "exists", lambda path: path != unavailable and original_exists(path)
+        )
+
+    monkeypatch.setattr(operations, "_sleep", poll)
+    with pytest.raises(ApplicationError) as error:
+        operations.request_server(install, "restart")
+    assert "vbot server status" in str(error.value)
+    monkeypatch.undo()
+    assert request_file.exists() is not accepted
+
+
 def test_tray_consumes_dispatch_requests_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -702,6 +738,35 @@ def test_tray_consumes_dispatch_requests_once(
         with pytest.raises(ApplicationError):
             operations.dispatch_requested(install)
         assert not request.exists()
+
+
+def test_status_and_rollback_follow_dispatch_order_across_clock_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install = _install(tmp_path)
+    observer = operations.OperationObserver(install)
+    monkeypatch.setattr(operations, "spawn_worker", lambda *_args: None)
+    # A legacy operation, a tied timestamp and two requests after a clock reset.
+    late = "2099-01-01T00:00:00+00:00"
+    early = "2000-01-01T00:00:00+00:00"
+    Operation(
+        id="upd_legacy",
+        phase="completed",
+        previous_version="rel_old",
+        candidate_version="rel_current",
+        created_at=late,
+    ).save(install)
+    for target, now in [("rel_one", late), ("rel_two", early), ("rel_three", early)]:
+        monkeypatch.setattr(state, "timestamp", lambda now=now: now)
+        requested = operations.request_update(install, host=True)
+        assert requested.created_at == now
+        assert observer.latest() == requested
+        requested.candidate_version = target
+        (install.root / "active-version").write_text(target, encoding="ascii")
+        requested.transition(install, "completed", "Activated")
+        assert operations.status(install) == requested
+        assert observer.latest() == requested
+        assert rollback.previous_update(install) == requested
 
 
 def test_observer_reports_the_newest_operation_and_rereads_only_changed_records(

@@ -16,6 +16,7 @@ from core.calendar import CalendarService, CalendarStorageError, occurrence_id
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.tools._calendar_arguments import STAND_INS
 from core.tools.calendar import CALENDAR_TOOL_NAME, CALENDAR_TOOL_PARAMETERS
+from tests.core.automation.cron_test_support import fail_cron_sync
 from tests.core.tools.scheduling_tool_support import CalendarTool, calendar_tool, clock_at
 
 WEEKLY = "FREQ=WEEKLY;BYDAY=MO,WE"
@@ -675,13 +676,22 @@ class TestIds:
         )
 
 
-def test_delete_reports_the_cron_jobs_it_removed(tool: CalendarTool) -> None:
+@pytest.mark.parametrize("sync_failed", [False, True])
+def test_delete_reports_the_cron_jobs_it_removed(
+    tool: CalendarTool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sync_failed: bool
+) -> None:
     standup = _standup(tool)
     job = _bind_job(tool, standup)
 
-    text = tool.succeeded({"action": "delete", "id": standup})
+    if sync_failed:
+        fail_cron_sync(monkeypatch, tmp_path)
+    result, text = tool.call({"action": "delete", "id": standup})
 
     assert tool.events() == [] and tool.cron.list_jobs() == []
+    assert result["ok"] and job in result["data"]["deleted_cron_jobs"]
+    if sync_failed:
+        assert result["data"]["durability_warning"] in text
+        return
     assert text == (
         f"id: {standup}\ntitle: Standup\nstatus: deleted with all its occurrences\n"
         f'deleted_cron_jobs: {job} "Agenda"'
@@ -913,14 +923,18 @@ def test_mixed_reminder_update_restores_the_matching_event_and_jobs(
         assert json.loads(staged)["events"][0]["title"] == "Before"
         write(rows)
 
-    def fail_after_replace(rows: list[Any]) -> None:
-        capture(rows)
-        raise CronStorageError("directory sync failed")
+    def unreadable(**_kwargs: Any) -> None:
+        raise CronStorageError("Cannot reread the published jobs")
 
-    monkeypatch.setattr(tool.cron, "_write_jobs", fail_after_replace)
-    tool.succeeded(
+    monkeypatch.setattr(tool.cron, "_write_jobs", capture)
+    monkeypatch.setattr(tool.cron, "_load_jobs", unreadable)
+    fail_cron_sync(monkeypatch, tmp_path)
+    envelope, text = tool.call(
         {"action": "update", "id": event.id, "title": "After", "reminder_minutes": replacement}
     )
+    assert envelope["ok"] and envelope["data"]["id"] == event.id
+    assert envelope["data"]["reminder_minutes"] == replacement
+    assert envelope["data"]["durability_warning"] in text and "private-path" not in text
     assert tool.only_event().title == "After"
     assert [-(job.event_offset_minutes or 0) for job in tool.cron.list_jobs()] == replacement
     after = cron_path.read_bytes()

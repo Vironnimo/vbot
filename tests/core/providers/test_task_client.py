@@ -400,6 +400,14 @@ _DEEPLY_NESTED_JSON = b"[" * 20_000 + b"]" * 20_000
             id="redirect-body-is-not-a-task-result",
         ),
         pytest.param(
+            [httpx.Response(206, json=_OK)],
+            NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
+            ProviderOutcomeUnknownError,
+            1,
+            "206",
+            id="partial-content-is-not-a-complete-generation",
+        ),
+        pytest.param(
             [httpx.Response(403, content=_DEEPLY_NESTED_JSON)],
             DEFAULT_TASK_REQUEST_RETRY_POLICY,
             ProviderAuthError,

@@ -52,6 +52,11 @@ def _handle_list(
         jobs = [job for job in jobs if job.status == arguments["status"]]
     zone = named_timezone(cron_service.system_timezone_name())
     data: JsonObject = {"jobs": len(jobs), "timezone": cron_service.system_timezone_name()}
+    if "id" not in arguments and cron_service.catalog_incomplete:
+        data["catalog_warning"] = (
+            "Some saved jobs could not be read. "
+            "Ask the user to check Automation storage before creating a replacement."
+        )
     if jobs:
         blocks = []
         remaining = MAX_RESPONSE_BYTES
@@ -79,14 +84,27 @@ def _email_detail(detail: str) -> str:
     return detail
 
 
+def cron_warning(uncertain: bool) -> dict[str, str]:
+    if not uncertain:
+        return {}
+    return {
+        "durability_warning": (
+            "The change took effect, but a crash or power loss could undo it. "
+            "Do not repeat the change. Ask the user to check server storage."
+        )
+    }
+
+
 def _job_success(
     cron_service: CronService,
     job: CronJob,
     notes: list[str] | None = None,
     *,
     secret: str | None = None,
+    uncertain: bool,
 ) -> JsonObject:
     data = _job_fields(cron_service, job, named_timezone(cron_service.system_timezone_name()))
+    data.update(cron_warning(uncertain))
     if secret is not None:
         data["secret"] = secret
         data["authenticate"] = (

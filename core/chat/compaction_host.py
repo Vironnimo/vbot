@@ -594,38 +594,19 @@ class ChatCompactionHost:
         starts the new epoch. A Stop of *run* while the commit runs waits for
         its outcome, so a stored checkpoint is never reported as cancelled.
         """
-        return await _finish_visible_boundary(
-            self._commit_manual_checkpoint(
-                session,
-                checkpoint,
-                since=since,
-                prompt_refresh=prompt_refresh,
-                request_state=request_state,
-            ),
-            run,
-            True,
-        )
-
-    async def _commit_manual_checkpoint(
-        self,
-        session: ChatSession,
-        checkpoint: ChatMessage,
-        *,
-        since: SessionReadCursor,
-        prompt_refresh: object | None,
-        request_state: RequestState,
-    ) -> bool:
         refresh = cast(_CompactionPromptRefresh | None, prompt_refresh)
         async with self.sessions.write_lock(session.address):
             epoch = await _prompt_epoch(self.sessions, session, refresh, request_state)
-            committed = await session.commit_compaction_async(
-                checkpoint,
-                since=since,
-                epoch=epoch,
+            # Stop can still win while waiting for the lock or reading prompt pins.
+            run.raise_if_cancelled()
+            committed = await _finish_visible_boundary(
+                session.commit_compaction_async(checkpoint, since=since, epoch=epoch), run, True
             )
         if committed is None:
             return False
-        await self._stamp_prompt_files_read(session, refresh, request_state)
+        await _finish_visible_boundary(
+            self._stamp_prompt_files_read(session, refresh, request_state), run, True
+        )
         return True
 
     async def commit_automatic_checkpoint(
@@ -643,40 +624,24 @@ class ChatCompactionHost:
         the projected request whose Tool pin starts the new epoch. The prompt-cache
         affinity id stays the Session's.
         """
-        return await _finish_visible_boundary(
-            self._commit_automatic_checkpoint(
-                context,
-                checkpoint,
-                prompt_refresh=prompt_refresh,
-                request_state=request_state,
-            ),
-            context.run,
-            True,
-        )
-
-    async def _commit_automatic_checkpoint(
-        self,
-        context: Any,
-        checkpoint: ChatMessage,
-        *,
-        prompt_refresh: object | None,
-        request_state: RequestState,
-    ) -> bool:
         refresh = cast(_CompactionPromptRefresh | None, prompt_refresh)
         session = context.session
         async with self.sessions.write_lock(session.address):
             epoch = await _prompt_epoch(self.sessions, session, refresh, request_state)
-            committed = await context.session_snapshot.commit_checkpoint(
-                session,
-                checkpoint,
-                epoch=epoch,
+            context.run.raise_if_cancelled()
+            committed = await _finish_visible_boundary(
+                context.session_snapshot.commit_checkpoint(session, checkpoint, epoch=epoch),
+                context.run,
+                True,
             )
         if not committed:
             return False
         context.image_budget = request_state.image_budget or RequestImageBudget()
         if refresh is not None:
             self.apply_prompt_refresh(context, refresh)
-        await self._stamp_prompt_files_read(session, refresh, request_state)
+        await _finish_visible_boundary(
+            self._stamp_prompt_files_read(session, refresh, request_state), context.run, True
+        )
         return True
 
     async def _stamp_prompt_files_read(

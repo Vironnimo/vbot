@@ -339,8 +339,20 @@ async def test_a_group_text_upload_with_a_key_is_refused_before_storage(
             content._MEDIA_DOWNLOAD_FAILED_REPLY,
         ),
         ("oversized", {"photo": photo("u1")}, 1, content._FILE_TOO_LARGE_REPLY),
+        ("oversized-event", {"voice": _media(file_size=65)}, 0, content._FILE_TOO_LARGE_REPLY),
+        ("short-event", {"voice": _media(file_size=len(_OGG_BYTES))}, 2, "ok"),
+        ("short-lookup", {"voice": _media()}, 4, content._MEDIA_DOWNLOAD_FAILED_REPLY),
+        ("invalid-lookup", {"voice": _media()}, 3, "ok"),
     ],
-    ids=["transient-network-error", "persistent-network-error", "oversized"],
+    ids=[
+        "transient-network-error",
+        "persistent-network-error",
+        "oversized",
+        "oversized-event",
+        "short-event",
+        "short-lookup",
+        "invalid-lookup",
+    ],
 )
 async def test_a_failed_download_is_retried_or_explained_to_the_sender(
     tmp_path: Path,
@@ -361,6 +373,17 @@ async def test_a_failed_download_is_retried_or_explained_to_the_sender(
     bot.get_file.side_effect = {
         "transient-network-error": [NetworkError("timeout"), telegram_file(_OGG_BYTES)],
         "persistent-network-error": NetworkError("timeout"),
+        "oversized-event": AssertionError("metadata fetched"),
+        "short-event": [telegram_file(_OGG_BYTES[:-1], file_size=1), telegram_file(_OGG_BYTES)],
+        "short-lookup": [
+            telegram_file(_OGG_BYTES[:-1], file_size=size)
+            for size in (len(_OGG_BYTES), None, None, None)
+        ],
+        "invalid-lookup": [
+            SimpleNamespace(file_unique_id="different", download_as_bytearray=None),
+            SimpleNamespace(file_size=-1, download_as_bytearray=None),
+            telegram_file(_OGG_BYTES),
+        ],
         # Telegram reports the size first; an oversized body is never fetched.
         "oversized": [
             SimpleNamespace(
@@ -412,7 +435,7 @@ async def test_an_addressed_reply_to_a_photo_brings_the_quoted_photo_along(
         trigger_run=trigger,
         attachment_store=AttachmentStore(tmp_path),
     )
-    quoted_file = telegram_file(PNG_BYTES, file_size=12)
+    quoted_file = telegram_file(PNG_BYTES, file_size=len(PNG_BYTES))
     if expired:
         quoted_file.download_as_bytearray.side_effect = BadRequest("File unavailable")
     bot.get_file.return_value = quoted_file

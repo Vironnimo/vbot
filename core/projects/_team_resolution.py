@@ -53,13 +53,18 @@ class TeamResolution:
             _project_root(project),
             adapters=self._owner._source_adapters,
             sources=project.sources,
+            disabled_skill_packages=project.disabled_skill_packages,
             previous_team=previous,
             source_path=project.source_path,
         )
 
-    def _with_live_report(self, project: Project, result: ScanResult) -> ScanResult:
+    def _with_live_report(
+        self, project: Project, result: ScanResult, *, preloads: dict[str, bool] | None = None
+    ) -> ScanResult:
         """Project changing inputs onto a scan of the repository's definitions."""
-        translated = [self.translated_profile(project, member) for member in result.team]
+        translated = [
+            self.translated_profile(project, member, preloads=preloads) for member in result.team
+        ]
         model_findings = self._model_findings(project, translated)
         pointer_findings = self._pointer_findings(project, result.team)
         report = result.report.with_findings(model_findings + pointer_findings)
@@ -101,7 +106,23 @@ class TeamResolution:
 
     def cached_scan(self, project: Project) -> ScanResult:
         """Use cached Team membership with a report that reflects current configuration."""
-        return self._with_live_report(project, self._cached_structure(project))
+        result = self._cached_structure(project)
+        # A package switch changes Source counts and collision findings without
+        # changing Team identity or releasing any previously known member.
+        if result.disabled_skill_packages != project.disabled_skill_packages:
+            result = self._refresh_structure(project)
+        # A passive Team listing must never refresh SSH inputs through the live
+        # Skill lookup, including after a package switch invalidated that cache.
+        preloads = None
+        if self._owner._preview_skill_preloads is not None:
+            names = {
+                name
+                for member in result.team
+                for name in member.preload_skills
+                if _profile_skill_allowed(member, name)
+            }
+            preloads = self._owner._preview_skill_preloads(project, names) if names else {}
+        return self._with_live_report(project, result, preloads=preloads)
 
     def _cached_structure(self, project: Project) -> ScanResult:
         if project.ssh_directory is not None:
@@ -190,7 +211,13 @@ class TeamResolution:
             return ""
         return project.model_mappings.get(scanned.model, scanned.model)
 
-    def translated_profile(self, project: Project, scanned: AgentProfile) -> AgentProfile:
+    def translated_profile(
+        self,
+        project: Project,
+        scanned: AgentProfile,
+        *,
+        preloads: dict[str, bool] | None = None,
+    ) -> AgentProfile:
         reports = list(scanned.translations)
         mapped = self._profile_model(project, scanned)
         if scanned.model == "inherit":
@@ -250,8 +277,13 @@ class TeamResolution:
                     "The explicit vBot override replaces this repository setting.",
                 )
             )
+        if not scanned.preload_skills:
+            return replace(scanned, translations=tuple(reports))
         allowed = effective_project_allowed_skills(
-            project, self._owner._project_skill_names(project.project_id)
+            project,
+            frozenset(preloads)
+            if preloads is not None
+            else self._owner._project_skill_names(project.project_id),
         )
         for name in scanned.preload_skills:
             if name not in allowed or not _profile_skill_allowed(scanned, name):
@@ -263,7 +295,11 @@ class TeamResolution:
                         " be preloaded.",
                     )
                 )
-            elif self._owner._profile_skill_content(project.project_id, name, allowed) is None:
+            elif (
+                not preloads[name]
+                if preloads is not None
+                else self._owner._profile_skill_content(project.project_id, name, allowed) is None
+            ):
                 reports.append(
                     Translation(
                         f"skills.{name}",

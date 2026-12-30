@@ -21,6 +21,7 @@ from core.automation.cron import (
     CronStorageError,
     CronTargetError,
     CronWatch,
+    cron_change_result,
     watch_check_changed,
 )
 from core.permissions import PermissionDenied, join_ceilings
@@ -46,7 +47,7 @@ from core.tools._cron_arguments import (
     refusal,
     take_empty_email_filters,
 )
-from core.tools._cron_results import _email_detail, _handle_list, _job_success
+from core.tools._cron_results import _email_detail, _handle_list, _job_success, cron_warning
 from core.tools._cron_run_options import execution_changes
 from core.tools._cron_targets import (
     _TARGET_ADDRESS_RECOMMENDATION as _TARGET_ADDRESS_RECOMMENDATION,
@@ -420,19 +421,17 @@ async def _run_cron_action(
         if action == "delete":
             return await _handle_delete(cron_service, arguments)
         if action == "enable":
-            return _job_success(
-                cron_service,
-                await cron_service.enable_job(
-                    arguments["id"],
-                    actor="tool",
-                    allowed_ssh_directory=None
-                    if context.permissions.restricted
-                    else context.ssh_directory,
-                ),
+            change = cron_service.enable_job(
+                arguments["id"],
+                actor="tool",
+                allowed_ssh_directory=None
+                if context.permissions.restricted
+                else context.ssh_directory,
             )
-        return _job_success(
-            cron_service, await cron_service.disable_job(arguments["id"], actor="tool")
-        )
+        else:
+            change = cron_service.disable_job(arguments["id"], actor="tool")
+        job, uncertain = await cron_change_result(change)
+        return _job_success(cron_service, job, uncertain=uncertain)
     except CronCallRefusedError as error:
         return tool_failure("invalid_arguments", str(error))
     except _PinRefusedError as error:
@@ -449,6 +448,13 @@ async def _run_cron_action(
         # ValueErrors, and a malformed target address is one too.
         return _target_failure(error)
     except CronJobNotFoundError:
+        if cron_service.catalog_incomplete:
+            return tool_failure(
+                "cron_service_error",
+                "No jobs were changed. The saved jobs could not be read in full, "
+                f'so job "{arguments.get("id")}" could not be verified. '
+                "Ask the user to check Automation storage.",
+            )
         return tool_failure(
             "job_not_found",
             f'{REFUSAL_PREFIX}no job has id "{arguments.get("id")}". '
@@ -526,35 +532,37 @@ async def _handle_create(
         session_id=session_id,
         working_project_id=execution.get("working_project_id", AGENT_DEFAULT_PROJECT),
     )
-    job = await cron_service.create_job(
-        agent_id=agent_id,
-        name=arguments.get("name"),
-        prompt=arguments["prompt"],
-        schedule_type=parsed.schedule_type,
-        cron_expression=parsed.cron_expression,
-        interval_seconds=parsed.interval_seconds,
-        interval_anchor_at=parsed.interval_anchor_at,
-        run_at=parsed.run_at,
-        event_id=parsed.event_id,
-        event_edge=parsed.event_edge,
-        event_offset_minutes=parsed.event_offset_minutes,
-        remaining_runs=repeat or None,
-        session_id=session_id,
-        session_rule="same" if arguments.get("session") == DEDICATED_SESSION else None,
-        status="paused" if paused else "active",
-        project_id=project_id,
-        delivery=delivery.stored(),
-        **(
-            {"notification_policy": arguments["notification_policy"]}
-            if "notification_policy" in arguments
-            else {}
-        ),
-        watch=watch,
-        email=email,
-        permission_ceiling=ceiling,
-        allowed_ssh_directory=None if context.permissions.restricted else context.ssh_directory,
-        **execution,
-        actor="tool",
+    job, uncertain = await cron_change_result(
+        cron_service.create_job(
+            agent_id=agent_id,
+            name=arguments.get("name"),
+            prompt=arguments["prompt"],
+            schedule_type=parsed.schedule_type,
+            cron_expression=parsed.cron_expression,
+            interval_seconds=parsed.interval_seconds,
+            interval_anchor_at=parsed.interval_anchor_at,
+            run_at=parsed.run_at,
+            event_id=parsed.event_id,
+            event_edge=parsed.event_edge,
+            event_offset_minutes=parsed.event_offset_minutes,
+            remaining_runs=repeat or None,
+            session_id=session_id,
+            session_rule="same" if arguments.get("session") == DEDICATED_SESSION else None,
+            status="paused" if paused else "active",
+            project_id=project_id,
+            delivery=delivery.stored(),
+            **(
+                {"notification_policy": arguments["notification_policy"]}
+                if "notification_policy" in arguments
+                else {}
+            ),
+            watch=watch,
+            email=email,
+            permission_ceiling=ceiling,
+            allowed_ssh_directory=None if context.permissions.restricted else context.ssh_directory,
+            **execution,
+            actor="tool",
+        )
     )
     notes = [note] if note else []
     if execution_note:
@@ -566,7 +574,7 @@ async def _handle_create(
     secret = await _new_webhook_secret(cron_service, job, notes)
     if secret_name:
         notes.append(_sent_secret_note(secret_name, shown=secret is not None))
-    return _job_success(cron_service, job, notes, secret=secret)
+    return _job_success(cron_service, job, notes, secret=secret, uncertain=uncertain)
 
 
 async def _handle_update(
@@ -691,17 +699,19 @@ async def _handle_update(
             session_id=updates.get("session_id", current.session_id),
             working_project_id=updates.get("working_project_id", current.working_project_id),
         )
-    job = await cron_service.update_job(
-        job_id,
-        actor="tool",
-        allowed_ssh_directory=None if context.permissions.restricted else context.ssh_directory,
-        **updates,
+    job, uncertain = await cron_change_result(
+        cron_service.update_job(
+            job_id,
+            actor="tool",
+            allowed_ssh_directory=None if context.permissions.restricted else context.ssh_directory,
+            **updates,
+        )
     )
     # A job that just became a webhook job got its secret with this call.
     secret = None if was_webhook else await _new_webhook_secret(cron_service, job, notes)
     if secret_name:
         notes.append(_sent_secret_note(secret_name, shown=secret is not None))
-    return _job_success(cron_service, job, notes, secret=secret)
+    return _job_success(cron_service, job, notes, secret=secret, uncertain=uncertain)
 
 
 async def _new_webhook_secret(
@@ -875,13 +885,15 @@ async def _with_first_check(
         notes.append("The first check worked; each run gets the current output.")
     elif job.last_checked_at is not None:
         notes.append("The first check recorded the current output; runs start when it changes.")
-    return _job_success(cron_service, job, notes)
+    return _job_success(cron_service, job, notes, uncertain="durability_warning" in data)
 
 
 async def _handle_delete(cron_service: CronService, arguments: JsonObject) -> JsonObject:
     job = cron_service.get_job(arguments["id"])
-    await cron_service.delete_job(job.id, actor="tool")
-    return tool_success({"id": job.id, "name": job.name, "status": "deleted"})
+    _, uncertain = await cron_change_result(cron_service.delete_job(job.id, actor="tool"))
+    return tool_success(
+        {"id": job.id, "name": job.name, "status": "deleted", **cron_warning(uncertain)}
+    )
 
 
 def _server_time(cron_service: CronService, arguments: JsonObject) -> tuple[JsonObject, str | None]:

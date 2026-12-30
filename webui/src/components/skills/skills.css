@@ -235,6 +235,13 @@
 .skills-row-source {
   flex-shrink: 0;
 }
+.skills-row-path {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .skills-row-summary {
   min-width: 0;
   overflow: hidden;
@@ -639,13 +646,17 @@ button.skills-librarian__skill:focus-visible,
   .skills-page-scroll {
     padding-right: 0;
   }
-  /* Phone rows keep one line: the source label yields to who gets it. */
+  /* Keep Project paths visible so same-name switches stay distinguishable. */
   .skills-row,
   .skills-row-open {
     min-height: 44px;
   }
-  .skills-row-source,
+  .skills-row-source:not(.skills-row-path),
+  .skills-row-path + .skills-row-summary,
   .skills-row-summary::before {
     display: none;
+  }
+  .skills-row-path {
+    max-width: 100%;
   }
 }

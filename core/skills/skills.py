@@ -21,7 +21,13 @@ from typing import TYPE_CHECKING, Protocol
 from core.channels.himalaya import CONFIG_KEY
 from core.skills._availability import RequirementEvaluator
 from core.skills._metadata import SkillMetadata, _ParsedSkillFiles, _read_skill_metadata
-from core.skills._scanning import SKILL_FILENAME, RegistryScan, SkillDiagnostic, _skill_directories
+from core.skills._scanning import (
+    SKILL_FILENAME,
+    SKILL_ORIGIN_PROJECT_PREFIX,
+    RegistryScan,
+    SkillDiagnostic,
+    _skill_directories,
+)
 from core.skills._ssh_requirements import UNCHECKED, SshRequirements
 from core.skills.policy import SkillPackageRef
 from core.skills.requirements import (
@@ -49,7 +55,6 @@ SKILL_ORIGIN_AGENT = "agent"
 SKILL_ORIGIN_GLOBAL = "global"
 SKILL_ORIGIN_BUNDLED = "bundled"
 MAILBOX_SKILL = SkillPackageRef("bundled", "himalaya")
-SKILL_ORIGIN_PROJECT_PREFIX = "project:"
 
 # Windows environment variable names are case-insensitive (``os.environ`` reports
 # them upper-cased), so ``env: GitHub_Token`` must match ``GITHUB_TOKEN`` there.
@@ -266,6 +271,15 @@ class SkillScan:
             raise result
         return result
 
+    def project_packages(
+        self, root: Path
+    ) -> tuple[list[tuple[SkillMetadata, list[str]]], list[SkillDiagnostic]]:
+        """Read every package in one Project Source before resolving duplicate names."""
+        packages: list[tuple[SkillMetadata, list[str]]] = []
+        loaded = RegistryScan(self, None, _LOGGED_SKILL_WARNINGS, inventory=packages)
+        loaded.load_root(root, None, ("folder", None))
+        return packages, loaded.diagnostics
+
     def metadata(self, path: Path, resolved: Path) -> tuple[SkillMetadata | None, ValidationResult]:
         # A selected package stays a package for this scan. If its document
         # disappears before a shared layer loads it, never scan its children.
@@ -304,6 +318,7 @@ class SkillRegistry:
         always_allowed: Iterable[str] | None = None,
         excluded_skills: Mapping[str, SkillMetadata] | None = None,
         allowlist_exclusions: Iterable[str] | None = None,
+        project_names: Iterable[str] = (),
     ) -> None:
         self._skills = skills
         self._read_guards: dict[str, Callable[[], AbstractContextManager[None]]] = {}
@@ -321,6 +336,7 @@ class SkillRegistry:
         # exposes them while a shared registry (global/project) leaves it empty and
         # filters as before.
         self._always_allowed = frozenset(always_allowed or ())
+        self._project_names = frozenset(project_names)
         # An Identity Agent's ``excluded_skills``: names removed from what its
         # ``allowed_skills`` grants (including ``*``). They never remove an
         # ``always_allowed`` name, and an excluded Skill stays loaded, so a
@@ -344,6 +360,8 @@ class SkillRegistry:
         excluded_packages: Collection[tuple[Path, str]] | None = None,
         allowlist_exclusions: Iterable[str] | None = None,
         scan: SkillScan | None = None,
+        disabled_directories: Sequence[frozenset[str]] = (),
+        project_exclusions: Collection[str] = (),
     ) -> SkillRegistry:
         """Load all valid skills from immediate subdirectories of scan roots.
 
@@ -359,6 +377,9 @@ class SkillRegistry:
         ``package_sources`` parallels those roots with internal source/location
         pairs for recorded activations; the loaded package directory supplies
         the name. An unspecified source defaults to the resolved folder root.
+        ``disabled_directories`` parallels the roots with excluded child directory
+        names (or "." for the root itself), independent of a Skill's declared name.
+        ``project_exclusions`` skips declared names only in Project layers.
         ``excluded_packages`` (the packages the Skill Policy turns off) names
         packages by the Skill home directory that contains them and their
         Skill name. Such a package is skipped before it claims its name, so a
@@ -371,7 +392,12 @@ class SkillRegistry:
         """
         scan_roots = [skills_dir, *(extra_dirs or [])]
         origin_tags = list(origins) if origins is not None else []
-        loaded = RegistryScan(scan or SkillScan(), excluded_packages, _LOGGED_SKILL_WARNINGS)
+        loaded = RegistryScan(
+            scan or SkillScan(),
+            excluded_packages,
+            _LOGGED_SKILL_WARNINGS,
+            project_exclusions=project_exclusions,
+        )
         for index, scan_root in enumerate(scan_roots):
             origin = origin_tags[index] if index < len(origin_tags) else None
             source = (
@@ -379,7 +405,10 @@ class SkillRegistry:
                 if package_sources is not None and index < len(package_sources)
                 else None
             )
-            loaded.load_root(scan_root, origin, source)
+            disabled = (
+                disabled_directories[index] if index < len(disabled_directories) else frozenset()
+            )
+            loaded.load_root(scan_root, origin, source, disabled)
 
         return cls(
             loaded.skills,
@@ -388,6 +417,7 @@ class SkillRegistry:
             always_allowed=always_allowed,
             excluded_skills=loaded.skipped,
             allowlist_exclusions=allowlist_exclusions,
+            project_names=loaded.project_names,
         )
 
     @property
@@ -460,10 +490,31 @@ class SkillRegistry:
             == (other._environment_source or other)._environment
             and _same_packages(self._excluded_skills, other._excluded_skills)
             and self._always_allowed == other._always_allowed
+            and self._project_names == other._project_names
             and self._allowlist_exclusions == other._allowlist_exclusions
             and self._selection_ceiling == other._selection_ceiling
             and self._package_visibility == other._package_visibility
         )
+
+    @property
+    def project_names(self) -> frozenset[str]:
+        """Names this scan admitted from the Project, including private collisions."""
+        return self._project_names
+
+    def bind_agent_grants(
+        self, agent_id: str, project_grants: Iterable[str], removed_own_names: frozenset[str]
+    ) -> None:
+        """Grant only the private winners and Project names found by this scan."""
+        private = frozenset(
+            name
+            for name, skill in self._skills.items()
+            if (ref := skill.package_ref) is not None
+            and ref.source == "agent"
+            and ref.location == agent_id
+        )
+        self._always_allowed = (
+            private - removed_own_names - self._allowlist_exclusions
+        ) | frozenset(project_grants)
 
     @property
     def always_allowed(self) -> frozenset[str]:
@@ -706,6 +757,8 @@ def load_project_skill_registry(
     bundled_package_sources: Sequence[tuple[str, str | None]] | None = None,
     excluded_packages: Collection[tuple[Path, str]] | None = None,
     scan: SkillScan | None = None,
+    disabled_directories: Sequence[frozenset[str]] = (),
+    project_exclusions: Collection[str] = (),
 ) -> SkillRegistry:
     """Load ordered Project roots before the ordinary global pool."""
     roots = [*project_roots, *bundled_scan_roots]
@@ -724,6 +777,8 @@ def load_project_skill_registry(
             *(bundled_package_sources or [("folder", None)] * len(bundled_scan_roots)),
         ],
         excluded_packages=excluded_packages,
+        disabled_directories=disabled_directories,
+        project_exclusions=project_exclusions,
         scan=scan,
     )
 
@@ -779,10 +834,16 @@ def scan_project_skill_names(
     environment: Mapping[str, str] | None = None,
     *,
     scan: SkillScan | None = None,
+    disabled_directories: frozenset[str] = frozenset(),
 ) -> frozenset[str]:
-    return frozenset(
-        name for root in project_roots for name in scan_skill_names(root, environment, scan=scan)
+    registry = load_project_skill_registry(
+        project_roots,
+        [],
+        environment,
+        scan=scan,
+        disabled_directories=[disabled_directories] * len(project_roots),
     )
+    return frozenset(skill.name for skill in registry.list_all())
 
 
 def resolve_package_resource(root: Path, resource: str) -> Path:

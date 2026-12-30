@@ -433,7 +433,7 @@ def reset_removal(install: Installation) -> dict[str, Any]:
         exclusive(install.root, allow_removal=True),
     ):
         path = contained(install.root, "removal-pending.json")
-        if not path.exists():
+        if not exists_strict(path, follow_symlinks=False):
             return {"ok": True, "changed": False}
         record = read_json(path, limit=4096)
         created = record.get("process_created")

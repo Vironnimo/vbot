@@ -186,6 +186,8 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `Invalid server admission lock: ...` | The lock path must be a regular file so the server and the uninstall command can safely exclude each other during data removal. |
 | `vbot-docs` task row `Automations, schedules, events, program tasks, startup, Run results, unread alerts and delivery` | Makes the reference discoverable when the task is an external event rather than a timed schedule. |
 | `automation update --clear-repeat` help and `references/cron.md` `On update, ... removes the limit.` | Makes an unlimited schedule distinct from preserving the current count or requesting zero Runs. |
+| `The Automation list is incomplete. Check Automation storage on the server.` | Unreadable records can hide Automations, even on a page with no jobs. Repair belongs on the server serving the catalog. |
+| `Could not verify Automation <id>.` | Neither `show` nor a partial email or watch edit can conclude that a job omitted from an incomplete list is missing. |
 | `references/cron.md`: `For new Sessions of an Identity Agent, --working-project ...` through `Project ids come from vbot project list.` | Distinguishes a fixed Working Project or explicit Workspace from the one-time capture of the Agent default, and prevents conflicting Project selection for pinned Sessions or Project Agents. |
 | `references/cron.md`: `--model ... and --thinking-effort ... override only this automation's Runs ...` through `changing one leaves the other unchanged.` | Teaches Run scope, supported effort values, inheritance and per-field clearing without making an Agent alter the user's Session settings or resend unrelated overrides. |
 | Agent `--project-memory`: `Use shared Memory from enabled Projects; independent of workspace Memory` | The Agent switch controls a separate scope, so selecting it with personal Memory off must remain understandable. |
@@ -244,6 +246,10 @@ Bundled `vbot-docs` Skill (`resources/skills/vbot-docs/`), the Agents' guide to 
 | `Unloaded Skill packages (labels may be folder names):` / `Some Skill packages could not be loaded. Retry the read.` | Packages that failed during discovery appear separately, so the caller knows which documents may be missing. |
 | `Could not list the Skill Archive in ...` / `reason unknown` | A read failure must not be interpreted as an empty archive or a deletion. |
 | `The server returned no valid Skill inventory.` | An unreadable package row can hide a second match. Stop before changing the selected package or reporting that it is missing. |
+| `skill inventory` and ambiguous-name choices show `project:`, `package:` and the server's order (`active in project`, `first in order`, `next:`, `next in order`, `shadowed`, `package off`). | Same-named packages can share a Project and even a Source. The path tells the Agent which id to use and the order identifies the replacement. |
+| `name excluded in project` on package rows and switch results | An enabled package can still be excluded by name. A package switch alone cannot restore Project access. |
+| `references/skills.md` - `Another enabled package with the same name can take its place.` | A disabled package does not reserve its name. A replacement still depends on the eligible packages in that scope. |
+| `references/skills.md` - `In a Project, --disabled-project-skills excludes the listed names across all Sources, even after enable.` | An Agent must distinguish changing one package from changing which names the Project permits. |
 | `Could not confirm whether ... exists in ...` | The folder name in a diagnostic does not establish whether the requested Skill is present. |
 | `Could not read SKILL.md for ...` / `Some Skill files could not be read. Retry the read.` | An unreadable document cannot be used as empty source for an edit. Unaffected files remain available in a scope read. |
 | `undo with: vbot skill revert <revision>...` retains the original target and scope. | Revision numbers belong to one Skill home on one server. |
@@ -629,6 +635,8 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | Text | Reason |
 |---|---|
 | `Cannot confirm Extension ...` / `Extension discovery is incomplete.` | An unreadable directory can hide an installed Extension. A partial list cannot establish absence. |
+| `Extension name ... has leading or trailing whitespace.` | Quoting the original name distinguishes it from the valid Extension beside it when listing, reloading or changing settings. |
+| `Rename ... to use a unique name without surrounding whitespace, then reload Extensions.` | Identifies the file or folder to fix. Simply stripping whitespace can collide with a different Extension, and listing alone reuses the earlier scan. |
 | `Check access to the Extension directories on the server, then run vbot extensions reload on the same server.` | Listing alone reuses the earlier scan. A fresh scan needs a reload after access is restored. |
 | `The running server fills this reference...` / `This source copy has no instance-specific catalog.` | A source checkout is not evidence of the server's installed Extensions; explains why the fallback has no guide list. |
 | `Use vbot extensions list to inspect...` | Provides an actionable discovery route when reading an uncomposed source Skill. |
@@ -735,8 +743,12 @@ The source `references/extension-index.md` is replaced by the runtime's generate
 | `The vBot tray exited.` / `The vBot tray is already stopped.` / `The vBot tray is already running.` | Local tray commands must expose the observed state to people and scripts, including no-ops. |
 | `The exit request was sent, but the vBot tray did not exit within ... seconds.` | The same request serves standalone exit and uninstall; a timeout proves neither a stopped tray nor an attempted removal. |
 | `The vBot tray requires Windows.` / `Use vbot server status to inspect the installed server.` | A Linux operator gets a supported inspection path before opening a native tray. |
+| `The vBot tray may have accepted the server ...` / `Check vbot server status before retrying.` | An unreadable dispatch record or receipt cannot rule out an accepted restart. A second restart can interrupt work. |
 | `Run vbot update --no-restart to prepare the update` | Gives installations without a tray or running server a way to review verified bundled notices when the release asset is unavailable. |
 | `An update is being prepared.` / `An update checkpoint is being finalized.` | Names the work holding removal and tells the operator when to retry. |
+| First installation: `Choose a server data directory outside the installation payload` | The installer removes the temporary payload after setup, including any data stored inside. |
+| First installation: `The server data path is blocked by a file at ...` | Identifies the existing file preventing the server from using the proposed data directory, including when a parent is the obstacle. |
+| First installation: `Application bootstrap is missing` | An otherwise consistent package without a launcher cannot produce a runnable installation. |
 | `Invalid full uninstall receipt; data removal refused` | The receipt cannot establish whether this installation already removed its data. Repeating deletion could erase a newly created data directory. |
 | `Cannot identify the directory selected for data removal: ...` | The installer needs a stable directory identity to recognize the same tree after an interruption. |
 | `An interrupted data removal names a different directory.` | The current data path differs from the one the installation recorded for the unfinished operation. |
@@ -841,6 +853,7 @@ The recovery report preamble (`cli/recovery_report.py` `_preamble`), `doctor rep
 | `automation convert-to-reminder` names the created reminder and existing Automation. Its help identifies `can_convert_to_reminder`. | Converting binds the existing Automation to one Calendar reminder and requires a representable schedule. |
 | `For recurring jobs, reminder_fixed_timezone is the time zone the reminder keeps if the application time zone changes.` | Directs callers to the zone in `automation show` before they convert a wall-clock schedule that would otherwise follow a change of application zone. |
 | Missing Run page, Calendar occurrence list, Automation report, read count or conversion ids | A successful envelope alone cannot confirm the read or change it was meant to describe. |
+| Automation `durability_warning` shows `The change took effect, but a crash or power loss could undo it.` / `Do not repeat the change. Check server storage.` | Prevents a duplicate mutation while distinguishing an applied change from confirmed durable storage, including when a separate secret lookup fails. |
 | `The Automation was saved. Its secret could not be read.` followed by the target-preserving read command. | Repeating create or rotating after a failed secret read risks duplicating the job or invalidating a working credential. |
 | Missing secret or usable Automation id | A missing field cannot be used as a credential or as the target of another request. |
 | `Cannot read the Automation prompt from` names the file. `The program supplies the prompt for --task.` | The file must decode before a mutation. A program trigger supplies its own prompt on invocation. |

@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import inspect
 import json
+import stat
 import sys
 import threading
 import types
@@ -31,7 +32,8 @@ from core.extensions._declarations import (
     _diagnose_capability,
 )
 from core.extensions.contributions import EXTENSION_FEATURES
-from core.utils.file_status import is_dir_strict, is_file_strict
+from core.extensions.settings_schema import extension_name_error
+from core.utils.file_status import is_dir_strict, is_file_strict, is_link_status, stat_or_none
 from core.utils.ids import is_reserved_name
 from core.utils.logging import get_logger
 from core.utils.version import is_packaged_app
@@ -73,6 +75,16 @@ class _DiscoveredExtension:
     error: str | None = None
 
 
+def _entry_mode(path: Path) -> int | None:
+    """A missing entry is optional. A listed link with no usable target is unavailable."""
+    status = stat_or_none(path, follow_symlinks=False)
+    if status is None:
+        return None
+    if is_link_status(status):
+        status = path.stat()
+    return status.st_mode
+
+
 def _discover_extension_paths(extensions_dir: Path) -> dict[str, list[_DiscoveredExtension]] | None:
     """Group one root's entry points by identity; ``None`` when the root is unavailable.
 
@@ -89,11 +101,14 @@ def _discover_extension_paths(extensions_dir: Path) -> dict[str, list[_Discovere
 
     for entry in entries:
         try:
-            if is_file_strict(entry):
+            mode = _entry_mode(entry)
+            if mode is None:
+                continue
+            if stat.S_ISREG(mode):
                 if entry.suffix == ".py" and entry.stem != "__init__":
                     discovered.append(_DiscoveredExtension(entry.stem, entry, entry))
                 continue
-            if not is_dir_strict(entry):
+            if not stat.S_ISDIR(mode):
                 continue
         except OSError as exc:
             # The root listed this name, but its kind is unavailable. Reserve
@@ -106,22 +121,16 @@ def _discover_extension_paths(extensions_dir: Path) -> dict[str, list[_Discovere
                 _DiscoveredExtension(name, entry, entry, str(exc)) for name in sorted(names)
             )
             continue
-        for entry_path in (entry / "__init__.py", entry / "extension.py"):
+        for filename in ("__init__.py", "extension.py", _MANIFEST_FILENAME):
+            entry_path = entry / filename
             try:
-                found = is_file_strict(entry_path)
+                mode = _entry_mode(entry_path)
             except OSError as exc:
                 discovered.append(_DiscoveredExtension(entry.name, entry, entry_path, str(exc)))
                 break
-            if found:
+            if mode is not None and stat.S_ISREG(mode):
                 discovered.append(_DiscoveredExtension(entry.name, entry, entry_path))
                 break
-        else:
-            manifest_path = entry / _MANIFEST_FILENAME
-            try:
-                if is_file_strict(manifest_path):
-                    discovered.append(_DiscoveredExtension(entry.name, entry, manifest_path))
-            except OSError as exc:
-                discovered.append(_DiscoveredExtension(entry.name, entry, manifest_path, str(exc)))
 
     by_name: dict[str, list[_DiscoveredExtension]] = {}
     for candidate in sorted(discovered, key=lambda item: (item.name, str(item.entry_path))):
@@ -129,8 +138,16 @@ def _discover_extension_paths(extensions_dir: Path) -> dict[str, list[_Discovere
     return by_name
 
 
-def _name_conflict(copies: Sequence[_DiscoveredExtension]) -> str:
+def _discovery_name_error(copies: Sequence[_DiscoveredExtension]) -> str | None:
     name = copies[0].name
+    if error := extension_name_error(name):
+        roots = ", ".join(repr(copy.root_path.as_posix()) for copy in copies)
+        return (
+            f"{error} Rename {roots} to use a unique name without surrounding whitespace, "
+            "then reload Extensions."
+        )
+    if len(copies) == 1:
+        return None
     paths = ", ".join(str(copy.entry_path) for copy in copies)
     if any(copy.error is not None for copy in copies):
         return (
@@ -164,8 +181,7 @@ def _register_extension(
     discovered = copies[0]
     name = discovered.name
     disabled = name in disabled_names
-    if len(copies) > 1:
-        message = _name_conflict(copies)
+    if message := _discovery_name_error(copies):
         _LOGGER.warning("%s", message)
         return _failed_record(discovered, message, disabled=disabled)
 
@@ -551,13 +567,23 @@ def _run_coroutine_to_completion(
         raise error[0]
 
 
+def _read_manifest_text(path: Path) -> str | None:
+    mode = _entry_mode(path)
+    if mode is None:
+        return None
+    if not stat.S_ISREG(mode):
+        raise OSError("Expected a regular manifest file")
+    return path.read_text(encoding="utf-8")
+
+
 def _load_manifest(directory: Path) -> ExtensionManifest | None:
     """Parse an optional ``extension.json``; raise ``_ManifestError`` if malformed."""
     manifest_path = directory / _MANIFEST_FILENAME
     try:
-        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
+        text = _read_manifest_text(manifest_path)
+        if text is None:
+            return None
+        raw = json.loads(text)
     except UnicodeError as exc:
         raise _ManifestError(f"{_MANIFEST_FILENAME} is not valid UTF-8: {exc}") from exc
     except json.JSONDecodeError as exc:

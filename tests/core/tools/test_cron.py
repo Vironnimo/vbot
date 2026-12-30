@@ -34,6 +34,7 @@ from core.sessions import SessionAddress
 from core.tools import definition_change_announced
 from core.tools._cron_arguments import render_call
 from core.tools.cron import CRON_TOOL_NAME, CRON_TOOL_PARAMETERS
+from tests.core.automation.cron_test_support import fail_cron_sync
 from tests.core.tools.scheduling_tool_support import (
     WEBHOOK_BASE_URL,
     CronTool,
@@ -228,17 +229,28 @@ def test_one_time_schedule_refuses_another_repeat(
     tool.succeeded(corrected)
 
 
-def test_unreadable_catalog_is_not_an_empty_job_list(tmp_path: Path) -> None:
+@pytest.mark.parametrize("partial", [False, True])
+def test_unreadable_catalog_is_not_an_empty_job_list(tmp_path: Path, partial: bool) -> None:
     tool = cron_tool(tmp_path)
     catalog = tmp_path / "cron" / "jobs.json"
     catalog.parent.mkdir(exist_ok=True)
-    catalog.write_text("{", encoding="utf-8")
-    for arguments in ({"action": "list"}, {"action": "update", "id": "job", "name": "new"}):
+    contents = json.dumps({"format_version": 2, "jobs": [{"id": "job"}]}) if partial else "{"
+    catalog.write_text(contents, encoding="utf-8")
+    listed, text = tool.call({"action": "list"})
+    if partial:
+        assert listed["ok"] and listed["data"]["jobs"] == 0
+        assert listed["data"]["catalog_warning"] in text
+    else:
+        assert _error(listed)["code"] == "cron_service_error"
+    for arguments in (
+        {"action": "list", "id": "job"},
+        {"action": "update", "id": "job", "name": "new"},
+    ):
         result, _ = tool.call(arguments)
         error = _error(result)
         assert error["code"] == "cron_service_error"
         assert str(tmp_path) not in error["message"] and "storage" in error["message"]
-    assert catalog.read_text(encoding="utf-8") == "{"
+    assert catalog.read_text(encoding="utf-8") == contents
 
 
 def test_list_shows_every_job_as_a_readable_block(tmp_path: Path) -> None:
@@ -1354,7 +1366,11 @@ def test_a_webhook_job_shows_its_url_and_hands_out_its_secret_once(
     tool = cron_tool(tmp_path)
     timed_id = tool.add_job()
 
-    envelope, created = tool.call({"action": "create", "prompt": PROMPT, "schedule": "webhook"})
+    with monkeypatch.context() as patch:
+        fail_cron_sync(patch, tmp_path)
+        envelope, created = tool.call({"action": "create", "prompt": PROMPT, "schedule": "webhook"})
+    assert envelope["ok"] and envelope["data"]["durability_warning"] in created
+    assert "private-path" not in created
     job_id = envelope["data"]["id"]
     secret = asyncio.run(tool.service.webhook_secret(job_id))
     renamed = tool.succeeded({"action": "update", "id": job_id, "name": "GitHub events"})
@@ -1374,7 +1390,7 @@ def test_a_webhook_job_shows_its_url_and_hands_out_its_secret_once(
     assert f'"Authorization: Bearer {secret}"' in created
     assert "X-Hub-Signature-256" in created
     # The secret comes with the call that made the webhook, never again.
-    assert secret not in renamed
+    assert secret not in renamed and secret not in envelope["data"]["durability_warning"]
     assert f"secret: {switched_secret}" in switched
     assert received == "accepted"
     assert url in listed

@@ -364,7 +364,7 @@ async def _establish_stream(
 ) -> Any:
     response = await connect_streaming_with_retry(client, "/v1/chat", body, **kwargs)
     try:
-        return json.loads(await response.aread())
+        return json.loads("\n".join([line async for line in iter_stream_lines(response)]))
     finally:
         await response.aclose()
 
@@ -431,6 +431,51 @@ async def test_establishment_retries_with_headers_rebuilt_for_every_attempt(
     assert [request.url.path for request in sent] == ["/v1/chat", "/v1/chat"]
     assert all(request.content == _BODY for request in sent)
     assert all(request.headers["Content-Type"] == "application/json" for request in sent)
+
+
+@_ESTABLISHERS
+@pytest.mark.parametrize("status", [206, 307])
+@pytest.mark.asyncio
+async def test_an_unsolicited_range_or_redirect_is_never_a_model_reply(
+    establish: _Establish, status: int
+) -> None:
+    sent: list[str] = []
+    response = httpx.Response(
+        status, headers={"Location": "/other"}, stream=httpx.ByteStream(b'{"ok": true}')
+    )
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.path)
+        return response if len(sent) == 1 else httpx.Response(200, json={"ok": True})
+
+    async with _mock_client(handle) as client:
+        client.follow_redirects = True
+        with pytest.raises(ProviderError) as caught:
+            await establish(
+                client, build_headers=_no_headers, handle_error_status=_never_expected_error_status
+            )
+    assert not caught.value.retryable and caught.value.status_code == status
+    assert sent == ["/v1/chat"]
+    assert response.is_closed
+
+
+@_ESTABLISHERS
+@pytest.mark.parametrize("status", [200, 500])
+@pytest.mark.asyncio
+async def test_broken_response_compression_is_a_fatal_provider_error(
+    establish: _Establish, status: int
+) -> None:
+    response = httpx.Response(
+        status, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"invalid gzip")
+    )
+    async with _mock_client(lambda _request: response) as client:
+        with pytest.raises(ProviderError) as caught:
+            await establish(
+                client, build_headers=_no_headers, handle_error_status=_never_expected_error_status
+            )
+    assert not caught.value.retryable
+    assert isinstance(caught.value.__cause__, httpx.DecodingError)
+    assert response.is_closed
 
 
 @_ESTABLISHERS

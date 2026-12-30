@@ -36,6 +36,7 @@ from core.utils.timestamps import utc_now_timestamp
 from .engine_test_support import (
     SESSION_ID,
     FakeTransport,
+    MemoryChannelAccessRegistry,
     channel_state,
     connect,
     drain,
@@ -500,16 +501,20 @@ async def test_a_run_still_running_when_its_engine_ended_is_relayed_by_the_next(
     await engine.stop()
 
 
-@pytest.mark.parametrize("restoration", ["restored", "missing", "failed", "older_record"])
+@pytest.mark.parametrize(
+    "restoration", ["restored", "missing", "failed", "older_record", "replaced_bot"]
+)
 async def test_work_an_ended_engine_never_answered_gets_notices_and_usable_tap_retries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restoration: str
 ) -> None:
     storage = channel_state(tmp_path)
     runs = _Runs()
+    bot_id = 999
     adapter, sessions, _trigger, bot = make_adapter(
         tmp_path,
         monkeypatch,
         allowed_chat_ids=[-100],
+        bot_id=bot_id,
         response_mode="all",
         admin_user_ids=["50"],
         trigger_run=runs.trigger,
@@ -533,6 +538,7 @@ async def test_work_an_ended_engine_never_answered_gets_notices_and_usable_tap_r
                 origin_session_id=binding_id,
                 original_button_data=("run:done",),
                 created_at=utc_now_timestamp(),
+                bot_id=bot_id if binding_id == "binding" else None,
             ),
         )
         data = bound_run_callback_data(binding_id, 0)
@@ -546,7 +552,9 @@ async def test_work_an_ended_engine_never_answered_gets_notices_and_usable_tap_r
             data=data,
             buttons=((InteractionButton(label="Done", data=data),),),
         )
-        tap_conversation = replace(conversation, message_id=message_id, thread_id=thread_id)
+        tap_conversation = replace(
+            conversation, message_id=message_id, thread_id=thread_id, telegram_bot_id=bot_id
+        )
         taps.append((tap_conversation, tap))
         update = make_callback_update(
             chat_id=-100,
@@ -577,18 +585,41 @@ async def test_work_an_ended_engine_never_answered_gets_notices_and_usable_tap_r
             return restore(channel_id, binding_id)
 
         monkeypatch.setattr(storage, "restore_run_button_binding", fail_restore)
-    elif restoration == "older_record":
+    elif restoration in ("older_record", "replaced_bot"):
+        # One tap has its bot only in the binding, the other only in the admission.
         for pending in storage.take_pending_replies("tg-assistant", "inspector")[0]:
             if pending.binding_id == "binding":
-                storage.owe_reply("tg-assistant", replace(pending, retry_keyboard=None))
+                if restoration == "older_record":
+                    pending = replace(pending, retry_keyboard=None)
+                storage.owe_reply("tg-assistant", replace(pending, recovery_bot_id=None))
 
     resumed_runs = _Runs()
-    _next, _sessions, transport = await _next_engine(
+    _next = make_channel_engine(
         tmp_path,
+        engine.config,
+        make_trigger_service(resumed_runs.trigger),
+        sessions,
         run_button_binding_registry=storage,
-        admin_user_ids=["50"],
-        trigger_run=resumed_runs.trigger,
+        access_registry=MemoryChannelAccessRegistry(["50"]),
     )
+    transport = FakeTransport()
+    monkeypatch.setattr(
+        transport, "bot_id", 1000 if restoration == "replaced_bot" else bot_id, raising=False
+    )
+    connect(_next, transport)
+    _next.start()
+    await settle_replies(_next)
+    ordinary = [
+        ("-100", content_module._INTERRUPTED_REPLY),
+        ("-100", replies_module._UNANSWERED_MESSAGE_REPLY),
+    ]
+    if restoration == "replaced_bot":
+        assert sorted(transport.sent) == sorted(ordinary)
+        assert storage.take_pending_replies("tg-assistant", "later") == ([], 0)
+        for tap_conversation, tap in taps:
+            assert await _next.trigger_interaction_reply(tap_conversation, tap) == "already_handled"
+        await _next.stop()
+        return
 
     retry_available = restoration == "restored"
     tap_notice = (
@@ -598,8 +629,7 @@ async def test_work_an_ended_engine_never_answered_gets_notices_and_usable_tap_r
     )
     assert sorted(transport.sent) == sorted(
         [
-            ("-100", content_module._INTERRUPTED_REPLY),
-            ("-100", replies_module._UNANSWERED_MESSAGE_REPLY),
+            *ordinary,
             ("-100", tap_notice),
             ("-100", replies_module._UNANSWERED_TAP_ONLY_REPLY),
         ]

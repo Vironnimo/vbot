@@ -113,6 +113,42 @@ def test_a_backup_holds_the_configuration_files_and_nothing_else(data_dir: Path)
     assert summary["latest"]["backup_id"] == backup_id
 
 
+@pytest.mark.durable
+def test_publication_and_restore_wait_for_durable_backup_paths(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = config_backup_root(data_dir)
+    settings = _write(data_dir, "settings.json", _settings("UTC"))
+    original = _backup(data_dir)
+    _write(data_dir, "settings.json", _settings("Europe/Berlin"))
+    bucket = root / "objects" / hashlib.sha256(settings.read_bytes()).hexdigest()[:2]
+    synced: list[Path] = []
+
+    def fail_sync(directory: Path) -> None:
+        synced.append(directory)
+        if directory == data_dir:
+            raise OSError("injected directory sync failure")
+
+    with monkeypatch.context() as failed:
+        failed.setattr(config_backups_module, "fsync_dir", fail_sync)
+        with pytest.raises(OSError):
+            capture_config_backup(data_dir, reason="interrupted")
+        assert bucket in synced and bucket.parent in synced and root in synced
+        assert [item.backup_id for item in list_config_backups(data_dir)] == [original]
+
+    # The retry finds the intact object. A restore reusing this backup as
+    # its undo point must still establish durability before any replacement.
+    monkeypatch.setattr(config_backups_module, "fsync_dir", synced.append)
+    synced.clear()
+    _backup(data_dir)
+    assert bucket in synced and data_dir in synced
+    monkeypatch.setattr(config_backups_module, "fsync_dir", fail_sync)
+    with pytest.raises(OSError):
+        restore_config_backup(data_dir, original)
+    assert read_maintenance(data_dir) is None
+    assert _read(data_dir, "settings.json") == _settings("Europe/Berlin")
+
+
 def test_only_a_changed_configuration_is_backed_up_and_unchanged_contents_are_shared(
     data_dir: Path,
 ) -> None:
@@ -810,6 +846,14 @@ def test_restore_holds_the_operation_lock_until_every_file_and_the_guard_are_set
 def test_purging_retired_files_rewrites_the_backups_and_deletes_their_contents(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The first capture can stop after storing bytes but before creating
+    # the manifest directory. Cleanup must also find those orphaned copies.
+    content = "KEY=plaintext\n"
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    _write(config_backup_root(data_dir), f"objects/{digest[:2]}/{digest}", content)
+    assert purge_config_backup_files(data_dir, (".env",)).complete
+    assert not _objects(data_dir)
+
     # Backups an older vBot took, when plaintext credentials were configuration files.
     with monkeypatch.context() as older:
         older.setattr(
@@ -867,9 +911,10 @@ def test_backup_object_collection_never_follows_directory_links(
     operator_file = bucket / "operator-file.txt"
     operator_file.write_text("must survive", encoding="utf-8")
     link_directory(link, target)
-    (root / "backups").mkdir(parents=True, exist_ok=True)
-
-    assert not purge_config_backup_files(data_dir, (".env", "oauth/*.json")).complete
+    for with_manifests in (False, True):
+        if with_manifests:
+            (root / "backups").mkdir(parents=True, exist_ok=True)
+        assert not purge_config_backup_files(data_dir, (".env", "oauth/*.json")).complete
 
     assert operator_file.read_text(encoding="utf-8") == "must survive"
 

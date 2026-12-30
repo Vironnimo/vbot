@@ -66,6 +66,14 @@ def test_network_error_is_retryable_without_becoming_a_provider_error() -> None:
             id="rate-limit-with-retry-after",
         ),
         pytest.param(
+            {"message": "busy", "code": 429, "availability": {"retry_after": 10**400}},
+            False,
+            ProviderRateLimitError,
+            True,
+            None,
+            id="unrepresentable-router-delay",
+        ),
+        pytest.param(
             {"message": "deadline", "error_type": "timeout"},
             False,
             ProviderTimeoutError,
@@ -320,6 +328,27 @@ def _epoch(delta: timedelta) -> int:
             30,
             "in 30 seconds",
             id="unrepresentable-reset-uses-duration",
+        ),
+        pytest.param(
+            {"type": "usage_limit_reached", "resets_in_seconds": 10**40},
+            20.0,
+            ProviderRateLimitError,
+            20.0,
+            "in 20 seconds",
+            id="unrepresentable-duration-uses-reported-wait",
+        ),
+        pytest.param(
+            {
+                "type": "usage_limit_reached",
+                "resets_in_seconds": (
+                    datetime(9999, 12, 31, 23, tzinfo=UTC) - _NOW
+                ).total_seconds(),
+            },
+            None,
+            ProviderUsageLimitError,
+            None,
+            "9999-12-31 23:00 UTC",
+            id="local-time-outside-datetime-range",
         ),
     ],
 )

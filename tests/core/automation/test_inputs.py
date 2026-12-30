@@ -12,8 +12,13 @@ from typing import Any, override
 import pytest
 
 from core.automation import TriggerService
-from core.automation.cron import CronDelivery, CronService
-from core.automation.inputs import DirectInputNotFoundError, credential_key
+from core.automation._cron_progress import Checkpoint
+from core.automation.cron import CronDelivery, CronDurabilityError, CronService, CronStorageError
+from core.automation.inputs import (
+    DirectInputNotFoundError,
+    DirectInputUnavailableError,
+    credential_key,
+)
 from core.computers.ssh import SshDirectory
 from core.projects import AgentOverrides
 from core.projects.projects import SshProjectAccessError
@@ -22,7 +27,7 @@ from core.secrets import SecretStoreError
 from core.sessions import ChatSession, SessionAddress
 from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
 from core.utils.ssh_authority import ssh_work_authority, ssh_work_scope
-from tests.core.automation.cron_test_support import FakeChats, secret_store
+from tests.core.automation.cron_test_support import FakeChats, fail_cron_sync, secret_store
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
@@ -566,6 +571,71 @@ async def test_task_secret_rotation_pause_and_revocation(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("published", [False, True])
+async def test_task_claim_and_budget_follow_the_published_catalog(tmp_path, monkeypatch, published):
+    def interrupt(patch):
+        if published:
+            fail_cron_sync(patch, tmp_path)
+        else:
+
+            def unavailable(_jobs):
+                raise CronStorageError("unavailable")
+
+            patch.setattr(service, "_write_jobs", unavailable)
+
+    adapter = HeldAdapter()
+    async with harness(tmp_path, adapter) as (runtime, service, store, loop):
+        job = await service.create_job(
+            name="Tasks",
+            agent_id="coder",
+            schedule_type="task",
+            session_rule="same",
+            remaining_runs=2,
+            working_project_id=None,
+        )
+        tasks = service.tasks
+        with monkeypatch.context() as interrupted:
+            interrupt(interrupted)
+            with pytest.raises(DirectInputUnavailableError):
+                await tasks.submit(job.id, {"prompt": "First"}, request_id="one")
+        pending = service.get_job(job.id)
+        assert (pending.pending_task_id is not None) is published and pending.remaining_runs == 2
+        assert pending == make_service(tmp_path, runtime, loop, store).get_job(job.id)
+        with pytest.raises(DirectInputNotFoundError):
+            await tasks.result(job.id, "one")
+
+        # A missing receipt allows the next submission. Interrupt the next
+        # catalog write only after Chat has accepted that request.
+        submit = tasks.chat.submit_accessor_input
+        with monkeypatch.context() as interrupted:
+
+            async def accept_then_interrupt(*args, **kwargs):
+                result = await submit(*args, **kwargs)
+                interrupt(interrupted)
+                return result
+
+            interrupted.setattr(tasks.chat, "submit_accessor_input", accept_then_interrupt)
+            with pytest.raises(CronDurabilityError) as accepted:
+                await tasks.submit(job.id, {"prompt": "First"}, request_id="one")
+            if not published:
+                with pytest.raises(CronDurabilityError) as repeated:
+                    await tasks.submit(job.id, {"prompt": "First"}, request_id="one")
+                assert repeated.value.result["session_id"] == accepted.value.result["session_id"]
+                with pytest.raises(DirectInputUnavailableError):
+                    await tasks.submit(job.id, {"prompt": "Second"}, request_id="two")
+        if not published:
+            await tasks.submit(job.id, {"prompt": "First"}, request_id="one")
+        adapter.release.set()
+        settled = service.get_job(job.id)
+        assert settled.pending_task_id is None and settled.remaining_runs == 1
+        assert settled.same_session_id == accepted.value.result["session_id"]
+        assert (await tasks.wait(job.id, "one", 2))["status"] == "completed"
+        await service.update_job(job.id, name="Updated")
+        assert make_service(tmp_path, runtime, loop, store).get_job(job.id).remaining_runs == 1
+        assert len(adapter.requests) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("rule", ["same", "pinned"])
 async def test_task_retry_recovers_its_session_and_budget_from_the_accepted_receipt(
     tmp_path, monkeypatch, rule
@@ -740,7 +810,7 @@ async def test_finite_tasks_wait_for_every_accepted_run_before_finishing(
         with monkeypatch.context() as crash:
 
             async def skip_last_checkpoint(*_args, **_kwargs):
-                return False
+                return Checkpoint.FAILED
 
             crash.setattr(service._execution, "_save_jobs_after_fire", skip_last_checkpoint)
             second_gate.set()

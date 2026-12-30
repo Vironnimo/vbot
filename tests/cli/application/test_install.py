@@ -25,6 +25,8 @@ def _payload(root: Path, shape: str = "server") -> Path:
         "runtime/vBot.exe": b"bootstrap",
         "runtime/vBot.GUI.exe": b"gui-bootstrap",
     }
+    if os.name != "nt":
+        files["runtime/vbot"] = b"bootstrap"
     if shape != "desktop-client":
         files["app/server/main.py"] = b"server"
         files["app/webui/dist/index.html"] = b"webui"
@@ -289,7 +291,10 @@ def test_native_install_can_resume_after_activation_until_integration_finishes(
     (root / "logs" / "integration.log").write_bytes(b"log")
 
     assert install.main([*args, "--defer-completion"]) == 0
+    launcher = root / ("vBot.exe" if os.name == "nt" else "vbot")
+    launcher.unlink()
     assert install.main([*args, "--finish"]) == 0
+    assert launcher.read_bytes() == b"bootstrap"
     assert (root / "unins000.dat").read_bytes() == b"registration"
     assert (root / "logs" / "integration.log").read_bytes() == b"log"
     assert not (root / _install_recovery.PENDING_NAME).exists()
@@ -297,24 +302,47 @@ def test_native_install_can_resume_after_activation_until_integration_finishes(
         install.main([*args, "--defer-completion"])
 
 
-@pytest.mark.parametrize("relationship", ["same", "child", "parent", "normalized-child"])
-def test_install_rejects_overlapping_data_before_mutations(
+def test_first_install_requires_the_platform_launcher_before_publication(tmp_path: Path) -> None:
+    root = tmp_path / "application"
+    payload = _payload(tmp_path, "desktop-client")
+    launcher = "runtime/vBot.exe" if os.name == "nt" else "runtime/vbot"
+    (payload / launcher).unlink()
+    manifest_path = payload / "release.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del manifest["files"][launcher]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ApplicationError):
+        install_payload(root, payload, shape="desktop-client")
+    assert not root.exists()
+
+
+@pytest.mark.parametrize(
+    "relationship", ["same", "child", "parent", "normalized-child", "payload", "file", "below-file"]
+)
+def test_install_rejects_unusable_data_paths_before_mutations(
     tmp_path: Path, relationship: str
 ) -> None:
     root = tmp_path / "application"
+    payload = _payload(tmp_path)
+    obstacle = tmp_path / "file"
+    obstacle.write_bytes(b"keep")
     data = {
         "same": root,
         "child": root / "data",
         "parent": tmp_path,
         "normalized-child": tmp_path / "outside" / ".." / "application" / "data",
+        "payload": payload / "data",
+        "file": obstacle,
+        "below-file": obstacle / "nested" / "data",
     }[relationship]
-    payload = _payload(tmp_path)
 
     with pytest.raises(ApplicationError):
         install_payload(root, payload, shape="server", data_dir=data)
 
     assert not root.exists()
     assert not (tmp_path / "outside").exists()
+    assert not (payload / "data").exists()
+    assert obstacle.read_bytes() == b"keep"
 
 
 @pytest.mark.parametrize(

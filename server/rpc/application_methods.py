@@ -6,17 +6,21 @@ import json
 from pathlib import Path
 from typing import Any
 
+from core.automation.cron import CronService, cron_change_result
 from core.sessions import SessionAddress
 from core.tools.update_handoff import (
     CONTINUATION_DIRECTORY,
     UPDATE_CONTINUATION_PROMPT,
+    UpdateHandoffTicket,
     UpdateHandoffUnavailableError,
     read_update_handoff_ticket,
 )
-from core.utils.atomic import atomic_write_text
+from core.utils.atomic import AtomicWriteSyncError, atomic_write_text, sync_directory
 from core.utils.logging import get_logger
 from core.utils.server_control import is_authorized_control_token
+from core.utils.workers import BoundedWorkerPool, settle_before_cancelling
 from server.rpc.agent_refs import _agent_reference_lock
+from server.rpc.automation_methods import _cron_warning
 from server.rpc.dispatcher import RpcMethodHandler
 from server.rpc.errors import RPC_ERROR_DOMAIN, RPC_ERROR_INVALID_REQUEST, RpcError
 from server.rpc.validation import _reject_unsupported, _required_string, rpc_request_fields
@@ -24,6 +28,7 @@ from server.update_availability import UpdateAvailabilityWatch, bundled_changelo
 
 JsonObject = dict[str, Any]
 _LOGGER = get_logger("server.rpc.application")
+_HANDOFF_WORKERS = BoundedWorkerPool(name="update-handoff", max_workers=1)
 _OPERATION_ID_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
 
 
@@ -42,9 +47,11 @@ def _operation_id(params: JsonObject) -> str:
     return operation_id
 
 
-async def _verified_ticket(state: Any, ticket_id: str):
+async def _verified_ticket(state: Any, ticket_id: str) -> UpdateHandoffTicket:
     try:
-        ticket = read_update_handoff_ticket(state.runtime.storage.data_dir, ticket_id)
+        ticket = await _HANDOFF_WORKERS.run(
+            read_update_handoff_ticket, state.runtime.storage.data_dir, ticket_id
+        )
     except ValueError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     if not ticket.acknowledged:
@@ -66,7 +73,7 @@ async def _verified_ticket(state: Any, ticket_id: str):
             RPC_ERROR_INVALID_REQUEST,
             "update handoff does not match a durable Tool call in its Session",
         )
-    return ticket, address
+    return ticket
 
 
 async def _update_handoff_mint(state: Any, params: JsonObject) -> JsonObject:
@@ -83,14 +90,6 @@ async def _update_handoff_mint(state: Any, params: JsonObject) -> JsonObject:
         _LOGGER.warning("Update handoff ticket could not be saved (%s)", type(exc).__name__)
         raise RpcError(RPC_ERROR_DOMAIN, "update handoff ticket could not be saved") from exc
     return {"handoff_ticket": str(ticket.path)}
-
-
-def _continuation_receipt_path(state: Any, operation_id: str) -> Path:
-    return (
-        Path(state.runtime.storage.data_dir).resolve()
-        / CONTINUATION_DIRECTORY
-        / f"{operation_id}.json"
-    )
 
 
 def _read_receipt(path: Path, ticket_id: str) -> JsonObject | None:
@@ -110,6 +109,23 @@ def _read_receipt(path: Path, ticket_id: str) -> JsonObject | None:
     return payload
 
 
+def _write_receipt(path: Path, payload: JsonObject) -> bool:
+    """Publish the receipt and report whether its directory flush was confirmed."""
+    text = json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
+    try:
+        atomic_write_text(path, text, mode=0o600)
+    except AtomicWriteSyncError:
+        try:
+            sync_directory(path.parent)
+        except OSError as error:
+            _LOGGER.warning(
+                "Update continuation receipt published with unconfirmed durability (cause=%s)",
+                type(error).__name__,
+            )
+            return False
+    return True
+
+
 async def _update_continuation(state: Any, params: JsonObject) -> JsonObject:
     operation_id = _authorize(
         state,
@@ -121,9 +137,9 @@ async def _update_continuation(state: Any, params: JsonObject) -> JsonObject:
     # The job selects the ticket's Session: verify it exists and create the job
     # without a Session or Agent removal in between.
     async with _agent_reference_lock(state):
-        ticket, _address = await _verified_ticket(state, ticket_id)
-        receipt_path = _continuation_receipt_path(state, operation_id)
-        receipt = _read_receipt(receipt_path, ticket_id)
+        ticket = await _verified_ticket(state, ticket_id)
+        receipt_path = Path(ticket.data_dir) / CONTINUATION_DIRECTORY / f"{operation_id}.json"
+        receipt = await _HANDOFF_WORKERS.run(_read_receipt, receipt_path, ticket_id)
         if receipt is not None:
             return {
                 "operation_id": operation_id,
@@ -131,24 +147,32 @@ async def _update_continuation(state: Any, params: JsonObject) -> JsonObject:
                 "created": False,
             }
 
-        name = f"Update continuation {operation_id}"
-        service = state.runtime.cron_service
-        matching = [
-            job
-            for job in service.reference_jobs()
-            if job.system_owned
-            and job.name == name
-            and job.agent_id == ticket.agent_id
-            and job.project_id == ticket.project_id
-            and job.session_id == ticket.session_id
-            and job.schedule_type == "startup"
-            and job.startup_mode == "once"
-        ]
-        created = False
-        if matching:
-            job = matching[0]
-        else:
-            job = await service.create_job(
+        return await settle_before_cancelling(
+            _arm_continuation(state.runtime.cron_service, ticket, operation_id, receipt_path)
+        )
+
+
+async def _arm_continuation(
+    service: CronService, ticket: UpdateHandoffTicket, operation_id: str, receipt_path: Path
+) -> JsonObject:
+    name = f"Update continuation {operation_id}"
+    matching = [
+        job
+        for job in service.reference_jobs()
+        if job.system_owned
+        and job.name == name
+        and job.agent_id == ticket.agent_id
+        and job.project_id == ticket.project_id
+        and job.session_id == ticket.session_id
+        and job.schedule_type == "startup"
+        and job.startup_mode == "once"
+    ]
+    uncertain = False
+    if matching:
+        job = matching[0]
+    else:
+        job, uncertain = await cron_change_result(
+            service.create_job(
                 agent_id=ticket.agent_id,
                 project_id=ticket.project_id,
                 session_id=ticket.session_id,
@@ -160,24 +184,28 @@ async def _update_continuation(state: Any, params: JsonObject) -> JsonObject:
                 allowed_ssh_directory="operator",
                 actor="application",
             )
-            created = True
-    atomic_write_text(
-        receipt_path,
-        json.dumps(
+        )
+    try:
+        durable = await _HANDOFF_WORKERS.run(
+            _write_receipt,
+            receipt_path,
             {
                 "schema": 1,
                 "operation_id": operation_id,
-                "ticket_id": ticket_id,
+                "ticket_id": ticket.ticket_id,
                 "bootstrap_job_id": job.id,
             },
-            sort_keys=True,
-            separators=(",", ":"),
         )
-        + "\n",
-        mode=0o600,
-    )
-    service.startup.follow_system_job(job.id)
-    return {"operation_id": operation_id, "bootstrap_job_id": job.id, "created": created}
+    finally:
+        # The job exists even if receipt publication fails. The worker can
+        # finish with an error without restarting this server.
+        service.startup.follow_system_job(job.id)
+    return {
+        "operation_id": operation_id,
+        "bootstrap_job_id": job.id,
+        "created": not matching,
+        **_cron_warning(uncertain or not durable),
+    }
 
 
 async def _update_status(state: Any, params: JsonObject) -> JsonObject:

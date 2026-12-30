@@ -163,7 +163,7 @@ class StartupTriggers:
         return frozenset(addresses)
 
     async def _save(self) -> None:
-        await self._owner._save_jobs_async()
+        await self._owner._save_checkpoint()
         self._owner._notify_changed()
 
     async def _prompt(self, job: CronJob) -> str:

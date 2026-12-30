@@ -141,6 +141,7 @@ _PROJECT_CONFIG_FIELDS = frozenset(
         "overrides",
         "project_id",
         "skills_project_disabled",
+        "disabled_skill_packages",
         "sources",
         "model_mappings",
         "memory_enabled",
@@ -212,6 +213,17 @@ def project_config_fields(data: JsonObject) -> JsonObject:
     return cast("JsonObject", strip_unknown_fields(data, project_shape()))
 
 
+def valid_skill_package_selector(source: object, directory: object) -> bool:
+    return (
+        isinstance(source, str)
+        and bool(source)
+        and isinstance(directory, str)
+        and directory not in ("", "..")
+        and "/" not in directory
+        and "\0" not in directory
+    )
+
+
 def validate_project_data(data: Any) -> list[JsonDiagnostic]:
     """Validate a decoded raw ``project.json`` document."""
     diagnostics: list[JsonDiagnostic] = []
@@ -280,6 +292,21 @@ def validate_project_data(data: Any) -> list[JsonDiagnostic]:
     validate_optional_string_list(
         diagnostics, "$.skills_project_disabled", data.get("skills_project_disabled")
     )
+    packages = data.get("disabled_skill_packages", [])
+    if not isinstance(packages, list):
+        add_error(diagnostics, "$.disabled_skill_packages", "must be a list of package selectors")
+    else:
+        for index, pair in enumerate(packages):
+            if (
+                not isinstance(pair, list)
+                or len(pair) != 2
+                or not valid_skill_package_selector(*pair)
+            ):
+                add_error(
+                    diagnostics,
+                    f"$.disabled_skill_packages[{index}]",
+                    "must be a pair of Source id and package directory",
+                )
     validate_override_schema(diagnostics, "$.overrides", data.get("overrides"))
     validate_string(diagnostics, "$.created_at", data.get("created_at"), required=False)
     validate_string(diagnostics, "$.updated_at", data.get("updated_at"), required=False)
@@ -340,6 +367,9 @@ class Project:
     # surface. An empty override object is an entry holding only fields this vBot does
     # not model: it overrides nothing, and the writer keeps those fields on disk.
     overrides: dict[str, dict[str, Any]]
+    # Package switches survive Source reordering and repository moves. "." selects
+    # a package rooted directly in the Source. These are keys, never paths to open.
+    disabled_skill_packages: frozenset[tuple[str, str]] = frozenset()
     memory_enabled: bool = True
     ssh_directory: SshDirectory | None = None
     source_cache: SshProjectSources | None = field(default=None, repr=False, compare=False)
@@ -385,10 +415,14 @@ class Project:
         )
 
     @property
-    def skill_roots(self) -> list[Path]:
-        from core.projects.sources.catalog import skill_roots
+    def skill_sources(self) -> list[tuple[str, Path]]:
+        from core.projects.sources.catalog import skill_source_roots
 
-        return skill_roots(self.repository_root(), self.sources)
+        return skill_source_roots(self.repository_root(), self.sources)
+
+    @property
+    def skill_roots(self) -> list[Path]:
+        return [root for _, root in self.skill_sources]
 
     @property
     def instruction_files(self) -> list[str]:
@@ -414,7 +448,7 @@ class Project:
         ``default_top_p`` is written only when set, so a Project without one keeps
         the document earlier vBot versions read without a field warning.
         """
-        data = {
+        data: dict[str, Any] = {
             "project_id": self.project_id,
             "display_name": self.display_name,
             "cwd": self.cwd,
@@ -438,6 +472,10 @@ class Project:
             data["default_top_p"] = self.default_top_p
         if self.context_commands:
             data["context_commands"] = list(self.context_commands)
+        if self.disabled_skill_packages:
+            data["disabled_skill_packages"] = [
+                list(pair) for pair in sorted(self.disabled_skill_packages)
+            ]
         # The switches are written only when off, like ``default_top_p`` above.
         for switch, enabled in (
             ("auto_instructions", self.auto_instructions),
@@ -469,6 +507,7 @@ def build_project(
     memory_enabled: bool = True,
     context_commands: list[str] | None = None,
     skills_project_disabled: list[str] | None = None,
+    disabled_skill_packages: frozenset[tuple[str, str]] = frozenset(),
     overrides: dict[str, dict[str, Any]] | None = None,
     created_at: str | None = None,
     updated_at: str | None = None,
@@ -518,6 +557,8 @@ def build_project(
     validated_skills_disabled = _validate_string_list(
         "skills_project_disabled", skills_project_disabled
     )
+    if not all(valid_skill_package_selector(*pair) for pair in disabled_skill_packages):
+        raise ProjectError("Invalid disabled Project Skill package")
     validated_overrides = normalize_overrides(overrides)
     now = utc_now_timestamp()
     return Project(
@@ -539,6 +580,7 @@ def build_project(
         memory_enabled=_validate_switch("memory_enabled", memory_enabled),
         context_commands=validated_context_commands,
         skills_project_disabled=validated_skills_disabled,
+        disabled_skill_packages=disabled_skill_packages,
         overrides=validated_overrides,
         created_at=created_at or now,
         updated_at=updated_at or now,
@@ -576,6 +618,9 @@ def project_from_dict(data: dict[str, Any]) -> Project:
         memory_enabled=data.get("memory_enabled", True),
         context_commands=normalize_context_commands(data.get("context_commands")),
         skills_project_disabled=list(cast("list[str]", data.get("skills_project_disabled") or [])),
+        disabled_skill_packages=frozenset(
+            (source, directory) for source, directory in data.get("disabled_skill_packages", [])
+        ),
         overrides=overrides_from_data(data.get("overrides")),
         created_at=data.get("created_at") or timestamp_default,
         updated_at=data.get("updated_at") or timestamp_default,

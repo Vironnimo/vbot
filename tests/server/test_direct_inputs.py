@@ -16,6 +16,8 @@ from starlette.types import Message, Scope
 
 from core.access.config import access_config
 from core.automation.conversion import convert_automation_documents
+from core.automation.cron import CronDurabilityError
+from core.automation.inputs import DirectInputUnavailableError
 from core.secrets import WEBHOOK_SECRETS
 from server._direct_inputs import register_input_routes
 from server.access import AccessService
@@ -54,17 +56,27 @@ async def input_http():
 
 
 @pytest.mark.asyncio
-async def test_submit_poll_and_optional_wait_share_one_request(input_http):
+@pytest.mark.parametrize("unconfirmed", [False, True])
+async def test_submit_poll_and_optional_wait_share_one_request(input_http, unconfirmed):
     client, service, _app = input_http
     headers = {"Authorization": "Bearer test-secret", "Idempotency-Key": "task-1"}
     body = {"prompt": "Do this", "run_overrides": {"model": "fake/model"}}
+    if unconfirmed:
+        service.submit.side_effect = DirectInputUnavailableError("unavailable")
+        refused = await client.post("/api/inputs/input", json=body, headers=headers)
+        assert refused.status_code == 503 and not refused.json()["ok"]
+        service.submit.side_effect = CronDurabilityError(
+            "input", result=service.submit.return_value
+        )
     first = await client.post("/api/inputs/input", json=body, headers=headers)
     assert first.status_code == 202
+    assert ("durability_warning" in first.json()) is unconfirmed
     assert first.headers["location"] == first.json()["status_url"]
     assert first.headers["cache-control"] == "no-store"
     request_id = service.submit.call_args.kwargs["request_id"]
     waited = await client.post("/api/inputs/input", json={**body, "wait": True}, headers=headers)
     assert waited.status_code == 200 and waited.json()["content"] == "answer"
+    assert ("durability_warning" in waited.json()) is unconfirmed
     assert service.submit.call_args.kwargs["request_id"] == request_id
     service.wait.assert_awaited_once_with("input", request_id, 30, credential_key="input")
     polled = await client.get(first.headers["location"], headers=headers)

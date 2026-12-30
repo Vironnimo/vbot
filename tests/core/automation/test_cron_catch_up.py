@@ -11,6 +11,7 @@ from typing import Any, Literal
 import pytest
 
 from core.automation import _cron_timing as cron_timing
+from core.automation._cron_progress import Checkpoint
 from core.automation.cron import MAX_CONCURRENT_CRON_RUNS, CronJob, CronService
 from tests.core.automation.cron_test_support import make_service
 
@@ -197,7 +198,7 @@ async def test_a_fire_delayed_before_admission_reports_its_actual_start(
     elif wait_stage == "fire-save":
         save = service._execution._save_jobs_after_fire
 
-        async def delayed_save(job_id: str) -> bool:
+        async def delayed_save(job_id: str) -> Checkpoint:
             if not waiting.is_set():
                 waiting.set()
                 await resume.wait()

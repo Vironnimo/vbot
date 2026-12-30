@@ -365,7 +365,7 @@ export function agentSkillView(
 
 /**
  * Project Skills as one selection group. `rows` holds entries
- * `{name, description, active, packageId}`.
+ * `{name, description, active, packageId, source}`.
  */
 export function projectSkillView(rows) {
   const title = t('skills.panel.projectPoolGroup');
@@ -377,6 +377,9 @@ export function projectSkillView(rows) {
     locked: false,
     lockedReason: '',
     detail: row.description || '',
+    detailRows: row.source
+      ? [{ label: t('skills.details.source'), value: row.source, mono: true }]
+      : [],
     state: null,
   }));
   const groups = items.length
@@ -402,6 +405,7 @@ export function projectionSkillRows(project, inventory) {
   return (project?.skills ?? []).map((row) => ({
     name: row.name,
     description: byId.get(row.package_id)?.description || '',
+    source: byId.get(row.package_id)?.source_label,
     active: row.active,
     packageId: row.package_id,
   }));
@@ -409,7 +413,28 @@ export function projectionSkillRows(project, inventory) {
 
 // ── Skill perspective ───────────────────────────────────────────────────────
 
+/** Only switching off the active copy can promote another package. */
+export function nextProjectCopy(entry) {
+  if (entry.status === 'last_scanned') return null;
+  const selection = entry.projectSelection;
+  return selection?.active && selection.package_id === entry.id
+    ? selection.nextPath
+    : null;
+}
+
+export function projectSwitchHint(entry) {
+  if (entry.projectSelection?.active === false)
+    return t('skills.detail.projectExcluded', { name: entry.name });
+  if (entry.status === 'last_scanned') return t('skills.summary.lastScanned');
+  const path = nextProjectCopy(entry);
+  if (path) return t('skills.detail.projectNext', { path });
+  return t('skills.detail.projectSwitch');
+}
+
 function shadowState(row, { byId, agents, projects }) {
+  if (row.active === false || row.grant === 'excluded')
+    return { text: t('skills.access.excluded') };
+  if (row.grant === 'not_selected') return { text: t('skills.access.blocked') };
   const winner = byId.get(row.package_id);
   return {
     text: winner
@@ -572,7 +597,7 @@ export function skillAccessView(
 
 /** One quiet line saying who gets a Skill package, for the library list. */
 export function skillAccessSummary(entry, agents = [], projects = []) {
-  if (entry.disabled) return t('skills.summary.off');
+  if (entry.disabled && !entry.project_id) return t('skills.summary.off');
   if (entry.status === 'last_scanned') return t('skills.summary.lastScanned');
   if (entry.status === 'invalid') return t('skills.summary.invalid');
   if (entry.owner_id) {
@@ -617,12 +642,17 @@ export function skillAccessSummary(entry, agents = [], projects = []) {
       (item) => item.project_id === entry.project_id,
     );
     const name = project?.name || entry.origin?.slice(8) || entry.project_id;
-    const row = project?.skills?.find(
-      (item) => item.name === entry.name && item.package_id === entry.id,
-    );
-    return row?.active
-      ? t('skills.summary.projectActive', { name })
-      : t('skills.summary.projectOff', { name });
+    const row =
+      entry.projectSelection ??
+      project?.skills?.find((item) => item.name === entry.name);
+    if (row?.active === false)
+      return t('skills.summary.projectExcluded', { name });
+    if (entry.disabled || !row) return t('skills.summary.projectOff', { name });
+    if (row.package_id === entry.id)
+      return t('skills.summary.projectActive', { name });
+    return row.next_package_id === entry.id
+      ? t('skills.summary.projectNext', { name })
+      : t('skills.summary.projectShadowed', { name });
   }
   if (!agents.length) return t('skills.summary.noAgents');
   const count = agents.filter((agent) =>
@@ -643,16 +673,25 @@ export function skillDuplicateNotes(
   entry,
   { inventory = [], agents = [], projects = [] } = {},
 ) {
-  const usesPackage = (projection, id) =>
+  const usesPackage = (projection, other) =>
+    other.status !== 'last_scanned' &&
     (projection.skills ?? []).some(
-      (row) => row.name === entry.name && row.package_id === id,
+      (row) =>
+        row.name === entry.name &&
+        row.package_id === other.id &&
+        ('active' in row ? row.active : GRANTED.has(row.grant)),
     );
   return inventory
     .filter((other) => other.name === entry.name && other.id !== entry.id)
     .map((other) => {
+      if (
+        nextProjectCopy(entry) &&
+        entry.projectSelection.next_package_id === other.id
+      )
+        return projectSwitchHint(entry);
       const copy = skillCopyLabel(other, agents, projects);
       const inProjects = projects
-        .filter((project) => usesPackage(project, other.id))
+        .filter((project) => usesPackage(project, other))
         .map((project) =>
           t('skills.detail.inProject', {
             name: project.name || project.project_id,
@@ -660,7 +699,7 @@ export function skillDuplicateNotes(
         )
         .join(', ');
       const forAgents = agents
-        .filter((agent) => usesPackage(agent, other.id))
+        .filter((agent) => usesPackage(agent, other))
         .map((agent) => agent.name || agent.id)
         .join(', ');
       if (inProjects && forAgents)
@@ -688,6 +727,7 @@ export function skillDuplicateNotes(
  * then where the package lives, who gets it, and its requirement notes.
  */
 export function skillRowDetails(entry, agents = [], projects = []) {
+  const next = nextProjectCopy(entry);
   return {
     title: entry.name,
     text: entry.description || '',
@@ -700,6 +740,9 @@ export function skillRowDetails(entry, agents = [], projects = []) {
         label: t('skills.details.access'),
         value: skillAccessSummary(entry, agents, projects),
       },
+      ...(next
+        ? [{ label: t('skills.details.next'), value: next, mono: true }]
+        : []),
       {
         label: t('skills.details.notes'),
         value: skillDiagnosticLines(entry).join('\n'),

@@ -192,6 +192,7 @@ def test_operation_round_trip_and_invalid_phase_or_boolean_rejection(
     ("kind", "invalid"),
     [
         ("ordinary", None),
+        ("ordinary", ("order_at", "later")),
         ("release", None),
         ("rollback", None),
         ("release", ("release_version", "main")),

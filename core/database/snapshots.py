@@ -5,8 +5,8 @@ A data snapshot is ``<data-dir>/snapshots/<snapshot-id>/`` holding one
 document set under ``documents/`` (see ``core.database._documents``), and a
 ``manifest.json``. Each database member records its identity, format
 generation, applied migrations, size, hash, integrity checks and owner facts;
-each document records its relative path, size and hash. A reader requires every
-field it knows, ignores fields and documents it does not know (a newer vBot may
+each document records its relative path, size and hash. A reader checks required
+fields, ignores fields and documents it does not know (a newer vBot may
 add them), and refuses another ``manifest_version``, so snapshots taken by a
 newer vBot of the same manifest version stay usable for automatic restore and
 update rollback of an older one. Verification works per database member: a
@@ -51,6 +51,8 @@ from core.database._files import directories_present, fsync_dir, fsync_file
 from core.database._snapshot_manifest import (
     _SNAPSHOT_ID_PATTERN,
     _write_manifest,
+    capture_order,
+    read_capture_counter,
 )
 from core.database._snapshot_manifest import (
     MANIFEST_VERSION as MANIFEST_VERSION,
@@ -106,6 +108,8 @@ from core.database.errors import (
     DatabaseUnavailableError,
 )
 from core.database.marker import (
+    DataStoreMarker,
+    MarkerEntry,
     acquire_operation_lock,
     describe_missing_databases,
     missing_database_reason,
@@ -130,6 +134,7 @@ from core.utils.tree_move import remove_tree
 from core.utils.version import detect_vbot_version
 
 if TYPE_CHECKING:
+    from core.database._update_checkpoint import RawUpdateCheckpoint
     from core.database.database import Database
     from core.database.snapshot_barrier import SnapshotBarrier
 
@@ -323,13 +328,13 @@ def verified_snapshots(
     expected: Mapping[str, str] | None = None,
 ) -> list[tuple[Path, SnapshotManifest]]:
     """Every published snapshot whose members all verify, newest first."""
-    verified: list[tuple[datetime, Path, SnapshotManifest]] = []
+    verified: list[tuple[Path, SnapshotManifest]] = []
     for child in _published_children(data_dir):
         manifest = read_verified_manifest(data_dir, child, specs=specs, expected=expected)
         if manifest is not None:
-            verified.append((manifest.created_instant(), child, manifest))
-    verified.sort(key=lambda item: item[0], reverse=True)
-    return [(path, manifest) for _instant, path, manifest in verified]
+            verified.append((child, manifest))
+    verified.sort(key=lambda item: capture_order(item[1]), reverse=True)
+    return verified
 
 
 def read_verified_manifest(
@@ -360,17 +365,17 @@ def member_restore_candidates(
     spec: DatabaseSpec | None = None,
 ) -> Iterator[tuple[Path, SnapshotManifest, SnapshotMember]]:
     """Verify matching members newest first, stopping when recovery takes one."""
-    candidates: list[tuple[datetime, Path, SnapshotManifest, SnapshotMember]] = []
+    candidates: list[tuple[Path, SnapshotManifest, SnapshotMember]] = []
     for child in _published_children(data_dir):
         manifest = read_manifest(data_dir, child)
         member = None if manifest is None else manifest.members.get(name)
         if manifest is None or member is None or member.database_id != database_id:
             continue
-        candidates.append((manifest.created_instant(), child, manifest, member))
-    candidates.sort(key=lambda item: item[0], reverse=True)
+        candidates.append((child, manifest, member))
+    candidates.sort(key=lambda item: capture_order(item[1]), reverse=True)
     # An unavailable newer copy must stop recovery. An older copy need not
     # be readable at all when a newer one can be restored.
-    for _instant, path, manifest, member in candidates:
+    for path, manifest, member in candidates:
         try:
             verify_member(path, member, spec=spec)
         except UNUSABLE_COPY_ERRORS:
@@ -436,18 +441,25 @@ def snapshot_inventory(
 
     For status views: cheap enough to call often on multi-GB snapshots.
     """
-    entries: list[tuple[datetime, dict[str, Any]]] = []
     try:
-        children = _published_children(data_dir)
+        entries = _inventory_entries(data_dir)
     except DatabaseUnavailableError:
         return []
-    for child in children:
-        manifest = _shallow_manifest(data_dir, child)
-        if manifest is None or _foreign(manifest, expected):
-            continue
-        entries.append((manifest.created_instant(), snapshot_summary(manifest)))
-    entries.sort(key=lambda item: item[0], reverse=True)
-    return [summary for _instant, summary in entries]
+    return [
+        snapshot_summary(manifest) for _, manifest in entries if not _foreign(manifest, expected)
+    ]
+
+
+def _inventory_entries(data_dir: Path) -> list[tuple[Path, SnapshotManifest]]:
+    return sorted(
+        (
+            (child, manifest)
+            for child in _published_children(data_dir)
+            if (manifest := _shallow_manifest(data_dir, child)) is not None
+        ),
+        key=lambda item: capture_order(item[1]),
+        reverse=True,
+    )
 
 
 def read_snapshot_summary(data_dir: Path, snapshot_dir: Path) -> dict[str, Any] | None:
@@ -482,6 +494,26 @@ def _snapshot_files_present(snapshot_dir: Path, manifest: SnapshotManifest) -> b
 # ---------------------------------------------------------------------------
 
 
+def _latest_capture_locked(
+    data_dir: Path, pending: Iterable[RawUpdateCheckpoint]
+) -> SnapshotManifest | RawUpdateCheckpoint | None:
+    """Include every capture that can become a recovery candidate, even after a crash.
+
+    Read manifests directly. A missing member does not free the sequence, and
+    an operational read failure must stop allocation instead of hiding a capture.
+    """
+    latest: SnapshotManifest | RawUpdateCheckpoint | None = max(
+        pending, key=capture_order, default=None
+    )
+    for child in _published_children(data_dir):
+        manifest = read_manifest(data_dir, child)
+        if manifest is not None and (
+            latest is None or capture_order(manifest) >= capture_order(latest)
+        ):
+            latest = manifest
+    return latest
+
+
 def create_data_snapshot(
     data_dir: Path,
     *,
@@ -512,7 +544,7 @@ def create_data_snapshot(
     Any reused snapshot is claimed for ``retain_as``.
     ``update_checkpoint`` gives a fresh update copy its own retention policy.
     """
-    from core.database._update_checkpoint import raw_update_work_root
+    from core.database._update_checkpoint import list_raw_update_checkpoints, raw_update_work_root
 
     data_dir = Path(data_dir)
     if not reason or not reason.strip():
@@ -548,14 +580,27 @@ def create_data_snapshot(
         if missing is not None:
             _record_snapshot_health(data_dir, "degraded", reason=missing)
             return None
+        counter = read_capture_counter(data_dir)
+        # A fresh operator capture can outnumber a damaged pending checkpoint.
+        # Reuse and update settlement still require the complete inventory.
+        pending = list_raw_update_checkpoints(
+            data_dir, skip_damaged=not (update_checkpoint or reuse_unchanged)
+        )
+        latest = _latest_capture_locked(data_dir, pending)
         source = read_offline_source(data_dir) if reuse_unchanged else None
         source_fingerprint = None
         if source is not None:
+            # A gap can be an interrupted attempt or a damaged newer record.
+            # Never adopt an older capture behind one that could reappear.
+            candidate = latest
+            if latest is not None and (latest.capture_sequence or 0) < counter.last:
+                candidate = None
             reused, source_fingerprint = _compare_offline_snapshot(
-                data_dir, source, known_specs, retain_as, cancelled
+                data_dir, candidate, marker, source, known_specs, retain_as, cancelled
             )
             if reused is not None:
                 return reused
+        capture_sequence = counter.reserve(latest)
         try:
             root.mkdir(parents=True, exist_ok=True)
             needed = sum(
@@ -641,6 +686,7 @@ def create_data_snapshot(
             snapshot_id=snapshot_id,
             reason=reason,
             created_at=utc_now_timestamp(),
+            capture_sequence=capture_sequence,
             vbot_version=detect_vbot_version(),
             sqlite_version=sqlite3.sqlite_version,
             sqlite_source_id=sqlite_source_id() or "unknown",
@@ -694,26 +740,22 @@ def create_data_snapshot(
 
 def _compare_offline_snapshot(
     data_dir: Path,
+    manifest: SnapshotManifest | RawUpdateCheckpoint | None,
+    marker: DataStoreMarker,
     source: OfflineSnapshotSource,
     specs: Mapping[str, DatabaseSpec],
     retain_as: str | None,
     cancelled: Callable[[], bool] | None,
 ) -> tuple[Path | None, str | None]:
     """Return a claimed checkpoint or the source fingerprint for a fresh capture."""
-    children = _published_children(data_dir)
-    if not children:
+    if manifest is None:
         # The first capture can supply evidence for an immediate unchanged retry.
         return None, source.content_fingerprint(data_dir, cancelled=cancelled)
-    candidates = [
-        (child, manifest)
-        for child in children
-        if (manifest := read_manifest(data_dir, child)) is not None
-    ]
-    if not candidates:
+    # Reusing an older matching image would leave recovery on stale data
+    # when a more recent raw checkpoint finishes verification.
+    if not isinstance(manifest, SnapshotManifest):
         return None, None
-    # Recovery selects the newest snapshot. Reusing an older matching image
-    # behind a later, different checkpoint would leave recovery on stale data.
-    child, manifest = max(candidates, key=lambda item: item[1].created_instant())
+    child = snapshot_root(data_dir) / manifest.snapshot_id
     if manifest.source_layout is not None and manifest.source_layout != source.layout:
         return None, None
     if manifest.source_fingerprint is None:
@@ -723,6 +765,13 @@ def _compare_offline_snapshot(
             return None, None
         return None, source.content_fingerprint(data_dir, cancelled=cancelled)
 
+    # The source fingerprint covers the live marker, not the manifest. An
+    # omitted member would retire a registered database on complete rollback.
+    if marker.databases != {
+        name: MarkerEntry(member.database_id, member.format_generation)
+        for name, member in manifest.members.items()
+    }:
+        return None, None
     modes = source.document_modes()
     if manifest.documents.keys() != modes.keys():
         return None, None
@@ -848,18 +897,6 @@ def _remove_retired_published_documents(snapshot: Path, patterns: tuple[str, ...
     return removed
 
 
-def _retention_entries(data_dir: Path) -> list[tuple[Path, SnapshotManifest]]:
-    return sorted(
-        (
-            (child, manifest)
-            for child in _published_children(data_dir)
-            if (manifest := _shallow_manifest(data_dir, child)) is not None
-        ),
-        key=lambda item: (item[1].created_instant(), item[1].snapshot_id),
-        reverse=True,
-    )
-
-
 def _latest_update_snapshot_ids(entries: list[tuple[Path, SnapshotManifest]]) -> set[str]:
     updates = [manifest.snapshot_id for _, manifest in entries if manifest.update_checkpoint]
     return set(updates[:SNAPSHOT_UPDATE_KEEP_COUNT])
@@ -884,7 +921,7 @@ def _make_room(
     if not reclaim:
         return False
     try:
-        entries = _retention_entries(data_dir)
+        entries = _inventory_entries(data_dir)
     except DatabaseUnavailableError:
         return False
     if not entries:
@@ -913,7 +950,7 @@ def _prune_snapshots(data_dir: Path, *, protected_snapshot: Path) -> None:
     """Apply update and operator retention after a verified publication."""
     retained_ids = retained_snapshot_ids(data_dir)
     try:
-        entries = _retention_entries(data_dir)
+        entries = _inventory_entries(data_dir)
     except DatabaseUnavailableError:
         return
     protected = next((manifest for child, manifest in entries if child == protected_snapshot), None)
@@ -921,6 +958,9 @@ def _prune_snapshots(data_dir: Path, *, protected_snapshot: Path) -> None:
         return
     retained_ids |= _latest_update_snapshot_ids(entries)
     retained_ids.add(protected.snapshot_id)
+    # Finalizing a deferred update can publish an older capture after a
+    # newer operator snapshot. A full quota of claims must not evict it.
+    retained_ids.add(entries[0][1].snapshot_id)
     kept_operator = [
         manifest
         for _, manifest in entries

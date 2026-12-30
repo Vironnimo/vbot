@@ -12,7 +12,7 @@ Project, Project Anchor, Project Agent, Project Context, Team and Working Projec
 
 ### Project Skill Selection
 
-The Project's exclusions from its own discovered Skills (`projects/resolution.md` -> Effective Capabilities).
+The names a Project excludes across all its Skill Sources. Disabling a single package is separate (`projects/resolution.md` -> Effective Capabilities).
 
 ### Source
 

@@ -64,6 +64,19 @@ def test_removal_marker_blocks_lifecycle_and_update_dispatch_without_spawning(
     with pytest.raises(ApplicationError, match="removal is pending"):
         operations.request_update(install)
 
+    original = os.stat
+
+    def unavailable(path, *args, **kwargs) -> os.stat_result:
+        if path == install.root / "removal-pending.json":
+            raise PermissionError("removal marker metadata unavailable")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", unavailable)
+    with pytest.raises(PermissionError):
+        operations.request_update(install)
+    with pytest.raises(PermissionError):
+        integration.reset_removal(install)
+
 
 def test_begin_removal_claims_dispatch_and_operation_with_actual_parent_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

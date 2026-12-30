@@ -46,6 +46,7 @@ from tests.core.database.database_test_support import (
     add_note,
     notes_spec,
     raw_execute,
+    rewrite_manifest,
     write_document,
 )
 
@@ -122,9 +123,22 @@ def test_finalization_compacts_captured_data_while_live_data_stays_available(
     assert verified.members["notes"].facts == {"note_count": 1}
     assert (output / "documents" / "settings.json").read_text(encoding="utf-8") == _SETTINGS
     assert not raw.exists()
-    assert finalize_update_snapshot(data_dir, captured, specs=(spec,)) == rollback
+
+
+def test_rollback_after_raw_retirement_requires_the_full_original_capture(data_dir: Path) -> None:
+    with closing(open_database(notes_spec(data_dir, name="ext.sample.data"))) as extension:
+        add_note(extension, "also captured")
+    captured = _capture(data_dir)
+    output = snapshot_root(data_dir) / captured.snapshot_id
+    rollback = finalize_update_snapshot(data_dir, captured)
+    assert finalize_update_snapshot(data_dir, captured) == rollback
     with pytest.raises(DatabaseCorruptError):
-        finalize_update_snapshot(data_dir, replace(captured, member_hashes={}), specs=(spec,))
+        finalize_update_snapshot(data_dir, replace(captured, member_hashes={}))
+    # The saved raw digest alone cannot show that the compact inventory still
+    # covers every captured database. Rollback would retire an omitted member.
+    rewrite_manifest(output, lambda record: record["members"].pop("ext.sample.data"))
+    with pytest.raises(DatabaseCorruptError):
+        finalize_update_snapshot(data_dir, captured)
 
 
 @pytest.mark.parametrize("damaged_member", ["database", "documents", "missing", "schema"])
@@ -185,8 +199,9 @@ def test_finalization_reclaims_an_unprotected_snapshot_when_space_runs_low(
     assert not raw_update_checkpoint_path(data_dir, captured.snapshot_id).exists()
 
 
+@pytest.mark.parametrize("damage", ["document", "sequence"])
 def test_lost_worker_rechecks_the_published_copy_before_retiring_raw_bytes(
-    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
     captured = _capture(data_dir)
     raw = raw_update_checkpoint_path(data_dir, captured.snapshot_id)
@@ -195,13 +210,19 @@ def test_lost_worker_rechecks_the_published_copy_before_retiring_raw_bytes(
     _interrupt_after_publication(data_dir, captured, monkeypatch)
 
     assert destination.is_dir() and raw.is_dir()
-    document = destination / "documents" / "settings.json"
-    document.write_text("changed", encoding="utf-8")
+    path = destination / ("documents/settings.json" if damage == "document" else "manifest.json")
+    original = path.read_bytes()
+    if damage == "document":
+        path.write_text("changed", encoding="utf-8")
+    else:
+        payload = json.loads(original)
+        payload["capture_sequence"] += 1
+        path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(DatabaseCorruptError):
         finalization.finalize_update_snapshot(data_dir, captured.snapshot_id)
     assert raw.is_dir()
 
-    document.write_text(_SETTINGS, encoding="utf-8", newline="\n")
+    path.write_bytes(original)
     assert finalization.finalize_update_snapshot(data_dir, captured.snapshot_id).snapshot_id == (
         captured.snapshot_id
     )

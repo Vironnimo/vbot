@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, tzinfo
@@ -45,6 +45,7 @@ from core.automation._cron_jobs import (
     TERMINAL_CRON_JOB_STATUSES,
     CronConversionRequiredError,
     CronDelivery,
+    CronDurabilityError,
     CronEmailTrigger,
     CronJob,
     CronJobInPastError,
@@ -104,6 +105,7 @@ from core.sessions import (
 from core.utils.atomic import AtomicWriteSyncError, sync_directory
 from core.utils.file_status import exists_strict
 from core.utils.ids import new_id
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.workers import settle_before_cancelling
 
@@ -120,6 +122,7 @@ __all__ = [
     "CronAlert",
     "CronConversionRequiredError",
     "CronDelivery",
+    "CronDurabilityError",
     "CronEmailTrigger",
     "CronFailureAlert",
     "CronJob",
@@ -165,6 +168,7 @@ __all__ = [
     "validate_cron_jobs_file",
     "CronService",
     "cron_run_overrides",
+    "cron_change_result",
     "job_permission_rules",
     "watch_check_changed",
 ]
@@ -173,14 +177,27 @@ __all__ = [
 _LOGGER = get_logger("automation.cron")
 
 
+async def cron_change_result[T](change: Awaitable[T]) -> tuple[T, bool]:
+    """Return the applied result and whether durability is unconfirmed.
+
+    Wrap one catalog mutation at an edge that can display a warning alongside
+    success. A failure before publication still propagates.
+    """
+    try:
+        return await change, False
+    except CronDurabilityError as error:
+        return error.result, True
+
+
 class CronService(_CronCatalog):
     """Manage cron jobs, persistence, and per-job scheduling tasks.
 
     Job tasks and job edits run on the Event Loop and await their writes on the
     ``cron`` ordered writer. An edit checks its target Agent and Session on the
     Session database's pool, then applies to memory and the job tasks at once and
-    saves; a failed save undoes both. Edits run one at a time and finish even
-    when their caller is cancelled, so that undo is exact.
+    saves. Only failure before publication undoes the edit. A published edit
+    whose durability cannot be confirmed raises CronDurabilityError with its
+    result. Edits run one at a time and finish even when their caller is cancelled.
 
     With a ``calendar``, jobs can run at the occurrences of a calendar event
     (schedule type ``event``). The calendar asks this service before an event
@@ -217,6 +234,7 @@ class CronService(_CronCatalog):
         secret_masker: Callable[[], SecretMasker] = lambda: EMPTY_MASKER,
     ) -> None:
         self._secret_masker = secret_masker
+        self._storage_conditions = LoggedConditions()
         super().__init__(data_root, tz, calendar, sessions)
         self._trigger_service = trigger_service
         self._agent_resolver = agent_resolver
@@ -354,35 +372,32 @@ class CronService(_CronCatalog):
             )
             await self._prepare_new_job(job, actor, allowed_ssh_directory)
             self._validate_capacity(job)
-            self._jobs[job.id] = job
 
             def undo() -> None:
                 self._jobs.pop(job.id, None)
 
-            async def save() -> None:
-                if job.schedule_type in {"webhook", "task"}:
-                    try:
-                        if job.schedule_type == "task":
-                            await self.tasks.issue(job)
-                        else:
-                            await self._webhooks.issue_secret(job.id)
-                    except BaseException:
-                        self._jobs.pop(job.id, None)
-                        raise
+            async def save() -> CronDurabilityError | None:
                 try:
-                    await self._save_edit(undo)
+                    # A concurrent checkpoint must not publish an uncredentialed job.
+                    if job.schedule_type == "task":
+                        await self.tasks.issue(job)
+                    elif job.schedule_type == "webhook":
+                        await self._webhooks.issue_secret(job.id)
+                    self._jobs[job.id] = job
+                    warning = await self._save_edit(undo)
                 except BaseException:
                     if job.schedule_type == "webhook":
                         await self._webhooks.discard_secret(job.id)
-                    elif job.schedule_type == "task":
+                    elif job.schedule_type == "task" and self.tasks.store is not None:
                         await self.tasks.discard(job)
                     raise
                 if self._started and job.status == "active":
                     self._scheduler._start_job_task(job)
                     if job.watch is not None:
                         self._watcher.start_first_check(job.id)
+                return warning
 
-            await settle_before_cancelling(save())
+            warning = await settle_before_cancelling(save())
 
         _LOGGER.info(
             "Cron job created (job=%s %s%s schedule_type=%s status=%s actor=%s%s)",
@@ -394,7 +409,10 @@ class CronService(_CronCatalog):
             actor,
             " restricted=true" if job.permission_ceiling is not None else "",
         )
-        return self._clone_job(job)
+        result = self._clone_job(job)
+        if warning is not None:
+            raise CronDurabilityError(job.id, result=result) from warning
+        return result
 
     async def _prepare_new_job(
         self,
@@ -534,7 +552,7 @@ class CronService(_CronCatalog):
         if self._owned_job(job_id, owner).owner is not None and set(fields) - _OWNED_MUTABLE_FIELDS:
             joined = ", ".join(sorted(set(fields) - _OWNED_MUTABLE_FIELDS))
             raise CronJobValidationError(f"An Extension's trigger cannot change: {joined}")
-        _job, updated, changed_fields = await _changes.edit(
+        _job, updated, changed_fields, warning = await _changes.edit(
             self,
             job_id,
             fields,
@@ -560,6 +578,8 @@ class CronService(_CronCatalog):
                 ",".join(changed_fields),
                 actor,
             )
+        if warning is not None:
+            raise CronDurabilityError(job_id, result=updated) from warning
         return updated
 
     async def rename_prompt_skill(
@@ -581,9 +601,11 @@ class CronService(_CronCatalog):
                 self, job_id, fields, validate_references=False, actor="skill_merge"
             )
             if changed:
-                await _changes.apply_edit(
+                *_, warning = await _changes.apply_edit(
                     self, job_id, before, candidate, fields, changed, restart, actor="skill_merge"
                 )
+                if warning is not None:
+                    raise CronDurabilityError(job_id) from warning
 
     def retarget_agent(self, job_id: str, agent_id: str) -> CronJob:
         """Point a job at another Agent id as one step of an Identity Agent rename.
@@ -603,12 +625,14 @@ class CronService(_CronCatalog):
         if changed_fields:
             self._jobs[job_id] = candidate
             try:
-                self._save_jobs()
+                warning = self._save_jobs()
             except Exception:
                 self._jobs[job_id] = job
                 raise
             self._notify_changed()
             _log_retarget(job_id, job.agent_id, agent_id)
+            if warning is not None:
+                raise CronDurabilityError(job_id, result=self._clone_job(candidate)) from warning
         return self._clone_job(candidate)
 
     async def retarget_agent_async(self, job_id: str, agent_id: str) -> CronJob:
@@ -617,11 +641,13 @@ class CronService(_CronCatalog):
         An edit like :meth:`update_job`: it applies at once and awaits its save off
         the loop.
         """
-        job, updated, changed_fields = await _changes.edit(
+        job, updated, changed_fields, warning = await _changes.edit(
             self, job_id, {"agent_id": agent_id}, rename=True
         )
         if changed_fields:
             _log_retarget(job_id, job.agent_id, agent_id)
+        if warning is not None:
+            raise CronDurabilityError(job_id, result=updated) from warning
         return updated
 
     async def delete_job(
@@ -648,11 +674,15 @@ class CronService(_CronCatalog):
                 if self._started and removed.status == "active":
                     self._scheduler._restart_job_task(removed)
 
-            async def save() -> None:
-                await self._save_edit(undo)
-                await self._writer.call_async(
-                    partial(_claims.remove, self._once_fire_claims_dir, job_id)
-                )
+            pending = self._save_edit(undo)
+
+            async def save() -> CronDurabilityError | None:
+                warning = await pending
+                if warning is None:
+                    # A crash could still restore the old job. Keep its replay guard.
+                    await self._writer.call_async(
+                        partial(_claims.remove, self._once_fire_claims_dir, job_id)
+                    )
                 if removed.watch is not None:
                     await self._watcher.remove_baseline(job_id)
                 self._watcher.forget(job_id)
@@ -664,9 +694,12 @@ class CronService(_CronCatalog):
                     await self.tasks.discard(removed)
                 if removed.schedule_type == "email":
                     await self._emails.discard(job_id)
+                return warning
 
-            await settle_before_cancelling(save())
+            warning = await settle_before_cancelling(save())
         _LOGGER.info("Cron job deleted (job=%s actor=%s)", job_id, actor)
+        if warning is not None:
+            raise CronDurabilityError(job_id) from warning
 
     async def enable_job(
         self,
@@ -752,20 +785,32 @@ class CronService(_CronCatalog):
         on disk are kept; a file that no longer loads is never overwritten.
         """
         try:
-            try:
-                write_json_document(
-                    self._jobs_path,
-                    {"jobs": jobs},
-                    CRON_JOBS_FORMAT,
-                    replace_existing=exists_strict(self._jobs_path, follow_symlinks=False),
-                )
-            except AtomicWriteSyncError:
-                # The snapshot is visible. Retry only the missing directory flush.
-                sync_directory(self._cron_dir)
+            self._publish_snapshot(
+                jobs, replace_existing=exists_strict(self._jobs_path, follow_symlinks=False)
+            )
         except JsonDocumentWriteError as error:
             raise CronStorageError.from_catalog_error(error) from error
         except OSError as error:
             raise CronStorageError(f"Cannot write {self._jobs_path}: {error}") from error
+
+    def _publish_snapshot(self, jobs: list[Any], *, replace_existing: bool) -> None:
+        try:
+            write_json_document(
+                self._jobs_path, {"jobs": jobs}, CRON_JOBS_FORMAT, replace_existing=replace_existing
+            )
+        except AtomicWriteSyncError:
+            # The snapshot is visible. Retry only the missing directory flush.
+            try:
+                sync_directory(self._cron_dir)
+            except OSError as error:
+                if self._storage_conditions.started("directory_sync"):
+                    _LOGGER.warning(
+                        "Cron catalog published with unconfirmed durability (cause=%s)",
+                        type(error).__name__,
+                    )
+                raise CronDurabilityError() from error
+        if self._storage_conditions.ended("directory_sync"):
+            _LOGGER.info("Cron catalog durability confirmed again")
 
     def _prepare_storage(self, *, initialize: bool) -> None:
         from core.automation.conversion import CONVERSION_HINT, has_legacy_sources
@@ -783,11 +828,10 @@ class CronService(_CronCatalog):
                     raise CronStorageError(
                         "A pending Calendar change needs the missing Automation catalog."
                     )
-                # A concurrent first publication wins. Read its catalog below.
-                with suppress(FileExistsError):
-                    write_json_document(
-                        self._jobs_path, {"jobs": []}, CRON_JOBS_FORMAT, replace_existing=False
-                    )
+                # Read whichever catalog landed. An empty seed is not the
+                # caller's mutation. Its own write will confirm durability.
+                with suppress(FileExistsError, CronDurabilityError):
+                    self._publish_snapshot([], replace_existing=False)
         except (CalendarStorageError, ValueError, OSError) as error:
             raise CronStorageError(
                 f"Cannot initialize cron storage at {self._cron_dir}: {error}"

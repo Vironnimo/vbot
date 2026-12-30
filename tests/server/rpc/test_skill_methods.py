@@ -23,6 +23,7 @@ import pytest
 import respx
 
 from core.agents import AgentNotFoundError, AgentStore
+from core.projects import ProjectError
 from core.skills import SkillPolicyError
 from core.skills._history import SkillHistory, SkillRevision
 from core.skills.authoring import SkillAuthoringService
@@ -63,7 +64,7 @@ class _SkillRuntime:
         self.invalidated: list[str | None] = []
         self.inventory: JsonObject = {"skills": [{"name": "deploy"}], "stale_shared": []}
         self.policy_calls: list[tuple[Any, ...]] = []
-        self.policy_error: SkillPolicyError | None = None
+        self.policy_error: SkillPolicyError | ProjectError | None = None
         self.skill_policy = SimpleNamespace(set_shared=self._set_shared)
         # Inventory ids of the packages the switch knows, with their Project.
         self.packages: dict[str, tuple[str, str | None]] = {
@@ -772,6 +773,7 @@ async def test_install_preview_writes_and_refreshes_nothing(tmp_path: Path) -> N
         ),
         # An unreadable or invalid policy document is refused, never overwritten.
         ("skill.set_disabled", {"id": "deploy-id", "disabled": True}, "domain_error", "", True),
+        ("skill.set_disabled", {"id": "project-id", "disabled": True}, "domain_error", "", True),
         ("skill.share", {**_SHARE, "agent_id": "ghost"}, "agent_not_found", "ghost", False),
         ("skill.share", {**_SHARE, "name": "notes"}, "skill_not_found", "notes", False),
         ("skill.share", {**_SHARE, "receivers": ["ghost"]}, "agent_not_found", "ghost", False),
@@ -790,7 +792,11 @@ async def test_skill_rpc_refusals_change_nothing(
 ) -> None:
     state = _state(tmp_path)
     if policy_fails:
-        state.runtime.policy_error = SkillPolicyError("Cannot update invalid skill policy")
+        state.runtime.policy_error = (
+            ProjectError("Cannot update Project")
+            if params.get("id") == "project-id"
+            else SkillPolicyError("Cannot update invalid skill policy")
+        )
 
     error = await rpc_error(state, method, **params)
 

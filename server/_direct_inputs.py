@@ -6,7 +6,13 @@ import hashlib
 import json
 from typing import Any
 
-from core.automation.inputs import INPUT_PATH, DirectInputError, DirectInputNotFoundError
+from core.automation.cron import cron_change_result
+from core.automation.inputs import (
+    INPUT_PATH,
+    DirectInputError,
+    DirectInputNotFoundError,
+    DirectInputUnavailableError,
+)
 from core.secrets import SecretStoreError
 from core.sessions.errors import AccessorInputConflictError, SessionNotFoundError
 from core.utils.errors import VBotError
@@ -83,11 +89,21 @@ def register_input_routes(app: FastAPIType, access: AccessService) -> None:
                 if not key:
                     access.refused_webhook(WEBHOOK_REFUSED, facts, path)
                     return _error(404, "not_found", "Not found")
-                result = await inputs.submit(input_id, body, request_id=request_id)
+                result, unconfirmed = await cron_change_result(
+                    inputs.submit(input_id, body, request_id=request_id)
+                )
             if wait:
                 result = await until_disconnect(
                     request, inputs.wait(input_id, request_id, timeout, credential_key=key)
                 )
+            if unconfirmed:
+                result = {
+                    **result,
+                    "durability_warning": (
+                        "The task was accepted. A crash or power loss could undo the Automation "
+                        "catalog update. Do not resubmit the task. Check server storage."
+                    ),
+                }
             status = (
                 200
                 if result["status"]
@@ -105,6 +121,8 @@ def register_input_routes(app: FastAPIType, access: AccessService) -> None:
             )
         except SecretStoreError:
             return _error(503, "unavailable", "Task input credentials are unavailable")
+        except DirectInputUnavailableError as error:
+            return _error(503, "unavailable", str(error))
         except HTTPException as error:
             return _error(error.status_code, "invalid_request", str(error.detail))
         except (VBotError, ValueError) as error:

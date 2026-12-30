@@ -16,6 +16,6 @@ The service logs a mutation at INFO with the event id, occurrence key where appl
 
 ## Event-job binding
 
-Runtime calls `bind_event_jobs` with Cron (`automation/event-jobs.md` -> Calendar wiring). Before storing an event or occurrence change, `_store_change` awaits `check_event_change(before, after)`. A missing target can raise `EventJobTargetMissingError` (a `CalendarValidationError`) and leave the catalog unchanged. After deleting the event, await `event_deleted(event_id, actor=)`.
+Runtime calls `bind_event_jobs` with Cron. Before storing an event or occurrence change, `_store_change` awaits `check_event_change(before, after)`. Cron needs a readable job catalog for changes to timing or recurrence (`automation/event-jobs.md` -> Calendar wiring). A missing target can raise `EventJobTargetMissingError` (a `CalendarValidationError`) and leave the catalog unchanged. After deleting the event, await `event_deleted(event_id, actor=)`.
 
-Once deletion is admitted, cancellation waits through both Calendar persistence and bound-job deletion, including a wait for the Cron edit lock. When bound-job deletion fails, the event stays deleted and the error is raised; the jobs then wait without an event and no longer count as references.
+Once deletion is admitted, cancellation waits through both Calendar persistence and bound-job deletion, including a wait for the Cron edit lock. Deletion can be the first Cron access after an outage, so Cron loads or retries its catalog before acquiring that lock. When bound-job deletion fails, the event stays deleted and the error is raised; the jobs then wait without an event and no longer count as references.

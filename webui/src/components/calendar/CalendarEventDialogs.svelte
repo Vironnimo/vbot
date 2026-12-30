@@ -42,6 +42,7 @@
     projectsRefreshToken,
     subscribeAgentRenames,
     onOpenSession,
+    onToast,
     occurrenceJobs,
   } = $props();
 
@@ -552,12 +553,15 @@
         {occurrence}
         jobs={viewState.jobs}
         jobsError={viewState.jobsError}
+        jobsComplete={viewState.jobsComplete}
+        onRetry={controller.loadJobs}
         timeZone={viewState.systemTimeZone}
         {serverUnavailable}
         {agentsRefreshToken}
         {projectsRefreshToken}
         {subscribeAgentRenames}
         onChanged={controller.jobChanged}
+        {onToast}
         {onOpenSession}
       />
     {/snippet}
@@ -601,7 +605,9 @@
           {/each}
         </div>
       {/if}
-      {#if jobCount > 0 && !(target.recurring && editor.deleteOccurrenceOnly)}
+      {#if !viewState.jobsComplete && !(target.recurring && editor.deleteOccurrenceOnly)}
+        <Banner variant="warn">{t('calendar.deleteUnknownJobs')}</Banner>
+      {:else if jobCount > 0 && !(target.recurring && editor.deleteOccurrenceOnly)}
         <p class="calendar-delete-jobs">
           {jobCount === 1
             ? t('calendar.deleteJob')

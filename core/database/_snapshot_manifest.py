@@ -7,16 +7,15 @@ import re
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from core.database._documents import (
     DocumentMember,
     documents_payload,
     parse_documents,
 )
-from core.database._files import directories_present, fsync_file
+from core.database._files import directories_present, fsync_dir, fsync_file
 from core.database.errors import (
     DatabaseCorruptError,
     DatabaseUnavailableError,
@@ -27,16 +26,24 @@ from core.database.marker import (
 from core.database.spec import (
     validate_database_name,
 )
+from core.utils.atomic import atomic_write_text, read_replaced_text
+from core.utils.file_status import is_link_status, stat_or_none
 from core.utils.ids import is_safe_id
 from core.utils.timestamps import (
     parse_canonical_timestamp,
 )
+
+if TYPE_CHECKING:
+    from core.database._update_checkpoint import RawUpdateCheckpoint
 
 SNAPSHOT_ROOT_NAME = "snapshots"
 
 SNAPSHOT_MANIFEST_NAME = "manifest.json"
 
 MANIFEST_VERSION = 1
+
+_MAX_CAPTURE_SEQUENCE = 2**63 - 1
+_COUNTER_NAME = "capture-sequence.json"
 
 _SNAPSHOT_ID_PATTERN = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 
@@ -110,6 +117,8 @@ class SnapshotManifest:
     update_checkpoint: bool = False
     #: The raw database digests verified while compacting a deferred update checkpoint.
     update_checkpoint_sha256: str | None = None
+    #: Assigned once at capture, including for checkpoints verified later.
+    capture_sequence: int | None = None
 
     @property
     def total_size(self) -> int:
@@ -117,8 +126,80 @@ class SnapshotManifest:
             document.file_size for document in self.documents.values()
         )
 
-    def created_instant(self) -> datetime:
-        return parse_canonical_timestamp(self.created_at)
+
+def capture_order(record: SnapshotManifest | RawUpdateCheckpoint) -> tuple[int, str, str]:
+    """Numbered captures follow all older records, which use their canonical UTC time."""
+    if record.capture_sequence is None:
+        return 0, record.created_at, record.snapshot_id
+    return record.capture_sequence, "", record.snapshot_id
+
+
+def parse_capture_sequence(payload: Mapping[str, Any]) -> int | None:
+    if "capture_sequence" not in payload:
+        return None
+    value = payload["capture_sequence"]
+    if type(value) is not int or not 1 <= value <= _MAX_CAPTURE_SEQUENCE:
+        raise DatabaseCorruptError("invalid snapshot capture sequence")
+    return value
+
+
+@dataclass(frozen=True)
+class CaptureCounter:
+    """One allocation under the operation lock, independent of restorable data."""
+
+    path: Path
+    last: int
+    record: Mapping[str, Any]
+
+    def reserve(self, latest: SnapshotManifest | RawUpdateCheckpoint | None) -> int:
+        # Observe both inventories when upgrading a store without a counter.
+        observed = latest.capture_sequence if latest is not None else None
+        previous = max(self.last, observed or 0)
+        if previous == _MAX_CAPTURE_SEQUENCE:
+            raise DatabaseUnavailableError("snapshot capture sequence exhausted")
+        sequence = previous + 1
+        payload = {**self.record, "format_version": 1, "capture_sequence": sequence}
+        try:
+            atomic_write_text(
+                self.path,
+                json.dumps(payload, indent=2) + "\n",
+                mode=0o600,
+                write_through=True,
+            )
+            # The atomic writer syncs snapshots/. Also persist its entry in
+            # the data directory before either capture can become visible.
+            fsync_dir(self.path.parent.parent)
+        except (OSError, ValueError, RecursionError) as exc:
+            raise DatabaseUnavailableError(
+                f"cannot save snapshot order in {SNAPSHOT_ROOT_NAME}/{_COUNTER_NAME}"
+            ) from exc
+        return sequence
+
+
+def read_capture_counter(data_dir: Path) -> CaptureCounter:
+    """A damaged counter cannot prove that a temporarily hidden capture is older."""
+    path = snapshot_root(data_dir) / _COUNTER_NAME
+    try:
+        directories_present(path.parent)
+        status = stat_or_none(path, follow_symlinks=False)
+        if status is None:
+            return CaptureCounter(path, 0, {})
+        if is_link_status(status) or not stat.S_ISREG(status.st_mode):
+            raise ValueError("invalid counter file")
+        record = json.loads(read_replaced_text(path))
+        if (
+            not isinstance(record, dict)
+            or type(record.get("format_version")) is not int
+            or record["format_version"] != 1
+            or (sequence := parse_capture_sequence(record)) is None
+        ):
+            raise ValueError("invalid counter")
+        return CaptureCounter(path, sequence, record)
+    except (OSError, ValueError, RecursionError, DatabaseCorruptError) as exc:
+        raise DatabaseUnavailableError(
+            f"cannot establish snapshot order because {SNAPSHOT_ROOT_NAME}/{_COUNTER_NAME} "
+            "is invalid or unreadable"
+        ) from exc
 
 
 def snapshot_root(data_dir: Path) -> Path:
@@ -248,6 +329,7 @@ def _parse_manifest(
         source_layout=payload.get("source_layout"),
         update_checkpoint=update_checkpoint,
         update_checkpoint_sha256=payload.get("update_checkpoint_sha256"),
+        capture_sequence=parse_capture_sequence(payload),
     )
 
 
@@ -263,6 +345,11 @@ def _manifest_payload(manifest: SnapshotManifest) -> dict[str, Any]:
         "snapshot_id": manifest.snapshot_id,
         "reason": manifest.reason,
         "created_at": manifest.created_at,
+        **(
+            {"capture_sequence": manifest.capture_sequence}
+            if manifest.capture_sequence is not None
+            else {}
+        ),
         "vbot_version": manifest.vbot_version,
         "sqlite_version": manifest.sqlite_version,
         "sqlite_source_id": manifest.sqlite_source_id,

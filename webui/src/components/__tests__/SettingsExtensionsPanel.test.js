@@ -146,10 +146,16 @@ describe('SettingsExtensionsPanel', () => {
         overridden_by: entry,
         capabilities: {},
       }),
+      {
+        ...brokenExtension(),
+        name: ' guard_bash ',
+        invalid_name: true,
+        error: 'test name error',
+      },
     ]);
     await mountPanel();
 
-    const [card, brokenCard, overridden] =
+    const [card, brokenCard, overridden, invalid] =
       document.querySelectorAll('.s-ext-card');
     // The manifest display name titles the row; the id moves to the details.
     expect(card.querySelector('.s-ext-name').textContent.trim()).toBe(
@@ -179,6 +185,12 @@ describe('SettingsExtensionsPanel', () => {
     expect(shadowedDetails.hidden).toBe(true);
     expect(shadowedDetails.textContent).toContain(entry);
     expect(overridden.querySelector('[role="switch"]')).toBeNull();
+    expect(brokenCard.querySelector('[role="switch"]')).not.toBeNull();
+    expect(invalid.querySelector('[role="switch"]')).toBeNull();
+    expect(invalid.textContent).toContain('test name error');
+    expect(invalid.querySelector('.s-ext-name').textContent.trim()).toBe(
+      '" guard_bash "',
+    );
     expect(details.textContent).toContain('v1.2.0');
     expect(
       Array.from(
@@ -273,7 +285,7 @@ describe('SettingsExtensionsPanel', () => {
       () => buttonByText(t('settings.extensions.reload')).click(),
     ],
     [
-      'disabling',
+      'disabling during an in-flight save',
       'settings.update',
       () =>
         document
@@ -281,6 +293,7 @@ describe('SettingsExtensionsPanel', () => {
             'button[role="switch"][aria-label="Enable extension guard_bash"]',
           )
           .click(),
+      true,
     ],
     [
       'saving a secret',
@@ -298,17 +311,22 @@ describe('SettingsExtensionsPanel', () => {
     ],
   ])(
     'saves a pending configuration edit before %s',
-    async (_label, method, act) => {
+    async (_label, method, act, inFlight = false) => {
       const record = withSchema([
         { key: 'level', type: 'text', label: 'Level' },
         { key: 'token', type: 'secret', label: 'Token', set: false },
       ]);
+      let finish;
       serveExtensions([record], {
         'extensions.list': async () => ({
           extensions: [structuredClone(record)],
           settings: savedSection([record]),
         }),
         'settings.update': async ({ extensions }) => {
+          if (inFlight && !finish)
+            await new Promise((resolve) => {
+              finish = resolve;
+            });
           record.config = extensions.config.guard_bash ?? {};
           record.disabled = extensions.disabled.includes('guard_bash');
           return {};
@@ -321,10 +339,19 @@ describe('SettingsExtensionsPanel', () => {
           .filter((called) => called !== 'extensions.list');
 
       const level = document.querySelector('#extension-guard_bash-level');
-      level.value = 'warn';
+      // Its normalized saved value must also settle the pending edit.
+      level.value = ' warn ';
       level.dispatchEvent(new Event('input', { bubbles: true }));
       flushSync();
+      if (inFlight) {
+        document
+          .querySelector('.s-ext-config-actions .save-status button')
+          .click();
+        await flushAsync();
+        expect(writes()).toEqual(['settings.update']);
+      }
       act();
+      finish?.();
 
       await vi.waitFor(() =>
         expect(writes()).toEqual(['settings.update', method]),
@@ -569,6 +596,16 @@ describe('SettingsExtensionsPanel', () => {
       { policy: 'first line\nsecond line' },
     ],
     [
+      'number',
+      { key: 'delay', type: 'number', label: 'Delay' },
+      (control) => {
+        control.value = '2,50';
+        control.dispatchEvent(new Event('input', { bubbles: true }));
+      },
+      'input[inputmode="decimal"]',
+      { delay: 2.5 },
+    ],
+    [
       'toggle',
       { key: 'verbose', type: 'toggle', label: 'Verbose', default: false },
       (control) => control.click(),
@@ -597,45 +634,52 @@ describe('SettingsExtensionsPanel', () => {
     },
   );
 
-  it('keeps focus and newer extension edits while a save is in flight', async () => {
-    let finish;
-    serveExtensions(
-      [withSchema([{ key: 'level', type: 'text', label: 'Level' }])],
-      {
-        'settings.update': () =>
-          finish
-            ? Promise.resolve({})
-            : new Promise((resolve) => {
-                finish = resolve;
-              }),
-      },
-    );
-    await mountPanel();
-    vi.useFakeTimers();
-    const input = document.querySelector('input[type="text"]');
-    const type = (value) => {
-      input.value = value;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      flushSync();
-    };
-    input.focus();
-    type('first');
-    await vi.advanceTimersByTimeAsync(800);
-    expect(input.disabled).toBe(false);
-    type('latest');
-    finish({});
-    await flushAsync();
-    expect(document.activeElement).toBe(input);
-    expect(input.value).toBe('latest');
+  it.each(['latest', 'initial'])(
+    'keeps focus and a newer edit to %s while a save is in flight',
+    async (latest) => {
+      let finish;
+      serveExtensions(
+        [
+          withSchema([{ key: 'level', type: 'text', label: 'Level' }], {
+            config: { level: 'initial' },
+          }),
+        ],
+        {
+          'settings.update': () =>
+            finish
+              ? Promise.resolve({})
+              : new Promise((resolve) => {
+                  finish = resolve;
+                }),
+        },
+      );
+      await mountPanel();
+      vi.useFakeTimers();
+      const input = document.querySelector('input[type="text"]');
+      const type = (value) => {
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        flushSync();
+      };
+      input.focus();
+      type('first');
+      await vi.advanceTimersByTimeAsync(800);
+      expect(input.disabled).toBe(false);
+      type(latest);
+      finish({});
+      await flushAsync();
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe(latest);
 
-    await vi.advanceTimersByTimeAsync(800);
-    await flushAsync();
-    expect(settingsUpdates()).toHaveLength(2);
-    expect(settingsUpdates()[1][1].extensions.config.guard_bash.level).toBe(
-      'latest',
-    );
-    expect(document.activeElement).toBe(input);
-  });
+      await vi.advanceTimersByTimeAsync(800);
+      await flushAsync();
+      expect(settingsUpdates()).toHaveLength(2);
+      expect(settingsUpdates()[1][1].extensions.config.guard_bash.level).toBe(
+        latest,
+      );
+      expect(document.activeElement).toBe(input);
+    },
+  );
 
   it('saves a changed form from its save state and confirms the save', async () => {
     serveExtensions([

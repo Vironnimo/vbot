@@ -16,6 +16,7 @@ from core.automation import _cron_timing as cron_timing
 from core.automation._cron_delivery import CHAT_MESSAGE_MAX_CHARS, DeliveryTarget
 from core.automation.cron import (
     CronDelivery,
+    CronDurabilityError,
     CronFailureAlert,
     CronJobValidationError,
     CronStorageError,
@@ -23,7 +24,12 @@ from core.automation.cron import (
 from core.channels import ChannelError
 from core.database import DatabaseUnavailableError
 from core.runs import RunStatus
-from tests.core.automation.cron_test_support import FakeChats, make_service, scripted_runs
+from tests.core.automation.cron_test_support import (
+    FakeChats,
+    fail_cron_sync,
+    make_service,
+    scripted_runs,
+)
 
 _CHAT = CronDelivery(kind="chat", channel_id="tg-main", platform_target="chat-42", thread_id="7")
 
@@ -129,7 +135,9 @@ async def test_notifications_survive_restart_without_repeating_a_completed_run(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", [CronStorageError("disk"), DatabaseUnavailableError("busy")])
+@pytest.mark.parametrize(
+    "error", [CronStorageError("disk"), CronDurabilityError(), DatabaseUnavailableError("busy")]
+)
 async def test_failure_alerts_retry_after_stop_and_a_failed_claim_never_sends(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -388,7 +396,14 @@ async def test_explicit_retry_reselects_only_platform_blocked_unsent_messages_of
         with pytest.raises(CronStorageError):
             await recovered.retry_delivery(job.id, delivery=selected)
     assert recovered.get_job(job.id).notifications == before.notifications
-    assert await recovered.retry_delivery(job.id, delivery=selected) == 1
+    if legacy:
+        with monkeypatch.context() as interrupted:
+            fail_cron_sync(interrupted, tmp_path)
+            with pytest.raises(CronDurabilityError) as changed:
+                await recovered.retry_delivery(job.id, delivery=selected)
+            assert changed.value.result == 1
+    else:
+        assert await recovered.retry_delivery(job.id, delivery=selected) == 1
     repaired = recovered.get_job(job.id)
     assert repaired.status == "completed" and repaired.delivery == before.delivery
     assert repaired.notifications[1:] == before.notifications[1:]
@@ -606,13 +621,21 @@ async def test_an_agent_rename_takes_the_waiting_notifications_along(
     service.set_chat_delivery(chats)
     await service._notifications.flush()
     assert chats.sent == []
-    if started:
-        await service.retarget_agent_async(job.id, "agent-two")
-        moved = await service.retarget_notifications_async("agent-one", "agent-two")
-    else:
-        service.retarget_agent(job.id, "agent-two")
-        moved = service.retarget_notifications("agent-one", "agent-two")
-    assert moved == (history.id,)
+    with monkeypatch.context() as interrupted:
+        fail_cron_sync(interrupted, tmp_path)
+        with pytest.raises(CronDurabilityError) as changed:
+            if started:
+                await service.retarget_agent_async(job.id, "agent-two")
+            else:
+                service.retarget_agent(job.id, "agent-two")
+        assert changed.value.result == service.get_job(job.id)
+        with pytest.raises(CronDurabilityError) as moved:
+            if started:
+                await service.retarget_notifications_async("agent-one", "agent-two")
+            else:
+                service.retarget_notifications("agent-one", "agent-two")
+        assert moved.value.result == (history.id,)
+    assert service.list_jobs() == make_service(tmp_path)[0].list_jobs()
     assert service.get_job(history.id).agent_id == "agent-one"
     now = cron_timing._utc_now()
     monkeypatch.setattr(cron_timing, "_utc_now", lambda: now + timedelta(seconds=30))

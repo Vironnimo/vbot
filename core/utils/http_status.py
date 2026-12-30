@@ -236,10 +236,11 @@ def _duration_seconds(value: str) -> float | None:
     text = value.strip()
     if not _DURATION.fullmatch(text):
         return None
-    return sum(
+    seconds = sum(
         float(amount) * _DURATION_UNIT_SECONDS[unit]
         for amount, unit in _DURATION_PARTS.findall(text)
     )
+    return seconds if math.isfinite(seconds) else None
 
 
 def _seconds_until(value: str, now: datetime) -> float | None:

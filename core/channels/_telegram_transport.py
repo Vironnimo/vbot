@@ -7,7 +7,7 @@ import contextlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from itertools import batched
-from typing import Any, Protocol, cast
+from typing import Any, Protocol
 
 from core.attachments import AttachmentRecord, AttachmentStore
 from core.channels._group_attachments import GroupAttachmentKeyError, store_inbound_attachment
@@ -474,7 +474,7 @@ class TelegramTransport:
         if not isinstance(file_id, str) or not file_id.strip():
             return blocks
         record = await self._store_inbound_attachment(
-            raw_message, file_id=file_id, filename=filename
+            raw_message, file_id=file_id, filename=filename, media=media
         )
         if details:
             blocks.append(TextBlock(type="text", text=details))
@@ -549,50 +549,50 @@ class TelegramTransport:
         )
 
     async def _store_inbound_attachment(
-        self, message: Any, *, file_id: str, filename: str
+        self, message: Any, *, file_id: str, filename: str, media: object
     ) -> AttachmentRecord:
         attachment_store = self._attachment_store
         if attachment_store is None:
             raise ChannelError("Attachment store is not configured for Telegram channels")
 
-        payload = await retry_async(
-            self._download_inbound_attachment,
-            file_id,
-            attachment_store,
-            initial_delay=_INBOUND_MEDIA_RETRY_INITIAL_SECONDS,
-        )
+        unique_id = getattr(media, "file_unique_id", None)
+        event_size = getattr(media, "file_size", None)
+        expected = event_size if type(event_size) is int and event_size >= 0 else 0
+        attachment_store.ensure_within_limit(expected)
+
+        async def download() -> bytes:
+            # A retry refreshes the file path, but a missing size cannot undo
+            # what the message or an earlier getFile already told us.
+            nonlocal expected
+            bot = self._require_bot()
+            with _telegram_error_boundary(self._channel_id):
+                telegram_file = await bot.get_file(
+                    file_id, read_timeout=_INBOUND_FILE_READ_TIMEOUT_SECONDS
+                )
+            if unique_id and getattr(telegram_file, "file_unique_id", unique_id) != unique_id:
+                raise ChannelError("Telegram returned a different file", retryable=True)
+            size = getattr(telegram_file, "file_size", None)
+            if size is not None:
+                if type(size) is not int or size < 0:
+                    raise ChannelError("Telegram returned an invalid file size", retryable=True)
+                expected = max(expected, size)
+                attachment_store.ensure_within_limit(expected)
+            with _telegram_error_boundary(self._channel_id):
+                data = await telegram_file.download_as_bytearray()
+            attachment_store.ensure_within_limit(len(data))
+            if len(data) < expected:
+                raise ChannelError("Telegram attachment download incomplete", retryable=True)
+            return bytes(data)
+
+        payload = await retry_async(download, initial_delay=_INBOUND_MEDIA_RETRY_INITIAL_SECONDS)
         chat_id = getattr(message, "chat_id", None)
         return await store_inbound_attachment(
             attachment_store,
             filename,
-            bytes(payload),
+            payload,
             group=isinstance(chat_id, int) and chat_id < 0,
             message_id=_telegram_message_id(message),
         )
-
-    async def _download_inbound_attachment(
-        self,
-        file_id: str,
-        attachment_store: AttachmentStore,
-    ) -> bytearray:
-        """Fetch one Telegram file, translating transient API faults for retry."""
-        bot = self._require_bot()
-        # get_file fetches only metadata (size + path), not the body; checking the reported
-        # size here refuses an oversized file before download_as_bytearray pulls it into
-        # memory. store() re-checks as a backstop for when Telegram omits the size.
-        with _telegram_error_boundary(self._channel_id):
-            telegram_file = await bot.get_file(
-                file_id, read_timeout=_INBOUND_FILE_READ_TIMEOUT_SECONDS
-            )
-        reported_size = getattr(telegram_file, "file_size", None)
-        attachment_store.ensure_within_limit(
-            reported_size if isinstance(reported_size, int) else None
-        )
-
-        # The pre-check already bounded this to <= the store limit, so converting the
-        # downloaded bytearray to immutable bytes copies only validated, in-limit data.
-        with _telegram_error_boundary(self._channel_id):
-            return cast(bytearray, await telegram_file.download_as_bytearray())
 
     @contextlib.asynccontextmanager
     async def _typing_indicator(

@@ -567,6 +567,15 @@ async def test_settings_patch_applies_searxng_configuration_atomically(tmp_path:
             {},
             id="unset-live-setting",
         ),
+        pytest.param(
+            {"extensions": {"config": {" sample ": {"a": 1, "b": 2}}, "disabled": [" sample "]}},
+            None,
+            _set('extensions.config["sample"]["a"]', 3),
+            {"value": 3, "configured_value": 3, "source": "configured"},
+            False,
+            {"extensions": {"config": {" sample ": {"a": 3, "b": 2}}, "disabled": [" sample "]}},
+            id="patch-field-of-stored-padded-name",
+        ),
     ],
 )
 async def test_settings_patch_reports_each_change_with_its_effective_value(
@@ -783,6 +792,15 @@ _TTS_BINDING = {"target": "openai/gpt-4o-mini-tts::api-key", "options": {"voice"
             _extension_config({"unknown": 1}),
             "invalid extension config for 'homeassistant'",
         ),
+        ("settings.update", {"extensions": {"disabled": [" homeassistant "]}}, None),
+        ("settings.update", {"extensions": {"config": {"homeassistant ": {"url": "other"}}}}, None),
+        ("settings.patch", _patch(_set("extensions.disabled", [" homeassistant"])), None),
+        (
+            "settings.patch",
+            _patch(_set('extensions.config["homeassistant "]', {"url": "other"})),
+            None,
+        ),
+        ("settings.patch", _patch(_unset('extensions.config[" homeassistant"]["url"]')), None),
         (
             "settings.update",
             _extension_config({"url": 5}),

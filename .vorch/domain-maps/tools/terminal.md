@@ -6,7 +6,7 @@
 
 New Terminal Session ids use `term_` plus 12 lowercase base32 characters, allocated against the retained catalog after async launch and before synchronous publication. Created groups use `grp_` with the same suffix; conversation and manual view ids stay deterministic (`terminal_manager.py`, `test_parallel_terminal_ids_skip_collisions` in `test_terminal_manager_lifecycle.py`).
 
-The Tool infers an omitted action only from unambiguous fields. An explicitly invalid action, conflicting Enter instructions (including a named Enter key or a final line break in `text` with `enter: false`), or structured input in `key`, `text` or `data` is refused before launch or typing. An empty array cannot select a default program, workdir or Computer, or remove a screen revision guard. On a capacity refusal the Tool suggests only attached, online Terminals the Session may stop.
+The Tool infers an omitted action only from unambiguous fields. An explicitly invalid action, conflicting Enter instructions or structured input in `key`, `text` or `data` is refused before launch or typing. With `enter: false`, a key sending CR (Enter or Ctrl+M) or a final line break in `text` conflicts, even if another key follows the text. An empty array cannot select a default program, workdir or Computer, or remove a screen revision guard. On a capacity refusal the Tool suggests only attached, online Terminals the Session may stop.
 
 ## Boundary and invariants
 

@@ -264,6 +264,7 @@ def _verify_published_checkpoint_members(
         or not manifest.update_checkpoint
         or manifest.reason != update_snapshot_reason(checkpoint.operation_id)
         or manifest.created_at != checkpoint.created_at
+        or manifest.capture_sequence != checkpoint.capture_sequence
         or manifest.members.keys() != checkpoint.members.keys()
     ):
         raise DatabaseCorruptError("the published update snapshot does not match the capture")
@@ -365,7 +366,11 @@ def finalize_update_snapshot(
                     raise DatabaseUnavailableError("the pre-update checkpoint is unavailable")
                 manifest = read_verified_manifest(data_dir, destination, specs=known_specs)
                 if manifest is None or (
-                    expected is not None and manifest.update_checkpoint_sha256 != expected
+                    expected_raw_hashes is not None
+                    and (
+                        manifest.update_checkpoint_sha256 != expected
+                        or manifest.members.keys() != expected_raw_hashes.keys()
+                    )
                 ):
                     raise DatabaseCorruptError("the published update snapshot does not match")
                 return manifest
@@ -429,6 +434,7 @@ def finalize_update_snapshot(
                         snapshot_id=snapshot_id,
                         reason=update_snapshot_reason(checkpoint.operation_id),
                         created_at=checkpoint.created_at,
+                        capture_sequence=checkpoint.capture_sequence,
                         vbot_version=detect_vbot_version(),
                         sqlite_version=sqlite3.sqlite_version,
                         sqlite_source_id=sqlite_source_id() or "unknown",

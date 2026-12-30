@@ -283,6 +283,7 @@ def test_removed_extensions_leave_their_owner_managed_sessions_archived(
     extra = tmp_path / "extra"
     extra.mkdir()
     helper = write_extension(data_dir, "helper", tool_extension_source("helper_echo"))
+    padded = write_extension(data_dir, " helper ", "")
     resting = write_extension(data_dir, "resting", tool_extension_source("resting_echo"))
     write_settings(
         data_dir,
@@ -292,9 +293,9 @@ def test_removed_extensions_leave_their_owner_managed_sessions_archived(
     runtime.start()
     try:
         sessions = runtime.chat_sessions
-        for owner in ("helper", "resting", "gone"):
+        for index, owner in enumerate(("helper", " helper ", "resting", "gone")):
             sessions.create_bound_temporary_session(
-                SessionAddress("vbot", f"tmp_{owner}", "ses_participant"),
+                SessionAddress("vbot", f"tmp_{index}", "ses_participant"),
                 owner_name=owner,
                 group_id="group",
                 participant_id="peer",
@@ -305,8 +306,10 @@ def test_removed_extensions_leave_their_owner_managed_sessions_archived(
             return asyncio.run(sessions.temporary_owners_async())
 
         asyncio.run(runtime.fire_extension_startup())
-        # Every installed owner keeps its Sessions, a disabled one included.
-        assert owners() == ["helper", "resting"]
+        # Even an invalid name still reserves its own existing Sessions.
+        assert extension_record(runtime, " helper ").status == "failed"
+        assert owners() == [" helper ", "helper", "resting"]
+        padded.unlink()
 
         # A listed Extension whose file cannot be checked is still installed.
         deny_access(helper)

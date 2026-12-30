@@ -174,20 +174,26 @@ async def test_multiple_music_choices_are_rejected_before_sending(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [206, 307])
 @respx.mock
-async def test_redirect_with_a_complete_music_stream_is_not_a_track(
+async def test_redirect_or_partial_response_with_a_complete_music_stream_is_not_a_track(
     client: ProviderMusicClient,
+    status: int,
 ) -> None:
     stream = _Stream(
         _event({"delta": {"audio": {"data": "YWJj"}}, "finish_reason": "stop"})
         + b"data: [DONE]\n\n"
     )
     route = respx.post("https://openrouter.ai/api/v1/chat/completions").respond(
-        307, headers={"Location": "/other"}, stream=stream
+        status, headers={"Location": "/other"}, stream=stream
     )
     with pytest.raises(ProviderError) as exc:
         await client.generate("Music", options={})
-    assert exc.value.status_code == 307 and not exc.value.retryable
+    assert not exc.value.retryable
+    if status == 206:
+        assert isinstance(exc.value, ProviderOutcomeUnknownError)
+    else:
+        assert exc.value.status_code == status
     assert stream.closed and route.call_count == 1
 
 

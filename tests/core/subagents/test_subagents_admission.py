@@ -8,6 +8,7 @@ from contextlib import nullcontext
 import pytest
 
 from core.chat import ChatMessage
+from core.database import DatabaseUnavailableError
 from core.runs import Run, RunAdmissionBlockedError
 from core.sessions import SessionAddress
 from core.subagents.links import children, find_link, link_session
@@ -201,9 +202,9 @@ async def test_send_refuses_a_generation_archived_during_preflight(
         ]
 
 
-@pytest.mark.parametrize("rejection", ["capacity", "transition", "shutdown"])
+@pytest.mark.parametrize("rejection", ["capacity", "transition", "shutdown", "persistence"])
 async def test_rejected_send_keeps_settings_and_waiting_capacity(
-    harness: SubAgentHarness, rejection: str
+    harness: SubAgentHarness, rejection: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if rejection == "capacity":
         harness.loop.hold("review")
@@ -219,6 +220,13 @@ async def test_rejected_send_keeps_settings_and_waiting_capacity(
         await harness.settle()
         if rejection == "shutdown":
             await harness.manager.aclose()
+        if rejection == "persistence":
+
+            async def refuse(_run: Run) -> None:
+                raise DatabaseUnavailableError("admission unavailable")
+
+            monkeypatch.setattr(harness.sessions, "start_run", refuse)
+    notices_before = list(harness.triggers.notices)
     before = harness.manager.waiting_work_count()
     guard = (
         harness.manager.session_admission_guard(address)
@@ -237,6 +245,9 @@ async def test_rejected_send_keeps_settings_and_waiting_capacity(
         )
 
     assert result["ok"] is False
+    if rejection == "persistence":
+        await harness.settle()
+        assert harness.triggers.notices == notices_before
     assert harness.manager.waiting_work_count() == before
     assert (
         harness.manager.list_queued(

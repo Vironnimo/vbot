@@ -132,6 +132,9 @@
   let pendingContentTab = null;
 
   const actions = createSkillActions({
+    get inventory() {
+      return inventory;
+    },
     get agents() {
       return agents;
     },

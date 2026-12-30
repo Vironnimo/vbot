@@ -35,6 +35,22 @@ import { CARD_ICONS } from './cardIcons.js';
 
 const DAY_MS = 86400000;
 
+// An applied change clears the submitted draft even when storage needs attention.
+export function reportCronChange(onToast, result, { title, id } = {}) {
+  if (result?.durability_warning) {
+    const target = result.event?.id ?? result.id ?? id;
+    onToast({
+      title: title ?? t('cron.messages.applied'),
+      message: t('cron.messages.durabilityWarning', { id: target }),
+      variant: 'warn',
+      key: 'cron-durability-' + target,
+      autoDismiss: false,
+    });
+  } else if (title) {
+    onToast({ title, variant: 'success' });
+  }
+}
+
 export function displayValue(value) {
   return value || t('cron.notAvailable');
 }

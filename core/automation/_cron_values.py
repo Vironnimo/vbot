@@ -150,6 +150,25 @@ class CronStorageError(CronServiceError):
         return CronStorageError(str(error))
 
 
+class CronDurabilityError(CronStorageError):
+    """The edit is visible. Its directory flush failed even on retry.
+
+    Public mutations carry their normal return value in ``result`` so callers
+    can report the applied change without repeating it or racing a later edit.
+    """
+
+    def __init__(self, *job_ids: str, event_id: str | None = None, result: Any = None) -> None:
+        self.job_ids = job_ids
+        self.job_id = job_ids[0] if len(job_ids) == 1 else None
+        self.event_id = event_id
+        self.result = result
+        affected = f" ({', '.join(job_ids)})" if job_ids else ""
+        super().__init__(
+            f"The Automation catalog change{affected} took effect, but a crash or power loss "
+            "could undo it. Do not repeat the change. Check server storage."
+        )
+
+
 class CronConversionRequiredError(CronStorageError):
     """The automation catalog requires the offline converter."""
 
@@ -228,7 +247,8 @@ class CronOwner:
             raise CronJobValidationError(
                 f"owner.key must be a string of 1-{_OWNER_KEY_MAX_LENGTH} characters"
             )
-        return cls(extension=extension.strip(), key=key)
+        # Trimming a legacy name would hand its triggers to a different Extension.
+        return cls(extension=extension, key=key)
 
 
 @dataclass(frozen=True, slots=True)

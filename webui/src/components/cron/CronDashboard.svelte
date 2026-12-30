@@ -34,6 +34,7 @@
 
   let {
     jobs,
+    jobsIncomplete = false,
     timezone,
     scheduleActivity,
     onSelect,
@@ -395,7 +396,7 @@
               </button>
             {/each}
           {:else}
-            {#if !runsError}<p>
+            {#if !runsError && !jobsIncomplete}<p>
                 {runsLoading
                   ? t('cron.runs.loading')
                   : filter === 'failed'
@@ -447,7 +448,9 @@
               </button>
             {/each}
           {:else}
-            <p>{t('cron.dashboard.noUpcoming')}</p>
+            {#if !overview.upcoming.incomplete && !jobsIncomplete}
+              <p>{t('cron.dashboard.noUpcoming')}</p>
+            {/if}
           {/each}
           {#if overview.upcoming.incomplete}
             <p class="note">{t('cron.dashboard.upcomingIncomplete')}</p>

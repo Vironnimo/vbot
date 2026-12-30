@@ -508,12 +508,60 @@ def test_skill_inventory_reports_the_empty_state(rpc: FakeRpc, run_cli: RunCli) 
     assert out.splitlines() == ["no skills found in any source"]
 
 
+_PROJECT_PACKAGES = [
+    {
+        "id": entry_id,
+        "name": "notes",
+        "origin": "project:Demo",
+        "project_id": "demo",
+        "source_kind": "project",
+        "source_label": path,
+        "disabled": entry_id == "off-id",
+        "status": "disabled" if entry_id == "off-id" else "available",
+    }
+    for entry_id, path in (
+        ("first-id", ".agents/skills/primary"),
+        ("off-id", ".agents/skills/other"),
+        ("next-id", "shared/\x1b[31m\u202ebackup"),
+        ("last-id", "shared/last"),
+    )
+]
+_PROJECT_SELECTION = {"name": "notes", "package_id": "first-id", "next_package_id": "next-id"}
+
+
+def test_skill_inventory_resolves_project_order_across_pages(rpc: FakeRpc, run_cli: RunCli) -> None:
+    project = {"project_id": "demo", "skills": [{**_PROJECT_SELECTION, "active": True}]}
+    rpc.reply("skill.inventory", {"skills": _PROJECT_PACKAGES, "projects": [project]})
+
+    code, out, _ = run_cli("skill", "inventory", "--limit", "1")
+    assert code == 0 and "first-id" in out and "next-id" not in out
+    assert ".agents/skills/primary" in out and r"shared/\x1b[31m\u202ebackup" in out
+    assert ".agents/skills/other" not in out and "shared/last" not in out
+
+    code, out, _ = run_cli("skill", "inventory", "--json")
+    assert code == 0
+    assert json.loads(out)["result"] == {
+        "skills": _PROJECT_PACKAGES,
+        "archived": [],
+        "stale_shared": [],
+        "policy_diagnostics": [],
+    }
+
+
 _SAME_NAMED_PACKAGES = {
     "skills": [
         {"id": "bundled-id", "name": "librarian", "origin": "bundled"},
         {"id": "private-id", "name": "notes", "origin": "agent", "owner_id": "assistant"},
         {"id": "other-id", "name": "notes", "origin": "agent", "owner_id": "coder"},
         {"id": "broken-id", "name": "librarian", "origin": "global", "status": "invalid"},
+        *_PROJECT_PACKAGES,
+    ],
+    "projects": [
+        {
+            "project_id": "demo",
+            "skills_project_disabled": ["notes"],
+            "skills": [{**_PROJECT_SELECTION, "active": False}],
+        }
     ],
     "stale_shared": [],
     "policy_diagnostics": [],
@@ -521,19 +569,20 @@ _SAME_NAMED_PACKAGES = {
 
 
 @pytest.mark.parametrize(
-    ("command", "target", "entry_id"),
+    ("command", "target", "entry_id", "name"),
     [
         # An invalid package never makes a name ambiguous.
-        ("disable", "librarian", "bundled-id"),
-        ("enable", "librarian", "bundled-id"),
-        ("disable", "other-id", "other-id"),
+        ("disable", "librarian", "bundled-id", "librarian"),
+        ("enable", "librarian", "bundled-id", "librarian"),
+        ("disable", "other-id", "other-id", "notes"),
+        ("enable", "off-id", "off-id", "notes"),
     ],
 )
 def test_skill_disable_and_enable_toggle_one_package(
-    rpc: FakeRpc, run_cli: RunCli, command: str, target: str, entry_id: str
+    rpc: FakeRpc, run_cli: RunCli, command: str, target: str, entry_id: str, name: str
 ) -> None:
     rpc.reply("skill.inventory", _SAME_NAMED_PACKAGES)
-    rpc.reply("skill.set_disabled", {"name": "librarian"})
+    rpc.reply("skill.set_disabled", {"name": name})
 
     code, out, _err = run_cli("skill", command, target)
 
@@ -542,7 +591,14 @@ def test_skill_disable_and_enable_toggle_one_package(
         ("skill.inventory", {"include_usage": False}),
         ("skill.set_disabled", {"id": entry_id, "disabled": command == "disable"}),
     ]
-    assert out.splitlines() == [f"{command}d skill librarian"]
+    if entry_id == "off-id":
+        assert ".agents/skills/other" in out and "name excluded" in out
+        assert "package off" not in out
+        code, out, _ = run_cli("skill", command, target, "--json")
+        assert code == 0
+        assert json.loads(out)["result"] == {"id": entry_id, "name": name, "disabled": False}
+    else:
+        assert out.splitlines() == [f"{command}d skill {name}"]
 
 
 def test_skill_disable_of_a_shared_name_asks_for_one_id(rpc: FakeRpc, run_cli: RunCli) -> None:
@@ -554,6 +610,12 @@ def test_skill_disable_of_a_shared_name_asks_for_one_id(rpc: FakeRpc, run_cli: R
     assert rpc.calls == [("skill.inventory", {"include_usage": False})]
     for text in ("- private-id  [agent of assistant]", "- other-id  [agent of coder]"):
         assert text in out
+    assert "\x1b" not in out and "\u202e" not in out
+    choices = {line.split()[1]: line for line in out.splitlines() if line.startswith("- ")}
+    assert ".agents/skills/primary" in choices["first-id"]
+    assert r"shared/\x1b[31m\u202ebackup" in choices["next-id"]
+    assert ".agents/skills/other" in choices["off-id"]
+    assert "shared/last" in choices["last-id"]
 
 
 @pytest.mark.parametrize("invalid", [None, {"name": "notes"}, {"id": "two", "name": ""}])

@@ -426,16 +426,29 @@ describe('Skills manager', () => {
   it('shows a cached SSH Project Skill until opening it verifies the selected package', async () => {
     const remote = entry('remote', 'audit', {
       project_id: 'repo',
+      source_label: 'tools/audit',
       owner_id: null,
       source_kind: 'project',
       editable_scope: null,
       origin: 'project:Repo',
       status: 'last_scanned',
     });
-    inventory = [remote];
+    const second = { ...remote, id: 'second', source_label: 'backup/audit' };
+    projects[0].skills = [
+      {
+        name: 'audit',
+        package_id: 'remote',
+        next_package_id: 'second',
+        active: true,
+      },
+    ];
+    inventory = [remote, second];
     rpcMock.mockImplementation(async (method, params) => {
       if (method === 'skill.inspect')
-        inventory = [{ ...remote, status: 'available' }];
+        inventory = [remote, second].map((row) => ({
+          ...row,
+          status: 'available',
+        }));
       return defaultRpc(method, params);
     });
     await render();
@@ -443,11 +456,19 @@ describe('Skills manager', () => {
     expect(row.textContent).toContain(t('skills.status.lastScanned'));
     expect(row.textContent).toContain(t('skills.summary.lastScanned'));
     expect(calls('skill.inspect')).toEqual([]);
+    rightClick(row);
+    expect(menu()).toContain(
+      t('skills.menu.turnOffCopy', { path: remote.source_label }),
+    );
+    key(document.querySelector('.context-menu'), 'Escape');
     choose('remote');
     await settle();
     expect(calls('skill.inspect')).toEqual([{ id: 'remote' }]);
     expect(document.querySelector('.skills-page-meta').textContent).toContain(
       t('skills.status.available'),
+    );
+    expect(texts('.skills-page-note')).toContain(
+      t('skills.detail.projectNext', { path: second.source_label }),
     );
   });
   it('opens a package page in place of its collection and returns to the collection as it was left', async () => {
@@ -1004,22 +1025,104 @@ describe('Skills manager', () => {
     });
   });
 
-  it('saves Project activation from the Project collection', async () => {
-    inventory.push(
-      entry('proj-lint', 'lint', {
+  it('switches Project copies by id and changes Project selection only by name', async () => {
+    const copy = (id, path) =>
+      entry(id, 'lint', {
         origin: 'project:Repo',
-        source_kind: 'project',
-        owner_id: null,
         project_id: 'repo',
+        source_kind: 'project',
+        source_label: path,
+        owner_id: null,
         editable_scope: null,
+      });
+    const first = '.agents/skills/lint-one';
+    const next = 'shared/other_lint';
+    const last = 'extra/lint';
+    inventory = [copy('a', last), copy('b', first), copy('c', next)];
+    function projectWith(winner, active = true) {
+      return {
+        project_id: 'repo',
+        name: 'Repo',
+        skills_project_disabled: active ? ['missing'] : ['missing', 'lint'],
+        skills: [
+          { name: 'lint', package_id: winner, next_package_id: 'c', active },
+        ],
+      };
+    }
+    projects = [projectWith('b')];
+    await render();
+    expect(texts('.skills-row-source')).toEqual([last, first, next]);
+    const toggle = (id) =>
+      document
+        .querySelector(`[data-skill-id="${id}"]`)
+        .closest('.skills-row')
+        .querySelector('[role="switch"]');
+    expect(toggle('b').getAttribute('aria-label')).toContain(first);
+    expect(toggle('c').getAttribute('aria-label')).toContain(next);
+    expect(texts('.skills-row-summary')[2]).toBe(
+      t('skills.summary.projectNext', { name: 'Repo' }),
+    );
+    choose('b');
+    await settle();
+    expect(document.querySelector('.skills-page-source').textContent).toContain(
+      first,
+    );
+    expect(texts('.skills-page-note')).toContain(
+      t('skills.detail.projectNext', { path: next }),
+    );
+
+    // The inventory order is unrelated to precedence. A refresh reports
+    // which folder actually won, even if sources changed during the write.
+    inventory = [
+      inventory[0],
+      { ...inventory[1], disabled: true, status: 'disabled' },
+      inventory[2],
+    ];
+    projects = [projectWith('a')];
+    click(button(t('skills.detail.turnOffCopy')));
+    await settle();
+    expect(calls('skill.set_disabled')).toEqual([{ id: 'b', disabled: true }]);
+    expect(onToast).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: expect.stringContaining(last),
       }),
     );
-    await render();
+    click(button('Back to All skills'));
+    await settle();
+    expect(
+      ['a', 'b', 'c'].map((id) => toggle(id).getAttribute('aria-checked')),
+    ).toEqual(['true', 'false', 'true']);
+
+    // Turning a package back on cannot release a saved Project exclusion.
+    projects = [projectWith('a', false)];
+    notifySkillsChanged();
+    await settle();
+    expect(texts('.skills-row-summary')).toEqual(
+      Array(3).fill(t('skills.summary.projectExcluded', { name: 'Repo' })),
+    );
+    inventory = [inventory[0], copy('b', first), inventory[2]];
+    click(toggle('b'));
+    await settle();
+    expect(calls('skill.set_disabled').at(-1)).toEqual({
+      id: 'b',
+      disabled: false,
+    });
+    expect(calls('project.set')).toEqual([]);
+    expect(onToast).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        title: expect.stringContaining(
+          t('skills.projectExcludedToast', { name: 'lint' }),
+        ),
+      }),
+    );
     collection('Repo');
+    expect(button('Toggle skill lint').getAttribute('aria-checked')).toBe(
+      'false',
+    );
     click(button('Toggle skill lint'));
     await settle();
     expect(calls('project.set')).toEqual([
-      { project_id: 'repo', skills_project_disabled: [] },
+      { project_id: 'repo', skills_project_disabled: ['missing'] },
     ]);
   });
 

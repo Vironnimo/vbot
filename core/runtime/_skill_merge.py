@@ -22,9 +22,11 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from core.automation import AutomationReferences
+from core.automation.cron import CronDurabilityError
 from core.skills import SkillPolicyError, SkillPolicyService, SkillReference
 from core.tools.tools import run_tool_worker
 from core.utils.logging import get_logger
+from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.runtime.runtime import Runtime
@@ -96,8 +98,11 @@ async def follow_skill_merge(
         )
 
         failed: list[SkillReference] = []
+        unconfirmed: list[str] = []
+        deleted = False
 
-        def prepare_and_delete() -> tuple[tuple[SkillReference, ...], tuple[str, ...], bool]:
+        def prepare_and_delete() -> tuple[tuple[SkillReference, ...], tuple[str, ...]]:
+            nonlocal deleted
             with services.mutation_guard():
                 receivers = sorted(services.policy.load().shared.get(owner_id, {}).get(name, ()))
                 shares = tuple(
@@ -110,28 +115,39 @@ async def follow_skill_merge(
                 deleted = delete((*shares, *triggers) if target is not None else ())
                 if deleted and target is not None:
                     failed.extend(_move_access(services, owner_id, name, target, shares, permitted))
-                return shares, permitted, deleted
+                return shares, permitted
 
-        shares, permitted, deleted = await run_tool_worker(prepare_and_delete)
+        async def move_triggers(successor: str) -> None:
+            for reference, followed in zip(automations, triggers, strict=True):
+                try:
+                    await automation.rename_skill_triggers(owner_id, reference, name, successor)
+                except CronDurabilityError:
+                    # The trigger names the successor. Keep genuine refusals separate.
+                    unconfirmed.append(reference.id)
+                except Exception as error:
+                    # Each automation owner refuses with its own error type.
+                    _LOGGER.error(
+                        "Automation did not follow a Skill merge (agent=%s skill=%s target=%s "
+                        "automation=%s): %s",
+                        owner_id,
+                        name,
+                        successor,
+                        reference.label,
+                        error,
+                    )
+                    failed.append(followed)
+
+        try:
+            shares, permitted = await run_tool_worker(prepare_and_delete)
+        finally:
+            # A cancelled worker wait settles an admitted delete before raising.
+            # Only a completed delete commits us to moving the triggers.
+            if deleted and target is not None and triggers:
+                await settle_before_cancelling(move_triggers(target))
         if not deleted:
             return ()
         if target is None:
             return (*shares, *triggers)
-        for reference, followed in zip(automations, triggers, strict=True):
-            try:
-                await automation.rename_skill_triggers(owner_id, reference, name, target)
-            except Exception as error:
-                # Each automation owner refuses with its own error type.
-                _LOGGER.error(
-                    "Automation did not follow a Skill merge (agent=%s skill=%s target=%s "
-                    "automation=%s): %s",
-                    owner_id,
-                    name,
-                    target,
-                    reference.label,
-                    error,
-                )
-                failed.append(followed)
     if shares or triggers or permitted:
         _LOGGER.info(
             "Skill merge moved references (agent=%s skill=%s target=%s shares=%d "
@@ -144,6 +160,8 @@ async def follow_skill_merge(
             len(permitted),
             len(failed),
         )
+    if unconfirmed:
+        raise CronDurabilityError(*unconfirmed, result=tuple(failed))
     return tuple(failed)
 
 

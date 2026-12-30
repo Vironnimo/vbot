@@ -1800,6 +1800,7 @@ describe('ProjectsView Skill whitelist', () => {
       warnings: [],
       ...extra,
     });
+    let winner = 'pkg-backup';
     const catalogRpc = rpcMock.getMockImplementation();
     rpcMock.mockImplementation((method, params) => {
       if (method === 'skill.inventory')
@@ -1808,6 +1809,13 @@ describe('ProjectsView Skill whitelist', () => {
             pkg('pkg-deploy', 'deploy', {
               origin: 'project:Demo',
               source_kind: 'project',
+              source_label: '.agents/skills/deploy',
+              editable_scope: null,
+            }),
+            pkg('pkg-backup', 'deploy', {
+              origin: 'project:Demo',
+              source_kind: 'project',
+              source_label: 'tools/deploy-local',
               editable_scope: null,
             }),
             pkg('pkg-lint', 'lint', {
@@ -1822,7 +1830,13 @@ describe('ProjectsView Skill whitelist', () => {
               project_id: 'demo',
               skills: [
                 { name: 'lint', package_id: 'pkg-lint', active: false },
-                { name: 'deploy', package_id: 'pkg-deploy', active: true },
+                {
+                  name: 'deploy',
+                  package_id: winner,
+                  next_package_id:
+                    winner === 'pkg-deploy' ? 'pkg-backup' : 'pkg-deploy',
+                  active: true,
+                },
               ],
             },
           ],
@@ -1857,10 +1871,31 @@ describe('ProjectsView Skill whitelist', () => {
     );
     flushSync();
 
-    // An active Project Skill offers Deactivate and opens the Skill page.
+    // Rescanning the repository can replace a package without changing
+    // the listed names or delivering a separate Skill invalidation.
+    winner = 'pkg-deploy';
+    buttonByTestId('project-repository-rescan').click();
+    flushSync();
+    await waitForCondition(
+      () => !buttonByTestId('project-repository-rescan').disabled,
+    );
     await openMenu('deploy');
     expect(menuItem('Deactivate in Demo')).toBeTruthy();
     expect(menuItem('Open skill')).toBeTruthy();
+    const switchCopy = menuItem(
+      t('skills.menu.useNextCopy', {
+        path: '.agents/skills/deploy',
+        next: 'tools/deploy-local',
+      }),
+    );
+    switchCopy.click();
+    await waitForCondition(() =>
+      rpcMock.mock.calls.some(([method]) => method === 'skill.set_disabled'),
+    );
+    expect(rpcMock).toHaveBeenCalledWith('skill.set_disabled', {
+      id: 'pkg-deploy',
+      disabled: true,
+    });
   });
 
   it('re-scans Team and Skills through the single repository action', async () => {

@@ -186,6 +186,33 @@ class CalendarEvent:
         """Whether the event repeats."""
         return self.rrule is not None
 
+    def same_schedule(self, other: CalendarEvent) -> bool:
+        """Compare the series and occurrence times that can affect bound jobs."""
+
+        def moved(event: CalendarEvent) -> dict[str, tuple[str | None, ...]]:
+            return {
+                key: (
+                    change["start"],
+                    change["end"],
+                    change.get("start_utc"),
+                    change.get("end_utc"),
+                )
+                for key, change in event.overrides.items()
+                if "start" in change
+            }
+
+        return (
+            self.kind == other.kind
+            and self.start == other.start
+            and self.end == other.end
+            and self.start_utc == other.start_utc
+            and self.end_utc == other.end_utc
+            and self.tz_name == other.tz_name
+            and self.rrule == other.rrule
+            and self.exdates == other.exdates
+            and moved(self) == moved(other)
+        )
+
     def to_dict(self) -> dict[str, Any]:
         """Serialize one CalendarEvent to its persisted JSON form."""
         data = {

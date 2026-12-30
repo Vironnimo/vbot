@@ -82,12 +82,14 @@ class Snapshot:
         *,
         ssh_host: str,
         windows_target: bool,
+        folder_aliases: dict[str, str],
         rule_sources_changed: Callable[[set[str]], bool],
     ) -> None:
         self.workspace = workspace
         self.temporary = temporary
         self.ssh_host = ssh_host
         self.windows_target = windows_target
+        self.folder_aliases = folder_aliases
         self.rule_sources_changed = rule_sources_changed
 
     def path(self) -> SnapshotPath:

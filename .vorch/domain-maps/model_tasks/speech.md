@@ -450,11 +450,13 @@ stays top-level. OpenRouter receives only OpenAI speaking instructions nested un
 `instructions` at the top level.
 An explicit audio content type wins; for generic or absent content types the decoder
 and artifact use `response_format` from the final payload, including `extra_options`.
-An empty success body is rejected as an unknown outcome rather than persisted as an empty artifact.
+An empty body or an explicit text, JSON or XML response leaves the outcome unknown,
+even on HTTP 200. Keep reported JSON Usage and never play or save that body as audio.
 
 Mistral sends `voice_id`, `response_format` and `stream`, consuming Base64 `audio_data`
 from JSON, or `speech.audio.delta` SSE events with a required `speech.audio.done`
-terminal event. Terminal usage is retained through the common usage observer.
+terminal event. An error on a delta or the terminal event invalidates the result.
+The common Usage observer retains measurements even from a failed event.
 Invalid Base64, missing audio and incomplete/error streams fail without replay.
 Formats and voices come from Model catalog facts; the fallback is MP3 and
 `gb_jane_neutral`, with no unsupported speed or speaking instructions offered.
@@ -482,8 +484,9 @@ reads plain text as an instruction and answers HTTP 400 "Model tried to generate
 (live 2026-11-17), surfaced as an ordinary non-retryable error. Unary 3.8 answers are WAV, older Models
 answer headerless little-endian `audio/L16;rate=24000`; both become a WAV artifact. With
 `on_audio` the request goes to `:streamGenerateContent?alt=sse`, whose events carry L16 PCM
-chunks and cumulative `usageMetadata` (latest wins); the stream must end with
-`finishReason: STOP`. A `promptFeedback.blockReason` or a safety finish reason is a
+chunks and cumulative `usageMetadata` (latest wins, including on a failed event).
+The stream must end with `finishReason: STOP`. A WAV result must contain every
+frame its header declares. A `promptFeedback.blockReason` or a safety finish reason is a
 `ProviderContentRefusedError`; no audio, another finish reason or an unfinished stream is an
 unknown outcome without replay.
 

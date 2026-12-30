@@ -86,7 +86,7 @@ _TICKET_PATH_PATTERN = re.compile(r"/auth/ticket/[A-Za-z0-9_-]{16,256}")
 _PAIRING_CODE_PATTERN = re.compile(r"[0-9A-Z]{4}-[0-9A-Z]{4}")
 _SECRET_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,128}")
 #: Characters a device name must not carry (the server refuses them).
-_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 _HOST_ACTOR = "host"
 
 PairingStatus = Literal["approved", "denied", "expired", "cancelled", "failed"]
@@ -406,14 +406,12 @@ class ServerAccess:
                     return self._pairing_ended(address, outcome)
                 continue
             code, retry_after = _failure(response)
-            if code == ERROR_RATE_LIMITED:
-                interval = max(retry_after or interval, interval)
-                continue
+            if response.status_code != 429 and code not in (None, ERROR_RATE_LIMITED):
+                return self._pairing_ended(address, PairingOutcome("failed", _known_error(code)))
+            # A proxy can ask us to wait without a vBot error envelope.
             if code is None:
-                # A proxy or a restarting server: the request may still be decided.
                 logger.info("Pairing poll to %s got HTTP %s", address.origin, response.status_code)
-                continue
-            return self._pairing_ended(address, PairingOutcome("failed", _known_error(code)))
+            interval = max(retry_after or interval, interval)
 
     # -- Native requests (ServerAuthorization) ------------------------------------
 

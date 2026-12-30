@@ -6,7 +6,12 @@ from datetime import UTC, datetime
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from core.automation.cron import CronConversionRequiredError, CronServiceError, CronStorageError
+from core.automation.cron import (
+    CronConversionRequiredError,
+    CronServiceError,
+    CronStorageError,
+    cron_change_result,
+)
 from core.automation.reminders import create_with_reminders, reminder_offsets
 from core.calendar import (
     CalendarEventNotFoundError,
@@ -41,6 +46,7 @@ from core.tools._calendar_arguments import (
 from core.tools._calendar_pages import CalendarResultTooLargeError
 from core.tools._calendar_read import _CalendarRead, _not_a_time
 from core.tools._cron_arguments import render_call as render_cron_call
+from core.tools._cron_results import cron_warning
 from core.tools._durations import length_text
 from core.tools._programmatic_results import result_too_large
 from core.tools.contracts import ToolContract, compile_tool_contract
@@ -389,21 +395,17 @@ class _CalendarTool(_CalendarRead):
                     "Ask the user to check calendar storage on the server."
                 )
             return tool_failure("calendar_storage_error", text)
-        except CronConversionRequiredError as error:
-            outcome = "No calendar entry was created. " if action == "create" else ""
-            return tool_failure("cron_storage_error", outcome + error.recovery)
-        except CronStorageError:
-            if action != "create":
-                return tool_failure(
-                    "cron_storage_error",
-                    "vBot could not read or save its notification jobs. Tell the user to check the "
-                    "automation storage before retrying.",
-                )
-            return tool_failure(
-                "cron_storage_error",
-                "No calendar entry was created. vBot could not read or save its notification "
-                "jobs. Tell the user to check the automation storage before retrying.",
+        except CronStorageError as error:
+            outcome = (
+                "No calendar entry was created." if action == "create" else "Nothing was changed."
             )
+            recovery = (
+                error.recovery
+                if isinstance(error, CronConversionRequiredError)
+                else "vBot could not check or save the jobs for this event. "
+                "Ask the user to check Automation storage."
+            )
+            return tool_failure("cron_storage_error", f"{outcome} {recovery}")
         except CronServiceError as error:
             return tool_failure(
                 "cron_service_error",
@@ -473,16 +475,19 @@ class _CalendarTool(_CalendarRead):
         kind = arguments.get("kind", "event")
         minutes = reminder_offsets(kind, arguments.get("reminder_minutes", []))
         fields = self._change_fields(arguments)
+        uncertain = False
         if minutes:
             job_fields, note = self._notification_fields(context)
             assert self._cron is not None
-            event, jobs = await create_with_reminders(
-                self._calendar,
-                self._cron,
-                {**fields, "kind": kind},
-                minutes,
-                actor="tool",
-                job_fields=job_fields,
+            (event, jobs), uncertain = await cron_change_result(
+                create_with_reminders(
+                    self._calendar,
+                    self._cron,
+                    {**fields, "kind": kind},
+                    minutes,
+                    actor="tool",
+                    job_fields=job_fields,
+                )
             )
             self._jobs[event.id] = "; ".join(
                 f"{job.id} at {self._cron.format_schedule(job)}" for job in jobs
@@ -492,7 +497,8 @@ class _CalendarTool(_CalendarRead):
         else:
             event = await self._calendar.create_event_async(actor="tool", **fields)
         reader = _CalendarRead(self._calendar.projection(), self._jobs, self._now)
-        return tool_success(await _CALENDAR_READS.run(reader._event_result, event))
+        result = await _CALENDAR_READS.run(reader._event_result, event)
+        return tool_success({**result, **cron_warning(uncertain)})
 
     def _stored_entry(self, item_id: str) -> CalendarEvent | EventOccurrence:
         if parse_occurrence_id(item_id):
@@ -558,13 +564,19 @@ class _CalendarTool(_CalendarRead):
                 previous_ids = (
                     {job.id for job in cron.list_jobs(event_id=item_id)} if note else set()
                 )
+                uncertain = False
 
                 async def replace_notifications(
                     target: CalendarEvent, prepare: PrepareJobChange
                 ) -> None:
+                    nonlocal uncertain
                     minutes = reminder_offsets(target.kind, arguments["reminder_minutes"])
-                    await cron.set_calendar_reminders(
-                        target, minutes, actor="tool", prepare=prepare, **job_fields
+                    # Published jobs let Calendar commit the entry directly. A
+                    # failed flush does not require rereading the job catalog.
+                    _, uncertain = await cron_change_result(
+                        cron.set_calendar_reminders(
+                            target, minutes, actor="tool", prepare=prepare, **job_fields
+                        )
                     )
 
                 event = await self._calendar.update_event_fields(
@@ -577,6 +589,7 @@ class _CalendarTool(_CalendarRead):
             result = await _CALENDAR_READS.run(reader._event_result, event)
             if notifications:
                 assert self._cron is not None
+                result.update(cron_warning(uncertain))
                 bound = self._cron.list_jobs(event_id=event.id)
                 result["reminder_minutes"] = sorted(
                     -(job.event_offset_minutes or 0) for job in bound if job.is_calendar_reminder
@@ -631,7 +644,9 @@ class _CalendarTool(_CalendarRead):
             )
         event = self._calendar.get_event(item_id)
         try:
-            jobs = await self._calendar.delete_event(item_id, actor="tool")
+            jobs, uncertain = await cron_change_result(
+                self._calendar.delete_event(item_id, actor="tool")
+            )
         except CronServiceError as error:
             # The event stays deleted; its jobs wait without it and no longer run.
             _LOGGER.warning("Cron jobs of deleted event %s were not deleted: %s", item_id, error)
@@ -650,6 +665,7 @@ class _CalendarTool(_CalendarRead):
             "id": event.id,
             "title": event.title,
             "status": "deleted with all its occurrences" if event.recurring else "deleted",
+            **cron_warning(uncertain),
         }
         if jobs:
             data["deleted_cron_jobs"] = ", ".join(f'{job.id} "{job.name}"' for job in jobs)

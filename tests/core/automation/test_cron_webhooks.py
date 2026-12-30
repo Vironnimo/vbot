@@ -875,9 +875,55 @@ async def test_webhook_activation_settles_secret_with_the_job_on_cancellation(
 
 
 @pytest.mark.asyncio
-async def test_the_secret_lives_in_the_secret_store_and_follows_the_job(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("flush_failed", [False, True])
+async def test_rotation_retires_the_old_secret_even_during_a_cache_miss(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flush_failed: bool
 ) -> None:
+    store = secret_store(tmp_path)
+    service, _trigger = make_service(tmp_path)
+    service.set_webhook_secrets(store)
+    job_id, secret = await _webhook_job(service)
+
+    # A cache-miss read that started before rotation must not restore the old secret.
+    service.set_webhook_secrets(store)
+    read_started, finish_read = asyncio.Event(), asyncio.Event()
+    worker_run = cron_webhooks._WEBHOOK_WORKERS.run
+
+    async def delayed_read(function: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await worker_run(function, *args, **kwargs)
+        if function == store.entry and not read_started.is_set():
+            read_started.set()
+            await finish_read.wait()
+        return result
+
+    def fail_sync(*_args: Any) -> None:
+        raise OSError("directory unavailable")
+
+    with monkeypatch.context() as delayed:
+        delayed.setattr(cron_webhooks._WEBHOOK_WORKERS, "run", delayed_read)
+        reading = asyncio.create_task(service.webhook_secret(job_id))
+        await read_started.wait()
+        try:
+            # A second read populated the cache before the first could return.
+            assert await service.webhook_secret(job_id) == secret
+            if flush_failed:
+                delayed.setattr("core.utils.atomic._fsync_replace_directories", fail_sync)
+                with pytest.raises(CronStorageError):
+                    await service.rotate_webhook_secret(job_id, actor="rpc")
+                rotated = store.entry(WEBHOOK_SECRETS, job_id)
+            else:
+                rotated = await service.rotate_webhook_secret(job_id, actor="rpc")
+        finally:
+            finish_read.set()
+        assert await reading == rotated
+    assert await service.webhook_secret(job_id) == rotated
+    assert rotated and rotated != secret
+    assert await service.receive_webhook(job_id, _bearer(secret), b"x") == "refused"
+    assert await service.receive_webhook(job_id, _bearer(rotated), b"x") == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_the_secret_lives_in_the_secret_store_and_follows_the_job(tmp_path: Path) -> None:
     store = secret_store(tmp_path)
     service, _trigger = make_service(tmp_path)
 
@@ -900,30 +946,7 @@ async def test_the_secret_lives_in_the_secret_store_and_follows_the_job(
     inbox_path = state_path(service._cron_dir / WEBHOOK_STATE_DIR_NAME, job_id)
     receipts = inbox_path.with_suffix(".receipts")
     assert receipts.is_dir()
-
-    # A cache-miss read that started before rotation must not restore the old secret.
-    service.set_webhook_secrets(store)
-    read_started, finish_read = asyncio.Event(), asyncio.Event()
-    worker_run = cron_webhooks._WEBHOOK_WORKERS.run
-
-    async def delayed_read(function: Any, *args: Any, **kwargs: Any) -> Any:
-        result = await worker_run(function, *args, **kwargs)
-        if function == store.entry:
-            read_started.set()
-            await finish_read.wait()
-        return result
-
-    with monkeypatch.context() as delayed:
-        delayed.setattr(cron_webhooks._WEBHOOK_WORKERS, "run", delayed_read)
-        reading = asyncio.create_task(service.webhook_secret(job_id))
-        await read_started.wait()
-        try:
-            rotated = await service.rotate_webhook_secret(job_id, actor="rpc")
-        finally:
-            finish_read.set()
-        assert await reading == rotated
-    assert await service.webhook_secret(job_id) == rotated
-    assert rotated != secret
+    rotated = await service.rotate_webhook_secret(job_id, actor="rpc")
     assert not receipts.exists()
     assert "latest_receipt" not in _state(service, job_id)
     assert await service.receive_webhook(job_id, _signed(secret, body), body) == "refused"
