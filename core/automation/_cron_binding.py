@@ -286,6 +286,9 @@ class CronEventBinding:
 
     async def event_deleted(self, event_id: str, *, actor: str) -> tuple[BoundJob, ...]:
         """Delete the jobs bound to a deleted calendar event; return what was deleted."""
+        # A direct Calendar deletion may be the first Cron access after an
+        # outage. Join the off-loop load before taking its edit lock.
+        await self._owner.load_projection()
         async with self._owner._edits:
             try:
                 self._owner._ensure_jobs_loaded()

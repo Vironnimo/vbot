@@ -706,9 +706,9 @@ async def test_an_unadmitted_event_stays_owed_and_retries_only_inside_its_window
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel_at", [None, "calendar-save", "cron-lock"])
+@pytest.mark.parametrize("scenario", ["live", "recovered", "calendar-save", "cron-lock"])
 async def test_deleting_an_event_deletes_its_jobs(
-    services: _Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_at: str | None
+    services: _Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
     event = services.calendar.create_event(**_SINGLE)
     other = services.calendar.create_event(title="Other", start="2030-01-11T09:00")
@@ -717,8 +717,19 @@ async def test_deleting_an_event_deletes_its_jobs(
     services.clock.now = services.clock.now.replace(minute=5)
     first = await _event_job(services, event.id, "start - 1h")
 
-    if cancel_at is None:
-        removed = await services.calendar.delete_event(event.id, actor="test")
+    if scenario in {"live", "recovered"}:
+        calendar = services.calendar
+        if scenario == "recovered":
+            path = tmp_path / "cron" / "jobs.json"
+            saved = path.read_bytes()
+            path.write_bytes(b"{")
+            calendar = CalendarService(tmp_path, tz=_ZONE)
+            cron, _ = make_service(tmp_path, tz=_ZONE, calendar=calendar)
+            await cron.load_projection()
+            assert cron.catalog_incomplete
+            path.write_bytes(saved)
+            monkeypatch.setattr("core.automation._cron_catalog.monotonic", lambda: float("inf"))
+        removed = await calendar.delete_event(event.id, actor="test")
         # In the order the jobs were created.
         assert removed == (BoundJob(second.id, second.name), BoundJob(first.id, first.name))
     else:
@@ -726,15 +737,15 @@ async def test_deleting_an_event_deletes_its_jobs(
         commit = services.calendar._commit_events
 
         async def paused_commit(events: Any) -> None:
-            if cancel_at == "calendar-save":
+            if scenario == "calendar-save":
                 entered.set()
                 await release.wait()
             await commit(events)
-            if cancel_at == "cron-lock":
+            if scenario == "cron-lock":
                 entered.set()
 
         monkeypatch.setattr(services.calendar, "_commit_events", paused_commit)
-        if cancel_at == "cron-lock":
+        if scenario == "cron-lock":
             await services.cron._edits.acquire()
         task = asyncio.create_task(services.calendar.delete_event(event.id, actor="test"))
         try:
@@ -742,7 +753,7 @@ async def test_deleting_an_event_deletes_its_jobs(
             task.cancel()
         finally:
             release.set()
-            if cancel_at == "cron-lock":
+            if scenario == "cron-lock":
                 services.cron._edits.release()
         with pytest.raises(asyncio.CancelledError):
             await task
