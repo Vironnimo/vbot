@@ -35,6 +35,7 @@ from core.calendar import (
     CalendarStorageError,
     CalendarValidationError,
     EventJobTargetMissingError,
+    occurrence_id,
 )
 from core.calendar import _document as calendar_document
 from core.calendar import service as calendar_module
@@ -902,6 +903,68 @@ async def test_moving_a_past_event_later_checks_the_target_of_the_job_it_revives
     else:
         await move
         assert cron.can_fire(job) is True
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_job_catalog_blocks_only_changes_to_event_times(
+    services: _Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The first occurrence falls in the repeated hour. Even a move to the
+    # same local time on the second fold changes when its job can run.
+    event = services.calendar.create_event(
+        title="Review",
+        start="2030-10-27T02:15+02:00",
+        end="2030-10-27T02:30+02:00",
+        rrule="FREQ=DAILY;COUNT=2",
+    )
+    first = occurrence_id(event.id, event.start)
+    second = occurrence_id(event.id, "2030-10-28T02:15:00")
+    await services.calendar.update_occurrence(second, start="2030-10-28T12:00")
+    job = await _event_job(services, event.id)
+    services.clock.now = _local("2030-11-01T12:00")
+    assert not services.cron.can_fire(job)
+
+    path = tmp_path / "cron" / "jobs.json"
+    saved = path.read_bytes()
+    path.write_bytes(b"{")
+    calendar = CalendarService(tmp_path, tz=_ZONE)
+    cron, _ = make_service(tmp_path, tz=_ZONE, calendar=calendar)
+    await cron.load_projection()
+    assert cron.catalog_incomplete
+    await calendar.update_event(event.id, title="Renamed", rrule=event.rrule, timezone=_ZONE)
+    await calendar.update_occurrence(first, description="Brief")
+    await calendar.update_occurrence(second, location="Office")
+    before = calendar.get_event(event.id)
+    assert before.title == "Renamed"
+    assert calendar.get_occurrence(first).description == "Brief"
+    assert calendar.get_occurrence(second).location == "Office"
+
+    for fields in (
+        {"start": "2030-11-10T09:00", "title": "Refused"},
+        {"end": "2030-10-27T02:30+01:00"},
+        {"timezone": "UTC"},
+        {"rrule": "FREQ=DAILY"},
+    ):
+        with pytest.raises(CronStorageError):
+            await calendar.update_event(event.id, **fields)
+    with pytest.raises(CronStorageError):
+        await calendar.update_occurrence(first, start="2030-10-27T02:15+01:00")
+    with pytest.raises(CronStorageError):
+        await calendar.update_occurrence(second, start="2030-11-10T09:00")
+    with pytest.raises(CronStorageError):
+        await calendar.delete_occurrence(second)
+    assert (
+        calendar.get_event(event.id)
+        == CalendarService(tmp_path, tz=_ZONE).get_event(event.id)
+        == before
+    )
+
+    path.write_bytes(saved)
+    monkeypatch.setattr("core.automation._cron_catalog.monotonic", lambda: float("inf"))
+    await cron.load_projection(allow_degraded=False)
+    assert not cron.can_fire(cron.get_job(job.id))
+    await calendar.update_event(event.id, start="2030-11-10T09:00")
+    assert cron.can_fire(cron.get_job(job.id))
 
 
 @pytest.mark.asyncio

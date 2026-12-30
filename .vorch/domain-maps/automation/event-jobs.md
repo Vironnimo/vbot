@@ -20,6 +20,8 @@ Deleting the event deletes its jobs (`event_deleted`; INFO `Cron job deleted wit
 
 `CronService` reads the calendar through the narrow `EventCalendar` protocol (`_cron_events.py`: `get_event`, `iter_occurrences`, `system_timezone_name`, `add_changed_callback`) and serves the calendar's `EventJobs` protocol (`core/calendar/event_jobs.py`: `check_event_change`, `event_deleted`). Runtime builds the calendar first, passes it as `CronService(calendar=)` and binds the service back with `CalendarService.bind_event_jobs`; the calendar never imports automation.
 
+An unreadable Cron catalog blocks schedule changes before Calendar writes. Otherwise jobs that become runnable after recovery could bypass target and active-job limit checks. Compare the series times, exact UTC endpoints, timezone, rule, removals and timed overrides. Text edits to a series or occurrence remain available, including on moved occurrences.
+
 ## Personal reminders
 
 Admission and previews use the committed event throughout a joint edit. Only binding validation and capacity accounting consult the staged event. In particular, a due occurrence and its admission recheck must see the same version while the edit waits for storage.

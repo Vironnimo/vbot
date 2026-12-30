@@ -251,14 +251,15 @@ class CronEventBinding:
         Session reads run on the Session pool, and only for revived jobs.
 
         Raises:
+            CronStorageError: the catalog needed to validate the change is unavailable.
             EventJobTargetMissingError: naming each revived job and what it misses.
         """
+        if before.same_schedule(after):
+            return
         if excluding is None:
-            await self._owner.load_projection()
-        try:
-            self._owner._ensure_jobs_loaded()
-        except CronStorageError:
-            return  # Scheduling is disabled; nothing can fire.
+            # A temporarily unavailable catalog can still contain jobs that would
+            # run after recovery. A joint reminder edit already holds a loaded catalog.
+            await self._owner.load_projection(allow_degraded=False)
         now = _timing._utc_now()
         revived = [
             self._owner._clone_job(job)
