@@ -168,7 +168,7 @@ async def send(
         # Child Tool rounds can themselves need coordinator admission. Wait for
         # their Session before taking the coordinator lock or protecting delivery.
         async with sessions.write_lock(address), coordinator._admission_lock:
-            if not is_working(runtime, address):
+            if not is_working(runtime, link):
                 refusal = await coordinator._limit_refusal(
                     caller,
                     await sessions.run_async(_load_subagent_settings, runtime),

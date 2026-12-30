@@ -1080,13 +1080,20 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
     assert replacement.activity_file is not None
     assert replacement.activity_file != old_state.activity_file
     gate = harness.loop.hold("replacement task")
-    current = await harness.start_turn(child, "replacement task", kind=RunKind.USER)
+    admission = RunAdmission(
+        run_kind=RunKind.USER, expected_session_generation_id=replacement_session.generation_id
+    )
+    current = await harness.manager.start(
+        child, harness.loop.run_executor("replacement task"), admission=admission
+    )
     try:
         await current.wait_admitted()
         assert await harness.coordinator.stop_subagent(harness.context(), old_state) == "idle"
         # Stop all read the old tree on the Sessions worker just before the
         # replacement. Neither its new Run nor its Queue belongs to this tree.
-        queued = await harness.manager.enqueue(child, harness.loop.run_executor("next task"))
+        queued = await harness.manager.enqueue(
+            child, harness.loop.run_executor("next task"), admission=admission
+        )
         read = harness.sessions.run_async
 
         async def stale_tree(operation, *args, **kwargs):
@@ -1095,6 +1102,10 @@ async def test_child_replacement_does_not_inherit_the_old_answer_or_stop(
             return await read(operation, *args, **kwargs)
 
         monkeypatch.setattr(harness.sessions, "run_async", stale_tree)
+        [listed] = await harness.coordinator.subagents(harness.parent)
+        assert listed.status == "idle" and listed.run_id is None
+        snapshot = await harness.coordinator.work_snapshot(harness.parent, include_entries=True)
+        assert not snapshot["background_work_running"] and snapshot["running"] == []
         assert await harness.coordinator.stop_tree(harness.parent) == 0
         assert not queued.future.done()
         assert not current.cancel_requested
@@ -1978,7 +1989,7 @@ async def test_work_snapshot_finds_live_descendants_without_loading_history(
             harness.manager,
             "list_queued",
             lambda agent_id, session_id, *, project_id: (
-                [object()]
+                [SimpleNamespace(admission=RunAdmission())]
                 if SessionAddress(project_id, agent_id, session_id) == deep_session
                 else real_queued(agent_id, session_id, project_id=project_id)
             ),

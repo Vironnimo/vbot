@@ -48,7 +48,7 @@ from core.utils.logging import get_logger
 from core.utils.retry import sleep_for_retry
 
 if TYPE_CHECKING:
-    from core.runs import ChatRunManager
+    from core.runs import ChatRunManager, QueuedRunItem
     from core.runtime.interfaces import RuntimeServices
     from core.sessions import SubagentAnswerHandoff
 
@@ -492,7 +492,7 @@ class SubAgentForwarding:
             f"{sibling.id} ({_single_line(sibling.title)})" if sibling.title else sibling.id
             for sibling in siblings
             if sibling.session in forwarding
-            or (sibling.reply_target == "parent" and is_working(self._runtime, sibling.session))
+            or (sibling.reply_target == "parent" and is_working(self._runtime, sibling))
         ]
         if not pending:
             return FACTS_NO_SIBLINGS_PENDING_TEXT
@@ -619,19 +619,36 @@ def _live_entries(
             label = f"{info.call_name}, {command}" if info.call_name else command
             entries.append(RunningEntry("terminal", info.terminal_id, _single_line(label)))
     for link in links:
-        if is_working(runtime, link.session):
+        if is_working(runtime, link):
             entries.append(RunningEntry("Sub-Agent", link.id, _single_line(link.title)))
     return entries
 
 
-def is_working(runtime: RuntimeServices, address: SessionAddress) -> bool:
-    """Return whether the Session has an active Run or queued input."""
+def current_work(
+    runtime: RuntimeServices, link: SubAgentLink
+) -> tuple[Run | None, list[QueuedRunItem]]:
+    """Select the active Run or waiting input for this snapshot of the child."""
+    address = link.session
     manager = runtime.chat_run_manager
-    return manager.active_run(
+    run = manager.active_run(
         agent_id=address.agent_id, session_id=address.session_id, project_id=address.project_id
-    ) is not None or bool(
-        manager.list_queued(address.agent_id, address.session_id, project_id=address.project_id)
     )
+    # Admission may omit its generation, but a known replacement never belongs
+    # to this tree even if the Session address and public id were both reused.
+    if run is not None and run.session_generation_id in (None, link.generation_id):
+        return run, []
+    queue = manager.list_queued(address.agent_id, address.session_id, project_id=address.project_id)
+    return None, [
+        item
+        for item in queue
+        if item.admission.expected_session_generation_id in (None, link.generation_id)
+    ]
+
+
+def is_working(runtime: RuntimeServices, link: SubAgentLink) -> bool:
+    """Return whether the linked Session has an active Run or queued input."""
+    run, queue = current_work(runtime, link)
+    return run is not None or bool(queue)
 
 
 def _log_delivery(delivery: asyncio.Future[None], link: SubAgentLink, run_id: str | None) -> None:

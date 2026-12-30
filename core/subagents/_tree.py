@@ -30,6 +30,7 @@ from core.subagents._interpretation import (
 from core.subagents.forwarding import (
     SubAgentActivities,
     SubAgentForwarding,
+    current_work,
     is_working,
     running_entries,
 )
@@ -93,16 +94,9 @@ class SubAgentTreeControl:
 
     def _current_turn(self, link: SubAgentLink) -> _CurrentTurn:
         """One selection rule for the displayed work and the stop precondition."""
-        address = link.session
-        manager = self._runtime.chat_run_manager
-        run = manager.active_run(
-            agent_id=address.agent_id, session_id=address.session_id, project_id=address.project_id
-        )
+        run, queue = current_work(self._runtime, link)
         if run is not None:
             return _CurrentTurn("working", run=run)
-        queue = manager.list_queued(
-            address.agent_id, address.session_id, project_id=address.project_id
-        )
         # The Session can also hold human input and other producers' work.
         # Only a transient Parent send belongs to this Sub-Agent control.
         for item in queue:
@@ -290,7 +284,7 @@ class SubAgentTreeControl:
                 is not None
             )
             background = (
-                any(is_working(runtime, child) for child in below)
+                any(is_working(runtime, link) for link in links)
                 or bool(self._forwarding.pending_in(links))
                 or any(self._pending_wakes(owner) for owner in tree)
             )
