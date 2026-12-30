@@ -2,7 +2,8 @@
   import '../../styles/settings.css';
   import '$lib/i18n/installViews.js';
   import SecondaryPane from '../ui/SecondaryPane.svelte';
-  import { tick, untrack } from 'svelte';
+  import { getAbortSignal, tick, untrack } from 'svelte';
+  import { inspectSkill } from '$lib/api.js';
   import { createSkillInventory } from './inventory.svelte.js';
   import { createSkillInspection } from './inspection.svelte.js';
   import { t } from '$lib/i18n.js';
@@ -43,6 +44,7 @@
     ARCHIVED_COLLECTION,
     filterSkills,
     LIBRARY_SCOPES,
+    matchesSkillScope,
     OVERVIEW,
     SKILL_PAGE_SIZE,
     skillCollectionText,
@@ -229,12 +231,16 @@
     // A remembered inventory can open a known page, but its omissions
     // cannot invalidate a link to a package or collection added since.
     const ready = catalog.fresh;
+    const signal = getAbortSignal();
     untrack(() => {
-      placeApplied = applyPlace(collectionKey, skillId, ready);
+      placeApplied = applyPlace(collectionKey, skillId, ready, signal);
     });
   });
 
-  async function applyPlace(collectionKey, skillId, ready) {
+  async function applyPlace(collectionKey, skillId, ready, signal) {
+    const revision = navigation.revision;
+    const stale = () =>
+      signal.aborted || revision !== navigation.revision || !navigation.active;
     if (!collectionKey) {
       navigation.replace([OVERVIEW]);
       return;
@@ -262,14 +268,40 @@
         addMenu?.focus();
       }
     }
+    if (stale()) return;
     if (!skillId) {
       if (selectedId !== null) await returnToCollection(selected);
       return;
     }
     if (selectedId === skillId) return;
     const entry = inventory.find((item) => item.id === skillId);
-    if (entry) await openSkill(entry);
-    else if (ready) navigation.replace([collectionKey]);
+    if (entry) return openSkill(entry);
+    if (!ready) return;
+
+    // Only a saved link can predate source-bound global ids. Let the server
+    // resolve it, then open the current inventory entry through normal navigation.
+    if (
+      navigation.origin !== 'view' &&
+      (scopeAgent ||
+        [OVERVIEW, 'all', 'global', 'bundled'].includes(collectionKey)) &&
+      /^[0-9a-f]{64}$/.test(skillId)
+    ) {
+      const result = await inspectSkill(skillId, { signal }).catch(() => null);
+      if (stale()) return;
+      const id = result?.canonical_id;
+      const target = id && inventory.find((item) => item.id === id);
+      if (
+        target &&
+        ['global', 'bundled'].includes(target.origin) &&
+        (isOverview ||
+          matchesSkillScope(target, collectionKey) ||
+          scopeAgent?.skills?.some((row) => row.package_id === id))
+      ) {
+        navigation.replace([collectionKey, id]);
+        return;
+      }
+    }
+    navigation.replace([collectionKey]);
   }
 
   // Opening a package page is a step; its back controls go up to the
