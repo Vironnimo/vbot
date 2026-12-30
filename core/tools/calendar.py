@@ -564,19 +564,23 @@ class _CalendarTool(_CalendarRead):
                 previous_ids = (
                     {job.id for job in cron.list_jobs(event_id=item_id)} if note else set()
                 )
+                uncertain = False
 
                 async def replace_notifications(
                     target: CalendarEvent, prepare: PrepareJobChange
                 ) -> None:
+                    nonlocal uncertain
                     minutes = reminder_offsets(target.kind, arguments["reminder_minutes"])
-                    await cron.set_calendar_reminders(
-                        target, minutes, actor="tool", prepare=prepare, **job_fields
+                    # Published jobs let Calendar commit the entry directly. A
+                    # failed flush does not require rereading the job catalog.
+                    _, uncertain = await cron_change_result(
+                        cron.set_calendar_reminders(
+                            target, minutes, actor="tool", prepare=prepare, **job_fields
+                        )
                     )
 
-                event, uncertain = await cron_change_result(
-                    self._calendar.update_event_fields(
-                        item_id, fields, actor="tool", change_reminders=replace_notifications
-                    )
+                event = await self._calendar.update_event_fields(
+                    item_id, fields, actor="tool", change_reminders=replace_notifications
                 )
                 self._read_jobs()
             else:

@@ -923,7 +923,11 @@ def test_mixed_reminder_update_restores_the_matching_event_and_jobs(
         assert json.loads(staged)["events"][0]["title"] == "Before"
         write(rows)
 
+    def unreadable(**_kwargs: Any) -> None:
+        raise CronStorageError("Cannot reread the published jobs")
+
     monkeypatch.setattr(tool.cron, "_write_jobs", capture)
+    monkeypatch.setattr(tool.cron, "_load_jobs", unreadable)
     fail_cron_sync(monkeypatch, tmp_path)
     envelope, text = tool.call(
         {"action": "update", "id": event.id, "title": "After", "reminder_minutes": replacement}
