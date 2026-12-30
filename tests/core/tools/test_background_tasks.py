@@ -29,6 +29,8 @@ from core.runtime.runtime import Runtime
 from core.sessions import SessionAddress
 from core.subagents import SubAgentState, SubAgentStopOutcome
 from core.tools import _command_output as command_output_module
+from core.tools import command_manager as command_manager_module
+from core.tools._interpreter_host import InterpreterHost
 from core.tools._ssh_process_definitions import project_ssh_process_definitions
 from core.tools.availability import TOOL_ACTIVATION_FOLLOWS, ToolAccess, resolve_tool_access
 from core.tools.background_tasks import (
@@ -1461,10 +1463,12 @@ async def test_background_commands_are_never_terminals(
     """User requirement: no shell command is ever a terminal, in either Tool.
 
     Checked on the Runtime's own wiring, where the shell, background_tasks and
-    terminal share one Runtime; only the command's process is a fake.
+    terminal share one Runtime. Run the fake process's output cleaner inline,
+    as in the command harness. Interpreter startup has its own tests.
     """
     launcher = FakeLauncher()
     monkeypatch.setattr(_bootstrap_producers, "PipeLauncher", lambda: launcher)
+    monkeypatch.setattr(command_manager_module, "command_output_host", InterpreterHost.in_process)
     runtime = Runtime(Config(data_dir=tmp_path), safe_startup_mode="test")
     runtime.start()
     try:
