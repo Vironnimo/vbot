@@ -947,6 +947,9 @@ def _prune_snapshots(data_dir: Path, *, protected_snapshot: Path) -> None:
         return
     retained_ids |= _latest_update_snapshot_ids(entries)
     retained_ids.add(protected.snapshot_id)
+    # Finalizing a deferred update can publish an older capture after a
+    # newer operator snapshot. A full quota of claims must not evict it.
+    retained_ids.add(entries[0][1].snapshot_id)
     kept_operator = [
         manifest
         for _, manifest in entries

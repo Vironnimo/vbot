@@ -29,6 +29,7 @@ from core.database import (
     Migration,
     SnapshotBarrier,
     SnapshotFacts,
+    capture_update_checkpoint,
     create_data_snapshot,
     data_store_status,
     list_data_snapshots,
@@ -48,6 +49,7 @@ from core.database import snapshots as snapshots_module
 from core.database.marker import begin_maintenance, operation_lock
 from core.database.snapshot_barrier import CAPTURE_ATTEMPTS, capture_members
 from core.database.snapshots import SNAPSHOT_HEALTH_FILE_NAME, SNAPSHOT_MANIFEST_NAME
+from core.database.update_rollback import finalize_update_snapshot
 from core.json_documents import document_change
 from tests.core.database.database_test_support import (
     NOTES_FACTS,
@@ -888,8 +890,15 @@ def test_named_retention_survives_count_and_disk_pressure_until_released(
     retained = create_data_snapshot(data_dir, reason="update", retain_as="upd_kept")
     assert retained is not None
     monkeypatch.setattr(snapshots_module, "SNAPSHOT_KEEP_COUNT", 1)
+    pending = capture_update_checkpoint(data_dir, operation_id="upd_pending")
+    assert pending is not None and pending.raw
     newest = snapshot_with_notes(data_dir, "new data")
     assert set(list_data_snapshots(data_dir)) == {retained, newest}
+    # The claim fills the operator quota. Publishing an older update must
+    # still leave the newest capture available for automatic recovery.
+    finalize_update_snapshot(data_dir, pending)
+    update = snapshot_root(data_dir) / pending.snapshot_id
+    assert list_data_snapshots(data_dir) == [newest, update, retained]
     real_usage = snapshots_module.shutil.disk_usage
     with monkeypatch.context() as patched:
         patched.setattr(
@@ -901,7 +910,7 @@ def test_named_retention_survives_count_and_disk_pressure_until_released(
     assert retained.is_dir() and newest.is_dir()
     snapshots_module.release_snapshot_retention(data_dir, "upd_kept")
     final = snapshot_with_notes(data_dir, "released")
-    assert list_data_snapshots(data_dir) == [final]
+    assert list_data_snapshots(data_dir) == [final, update]
 
 
 @pytest.mark.parametrize(
