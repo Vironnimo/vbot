@@ -5,10 +5,10 @@
   import { debugModelProbe } from '$lib/api.js';
   import {
     applyModelProbeResult,
+    formatTraceStatus,
     formattedBodyText,
     modelProbeCanProbe,
     modelProbeConnectionOptions,
-    rawBodyText,
     selectModelProbeConnection,
     selectModelProbeProvider,
   } from '$lib/debugView.js';
@@ -137,14 +137,17 @@
   {/if}
 
   {#if viewState.modelProbeResult}
+    {@const result = viewState.modelProbeResult}
     <div class="debug-view__probe-results">
       <div class="debug-view__probe-result-section">
         <h4 class="debug-view__detail-heading">
           {t('debug.modelProbe.rawResponse')}
+          {#if result.statusCode !== null}
+            · {formatTraceStatus(result.statusCode)}{/if}
         </h4>
         <pre
           class="debug-view__code-block debug-view__code-block--formatted">{formattedBodyText(
-            viewState.modelProbeResult.raw,
+            result.raw,
           ) || '—'}</pre>
       </div>
 
@@ -152,22 +155,23 @@
         <h4 class="debug-view__detail-heading">
           {t('debug.modelProbe.normalizedPreview')}
         </h4>
-        {#if viewState.modelProbeResult.normalized?.preview?.length > 0}
-          <div class="debug-view__probe-model-list">
-            {#each viewState.modelProbeResult.normalized.preview as model, index (index)}
-              <span class="debug-view__probe-model-chip">{model.name}</span>
-            {/each}
-          </div>
+        {#if !result.normalized || result.normalized.error}
+          <Banner variant="error" aria-live="polite">
+            <span>{result.normalized?.error ?? t('errors.generic')}</span>
+          </Banner>
+        {:else}
+          {#if result.normalized.preview.length}
+            <div class="debug-view__probe-model-list">
+              {#each result.normalized.preview as model, index (index)}
+                <span class="debug-view__probe-model-chip">{model.name}</span>
+              {/each}
+            </div>
+          {/if}
           <p class="debug-view__probe-model-count">
             {t('debug.modelProbe.modelCount', {
-              count: viewState.modelProbeResult.normalized.modelCount,
+              count: result.normalized.modelCount,
             })}
           </p>
-        {:else}
-          <pre
-            class="debug-view__code-block debug-view__code-block--formatted">{rawBodyText(
-              viewState.modelProbeResult.normalized,
-            ) || '—'}</pre>
         {/if}
       </div>
     </div>

@@ -813,7 +813,14 @@ describe('DebugView', () => {
           ],
         }),
       )
-      .mockResolvedValueOnce(probeResult('plain text response'));
+      .mockResolvedValueOnce(
+        probeResult('plain text response', { error: 'Invalid JSON' }),
+      )
+      .mockResolvedValueOnce({
+        ...probeResult('[]', { error: 'HTTP 429' }),
+        status_code: 429,
+      })
+      .mockResolvedValueOnce(probeResult('[]'));
 
     const props = reactiveProps({ settings });
     mountedComponent = mountDebugView({ target: document.body, props });
@@ -871,6 +878,29 @@ describe('DebugView', () => {
       () => probeRawResponseBlock()?.textContent === 'plain text response',
     );
     expect(document.querySelector('.debug-view__probe-model-chip')).toBeNull();
+    const results = () => document.querySelector('.debug-view__probe-results');
+    expect(results().textContent).toContain('Invalid JSON');
+    expect(
+      results().querySelector('.debug-view__probe-model-count'),
+    ).toBeNull();
+
+    probeButton.click();
+    await waitForCondition(() => results()?.textContent.includes('HTTP 429'));
+    expect(results().querySelector('h4').textContent).toContain('429');
+    expect(probeRawResponseBlock().textContent).toBe('[]');
+    expect(
+      results().querySelector('.debug-view__probe-model-count'),
+    ).toBeNull();
+
+    probeButton.click();
+    await waitForCondition(() =>
+      results()?.querySelector('.debug-view__probe-model-count'),
+    );
+    expect(results().querySelector('h4').textContent).toContain('200');
+    expect(results().textContent).toContain(
+      t('debug.modelProbe.modelCount', { count: 0 }),
+    );
+    expect(results().textContent).not.toContain('HTTP 429');
 
     // A Settings refresh can retire the selected Connection during a probe.
     let finishProbe;

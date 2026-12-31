@@ -116,12 +116,12 @@ export function applyModelProbeResult(state, result) {
 
   const normalizedResult = {
     raw: asText(result.raw_response),
-    statusCode: resolveNonNegativeInteger(result.status_code, 0),
+    statusCode: resolveNullableInteger(result.status_code),
     durationMs: resolveNonNegativeInteger(result.duration_ms, 0),
     traceId: asText(result.trace_id),
     normalized: isPlainObject(result.model_preview)
       ? normalizeProbePreview(result.model_preview)
-      : { modelCount: 0, preview: [] },
+      : null,
   };
 
   state.modelProbeResult = normalizedResult;
@@ -217,7 +217,10 @@ export function modelProbeProviders(settings) {
 }
 
 function normalizeProbePreview(normalized) {
-  const modelCount = resolveNonNegativeInteger(normalized.model_count, 0);
+  const error = asOptionalText(normalized.error);
+  if (error) return { error };
+  const modelCount = resolveNullableInteger(normalized.model_count);
+  if (modelCount === null || modelCount < 0) return null;
   const rawPreview = Array.isArray(normalized.models) ? normalized.models : [];
 
   const preview = rawPreview

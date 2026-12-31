@@ -487,7 +487,7 @@ describe('debugView model probe', () => {
     expect(
       applyModelProbeResult(state, { raw_response: 'plain', status_code: 500 })
         .normalized,
-    ).toEqual({ modelCount: 0, preview: [] });
+    ).toBeNull();
 
     state.modelProbeLoading = true;
     expect(applyModelProbeResult(state, 'oops')).toBeNull();
