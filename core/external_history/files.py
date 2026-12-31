@@ -20,6 +20,7 @@ from core.external_history.records import (
     text,
     timestamp,
 )
+from core.utils.json_text import DuplicateJsonFieldError, checked_json_object
 from core.utils.surrogates import replace_lone_surrogates
 
 MAX_SOURCE_BYTES = 256 * 1024 * 1024
@@ -40,6 +41,18 @@ def read_source_bytes(path: Path, *, size_error: str) -> bytes:
     return content
 
 
+def _decode_record(payload: str | bytes, *, location: str = "") -> Any:
+    """Detect conflicts before either preview or import loses source fields."""
+    try:
+        return json.loads(payload, object_pairs_hook=checked_json_object)
+    except DuplicateJsonFieldError as exc:
+        where = f" at {location}" if location else ""
+        raise ExternalHistoryError(
+            f"Nothing was imported. JSON field {exc.key!r} has conflicting values{where}. "
+            "Use a complete export with one value per field."
+        ) from None
+
+
 def read_records(path: Path) -> Any:
     content = read_source_bytes(
         path,
@@ -53,7 +66,7 @@ def read_records(path: Path) -> Any:
                     if not line.strip():
                         continue
                     try:
-                        record = json.loads(line)
+                        record = _decode_record(line, location=f"{path.as_posix()}:{number}")
                     except json.JSONDecodeError as exc:
                         raise ExternalHistoryError(
                             f"Invalid JSON at {path.as_posix()}:{number}. Nothing was imported. "
@@ -65,7 +78,7 @@ def read_records(path: Path) -> Any:
                         )
                     records.append(record)
                 return records
-            return json.load(stream)
+            return _decode_record(stream.read(), location=path.as_posix())
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise ExternalHistoryError(
             f"Cannot decode {path.as_posix()} as a UTF-8 transcript: {exc}."
