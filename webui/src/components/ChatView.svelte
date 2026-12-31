@@ -313,7 +313,6 @@
     get interactive() {
       return interactive;
     },
-    chatState,
     target,
   });
 
@@ -668,6 +667,10 @@
   const staleGeneration = $derived(input.staleGeneration);
   const searchOpen = $derived(panels.searchOpen);
   $effect(() => {
+    if (!active || !activity.readySession) {
+      chatController.reconcileSubAgentRows([]);
+      return;
+    }
     chatController.reconcileSubAgentRows(activity.toolRuns, {
       ...target.activeAddressing(),
       projectId: target.displayedSessionProjectId(),

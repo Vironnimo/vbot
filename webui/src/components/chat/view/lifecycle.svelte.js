@@ -201,7 +201,11 @@ export function createChatViewLifecycle(context) {
   });
 
   $effect(() => {
-    const sessionState = context.active ? target.activeSessionState : null;
+    // The tree-wide work read should not compete with the first History.
+    const sessionState =
+      context.active && !target.openingHistory
+        ? target.activeSessionState
+        : null;
     void sessionState?.generationEpoch;
     void context.runEvents?.lifecycle;
     void context.commandStatuses;

@@ -19,6 +19,8 @@ import {
 import {
   beginSessionAction,
   isRecord,
+  sessionGenerationKey,
+  sessionKey,
   TERMINAL_RUN_STATUSES,
 } from './sessionState.js';
 
@@ -631,21 +633,23 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     }
   }
 
+  function treeParent(agentAddress, sessionId) {
+    if (!agentAddress || !sessionId) return '';
+    const key = sessionKey(agentAddress, sessionId);
+    return sessionGenerationKey(key, chatState.sessions[key]?.generationEpoch);
+  }
+
   // The Session panel and a freshly loaded Timeline often need the same
   // tree. Do not share a read across a live selection or Tool change.
   async function getSubAgentTree(agentAddress, sessionId, options) {
     if (options)
       return operations.getSubAgentTree(agentAddress, sessionId, options);
     const previous = chatState.subAgentStatuses;
-    if (
-      pendingTree &&
-      pendingTree.agentAddress === agentAddress &&
-      pendingTree.sessionId === sessionId &&
-      pendingTree.previous === previous
-    )
+    const parent = treeParent(agentAddress, sessionId);
+    if (pendingTree?.parent === parent && pendingTree.previous === previous)
       return pendingTree.result;
     const result = operations.getSubAgentTree(agentAddress, sessionId);
-    const reading = { agentAddress, sessionId, previous, result };
+    const reading = { parent, previous, result };
     pendingTree = reading;
     try {
       return await result;
@@ -707,11 +711,12 @@ export function createChatChildTasks({ chatState, operations, errorMessage }) {
     items,
     { projectId = '', agentAddress, sessionId } = {},
   ) {
-    const parent =
-      agentAddress && sessionId ? `${agentAddress}::${sessionId}` : '';
+    const parent = treeParent(agentAddress, sessionId);
     if (timelineParent !== parent) {
       timelineParent = parent;
       timelineRead = null;
+      // The panel can already have started the new Parent's read.
+      if (pendingTree?.parent !== parent) pendingTree = null;
       timelineChecks.clear();
     }
     const previous = timelineScopes;

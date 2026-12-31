@@ -11,6 +11,9 @@ export function createChatViewPanels(context) {
   let sessionEdits = $state(0);
   const sessionInfo = createSessionInfo({
     target,
+    get ready() {
+      return context.active && Boolean(context.activity.readySession);
+    },
     chatController: context.chatController,
     get sessionsRefreshToken() {
       return `${context.sessionSettings.view?.revision}:${sessionEdits}`;

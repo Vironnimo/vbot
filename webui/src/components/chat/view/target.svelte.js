@@ -145,6 +145,12 @@ export function createChatViewTarget(context) {
 
   let activeSessionState = $derived(getActiveSessionState());
 
+  // Only defer work for a genuine first read. A cached History is already
+  // visible, and the first send from a draft can start a Run without a read.
+  const openingHistory = $derived(
+    !activeSessionState?.historyLoaded && context.chatState.loadingHistory,
+  );
+
   // Outside address of the displayed agent (bare id for identity, full
   // `agent@project` otherwise) — what address-parsing RPCs like session.list
   // need (trap 2). The session drawer lists sessions through it.
@@ -848,6 +854,9 @@ export function createChatViewTarget(context) {
     },
     get activeSessionState() {
       return activeSessionState;
+    },
+    get openingHistory() {
+      return openingHistory;
     },
     get activeAgentAddress() {
       return activeAgentAddress;

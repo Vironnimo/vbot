@@ -42,6 +42,7 @@ import {
   assistantRun,
   messageItem,
   outputItem,
+  toolItem,
 } from './timelineItems.support.js';
 
 const SUB_AGENT_NOTICE = () => t('chat.subagentSessionNotice');
@@ -177,6 +178,153 @@ describe('ChatView Sessions', () => {
   );
 
   describe('Session information', () => {
+    it.each(['navigation', 'hiding'])(
+      'gives the cold Timeline a frame and drops abandoned panel reads after %s',
+      async (departure) => {
+        const history = Promise.withResolvers();
+        const oldTree = Promise.withResolvers();
+        const newTree = Promise.withResolvers();
+        // Five unresolved rows also need a tree for the Timeline.
+        const children = Array.from({ length: 5 }, (_, i) => ({
+          id: `sub-${i}`,
+          agent_id: 'worker',
+          session_id: `child-${i}`,
+          status: 'running',
+        }));
+        const fallback = createChatRpcMock({
+          agents: [
+            createAgent(),
+            createAgent({
+              id: 'beta',
+              name: 'Beta',
+              current_session_id: 'two',
+            }),
+          ],
+          sessionMessages: { two: [] },
+          sessionItems: {
+            two: [
+              assistantRun(
+                'second',
+                [
+                  ...children.map((data) =>
+                    toolItem({
+                      id: data.id,
+                      name: 'subagent',
+                      arguments: { action: 'run' },
+                      result: { ok: true, data },
+                    }),
+                  ),
+                  outputItem('Second Session'),
+                ],
+                { status: 'completed', source: 'history' },
+              ),
+            ],
+          },
+        });
+        const panelReads = [
+          'session.change_stats',
+          'statistics.session_usage',
+          'subagent.tree',
+        ];
+        rpcMock.mockImplementation(async (method, params) => {
+          if (method === 'chat.timeline' && params.session_id === 'session-1')
+            await history.promise;
+          if (method === 'subagent.tree')
+            return rpcCalls(method).length === 1
+              ? oldTree.promise
+              : newTree.promise;
+          if (panelReads.includes(method)) return {};
+          return fallback(method, params);
+        });
+        vi.useFakeTimers();
+        const props = reactiveProps({
+          active: true,
+          initialInfoPanelOpen: true,
+        });
+        await chat.mountChat(props, { ready: null });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(historyReads('session-1')).toBe(1);
+        expect(rpcCalls('chat.work')).toHaveLength(0);
+        for (const method of panelReads)
+          expect(rpcCalls(method)).toHaveLength(0);
+
+        history.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        expect(document.body.textContent).toContain('Hello');
+        vi.advanceTimersToNextFrame();
+        flushSync();
+        for (const method of panelReads)
+          expect(rpcCalls(method)).toHaveLength(0);
+
+        await selectAgentFromPicker('Beta');
+        await vi.advanceTimersByTimeAsync(0);
+        props.active = false;
+        await vi.advanceTimersByTimeAsync(50);
+        for (const method of panelReads)
+          expect(rpcCalls(method)).toHaveLength(0);
+        expect(rpcCalls('subagent.inspect')).toHaveLength(0);
+        props.active = true;
+        await vi.advanceTimersByTimeAsync(50);
+        flushSync();
+        expect(document.body.textContent).toContain('Second Session');
+        for (const method of panelReads)
+          expect(rpcCalls(method).map((read) => read.session_id)).toEqual([
+            'two',
+          ]);
+        expect(rpcCalls('chat.work').at(-1).session_id).toBe('two');
+
+        // Even after returning to the same Session, the previous visit's
+        // response cannot populate a new panel.
+        if (departure === 'navigation') {
+          await selectAgentFromPicker('Alpha');
+          await selectAgentFromPicker('Beta');
+        } else {
+          props.active = false;
+          flushSync();
+          props.active = true;
+        }
+        await vi.advanceTimersByTimeAsync(50);
+        expect(rpcCalls('subagent.tree')).toHaveLength(2);
+        oldTree.resolve({
+          subagents: [
+            {
+              ...children[0],
+              status: 'idle',
+              last_run_id: 'old-run',
+              last_run_status: 'completed',
+            },
+            {
+              id: 'old',
+              agent_id: 'beta',
+              session_id: 'old-child',
+              title: 'Obsolete task',
+              status: 'working',
+            },
+          ],
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        const statuses = () => testChatStateRefs[0].subAgentStatuses;
+        expect(statuses()['run:old-run']).toBeUndefined();
+        expect(document.body.textContent).not.toContain('Obsolete task');
+        newTree.resolve({
+          subagents: children.map((child, i) => ({
+            ...child,
+            status: 'idle',
+            last_run_id: `run-${i}`,
+            last_run_status: 'completed',
+          })),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+        expect(statuses()['run:run-0']).toBe('completed');
+        expect(
+          rpcCalls('subagent.tree').map((read) => read.session_id),
+        ).toEqual(['two', 'two']);
+      },
+    );
+
     it('refreshes the shown name after Rename in Advanced and applies the saved Compaction Policy', async () => {
       const row = {
         id: 'session-1',
@@ -1758,7 +1906,8 @@ describe('ChatView Sessions', () => {
         });
         rpcMock.mockImplementation(async (method, params) => {
           const result = await baseRpc(method, params);
-          return method === 'chat.timeline' && params.session_id === 'session-1'
+          return method === 'chat.reflections' &&
+            params.session_id === 'session-1'
             ? {
                 ...result,
                 reflection_runs: [
