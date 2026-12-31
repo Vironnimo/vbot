@@ -9,17 +9,25 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from core.attachments.images import PixelExactImageData
 from core.providers._messages_constants import REASONING_META_CONTENT_BLOCKS
 from core.providers._native_agent_wire import calls, visible_message
+from core.providers._wire_compatibility import (
+    compact_wire_image,
+    image_conversion_text,
+    inline_image_sizes,
+)
 from core.providers.adapter import (
     canonical_tool_result_is_error,
     tool_result_content_blocks,
     tool_result_text,
 )
 from core.providers.errors import ProviderError
+
+if TYPE_CHECKING:
+    from core.providers.http import ImageUploadCheck
 
 JsonObject = dict[str, Any]
 
@@ -51,12 +59,24 @@ def content_blocks(content: Any) -> list[JsonObject]:
                 raise ProviderError(
                     "Claude Agent supports images and PDF documents", retryable=False
                 )
+            # Use the same copy for a live MCP handoff and canonical reconstruction.
+            # The exact-pixel marker also selects the PostToolUse path below.
+            compact = compact_wire_image(mime, data, compact_reads=True)
+            if compact is not None:
+                mime = compact.media_type
+                data = (
+                    PixelExactImageData(compact.data)
+                    if isinstance(data, PixelExactImageData)
+                    else compact.data
+                )
             blocks.append(
                 {
                     "type": "document" if mime == "application/pdf" else "image",
                     "source": {"type": "base64", "media_type": mime, "data": data},
                 }
             )
+            if compact is not None and compact.note:
+                blocks.append({"type": "text", "text": image_conversion_text(compact.note)})
         elif block_type in {"image", "document"} and isinstance(block.get("source"), Mapping):
             blocks.append(copy.deepcopy(dict(block)))
         else:
@@ -294,6 +314,15 @@ class Restore:
 
     transcript: list[JsonObject]
     prompt: list[JsonObject]
+
+    def check_image_upload(self, upload: ImageUploadCheck) -> None:
+        # A new Claude Code process can upload its entire history, even on
+        # native resume. Only the prepared Base64 is measurable before the SDK.
+        messages = [*self.transcript, {"role": "user", "content": self.prompt}]
+        sizes = inline_image_sizes({"messages": messages}, upload.protocol)
+        size = sum(sizes)
+        if size > upload.limit:
+            upload.on_excess(size, sizes)
 
 
 def restore(

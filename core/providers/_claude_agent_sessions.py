@@ -29,6 +29,7 @@ from core.providers._claude_agent_transcript import (
 from core.providers._claude_agent_wire import StreamState, kind
 from core.providers._native_agent_wire import Conversation
 from core.providers._request_digest import json_digest
+from core.providers.adapter import current_image_upload
 from core.providers.errors import ProviderAuthError, ProviderError
 from core.storage import TemporaryFileManager
 from core.utils.logging import get_logger
@@ -513,7 +514,14 @@ class ClaudeAgentSessions:
                 await self._stop_entry(entry)
         if conversation is not None and entry.cache is None and self._cache_files is not None:
             await settle_before_cancelling(self._open_cache(entry, self._cache_files))
+        # Replacing old images on a live thread would itself force a full upload.
+        # Only check a new process, including fallback after a rejected resume.
+        upload = current_image_upload() if conversation is not None else None
         while True:
+            # Only an exact retry can consume an interrupted MCP handoff.
+            if upload is not None and not (entry.resume and entry.resume.interrupted):
+                await SDK_POOL.run(plan.check_image_upload, upload)
+                upload = None
             config = options(
                 sdk, path, model=model, system=system, pending=pending, controls=controls
             )

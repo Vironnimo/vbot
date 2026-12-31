@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 from types import SimpleNamespace
 from typing import Any
 
 import claude_agent_sdk as sdk
 import pytest
+from PIL import Image
 
-from core.attachments.images import PixelExactImageData
+from core.attachments.images import PixelExactImageData, ReadImageData, image_payload_digest
 from core.providers._claude_agent_sdk import PendingTools, options
 from core.providers._claude_agent_sessions import NativeSession
 from core.providers._claude_agent_wire import StreamState
@@ -64,7 +67,17 @@ async def test_real_sdk_native_session_control_protocol_preserves_canonical_tool
             future = pending.expect("tool-1", "echo")
             assert not future.done()
             assert transport.tool_result is None
-            pixels = PixelExactImageData("iVBORw0KGgo=")
+            original = Image.new("RGB", (96, 48), "blue")
+            png = io.BytesIO()
+            original.save(png, format="PNG", compress_level=0)
+            pixels = PixelExactImageData(base64.b64encode(png.getvalue()).decode("ascii"))
+            # Square-pixel density metadata only qualifies for the large read policy.
+            large = io.BytesIO()
+            Image.new("RGB", (640, 560), "green").save(
+                large, format="PNG", compress_level=0, dpi=(96, 96)
+            )
+            data = base64.b64encode(large.getvalue()).decode("ascii")
+            read = ReadImageData.tag(data, image_payload_digest("image/png", data))
             release = await pending.prepare_results(
                 [
                     {
@@ -72,7 +85,8 @@ async def test_real_sdk_native_session_control_protocol_preserves_canonical_tool
                         "tool_call_id": "tool-1",
                         "content": "masked result",
                         "tool_result_content": [
-                            {"type": "media", "media_type": "image/png", "base64": pixels}
+                            {"type": "media", "media_type": "image/png", "base64": pixels},
+                            {"type": "media", "media_type": "image/png", "base64": read},
                         ],
                     }
                 ]
@@ -87,13 +101,18 @@ async def test_real_sdk_native_session_control_protocol_preserves_canonical_tool
                 "isError": False,
             }
             assert transport.after_result is not None
-            assert transport.after_result["hookSpecificOutput"]["updatedMCPToolOutput"] == [
-                {"type": "text", "text": "masked result"},
-                {
-                    "type": "image",
-                    "source": {"type": "base64", "media_type": "image/png", "data": pixels},
-                },
-            ]
+            content = transport.after_result["hookSpecificOutput"]["updatedMCPToolOutput"]
+            text, image, converted, note = content
+            assert text == {"type": "text", "text": "masked result"}
+            assert image["type"] == "image"
+            source = image["source"]
+            assert source["type"] == "base64" and source["media_type"] == "image/webp"
+            assert len(source["data"]) < len(pixels)
+            with Image.open(io.BytesIO(base64.b64decode(source["data"]))) as decoded:
+                assert decoded.size == original.size and decoded.tobytes() == original.tobytes()
+            assert converted["source"]["media_type"] == "image/webp"
+            assert len(converted["source"]["data"]) <= len(read) * 0.8
+            assert note["type"] == "text" and "lossy compression" in note["text"]
             assert pending.waiting == {}
     finally:
         await native.stop()

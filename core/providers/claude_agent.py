@@ -38,6 +38,8 @@ class ClaudeAgentAdapter(NativeAgentAdapter):
     """Translate one canonical Model step through a parked native Claude turn."""
 
     WIRE_PROTOCOLS: ClassVar[tuple[Protocol, ...]] = ("claude_agent",)
+    # The SDK is local, but Claude Code sends the images to the Provider.
+    _networked_endpoint = True
 
     def __init__(
         self,
