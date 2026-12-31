@@ -1,4 +1,4 @@
-"""Locate an SDK resume boundary in a stopped Claude Code process's private transcript."""
+"""Locate a verified SDK resume boundary in a private Claude Code transcript."""
 
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ def _result_ids(content: Any) -> list[str] | None:
 
 def _records(path: Path, session_id: str) -> Iterator[dict[str, Any]]:
     """Read one SDK conversation, retaining only ids across large media records."""
+    if not is_file_strict(path, follow_symlinks=False):
+        return
     parent = None
     seen: set[str] = set()
     tools: dict[str, str] = {}
@@ -60,7 +62,11 @@ def _records(path: Path, session_id: str) -> Iterator[dict[str, Any]]:
                 or key in seen
             ):
                 raise ValueError
-            if kind != "attachment":
+            if kind == "attachment":
+                attachment = row.get("attachment")
+                if not isinstance(attachment, dict) or not isinstance(attachment.get("type"), str):
+                    raise ValueError
+            else:
                 message = row.get("message")
                 if not isinstance(message, dict) or message.get("role") != kind:
                     raise ValueError
@@ -90,6 +96,59 @@ def _records(path: Path, session_id: str) -> Iterator[dict[str, Any]]:
             yield row
 
 
+def input_checkpoint(
+    path: Path,
+    *,
+    session_id: str,
+    assistant_uuid: str,
+    result_ids: tuple[str, ...],
+    prompt_uuid: str | None,
+) -> str | None:
+    """Select the complete input *before* the first Assistant in the retained Tail.
+
+    The SDK emits one Assistant UUID per block. The last confirmed block
+    identifies the response, but none of its siblings belong in the summary.
+    Only an SDK request boundary can include all Results and queued steering.
+    """
+    head = boundary = target = None
+    results: list[str] = []
+    queued: list[str] = []
+    direct = False
+    try:
+        for row in _records(path, session_id):
+            kind = row["type"]
+            if kind == "api-request":
+                valid = (
+                    sorted(results) == sorted(result_ids)
+                    and direct == (not result_ids)
+                    and queued == ([prompt_uuid] if prompt_uuid else [])
+                )
+                boundary = head if valid else None
+                continue
+            head = row["uuid"]
+            if kind == "assistant":
+                if head == assistant_uuid:
+                    target = boundary
+                results.clear()
+                queued.clear()
+                direct = False
+            else:
+                boundary = None
+                if kind == "user":
+                    ids = _result_ids(row["message"]["content"])
+                    if ids:
+                        results.extend(ids)
+                    else:
+                        direct = True
+                else:
+                    attachment = row["attachment"]
+                    if attachment.get("type") == "queued_command":
+                        queued.append(attachment.get("source_uuid", ""))
+    except OSError, ValueError, RecursionError:
+        return None
+    return target
+
+
 def checkpoint(
     path: Path,
     *,
@@ -114,8 +173,6 @@ def checkpoint(
     queued: list[str] = []
     results: list[str] | None = None
     try:
-        if not is_file_strict(path, follow_symlinks=False):
-            return None
         for row in _records(path, session_id):
             kind = row["type"]
             if kind == "api-request":
@@ -131,9 +188,7 @@ def checkpoint(
                 continue
             head = row["uuid"]
             if kind == "attachment":
-                attachment = row.get("attachment")
-                if not isinstance(attachment, dict) or not isinstance(attachment.get("type"), str):
-                    return None
+                attachment = row["attachment"]
                 if attachment.get("type") == "queued_command":
                     queued.append(attachment.get("source_uuid", ""))
                 continue

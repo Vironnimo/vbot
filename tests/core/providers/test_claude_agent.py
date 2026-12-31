@@ -1421,14 +1421,18 @@ async def test_session_close_during_final_history_digest_cannot_publish_finish(
         stopped.set()
 
     async def close_during_digest(
-        entry: sessions_module.Entry, current: tuple[bytes, ...], state: StreamState
+        entry: sessions_module.Entry,
+        current: tuple[bytes, ...],
+        state: StreamState,
+        assistant_uuid: str | None,
+        result_ids: tuple[str, ...],
     ) -> None:
         nonlocal closing
         closing = asyncio.create_task(
             native_registry.close_sessions({SessionAddress(None, "a", "s")})
         )
         await stopped.wait()
-        await remember(entry, current, state)
+        await remember(entry, current, state, assistant_uuid, result_ids)
 
     monkeypatch.setattr(FakeNative, "abort", abort)
     monkeypatch.setattr(sessions_module.Entry, "remember", close_during_digest)

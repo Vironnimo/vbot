@@ -328,6 +328,7 @@ class ClaudeAgentSessions:
         tools: list[JsonObject],
         controls: JsonObject,
         display_timezone: tzinfo = UTC,
+        compaction_source: Conversation | None = None,
     ) -> AsyncGenerator[JsonObject]:
         async with self._admit(conversation) as entry:
             complete = False
@@ -340,7 +341,7 @@ class ClaudeAgentSessions:
             try:
                 conversation_messages = messages_without_system(messages)
                 signature: dict[str, bytes] = {}
-                if conversation is not None:
+                if conversation is not None or compaction_source is not None:
                     signature, current = await SDK_POOL.run(
                         _fingerprints, model, system, tools, controls, conversation_messages
                     )
@@ -374,8 +375,17 @@ class ClaudeAgentSessions:
                         await self._stop_entry(entry, reason="incompatible_input")
                 if entry.session is None:
                     result_ids = ()
+                    if compaction_source is not None:
+                        entry.signature, entry.history = signature, current
                     prompt, fresh_native_turn = await self._start(
-                        entry, conversation, conversation_messages, model, system, tools, controls
+                        entry,
+                        conversation,
+                        conversation_messages,
+                        model,
+                        system,
+                        tools,
+                        controls,
+                        compaction_source=compaction_source,
                     )
                     assert entry.session is not None
                     entry.signature = signature
@@ -438,8 +448,7 @@ class ClaudeAgentSessions:
                                 native.pending.expect(str(call["id"]), call["name"])
                             entry.pending_ids = tuple(str(call["id"]) for call in state.calls)
                             if conversation is not None:
-                                await entry.remember(current, state)
-                                entry.assistant_uuid = assistant_uuid
+                                await entry.remember(current, state, assistant_uuid, result_ids)
                             self._require_active(conversation, entry)
                             complete = True
                             self._confirm_auth(auth_epoch, native)
@@ -449,8 +458,7 @@ class ClaudeAgentSessions:
                     if kind(native_message) == "result":
                         # Consumers can close at finish: publish settled state before yielding it.
                         if conversation is not None:
-                            await entry.remember(current, state)
-                            entry.assistant_uuid = assistant_uuid
+                            await entry.remember(current, state, assistant_uuid, result_ids)
                             entry.pending_ids = ()
                         self._require_active(conversation, entry)
                         entry.result_cost = state.result_cost
@@ -495,6 +503,41 @@ class ClaudeAgentSessions:
                 elif not complete or conversation is None:
                     await finish_despite_cancel(self._stop_entry(entry))
 
+    @contextlib.asynccontextmanager
+    async def _summary_fork(
+        self, key: Conversation | None, entry: Entry, messages: list[JsonObject], config: Any
+    ) -> AsyncIterator[list[JsonObject] | None]:
+        """Borrow Chat's transcript for startup only. The summary has its own process."""
+        source = self._entries.get(key) if key is not None else None
+        if (
+            key is not None
+            and source is not None
+            and source.cache is not None
+            and source.session is not None
+            and not source.session.closed
+            and not source.requests
+            and not source.lock.locked()
+            and source.signature == entry.signature
+        ):
+            async with source.lock:
+                point = await SDK_POOL.run(source.summary_prefix, messages, entry.history)
+                # Never wait for process capacity under the source lock. Admission
+                # may itself need to retire this Chat to free a slot.
+                self._require_active(key, source)
+                if (
+                    point is not None
+                    and not self._admission.locked()
+                    and len(self._temporary) < MAX_SESSIONS
+                ):
+                    config.cwd = str(source.cache.cwd)
+                    config.fork_session = True
+                    config.resume = source.native_id
+                    config.resume_session_at, prompt = point
+                    yield prompt
+                    self._require_active(key, source)
+                    return
+        yield None
+
     async def _start(
         self,
         entry: Entry,
@@ -504,6 +547,8 @@ class ClaudeAgentSessions:
         system: str,
         tools: list[JsonObject],
         controls: JsonObject,
+        *,
+        compaction_source: Conversation | None,
     ) -> tuple[list[JsonObject], bool]:
         pending = PendingTools(tools)
         # Validate the canonical history even on a cache hit. Tool Results and
@@ -535,6 +580,7 @@ class ClaudeAgentSessions:
         # Replacing old images on a live thread would itself force a full upload.
         # Only check a new process, including fallback after a rejected resume.
         upload = current_image_upload() if conversation is not None else None
+        source = compaction_source
         while True:
             # Only an exact retry can consume an interrupted MCP handoff.
             if upload is not None and not (entry.resume and entry.resume.interrupted):
@@ -544,6 +590,7 @@ class ClaudeAgentSessions:
                 sdk, path, model=model, system=system, pending=pending, controls=controls
             )
             if entry.cache:
+                entry.turns.clear()
                 config.cwd = str(entry.cache.cwd)
                 config.extra_args.pop("no-session-persistence")
                 entry.native_id = config.session_id = str(uuid.uuid4())
@@ -553,42 +600,56 @@ class ClaudeAgentSessions:
                 if entry.resume:
                     config.resume = entry.resume.session_id
                     config.resume_session_at = entry.resume.through
-            self._require_active(conversation, entry)
-            await self._make_space(request=(conversation, entry))
-            self._require_active(conversation, entry)
-            native = self._factory(config, pending, sdk, restore=None if entry.resume else plan)
-            entry.session = native
-            self._temporary.add(native)
-            try:
-                await native.start()
-            except ProviderAuthError:
-                raise
-            except ProviderError:
-                if not entry.cache:
-                    raise
-                # Startup has not sent any Model input. A rejected native
-                # transcript is safe to replace once, before the first query.
-                await self._stop_entry(
-                    entry, reason="resume_rejected" if entry.resume else "cache_start_failed"
+            async with self._summary_fork(source, entry, messages, config) as fork:
+                # A fork has an immediately available slot. Reserve it before
+                # yielding to another task, even if admission has queued waiters.
+                if not fork:
+                    await self._make_space(request=(conversation, entry))
+                self._require_active(conversation, entry)
+                native = self._factory(
+                    config, pending, sdk, restore=None if entry.resume or fork else plan
                 )
-                pending = PendingTools(tools)
-                prompt = None
-                continue
-            if conversation is not None:
+                entry.session = native
+                self._temporary.add(native)
+                try:
+                    await native.start()
+                except ProviderAuthError:
+                    raise
+                except ProviderError:
+                    if not entry.cache and not fork:
+                        raise
+                    # Only startup rejection is safe to retry, before the first query.
+                    await self._stop_entry(
+                        entry,
+                        reason="resume_rejected" if entry.resume or fork else "cache_start_failed",
+                    )
+                    source = None
+                    pending = PendingTools(tools)
+                    prompt = None
+                    continue
+            address = conversation or compaction_source
+            if address is not None:
                 mode = "reconstruction" if plan.transcript else "cold"
                 if prompt is not None:
                     mode = "resume"
+                if fork:
+                    mode = "summary_fork"
+                    prompt = fork
+                    entry.start_reason = "matching_prefix"
+                elif source is not None:
+                    entry.start_reason = "no_verified_prefix"
                 _LOGGER.info(
                     "Claude Agent process started (project=%s agent=%s session=%s model=%s "
-                    "mode=%s reason=%s images=%d image_base64_bytes=%d)",
-                    conversation.project_id or "-",
-                    conversation.agent_id,
-                    conversation.session_id,
+                    "mode=%s reason=%s images=%d image_base64_bytes=%d kind=%s)",
+                    address.project_id or "-",
+                    address.agent_id,
+                    address.session_id,
                     model,
                     mode,
                     entry.start_reason,
                     len(plan.image_sizes),
                     sum(plan.image_sizes),
+                    "compaction" if compaction_source else "chat",
                 )
             if prompt is not None:
                 return prompt, False
@@ -806,6 +867,7 @@ class ClaudeAgentSessions:
         entry.resume = None
         entry.native_id = ""
         entry.assistant_uuid = None
+        entry.turns.clear()
         cache, entry.cache = entry.cache, None
         try:
             if native:

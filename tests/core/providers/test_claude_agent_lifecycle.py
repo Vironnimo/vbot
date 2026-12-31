@@ -49,6 +49,8 @@ from tests.directory_links import link_directory
         ("changed", "mode=reconstruction reason=resume_unavailable"),
         ("rejected", "mode=reconstruction reason=resume_rejected"),
         ("parked", "mode=resume reason=parked"),
+        ("summary", "mode=summary_fork reason=matching_prefix"),
+        ("summary_rejected", "mode=reconstruction reason=resume_rejected"),
         ("expire", None),
     ],
 )
@@ -78,7 +80,7 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
 
         async def connect(self) -> None:
             starts.append(self.options)
-            if case == "rejected" and len(starts) == 2:
+            if case in ("rejected", "summary_rejected") and len(starts) == 2:
                 raise sdk.ResultError("Invalid checkpoint", exit_code=1)
 
         async def get_server_info(self) -> dict:
@@ -148,8 +150,15 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
                         attachment={"type": "queued_command", "source_uuid": incoming["uuid"]},
                     )
                 rows.append(request)
-                append("user", str(uuid4()), message={"role": "user", "content": "interrupted"})
-                await self.queue.put({"type": "stream_event", "event": {"type": "ping"}})
+                if case.startswith("summary"):
+                    uid = str(uuid4())
+                    tail = {"role": "assistant", "content": [{"type": "text", "text": "tail"}]}
+                    append("assistant", uid, message=tail)
+                    await self.queue.put({"type": "assistant", "uuid": uid, "message": tail})
+                    await self.queue.put({"type": "result", "subtype": "success"})
+                else:
+                    append("user", str(uuid4()), message={"role": "user", "content": "interrupted"})
+                    await self.queue.put({"type": "stream_event", "event": {"type": "ping"}})
             (project / f"{session_id}.jsonl").write_text(
                 "".join(
                     json.dumps(dict(row, sessionId=session_id, isSidechain=False)) + "\n"
@@ -209,6 +218,42 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
                 },
                 {"role": "user", "content": "steer"},
             ]
+        if case.startswith("summary"):
+            await collect(client, history, **kwargs)
+            summary = client.request_context_kwargs(
+                project_id="p", agent_id="a", session_id="s", request_kind="compaction"
+            )
+            request = [*history, {"role": "user", "content": "summarize"}]
+            await collect(client, request, tools=TOOLS, **summary)
+            assert starts[1].resume == starts[0].session_id and starts[1].fork_session
+            assert starts[1].resume_session_at == steer
+            assert "no-session-persistence" in starts[1].extra_args
+            assert restart and restart in caplog.text and "kind=compaction" in caplog.text
+            assert len(prompts) == 3  # Rejected startup must never double-send.
+            if case == "summary":
+                assert prompts[-1] == [{"type": "text", "text": "summarize"}]
+            else:
+                assert len(starts) == 3 and starts[-1].resume != starts[0].session_id
+                assert [b["text"] for b in prompts[-1]] == ["steer", "summarize"]
+
+            # A different Secret projection or changed settings forbid borrowing.
+            await collect(client, request, tools=TOOLS, max_tokens=2048, **summary)
+            assert starts[-1].resume != starts[0].session_id
+            masked = [*request[:3], {**request[3], "content": "masked"}, *request[4:]]
+            await collect(client, masked, tools=TOOLS, **summary)
+            assert starts[-1].resume != starts[0].session_id
+            count = len(starts)
+            await collect(
+                client,
+                [
+                    *history,
+                    {"role": "assistant", "content": "tail"},
+                    {"role": "user", "content": "next"},
+                ],
+                **kwargs,
+            )
+            assert len(starts) == count  # The original process still owns Chat.
+            return
         if case != "parked":
             stream = client.stream(history, model_id="opus", **kwargs)
             with request_body_recovery("opus", None, upload=check):

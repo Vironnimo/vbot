@@ -7,12 +7,20 @@ import os
 from dataclasses import dataclass, field
 
 from core.providers._claude_agent_cache import NativeCache
-from core.providers._claude_agent_checkpoint import checkpoint
+from core.providers._claude_agent_checkpoint import checkpoint, input_checkpoint
 from core.providers._claude_agent_process import NativeSession
 from core.providers._claude_agent_sdk import SDK_POOL
-from core.providers._claude_agent_transcript import JsonObject, Restore
+from core.providers._claude_agent_transcript import JsonObject, Restore, prompt_content
 from core.providers._claude_agent_wire import ResultCost, StreamState
 from core.providers._request_digest import json_digest
+
+
+def _unchanged(before: os.stat_result, after: os.stat_result) -> bool:
+    return (
+        os.path.samestat(before, after)
+        and before.st_size == after.st_size
+        and before.st_mtime_ns == after.st_mtime_ns
+    )
 
 
 @dataclass(frozen=True)
@@ -31,12 +39,7 @@ class _Resume:
         if path is None:
             return None
         try:
-            current = path.stat()
-            if (
-                not os.path.samestat(self.stamp, current)
-                or current.st_size != self.stamp.st_size
-                or current.st_mtime_ns != self.stamp.st_mtime_ns
-            ):
+            if not _unchanged(self.stamp, path.stat()):
                 return None
         except OSError:
             return None
@@ -65,6 +68,13 @@ class _Resume:
         return [*blocks, *plan.prompt]
 
 
+@dataclass(frozen=True)
+class _Turn:
+    assistant_uuid: str
+    result_ids: tuple[str, ...]
+    prompt_uuid: str | None
+
+
 @dataclass
 class Entry:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -78,10 +88,18 @@ class Entry:
     resume: _Resume | None = None
     native_id: str = ""
     assistant_uuid: str | None = None
+    # Canonical Assistant index -> confirmed SDK boundary in this process.
+    turns: dict[int, _Turn] = field(default_factory=dict)
     idle: asyncio.TimerHandle | None = None
     requests: int = 0
 
-    async def remember(self, current: tuple[bytes, ...], state: StreamState) -> None:
+    async def remember(
+        self,
+        current: tuple[bytes, ...],
+        state: StreamState,
+        assistant_uuid: str | None,
+        result_ids: tuple[str, ...],
+    ) -> None:
         def digest() -> bytes:
             if self.resume and self.cache:
                 self.cache.retain(self.native_id)
@@ -90,6 +108,50 @@ class Entry:
         assistant = await SDK_POOL.run(digest)
         self.history = (*current, assistant)
         self.resume = None
+        self.assistant_uuid = assistant_uuid
+        if assistant_uuid and self.cache and self.session:
+            self.turns[len(current)] = _Turn(assistant_uuid, result_ids, self.session.prompt_uuid)
+
+    def summary_prefix(
+        self, messages: list[JsonObject], current: tuple[bytes, ...]
+    ) -> tuple[str, list[JsonObject]] | None:
+        """Fork only an exact canonical prefix ending at a confirmed step boundary."""
+        if self.cache is None or not self.turns:
+            return None
+        end = 0
+        for old, new in zip(self.history, current, strict=False):
+            if old != new:
+                break
+            end += 1
+        if not end or end == len(current) or any(m.get("role") != "user" for m in messages[end:]):
+            return None
+        path = self.cache.transcript(self.native_id)
+        if path is None:
+            return None
+        try:
+            stamp = path.stat()
+            if turn := self.turns.get(end):
+                through = input_checkpoint(
+                    path,
+                    session_id=self.native_id,
+                    assistant_uuid=turn.assistant_uuid,
+                    result_ids=turn.result_ids,
+                    prompt_uuid=turn.prompt_uuid,
+                )
+            elif (turn := self.turns.get(end - 1)) and not messages[end - 1].get("tool_calls"):
+                through = checkpoint(
+                    path, session_id=self.native_id, assistant_uuid=turn.assistant_uuid
+                )
+            else:
+                return None
+            if not through or self.cache.transcript(self.native_id) != path:
+                return None
+            if not _unchanged(stamp, path.stat()):
+                return None
+        except OSError:
+            return None
+        prompt = prompt_content(messages[end:])
+        return (through, prompt) if prompt else None
 
     def save_resume(
         self, *, interrupted: bool, prompt_uuid: str | None, result_ids: tuple[str, ...]
