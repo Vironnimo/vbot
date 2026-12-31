@@ -123,14 +123,34 @@ def test_rejects_provider_cost_outside_the_numeric_range():
     assert error.value.code == "invalid_result"
 
 
-def test_oversized_usage_does_not_invalidate_decision_answers():
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        (None, {}),
+        (
+            {
+                "input_tokens": 12,
+                "output_tokens": None,
+                "input_tokens_details": {"cached_tokens": None},
+                "cost": None,
+            },
+            {"input_tokens": 12},
+        ),
+        ({"cost": 0}, {"cost": 0}),
+        (
+            {
+                "input_tokens": 10**400,
+                "output_tokens": 3,
+                "output_tokens_details": {"reasoning_tokens": 1_000_000_001},
+                "cost": 0.01,
+            },
+            {"output_tokens": 3, "cost": 0.01},
+        ),
+    ],
+)
+def test_missing_or_oversized_usage_does_not_invalidate_decision_answers(usage, expected):
     payload = copy.deepcopy(RESULT)
-    payload["usage"] = {
-        "input_tokens": 10**400,
-        "output_tokens": 3,
-        "output_tokens_details": {"reasoning_tokens": 1_000_000_001},
-        "cost": 0.01,
-    }
+    payload["usage"] = usage
     result = validate_answers(payload, QUESTIONS)
     assert result["answers"] == RESULT["answers"]
-    assert result["usage"] == {"output_tokens": 3, "cost": 0.01}
+    assert result["usage"] == expected
