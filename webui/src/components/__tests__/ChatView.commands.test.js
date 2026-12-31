@@ -1,4 +1,4 @@
-import { assistantRun } from './timelineItems.support.js';
+import { assistantRun, outputItem, toolItem } from './timelineItems.support.js';
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
 
@@ -123,6 +123,113 @@ describe('ChatView slash commands', () => {
       session.historyGeneration = 'replacement';
       flushSync();
       expect(document.querySelector('.transient-card')).toBeNull();
+    });
+
+    it.each(['compact', 'conversation'])(
+      'keeps a command reply before the next steps of the same Run in %s mode',
+      async (presentation) => {
+        rpcMock.mockImplementation(
+          createChatRpcMock({
+            streamHandler: streamResponses({
+              Start: runningRun('work'),
+              '/status': handledCommand('Snapshot', { output: 'transient' }),
+            }),
+          }),
+        );
+        await chat.mountChat({ presentation });
+        sendComposerMessage('Start');
+        await waitForCondition(
+          () => subscribeRunEventsMock.mock.calls.length === 1,
+        );
+        const stream = runEventSource('work');
+        const run = assistantRun('work', [toolItem({ id: 'first' })]);
+        stream.emit('timeline_snapshot', {
+          items: [run],
+          state: { status: 'running' },
+        });
+        flushSync();
+        sendComposerMessage('/status');
+        await waitForCondition(() => document.querySelector('.transient-card'));
+        stream.emit('timeline_update', {
+          run: { id: run.id },
+          children: [
+            toolItem({ id: 'second' }),
+            outputItem('Answer', { finalAnswer: true }),
+          ],
+        });
+        await waitForText('Answer');
+        const timeline = document.querySelector('.messages');
+        expect(timeline.textContent.indexOf('Snapshot')).toBeGreaterThan(-1);
+        expect(timeline.textContent.indexOf('Snapshot')).toBeLessThan(
+          timeline.textContent.indexOf('Answer'),
+        );
+        if (presentation === 'compact') {
+          const rows = timeline.querySelectorAll(
+            '.working-block, .transient-card',
+          );
+          expect(rows).toHaveLength(3);
+          expect(rows[1]).toBe(timeline.querySelector('.transient-card'));
+        }
+      },
+    );
+
+    it('keeps replies after a bare Compaction and ahead of a retried answer', async () => {
+      rpcMock.mockImplementation(
+        createChatRpcMock({
+          streamResponse: handledCommand('Snapshot', { output: 'transient' }),
+        }),
+      );
+      await chat.mountChat();
+      const session = testChatStateRefs[0].sessions['alpha::session-1'];
+      const checkpoint = {
+        id: 'checkpoint',
+        type: 'compaction_separator',
+        status: 'completed',
+      };
+      function showRun(children, options) {
+        loadHistory(session, [], {
+          items: [assistantRun('work', [checkpoint, ...children], options)],
+        });
+        flushSync();
+      }
+      const cards = () => document.querySelectorAll('.transient-card');
+      showRun([]);
+      sendComposerMessage('/status');
+      await waitForCondition(() => cards().length === 1);
+      const first = outputItem('Draft', {
+        streaming: true,
+        timestamp: '2026-08-27T13:40:00Z',
+      });
+      showRun([first]);
+      sendComposerMessage('/status');
+      await waitForCondition(() => cards().length === 2);
+      const order = () =>
+        Array.from(
+          document.querySelectorAll(
+            '.compaction-sep, .transient-card, [data-search-message]',
+          ),
+          (row) =>
+            row.matches('.compaction-sep')
+              ? 'checkpoint'
+              : row.matches('.transient-card')
+                ? 'card'
+                : 'output',
+        );
+      expect(order()).toEqual(['checkpoint', 'card', 'output', 'card']);
+      const retry = outputItem('Retry', {
+        streaming: true,
+        timestamp: '2026-08-27T13:41:00Z',
+      });
+      showRun([retry]);
+      expect(order()).toEqual(['checkpoint', 'card', 'card', 'output']);
+      sendComposerMessage('/status');
+      await waitForCondition(() => cards().length === 3);
+      showRun([{ ...retry, streaming: false }]);
+      showRun([outputItem('Retry', { timestamp: '2026-08-27T13:42:00Z' })], {
+        source: 'history',
+        status: 'completed',
+      });
+      expect(order()).toEqual(['checkpoint', 'card', 'card', 'output', 'card']);
     });
 
     it('drops a stale transient command result after navigating away and back', async () => {

@@ -286,6 +286,9 @@
     get active() {
       return active;
     },
+    get presentation() {
+      return presentation;
+    },
     get boundSession() {
       return boundSession;
     },

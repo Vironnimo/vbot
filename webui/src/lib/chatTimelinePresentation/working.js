@@ -73,8 +73,10 @@ export function groupRunChildren(
   children,
   workingMode,
   summarizeSingleSteps = false,
+  cards = null,
 ) {
-  const rows = codeModeRows(children);
+  let rows = codeModeRows(children);
+  if (cards) rows = withCommandReplies(rows, cards);
   if (workingMode !== 'compact') return rows;
 
   const groups = [];
@@ -97,7 +99,7 @@ export function groupRunChildren(
     span = [];
   };
   for (const row of rows) {
-    if (isWorkingRow(row)) {
+    if (row.type === 'child' && isWorkingRow(row)) {
       span.push(row);
       continue;
     }
@@ -106,6 +108,23 @@ export function groupRunChildren(
   }
   flush();
   return groups;
+}
+
+// Command replies break a Working span but never split a program from
+// the calls displayed inside it. Keep them out of the server's children.
+function withCommandReplies(rows, cards) {
+  const result = [];
+  function appendCards(id) {
+    for (const card of cards.get(id) ?? [])
+      result.push({ type: 'transient_card', id: card.id, card });
+  }
+  appendCards(null);
+  for (const row of rows) {
+    result.push(row);
+    appendCards(row.child.id);
+    for (const call of row.calls) appendCards(call.id);
+  }
+  return result;
 }
 
 // A viewport boundary must not split a program from its calls in either

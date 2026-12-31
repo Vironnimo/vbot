@@ -28,7 +28,7 @@ import {
   commandWithoutTool,
 } from './backgroundCommands.js';
 
-function isVisibleRunChild(child) {
+export function isVisibleRunChild(child) {
   if (child.type === 'reasoning') {
     return hasReasoningText(child.content, child.reasoningSummary);
   }

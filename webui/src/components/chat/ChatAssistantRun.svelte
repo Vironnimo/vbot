@@ -99,6 +99,8 @@
     sessionWaiting = false,
     retryButton = null,
     historyGap = null,
+    transientCard = null,
+    commandReplies = null,
     // This is the Session's latest Run and the Session is working or
     // waiting: when its work span began (Session activity), else null.
     sessionWorkStartedAt = null,
@@ -160,6 +162,7 @@
       visibleRunChildren(item),
       chatWorkingMode,
       summarizeSingleSteps,
+      commandReplies,
     ),
   );
 
@@ -675,7 +678,9 @@
       {/if}
     {/snippet}
     {#each runDisplayGroups as group (group.id)}
-      {#if group.type === 'working'}
+      {#if group.type === 'transient_card'}
+        {@render transientCard(group.card)}
+      {:else if group.type === 'working'}
         {@const summary = summarizeWorkingGroup(group)}
         {@const groupOpen = viewState.isOpen(group.id)}
         <details
