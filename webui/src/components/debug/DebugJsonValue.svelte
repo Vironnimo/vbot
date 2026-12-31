@@ -2,10 +2,20 @@
   import DebugJsonValue from './DebugJsonValue.svelte';
   import { debugJsonEntries } from '$lib/debugView.js';
   import { t } from '$lib/i18n.js';
-  let { value, name = '', depth = 0 } = $props();
+  import {
+    MAX_DEPTH,
+    readableFields,
+    readableValue,
+  } from './readableSearch.js';
+  let { value, name = '', depth = 0, focus = null } = $props();
   let open = $state(false);
   let visibleCount = $state(50);
   let entries = $derived(debugJsonEntries(value));
+  let next = $derived(focus?.path[depth + 1]);
+  let fields = $derived(readableFields(entries, visibleCount, next));
+  $effect(() => {
+    if (focus?.path[depth + 1] !== undefined) open = true;
+  });
   let summary = $derived(
     entries
       ? Array.isArray(value)
@@ -26,23 +36,37 @@
   );
 </script>
 
-{#if entries && depth < 30}
+{#snippet highlight(text, key)}
+  {#if focus && next === undefined && focus.key === key}
+    {text.slice(0, focus.start)}<mark>{text.slice(focus.start, focus.end)}</mark
+    >{text.slice(focus.end)}
+  {:else}
+    {text}
+  {/if}
+{/snippet}
+
+{#if entries && depth < MAX_DEPTH}
   <details bind:open class="json-node">
     <summary
-      ><span class="json-key">{name}</span>
+      ><span class="json-key">{@render highlight(name, true)}</span>
       <span class="json-count">{summary}</span><span class="json-label"
         >{label}</span
       ></summary
     >
     {#if open}
       <div class="json-children">
-        {#each entries.slice(0, visibleCount) as [key, child] (key)}
-          <DebugJsonValue value={child} name={key} depth={depth + 1} />
+        {#each fields as [key, child] (key)}
+          <DebugJsonValue
+            value={child}
+            name={key}
+            depth={depth + 1}
+            focus={next === key ? focus : null}
+          />
         {/each}
-        {#if entries.length > visibleCount}
+        {#if entries.length > fields.length}
           <button type="button" onclick={() => (visibleCount += 50)}
             >{t('debug.showMoreFields', {
-              count: entries.length - visibleCount,
+              count: entries.length - fields.length,
             })}</button
           >
         {/if}
@@ -51,12 +75,12 @@
   </details>
 {:else}
   <div class="json-leaf">
-    <span class="json-key">{name}</span>
+    <span class="json-key">{@render highlight(name, true)}</span>
     <pre
       class:json-string={typeof value === 'string'}
-      class:json-string--code={codeString}>{typeof value === 'string'
-        ? value || '""'
-        : JSON.stringify(value, null, 2)}</pre>
+      class:json-string--code={codeString}>{#if value === ''}<em
+          >{t('debug.emptyString')}</em
+        >{:else}{@render highlight(readableValue(value), false)}{/if}</pre>
   </div>
 {/if}
 

@@ -8,13 +8,13 @@
   import CopyButton from '../ui/CopyButton.svelte';
   import Button from '../ui/Button.svelte';
   import DebugJsonValue from './DebugJsonValue.svelte';
+  import { readableFields, readableMatches } from './readableSearch.js';
 
   let { inspection, idPrefix = 'debug-body' } = $props();
   let view = $state('readable');
   let wrap = $state(true);
   let query = $state('');
-  let matchIndex = $state(0);
-  let activeMatch = $state(null);
+  let content = $state(null);
   let visibleCount = $state(50);
   let raw = $derived(inspection.raw);
   let parsed = $derived(inspection.parsed);
@@ -24,9 +24,16 @@
   let text = $derived(
     effectiveView === 'formatted' ? inspection.formatted : raw,
   );
-  let matches = $derived(bodyMatchOffsets(text, query));
-  let match = $derived(matches.length ? matchIndex % matches.length : 0);
-  let offset = $derived(matches[match] ?? -1);
+  let reading = $derived(effectiveView === 'readable');
+  let matches = $derived(
+    reading && query
+      ? readableMatches(parsed, query)
+      : bodyMatchOffsets(text, query),
+  );
+  let match = $derived({ index: 0, target: matches.at(0) });
+  let offset = $derived(reading ? -1 : (match.target ?? -1));
+  let focus = $derived(reading ? match.target : null);
+  let fields = $derived(readableFields(entries, visibleCount, focus?.path[0]));
   let tabs = $derived([
     { id: 'readable', label: t('debug.readable') },
     { id: 'formatted', label: t('debug.formatted') },
@@ -35,23 +42,24 @@
 
   async function find(event) {
     query = event.currentTarget.value;
-    matchIndex = 0;
-    if (view === 'readable') view = 'raw';
     await revealMatch();
   }
   async function revealMatch() {
     await tick();
-    activeMatch?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+    content
+      ?.querySelector('mark')
+      ?.scrollIntoView?.({ block: 'center', inline: 'nearest' });
   }
   function nextMatch(direction) {
     if (!matches.length) return;
-    matchIndex = (match + direction + matches.length) % matches.length;
+    const index = (match.index + direction + matches.length) % matches.length;
+    // Even the only match might have been folded since it was revealed.
+    match = { index, target: matches.at(index) };
     void revealMatch();
   }
   function changeView(value) {
     view = value;
     query = '';
-    matchIndex = 0;
   }
 </script>
 
@@ -96,7 +104,7 @@
     {#if query}
       <span aria-live="polite"
         >{t('debug.matchCount', {
-          current: matches.length ? match + 1 : 0,
+          current: matches.length ? match.index + 1 : 0,
           total: matches.length,
         })}</span
       >
@@ -131,6 +139,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrollable payload must be keyboard reachable, including non-JSON bodies.) -->
   <div
     aria-label={parseable ? undefined : t('debug.requestBody')}
+    bind:this={content}
     class="body-content"
     role={parseable ? 'tabpanel' : 'region'}
     id={parseable ? `${idPrefix}-panel-${effectiveView}` : undefined}
@@ -154,18 +163,22 @@
         {t('debug.readableHint')}
       </p>
       {#if entries}
-        {#each entries.slice(0, visibleCount) as [key, value] (key)}
-          <DebugJsonValue {value} name={key} />
+        {#each fields as [key, value] (key)}
+          <DebugJsonValue
+            {value}
+            name={key}
+            focus={focus?.path[0] === key ? focus : null}
+          />
         {/each}
-        {#if entries.length > visibleCount}
+        {#if entries.length > fields.length}
           <Button variant="tertiary" onClick={() => (visibleCount += 50)}
             >{t('debug.showMoreFields', {
-              count: entries.length - visibleCount,
+              count: entries.length - fields.length,
             })}</Button
           >
         {/if}
       {:else}
-        <DebugJsonValue value={parsed} />
+        <DebugJsonValue value={parsed} {focus} />
       {/if}
     {:else}
       <pre
@@ -173,7 +186,6 @@
         class:debug-view__code-block--raw={effectiveView === 'raw'}
         class:debug-view__code-block--formatted={effectiveView === 'formatted'}
         class:body-wrapped={wrap}>{#if offset >= 0}{text.slice(0, offset)}<mark
-            bind:this={activeMatch}
             >{text.slice(offset, offset + query.length)}</mark
           >{text.slice(offset + query.length)}{:else}{text}{/if}</pre>
     {/if}
@@ -257,7 +269,7 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  mark {
+  .body-content :global(mark) {
     color: var(--on-accent);
     background: var(--accent);
     outline: 2px solid var(--accent);

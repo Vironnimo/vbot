@@ -93,6 +93,7 @@ User requirement (2026-11-12): a choice that falls back to a default while it ha
 - A separate unset option remains only where the default matches no option: it is unknown (`Provider default`, the microphone's `System default`), not offered by the current Model, or a list rather than a value (a Channel's selected Tools, inherited custom permission rules). `fallbackLabel` names it, marked `(default)` when the value is known.
 - Model pickers keep their empty option above the favorites, because the inherited Model can appear once per Connection; its label, the callers' `emptyOptionLabel`, is the inherited Model marked `(default)`.
 - Users: Wakeword phrase Agent and Session, Agent/create/Project thinking effort, Tool loading on demand, permission preset and bases, Automation execution effort, Channel member Tools, the external-history import place.
+- `SegmentedControl` ignores choosing the selected option unless that option sets `allowReselect`. The Project thinking effort uses this when its fixed value equals the shared default, so selecting the marked level can clear the fixed value.
 
 ## Disabled Button help
 

@@ -13,15 +13,26 @@
   let requests = $state([]);
   let selected = $state(null);
   let error = $state('');
+  let readFailed = $state(false);
   let stopped = false;
   // One read runs at a time; a request arriving meanwhile runs once more
   // afterwards, so the last read always follows the newest change.
   let loading = false;
   let loadQueued = false;
+  let answeredDuringRead = [];
 
   // Unanswered requests stay in the app-wide toast stack, without a close.
   let waiting = $derived(requests.length);
   $effect(() => {
+    if (!waiting && readFailed) {
+      onNoticeChange?.({
+        id: 'extension-requests',
+        variant: 'warn',
+        message: t('extensions.inputReadFailed'),
+        actions: [{ label: t('common.retry'), onClick: refresh }],
+      });
+      return;
+    }
     onNoticeChange?.(
       waiting
         ? {
@@ -64,11 +75,21 @@
         try {
           const result = await listExtensionRequests();
           if (stopped) return;
-          requests = result.requests;
+          // Preserve newly discovered requests, but never reopen one answered
+          // after this read began. A later read may reuse the same id.
+          requests = result.requests.filter(
+            (item) =>
+              !answeredDuringRead.some((done) => sameRequest(item, done)),
+          );
+          readFailed = false;
           if (selected && !requests.some((item) => sameRequest(item, selected)))
             selected = null;
         } catch (failure) {
-          if (!stopped && selected) error = failure.message;
+          if (stopped) return;
+          readFailed = true;
+          if (selected) error = failure.message;
+        } finally {
+          answeredDuringRead = [];
         }
       }
     } finally {
@@ -99,6 +120,8 @@
   }
 
   function answered(request) {
+    if (loading)
+      answeredDuringRead.push({ extension: request.extension, id: request.id });
     requests = requests.filter((item) => !sameRequest(item, request));
     if (sameRequest(selected, request)) selected = null;
   }

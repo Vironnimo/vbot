@@ -369,6 +369,8 @@ describe('Swarm Board posts', () => {
       }
       expect(new Set(colors.values()).size).toBe(2);
       board().querySelector('.post-author[href="#participant/prt-a"]').click();
+      await tick();
+      await vi.dynamicImportSettled();
       await vi.waitFor(() =>
         expect(bridge.mountSession).toHaveBeenCalledTimes(pass + 1),
       );
@@ -486,7 +488,7 @@ describe('Swarm Board posts', () => {
       'dsc-main',
       'Alpha',
       'Agrees with #5 and w2 after "the fix in #3"; not #7, #99, w3, `#5`, ' +
-        '"#5" or abc#5. See [the benchmarks](#wiki/w2).',
+        '"#5", É#5, w2市 or abc#5. See [the benchmarks](#wiki/w2).',
       { reply_to: 'pst-5', reply_sequence: 5 },
     );
     const { bridge, operation } = createBridge(undefined, {
@@ -599,7 +601,7 @@ describe('Swarm Board posts', () => {
         id: 'pst-mention',
         sequence: 4,
         author: { id: 'prt-a', kind: 'participant', name: 'Alpha' },
-        text: 'Thanks @beta and @prt-a; not @Alpha2, me@Beta or `@Beta`.',
+        text: 'Thanks @beta and @prt-a; not @Alpha2, me@Beta, `@Beta`, "@Beta" or {"to":"@prt-a"}.',
       },
     ]);
     await render(bridge);

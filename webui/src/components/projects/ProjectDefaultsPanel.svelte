@@ -38,6 +38,11 @@
   // No project default ('') follows the shared default, whose level is marked
   // "(default)".
   let globalThinkingEffort = $derived(globalDefaultText('thinking_effort'));
+  // An explicit Project value can equal the shared default without following it.
+  let fixedAtDefault = $derived(
+    globalThinkingEffort !== '' &&
+      projectsState.editForm.default_thinking_effort === globalThinkingEffort,
+  );
   let thinkingEffortSegments = $derived(
     markDefaultOption(
       PROJECT_THINKING_EFFORT_OPTIONS.map((option) => ({
@@ -47,7 +52,13 @@
       { defaultValue: globalThinkingEffort },
     ).map((option) =>
       option.value === ''
-        ? { ...option, tooltip: t('agents.form.effortDefaultShared') }
+        ? {
+            ...option,
+            allowReselect: fixedAtDefault,
+            tooltip: fixedAtDefault
+              ? t('projects.manage.thinkingEffortFixed')
+              : t('agents.form.effortDefaultShared'),
+          }
         : option,
     ),
   );
@@ -189,6 +200,9 @@
               />
             </div>
           </div>
+          {#if fixedAtDefault}
+            <p class="cfg-note">{t('projects.manage.thinkingEffortFixed')}</p>
+          {/if}
           <DisclosureRow
             class="cfg-disclosure"
             label={t('agents.form.sampling')}

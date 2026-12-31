@@ -16,7 +16,7 @@
     subscribeLogEvents,
   } from '$lib/api.js';
   import { reconnectBackoffDelay } from '$lib/backoff.js';
-  import { t, tOr } from '$lib/i18n.js';
+  import { activeLocaleTag, t, tOr } from '$lib/i18n.js';
   import { tooltip } from '$lib/tooltip.js';
   import {
     LOGS_STREAM_STATUS_CONNECTED,
@@ -78,6 +78,7 @@
     void viewState.revision;
     return renderedLogEntries(viewState);
   });
+  const rowCount = new Intl.NumberFormat(activeLocaleTag());
   let visibleCount = $derived.by(() => {
     void viewState.revision;
     return visibleLogEntryCount(viewState);
@@ -683,11 +684,19 @@
 
     <div class="logs-view__summary view-toolbar__meta">
       <span>
-        {visibleCount === 1
-          ? t('logs.resultsCountOne')
-          : t('logs.resultsCount', {
-              count: visibleCount,
-            })}
+        {#if visibleCount === 1}
+          {t('logs.resultsCountOne')}
+        {:else if hasActiveFilters}
+          {t('logs.matchesCount', {
+            shown: rowCount.format(renderedEntries.length),
+            count: rowCount.format(visibleCount),
+          })}
+        {:else}
+          {t('logs.resultsCount', {
+            shown: rowCount.format(renderedEntries.length),
+            count: rowCount.format(visibleCount),
+          })}
+        {/if}
       </span>
       {#if viewState.selectedFile}
         <span class="logs-view__summary-file">

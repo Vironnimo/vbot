@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 
 import { init, t } from '../../lib/i18n.js';
-import { LOGS_WINDOW_MAX_ENTRIES } from '../../lib/logsView.js';
+import {
+  LOGS_RENDER_STEP,
+  LOGS_WINDOW_MAX_ENTRIES,
+} from '../../lib/logsView.js';
 import { createStandaloneNavigation } from '../../lib/navigation.svelte.js';
 
 const listLogsMock = vi.fn();
@@ -884,6 +887,34 @@ describe('LogsView', () => {
       '2026-05-11',
       newest.offset,
       { cursor: 'cursor-replaced' },
+    );
+
+    // One page may hold more matches than the list currently renders.
+    const count = LOGS_RENDER_STEP + 1;
+    streamConnections[0].emitEvent({
+      file: '2026-05-11',
+      type: 'reset',
+      next_before: null,
+      entries: Array.from({ length: count }, (_, index) => ({
+        ...entry({ message: `loaded ${index}` }),
+        offset: index + 1,
+      })),
+    });
+    flushSync();
+    const summary = () =>
+      document.querySelector('.logs-view__summary').textContent;
+    expect(summary()).toContain(
+      t('logs.resultsCount', { shown: LOGS_RENDER_STEP, count }),
+    );
+    setSearch('loaded');
+    expect(summary()).toContain(
+      t('logs.matchesCount', { shown: LOGS_RENDER_STEP, count }),
+    );
+    buttonByText(t('logs.loadOlder')).click();
+    flushSync();
+    expect(logEntryMessages()).toHaveLength(count);
+    expect(summary()).toContain(
+      t('logs.matchesCount', { shown: count, count }),
     );
 
     // A search with no hits still explains when older rows cannot be loaded.

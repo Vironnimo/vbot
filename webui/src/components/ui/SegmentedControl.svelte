@@ -3,7 +3,7 @@
   // that fit on one line (webui/design.md -> Configuration page design
   // requirement). It is a radio group: one Tab stop on the chosen option,
   // arrow keys, Home and End move and choose at once, disabled options are
-  // skipped. Each option is `{ value, label, tooltip?, disabled? }`; values
+  // skipped. Each option is `{ value, label, tooltip?, disabled?, allowReselect? }`; values
   // may be '' (an inherited "Default"). `fill` stretches the control to its
   // container with equal, centered segments; `size="sm"` is the compact form
   // for meta lines and toolbars. The caller owns the value and saves it.
@@ -37,7 +37,8 @@
   );
 
   function choose(option) {
-    if (disabled || option.disabled || option.value === value) return;
+    if (disabled || option.disabled) return;
+    if (option.value === value && !option.allowReselect) return;
     onChange(option.value);
   }
 

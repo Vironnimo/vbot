@@ -207,6 +207,8 @@ export function createAppRpcMock({
         };
       case 'agent.list':
         return { agents };
+      case 'extensions.requests':
+        return { requests: [] };
       case 'chat.commands':
       case 'chat.queue_list':
         return { items: [] };

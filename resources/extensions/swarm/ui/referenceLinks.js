@@ -6,7 +6,13 @@ import { tooltip } from '@vbot/extension-sdk/lib/tooltip.js';
 // inside code, existing links or controls, never as part of a longer word
 // ("abc#4", "w3c", "a/w3", "me@Ella"), and never as a value in double quotes,
 // as in a Tool call's arguments ('"message_id": "#0"').
-const REFERENCE = /(?<![\w#/&])(?:#(\d+)|w(\d+))(?!\w)(?<!"[#w]\d+(?="))/g;
+const REFERENCE = /(?<![\p{L}\p{N}_#/&])(?:#(\d+)|w(\d+))(?![\p{L}\p{N}_])/gu;
+function quoted(value, match) {
+  return (
+    value[match.index - 1] === '"' &&
+    value[match.index + match[0].length] === '"'
+  );
+}
 // Text without this cannot hold a reference or a mention.
 const CANDIDATE = /[#w]\d|@/;
 const SKIPPED = 'a, code, pre, kbd, samp, button, summary, textarea';
@@ -105,6 +111,7 @@ export function referenceLinks(
   function linksIn(value, text) {
     const found = [];
     for (const match of value.matchAll(REFERENCE)) {
+      if (quoted(value, match)) continue;
       const kind = match[1] === undefined ? 'page' : 'post';
       const href = target(kind, Number(match[1] ?? match[2]), text);
       if (href) found.push({ index: match.index, text: match[0], href, kind });
@@ -112,6 +119,7 @@ export function referenceLinks(
     const pattern = value.includes('@') ? mentionPattern() : null;
     if (pattern)
       for (const match of value.matchAll(pattern)) {
+        if (quoted(value, match)) continue;
         const id = mentioned.get(match[1].toLowerCase());
         if (id)
           found.push({
