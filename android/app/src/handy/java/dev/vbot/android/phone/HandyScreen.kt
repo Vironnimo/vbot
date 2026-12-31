@@ -30,7 +30,7 @@ internal class HandyText(
         .filter { it.isNotBlank() && it != value }.distinct().joinToString(" · ")
 }
 
-private data class Element(
+internal data class HandyElement(
     val role: String,
     val label: String,
     val value: String?,
@@ -38,28 +38,38 @@ private data class Element(
     val tap: Boolean,
     val up: Int?,
     val down: Int?,
-    val bounds: Rect,
+    val bounds: String,
     val viewId: String?,
 ) {
     val shown get() = label.isNotBlank() || checked != null || tap || value != null || up != null || down != null
 
-    fun row(ref: String, clip: (String, Int) -> String): JSONObject {
+    fun row(ref: String): JSONObject {
+        val clipped = JSONArray()
+        fun clip(key: String, value: String, max: Int): String {
+            if (value.length <= max) return value
+            clipped.put(key)
+            return value.take(if (value[max - 1].isHighSurrogate()) max - 1 else max)
+        }
         val actions = JSONArray()
         if (tap) actions.put("tap")
         if (value != null) actions.put("input")
-        if (up != null || down != null) actions.put("scroll")
+        val directions = JSONArray()
+        if (up != null) directions.put("up")
+        if (down != null) directions.put("down")
+        if (directions.length() > 0) actions.put("scroll")
         val text = label.ifBlank { viewId?.substringAfterLast('/').orEmpty() }
-        return JSONObject().put("ref", ref).put("role", clip(role, 80)).put("actions", actions)
-            .also {
-                if (text.isNotBlank()) it.put("text", clip(text, 512))
-                if (value != null) it.put("value", clip(value, 512))
-                if (checked != null) it.put("checked", checked)
-            }
+        val row = JSONObject().put("ref", ref).put("role", clip("role", role, 80)).put("actions", actions)
+        if (directions.length() > 0) row.put("scroll_directions", directions)
+        if (text.isNotBlank()) row.put("text", clip("text", text, 512))
+        if (value != null) row.put("value", clip("value", value, 512))
+        if (checked != null) row.put("checked", checked)
+        if (clipped.length() > 0) row.put("truncated_fields", clipped)
+        return row
     }
 }
 
 @Suppress("DEPRECATION")
-private fun AccessibilityNodeInfo.element(pkg: String, window: Int): Element? {
+private fun AccessibilityNodeInfo.element(pkg: String, window: Int): HandyElement? {
     if (windowId != window || packageName?.toString() != pkg || !isVisibleToUser ||
         isPassword || passwordInput(inputType) || Build.VERSION.SDK_INT >= 34 && isAccessibilityDataSensitive
     ) return null
@@ -74,11 +84,11 @@ private fun AccessibilityNodeInfo.element(pkg: String, window: Int): Element? {
         ?: AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD.takeIf { it in ids }
     val down = AccessibilityAction.ACTION_SCROLL_DOWN.id.takeIf { it in ids }
         ?: AccessibilityNodeInfo.ACTION_SCROLL_FORWARD.takeIf { it in ids }
-    return Element(
+    return HandyElement(
         className?.toString()?.substringAfterLast('.')?.takeIf { it.isNotBlank() } ?: "View",
         field.label, field.value, if (isCheckable) isChecked else null,
         AccessibilityNodeInfo.ACTION_CLICK in ids,
-        up, down, rect, viewIdResourceName,
+        up, down, rect.flattenToString(), viewIdResourceName,
     )
 }
 
@@ -91,11 +101,10 @@ internal class HandyScreen(
     private val checkFrame: () -> Unit,
 ) {
     private val window = root.windowId
-    private val rows = mutableListOf<Pair<AccessibilityNodeInfo, Element>>()
+    private val rows = mutableListOf<Pair<AccessibilityNodeInfo, HandyElement>>()
     private val digest = MessageDigest.getInstance("SHA-256")
     private var remaining = 400
-    var truncated = false
-        private set
+    private var elementsTruncated = false
     val fingerprint: ByteArray
 
     init {
@@ -113,13 +122,13 @@ internal class HandyScreen(
         val children = node.childCount
         val state = JSONArray().put(depth).put(node.hashCode()).put(children)
             .put(element.viewId).put(element.role).put(element.label).put(element.checked)
-            .put(element.bounds.flattenToString()).put(element.tap).put(element.value)
+            .put(element.bounds).put(element.tap).put(element.value)
             .put(element.up).put(element.down)
         digest.update(state.toString().toByteArray())
         if (element.shown) rows.add(node to element)
         for (index in 0 until children) {
             if (remaining-- <= 0 || depth >= 40 || rows.size >= 100) {
-                truncated = true
+                elementsTruncated = true
                 return
             }
             checkFrame()
@@ -129,15 +138,21 @@ internal class HandyScreen(
         }
     }
 
-    fun elements(refs: HandyRefs): JSONArray {
-        fun clip(value: String, max: Int): String {
-            if (value.length <= max) return value
-            truncated = true
-            return value.take(if (value[max - 1].isHighSurrogate()) max - 1 else max)
+    fun writeElements(result: JSONObject, refs: HandyRefs, details: Boolean) {
+        var truncated = elementsTruncated
+        val elements = JSONArray()
+        rows.forEachIndexed { index, (_, element) ->
+            val row = element.row(refs.ref(index))
+            if (row.has("truncated_fields")) truncated = true
+            // Servers that did not request details reject unknown fields.
+            if (!details) {
+                row.remove("scroll_directions")
+                row.remove("truncated_fields")
+            }
+            elements.put(row)
         }
-        val result = JSONArray()
-        rows.forEachIndexed { index, (_, element) -> result.put(element.row(refs.ref(index), ::clip)) }
-        return result
+        result.put("elements", elements).put("truncated", truncated)
+        if (details) result.put("elements_truncated", elementsTruncated)
     }
 
     fun perform(index: Int, operation: String, params: JSONObject, checkWindow: () -> Unit) {

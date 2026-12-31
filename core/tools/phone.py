@@ -156,6 +156,8 @@ def register_phone_tools(
                 return tool_failure(error.code, error.message)
             try:
                 text = _render(resource, operation, params, reply)
+                if context.programmatic and resource == "use" and operation == "inspect":
+                    reply = _phone_use.inspection_data(reply)
                 if resource == "calendar":
                     # The phone supplies rows and a position, never the next Tool call.
                     reply = {key: value for key, value in reply.items() if key != "next_call"}

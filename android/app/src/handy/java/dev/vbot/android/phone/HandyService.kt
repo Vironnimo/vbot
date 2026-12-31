@@ -143,8 +143,8 @@ class HandyService : AccessibilityService() {
             val screen = HandyScreen(packageName, root, ::checkFrame)
             if (operation == "inspect") {
                 val latest = HandyRefs(grantId, root.windowId, screen.fingerprint)
-                result.put("foreground", true).put("elements", screen.elements(latest))
-                    .put("truncated", screen.truncated)
+                result.put("foreground", true)
+                screen.writeElements(result, latest, params.opt("element_details") == true)
                 checkWindow()
                 refs = latest
                 inspectedRevision = revision

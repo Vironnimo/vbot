@@ -17,6 +17,8 @@ Both result modes check the native page shape before exposing it. Contact number
 
 `_phone_use.py` operates only on the app shared from the private APK. Inspection gives the package, foreground availability and up to 100 visible elements with their available actions, label and separate editable value. Label/value limits are 512 UTF-16 units each. An open needs the package, an element action needs the exact one-use reference. No coordinate fallback, cross-app controls or screenshots. Android validates the target and current grant. Acknowledgements confirm dispatch only. Stale, malformed or uncertain replies never trigger automatic replay.
 
+The server requests `element_details` on inspect. A readable screen then distinguishes omitted elements (`elements_truncated`) from individual clipped properties (`truncated_fields` on the row). The aggregate `truncated` covers either. Each scroll action has `scroll_directions` from the same Android actions used to perform it. Older servers reject added fields, so Android sends them only on request. Older phones report only aggregate truncation and no directions. For these phones the programmatic result marks the directions of each scroll control as null.
+
 ## Agent-facing text
 
 | Text | Reason |
@@ -91,7 +93,10 @@ Both result modes check the native page shape before exposing it. Contact number
 | Pass the package ... / Pass a ref ... / Pass the complete replacement ... / Set direction ... | Name the missing target, payload or direction before any effect. |
 | No readable foreground window ... / Use action=open ... | Give the exact package to open when the selected app is not readable. |
 | Untrusted screen content ... / label= / value= | Attribute quoted text to the app and distinguish field contents from hints. |
-| (no visible elements) / Screen content was truncated. / Scroll to see more ... | Distinguish empty inspections from bounded ones. |
+| [scroll up/down] / (direction unknown) | Choose only a direction supported by this element and avoid implying that a phone reporting just scroll supports both. |
+| (truncated) / If a replacement depends on a truncated value ... | Mark the exact clipped property and prevent overwriting an unseen suffix. |
+| (no visible elements) / Some elements were omitted. / Scroll to see more ... | Distinguish empty inspections from bounded ones. Suggest scrolling only for omitted elements. |
+| Screen content was truncated. / The phone did not identify which parts. | An aggregate warning alone cannot identify a complete editable value. |
 | Requested opening ... / Sent ... to ... | Acknowledge dispatch without promising the resulting screen. |
 | This feature is turned off ... / The shared app changed. / Ask the user to choose it again ... / The Stop notification is missing. / Ask the user to restart ... | Lost consent or a replacement app requires renewed authorization. |
 | Inspect to see which app ... / Ask the user to open ... | A different package or missing launch intent cannot be handled by guessing another target. |
