@@ -22,6 +22,7 @@ from core.runs import (
     RunCancelledError,
     RunStatus,
 )
+from core.sessions import ChatSession
 from tests.core.chat.chat_loop_streaming_test_support import JsonObject, stream_runtime
 from tests.core.chat.chat_loop_support import (
     BlockingReasoningStreamingStubAdapter,
@@ -166,7 +167,7 @@ async def test_user_cancel_after_visible_stream_closes_the_adapter_and_keeps_the
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "cancel_boundary", ["stream_close", "final_snapshot", "consumer_close", "persistence"]
+    "cancel_boundary", ["stream_close", "final_snapshot", "consumer_close", "persistence", "append"]
 )
 async def test_user_cancel_after_complete_stream_preserves_answer(
     tmp_path: Path,
@@ -241,7 +242,22 @@ async def test_user_cancel_after_complete_stream_preserves_answer(
         adapter.release_stream.set()
         await persist_wait_started.wait()
 
-    run.request_cancel(reason="user")
+    if cancel_boundary == "append":
+        append = ChatSession.append_many_async
+
+        async def cancel_during_append(
+            session: ChatSession, messages: list[ChatMessage], **kwargs: Any
+        ) -> Any:
+            if any(message.role == "assistant" for message in messages):
+                run.request_cancel(reason="user")
+            return await append(session, messages, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ChatSession, "append_many_async", cancel_during_append)
+            adapter.release_stream.set()
+            await run.wait_settled()
+    else:
+        run.request_cancel(reason="user")
     release_close.set()
     await asyncio.sleep(0)
     if cancel_boundary == "persistence":
@@ -260,7 +276,9 @@ async def test_user_cancel_after_complete_stream_preserves_answer(
     assert messages[1].interrupted is False
     assert adapter.closed is True
     assert run.iteration_count == 1
-    assert (await event_types(runtime, run)).count("assistant_output") == 1
+    events = await event_types(runtime, run)
+    assert events.count("assistant_output") == 1
+    assert events.count(MODEL_STEP_USAGE_EVENT) == 1
     # A complete answer leaves nothing unfinished even though Stop won.
     followup_adapter = StubAdapter([{"content": "New answer", "tool_calls": None}])
     runtime.adapter = followup_adapter

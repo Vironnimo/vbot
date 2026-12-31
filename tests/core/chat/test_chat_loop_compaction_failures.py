@@ -681,10 +681,28 @@ async def test_compaction_reports_whether_the_checkpoint_committed(
         attempted_stamps.append(True)
         raise RuntimeError("injected stamp failure")
 
+    stamp = ChatCompactionHost._stamp_prompt_files_read
+
+    async def stamp_with_concurrent_note(host: ChatCompactionHost, *args: Any) -> None:
+        # The checkpoint is already in History before the stamp worker
+        # finishes and the Compaction completion event can be published.
+        run = runtime.chat_runs.active_run(agent_id="coder", project_id=None, session_id=session.id)
+        assert run is not None and run.timeline is not None
+        run.emit("goal_event_recorded", {"id": "change", "event": "resumed"})
+        row = next(item for item in run.timeline.snapshot() if item["type"] == "assistant_run")
+        assert [item["type"] for item in row["items"][-2:]] == [
+            "compaction_separator",
+            "goal_event",
+        ]
+        await stamp(host, *args)
+
     if fault == "decode":
         monkeypatch.setattr(_store_history, "read_batch", decode_without_checkpoint)
     else:
         monkeypatch.setattr(ChatCompactionHost, "_prepare_prompt_refresh", prepare_with_read_path)
+        monkeypatch.setattr(
+            ChatCompactionHost, "_stamp_prompt_files_read", stamp_with_concurrent_note
+        )
         monkeypatch.setattr("core.chat.compaction_host.stamp_prompt_files_read", fail_stamps)
     try:
         if manual:

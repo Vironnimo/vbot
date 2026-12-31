@@ -42,6 +42,7 @@ from core.runs import (
     ERROR_MESSAGE_PERSISTED_EVENT,
     MODEL_FALLBACK_ACTIVATED_EVENT,
     STREAM_ATTEMPT_RESTARTED_EVENT,
+    Run,
     RunCancelledError,
     RunStatus,
 )
@@ -146,11 +147,20 @@ def _probe_tools(handler: Any) -> ToolRegistry:
     ids=["rate-limit", "hangs", "model-not-found", "missing-model-by-name"],
 )
 async def test_route_scoped_failure_switches_to_the_fallback_for_this_run(
-    tmp_path: Path, failures: list[ProviderError], cools_down: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: list[ProviderError], cools_down: bool
 ) -> None:
     primary = StubAdapter(list(failures))
     fallback = StubAdapter([{"content": "Recovered", "tool_calls": None}])
     runtime = _fallback_runtime(tmp_path, primary, fallback)
+    observed_at_switch: list[ModelFallback | None] = []
+    emit = Run.emit
+
+    def observe_switch(run: Run, event_type: str, *args: Any, **kwargs: Any) -> Any:
+        if event_type == MODEL_FALLBACK_ACTIVATED_EVENT:
+            observed_at_switch.append(history(runtime)[-1].model_fallback)
+        return emit(run, event_type, *args, **kwargs)
+
+    monkeypatch.setattr(Run, "emit", observe_switch)
 
     assistant = await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
 
@@ -166,6 +176,7 @@ async def test_route_scoped_failure_switches_to_the_fallback_for_this_run(
     # The note records the switch for the Run's display notice; only its text reaches the Model.
     fallback_record = messages[1].model_fallback
     assert fallback_record is not None
+    assert observed_at_switch == [fallback_record]
     assert (fallback_record.from_model, fallback_record.to_model) == (PRIMARY, FALLBACK)
     assert (fallback_record.retry_at is not None) is cools_down
     assert "model_fallback" not in json.dumps(fallback_requests[0]["messages"])

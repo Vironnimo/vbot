@@ -46,18 +46,55 @@ def test_usage_limit_warning_stays_inline_and_updates_without_repeating() -> Non
     timeline = RunTimeline("run")
     kind = "provider_usage_limit_warning"
     warning = {"provider": "claude-agent", "window": "five_hour"}
+    emit(timeline, "assistant_output_delta", {"content_delta": "I can "})
     emit(timeline, kind, warning)
-    [original] = block(timeline)["items"]
+    original, draft = block(timeline)["items"]
     assert original["type"] == "usage_limit_warning" and original["resets_at"] is None
 
     reset = "2026-10-15T12:00:00+00:00"
     emit(timeline, kind, {**warning, "resets_at": reset})
     emit(timeline, kind, {**warning, "resets_at": reset})
-    emit(timeline, "assistant_output_delta", {"content_delta": "I can continue."})
+    emit(timeline, "assistant_output_delta", {"content_delta": "continue."})
     notice, answer = block(timeline)["items"]
     assert notice["id"] == original["id"] and notice["resets_at"] == reset
     assert original["resets_at"] is None
-    assert answer["content"] == "I can continue."
+    assert answer["id"] == draft["id"] and answer["content"] == "I can continue."
+
+
+def test_display_records_precede_the_entire_pending_model_step() -> None:
+    timeline = RunTimeline("run")
+    emit(timeline, "assistant_output", {"message": {"id": "a", "content": "Earlier"}})
+    emit(timeline, "provider_request_status", {"state": "waiting"})
+    emit(timeline, "reasoning_delta", {"reasoning_delta": "Think"})
+    emit(timeline, "assistant_output_delta", {"content_delta": "Work"})
+    emit(timeline, "goal_event_recorded", {"id": "pause", "event": "paused"})
+    call = {"id": "call", "name": "read", "arguments": {}}
+    emit(timeline, "tool_call_started", {"tool_call": call})
+    draft = block(timeline)["items"]
+    for _ in range(2):
+        emit(timeline, "goal_event_recorded", {"id": "resume", "event": "resumed"})
+    emit(timeline, "reasoning_delta", {"reasoning_delta": "ing"})
+    emit(timeline, "assistant_output_delta", {"content_delta": "ing"})
+    earlier, pause, resume, thought, answer, tool = block(timeline)["items"]
+    assert earlier["content"] == "Earlier"
+    assert [pause["event"], resume["event"]] == ["paused", "resumed"]
+    assert [item["id"] for item in (thought, answer, tool)] == [item["id"] for item in draft[-3:]]
+    assert (thought["content"], answer["content"]) == ("Thinking", "Working")
+    message = {"id": "b", "content": "Working", "reasoning": "Thinking", "tool_calls": [call]}
+    emit(timeline, "assistant_output", {"message": message})
+    emit(timeline, "subagent_message_recorded", {"id": "child"})
+    emit(timeline, "model_step_usage", {"message_id": "b"})
+    emit(timeline, "goal_event_recorded", {"id": "clear", "event": "cleared"})
+    assert [item["id"] for item in block(timeline)["items"]] == [
+        earlier["id"],
+        pause["id"],
+        resume["id"],
+        "subagent-message-child",
+        thought["id"],
+        answer["id"],
+        tool["id"],
+        "goal-clear",
+    ]
 
 
 def test_canonical_output_settles_streamed_phase_in_place_after_early_tool_completion() -> None:
@@ -388,6 +425,9 @@ def test_restarted_attempt_removes_only_its_uncommitted_output() -> None:
     emit(timeline, "reasoning_delta", {"reasoning_delta": "Abandoned thought"})
     emit(timeline, "assistant_output_delta", {"content_delta": "Abandoned answer"})
     emit(timeline, "tool_call_delta", {"tool_call_id": "draft", "name_delta": "write"})
+    emit(timeline, "goal_event_recorded", {"id": "change", "event": "resumed"})
+    retained_ids.append("goal-change")
+    assert [item["id"] for item in block(timeline)["items"][:-3]] == retained_ids
     emit(timeline, "stream_attempt_restarted")
     assert [item["id"] for item in block(timeline)["items"]] == retained_ids
     emit(timeline, "reasoning_delta", {"reasoning_delta": "Retry thought"})
@@ -396,10 +436,11 @@ def test_restarted_attempt_removes_only_its_uncommitted_output() -> None:
     assert [item.get("content") for item in items] == [
         "Before",
         None,
+        None,
         "Retry thought",
         "Retry answer",
     ]
-    assert len({item["id"] for item in items}) == 4
+    assert len({item["id"] for item in items}) == 5
 
 
 @pytest.mark.parametrize("streamed", [True, False], ids=["live", "history"])
@@ -535,6 +576,8 @@ def test_compaction_restart_and_completion_keep_the_checkpoint_between_output_st
     emit(timeline, "compaction_aborted", {"reason": "stale_context"})
     emit(timeline, "compaction_started", {"context_tokens_before": 125000})
     before_id = block(timeline)["items"][-1]["id"]
+    emit(timeline, "goal_event_recorded", {"id": "resume", "event": "resumed"})
+    assert block(timeline)["items"][-1]["id"] == before_id
     checkpoint = {
         "id": "checkpoint",
         "role": "compaction_checkpoint",
@@ -550,15 +593,17 @@ def test_compaction_restart_and_completion_keep_the_checkpoint_between_output_st
     items = block(timeline)["items"]
     assert [item["type"] for item in items] == [
         "assistant_output",
+        "goal_event",
         "compaction_separator",
         "assistant_output",
     ]
-    assert items[1]["id"] == before_id
+    separator = items[2]
+    assert separator["id"] == before_id
     assert (
-        items[1]["status"],
-        items[1]["contextTokensBefore"],
-        items[1]["contextTokensAfter"],
-        items[1]["durationMs"],
+        separator["status"],
+        separator["contextTokensBefore"],
+        separator["contextTokensAfter"],
+        separator["durationMs"],
     ) == ("completed", 125000, 30000, 2500)
 
 

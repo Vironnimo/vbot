@@ -609,7 +609,7 @@ async def test_reasoning_and_tool_stream_shortcuts_preserve_full_diff_frames(
 
 
 @pytest.mark.asyncio
-async def test_late_user_placement_and_controls_have_explicit_patches() -> None:
+async def test_outer_row_placement_and_controls_have_explicit_patches() -> None:
     active = run()
     async with aclosing(
         sse_timeline(SimpleNamespace(file_delivery=None), active, batch_interval_seconds=0)
@@ -636,6 +636,19 @@ async def test_late_user_placement_and_controls_have_explicit_patches() -> None:
         controls_update = data(await anext(stream))
         assert controls_update["state"]["controls"] == idle["state"]["controls"]
         assert controls_update["state"]["controls_sequence"] == active.last_sequence
+        active.emit(
+            "error_message_persisted",
+            {"message": ChatMessage.error("provider", "failure").to_dict()},
+        )
+        error = data(await anext(stream))
+        for _ in range(2):
+            active.emit("goal_event_recorded", {"id": "change", "event": "resumed"})
+        follow_up = data(await anext(stream))
+        [goal] = follow_up["upsert"]
+        assert follow_up["item_order"] == [*error["item_order"], goal["id"]]
+        assert goal["run_id"] == active.id
+        assert goal["message"]["event"] == "resumed"
+        assert goal["type"] == goal["message"]["role"] == "goal_event"
 
 
 @pytest.mark.asyncio

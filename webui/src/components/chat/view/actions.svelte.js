@@ -12,6 +12,44 @@ import { sessionKey } from '$lib/chatState/sessionState.js';
 import { containsPotentialApiKey } from '$lib/secretDetection.js';
 import { pendingUserRow } from '$lib/chatState/pendingMessages.js';
 import { commandOutcome } from '$lib/chatState/controller.js';
+import {
+  conversationTimelineRows,
+  visibleRunChildren,
+} from '$lib/chatTimelinePresentation.js';
+
+function commandReplyAnchor(session, presentation) {
+  // Use the underlying Run even when its only child, a Compaction
+  // separator, currently renders as a standalone divider.
+  const tail = session?.timelineItems?.at(-1);
+  if (
+    presentation !== 'conversation' &&
+    tail?.type === 'assistant_run' &&
+    tail.status === 'running'
+  ) {
+    const children = visibleRunChildren(tail);
+    const child = children.at(-1);
+    return {
+      anchorId: tail.id,
+      anchorChildId: child?.id ?? null,
+      provisional: child?.streaming
+        ? {
+            timestamp: child.timestamp,
+            previousId: children.findLast((row) => !row.streaming)?.id ?? null,
+          }
+        : null,
+    };
+  }
+  const items = visibleTimelineItemsForRender(session);
+  // In a conversation embed the temporary activity line retires once
+  // the answer arrives. Anchor to the last actual message instead.
+  const anchor =
+    presentation === 'conversation'
+      ? conversationTimelineRows(items).findLast(
+          (row) => row.type !== 'run_status' || row.status !== 'running',
+        )
+      : items.at(-1);
+  return { anchorId: anchor?.id ?? null };
+}
 
 export function createChatViewActions(context) {
   const appChats = getAppChats();
@@ -126,6 +164,28 @@ export function createChatViewActions(context) {
   // A History reload keeps the cards unless the Session itself changed.
   $effect(updateDisplayedSessionGeneration);
 
+  // A retry can reuse a discarded draft's id. The first delta's timestamp
+  // survives live finalization, but History uses the saved Message's time.
+  // Once the child settles or disappears, keep that decision through reloads.
+  $effect.pre(() => {
+    for (const card of transientCards) {
+      if (!card.provisional) continue;
+      const run = context.target.activeSessionState?.timelineItems.findLast(
+        (row) => row.id === card.anchorId,
+      );
+      if (!run) continue;
+      const child = run.items.findLast((row) => row.id === card.anchorChildId);
+      if (
+        !child ||
+        (run.source !== 'history' &&
+          child.timestamp !== card.provisional.timestamp)
+      )
+        card.anchorChildId = card.provisional.previousId;
+      else if (child.streaming) continue;
+      card.provisional = null;
+    }
+  });
+
   const showChatToast = (message) => {
     if (chatToastTimeoutId !== null) {
       clearTimeout(chatToastTimeoutId);
@@ -195,15 +255,13 @@ export function createChatViewActions(context) {
     // timeline to the top. `createdAt` is the fallback anchor: when a history
     // reload replaces the anchor item's live id, the card keeps its
     // chronological position by creation time instead of sinking to the end.
-    const items = visibleTimelineItemsForRender(sessionState);
-    const anchorId = items.length > 0 ? items[items.length - 1].id : null;
     transientCardSeq += 1;
     transientCards = [
       ...transientCards,
       {
         id: `transient-${transientCardSeq}`,
         text: body,
-        anchorId,
+        ...commandReplyAnchor(sessionState, context.presentation),
         createdAt: Date.now(),
       },
     ];

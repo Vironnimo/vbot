@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.automation._goal_state import DEFAULT_GOAL_TURN_LIMIT, _goal, _now, _stage_pause
 from core.chat.commands import CommandExecutionContext, CommandFeedback, CommandOutcome, CommandRun
-from core.chat.events import emit_display_records
+from core.chat.events import record_display_note
 from core.chat.messages import ChatMessage, GoalEvent
 from core.chat.wire_shaping import quote_external_value
 from core.runs import (
@@ -95,29 +95,39 @@ async def set_goal(
         )
     if run is None:
         # The Run that won the Session continues the goal when it ends.
-        recorded = await service._record(address, event, note)
+        recorded = await service._record(
+            address, event, note, generation_id=context.expected_generation_id
+        )
         service._notify(address, history=recorded)
         return notice("Goal set. It starts after the current turn.")
     service._notify(address)
     return CommandOutcome(command="goal", runs=(CommandRun(role="primary", run=run),))
 
 
-async def pause_or_clear_goal(
-    service: GoalService, address: SessionAddress, generation_id: str | None, *, clear: bool
+async def change_goal(
+    service: GoalService, address: SessionAddress, context: CommandExecutionContext, action: str
 ) -> CommandOutcome:
+    """Commit a manual change and its row together unless it starts a Run."""
     sessions = service._sessions
-    if generation_id is None:
-        generation_id = (await sessions.get_async(address)).generation_id
-        assert generation_id is not None
+    generation_id = context.expected_generation_id
+    assert generation_id is not None
     unchanged = status_text(None)
 
     def mutate(metadata: dict[str, Any]) -> ChatMessage | None:
         nonlocal unchanged
-        if clear:
+        if action == "clear":
             if metadata.pop(SESSION_GOAL_META_KEY, None) is None:
                 return None
             return ChatMessage.note("", goal_event=GoalEvent("cleared"))
         goal = _goal(metadata.get(SESSION_GOAL_META_KEY))
+        if action == "resume":
+            if goal is None:
+                return None
+            if goal["status"] == "active":
+                unchanged = "The goal is already active."
+                return None
+            metadata[SESSION_GOAL_META_KEY] = _resumed_goal(goal)
+            return ChatMessage.note("", goal_event=GoalEvent("resumed"))
         if goal is not None and goal["status"] not in ("active", "blocked"):
             unchanged = f"The goal is already {goal['status']}."
             return None
@@ -125,33 +135,40 @@ async def pause_or_clear_goal(
 
     # Chat can hold the Session lock through a Tool requesting the goal lock.
     async with sessions.write_lock(address), service._lock(address):
-        run = (
-            service._run_manager.active_run(
-                agent_id=address.agent_id,
-                session_id=address.session_id,
-                project_id=address.project_id,
+        if action != "resume" or service._busy(address):
+            recorded = await record_display_note(
+                sessions,
+                service._run_manager,
+                address,
+                mutate,
+                expected_generation_id=generation_id,
             )
-            if clear
-            else None
-        )
-        recorded = await sessions.run_async(
-            sessions.mutate_metadata_with_note,
-            address,
-            mutate,
-            expected_generation_id=generation_id,
-            active_run_id=run.id if run else None,
-        )
-        if not recorded:
-            return notice(unchanged)
-        note, recorded_run_id = recorded
-        if run is not None and recorded_run_id == run.id:
-            emit_display_records(run, [note])
-        service._cancel_deferred(address)
-        service._notify(address, history=True)
-    return notice("Goal cleared." if clear else "Goal paused. Resume it with /goal resume.")
+            if not recorded:
+                return notice(unchanged)
+            service._cancel_deferred(address)
+            service._notify(address, history=True)
+            if action == "resume":
+                return notice("Goal resumed. It continues after the current turn.")
+            return notice(
+                "Goal cleared."
+                if action == "clear"
+                else "Goal paused. Resume it with /goal resume."
+            )
+
+    # Do not hold the Session lock through Run preflight. If a Run wins
+    # admission meanwhile, record the change alongside that Run.
+    return await _resume_idle_goal(service, address, context)
 
 
-async def resume_goal(
+def _resumed_goal(goal: dict[str, Any]) -> dict[str, Any]:
+    resumed = {**goal, "status": "active", "turns": 0, "updated_at": _now()}
+    resumed.pop("pause_reason", None)
+    resumed.pop("status_run_id", None)
+    resumed.pop("blocked_reason", None)
+    return resumed
+
+
+async def _resume_idle_goal(
     service: GoalService, address: SessionAddress, context: CommandExecutionContext
 ) -> CommandOutcome:
     async with service._lock(address):
@@ -161,22 +178,20 @@ async def resume_goal(
         if goal["status"] == "active":
             return notice("The goal is already active.")
 
-        resumed = {**goal, "status": "active", "turns": 0, "updated_at": _now()}
-        resumed.pop("pause_reason", None)
-        resumed.pop("status_run_id", None)
-        resumed.pop("blocked_reason", None)
         event = GoalEvent("resumed")
         run = await _activate_command_goal(
             service,
             address,
             context,
-            resumed,
+            _resumed_goal(goal),
             ChatMessage.note(GOAL_RESUMED_TEXT, goal_event=event),
         )
         service._cancel_deferred(address)
     if run is None:
         # The current Run continues the goal when it ends.
-        recorded = await service._record(address, event)
+        recorded = await service._record(
+            address, event, generation_id=context.expected_generation_id
+        )
         service._notify(address, history=recorded)
         return notice("Goal resumed. It continues after the current turn.")
     service._notify(address)
@@ -203,7 +218,12 @@ async def _activate_command_goal(
             metadata.pop(SESSION_GOAL_META_KEY)
             metadata.update(previous)
 
-    await service._sessions.run_async(service._sessions.mutate_metadata, address, activate)
+    await service._sessions.run_async(
+        service._sessions.mutate_metadata,
+        address,
+        activate,
+        expected_generation_id=context.expected_generation_id,
+    )
     if service._busy(address):
         return None
     try:
@@ -214,7 +234,12 @@ async def _activate_command_goal(
         if isinstance(error, ActiveRunError) and not isinstance(error, RunAdmissionBlockedError):
             return None
         try:
-            await service._sessions.run_async(service._sessions.mutate_metadata, address, restore)
+            await service._sessions.run_async(
+                service._sessions.mutate_metadata,
+                address,
+                restore,
+                expected_generation_id=context.expected_generation_id,
+            )
         except Exception:
             _LOGGER.error(
                 "Could not restore Goal after rejected Run admission (agent=%s session=%s)",
@@ -244,6 +269,7 @@ async def _start_user_run(
         internal=False,
         context_note=note,
         sender=context.sender,
+        generation_id=context.expected_generation_id,
     )
 
 

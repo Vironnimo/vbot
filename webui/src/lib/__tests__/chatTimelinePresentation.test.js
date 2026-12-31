@@ -379,11 +379,37 @@ describe('groupTransientCards', () => {
             { ...run, id: 'part-2', sourceItemId: run.id },
           ]
         : [run];
+      rows[0].items = [
+        {
+          id: 'first',
+          type: 'assistant_output',
+          content: 'First',
+          timestamp: run.timestamp,
+        },
+      ];
+      rows.at(-1).items = [
+        ...rows.at(-1).items,
+        {
+          id: 'later',
+          type: 'assistant_output',
+          content: 'Later',
+          timestamp: '2026-08-27T13:47:00Z',
+        },
+      ];
+      const before = { ...card(run.id), anchorChildId: null };
+      const exact = { ...card(run.id, 0), anchorChildId: 'first' };
+      const missing = {
+        ...card(run.id, Date.parse('2026-08-27T13:46:30Z')),
+        anchorChildId: 'removed',
+      };
       const groups = groupTransientCards(
         [userItem('user-1', '2026-08-27T13:40:00Z'), ...rows],
-        [card('run-live', 0)],
+        [before, exact, missing, card('run-live', 0)],
       );
 
+      const inside = groups.byRunPart.get(rows[0].id);
+      expect(inside.get(null)).toEqual([before]);
+      expect(inside.get('first')).toEqual([exact, missing]);
       expect(groups.byItemId.get(rows.at(-1).id)).toHaveLength(1);
       expect(groups.leading).toEqual([]);
       expect(groups.trailing).toEqual([]);

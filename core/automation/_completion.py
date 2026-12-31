@@ -35,6 +35,7 @@ from core.automation._completion_receipts import (
     _subagent_messages,
 )
 from core.chat import ChatLoop, ChatMessage, ReplySurface, reply_surface_from_note
+from core.chat.events import record_display_note
 from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX, SubAgentMessage
 from core.runs import (
     ChatRunManager,
@@ -636,20 +637,32 @@ class _CompletionDeliveryCoordinator:
                 if isinstance(error, Exception):
                     return error
                 raise
-            append = asyncio.ensure_future(
-                session.append_many_async(
-                    [
-                        replace(
-                            ChatMessage.note(
-                                _completion_message(pending),
-                                subagent_messages=_subagent_messages(pending),
-                            ),
-                            completion_receipts=_completion_receipts(pending),
-                        )
-                    ],
-                    expected_generation_id=session.generation_id,
-                )
+            note = replace(
+                ChatMessage.note(
+                    _completion_message(pending),
+                    subagent_messages=_subagent_messages(pending),
+                ),
+                completion_receipts=_completion_receipts(pending),
             )
+
+            async def append_note() -> None:
+                # A successor can already be working when a non-waking
+                # Sub-Agent message arrives. Publish only its display record.
+                if note.subagent_messages and self._active_run(address) is not None:
+                    assert session.generation_id is not None
+                    await record_display_note(
+                        sessions,
+                        self._run_manager,
+                        address,
+                        lambda _: note,
+                        expected_generation_id=session.generation_id,
+                    )
+                else:
+                    await session.append_many_async(
+                        [note], expected_generation_id=session.generation_id
+                    )
+
+            append = asyncio.create_task(append_note())
             try:
                 await asyncio.shield(append)
             except asyncio.CancelledError:

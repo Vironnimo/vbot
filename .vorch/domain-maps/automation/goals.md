@@ -53,15 +53,15 @@ the display record.
 - `set` and `resumed` are the context note of the Run they start, so they sit
   in that Run before its first output; `turn` is the context note of each
   automatic Run. The Run emits `goal_event_recorded` for live clients.
-- `/goal pause`, `/goal clear`, restart and Agent Takeover pauses commit the
-  History row and metadata in one generation-checked transaction. A failed
-  append rolls back the change. Live commands take the Session write lock
-  before the goal admission lock, matching Chat's Tool calls. A clear during
-  an admitted Run belongs to that Run. After commit the service emits its
-  display record into the live timeline so later Tool calls follow it.
-  A clear outside a running Run keeps a standalone History row.
-- The other changes, and a set or resume that starts no Run, are written
-  outside any Run through `_record` under the Session's write lock.
+- `/goal pause`, `/goal clear`, a resume in a busy Session, restart and Agent
+  Takeover pauses commit the History row and metadata in one generation-checked
+  transaction. A failed append rolls back the change. Live commands take the
+  Session write lock before the goal admission lock, matching Chat's Tool calls.
+- Other changes, including a set or resume that lost Run admission to another
+  Run, go through `_record` under the Session write lock. Chat's
+  `record_display_note` places these rows and live command changes in the
+  current Run and emits them after commit. Changes before a visible Run's
+  input or outside a running Run stay standalone (`chat/timeline.md`).
   `complete`, `blocked` and `paused` with `agent` follow the Run that set them,
   only when that Run's `update_goal` did (`status_run_id`).
 - A row outside a Run reaches clients as `resource_changed(sessions)` with
@@ -134,15 +134,15 @@ conversations (user decision 2026-10-15).
   the goal-set note with the `set` row. Refused while a Run of the Session is
   active: `Stop the current turn first, then set the goal.` When another Run
   wins the Session between that check and the start, the goal stays set, the
-  note and row are written on their own, and the reply is `Goal set. It starts
+  note and row are recorded without starting a Run, and the reply is `Goal set. It starts
   after the current turn.` It can create a new Session.
 - `/goal` reports `Goal (<status or pause reason>): <objective>` and
   `Automatic turns: N of M.`
 - `/goal pause`, `/goal resume`, `/goal clear` are immediate and each writes
   its row. `resume` works from `paused`, `blocked` and `complete`; when the Session is
   idle it starts a visible `user` Run like a set, with `GOAL_RESUMED_TEXT` as
-  the context note, otherwise it writes the row alone and the current Run
-  continues the goal when it ends. A set or resume whose Run admission is instead
+  the context note. In a busy Session it records the change immediately and
+  the goal continues after the current Run. A set or resume whose Run admission is instead
   rejected restores its previous Goal without adding a row.
 - `/stop` always pauses an open goal with `stop`, also without an active Run.
   Live goal transitions and automatic Run admission share a per-Session lock;

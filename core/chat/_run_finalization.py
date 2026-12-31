@@ -10,7 +10,7 @@ from core.chat.events import _persist_run_error
 from core.chat.usage import latest_session_context_usage
 from core.extensions import HookContext
 from core.runs import Run, RunInterruptedError, RunKind, RunStatus
-from core.sessions import ChatSession
+from core.sessions import ChatSession, ChatSessionManager
 from core.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -142,7 +142,9 @@ def register_run_end(
         run.add_completion_observer(notify_reflection)
 
 
-async def persist_terminal_error(run: Run, session: ChatSession, exc: BaseException) -> None:
+async def persist_terminal_error(
+    run: Run, session: ChatSession, exc: BaseException, *, sessions: ChatSessionManager
+) -> None:
     """Persist failures from preparation or execution before the Run settles."""
     if (
         isinstance(exc, Exception)
@@ -150,6 +152,6 @@ async def persist_terminal_error(run: Run, session: ChatSession, exc: BaseExcept
         and not run.cancel_requested
     ):
         try:
-            await _persist_run_error(run, session, exc)
+            await _persist_run_error(run, session, exc, sessions=sessions)
         except Exception:
             _LOGGER.warning("Failed to persist error for run %s", run.id, exc_info=True)

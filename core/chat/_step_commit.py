@@ -229,7 +229,9 @@ class StepCommit:
                     "context_usage": dict(assistant_context_usage),
                     "iteration_count": run.iteration_count,
                 },
-                allow_after_cancel=preserved_cancelled_output,
+                # Stop can arrive during the append. This event marks the
+                # committed step for the Timeline even in that case.
+                allow_after_cancel=True,
             )
             messages.extend(assistant_request_messages)
             if assistant_message.interrupted:

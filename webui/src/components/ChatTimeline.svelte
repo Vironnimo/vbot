@@ -625,6 +625,7 @@
         visibleRunChildren(row),
         workingMode,
         presentation === 'compact',
+        transientCardGroups.byRunPart.get(row.id),
       ).find((group) => group.children?.includes(child));
       if (group) viewState.setOpen(group.id, true);
     }
@@ -871,6 +872,8 @@
     {:else if item.type === 'assistant_run'}
       <ChatAssistantRun
         {historyGap}
+        {transientCard}
+        commandReplies={transientCardGroups.byRunPart.get(item.id)}
         {uiContext}
         {item}
         {agentName}

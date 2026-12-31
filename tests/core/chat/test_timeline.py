@@ -554,6 +554,7 @@ def test_canonical_error_and_partial_output_remain_once_with_cancelled_summary()
     messages = [
         message("partial", "assistant", reasoning="Half", content="Partial", interrupted=True),
         message("error", "error", content="Connection lost"),
+        message("pause", "goal_event", history_run_id=None, event="paused", reason="stop"),
         message(
             "summary", "run_summary", run_id="run", status="cancelled", error="Connection lost"
         ),
@@ -563,6 +564,9 @@ def test_canonical_error_and_partial_output_remain_once_with_cancelled_summary()
     assert block["status"] == "cancelled"
     assert all(item["interrupted"] for item in block["items"])
     assert [item["message"]["id"] for item in items if item["type"] == "message"] == ["error"]
+    assert [item["type"] for item in items] == ["assistant_run", "message", "goal_event"]
+    assert items[-1]["message"] == messages[2]
+    assert items[-1]["run_id"] == "run"
 
 
 def test_checkpoint_and_fallback_stay_between_their_surrounding_phases() -> None:
@@ -637,8 +641,9 @@ def test_goal_rows_stay_in_order_without_splitting_a_run() -> None:
         message("set", "goal_event", event="set", objective="Ship it", max_turns=30),
         message("ask", "user", content="/goal Ship it"),
         message("before", "assistant", content="Working"),
-        # The user pauses the goal while the Run works.
+        # Older clients saw standalone changes even while this Run worked.
         message("pause", "goal_event", history_run_id=None, event="paused", reason="user"),
+        message("resume", "goal_event", history_run_id=None, event="resumed"),
         message("after", "assistant", content="Done"),
         message("summary", "run_summary", status="completed"),
         message("cleared", "goal_event", history_run_id=None, event="cleared"),
@@ -649,15 +654,16 @@ def test_goal_rows_stay_in_order_without_splitting_a_run() -> None:
         "message",
         "assistant_run",
         "goal_event",
-        "goal_event",
     ]
     assert items[0]["message"]["content"] == "/goal Ship it"
-    assert [item["message"]["event"] for item in items[2:]] == ["paused", "cleared"]
+    assert items[2]["message"]["event"] == "cleared"
     children = run_block(items)["items"]
-    assert [child["type"] for child in children] == [
-        "goal_event",
-        "assistant_output",
-        "assistant_output",
+    assert [child.get("event", child.get("content")) for child in children] == [
+        "set",
+        "Working",
+        "paused",
+        "resumed",
+        "Done",
     ]
     assert {key: children[0][key] for key in ("event", "objective", "max_turns")} == {
         "event": "set",
@@ -666,21 +672,20 @@ def test_goal_rows_stay_in_order_without_splitting_a_run() -> None:
     }
 
 
-@pytest.mark.parametrize("owner", [None, "run"])
-def test_goal_clear_between_run_records_stays_at_its_history_position(owner: str | None) -> None:
+def test_display_rows_do_not_cross_a_run_boundary_without_a_summary() -> None:
     items = history_timeline(
         [
             message("before", "assistant", content="Working"),
-            message("during", "goal_event", history_run_id=owner, event="cleared"),
-            message("after", "assistant", content="Done"),
-            message("summary", "run_summary", status="completed"),
+            message("during", "goal_event", history_run_id=None, event="cleared"),
+            message("after", "assistant", history_run_id="next", content="Done"),
+            message("last", "goal_event", history_run_id=None, event="paused"),
         ]
     )
-    assert len(items) == 1
-    assert [child.get("event", child.get("content")) for child in run_block(items)["items"]] == [
-        "Working",
-        "cleared",
-        "Done",
+    assert [row["type"] for row in items] == [
+        "assistant_run",
+        "goal_event",
+        "assistant_run",
+        "goal_event",
     ]
 
 

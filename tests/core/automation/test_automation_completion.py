@@ -1195,17 +1195,37 @@ async def test_pending_completion_uses_the_body_permitted_at_delivery(
     await manager.aclose()
 
 
-@pytest.mark.parametrize("path", ["follow_up_run", "request_boundary", "reminder"])
+@pytest.mark.parametrize(
+    "path", ["follow_up_run", "request_boundary", "reminder", "before_input", "after_input"]
+)
 async def test_a_subagent_message_record_rides_on_the_note_that_delivers_it(
     sessions: ChatSessionManager, path: str
 ) -> None:
-    manager = ChatRunManager()
+    manager = ChatRunManager(persistence=sessions if path.endswith("_input") else None)
     service, loop, session = _completion_service(sessions, manager)
     origin: Run | None = None
+    successor: Run | None = None
+    release = asyncio.Event()
     if path == "request_boundary":
         origin, release = await _active_origin(manager)
     elif path == "reminder":
         loop.start_run = AsyncMock(side_effect=RuntimeError("provider unavailable"))  # type: ignore[method-assign]
+    elif path.endswith("_input"):
+        # A user Run can arrive while the attempted wake is in preflight.
+        async def persist_input(run: Run) -> None:
+            message = ChatMessage.user("New work")
+            await session.for_run(run.id).append_async(message)
+            run.emit("user_message_persisted", {"message": message.to_dict()})
+
+        async def failed_start(*args: Any, **kwargs: Any) -> Run:
+            nonlocal successor, release
+            successor, release = await _active_origin(manager)
+            await successor.wait_admitted()
+            if path == "after_input":
+                await persist_input(successor)
+            raise RuntimeError("provider unavailable")
+
+        loop.start_run = AsyncMock(side_effect=failed_start)  # type: ignore[method-assign]
     delivery = service.submit_completion(
         _ADDRESS,
         notice_id="subagent-message-one",
@@ -1220,6 +1240,20 @@ async def test_a_subagent_message_record_rides_on_the_note_that_delivers_it(
         release.set()
     await asyncio.wait_for(delivery, timeout=1)
 
+    if path.endswith("_input"):
+        assert successor is not None and successor.timeline is not None
+        if path == "before_input":
+            await persist_input(successor)
+        user, block = successor.timeline.snapshot()
+        assert user["type"] == "message" and user["message"]["content"] == "New work"
+        expected = ["subagent_message"] if path == "after_input" else []
+        assert [row["type"] for row in block["items"]] == expected
+        saved = await session.load_run_messages_async(successor.id)
+        assert [row.subagent_messages for row in saved if row.subagent_messages] == (
+            [(_SUBAGENT_MESSAGE,)] if path == "after_input" else []
+        )
+        release.set()
+        await successor.wait()
     records = [message.subagent_messages for message in session.load()]
     records = [record for record in records if record]
     if path == "follow_up_run":

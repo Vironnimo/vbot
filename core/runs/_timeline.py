@@ -19,6 +19,11 @@ from core.runs._timeline_text import TextRows
 
 JsonObject = dict[str, Any]
 _TERMINAL = {"completed", "cancelled", "failed", "interrupted"}
+_DISPLAY_NOTES = {
+    "goal_event_recorded": ("goal_event", "goal"),
+    "subagent_message_recorded": ("subagent_message", "subagent-message"),
+    "widget_state_recorded": ("widget_state", "widget-state"),
+}
 SILENT_ANSWER = "[SILENT]"
 
 
@@ -73,6 +78,9 @@ class RunTimeline:
         self._rows = TimelineRows(self.run)
         self._text = TextRows(self._rows)
         self._calls = ToolRows(self._rows, history=history)
+        self._step_start: int | None = None
+        self._awaiting_commit = False
+        self._pending_checkpoint: JsonObject | None = None
         self._has_input = False
         self._snapshot: list[JsonObject] | None = None
         self._child_snapshots: dict[str, JsonObject] = {}
@@ -83,6 +91,11 @@ class RunTimeline:
         self._tool_stream: tuple[JsonObject, str, int] | None = None
         self._message_deliveries: set[tuple[str, int | str | bytes]] = set()
         self._note_row_ids: set[str] = set()
+
+    @property
+    def has_entries(self) -> bool:
+        """Whether the Run already has input, work or an error on its timeline."""
+        return bool(self.before or self.run["items"] or self.after)
 
     def snapshot(self, *, isolated: bool = True) -> list[JsonObject]:
         """Return an isolated snapshot; subsequent events cannot mutate it.
@@ -251,6 +264,14 @@ class RunTimeline:
             self.run["changeStats"] = copy.deepcopy(payload["change_stats"])
         if kind == "run_controls_changed":
             self.state.update(controls=copy.deepcopy(payload), controls_sequence=self.sequence)
+        # Chat publishes its final Assistant event before persisting it.
+        # Only model_step_usage marks the commit. Other emitters can
+        # deliver an already stored Assistant without a Provider request.
+        if kind == "provider_request_status" and payload.get("state") == "waiting":
+            self._awaiting_commit = True
+        elif kind in {"model_step_usage", "model_fallback_activated"}:
+            self._step_start = None
+            self._awaiting_commit = False
         can_stream_tool = kind == "tool_call_output" or (
             kind == "tool_call_delta"
             and not (self.run["providerHeartbeat"] or self.run["providerRequestStatus"])
@@ -263,6 +284,12 @@ class RunTimeline:
             "assistant_output",
             "tool_call_started",
         }:
+            if (
+                self._step_start is None
+                and (self._awaiting_commit or kind.endswith("_delta"))
+                and not (kind == "tool_call_delta" and "display" in payload)
+            ):
+                self._step_start = len(self.run["items"])
             self.run.update(providerHeartbeat=None, providerRequestStatus=None)
 
         if kind == "user_message_persisted" and message:
@@ -297,6 +324,8 @@ class RunTimeline:
                         "assistant_output", payload.get("content", ""), event, streaming=False
                     )
                 self._calls.declare(message, event, preview=True)
+                if not self._awaiting_commit and not message.get("programmatic"):
+                    self._step_start = None
         elif kind in {
             "tool_call_delta",
             "tool_call_started",
@@ -323,16 +352,13 @@ class RunTimeline:
             self._rows.reset_attempt_slots()
             self._calls.forget_dropped_calls()
             self._text.streaming = False
+            self._step_start = None
         elif kind == "model_fallback_activated":
             self._fallback(event)
         elif kind == "provider_usage_limit_warning":
             self._usage_limit_warning(event)
-        elif kind == "goal_event_recorded":
-            self._goal_event(event)
-        elif kind == "subagent_message_recorded":
-            self._subagent_message(event)
-        elif kind == "widget_state_recorded":
-            self._widget_state(event)
+        elif kind in _DISPLAY_NOTES:
+            self._display_note(event)
         elif kind.startswith("compaction_"):
             self._compaction(event)
         elif kind == "provider_heartbeat":
@@ -437,6 +463,20 @@ class RunTimeline:
             }
         )
 
+    def _insert_notice(self, child: JsonObject) -> None:
+        # A committed Note precedes the pending Assistant entry in History.
+        # Keep that whole step together, including eager Tool calls. A live
+        # warning must not split the text deltas of one answer either.
+        items = self.run["items"]
+        if self._step_start is not None:
+            items.insert(self._step_start, child)
+            self._step_start += 1
+        elif items and items[-1] is self._pending_checkpoint:
+            # Automatic Compaction can carry concurrent Notes into its checkpoint.
+            items.insert(-1, child)
+        else:
+            items.append(child)
+
     def _usage_limit_warning(self, event: JsonObject) -> None:
         payload = event.get("payload") or {}
         provider, window = payload.get("provider"), payload.get("window")
@@ -454,7 +494,7 @@ class RunTimeline:
                 item.update(window=window or previous_window, resets_at=resets_at or previous_reset)
                 self._rows.dirty.add(item["id"])
             return
-        self.run["items"].append(
+        self._insert_notice(
             {
                 "id": self._rows.new_id("usage_limit_warning"),
                 "type": "usage_limit_warning",
@@ -466,68 +506,43 @@ class RunTimeline:
             }
         )
 
-    def _goal_event(self, event: JsonObject) -> None:
+    def _display_note(self, event: JsonObject) -> None:
+        role, prefix = _DISPLAY_NOTES[event["type"]]
         payload = event.get("payload") or {}
         note_id = payload.get("id")
-        child_id = f"goal-{note_id}" if note_id else self._rows.new_id("goal_event")
-        if self._has_note_row(child_id):
+        row_id = f"{prefix}-{note_id}" if note_id else self._rows.new_id(role)
+        if row_id in self._note_row_ids:
             return
-        self.run["items"].append(
-            {
-                "id": child_id,
-                "type": "goal_event",
-                **{
-                    key: copy.deepcopy(payload[key])
-                    for key in ("event", "reason", "objective", "turn", "max_turns")
-                    if key in payload
-                },
-                "timestamp": payload.get("timestamp") or event.get("timestamp"),
-                "events": [copy.deepcopy(event)],
-            }
-        )
-
-    def _subagent_message(self, event: JsonObject) -> None:
-        payload = event.get("payload") or {}
-        note_id = payload.get("id")
-        child_id = (
-            f"subagent-message-{note_id}" if note_id else self._rows.new_id("subagent_message")
-        )
-        if self._has_note_row(child_id):
+        self._note_row_ids.add(row_id)
+        row: JsonObject = {
+            "id": row_id,
+            "type": role,
+            "timestamp": payload.get("timestamp") or event.get("timestamp"),
+        }
+        if self.after:
+            # A terminal error is an outer row. A later Note must follow
+            # that error and still be replaced with the rest of this Run.
+            row.update(
+                runId=self.run_id,
+                run_id=self.run_id,
+                message={**copy.deepcopy(payload), "role": role},
+            )
+            self.after.append(row)
+            self._after_snapshot = None
             return
-        self.run["items"].append(
-            {
-                "id": child_id,
-                "type": "subagent_message",
-                "messages": copy.deepcopy(payload.get("messages") or []),
-                "timestamp": payload.get("timestamp") or event.get("timestamp"),
-                "events": [copy.deepcopy(event)],
-            }
-        )
+        if role == "goal_event":
+            for key in ("event", "reason", "objective", "turn", "max_turns"):
+                if key in payload:
+                    row[key] = copy.deepcopy(payload[key])
+        else:
+            key = "messages" if role == "subagent_message" else "widgets"
+            row[key] = copy.deepcopy(payload.get(key) or [])
+        row["events"] = [copy.deepcopy(event)]
+        self._insert_notice(row)
 
-    def _widget_state(self, event: JsonObject) -> None:
-        payload = event.get("payload") or {}
-        note_id = payload.get("id")
-        child_id = f"widget-state-{note_id}" if note_id else self._rows.new_id("widget_state")
-        if self._has_note_row(child_id):
-            return
-        self.run["items"].append(
-            {
-                "id": child_id,
-                "type": "widget_state",
-                "widgets": copy.deepcopy(payload.get("widgets") or []),
-                "timestamp": payload.get("timestamp") or event.get("timestamp"),
-                "events": [copy.deepcopy(event)],
-            }
-        )
-
-    def _has_note_row(self, child_id: str) -> bool:
-        """Whether a note's row exists; if not, its id is recorded for the new row."""
-        if child_id in self._note_row_ids and any(
-            item["id"] == child_id for item in self.run["items"]
-        ):
-            return True
-        self._note_row_ids.add(child_id)
-        return False
+    def mark_checkpoint_committed(self) -> None:
+        """Order new Notes after the checkpoint while its completion event is pending."""
+        self._pending_checkpoint = None
 
     def _compaction(self, event: JsonObject) -> None:
         payload = event.get("payload") or {}
@@ -548,6 +563,7 @@ class RunTimeline:
             None,
         )
         if kind == "compaction_aborted":
+            self._pending_checkpoint = None
             if child is not None:
                 self._rows.dirty.add(child["id"])
                 if payload.get("reason") == "failed":
@@ -574,6 +590,7 @@ class RunTimeline:
             }
             self.run["items"].append(child)
         usage = message.get("usage") or {}
+        self._pending_checkpoint = child if kind == "compaction_started" else None
         self._rows.dirty.add(child["id"])
         child.update(
             status="completed" if kind == "compaction_completed" else "running",

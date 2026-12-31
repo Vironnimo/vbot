@@ -7,6 +7,7 @@ import json
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 from core.chat.errors import ChatSessionError
@@ -38,13 +39,18 @@ if TYPE_CHECKING:
 
 # A Note that records a Model fallback switch, a goal change, delivered
 # Sub-Agent messages or sent widget states is also a display notice.
-_DISPLAY_NOTE = (
+_INLINE_NOTE = (
     "(e.role = 'note' AND (EXISTS "
-    "(SELECT 1 FROM note_model_fallbacks AS f WHERE f.entry_key = e.entry_key) OR EXISTS "
     "(SELECT 1 FROM note_goal_events AS g WHERE g.entry_key = e.entry_key) OR EXISTS "
     "(SELECT 1 FROM note_subagent_messages AS s WHERE s.entry_key = e.entry_key) OR EXISTS "
     "(SELECT 1 FROM note_widget_states AS w WHERE w.entry_key = e.entry_key)))"
 )
+_DISPLAY_NOTE = (
+    f"({_INLINE_NOTE} OR (e.role = 'note' AND EXISTS "
+    "(SELECT 1 FROM note_model_fallbacks AS f WHERE f.entry_key = e.entry_key)))"
+)
+_VISIBLE = f"(e.role NOT IN ('note', 'history_edit') OR {_DISPLAY_NOTE})"
+_STANDALONE = f"(e.run_key IS NULL AND {_INLINE_NOTE})"
 
 
 def _role_filter(excluded_roles: Sequence[str]) -> tuple[str, list[Any]]:
@@ -190,11 +196,57 @@ def run_page(
     run_id: str,
     expected_generation_id: str | None,
 ) -> Callable[[], SessionMessagePage]:
-    fork_point, full_view, batch = _store_run_history.run_batch(
+    fork_point, full_view, rows = _store_run_history.run_rows(
         connection, address, run_id, expected_generation_id
     )
+    if rows and rows[-1]["seq"] - rows[0]["seq"] + 1 > len(rows):
+        # A gap can contain standalone display Notes. Earlier child pages
+        # need the same children and positions as the complete timeline.
+        key = rows[0]["run_key"]
+        visible = _store_lineage.ordered_rows(
+            connection,
+            full_view,
+            columns=f"{_store_decode.ENTRY_COLUMNS}, {_STANDALONE} AS standalone",
+            where=_VISIBLE,
+            lower=rows[0]["seq"],
+            upper=rows[-1]["seq"] + 1,
+        )
+        anchors = (index for index, row in enumerate(visible) if not row["standalone"])
+        for left, right in pairwise(anchors):
+            if visible[left]["run_key"] == visible[right]["run_key"] == key:
+                rows.extend(visible[left + 1 : right])
+        rows.sort(key=lambda row: row["seq"])
+    batch = _store_decode.select_batch(connection, rows)
     editable = _editable_sequences(connection, full_view, batch)
     return lambda: _message_page(batch, editable, fork_point)
+
+
+def _interleaved_run_key(
+    connection: sqlite3.Connection,
+    ranges: Sequence[ViewRange],
+    row: sqlite3.Row,
+) -> int | None:
+    """A page can start or end inside a group of standalone display Notes."""
+    if row["run_key"] is not None or row["role"] != "note":
+        return None
+
+    # Seek the closest visible records on either side. A notice between
+    # distinct Runs or at the end of History must stay outside any Run.
+    def neighbor(*, earlier: bool) -> int | None:
+        matches = _store_lineage.ordered_rows(
+            connection,
+            ranges,
+            columns="e.run_key",
+            where=f"{_VISIBLE} AND NOT {_STANDALONE}",
+            lower=0 if earlier else row["seq"],
+            upper=row["seq"] + 1 if earlier else _store_lineage.MAX_SEQ,
+            descending=earlier,
+            limit=1,
+        )
+        return matches[0]["run_key"] if matches else None
+
+    left = neighbor(earlier=True)
+    return left if left is not None and left == neighbor(earlier=False) else None
 
 
 def _page(
@@ -489,6 +541,9 @@ def chat_history_snapshot(
         # records of the same Run, including at either edge of this page.
         run_keys = [int(row["run_key"]) for row in batch.rows if row["run_key"] is not None]
         keys = {run_keys[0], run_keys[-1]} if run_keys else set()
+        for index in {0, len(batch.rows) - 1}:
+            if (key := _interleaved_run_key(connection, ranges, batch.rows[index])) is not None:
+                keys.add(key)
         floor = int(batch.rows[0]["seq"])
         ceiling = int(batch.rows[-1]["seq"]) + 1
         for key in keys:

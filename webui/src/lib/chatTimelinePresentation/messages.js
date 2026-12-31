@@ -16,6 +16,7 @@ import {
 import { attachmentUrl, isSpeechPlaybackUrl } from '$lib/mediaUrls.js';
 import { toolDisplayRecordsError } from '$lib/chatToolDetails.js';
 import { isPermissionDeniedResult } from '$lib/permissionRules.js';
+import { isVisibleRunChild } from './activity.js';
 
 export const isUserItem = (item) =>
   item.type === 'assistant_run'
@@ -474,22 +475,37 @@ export function groupTransientCards(items, cards) {
     leading: [],
     byItemId: new Map(),
     byItemIndex: new Map(),
+    byRunPart: new Map(),
     trailing: [],
   };
   if (!cards?.length) return groups;
-  // Each semantic Run may occupy several viewport rows; an anchor belongs
-  // after its last part, including after more history has been loaded.
+  // A settled Run may occupy several viewport rows. Cards requested after
+  // it belong after its last part, also when more history has been loaded.
   const anchorIds = new Map();
-  for (const item of items ?? []) {
-    anchorIds.set(item.id, item.id);
-    if (item.sourceItemId) anchorIds.set(item.sourceItemId, item.id);
+  for (const [index, item] of (items ?? []).entries()) {
+    anchorIds.set(item.id, index);
+    if (item.sourceItemId) anchorIds.set(item.sourceItemId, index);
   }
   for (const card of cards ?? []) {
-    if (card?.anchorId && anchorIds.has(card.anchorId)) {
-      const anchorId = anchorIds.get(card.anchorId);
-      const anchored = groups.byItemId.get(anchorId) ?? [];
+    // Compaction can be the Run's sole child and render on its own.
+    const index =
+      anchorIds.get(card?.anchorId) ?? anchorIds.get(card?.anchorChildId);
+    if (index !== undefined) {
+      let target = groups.byItemId;
+      let anchorId = items[index].id;
+      if (
+        card.anchorChildId !== undefined &&
+        items[index].type === 'assistant_run'
+      ) {
+        const [partId, childId] = runCardPosition(items, index, card);
+        if (!groups.byRunPart.has(partId))
+          groups.byRunPart.set(partId, new Map());
+        target = groups.byRunPart.get(partId);
+        anchorId = childId;
+      }
+      const anchored = target.get(anchorId) ?? [];
       anchored.push(card);
-      groups.byItemId.set(anchorId, anchored);
+      target.set(anchorId, anchored);
       continue;
     }
     if (card?.anchorId == null) {
@@ -506,6 +522,33 @@ export function groupTransientCards(items, cards) {
     groups.byItemIndex.set(anchorIndex, anchored);
   }
   return groups;
+}
+
+// Follow the child's stable id across viewport splits, paging and settlement.
+// If a reload omitted the original row, use the nearest earlier visible
+// step, or the start of the Run when it has no such step.
+function runCardPosition(items, index, card) {
+  let first = index;
+  while (items[first - 1]?.sourceItemId === card.anchorId) first--;
+  if (card.anchorChildId !== null) {
+    for (let i = index; i >= first; i--) {
+      const part = items[i];
+      const child = part.items.findLast(
+        (child) => child.id === card.anchorChildId,
+      );
+      if (child && isVisibleRunChild(child)) return [part.id, child.id];
+    }
+    for (let i = index; i >= first; i--) {
+      const prior = items[i].items.findLast(
+        (child) =>
+          child.type === 'history_gap' ||
+          (isVisibleRunChild(child) &&
+            (timestampToMs(child.timestamp) ?? Infinity) <= card.createdAt),
+      );
+      if (prior) return [items[i].id, prior.id];
+    }
+  }
+  return [items[first].id, null];
 }
 
 function transientCardAnchorIndex(items, createdAt) {
