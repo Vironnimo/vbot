@@ -138,10 +138,10 @@ async def test_other_agent_same_session_id_remains_searchable(tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("agent_id", "searched", "said"),
     [
-        ("nemo", "copilot", 'agent_id "nemo" was read as the Agent copilot (Nemo).'),
+        ("ne\u0301mo", "copilot", 'agent_id "ne\u0301mo" was read as the Agent copilot (Némo).'),
         ("COPILOT", "copilot", None),
-        ("Nemu", None, 'No Agent has the id or name "Nemu". Agents: coder (Coder), copilot (Nemo)'),
-        ("Twin", None, 'Several Agents have the name "Twin": left, right.'),
+        ("Nemo", None, 'No Agent has the id or name "Nemo". Agents: coder (Coder), copilot (Némo)'),
+        ("Café", None, 'Several Agents have the name "Café": left, right.'),
     ],
     ids=["display-name", "id-case", "unknown", "ambiguous-name"],
 )
@@ -150,7 +150,7 @@ async def test_agent_id_takes_an_agent_name_and_refuses_one_nothing_matches(
 ) -> None:
     sessions = ChatSessionManager(tmp_path)
     sessions.create("copilot", session_id="past").append(ChatMessage.user("needle"))
-    agents = {"coder": "Coder", "copilot": "Nemo", "left": "Twin", "right": "Twin"}
+    agents = {"coder": "Coder", "copilot": "Némo", "left": "Cafe\u0301", "right": "Café"}
     backend = CanonicalSessionRecallBackend(sessions)
 
     result = await search(
@@ -165,7 +165,7 @@ async def test_agent_id_takes_an_agent_name_and_refuses_one_nothing_matches(
     data = success(result)
     assert [item["agent_id"] for item in data["items"]] == [searched]
     assert (said in data["guidance"]) if said else ("was read as" not in data["guidance"])
-    if agent_id == "nemo":
+    if agent_id == "ne\u0301mo":
         sessions.create("copilot", project_id="project", session_id="project-past").append(
             ChatMessage.user("needle")
         )
