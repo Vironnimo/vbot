@@ -26,7 +26,7 @@ Provider targets use `<provider>/<model>::<connection-local-id>[:<account-id>]`.
 
 Runtime injects the canonical `UsageRecorder` into every task service. `TaskUsage` (`task_execution.py`) tracks each task-client POST attempt, local inference, image-understanding Adapter request and Live voice call. Polling can enrich an attempt. Adapter-internal HTTP, OAuth and protocol repairs do not count separately. Chat accounts for Runs of the Live backend Agent.
 
-Reported counters and costs survive unusable results, artifact failures and Session deletion. Leave missing telemetry unknown. `TaskUsageContext` carries available Agent, Project, Session, Run, Extension and group identity without entering Model inputs. Standalone work such as Recall embedding batches remains attributable to its Model without inventing a Session. Persistence belongs to `usage.md`, reporting to `statistics.md`.
+Reported counters and costs survive unusable results, artifact failures and Session deletion. Leave missing telemetry unknown. For a single request, reconcile cache and Reasoning subsets against input and output after resolving prompt/completion aliases and combining wire and result telemetry. Do not infer contradictions across Live turns or repaired attempts with partial measurements. `TaskUsageContext` carries available Agent, Project, Session, Run, Extension and group identity without entering Model inputs. Standalone work such as Recall embedding batches remains attributable to its Model without inventing a Session. Persistence belongs to `usage.md`, reporting to `statistics.md`.
 
 ## Conventions
 

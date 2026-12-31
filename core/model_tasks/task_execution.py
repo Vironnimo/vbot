@@ -29,7 +29,12 @@ from core.model_tasks.model_tasks import (
 )
 from core.providers._opencode_usage import opencode_usage
 from core.providers.errors import NetworkError, ProviderError, ProviderRateLimitError
-from core.usage import UsageRecorder, normalize_request_usage, request_token_count
+from core.usage import (
+    UsageRecorder,
+    discard_inconsistent_token_subsets,
+    normalize_request_usage,
+    request_token_count,
+)
 from core.utils.errors import ConfigError, FailureClass, TaskError, VBotError
 from core.utils.logging import get_logger
 from core.utils.retry import caller_owns_retries, compute_retry_delay
@@ -210,7 +215,7 @@ class TaskUsage:
     ) -> None:
         if self._recorder is None or not call_id:
             return
-        normalized = task_usage(usage)
+        normalized = _task_usage_fields(usage)
         result_usage = (
             result.get("usage") if isinstance(result, Mapping) else getattr(result, "usage", None)
         )
@@ -227,7 +232,9 @@ class TaskUsage:
         # Responses carrier. These are separate Models, never additive fields.
         if isinstance(result_usage, Mapping) and isinstance(result_usage.get("image_gen"), Mapping):
             result_usage = result_usage["image_gen"]
-        normalized.update(task_usage(result_usage))
+        normalized.update(_task_usage_fields(result_usage))
+        if not (_is_usage_sum(usage) or _is_usage_sum(result_usage)):
+            discard_inconsistent_token_subsets(normalized)
         await self._recorder.finish(call_id, normalized or None, status=status, failure=failure)
 
     async def update(self, call_id: str, usage: Mapping[str, Any] | None) -> None:
@@ -285,7 +292,22 @@ class TaskUsage:
             await self.finish(call_id, usage=reported, status=status, failure=failure)
 
 
+def _is_usage_sum(usage: Any) -> bool:
+    # Different turns or repaired attempts may omit different measurements.
+    return isinstance(usage, TurnUsage) or (
+        isinstance(usage, Mapping) and "last_request_usage" in usage
+    )
+
+
 def task_usage(usage: Any) -> JsonObject:
+    """Reconcile an individual task's token shares after resolving wire aliases."""
+    result = _task_usage_fields(usage)
+    if not _is_usage_sum(usage):
+        discard_inconsistent_token_subsets(result)
+    return result
+
+
+def _task_usage_fields(usage: Any) -> JsonObject:
     """Project already reported task counters onto canonical Usage fields.
 
     The task wires use either canonical input/output names or the established

@@ -30,16 +30,22 @@ def discard_inconsistent_token_subsets(
     Missing totals do not invalidate measured subsets. When disjoint cache
     shares only conflict together, preserve a higher-priority source if known.
     """
-    for subset, total in (
-        ("cache_read_tokens", "input_tokens"),
-        ("cache_write_tokens", "input_tokens"),
-        ("reasoning_tokens", "output_tokens"),
+    # Inline image results can still use the wire's names. An explicit
+    # canonical zero takes precedence over a larger fallback.
+    inputs = request_token_count(usage.get("input_tokens"))
+    if inputs is None:
+        inputs = request_token_count(usage.get("prompt_tokens"))
+    outputs = request_token_count(usage.get("output_tokens"))
+    if outputs is None:
+        outputs = request_token_count(usage.get("completion_tokens"))
+    for subset, limit in (
+        ("cache_read_tokens", inputs),
+        ("cache_write_tokens", inputs),
+        ("reasoning_tokens", outputs),
     ):
         count = request_token_count(usage.get(subset))
-        limit = request_token_count(usage.get(total))
         if count is not None and limit is not None and count > limit:
             del usage[subset]
-    inputs = request_token_count(usage.get("input_tokens"))
     read = request_token_count(usage.get("cache_read_tokens"))
     write = request_token_count(usage.get("cache_write_tokens"))
     if inputs is not None and read is not None and write is not None and read + write > inputs:
