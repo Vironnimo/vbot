@@ -487,7 +487,7 @@ class SemanticIndexer:
                 # Only announce a start at INFO if more batches are pending.
                 waiting = len(batch)
                 if waiting == limit:
-                    waiting = (await self._index.counts()).waiting_texts
+                    waiting = await self._index.pending_text_count(selection)
                 log_start = self._log_info if waiting > limit else self._debug
                 log_start(
                     "Started Recall indexing (waiting_texts=%d provider=%s model=%s)",

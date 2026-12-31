@@ -509,22 +509,7 @@ class PassageIndex(PassageCatalog):
         """
 
         def select(connection: sqlite3.Connection) -> list[tuple[str, str]]:
-            # A new unreadable Session has no ref to exclude. A NULL in
-            # NOT IN would also suppress every healthy Session.
-            deferred_refs = (
-                [ref for ref in selection.deferred_refs if ref is not None] if selection else []
-            )
-            deferred = json.dumps(deferred_refs)
-            visible = ""
-            if deferred_refs:
-                # Filter before grouping and limiting. Keep the ordinary queue
-                # scan free of view lookups when the catalog is current.
-                visible = """
-                    AND EXISTS (
-                      SELECT 1 FROM passage_views AS v WHERE v.passage_ref = q.passage_ref
-                      AND v.session_ref NOT IN (SELECT value FROM json_each(:deferred))
-                    )
-                """
+            visible, deferred = _queue_visibility(selection)
             # CROSS JOIN keeps the queue first even when SQLite prefers the
             # catalog's text-hash index for GROUP BY. Sort only identifiers and
             # timestamps; carrying every text through that sort makes a full
@@ -571,6 +556,25 @@ class PassageIndex(PassageCatalog):
             return _masked_embedding_texts(connection, rows, masker)
 
         return await self.read(select)
+
+    async def pending_text_count(self, selection: CatalogSelection) -> int:
+        """How many distinct texts can this pass embed, including its first batch?"""
+        visible, deferred = _queue_visibility(selection)
+
+        def count(connection: sqlite3.Connection) -> int:
+            row = connection.execute(
+                f"""
+                SELECT COUNT(DISTINCT p.text_hash)
+                FROM pending_vectors AS q
+                CROSS JOIN passages AS p ON p.passage_ref = q.passage_ref
+                WHERE p.text_hash NOT IN (SELECT text_hash FROM skipped_texts)
+                {visible}
+                """,
+                {"deferred": deferred},
+            ).fetchone()
+            return int(row[0])
+
+        return await self.read(count)
 
     async def count_pending(
         self,
@@ -818,6 +822,23 @@ class PassageIndex(PassageCatalog):
 
 
 # -- Bookkeeping -----------------------------------------------------------------------
+
+
+def _queue_visibility(selection: CatalogSelection | None) -> tuple[str, str]:
+    # A new unreadable Session has no ref. A NULL in NOT IN would also
+    # suppress healthy Sessions. Avoid view lookups for a current catalog.
+    refs = [ref for ref in selection.deferred_refs if ref is not None] if selection else []
+    if not refs:
+        return "", "[]"
+    return (
+        """
+        AND EXISTS (
+          SELECT 1 FROM passage_views AS v WHERE v.passage_ref = q.passage_ref
+          AND v.session_ref NOT IN (SELECT value FROM json_each(:deferred))
+        )
+    """,
+        json.dumps(refs),
+    )
 
 
 def _counts(connection: sqlite3.Connection) -> IndexCounts:

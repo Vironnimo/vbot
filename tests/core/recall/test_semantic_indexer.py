@@ -183,11 +183,16 @@ def _conversation(sessions: ChatSessionManager, session_id: str, text: str, day:
 
 
 async def test_canonical_read_failure_preserves_the_embedding_projection(
-    index: PassageIndex, sessions: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
+    index: PassageIndex,
+    sessions: ChatSessionManager,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     _conversation(sessions, "stored", "banana fruit", 1)
     embeddings = _Embeddings()
-    indexer = _indexer(index, sessions, embeddings)
+    logger = logging.getLogger("test.recall")
+    caplog.set_level(logging.DEBUG, logger=logger.name)
+    indexer = _indexer(index, sessions, embeddings, batch_size=2, logger=logger)
     await indexer.run_pass()
     assert (await index.counts()).indexed == 1
 
@@ -237,7 +242,15 @@ async def test_canonical_read_failure_preserves_the_embedding_projection(
         )
         connection.commit()
     try:
+        caplog.clear()
         await indexer.run_pass()
+        # The deferred text remains in the global backlog but the visible queue
+        # fits in one batch, so the start stays at DEBUG.
+        assert [
+            (r.levelno, r.getMessage().split("waiting_texts=")[1].split()[0])
+            for r in caplog.records
+            if r.name == logger.name and "waiting_texts=" in r.getMessage()
+        ] == [(logging.DEBUG, "2")]
         assert (await index.counts()).indexed == 3
         assert (await index.counts()).waiting == 1
         assert "withdrawn fruit" not in embeddings.document_inputs
