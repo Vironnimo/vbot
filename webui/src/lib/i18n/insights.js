@@ -16,7 +16,8 @@ export default Object.freeze({
   'logs.searchPlaceholder': 'Search timestamp, level, logger, or message…',
   'logs.filters': 'Filters',
   'logs.filtersChanged': 'Filters, {count} changed',
-  'logs.resultsCount': '{count} visible rows',
+  'logs.resultsCount': 'Showing {shown} of {count} loaded rows',
+  'logs.matchesCount': 'Showing {shown} of {count} loaded matches',
   'logs.resultsCountOne': '1 visible row',
   'logs.currentFile': 'Current file: {file}',
   'logs.entries': 'Log rows',
@@ -78,6 +79,7 @@ export default Object.freeze({
   'debug.nextMatch': 'Next match',
   'debug.wrapLines': 'Wrap lines',
   'debug.emptyBody': 'No body captured.',
+  'debug.emptyString': 'Empty string',
   'debug.arrayRoot': 'Array ({count})',
   'debug.objectRoot': 'Object ({count})',
   'debug.readableHint':
@@ -702,13 +704,15 @@ export default Object.freeze({
   'statistics.insight.failedAttemptBurst':
     '{failed} Model calls failed in the hour from {time}.',
   'statistics.insight.failedAttemptBurstModel':
-    '{failed} calls to {model} failed in the hour from {time}.',
+    'In the hour from {time}, {model} had {count} of the {failed} failed Model calls.',
+  'statistics.insight.failedAttemptBurstTie':
+    'In the hour from {time}, {failed} Model calls failed and {models} Models tied for the most failures ({count} each).',
   'statistics.insight.runawayRuns':
     '{runs} Runs took unusually many Model steps.',
   'statistics.insight.toolFailure':
     '{tool} was rejected in {rate} of {calls} calls.',
   'statistics.insight.topRunsShare':
-    'The {runs} most expensive Runs account for {share} of the cost.',
+    '{share} of known Run costs came from {runs} of the {priced} Runs with cost data ({total} Runs in all).',
   'statistics.insight.uncachedValue':
     '{share} of the estimated value ({cost}) comes from calls without cache data, so it may be overstated.',
   'statistics.insight.uncachedValueModel':
