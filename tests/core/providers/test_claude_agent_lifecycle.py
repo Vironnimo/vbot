@@ -19,6 +19,7 @@ from core.providers._claude_agent_sdk import PendingTools, options
 from core.providers._claude_agent_sessions import ClaudeAgentSessions, NativeSession
 from core.providers._claude_agent_wire import Restore
 from core.providers._native_agent_wire import Conversation
+from core.providers.adapter import request_body_recovery
 from core.providers.errors import ProviderError
 from core.sessions import SessionAddress
 from core.storage import TemporaryFileManager
@@ -145,7 +146,10 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
     client = adapter(sessions)
     context = client.request_context_kwargs(agent_id="a", session_id="s")
     kwargs = dict(context, tools=TOOLS)
-    history = list(MESSAGES)
+    image = {"type": "media", "media_type": "image/jpeg", "base64": "aW1hZ2U="}
+    history = [MESSAGES[0], {"role": "user", "content": [image]}]
+    uploads: list[tuple[int, tuple[int, ...]]] = []
+    check = client.image_upload_check("opus", 5, lambda n, sizes: uploads.append((n, sizes)))
     if case == "expire":
         monkeypatch.setattr(sessions_module, "CACHE_SECONDS", 0)
         close = sessions_module.NativeCache.close
@@ -180,12 +184,19 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
                     "role": "assistant",
                     "tool_calls": [{"id": "call", "name": "echo", "arguments": {}}],
                 },
-                {"role": "tool", "tool_call_id": "call", "content": "done"},
+                {
+                    "role": "tool",
+                    "tool_call_id": "call",
+                    "content": "done",
+                    "tool_result_content": [{**image, "base64": "cGljdHVyZQ=="}],
+                },
                 {"role": "user", "content": "steer"},
             ]
         if case != "parked":
             stream = client.stream(history, model_id="opus", **kwargs)
-            assert await anext(stream) == {"type": "heartbeat"}
+            with request_body_recovery("opus", None, upload=check):
+                assert await anext(stream) == {"type": "heartbeat"}
+            assert not uploads  # A live continuation must not trigger a replay.
             await stream.aclose()
         if case == "expire":
             async with asyncio.timeout(1):
@@ -199,7 +210,11 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
             file.unlink()
         if case == "changed":
             file.write_bytes(b"modified after retirement")
-        await collect(client, history, **kwargs)
+        with request_body_recovery("opus", None, upload=check):
+            await collect(client, history, **kwargs)
+        # Only an exact retry of the interrupted MCP handoff bypasses preflight.
+        expected_sizes = (8,) if case == "direct" else (8, 12)
+        assert uploads == ([] if case == "retry" else [(sum(expected_sizes), expected_sizes)])
         assert len(prompts) == (2 if case == "parked" else 3)
         if case in ("edit", "missing", "changed"):
             assert starts[1].resume != starts[0].session_id and not file.exists()

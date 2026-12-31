@@ -21,7 +21,7 @@ from core.providers.errors import (
 from core.providers.wire_profiles import WireBinding
 
 if TYPE_CHECKING:
-    from core.attachments.images import ImageConverter
+    from core.attachments.images import EncodedImage, ImageConverter
     from core.providers.wire_profile import MediaRules, WireProfile
 
 _OUTPUT_FIELDS = ("max_tokens", "max_completion_tokens")
@@ -270,6 +270,25 @@ def _converter() -> ImageConverter:
     return ImageConverter()
 
 
+def compact_wire_image(
+    mime: str, encoded: str, *, compact_reads: bool, start: int = 0
+) -> EncodedImage | None:
+    """Prepare a smaller copy for a wire that accepts both PNG and WebP."""
+    from core.attachments.images import EncodedImage, ReadImageData
+
+    if compact_reads and mime in {"image/png", "image/webp"} and isinstance(encoded, ReadImageData):
+        return _converter().compact_read_image(encoded, start=start)
+    if mime == "image/png":
+        lossless = _converter().compact_png_for_webp(encoded, start=start)
+        if lossless is not None:
+            return EncodedImage(lossless, "image/webp", None, False, False)
+    return None
+
+
+def image_conversion_text(note: str) -> str:
+    return f"[For the current Model, {note}.]"
+
+
 def apply_shape(
     payload: dict[str, Any],
     protocol: str,
@@ -321,7 +340,6 @@ def apply_shape(
         ImageConversionError,
         ImageTarget,
         PixelExactImageData,
-        ReadImageData,
         image_payload_digest,
     )
 
@@ -338,25 +356,13 @@ def apply_shape(
     for parts, index, carrier, field, mime, encoded, start in _image_parts(
         payload, protocol, selected=transcode
     ):
-        if (
-            compact_reads
-            and compact_png
-            and mime in {"image/png", "image/webp"}
-            and isinstance(encoded, ReadImageData)
-        ):
-            converted = converter.compact_read_image(encoded, start=start)
+        if compact_png and mime in {"image/png", "image/webp"}:
+            converted = compact_wire_image(mime, encoded, start=start, compact_reads=compact_reads)
             if converted is None:
                 continue
             data, media_type = converted.data, converted.media_type
             if converted.note:
                 notes[id(parts), index] = converted.note
-            substituted_webp = True
-        elif mime == "image/png":
-            lossless = converter.compact_png_for_webp(encoded, start=start)
-            if lossless is None:
-                continue
-            data = lossless
-            media_type = "image/webp"
             substituted_webp = True
         elif mime not in changes:
             continue
@@ -397,7 +403,7 @@ def apply_shape(
         # deepcopy also remembers the copied lists. The walk visits each list
         # backwards, so inserting after an image keeps earlier indices valid.
         for (parent, index), note in notes.items():
-            text = {"text": f"[For the current Model, {note}.]"}
+            text = {"text": image_conversion_text(note)}
             if protocol != "gemini":
                 text["type"] = "input_text" if protocol == "responses" else "text"
             replacements[parent].insert(index + 1, text)
