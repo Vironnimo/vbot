@@ -352,7 +352,10 @@ class ToolRegistry(_ToolCatalog):
                 return self._readiness_failure(tool, context)
             self._require_current(context, tool, arguments, allowed_tools)
 
+        live_call = context._weak_call()
+
         def recheck_authority() -> None:
+            context = live_call()
             self._require_current(context, tool, arguments, allowed_tools)
             if tool.ready is not None:
                 if not current_sync_readiness(tool):
@@ -360,7 +363,9 @@ class ToolRegistry(_ToolCatalog):
                 self._require_current(context, tool, arguments, allowed_tools)
 
         async def recheck_authority_async() -> None:
-            unavailable = await self._authorize_prepared(context, tool, arguments, allowed_tools)
+            unavailable = await self._authorize_prepared(
+                live_call(), tool, arguments, allowed_tools
+            )
             if unavailable is not None:
                 raise ToolAuthorityUnavailableError(unavailable)
 

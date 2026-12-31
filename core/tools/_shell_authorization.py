@@ -127,6 +127,8 @@ class ShellAuthorization:
                     detail="this vBot cannot analyze commands to check them",
                 )
             )
+        cli = self.shell_cli
+        live_call = context._weak_call()
         plan = await authorize_command(
             context,
             self.checker,
@@ -137,7 +139,7 @@ class ShellAuthorization:
             env=visible_env,
             workdir_parameter=True,
             validate_plan=_check_powershell_redirects if host_shell == "powershell" else None,
-            allows_instance_cli=partial(self.shell_cli.allows, context) if self.shell_cli else None,
+            allows_instance_cli=(lambda: cli.allows(live_call())) if cli else None,
         )
         return plan is not None and plan.instance_cli_only
 

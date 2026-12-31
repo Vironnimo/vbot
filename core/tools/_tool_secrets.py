@@ -97,8 +97,11 @@ async def substitute_secrets(
         values = context.external_secret_values | frozenset(external_literals)
         object.__setattr__(context, "external_secret_values", values)
     if uses and tool.defer_secret_consumption:
+        live_call = context._weak_call()
 
         async def commit() -> None:
+            context = live_call()
+
             def consume_deferred() -> None:
                 # A user Stop may arrive after admission but before the
                 # worker begins; never spend a Secret for that call.

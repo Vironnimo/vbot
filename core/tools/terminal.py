@@ -225,8 +225,10 @@ async def _handle_terminal(
         if known is not None:
             check_terminal_target(terminal_manager, context, known, arguments)
             if action in {"wait", "input", "resize", "kill"}:
+                live_call = context._weak_call()
 
                 async def recheck_attachment() -> None:
+                    context = live_call()
                     info = terminal_manager.terminal(known.terminal_id, owner)
                     check_terminal_target(terminal_manager, context, info, arguments)
                     if not may_attach(context.permissions, info):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import weakref
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -478,6 +479,24 @@ class ToolContext:
         """Atomically consume deferred Secret grants immediately before their effect."""
         if self.secret_commit_hook is not None:
             await self.secret_commit_hook()
+
+    def _weak_call(self) -> Callable[[], ToolContext]:
+        """Look up this call from a callback stored on the call itself.
+
+        Capturing self would retain its Tool round and Run state until cyclic GC.
+        A detached check has no authority once the call is gone.
+        """
+        reference = weakref.ref(self)
+
+        def current() -> ToolContext:
+            context = reference()
+            if context is None:
+                from core.tools._tool_definitions import ToolNotAllowedError
+
+                raise ToolNotAllowedError
+            return context
+
+        return current
 
     def add_permission_recheck(self, callback: Callable[[], Awaitable[None]]) -> None:
         self._permission_rechecks.append(callback)
