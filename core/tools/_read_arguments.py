@@ -179,7 +179,22 @@ def normalize_read_arguments(arguments: Any) -> Any:
     if isinstance(normalized.get("path"), str) and not normalized["path"].strip():
         normalized["path"] = ""
     _reject_search_fields(normalized)
-    return _translate_line_window(normalized)
+    result = _translate_line_window(normalized)
+    # Keep explicit line units for missing-file help. Only bare offset/limit
+    # could have come from a Swarm Wiki character continuation.
+    first, count = result.get("offset"), result.get("limit")
+    if "pattern" in result or not _is_int(first) or first <= 1:
+        return result
+    if (
+        "lines" in normalized
+        or "end_line" in normalized
+        or isinstance(normalized.get("offset"), str)
+        or not isinstance(arguments, dict)
+        or any(name in result and name not in arguments for name in ("offset", "limit"))
+        or any(_FIELD_ALIASES.get(key) in {"offset", "limit"} for key in arguments)
+    ):
+        result["lines"] = [first, first + count - 1 if _is_int(count) else None]
+    return result
 
 
 def _without_remarks(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -287,6 +302,8 @@ def _item_fields(item: Any) -> dict[str, Any]:
 
 def _read_call(fields: dict[str, Any]) -> str:
     call = normalize_read_arguments(fields)
+    if "pattern" not in call:
+        call.pop("lines", None)
     if "character" in call:
         call["offset"] = f"{call.get('offset', 1)}:{call.pop('character')}"
     order = dict.fromkeys(("path", "offset", "limit", "encoding", *call))
