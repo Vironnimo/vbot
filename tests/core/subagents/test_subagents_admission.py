@@ -457,7 +457,9 @@ async def test_withdrawn_input_stays_ineligible_when_preparation_finishes(
     finally:
         release.set()
     result = await sending
-    assert result["ok"], result  # Accepted input was subsequently withdrawn, not rejected.
+    assert result["error"]["code"] == "delivery_unavailable"
+    assert result["error"]["retryable"] is False
+    assert (await harness.resolver.session_overrides_async(address)).model == "fixture/new"
     assert item.future.cancelled() and not item.steerable and not item.steering
     await harness.finished("review")
     assert all(turn.run is None for turn in harness.loop.turns if turn.content == "withdrawn")

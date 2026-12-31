@@ -34,6 +34,7 @@ from core.subagents._constants import (
     SUBAGENT_SEND_STARTED_NOTE,
     SUBAGENT_SEND_STEERED_NOTE,
     SUBAGENT_SEND_STORAGE_UNAVAILABLE,
+    SUBAGENT_SEND_WITHDRAWN,
     SUBAGENT_SEND_WITHOUT_CONTENT_MESSAGE_TEMPLATE,
     SUBAGENT_SEND_WITHOUT_ID_MESSAGE_TEMPLATE,
     SUBAGENT_SESSION_PROJECT_MISSING_MESSAGE_TEMPLATE,
@@ -268,8 +269,10 @@ async def _deliver_send(
 
     async def confirm_start(*, settings_saved: bool) -> JsonObject | None:
         nonlocal started
-        if started or not item.future.done() or item.future.cancelled():
+        if started or not item.future.done():
             return None
+        if item.future.cancelled():
+            return _delivery_failure(SUBAGENT_SEND_WITHDRAWN, settings_saved=settings_saved)
         run = None
         try:
             run = item.future.result()
@@ -282,13 +285,11 @@ async def _deliver_send(
             if not isinstance(error, (DatabaseUnavailableError, RunError)):
                 raise
             retryable = isinstance(error, DatabaseUnavailableError)
-            parts = [SUBAGENT_SEND_NOT_DELIVERED]
-            if settings_saved:
-                parts.append(SUBAGENT_SEND_SETTINGS_SAVED)
-            parts.append(
-                SUBAGENT_SEND_STORAGE_UNAVAILABLE if retryable else SUBAGENT_SEND_START_REFUSED
+            return _delivery_failure(
+                SUBAGENT_SEND_STORAGE_UNAVAILABLE if retryable else SUBAGENT_SEND_START_REFUSED,
+                settings_saved=settings_saved,
+                retryable=retryable,
             )
-            return tool_failure("delivery_unavailable", " ".join(parts), retryable=retryable)
         started = True
         return None
 
@@ -313,7 +314,7 @@ async def _deliver_send(
             return refusal
         # Queued input cannot be steered before its settings commit;
         # an idle or drained Run waits at the executor gate instead.
-        if not item.future.cancelled() and not item.withdrawn and not item.steering:
+        if not item.withdrawn and not item.steering:
             # Steering needs Chat's captured request, not the admission
             # gate. Already-started Runs retain the gate closure.
             item.executor = executor
@@ -372,6 +373,14 @@ async def _announce_send(
             activity_file=activity.path.as_posix() if activity is not None else None,
         ),
     )
+
+
+def _delivery_failure(detail: str, *, settings_saved: bool, retryable: bool = False) -> JsonObject:
+    parts = [SUBAGENT_SEND_NOT_DELIVERED]
+    if settings_saved:
+        parts.append(SUBAGENT_SEND_SETTINGS_SAVED)
+    parts.append(detail)
+    return tool_failure("delivery_unavailable", " ".join(parts), retryable=retryable)
 
 
 def _missing_project(subagent_id: str, project_id: str) -> JsonObject:

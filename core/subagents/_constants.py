@@ -39,6 +39,9 @@ SUBAGENT_SEND_STORAGE_UNAVAILABLE = (
 SUBAGENT_SEND_START_REFUSED = (
     "The Run could not start. Tell the user the message was not delivered."
 )
+SUBAGENT_SEND_WITHDRAWN = (
+    "The message was removed from the Queue. Do not resend it unless the user asks."
+)
 SUBAGENT_ACTIVITY_NOTE_TEMPLATE = (
     "Activity log of this Sub-Agent: {path}. Read it only if its progress matters."
 )
