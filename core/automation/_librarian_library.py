@@ -138,31 +138,41 @@ def _candidates(
     return tuple(candidates)
 
 
-def _attended_changes(history: Sequence[SkillRevision]) -> dict[str, str]:
-    """The time of each Skill's newest file change by an attended writer."""
-    changed: dict[str, str] = {}
+def _recent_changes(history: Sequence[SkillRevision], cutoff: datetime) -> set[str]:
+    """Keep every current package with an attended change inside the window."""
+    # Revision order can differ from wall-clock order after a clock correction.
+    # Follow restores without attributing a retired package's edits to a namesake.
+    lineage, live = skill_lineages(history[::-1])
+    recent = set()
     for revision in history:
-        if revision.files and revision.kind != "baseline" and revision.attended:
-            changed.setdefault(revision.package_name, revision.at)
-    return changed
+        folder = revision.package_name
+        if (
+            folder in recent
+            or lineage[revision.id] != live.get(folder)
+            or not revision.files
+            or revision.kind == "baseline"
+            or not revision.attended
+        ):
+            continue
+        try:
+            if parse_timestamp(revision.at) < cutoff:
+                continue
+        except ValueError:
+            pass  # An unreadable timestamp cannot prove inactivity.
+        recent.add(folder)
+    return recent
 
 
-def _inactive(
-    record: SkillRecord, use: SkillUse | None, changed_at: str | None, cutoff: datetime
-) -> bool:
-    """Whether aging archives ``record``: unpinned and idle since ``cutoff``.
-
-    ``changed_at`` is the Skill's newest change by an attended writer.
-    """
+def _inactive(record: SkillRecord, use: SkillUse | None, cutoff: datetime) -> bool:
+    """Check pin, creation and last use after excluding recently edited packages."""
     if record.pinned:
         return False
-    moments = [record.created_at, changed_at, None if use is None else use.last_activated]
     try:
-        last_activity = max(parse_timestamp(moment) for moment in moments if moment)
+        return parse_timestamp(record.created_at) < cutoff and (
+            use is None or parse_timestamp(use.last_activated) < cutoff
+        )
     except ValueError:
-        # A time that cannot be read never ages a Skill.
         return False
-    return last_activity < cutoff
 
 
 def _library_usage(
@@ -314,7 +324,7 @@ def _age_library(
         skills = _library_skills(root, records, agent_id)
         protected = _scheduled_skills(owner, agent_id, skills, receivers, scheduled)
         usage = _library_usage(activations, agent_id, receivers, skills)
-        changed = _attended_changes(history)
+        recent = _recent_changes(history, cutoff)
         visible = owner._runtime.skills_for(None, agent_id)
         before = _candidates(skills, records, usage, visible)
         before_revisions = _latest_revisions(before, history, skills)
@@ -322,7 +332,7 @@ def _age_library(
             name = skill.name
             if name in protected:
                 continue
-            if not _inactive(records[folder], usage.get(name), changed.get(folder), cutoff):
+            if folder in recent or not _inactive(records[folder], usage.get(name), cutoff):
                 continue
             try:
                 result = owner._authoring.delete(

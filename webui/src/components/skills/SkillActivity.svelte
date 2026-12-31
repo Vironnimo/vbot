@@ -138,7 +138,7 @@
 
   function undoGroup(group) {
     if (group.kind === 'librarian')
-      actions.requestRevertPass(group.agent_id, group.started_at);
+      actions.requestRevertPass(group.agent_id, group);
     else actions.requestRevertReflection(group);
   }
 </script>

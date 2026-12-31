@@ -1169,8 +1169,23 @@ describe('RPC wrappers', () => {
     ['librarian.run', (o) => api.runLibrarian('main', o), { agent_id: 'main' }],
     [
       'librarian.undo',
-      (o) => api.undoLibrarianPass('main', '2026-10-29T10:00:00.123456Z', o),
+      (o) =>
+        api.undoLibrarianPass(
+          'main',
+          { startedAt: '2026-10-29T10:00:00.123456Z' },
+          o,
+        ),
       { agent_id: 'main', started_at: '2026-10-29T10:00:00.123456Z' },
+    ],
+    [
+      'librarian.undo',
+      (o) =>
+        api.undoLibrarianPass(
+          'main',
+          { passId: 'lp_one', startedAt: '2026-10-29T10:00:00.123456Z' },
+          o,
+        ),
+      { agent_id: 'main', pass_id: 'lp_one' },
     ],
     [
       'skill.restore',
@@ -1312,7 +1327,7 @@ describe('RPC wrappers', () => {
     ],
     [
       'a Librarian undo without a pass identity',
-      () => api.undoLibrarianPass('main', ''),
+      () => api.undoLibrarianPass('main', {}),
       'librarian.undo',
     ],
     [

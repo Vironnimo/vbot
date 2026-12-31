@@ -201,11 +201,15 @@
           {/if}
         </div>
       {/if}
-      {#each expanded ? passes : passes.slice(0, 3) as pass (pass.agent_id + ':' + pass.started_at)}
+      {#each expanded ? passes : passes.slice(0, 3) as pass, index (pass.agent_id + ':' + (pass.pass_id ?? index))}
         {@const state = activityPasses.find(
           (item) =>
             item.agent_id === pass.agent_id &&
-            item.started_at === pass.started_at,
+            (pass.pass_id
+              ? item.pass_id === pass.pass_id
+              : !item.pass_id &&
+                !pass.ambiguous_start &&
+                item.started_at === pass.started_at),
         )}
         {@const agent = name(pass.agent_id)}
         {@const time = formatSkillTime(pass.finished_at)}
@@ -246,8 +250,7 @@
               variant="tertiary"
               disabled={actions.busy}
               ariaLabel={t('skills.overview.undoPass', { name: agent, time })}
-              onClick={() =>
-                actions.requestRevertPass(pass.agent_id, pass.started_at)}
+              onClick={() => actions.requestRevertPass(pass.agent_id, pass)}
             >
               {t('skills.overview.undo')}
             </Button>

@@ -38,6 +38,7 @@ from core.settings import is_valid_agent_id
 from core.skills import SkillAuthoringError, SkillAuthoringService, SkillRegistry
 from core.skills.authoring import skill_owner_roster
 from core.statistics.skills import SkillActivationUse
+from core.utils.ids import new_id
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
 
 if TYPE_CHECKING:
@@ -102,6 +103,7 @@ class _ActivePass:
 
     started_at: str
     trigger: PassTrigger
+    pass_id: str = field(default_factory=lambda: new_id("lp"))
     # The name of the Agent whose Skills the pass curates, for its Session title and brief.
     agent_name: str = ""
     agent_created_at: str = ""
@@ -128,6 +130,7 @@ class _ActivePass:
         """The pass's record as of ``finished_at``."""
         return LibrarianPass(
             started_at=self.started_at,
+            pass_id=self.pass_id,
             finished_at=finished_at,
             trigger=self.trigger,
             outcome=outcome,
@@ -164,7 +167,9 @@ class _LibrarianHistory:
         """Whether a pass of the Agent runs."""
         return agent_id in self._active
 
-    def recorded_passes(self, agent_id: str) -> tuple[tuple[LibrarianPass, ...], str | None]:
+    def recorded_passes(
+        self, agent_id: str
+    ) -> tuple[tuple[LibrarianPass, ...], tuple[str, str] | None]:
         """Pass identities for Skill activity, including recorded progress. Blocking.
 
         Activity joins these records to its own snapshot of Skill revisions.
@@ -176,7 +181,7 @@ class _LibrarianHistory:
             records = self._read_state(agent_id).settled().passes
         except LibrarianStateError:
             records = ()
-        return records, active.started_at if active is not None else None
+        return records, (active.started_at, active.pass_id) if active is not None else None
 
     def _blocked(
         self, agent_id: str, agent: Any
@@ -257,6 +262,8 @@ class _LibrarianHistory:
             last_pass=None if last_pass is None else LibrarianPass.from_dict(last_pass),
             consolidation_fingerprint=data.get("consolidation_fingerprint"),
             first_seen_at=data.get("first_seen_at"),
+            expired_start_through=data.get("expired_start_through"),
+            untracked_starts=data.get("untracked_starts", False),
             running_pass=None if running_pass is None else LibrarianPass.from_dict(running_pass),
             earlier_passes=tuple(
                 LibrarianPass.from_dict(record) for record in data.get("earlier_passes", ())
@@ -378,6 +385,8 @@ class _LibrarianHistory:
         reported = []
         for (_, record), recovered in zip(passes, counts, strict=True):
             item = record.to_dict()
+            if record.ambiguous_start:
+                item["ambiguous_start"] = True
             if recovered is None:
                 item.update(history_incomplete=True, counts_source="saved_pass")
             else:

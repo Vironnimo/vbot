@@ -11,7 +11,7 @@ runs or the Agent or the Librarian has an active or queued Run, and with
 ``invalid_request`` when no pass can run for the Agent (the Librarian is
 unavailable, the Agent's ``librarian_enabled`` is off, it has no Skills of its
 own, or it is the Librarian).
-``librarian.undo`` takes the Agent and a retained pass's exact ``started_at``;
+``librarian.undo`` takes the Agent and a retained pass's id or unambiguous start time;
 it undoes aging and consolidation across Skill owners together and returns
 current status. It never accepts revision ids from the caller.
 """
@@ -90,10 +90,13 @@ async def _librarian_run(state: Any, params: JsonObject) -> JsonObject:
 async def _librarian_undo(state: Any, params: JsonObject) -> JsonObject:
     _reject_unsupported(params, rpc_request_fields("librarian.undo"), "librarian.undo")
     agent_id = _required_string(params, "agent_id")
-    started_at = _required_string(params, "started_at")
+    if ("pass_id" in params) == ("started_at" in params):
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "Specify exactly one of pass_id or started_at.")
+    started_at = _required_string(params, "started_at") if "started_at" in params else None
+    pass_id = _required_string(params, "pass_id") if "pass_id" in params else None
     actor = "extension" if is_extension_service_call() else "rpc"
     try:
-        return await _librarian(state).undo(agent_id, started_at, actor=actor)
+        return await _librarian(state).undo(agent_id, started_at, pass_id=pass_id, actor=actor)
     except LearningRunActiveError as exc:
         raise RpcError(RPC_ERROR_ACTIVE_RUN, str(exc), data={"run_id": exc.run_id}) from exc
     except LearningUndoConflictError as exc:

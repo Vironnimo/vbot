@@ -326,13 +326,20 @@ export function createSkillActions(context) {
     };
   }
 
-  function requestRevertPass(agentId, startedAt) {
-    if (busy || !agentId || !startedAt) return;
+  function requestRevertPass(agentId, pass) {
+    if (
+      busy ||
+      !agentId ||
+      !pass?.started_at ||
+      (pass.ambiguous_start && !pass.pass_id)
+    )
+      return;
     revertTarget = {
       group: 'librarian',
       name: agentDisplayName(agentId, context.agents),
       agentId,
-      startedAt,
+      startedAt: pass.started_at,
+      passId: pass.pass_id,
     };
   }
 
@@ -373,7 +380,7 @@ export function createSkillActions(context) {
         () =>
           reflection
             ? undoLearningSkills(target.agentId, target.runId, target.expected)
-            : undoLibrarianPass(target.agentId, target.startedAt),
+            : undoLibrarianPass(target.agentId, target),
         () => t('skills.revert.error'),
         () =>
           reflection

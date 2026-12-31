@@ -750,10 +750,12 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         params(
             {
                 "agent_id": _AGENT,
-                "started_at": nonempty("Exact started_at value of a retained pass."),
+                "pass_id": nonempty("Exact pass_id of a retained Librarian pass."),
+                "started_at": nonempty("Exact, unambiguous started_at of a retained pass."),
             },
-            ("agent_id", "started_at"),
-        ),
+            ("agent_id",),
+        )
+        | {"oneOf": [{"required": ["pass_id"]}, {"required": ["started_at"]}]},
         ("skills",),
         "Undo a retained Librarian pass across its Skill owners.",
     ),

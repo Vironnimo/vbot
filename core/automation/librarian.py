@@ -353,8 +353,17 @@ class LibrarianService(_LibrarianHistory):
         except LibrarianStateError as error:
             raise LibrarianStateError(f"{outcome} {error}") from error
 
-    async def undo(self, agent_id: str, started_at: str, *, actor: str = "rpc") -> dict[str, Any]:
+    async def undo(
+        self,
+        agent_id: str,
+        started_at: str | None = None,
+        *,
+        pass_id: str | None = None,
+        actor: str = "rpc",
+    ) -> dict[str, Any]:
         """Undo one retained pass, including aging and every shared Skill owner."""
+        if (pass_id is None) == (started_at is None):
+            raise LibrarianUnavailableError("Specify either a pass id or its exact start time.")
         if self._closed:
             raise LibrarianBusyError("The Librarian is shutting down.")
         agent = await self._identity_agent(agent_id)
@@ -367,6 +376,7 @@ class LibrarianService(_LibrarianHistory):
                     self._undo_pass,
                     agent_id,
                     started_at,
+                    pass_id,
                     agent.created_at,
                     Path(agent.workspace),
                     actor,
@@ -388,7 +398,9 @@ class LibrarianService(_LibrarianHistory):
         task.add_done_callback(self._undo_tasks.discard)
         return await settle_before_cancelling(task)
 
-    def _pass_to_undo(self, agent_id: str, started_at: str, agent_created_at: str) -> LibrarianPass:
+    def _pass_to_undo(
+        self, agent_id: str, started_at: str | None, pass_id: str | None, agent_created_at: str
+    ) -> LibrarianPass:
         """Resolve the exact pass while the caller holds the Agent lifecycle guard."""
         self._require_original_agent(agent_id, agent_created_at)
         if agent_id in self._active:
@@ -397,7 +409,11 @@ class LibrarianService(_LibrarianHistory):
             (
                 item
                 for item in self._read_state(agent_id).settled().passes
-                if item.started_at == started_at
+                if (
+                    item.pass_id == pass_id
+                    if pass_id is not None
+                    else item.started_at == started_at
+                )
             ),
             None,
         )
@@ -405,19 +421,34 @@ class LibrarianService(_LibrarianHistory):
             raise LibrarianUnavailableError(
                 "The Librarian pass is no longer in its history. Refresh the pass list."
             )
+        if pass_id is None and record.ambiguous_start:
+            action = (
+                "Refresh the pass list and select the pass by pass_id."
+                if record.pass_id
+                else "Review its individual Skill revisions instead."
+            )
+            raise LibrarianUnavailableError(
+                f"The start time does not identify one pass safely. {action}"
+            )
         return record
 
     def _undo_pass(
-        self, agent_id: str, started_at: str, agent_created_at: str, workspace: Path, actor: str
+        self,
+        agent_id: str,
+        started_at: str | None,
+        pass_id: str | None,
+        agent_created_at: str,
+        workspace: Path,
+        actor: str,
     ) -> set[str]:
         with self._runtime.agents.lifecycle_guard():
-            record = self._pass_to_undo(agent_id, started_at, agent_created_at)
+            record = self._pass_to_undo(agent_id, started_at, pass_id, agent_created_at)
         owners: set[str] = set()
 
         def validate() -> None:
             # Learning owns the lock order: undo lock, Agent guard, Project guard,
             # authoring lock. Recheck the snapshot there, never invert that order.
-            if self._pass_to_undo(agent_id, started_at, agent_created_at) != record:
+            if self._pass_to_undo(agent_id, started_at, pass_id, agent_created_at) != record:
                 raise LibrarianUnavailableError(
                     "The Librarian pass changed. Refresh the pass list before undoing it."
                 )
@@ -433,7 +464,7 @@ class LibrarianService(_LibrarianHistory):
 
         result = self._learning.undo(
             agent_id,
-            record.run_id or f"librarian-pass:{agent_id}:{record.started_at}",
+            record.run_id or f"librarian-pass:{agent_id}:{record.pass_id or record.started_at}",
             workspace=workspace,
             actor=actor,
             skill_revisions={agent_id: record.archived_revisions},
