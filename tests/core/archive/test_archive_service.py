@@ -54,6 +54,7 @@ from tests.core.archive.archive_test_support import (
     legacy_agent_entry,
 )
 from tests.core.archive.archive_test_support import world as world
+from tests.core.projects.resolver_test_support import _write_agent
 from tests.core.sessions.history_fixtures import settle_run
 
 
@@ -814,13 +815,15 @@ async def test_scope_archive_carries_moved_reviews_with_their_original_owners(
     world: ArchiveWorld, tmp_path: Path, scope_kind: str, review_project: str | None
 ) -> None:
     sessions = world.sessions
+    reviewer = None
     if review_project is None:
         agent = agent_with_session(world, "original")
         source = SessionAddress(None, "original", agent.current_session_id)
         sessions.create("original", session_id="landing")
     else:
-        world.projects.create(review_project, "Original", _repo(tmp_path, "original"))
-        world.team.members.add((review_project, "reviewer"))
+        repo = _repo(tmp_path, "original")
+        reviewer = _write_agent(repo, "reviewer.md")
+        world.projects.create(review_project, "Original", repo)
         source = sessions.create("reviewer", project_id=review_project).address
     sessions.get(source).append(ChatMessage.user("retained history"))
     review = (
@@ -878,10 +881,13 @@ async def test_scope_archive_carries_moved_reviews_with_their_original_owners(
         await world.service.restore(archived.entry_id, target_id="restored")
     await world.service.restore(original_archive.entry_id)
     if review_project is not None:
-        world.team.members.remove((review_project, "reviewer"))
+        assert reviewer is not None
+        reviewer.unlink()
         check = await world.service.restore_check(archived.entry_id, target_id="restored")
         assert [problem.code for problem in check.blockers] == ["scope_missing"]
-        world.team.members.add((review_project, "reviewer"))
+        world.services.agent_resolver.invalidate_team_cache(review_project)
+        # History can return to a Team member without a usable Model.
+        _write_agent(repo, "reviewer.md")
     async with world.runs.session_admission_guard(review):
         with pytest.raises(RunAdmissionBlockedError):
             await world.service.restore(archived.entry_id, target_id="restored")
@@ -1028,6 +1034,18 @@ async def _archived_agent_scope(world: ArchiveWorld, tmp_path: Path) -> tuple[st
     return entry_id, None
 
 
+async def _unreadable_project_scope(world: ArchiveWorld, tmp_path: Path) -> tuple[str, str | None]:
+    entry = await _project_agent_outside_the_team(world, tmp_path)
+    (world.data_dir / "projects" / "vbot" / "project.json").write_bytes(b"{")
+    return entry
+
+
+async def _unavailable_team_scope(world: ArchiveWorld, tmp_path: Path) -> tuple[str, str | None]:
+    entry = await _project_agent_outside_the_team(world, tmp_path)
+    (tmp_path / "repo").rmdir()
+    return entry
+
+
 async def _project_agent_outside_the_team(
     world: ArchiveWorld, tmp_path: Path
 ) -> tuple[str, str | None]:
@@ -1047,6 +1065,8 @@ async def _project_agent_outside_the_team(
         pytest.param(_claimed_project_repo, "project_cwd_claimed", id="claimed-repo"),
         pytest.param(_invalid_default_project, "root_project_unavailable", id="invalid-default"),
         pytest.param(_archived_agent_scope, "scope_missing", id="agent-archived"),
+        pytest.param(_unreadable_project_scope, "scope_unavailable", id="unreadable-project"),
+        pytest.param(_unavailable_team_scope, "scope_unavailable", id="unavailable-team"),
         pytest.param(_project_agent_outside_the_team, "scope_missing", id="not-in-team"),
     ],
 )

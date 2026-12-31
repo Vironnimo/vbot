@@ -176,6 +176,24 @@ describe('archive view rules', () => {
       restoreProblemText({ code: 'scope_missing', project_id: 'vbot' }),
     ).toBe(t('archive.problem.projectMissing', { project: 'vbot' }));
     expect(
+      restoreProblemText({
+        code: 'session_address_taken',
+        addresses: [{ session_id: 'dock' }, { session_id: 'review' }],
+      }),
+    ).toBe(t('archive.problem.sessionTaken', { ids: 'dock, review' }));
+    expect(
+      restoreProblemText({
+        code: 'scope_unavailable',
+        project_id: 'vbot',
+        agent_id: 'builder',
+      }),
+    ).toBe(
+      t('archive.problem.scopeUnavailable', {
+        project: 'vbot',
+        agent: 'builder',
+      }),
+    );
+    expect(
       restoreProblemText(
         { code: 'workspace_path_taken', path: '/w/coder' },
         { warning: true },

@@ -25,7 +25,13 @@ from core.archive.errors import (
     ArchiveNotRestorableError,
     ArchiveRestoreConflictError,
 )
-from core.projects import Project
+from core.projects import (
+    AgentResolutionError,
+    Project,
+    ProjectError,
+    ResolutionAgentNotFoundError,
+    ResolutionProjectNotFoundError,
+)
 from core.sessions import (
     ARCHIVE_KIND_AGENT,
     ARCHIVE_KIND_PROJECT,
@@ -599,20 +605,27 @@ def _check_member_scopes(
         scopes.add((entry.project_id, entry.agent_id))
     for project_id, agent_id in sorted(scopes):
         if project_id:
-            if not services.projects.exists(project_id):
+            try:
+                services.agent_resolver.resolve_agent(project_id, agent_id, require_model=False)
+            except ResolutionProjectNotFoundError:
                 findings.block(
                     "scope_missing",
                     f"Project {project_id} does not exist; restore it first",
                     project_id=project_id,
                     entry_id=ledger.newest_entry_id(ARCHIVE_KIND_PROJECT, project_id),
                 )
-                continue
-            try:
-                services.agent_resolver.resolve_agent(project_id, agent_id)
-            except Exception:
+            except ResolutionAgentNotFoundError:
                 findings.block(
                     "scope_missing",
                     f"Agent {agent_id} is not in the Team of Project {project_id}",
+                    project_id=project_id,
+                    agent_id=agent_id,
+                )
+            except AgentResolutionError, ProjectError, OSError:
+                findings.block(
+                    "scope_unavailable",
+                    f"Could not verify Agent {agent_id} in the Team of Project {project_id}. "
+                    "Check the Project and retry.",
                     project_id=project_id,
                     agent_id=agent_id,
                 )

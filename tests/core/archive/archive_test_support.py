@@ -1,7 +1,7 @@
 """An archive service over real Session, Agent and Project stores, for archive tests.
 
-Only the surroundings the archive composes but does not own are doubles: the
-Project Team resolution, Terminals, commands, Recall and the usage import.
+Only the surroundings the archive composes but does not own are doubles:
+Model availability, Terminals, commands, Recall and the usage import.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from core.agents import AGENT_FORMAT_VERSION, Agent, AgentStore
 from core.archive import ArchiveService, ArchiveServices
 from core.automation import AutomationReferences
 from core.database import SnapshotBarrier
-from core.projects import ProjectStore
+from core.projects import AgentResolver, ProjectStore
 from core.runs import ChatRunManager
 from core.secrets.agent_secrets import AgentSecrets
 from core.sessions import (
@@ -38,19 +38,8 @@ from core.sessions import (
 from core.subagents.links import ancestors
 from core.tools.scratch_areas import ScratchAreas
 from core.utils.timestamps import utc_now_timestamp
+from tests.core.projects.resolver_test_support import _checker
 from tests.core.secrets.secrets_test_support import open_store
-
-
-class _Team:
-    """Project Team resolution: only the listed ``(project_id, agent_id)`` pairs exist."""
-
-    def __init__(self) -> None:
-        self.members: set[tuple[str, str]] = set()
-
-    def resolve_agent(self, project_id: str | None, agent_id: str) -> Any:
-        if (project_id or "", agent_id) not in self.members:
-            raise LookupError(f"{agent_id} is not in the Team of {project_id}")
-        return SimpleNamespace(id=agent_id)
 
 
 class _Terminals:
@@ -93,7 +82,6 @@ class ArchiveWorld:
     agents: AgentStore
     projects: ProjectStore
     runs: ChatRunManager
-    team: _Team
     scratch_areas: ScratchAreas
     secrets: AgentSecrets
     commands: _Commands = field(default_factory=_Commands)
@@ -206,7 +194,6 @@ def world(tmp_path: Path, current_session_store_template: Path) -> Iterator[Arch
         agents=agents,
         projects=projects,
         runs=ChatRunManager(persistence=sessions),
-        team=_Team(),
         scratch_areas=ScratchAreas(
             data_dir,
             identity=scratch_identity,
@@ -234,7 +221,9 @@ def world(tmp_path: Path, current_session_store_template: Path) -> Iterator[Arch
         sessions=sessions,
         agents=agents,
         projects=projects,
-        agent_resolver=cast(Any, world.team),
+        agent_resolver=AgentResolver(
+            agents, projects, _checker(catalog=set(), providers={}, usable=set()), dict
+        ),
         runs=world.runs,
         automation=AutomationReferences(cron=cast(Any, nothing)),
         terminals=cast(Any, _Terminals()),
