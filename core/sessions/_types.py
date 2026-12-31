@@ -558,6 +558,8 @@ class SessionMessagePage:
     record_sequences: tuple[int, ...] = ()
     record_run_ids: tuple[str | None, ...] = ()
     fork_point: int = 0  # Earlier sequences are inherited, even after materialization.
+    # Internal fold inputs only for children outside a requested Timeline window.
+    timeline_structure: tuple[JsonObject, ...] = ()
 
     @property
     def editable_message_ids(self) -> frozenset[str]:
@@ -582,17 +584,17 @@ class SessionBackgroundRecord:
 class SessionChatHistorySnapshot:
     """One History page and whole-Session facts from a single read.
 
-    ``background_records`` hold the requested background candidates in
-    sequence order; an incremental snapshot holds only those appended in its
-    page range. ``unchanged`` marks an ``after`` read already at the Session's
+    ``command_statuses`` holds the Session's own recorded terminal command
+    outcomes, limited to the appended range on an incremental snapshot.
+    ``unchanged`` marks an ``after`` read already at the Session's
     end when the caller asked to skip it: the page is empty, and usage, context
-    and background candidates were not read.
+    and command statuses were not read.
     """
 
     page: SessionMessagePage
     session_usage: JsonObject
     context_messages: tuple[ChatMessage, ...]
-    background_records: tuple[SessionBackgroundRecord, ...]
+    command_statuses: dict[str, str]
     generation_id: str = ""
     after_cursor: str = ""
     incremental: bool = False

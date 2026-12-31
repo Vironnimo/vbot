@@ -237,6 +237,11 @@ def history_records(
         if page.record_run_ids:
             record["history_run_id"] = page.record_run_ids[index]
         records.append(record)
+    if page.timeline_structure:
+        if not defer_files:
+            raise ValueError("A windowed History read requires a windowed projection")
+        records.extend(page.timeline_structure)
+        records.sort(key=lambda record: record["history_sequence"])
     return records
 
 

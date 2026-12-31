@@ -1194,7 +1194,7 @@ async def test_extension_page_history_windows_runs_and_pages_their_earlier_steps
     class Session:
         generation_id = "generation"
 
-        async def load_run_page_async(self, run_id: str) -> SessionMessagePage:
+        async def load_run_page_async(self, run_id: str, **_window: Any) -> SessionMessagePage:
             assert run_id == "run-a"
             return history_page
 

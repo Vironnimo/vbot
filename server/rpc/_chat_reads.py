@@ -38,12 +38,7 @@ from core.sessions import (
     WorkingProjectChoice,
 )
 from core.skills import SkillRegistry
-from core.subagents.links import descendants, direct_subagent_ids
-from core.tools.shell import (
-    COMMAND_STATUS_NOTE_MARKER,
-    COMMAND_STATUS_TOOL_NAMES,
-    background_command_statuses,
-)
+from core.subagents.links import descendant_paths, direct_subagent_ids
 from core.utils.logging import get_logger
 from core.utils.ssh_authority import ssh_work_scope
 from core.utils.workers import BoundedWorkerPool, OwnerWorkerPools
@@ -174,7 +169,6 @@ async def _mention_root(
 @dataclass(frozen=True)
 class _ChatHistoryProjection:
     messages: list[JsonObject]
-    background_command_statuses: JsonObject
     context_usage: JsonObject | None
     timeline: JsonObject | None = None
 
@@ -194,9 +188,7 @@ class _ChatHistoryRead:
     compaction_policy: JsonObject | None
     reflection_runs: list[JsonObject] | None
     context_window: int | None = None
-    # The Sessions of the Session's Sub-Agents at every depth, each with the id
-    # of the Session's own Sub-Agent above it; read for every page but a
-    # ``before`` one.
+    # The descendant branches with live commands, by direct Sub-Agent id.
     subagent_sessions: dict[SessionAddress, str] | None = None
     agent_name: str | None = None
     session_model: str | None = None
@@ -262,7 +254,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
     """Read one History page of a Session.
 
     Without ``before`` or ``after`` the response is the newest page with the
-    Session's whole-Session facts, reflection Runs and Compaction Policy.
+    Session's whole-Session facts, optional reflection Runs and Compaction Policy.
     Without ``session_id`` an Identity Agent's current Session is read; an
     Identity Agent without one (a new conversation, no Session yet) returns an
     empty page with ``session_id: null``. An
@@ -293,6 +285,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
         raise RpcError(RPC_ERROR_INVALID_REQUEST, "include_summary_state=false requires before")
     after = _optional_string(params, "after")
     refresh_policy = _optional_bool(params, "refresh_compaction_policy", default=False)
+    include_reflections = _optional_bool(params, "include_reflections", default=True)
     child_limit = params.get("child_limit") if timeline else None
     if child_limit is not None and (
         not isinstance(child_limit, int)
@@ -330,13 +323,26 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
             # Capture running reviews before the durable read. If one finishes
             # during that read, its persisted terminal status wins.
             active_reviews = (
-                _active_reflection_runs(state) if before is None and after is None else None
+                _active_reflection_runs(state)
+                if before is None and after is None and include_reflections
+                else None
             )
-            # The Sub-Agent tree walk costs milliseconds for a large tree; skip it
-            # when no other Session has a background command it could find.
-            subagent_walk = (
-                before is None
-                and state.runtime.command_manager.has_unfinished_background(besides=address)
+            # Only the Event Loop reads CommandManager. Resolve just the
+            # owning branches on the Sessions worker, even for a huge tree.
+            command_owners = (
+                state.runtime.command_manager.unfinished_background_owners() - {address}
+                if before is None
+                else set()
+            )
+            # Only a windowed response can substitute a live Run for its
+            # durable body. Legacy responses also publish the raw Messages.
+            live_run_id = (
+                active_run_object.id
+                if child_limit
+                and before is None
+                and active_run_object is not None
+                and active_run_object.timeline is not None
+                else None
             )
             read: _ChatHistoryRead = await state.runtime.chat_sessions.run_async(
                 _read_chat_history,
@@ -346,8 +352,10 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
                 before=before,
                 after=after,
                 active_reviews=active_reviews,
-                subagent_walk=subagent_walk,
+                command_owners=command_owners,
                 complete_runs=timeline,
+                child_limit=child_limit,
+                live_run_id=live_run_id,
                 refresh_policy=refresh_policy,
                 include_inherited=include_inherited,
                 include_summary_state=include_summary_state,
@@ -355,7 +363,9 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
             latest_run = chat_runs.active_run(
                 agent_id=agent_id, session_id=session_id, project_id=project_id
             )
-            if latest_run is active_run_object:
+            if latest_run is active_run_object and (
+                live_run_id is None or (latest_run is not None and latest_run.timeline is not None)
+            ):
                 break
         # Freeze the live projection at the same boundary as durable history.
         # A completion during projection must not turn an earlier page into idle history.
@@ -456,7 +466,7 @@ async def _chat_history(state: Any, params: JsonObject, *, timeline: bool = Fals
         statuses, processes = _current_command_statuses(
             state,
             address,
-            {} if projection is None else projection.background_command_statuses,
+            history.command_statuses,
         )
         response["background_command_statuses"] = statuses
         response["background_commands_still_running"] = list(processes)
@@ -550,16 +560,15 @@ def _read_chat_history(
     before: str | None,
     after: str | None,
     active_reviews: list[Run] | None,
-    subagent_walk: bool,
+    command_owners: set[SessionAddress],
     complete_runs: bool = False,
+    child_limit: int | None = None,
+    live_run_id: str | None = None,
     refresh_policy: bool = False,
     include_inherited: bool = True,
     include_summary_state: bool = True,
 ) -> _ChatHistoryRead:
-    """Read one History page and the Session facts it carries in one Session-pool hop.
-
-    *subagent_walk* reads the Sessions of the Session's Sub-Agents too.
-    """
+    """Read one History page and the Session facts it carries in one Session-pool hop."""
     session = state.runtime.chat_sessions.get(address)
     history = session.read_chat_history_snapshot(
         limit=limit,
@@ -568,13 +577,19 @@ def _read_chat_history(
         excluded_roles=("note", "history_edit"),
         complete_run_segment=True,
         complete_runs=complete_runs,
+        child_limit=child_limit,
+        live_run_id=live_run_id,
         include_inherited=include_inherited,
         include_summary_state=include_summary_state,
-        background_tool_names=COMMAND_STATUS_TOOL_NAMES if before is None else (),
-        background_note_marker=COMMAND_STATUS_NOTE_MARKER if before is None else None,
+        include_command_statuses=before is None,
         skip_unchanged=True,
     )
-    subagent_sessions = _subagent_sessions(state, address) if subagent_walk else None
+    subagent_sessions = None
+    if command_owners:
+        links = descendant_paths(
+            state.runtime.chat_sessions, address, history.generation_id, command_owners
+        )
+        subagent_sessions = direct_subagent_ids(links)
     binding = state.runtime.chat_sessions.temporary_binding(address) if before is None else None
     if history.unchanged and not refresh_policy:
         return _ChatHistoryRead(
@@ -625,15 +640,6 @@ async def _with_session_agent(
         )
 
     return await workers.run(project)
-
-
-def _subagent_sessions(state: Any, address: SessionAddress) -> dict[SessionAddress, str]:
-    """The Sessions of *address*'s Sub-Agents at every depth, each with the id of
-    *address*'s own Sub-Agent above it. Blocking: reads the Sub-Agent links.
-
-    Stop all reaches every descendant even when a Sub-Agent replies to the user.
-    """
-    return direct_subagent_ids(descendants(state.runtime.chat_sessions, address))
 
 
 async def _session_agent(state: Any, address: SessionAddress) -> Any | None:
@@ -752,13 +758,16 @@ async def _chat_reflections(state: Any, params: JsonObject) -> JsonObject:
     # that read, its persisted terminal status wins over the active snapshot.
     active_reviews = _active_reflection_runs(state)
 
-    def read() -> list[JsonObject]:
+    def read() -> tuple[str | None, list[JsonObject]]:
         session = state.runtime.chat_sessions.get(address)
-        return _read_reflection_runs(state, session, active_reviews)
+        return session.generation_id, _read_reflection_runs(state, session, active_reviews)
 
     try:
-        rows = await state.runtime.chat_sessions.run_async(read)
-        return {"reflection_runs": await _with_learning_outcomes(state, address, rows)}
+        generation, rows = await state.runtime.chat_sessions.run_async(read)
+        return {
+            "history_generation": generation,
+            "reflection_runs": await _with_learning_outcomes(state, address, rows),
+        }
     except Exception as exc:
         raise _map_expected_error(exc) from exc
 
@@ -770,17 +779,13 @@ def _current_command_statuses(
 
     Every background command of the Session that the command manager knows
     reports its current status, also one whose hand-off result is not saved
-    yet (its Tool batch still runs). A recorded ``running`` that is not one of
-    them has no status: the command ended without a delivered result (vBot
-    restarted), or it belongs to another Session. Inherited records are
-    excluded before folding. The list names the Session's
-    commands whose shell exited while processes they started still run, with
-    their current process descriptions.
+    yet (its Tool batch still runs). History includes only the Session's own
+    terminal outcomes, so a restart cannot resurrect a recorded running command.
+    The list names the Session's commands whose shell exited while processes they
+    started still run, with their current process descriptions.
     """
     live = state.runtime.command_manager.commands([address])
-    current: JsonObject = {
-        command_id: status for command_id, status in statuses.items() if status != "running"
-    }
+    current = statuses.copy()
     for report in live:
         current[report.command_id] = report.status
     return current, {
@@ -850,7 +855,6 @@ def _project_chat_history(
     return _ChatHistoryProjection(
         timeline=semantic,
         messages=semantic["messages"] if semantic is not None else messages,
-        background_command_statuses=background_command_statuses(history.background_records),
         context_usage=None
         if history.unchanged
         else latest_session_context_usage(list(history.context_messages)),

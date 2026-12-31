@@ -159,7 +159,9 @@ def history(
             run.append_many([question, assistant])
             run.assistant_message_id = assistant.id
             run.append(ChatMessage.tool(tool_call_id="call", name="read", content=_TOOL_TEXT))
-            answer = ChatMessage.assistant(model="test", content="needle answer")
+            answer = ChatMessage.assistant(
+                model="test", content="needle answer", usage={"input_tokens": 50}
+            )
             run.append(answer)
             complete_run(
                 run,
@@ -338,8 +340,7 @@ def _session_reads(address: SessionAddress, anchor: str) -> dict[str, Callable[[
             expected_generation_id=None,
             excluded_roles=("note", "history_edit"),
             complete_run_segment=complete,
-            background_tool_names=("read",),
-            background_note_marker="needle",
+            include_command_statuses=True,
         )()
 
     return {
@@ -395,11 +396,11 @@ def test_fork_reads_see_the_inherited_view(history) -> None:
     assert run is not None and run.assistant is not None and run.assistant.id == anchor
 
 
-def test_history_context_and_output_measurements_seek_by_role(history) -> None:
+def test_history_context_and_output_measurements_seek_by_role_and_metric(history) -> None:
     address, _anchor, connection = history
-    _, ranges = _store_history.current_view(connection, address)
+    state, ranges = _store_history.current_view(connection, address)
     recorder, statements = _recording(connection)
-    _store_context.context_batch(recorder, ranges)
+    context = _store_context.context_batch(recorder, ranges)
 
     anchor_statements = [(sql, params) for sql, params in statements if "SELECT e.seq FROM" in sql]
     assert any("e.role = 'assistant'" in sql for sql, _ in anchor_statements)
@@ -407,8 +408,20 @@ def test_history_context_and_output_measurements_seek_by_role(history) -> None:
     recorder, measurement_statements = _recording(connection)
     _store_timeline._latest_output_measurements(recorder, ranges)
     _assert_indexed(connection, measurement_statements)
-    for sql, params in [*anchor_statements, *measurement_statements]:
+    for sql, params in anchor_statements:
         assert any("entries_by_role" in detail for detail in _plan(connection, sql, params))
+    # A missing measurement must not visit every Assistant step.
+    for sql, params in measurement_statements:
+        assert any(
+            "assistant_by_" in detail and "session_key=?" in detail and "seq>?" in detail
+            for detail in _plan(connection, sql, params)
+        )
+    # Both own spend and the intact inherited Run are point lookups.
+    recorder, totals = _recording(connection)
+    _store_history.session_usage(recorder, state)
+    _store_history.latest_run_usage(recorder, ranges, context)
+    assert len(totals) == 2
+    assert all("USING INTEGER PRIMARY KEY" in detail for detail in _plans(connection, totals))
 
 
 def test_tool_result_probe_reads_one_call_by_its_public_id(history) -> None:
@@ -587,15 +600,14 @@ def test_unchanged_history_cursor_reads_only_the_session_row(history) -> None:
     recorder, statements = _recording(connection)
     unchanged = snapshot(
         recorder,
-        background_tool_names=("read",),
-        background_note_marker="needle",
+        include_command_statuses=True,
         after=(full.generation_id, int(state["next_seq"])),
         skip_unchanged=True,
     )
     assert unchanged.unchanged and unchanged.incremental
     assert unchanged.page.messages == ()
     assert unchanged.after_cursor == full.after_cursor
-    assert unchanged.background_records == ()
+    assert unchanged.command_statuses == {}
     assert not [sql for sql, _params in statements if "entries" in sql]
 
 

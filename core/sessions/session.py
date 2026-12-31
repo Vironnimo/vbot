@@ -550,16 +550,17 @@ class ChatSession:
         excluded_roles: Sequence[str] = (),
         complete_run_segment: bool = False,
         complete_runs: bool = False,
-        background_tool_names: Sequence[str] = (),
-        background_note_marker: str | None = None,
+        child_limit: int | None = None,
+        live_run_id: str | None = None,
+        include_command_statuses: bool = False,
         skip_unchanged: bool = False,
         include_inherited: bool = True,
         include_summary_state: bool = True,
     ) -> SessionChatHistorySnapshot:
         """Read one History page with whole-Session facts from one snapshot.
 
-        Background candidates are the Tool Results of ``background_tool_names``
-        and the Notes containing ``background_note_marker``. With
+        With ``include_command_statuses``, read only this Session's own command
+        outcomes, limited to the appended range for an incremental page. With
         ``skip_unchanged``, an ``after`` cursor at the Session's end returns an
         empty ``unchanged`` snapshot without reading those facts. Setting
         ``include_inherited=False`` pages only the history since the fork point;
@@ -584,8 +585,9 @@ class ChatSession:
             excluded_roles=excluded_roles,
             complete_run_segment=complete_run_segment,
             complete_runs=complete_runs,
-            background_tool_names=background_tool_names,
-            background_note_marker=background_note_marker,
+            child_limit=child_limit,
+            live_run_id=live_run_id,
+            include_command_statuses=include_command_statuses,
             after=after_cursor,
             skip_unchanged=skip_unchanged,
             include_inherited=include_inherited,
@@ -637,7 +639,7 @@ class ChatSession:
         )
 
     def reflection_runs(self) -> list[JsonObject]:
-        return self._store.reflection_runs(self.address)
+        return self._store.reflection_runs(self.address, self.generation_id)
 
     async def load_run_messages_async(self, run_id: str) -> list[ChatMessage]:
         """Load one Run's messages from this Session generation."""
@@ -648,13 +650,17 @@ class ChatSession:
             expected_generation_id=self.generation_id,
         )
 
-    async def load_run_page_async(self, run_id: str) -> SessionMessagePage:
+    async def load_run_page_async(
+        self, run_id: str, *, child_limit: int | None = None, before_child: str | None = None
+    ) -> SessionMessagePage:
         """Load a Run with the same positions and editable occurrences as a History page."""
         return await self._store.run_async(
             self._store.run_page,
             self.address,
             run_id,
             expected_generation_id=self.generation_id,
+            child_limit=child_limit,
+            before_child=before_child,
         )
 
     async def load_run_tool_call_async(self, run_id: str, tool_id: str) -> JsonObject | None:

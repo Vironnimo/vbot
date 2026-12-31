@@ -170,7 +170,7 @@ async def test_windowed_run_stream_and_child_pages_preserve_positions_and_genera
     class Session:
         generation_id = "generation"
 
-        async def load_run_page_async(self, run_id: str) -> SessionMessagePage:
+        async def load_run_page_async(self, run_id: str, **_window: Any) -> SessionMessagePage:
             return SessionMessagePage(
                 messages=tuple(messages),
                 has_more=False,
@@ -372,7 +372,7 @@ async def test_timeline_reports_settled_run_after_terminal_projection_failure(
     active = run()
 
     class EmptySession:
-        async def load_run_page_async(self, run_id: str) -> SessionMessagePage:
+        async def load_run_page_async(self, run_id: str, **_window: Any) -> SessionMessagePage:
             return SessionMessagePage(messages=(), has_more=False)
 
     async def get_session(address: SessionAddress) -> EmptySession:
@@ -739,7 +739,7 @@ async def test_live_and_reconnected_artifacts_use_same_public_content(tmp_path: 
     )
 
     class Session:
-        async def load_run_page_async(self, run_id: str) -> SessionMessagePage:
+        async def load_run_page_async(self, run_id: str, **_window: Any) -> SessionMessagePage:
             return SessionMessagePage(
                 messages=(message, summary),
                 has_more=False,

@@ -723,16 +723,13 @@ class CommandManager:
             if record.owner == owner and record.awaits_wake
         ]
 
-    def has_unfinished_background(self, *, besides: CommandOwner | None = None) -> bool:
-        """Whether a background command of a Session other than *besides* is still unfinished.
-
-        Running, or ended with processes still running. An in-memory scan, cheap
-        enough to decide whether a lookup of the Sessions that own them is worth it.
-        """
-        return any(
-            record.background and not record.finished and record.owner != besides
+    def unfinished_background_owners(self) -> set[CommandOwner]:
+        """Sessions with a running background shell or processes it left running."""
+        return {
+            record.owner
             for record in self._records.values()
-        )
+            if record.background and not record.finished
+        }
 
     async def close_execution_group(self, extension: str, group_id: str, epoch: str) -> None:
         """Stop the commands of an Extension execution group (reason ``scope``).

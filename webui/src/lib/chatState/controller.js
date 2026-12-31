@@ -248,7 +248,7 @@ export function createChatController({
       runStream.closeSubscriptionFor(oldKey);
       history.retireReads(chatState.sessions[newKey]);
       queue.renameSession(oldKey, newKey);
-      reflections.renameSession(oldKey, newKey);
+      reflections.renameSession(chatState.sessions[newKey]);
     }
   }
 
@@ -779,7 +779,8 @@ export function createChatController({
 
   function recoverDisplayedSession(session, refreshHistory) {
     if (refreshHistory) {
-      // History reads the Queue too. Only a full page includes Reflections.
+      // History reads the Queue too. A full page triggers its own
+      // Reflection refresh once it has applied.
       const readsInFull = !session.historyAfter;
       void loadHistoryForSession(session.agentId, session.sessionId, {
         background: true,

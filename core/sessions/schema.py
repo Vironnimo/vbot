@@ -8,7 +8,9 @@ snapshots it; this module only declares what it contains.
 from __future__ import annotations
 
 from core.sessions._search_events import SEARCH_EVENTS_SCHEMA
+from core.sessions._store_command_status import COMMAND_STATUS_SCHEMA
 from core.sessions._store_lineage import own_current, segment_admits
+from core.sessions._store_usage_totals import USAGE_TOTALS_SCHEMA
 from core.sessions.search_content import SESSION_RECALL_DEFAULT_ROLES
 
 DATABASE_NAME = "sessions"
@@ -987,6 +989,8 @@ CREATE INDEX archive_entry_trees_by_entry
 """
 
 SCHEMA_SQL += SEARCH_EVENTS_SCHEMA
+SCHEMA_SQL += USAGE_TOTALS_SCHEMA
+SCHEMA_SQL += COMMAND_STATUS_SCHEMA
 
 # An entry belongs to the search indexes while it is searchable and current in
 # some Session's view: its owner's, or a fork's that still inherits it after

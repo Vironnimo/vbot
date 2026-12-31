@@ -378,9 +378,10 @@ class _HistoryTransactions(_StoreTransactions):
         expected_generation_id: str | None,
         excluded_roles: Sequence[str],
         complete_run_segment: bool,
-        background_tool_names: Sequence[str],
-        background_note_marker: str | None,
+        include_command_statuses: bool,
         complete_runs: bool = False,
+        child_limit: int | None = None,
+        live_run_id: str | None = None,
         after: tuple[str, int] | None = None,
         skip_unchanged: bool = False,
         include_inherited: bool = True,
@@ -397,8 +398,9 @@ class _HistoryTransactions(_StoreTransactions):
                 excluded_roles=excluded_roles,
                 complete_run_segment=complete_run_segment,
                 complete_runs=complete_runs,
-                background_tool_names=background_tool_names,
-                background_note_marker=background_note_marker,
+                child_limit=child_limit,
+                live_run_id=live_run_id,
+                include_command_statuses=include_command_statuses,
                 after=after,
                 skip_unchanged=skip_unchanged,
                 include_inherited=include_inherited,
@@ -435,9 +437,13 @@ class _HistoryTransactions(_StoreTransactions):
             )
         )
 
-    def reflection_runs(self, address: SessionAddress) -> list[JsonObject]:
+    def reflection_runs(
+        self, address: SessionAddress, expected_generation_id: str | None = None
+    ) -> list[JsonObject]:
         return self._read(
-            lambda connection: _store_run_history.reflection_runs(connection, address)
+            lambda connection: _store_run_history.reflection_runs(
+                connection, address, expected_generation_id
+            )
         )
 
     def run_messages(
@@ -450,11 +456,22 @@ class _HistoryTransactions(_StoreTransactions):
         )
 
     def run_page(
-        self, address: SessionAddress, run_id: str, *, expected_generation_id: str | None = None
+        self,
+        address: SessionAddress,
+        run_id: str,
+        *,
+        expected_generation_id: str | None = None,
+        child_limit: int | None = None,
+        before_child: str | None = None,
     ) -> SessionMessagePage:
         return self._read_decoded(
             lambda connection: _store_timeline.run_page(
-                connection, address, run_id, expected_generation_id
+                connection,
+                address,
+                run_id,
+                expected_generation_id,
+                child_limit=child_limit,
+                before_child=before_child,
             )
         )
 

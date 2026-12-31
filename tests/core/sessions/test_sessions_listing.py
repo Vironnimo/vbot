@@ -119,6 +119,9 @@ async def test_reflection_runs_restore_only_own_review_summaries(
 
     moved = SessionAddress("moved-project", "new-agent", source.id)
     await manager.move(source.address, moved)
+    manager.create("coder", session_id="source", project_id=project_id)
+    with pytest.raises(SessionNotFoundError):
+        source.reflection_runs()
     source = manager.get(moved)
     monkeypatch.setattr(_store_decode, "select_batch", forbid_history)
     assert source.reflection_runs() == [

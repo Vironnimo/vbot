@@ -50,8 +50,45 @@ def history_timeline(
     return inherited
 
 
+def hidden_history_sequences(
+    records: Sequence[JsonObject], limit: int, before: str | None
+) -> set[int]:
+    """Find payloads that cannot contribute to the requested Run window.
+
+    Use the reducer's exact occurrence ids. A single Assistant can declare
+    several Tools and their Results can arrive in a different order. Never
+    omit outer records, User inputs (including Steers) or unknown shapes.
+    """
+    sources: dict[int, frozenset[str]] = {}
+    items = _history_segment(records, None, sources)
+    runs = [item for item in items if item["type"] == "assistant_run"]
+    if len(runs) != 1:
+        return set()
+    children = runs[0]["items"]
+    # Sub-Agent replies and widget states can be large. A display Note
+    # after an error or outside the Run is an outer row and always needed.
+    nested = {child["id"] for child in children if child["type"] in _DISPLAY_ROWS}
+    if nested:
+        for message in records:
+            if prefix := _DISPLAY_ROWS.get(message["role"]):
+                row_id = f"{prefix}-{message['id']}"
+                if message["history_run_id"] and row_id in nested:
+                    sources[message["history_sequence"]] = frozenset((row_id,))
+    end = len(children)
+    if before is not None:
+        end = next((i for i, child in enumerate(children) if child["id"] == before), -1)
+        if end < 0:
+            # The transport will reject the missing cursor. Preserve the
+            # shape for validation without decoding all of its payloads.
+            return set(sources)
+    visible = {child["id"] for child in children[max(0, end - limit) : end]}
+    return {seq for seq, ids in sources.items() if ids.isdisjoint(visible)}
+
+
 def _history_segment(
-    messages: Sequence[JsonObject], run_statuses: Mapping[str, str] | None
+    messages: Sequence[JsonObject],
+    run_statuses: Mapping[str, str] | None,
+    sources: dict[int, frozenset[str]] | None = None,
 ) -> list[JsonObject]:
     items: list[JsonObject] = []
     run: RunTimeline | None = None
@@ -183,7 +220,10 @@ def _history_segment(
                 }
             )
             continue
-        run.apply(event)
+        if sources is not None and role in {"assistant", "tool", "compaction_checkpoint"}:
+            sources[message["history_sequence"]] = run.apply_history_record(event)
+        else:
+            run.apply(event)
     flush()
     return items
 

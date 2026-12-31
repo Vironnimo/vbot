@@ -596,7 +596,8 @@ RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
         "steer": "Live voice can select a correction for steering at human input admission.",
     },
     "chat.timeline": {
-        "refresh_compaction_policy": "Accessors can refresh the Policy without new messages."
+        "refresh_compaction_policy": "Accessors can refresh the Policy without new messages.",
+        "include_reflections": "Accessors can load outcomes separately via chat.reflections.",
     },
     "chat.stop_all": {
         "expected_generation_id": "Binds an Accessor's Stop all to the Session the user opened."

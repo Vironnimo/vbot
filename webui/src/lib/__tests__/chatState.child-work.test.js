@@ -28,8 +28,12 @@ describe('Subagent rows', () => {
       duration_ms: 42,
       started_at: '2026-12-01T10:00:00Z',
     }));
+    const previous = deferred();
     const pending = deferred();
-    const getSubAgentTree = vi.fn().mockReturnValue(pending.promise);
+    const getSubAgentTree = vi
+      .fn()
+      .mockReturnValueOnce(previous.promise)
+      .mockReturnValue(pending.promise);
     const other = deferred();
     const inspectSubAgentWork = vi.fn().mockReturnValue(other.promise);
     const { chatState, controller } = setupController({
@@ -41,9 +45,15 @@ describe('Subagent rows', () => {
       [{ type: 'assistant_run', items: [reloadedRow('other')] }],
       { ...parent, sessionId: 'other-parent' },
     );
+    const session = ensureSessionState(chatState, 'alpha', 'parent');
+    loadHistory(session, [], { generation: 'original' });
+    controller.reconcileSubAgentRows(timeline, parent);
+    // Panel and Timeline can share the new read, never the old generation's.
+    loadHistory(session, [], { generation: 'replacement' });
     const panel = controller.getSubAgentTree('alpha', 'parent');
     controller.reconcileSubAgentRows(timeline, parent);
     controller.reconcileSubAgentRows(timeline, parent);
+    previous.resolve({ subagents: [{ ...tree[0], last_run_id: 'obsolete' }] });
     pending.resolve({ subagents: tree });
     await panel;
     await vi.waitFor(() =>
@@ -56,7 +66,11 @@ describe('Subagent rows', () => {
     expect(
       rows.every((row) => subAgentDotStatus(row, settled) === 'success'),
     ).toBe(true);
-    expect(getSubAgentTree.mock.calls).toEqual([['alpha', 'parent']]);
+    expect(settled['run:obsolete']).toBeUndefined();
+    expect(getSubAgentTree.mock.calls).toEqual([
+      ['alpha', 'parent'],
+      ['alpha', 'parent'],
+    ]);
     expect(inspectSubAgentWork).toHaveBeenCalledOnce();
     controller.reconcileSubAgentRows([]);
     other.resolve({ status: 'idle' });
@@ -972,24 +986,41 @@ const runChanges = (undone) => ({
 });
 
 describe('Reflection reviews', () => {
-  it('restores completed reflections on fresh history load without touching another Session', async () => {
+  it('shows fresh History before restoring completed reflections for that Session', async () => {
+    const timeline = deferred();
+    const reviews = deferred();
+    const loadReflectionRuns = vi.fn().mockReturnValue(reviews.promise);
     const { chatState, controller } = setupController({
       operationOverrides: {
-        loadChatHistory: vi.fn().mockResolvedValue({
-          messages: [],
-          reflection_runs: [
-            {
-              ...reflectionRun(),
-              agent_id: 'original',
-              project_id: null,
-              outcome: OUTCOME,
-            },
-          ],
-        }),
+        loadChatHistory: vi.fn().mockReturnValue(timeline.promise),
+        loadReflectionRuns,
       },
     });
     const other = ensureSessionState(chatState, 'alpha', 'other');
-    await controller.loadHistoryForSession('alpha', 'source');
+    const loading = controller.loadHistoryForSession('alpha', 'source');
+    const refreshing = controller.refreshReflections(
+      chatState.sessions['alpha::source'],
+    );
+    expect(loadReflectionRuns).not.toHaveBeenCalled();
+    timeline.resolve({ messages: [], history_generation: 'g1' });
+    await loading;
+    expect(chatState.sessions['alpha::source'].historyLoaded).toBe(true);
+    expect(loadReflectionRuns).toHaveBeenCalledExactlyOnceWith({
+      agent_id: 'alpha',
+      session_id: 'source',
+    });
+    reviews.resolve({
+      history_generation: 'g1',
+      reflection_runs: [
+        {
+          ...reflectionRun(),
+          agent_id: 'original',
+          project_id: null,
+          outcome: OUTCOME,
+        },
+      ],
+    });
+    await Promise.all([reviews.promise, refreshing]);
     expect(
       chatState.sessions['alpha::source'].reflectionTasks['review-one'],
     ).toEqual({
@@ -1002,6 +1033,74 @@ describe('Reflection reviews', () => {
     });
     expect(other.reflectionTasks).toEqual({});
   });
+
+  it.each(['rename', 'failure', 'replacement'])(
+    'retries an outstanding Reflection restore on incremental History after %s',
+    async (reason) => {
+      const first = deferred();
+      const retry = deferred();
+      const loadReflectionRuns = vi
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(retry.promise);
+      const page = {
+        messages: [],
+        history_generation: 'g1',
+        next_after: 'cursor',
+      };
+      const loadChatHistory = vi
+        .fn()
+        .mockResolvedValueOnce(page)
+        .mockResolvedValue({ ...page, incremental: true });
+      const { chatState, controller } = setupController({
+        operationOverrides: { loadChatHistory, loadReflectionRuns },
+        isDisplayedSession: () => true,
+      });
+      await controller.loadHistoryForSession('alpha', 'source');
+      const source = chatState.sessions['alpha::source'];
+      if (reason === 'rename') {
+        controller.renameAgent('alpha', 'renamed');
+      } else if (reason === 'failure') {
+        source.actionError = 'Could not stop work';
+        first.reject(new Error('offline'));
+        await first.promise.catch(() => {});
+        expect(source.actionError).toBe('Could not stop work');
+      } else {
+        first.resolve({
+          history_generation: 'other',
+          reflection_runs: [reflectionRun()],
+        });
+        await first.promise;
+        expect(source.reflectionTasks).toEqual({});
+      }
+      const owner = reason === 'rename' ? 'renamed' : 'alpha';
+      await controller.loadHistoryForSession(owner, 'source');
+      expect(loadChatHistory).toHaveBeenLastCalledWith(
+        expect.objectContaining({ after: 'cursor' }),
+      );
+      expect(loadReflectionRuns).toHaveBeenLastCalledWith({
+        agent_id: owner,
+        session_id: 'source',
+      });
+      await controller.loadHistoryForSession(owner, 'source');
+      expect(loadReflectionRuns).toHaveBeenCalledTimes(2);
+      retry.resolve({
+        history_generation: 'g1',
+        reflection_runs: [reflectionRun('completed', 'current')],
+      });
+      await retry.promise;
+      if (reason === 'rename') {
+        first.resolve({
+          history_generation: 'g1',
+          reflection_runs: [reflectionRun()],
+        });
+        await first.promise;
+      }
+      expect(Object.keys(source.reflectionTasks)).toEqual(['current']);
+      await controller.loadHistoryForSession(owner, 'source');
+      expect(loadReflectionRuns).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('recovers a reflection completed while disconnected and deduplicates connection snapshots', async () => {
     const loadReflectionRuns = vi
@@ -1029,11 +1128,12 @@ describe('Reflection reviews', () => {
     const response = deferred();
     const { chatState, controller } = setupController({
       operationOverrides: {
-        loadChatHistory: vi.fn().mockReturnValue(response.promise),
+        loadChatHistory: vi.fn().mockResolvedValue({ messages: [] }),
+        loadReflectionRuns: vi.fn().mockReturnValue(response.promise),
       },
     });
     const source = ensureSessionState(chatState, 'alpha', 'source');
-    const loading = controller.loadHistoryForSession('alpha', 'source');
+    await controller.loadHistoryForSession('alpha', 'source');
     const terminal = {
       sessionId: 'review-session',
       runKind: 'memory_reflection',
@@ -1045,10 +1145,9 @@ describe('Reflection reviews', () => {
       'new-review': { ...terminal, status: 'running' },
     };
     response.resolve({
-      messages: [],
       reflection_runs: [reflectionRun('running')],
     });
-    await loading;
+    await response.promise;
     expect(source.reflectionTasks['review-one']).toBe(terminal);
     expect(source.reflectionTasks['new-review'].status).toBe('running');
   });
@@ -1057,10 +1156,11 @@ describe('Reflection reviews', () => {
     const response = deferred();
     const { chatState, controller } = setupController({
       operationOverrides: {
-        loadReflectionRuns: vi.fn().mockReturnValue(response.promise),
-        loadChatHistory: vi
+        loadReflectionRuns: vi
           .fn()
-          .mockResolvedValue({ messages: [], reflection_runs: [] }),
+          .mockReturnValueOnce(response.promise)
+          .mockResolvedValue({ reflection_runs: [] }),
+        loadChatHistory: vi.fn().mockResolvedValue({ messages: [] }),
       },
       isDisplayedSession: () => true,
     });
@@ -1093,6 +1193,7 @@ describe('Reflection reviews', () => {
             .fn()
             .mockReturnValueOnce(stale.promise)
             .mockResolvedValue({
+              history_generation: 'next',
               reflection_runs: [reflectionRun('completed', 'new-review')],
             }),
           loadLearningChanges: vi.fn().mockReturnValue(changes.promise),

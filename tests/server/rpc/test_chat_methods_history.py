@@ -115,10 +115,8 @@ class _Commands:
     def commands(self, owners: Collection[SessionAddress]) -> list[SimpleNamespace]:
         return [report for report in self.reports.values() if report.owner in owners]
 
-    def has_unfinished_background(self, *, besides: SessionAddress | None = None) -> bool:
-        return any(
-            not report.finished and report.owner != besides for report in self.reports.values()
-        )
+    def unfinished_background_owners(self) -> set[SessionAddress]:
+        return {report.owner for report in self.reports.values() if not report.finished}
 
 
 @dataclass
@@ -728,14 +726,6 @@ async def test_history_projects_the_active_edit_lineage_but_keeps_raw_usage(
 async def test_history_reports_the_current_statuses_of_the_sessions_background_commands(
     history: _History, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    walks: list[SessionAddress] = []
-    walk = chat_reads.descendants
-
-    def recorded_walk(sessions: ChatSessionManager, root: SessionAddress, **kwargs: Any) -> Any:
-        walks.append(root)
-        return walk(sessions, root, **kwargs)
-
-    monkeypatch.setattr(chat_reads, "descendants", recorded_walk)
     session = history.session()
     _handed_off_command(session, "bash-one", "cmd_one")
     _handed_off_command(session, "bash-two", "cmd_two")
@@ -754,6 +744,7 @@ async def test_history_reports_the_current_statuses_of_the_sessions_background_c
     # One descendant replies to the user and has its own Sub-Agent.
     for subagent_id, child, parent in (
         ("sub_child", "session-child", "session-one"),
+        ("sub_idle", "session-idle", "session-one"),
         ("sub_grandchild", "session-grandchild", "session-child"),
         ("sub_taken", "session-taken", "session-child"),
         ("sub_below_taken", "session-below-taken", "session-taken"),
@@ -777,8 +768,22 @@ async def test_history_reports_the_current_statuses_of_the_sessions_background_c
         "cmd_grandchild", "failed", RunningProcess(9, "vite"), session_id="session-grandchild"
     )
     commands.add("cmd_grandchild_done", "completed", session_id="session-grandchild")
-    commands.add("cmd_taken", "running", session_id="session-taken")
     commands.add("cmd_below_taken", "running", session_id="session-below-taken")
+
+    # Resolving active command branches must not list the entire subtree,
+    # including when the only other unfinished command is unrelated.
+    looked_up: list[str] = []
+    links = history.sessions.subagent_links_metadata
+
+    def record_links(addresses: list[SessionAddress], **kwargs: Any) -> Any:
+        looked_up.extend(address.session_id for address in addresses)
+        return links(addresses, **kwargs)
+
+    def unexpected(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("History must not walk idle branches")
+
+    monkeypatch.setattr(history.sessions, "subagent_links_metadata", record_links)
+    monkeypatch.setattr(history.sessions, "subagent_child_links", unexpected)
 
     # A replacement read carries the complete map: deliveries applied, the
     # Session's own background commands at their current status, and none for
@@ -794,7 +799,13 @@ async def test_history_reports_the_current_statuses_of_the_sessions_background_c
         "cmd_one": {"processes": ["node (pid 7)"], "observed_at": ANY}
     }
     assert all(message["role"] != "note" for message in first["messages"])
-    assert walks
+    assert sorted(looked_up) == [
+        "session-below-taken",
+        "session-child",
+        "session-grandchild",
+        "session-source",
+        "session-taken",
+    ]
     # A user reply target leaves the entire subtree under the same direct
     # child, including the commands run by its own Sub-Agent.
     assert sorted(first["subagent_background_commands"], key=lambda entry: entry["command_id"]) == [
@@ -816,12 +827,6 @@ async def test_history_reports_the_current_statuses_of_the_sessions_background_c
             "command_id": "cmd_grandchild",
             "label": "label of cmd_grandchild",
         },
-        {
-            "subagent_id": "sub_child",
-            "session_id": "session-taken",
-            "command_id": "cmd_taken",
-            "label": "label of cmd_taken",
-        },
     ]
 
     # An incremental read carries the appended records' statuses and those of
@@ -837,16 +842,16 @@ async def test_history_reports_the_current_statuses_of_the_sessions_background_c
     # A read that finds nothing appended still reports the live commands, so
     # the caller learns that a command it holds as running ended in a restart.
     # With no background command running outside the Session, it skips the
-    # Sub-Agent tree walk.
+    # Sub-Agent link reads.
     commands.reports.clear()
     commands.add("cmd_next", "running")
-    walks.clear()
+    looked_up.clear()
     unchanged = await history.read(after=delta["next_after"])
     assert unchanged["messages"] == []
     assert unchanged["background_command_statuses"] == {"cmd_next": "running"}
     assert unchanged["background_commands_still_running"] == []
     assert unchanged["subagent_background_commands"] == []
-    assert walks == []
+    assert looked_up == []
 
     # An older page carries neither.
     older = await history.read(before=first["next_before"])
@@ -1123,7 +1128,8 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     # starts at the third step's Tool call, which is answered after the boundary.
     steps = []
     for index in range(4):
-        call_id = f"call-{index}"
+        # Reusing an earlier Provider id must not read the earlier Result.
+        call_id = f"call-{index % 2}"
         steps += [
             ChatMessage.assistant(
                 model="test/model",
@@ -1147,6 +1153,16 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     # Search and Edit need the exact occurrences even outside the first window.
     steps[2] = replace(steps[2], id=steps[0].id)
     steps.insert(2, ChatMessage.user("Steer"))
+    steps.insert(
+        5,
+        ChatMessage.note(
+            "Internal delivery",
+            subagent_messages=[
+                SubAgentMessage("sub_a", "Worker", "Found it", "d1", "coder", "child", "proj")
+            ],
+        ),
+    )
+    steps.insert(6, ChatMessage.assistant(model="test/model", content=" [SILENT] "))
     seed_history(
         history.session(),
         [ChatMessage.user("Question"), *steps, _summary("run-one", "summary")],
@@ -1162,14 +1178,27 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
         return cast(dict[str, Any], project_message(record))
 
     monkeypatch.setattr(delivery, "project_message", track_projection)
+    # No part of a windowed read should decode off-window Tool bodies and
+    # then discard them. Keep the check at the message decoder boundary.
+    from core.sessions import _store_decode
+
+    decode = _store_decode.EntryBatch._decode_tool_result
+    decoded: list[str] = []
+
+    def track_result(batch: _store_decode.EntryBatch, key: int, data: dict[str, Any]) -> None:
+        decode(batch, key, data)
+        decoded.append(data["tool_call_id"])
+
+    monkeypatch.setattr(_store_decode.EntryBatch, "_decode_tool_result", track_result)
     bounded = await history.read(method="chat.timeline", child_limit=4)
+    assert decoded == ["call-0", "call-1"]
     assert projected_widgets == ["widget-2", "widget-3"]
     full_run = next(item for item in full["items"] if item["type"] == "assistant_run")
     run = next(item for item in bounded["items"] if item["type"] == "assistant_run")
     gap, *window = run["items"]
     assert run["toolCallCount"] == 4
     children = full_run["items"]
-    start = 9
+    start = 10
     assert [child["type"] for child in children[start:]] == [
         "tool_call",
         "reasoning",
@@ -1197,6 +1226,7 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     before = gap["before"]
     while before:
         projected_widgets.clear()
+        decoded.clear()
         page = await history.read(
             method="chat.timeline_children",
             session_id="session-one",
@@ -1206,6 +1236,9 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
             limit=3,
         )
         steps_page = [child for child in page["items"] if child["type"] != "history_gap"]
+        assert decoded == [
+            child["toolCallId"] for child in steps_page if child["type"] == "tool_call"
+        ]
         assert projected_widgets == [
             widget["id"]
             for child in steps_page
@@ -1215,15 +1248,18 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
         before = page["items"][0]["before"] if page["has_more"] else None
     assert pages == [{**child, "position": index} for index, child in enumerate(children[:start])]
     assert pages[3]["message"]["editable"] is True
+    assert pages[7]["messages"][0]["content"] == "Found it"
     assert [
         child["messages"][0]["history_sequence"]
         for child in pages
         if child["type"] == "assistant_output"
-    ] == [1, 4, 6]
+    ] == [1, 4, 8]
     # A fresh stream of a settled Run must retain the same Tool result data.
     settled = Run(run_id="run-one", agent_id="coder", session_id="session-one")
     settled.mark_completed(None)
+    decoded.clear()
     snapshot = await timeline_snapshot(history.state, settled, child_limit=4)
+    assert decoded == ["call-0", "call-1"]
     reconnected = next(item for item in snapshot["items"] if item["type"] == "assistant_run")
     assert reconnected["items"][1]["result"] == window[0]["result"]
     for private in ("reasoning_meta", "reasoning_scope"):
@@ -1238,6 +1274,38 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
         history_generation="stale",
     )
     assert rejected["error"]["code"] == "invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_timeline_keeps_arguments_when_an_unowned_proxy_moves_a_child_into_view(
+    history: _History,
+) -> None:
+    session = history.session()
+    seed_history(
+        session,
+        [
+            ChatMessage.user("Read it"),
+            replace(
+                ChatMessage.assistant(
+                    model="test/model",
+                    content=None,
+                    tool_calls=[ToolCall(id="actual", name="read", arguments={"path": "a.txt"})],
+                ),
+                programmatic=True,
+                parent_tool_call_id="proxy",
+            ),
+            ChatMessage.assistant(model="test/model", content="Answer"),
+            _summary("run-one", "summary"),
+        ],
+    )
+    session.append(
+        ChatMessage.assistant(
+            model="test/model", content=None, tool_calls=[ToolCall(id="proxy", name="call_tool")]
+        )
+    )
+    timeline = await history.read(method="chat.timeline", child_limit=1)
+    run = next(item for item in timeline["items"] if item["type"] == "assistant_run")
+    assert run["items"][-1]["arguments"] == {"path": "a.txt"}
 
 
 @pytest.mark.asyncio
@@ -1329,6 +1397,9 @@ async def test_timeline_previews_a_tool_call_and_reads_it_whole_on_request(
     assert shell_raw["shell_command"] == " ".join(["program", "'two words'", *argv[2:]])
     assert repeated["toolCallId"] == tool["toolCallId"] and repeated["id"] != tool["id"]
     assert child["parentToolCallId"] == program["toolCallId"]
+    bounded = await history.read(method="chat.timeline", child_limit=2)
+    tail = next(item for item in bounded["items"] if item["type"] == "assistant_run")
+    assert tail["items"][1:] == [child, repeated]
     for step, arguments, result in (
         (repeated, {"path": "retry.txt"}, "later result"),
         (child, {"path": "b.txt"}, "programmatic result"),
@@ -1502,7 +1573,6 @@ async def test_unchanged_after_read_returns_the_cursor_and_live_commands_in_one_
     monkeypatch.setattr(projection_workers, "run", projection_hop)
     monkeypatch.setattr(chat_reads, "_session_compaction_policy", unexpected)
     monkeypatch.setattr(chat_reads, "_read_reflection_runs", unexpected)
-    monkeypatch.setattr(chat_reads, "background_command_statuses", unexpected)
 
     unchanged = await history.read(session_id=session.id, after=first["next_after"])
 
@@ -1681,6 +1751,73 @@ async def test_history_includes_the_active_run_descriptor(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_live_window_preserves_stored_occurrences_without_rereading_work(
+    history: _History, monkeypatch: pytest.MonkeyPatch, automatic: bool
+) -> None:
+    session = history.session()
+    session.append(ChatMessage.user("Previous page"))
+    release = asyncio.Event()
+
+    async def execute(_run: Run) -> str:
+        await release.wait()
+        return "done"
+
+    run = await history.state.chat_runs.start(session.address, execute)
+    try:
+        await run.wait_admitted()
+        # Automatic work can begin before the first User message arrives.
+        opening = (
+            ChatMessage.compaction_checkpoint(
+                summary="Context", projection=[], compacted_token_count=1
+            )
+            if automatic
+            else ChatMessage.user("Input")
+        )
+        earlier = ChatMessage.assistant(model="test", content="Earlier work")
+        latest = ChatMessage.assistant(
+            model="test", content="Later work", usage={"output_tokens": 8}
+        )
+        steer = ChatMessage.user("Steer")
+        error = ChatMessage.error("provider", "Unavailable")
+        session.for_run(run.id).append_many([opening, earlier, latest, steer, steer, error])
+        run.emit(
+            "compaction_completed" if automatic else "user_message_persisted",
+            {"message": opening.to_dict()},
+        )
+        for answer in (earlier, latest):
+            run.emit("assistant_output", {"message": answer.to_dict()})
+        for queue_id in ("one", "two"):
+            run.emit(
+                "user_message_persisted", {"message": steer.to_dict(), "queue_item_id": queue_id}
+            )
+        run.emit("error_message_persisted", {"message": error.to_dict()})
+        full = await history.read(method="chat.timeline", child_limit=0, limit=1)
+
+        from_dict = ChatMessage.from_dict
+
+        def check_decode(data: dict[str, Any], **kwargs: Any) -> ChatMessage:
+            assert data["id"] != earlier.id
+            return from_dict(data, **kwargs)
+
+        monkeypatch.setattr(ChatMessage, "from_dict", staticmethod(check_decode))
+        window = await history.read(method="chat.timeline", child_limit=2, limit=1)
+        for key in ("messages", "runs", "next_before", "next_after", "last_usage"):
+            assert window[key] == full[key]
+        assert window["last_usage"] == {"output_tokens": 8}
+        assert window["items"][-1]["message"]["history_sequence"] == 6
+        row = next(item for item in window["items"] if item["type"] == "assistant_run")
+        gap, first, second = row["items"]
+        assert gap["before"] == first["id"]
+        assert [first["message"], second["message"]] == window["messages"][-2:]
+        assert first["message"]["history_sequence"] == 4 and "editable" not in first["message"]
+        assert second["message"]["history_sequence"] == 5 and second["message"]["editable"]
+    finally:
+        release.set()
+        await run.wait()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["chat.history", "chat.timeline"])
 async def test_history_never_pairs_an_earlier_page_with_a_later_idle_state(
     history: _History, monkeypatch: pytest.MonkeyPatch, method: str
@@ -1730,7 +1867,7 @@ async def test_history_never_pairs_an_earlier_page_with_a_later_idle_state(
 
 @pytest.mark.asyncio
 async def test_reflection_runs_restore_running_and_durable_reviews(
-    history: _History, tmp_path: Path
+    history: _History, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = history.session("source")
     fork = await history.sessions.fork(source.address, run_kind=RunKind.SKILL_REFLECTION)
@@ -1768,11 +1905,12 @@ async def test_reflection_runs_restore_running_and_durable_reviews(
     )
     moved = SessionAddress("project", "other", source.id)
     await history.sessions.move(source.address, moved)
-    history.session("source")  # Same public id, another generation, owns no old review.
+    replacement = history.session("source")  # Same public id, owns no old review.
     try:
         live = await call(
             history.state, "chat.reflections", agent_id="other@project", session_id="source"
         )
+        assert live["result"]["history_generation"] == source.generation_id
         assert live["result"]["reflection_runs"] == [
             {
                 "run_id": run.id,
@@ -1790,7 +1928,7 @@ async def test_reflection_runs_restore_running_and_durable_reviews(
         release.set()
         await asyncio.gather(run.wait(), nested_run.wait())
 
-    for method in ("chat.history", "chat.reflections"):
+    for method in ("chat.history", "chat.timeline", "chat.reflections"):
         durable = await call(history.state, method, agent_id="other@project", session_id="source")
         [row] = durable["result"]["reflection_runs"]
         assert (row["run_id"], row["status"]) == (run.id, "completed")
@@ -1809,7 +1947,23 @@ async def test_reflection_runs_restore_running_and_durable_reviews(
     assert unrelated["result"]["reflection_runs"] == []
 
     reused = await call(history.state, "chat.reflections", agent_id="coder", session_id="source")
+    assert reused["result"]["history_generation"] == replacement.generation_id
+    assert replacement.generation_id != source.generation_id
     assert reused["result"]["reflection_runs"] == []
+
+    # An interactive timeline must not wait for review outcomes across all
+    # Memory and Skill homes. Skip the read itself, not just its payload.
+    def unexpected(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("the accessor requested a timeline without Reflections")
+
+    monkeypatch.setattr(chat_reads, "_read_reflection_runs", unexpected)
+    fast = await history.read(
+        method="chat.timeline",
+        agent_id="other@project",
+        session_id="source",
+        include_reflections=False,
+    )
+    assert "reflection_runs" not in fast
 
 
 @pytest.mark.asyncio
