@@ -556,7 +556,10 @@ def _read_recurrence(arguments: dict[str, Any], problems: _Problems) -> None:
         if kind == "interval" and isinstance(schedule, str):
             problems.choose(
                 f'the schedule "{schedule}" repeats, but the call asks for a single run:',
-                [{"schedule": schedule}, {"schedule": "in " + schedule.split(" ", 1)[1]}],
+                [
+                    {"schedule": schedule},
+                    {"schedule": "in " + schedule.split(" ", 1)[1], "repeat": OMIT},
+                ],
             )
         elif kind != "once":
             if "repeat" in arguments and arguments["repeat"] != 1:
@@ -663,6 +666,12 @@ def _omit_placeholders(arguments: dict[str, Any], problems: _Problems) -> None:
             f'{REFUSAL_PREFIX}target "{target.strip()}" is a stand-in. Send an existing Agent '
             f"id, or agent@project for a Project member, in its place, or leave target out to "
             f"{default}."
+        )
+    schedule = arguments.get("schedule")
+    if isinstance(schedule, str) and _TEMPLATE.match(schedule) and "id" in arguments:
+        raise ToolContractError(
+            f'{REFUSAL_PREFIX}schedule "{schedule}" is a stand-in. '
+            "Send the schedule as one string or omit it to keep the current schedule."
         )
     for name in ("id", "name", "prompt", "schedule"):
         if name in arguments and _is_stand_in(arguments[name], PLACEHOLDER_WORDS):

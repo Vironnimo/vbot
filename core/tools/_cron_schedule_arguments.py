@@ -164,6 +164,8 @@ def _read_schedule(arguments: dict[str, Any], problems: _Problems) -> None:
         if type_hint in _UNTIMED_SCHEDULES:
             # A webhook or email job keeps no time: its type alone is its schedule.
             arguments["schedule"] = type_hint
+        elif isinstance(schedule, dict) and schedule:
+            problems.add("Provide the schedule as one string.", schedule="<when>")
         return
     if len(texts) > 1 and type_hint is not None:
         typed = list(dict.fromkeys(text for text in texts if schedule_kind(text) == type_hint))
@@ -242,7 +244,7 @@ def _schedule_object(
         elif word == "schedule" or word == "value":
             candidates.append((key, _schedule_text(item, type_hint, key, problems)))
         else:
-            problems.add(f'schedule field "{key}" is not available; send schedule as one string.')
+            problems.add(f'schedule field "{key}" is not available.')
     return type_hint
 
 

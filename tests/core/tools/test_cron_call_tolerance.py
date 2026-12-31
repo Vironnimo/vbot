@@ -468,12 +468,39 @@ def test_claude_code_cron_create_shapes(tool: CronTool) -> None:
     assert "repeat: 1" in text
 
 
-def test_single_fire_of_an_interval_is_refused_with_both_readings(tool: CronTool) -> None:
+@pytest.mark.parametrize("fields", [{}, {"repeat": 3}])
+def test_single_fire_of_an_interval_is_refused_with_both_readings(
+    tool: CronTool, fields: dict[str, int]
+) -> None:
     message = tool.refused(
-        {"action": "create", "prompt": JOB_PROMPT, "schedule": "every 2h", "recurring": False}
+        {
+            "action": "create",
+            "prompt": JOB_PROMPT,
+            "schedule": "every 2h",
+            "recurring": False,
+            **fields,
+        }
     )
 
-    assert '"schedule":"every 2h"}' in message and '"schedule":"in 2h"}' in message
+    repeated, once = [json.loads(text) for text in re.findall(r"\{[^{}]+\}", message)]
+    assert repeated["schedule"] == "every 2h" and repeated.get("repeat") == fields.get("repeat")
+    assert once["schedule"] == "in 2h" and "repeat" not in once
+    job, _ = tool.created(once)
+    assert job.remaining_runs == 1
+
+
+def test_unreadable_schedule_keeps_a_required_choice_in_the_correction(tool: CronTool) -> None:
+    bad = {"schedule": {"foo": "bar"}}
+    job_id = tool.add_job()
+    for fields in (
+        {"action": "create", "prompt": JOB_PROMPT},
+        {"action": "update", "id": job_id, "name": "New"},
+    ):
+        message = tool.refused({**fields, **bad})
+        corrected = json.loads(message.split("Send: ")[-1])
+        assert corrected == {**fields, "schedule": "<when>"}
+        tool.refused(corrected)
+    assert tool.only_job().name != "New"
 
 
 def test_claude_code_cron_delete_shape_names_the_choices(tool: CronTool) -> None:

@@ -10,6 +10,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from core.automation._cron_jobs import OperatorAutomationError
+from core.automation._cron_values import WATCH_COMMAND_MAX_CHARS, WATCH_URL_MAX_CHARS
 from core.automation.cron import (
     MAX_CONSECUTIVE_CRON_FAILURES,
     CronConversionRequiredError,
@@ -155,7 +156,7 @@ CRON_TOOL_PARAMETERS: JsonObject = {
             "description": (
                 "Required for create. Local times use five cron fields ('0 9 * * 1-5'), "
                 "'every 30m' (m/h/d), or once with 'in 45m' or '2030-08-07T09:00'. "
-                "With 'webhook', each run gets the request headers and body. "
+                "With 'webhook', each run gets selected request headers and the body. "
                 "With 'email', each run gets the matching mail from email_channel."
             ),
         },
@@ -746,11 +747,17 @@ def _email_trigger(
     sent = [name for name in EMAIL_FIELDS if name in arguments]
     if schedule_type != "email":
         if sent:
+            verb = "applies" if len(sent) == 1 else "apply"
+            channel = arguments.get(
+                "email_channel", stored.channel_id if stored else "<email Channel id>"
+            )
             raise CronCallRefusedError(
                 refusal(
-                    f'{", ".join(sent)} apply only to a job that runs on mails, schedule "email".',
+                    f'{", ".join(sent)} {verb} only to schedule "email". '
+                    "Set email_channel to the email Channel id.",
                     arguments,
                     schedule="email",
+                    email_channel=channel,
                 )
             )
         return None
@@ -795,12 +802,19 @@ def _watch(arguments: JsonObject, stored: CronWatch | None = None) -> CronWatch 
     try:
         return CronWatch.parse(kind, text, always=always)
     except CronJobValidationError as error:
-        problem = (
-            f'watch "{text}" is not a valid http or https URL.'
-            if kind == "url"
-            else f"watch is a command of {len(text)} characters, and a command can have at "
-            "most 4000. Save the check as a script file and watch the command that runs it."
-        )
+        if kind == "command":
+            problem = (
+                f"watch is a command of {len(text)} characters, and a command can have at "
+                f"most {WATCH_COMMAND_MAX_CHARS}. Save the check as a script file and watch "
+                "the command that runs it."
+            )
+        elif len(text) > WATCH_URL_MAX_CHARS:
+            problem = (
+                f"The watch URL has {len(text)} characters. "
+                f"Use a shorter URL of at most {WATCH_URL_MAX_CHARS} characters."
+            )
+        else:
+            problem = f'watch "{text}" is not a valid http or https URL.'
         raise CronCallRefusedError(refusal(problem, arguments, watch=WATCH_STAND_IN)) from error
 
 
