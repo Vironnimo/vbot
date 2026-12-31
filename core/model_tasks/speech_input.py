@@ -64,12 +64,35 @@ class PreparedTranscriptionAudio:
     media_type: str
 
 
+def _check_wav_data(audio: bytes) -> None:
+    """A decoder can silently accept just the available prefix of a WAV recording."""
+    if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+        return
+    offset = 12
+    while offset + 8 <= len(audio):
+        kind = audio[offset : offset + 4]
+        size = int.from_bytes(audio[offset + 4 : offset + 8], "little")
+        offset += 8
+        if kind == b"data":
+            # A streaming writer may have no final size to put in the header.
+            if size not in (0xFFFFFFFF, 0x7FFFFFFF, 0x7FFFF000) and size > len(audio) - offset:
+                raise SpeechInputError("WAV audio is truncated. Provide the complete recording.")
+            return
+        offset += size + (size & 1)
+
+
 def _validated_frames(container: Any, check_cancel: Callable[[], None] | None) -> Generator[Any]:
     """Count actual decoded samples, never trusting a compressed file's duration."""
-    if not container.streams.audio:
+    from av.stream import Disposition
+
+    tracks = container.streams.audio
+    if not tracks:
         raise SpeechInputError("Audio input has no audio stream")
+    track = next((s for s in tracks if s.disposition & Disposition.default), tracks[0])
+    if track.codec_context is None:
+        raise SpeechInputError("Audio input uses an unsupported codec")
     seconds = 0.0
-    frames = iter(container.decode(audio=0))
+    frames = iter(container.decode(track))
     while True:
         if check_cancel is not None:
             check_cancel()
@@ -107,6 +130,7 @@ def iter_decoded_frames(
     try:
         if check_cancel is not None:
             check_cancel()
+        _check_wav_data(audio)
         with av.open(io.BytesIO(audio), mode="r") as container:
             resampler = av.AudioResampler(format=sample_format, layout="mono", rate=sample_rate)
             yield from _resample_frames(container, resampler, check_cancel)
@@ -234,7 +258,10 @@ def _source_format(container: Any, audio: bytes) -> str | None:
     if len(container.streams) != 1 or not container.streams.audio:
         return None
     formats = set(container.format.name.split(","))
-    codec = container.streams.audio[0].codec_context.name
+    context = container.streams.audio[0].codec_context
+    if context is None:
+        return None
+    codec = context.name
     if "wav" in formats and codec.startswith("pcm_"):
         return "wav"
     if "flac" in formats and codec == "flac":
@@ -279,6 +306,7 @@ def prepare_transcription_audio(
         and (compatibility or profile.get("format") != "wav")
     )
     try:
+        _check_wav_data(audio)
         with av.open(io.BytesIO(audio), mode="r") as container:
             source_format = _source_format(container, audio)
             # Desktop wraps native WAV in FLAC for transport. A confirmed PCM16

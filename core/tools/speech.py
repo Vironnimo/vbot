@@ -18,7 +18,7 @@ from core.model_tasks import (
 )
 from core.model_tasks.artifacts import OutputWriteError
 from core.model_tasks.speech_playback import SpeechPlayback
-from core.model_tasks.speech_types import SpeechAudioChunk
+from core.model_tasks.speech_types import SpeechAudioChunk, SpeechOptionRejectedError
 from core.providers.errors import ProviderContentRefusedError
 from core.storage.layout import DataDirectoryLayout
 from core.storage.temp_files import artifact_owner
@@ -186,6 +186,11 @@ def _speech_failure(
         )
     elif playback_announced:
         message = f"No complete recording was returned ({provider_detail(error)})."
+    elif isinstance(error, SpeechOptionRejectedError):
+        message = (
+            f"No audio was returned. {error} Ask the user to choose another {error.option} "
+            "in Settings → Voice → Speech models."
+        )
     elif isinstance(error.__cause__, ProviderContentRefusedError):
         message = (
             f"No audio was generated. {provider_detail(error.__cause__).rstrip('.!?')}. "

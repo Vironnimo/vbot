@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from threading import Lock
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 
 from core.utils.errors import TaskError
 
@@ -19,6 +19,14 @@ class SpeechError(TaskError):
 
 class SpeechBusyError(SpeechError):
     """The bounded transcription queue has no capacity for another recording."""
+
+
+class SpeechOptionRejectedError(SpeechError):
+    """The Provider explicitly rejected a configured synthesis option before audio."""
+
+    def __init__(self, option: Literal["voice", "output format"]) -> None:
+        self.option = option
+        super().__init__(f"The provider rejected the selected {option}.")
 
 
 @dataclass(frozen=True)
@@ -58,6 +66,7 @@ class SpeechTranscriptionResult:
     segments: tuple[JsonObject, ...] = ()
     usage: JsonObject | None = None
     raw: JsonObject | None = None
+    words: tuple[JsonObject, ...] = ()
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {"text": self.text}
@@ -65,6 +74,8 @@ class SpeechTranscriptionResult:
             payload["language"] = self.language
         if self.segments:
             payload["segments"] = [dict(segment) for segment in self.segments]
+        if self.words:
+            payload["words"] = [dict(word) for word in self.words]
         if self.usage is not None:
             payload["usage"] = dict(self.usage)
         return payload

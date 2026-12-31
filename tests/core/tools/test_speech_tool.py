@@ -22,7 +22,7 @@ from core.model_tasks import (
 )
 from core.model_tasks.artifacts import OutputWriteError
 from core.model_tasks.speech_playback import SpeechPlaybackStore
-from core.model_tasks.speech_types import SpeechAudioChunk
+from core.model_tasks.speech_types import SpeechAudioChunk, SpeechOptionRejectedError
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.providers.errors import ProviderAuthError, ProviderContentRefusedError, ProviderError
 from core.runs.run import RunExecutionOwner
@@ -462,6 +462,16 @@ def _provider_failure(cause: ProviderError) -> SpeechExecutionError:
                 "retryable": True,
             },
             id="exhausted-provider-retries",
+        ),
+        pytest.param(
+            {"text": "hello"},
+            SpeechOptionRejectedError("voice"),
+            {
+                "code": "speech_error",
+                "message": ["voice", "Settings → Voice → Speech models"],
+                "retryable": False,
+            },
+            id="rejected-voice",
         ),
         pytest.param(
             {"text": "hello"},

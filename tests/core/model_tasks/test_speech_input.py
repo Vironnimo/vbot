@@ -14,6 +14,7 @@ from typing import Any, cast
 
 import av
 import pytest
+from av.stream import Disposition
 
 from core.model_tasks import speech_input
 from core.model_tasks.speech_input import (
@@ -79,6 +80,33 @@ def test_original_container_is_preserved_only_when_its_actual_type_is_accepted(
     assert (prepared.audio == original) == (expected_format != "flac")
     with av.open(io.BytesIO(prepared.audio), mode="r") as container:
         assert sum(frame.samples for frame in container.decode(audio=0)) > 0
+    if container_format == "mp4":
+        unsupported = original.replace(b"mp4a", b"z99z").replace(b"esds", b"z99z")
+        with pytest.raises(SpeechInputError):
+            prepare_transcription_audio(unsupported, {}, _FLAC_POLICY)
+
+
+def test_transcription_uses_the_default_audio_track() -> None:
+    output = io.BytesIO()
+    pcm = b"\x12\x34" * 1600
+    with av.open(output, mode="w", format="matroska") as container:
+        tracks = [container.add_stream("pcm_s16le", rate=_RATE) for _ in range(2)]
+        for i, track in enumerate(tracks):
+            track.layout = "mono"
+            track.disposition = Disposition(i)
+        for track, samples in zip(tracks, (bytes(len(pcm)), pcm), strict=True):
+            frame = av.AudioFrame(format="s16", layout="mono", samples=1600)
+            frame.sample_rate = _RATE
+            frame.planes[0].update(samples)
+            for packet in track.encode(frame):
+                container.mux(packet)
+    original = output.getvalue()
+    prepared = prepare_transcription_audio(
+        original, {"transcription_audio": {"format": "flac", "sample_rate_hz": _RATE}}, _FLAC_POLICY
+    )
+    for audio in (original, prepared.audio):
+        frames = iter_decoded_frames(audio, sample_rate=_RATE, sample_format="s16")
+        assert b"".join(frame.to_ndarray().tobytes() for frame in frames) == pcm
 
 
 @pytest.mark.parametrize("case", ["mono", "stereo", "custom-wav", "unverified", "incompressible"])
@@ -99,6 +127,8 @@ def test_pcm16_transfer_shrinks_only_when_allowed_and_preserves_samples(case: st
         }
     policy = TranscriptionInputPolicy(frozenset({"wav", "flac"}), prefer_flac=case != "unverified")
 
+    with pytest.raises(SpeechInputError):
+        prepare_transcription_audio(wav[: -2 * channels], profile, policy)
     prepared = prepare_transcription_audio(wav, profile, policy)
 
     if case not in {"mono", "stereo"}:

@@ -27,10 +27,15 @@ from core.model_tasks.speech_audio import (
 from core.model_tasks.speech_input import SpeechInputError, TranscriptionInputPolicy
 from core.model_tasks.speech_types import (
     SpeechAudioCallback,
+    SpeechOptionRejectedError,
     SpeechSynthesisResult,
     SpeechTranscriptionResult,
 )
-from core.providers._gemini_wire import _gemini_finish_reason, _normalize_gemini_usage
+from core.providers._gemini_wire import (
+    _gemini_finish_reason,
+    _normalize_gemini_usage,
+    _primary_candidate,
+)
 from core.providers.adapter import TERMINAL_OUTCOME_CONTENT_FILTERED
 from core.providers.errors import ProviderContentRefusedError, ProviderError
 from core.providers.http import iter_sse_data, parse_sse_json_data, prepare_json_body
@@ -38,6 +43,7 @@ from core.providers.task_client import (
     EXTRA_OPTIONS_KEY,
     NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
     ProviderTaskClient,
+    content_refusal_in,
     is_omittable_option,
     merge_extra_options,
 )
@@ -453,6 +459,7 @@ class ProviderSpeechClient(ProviderTaskClient):
             )
 
         async def audio_chunks(response: httpx.Response) -> AsyncIterator[bytes]:
+            received_audio = False
             async for raw in iter_sse_data(response):
                 event = parse_sse_json_data(raw, context="Mistral speech")
                 if not isinstance(event, dict):
@@ -461,9 +468,12 @@ class ProviderSpeechClient(ProviderTaskClient):
                 if self._usage_observer is not None and isinstance(usage, Mapping):
                     await self._usage_observer.update_latest(usage)
                 if event.get("type") == "error" or event.get("error") is not None:
+                    if not received_audio:
+                        _check_mistral_rejection(event)
                     raise ValueError("Mistral speech stream reported an error")
                 if event.get("type") == "speech.audio.delta":
                     yield _mistral_audio(event)
+                    received_audio = True
                 elif event.get("type") == "speech.audio.done":
                     return
             raise ValueError("Mistral speech stream ended before completion")
@@ -668,7 +678,9 @@ def _speech_content_type(response: httpx.Response, response_format: str) -> str:
     if media_type in {"", "application/octet-stream", "binary/octet-stream"}:
         _, separator, parameters = content_type.partition(";")
         return _media_type_for_format(response_format) + (separator + parameters)
-    if media_type.startswith("text/") or media_type.endswith(("/json", "+json", "/xml", "+xml")):
+    if (
+        not media_type.startswith("audio/") and media_type != "application/ogg"
+    ) or media_type.endswith(("/json", "+json", "/xml", "+xml")):
         raise ValueError("Speech synthesis response contains no audio")
     return content_type
 
@@ -731,6 +743,42 @@ def _normalized_stt_options(options: JsonObject, *, provider_id: str) -> JsonObj
     if provider_id == "openrouter" and isinstance(provider_options, dict):
         normalized["provider"] = dict(provider_options)
     return normalized
+
+
+def _check_mistral_rejection(event: JsonObject) -> None:
+    """Only a definite rejection overrides the unknown outcome of a failed stream."""
+    error = event.get("error") or event
+    if not isinstance(error, dict):
+        return
+    code = error.get("code")
+    message = error.get("message")
+    code = code[:100].lower() if isinstance(code, str) else ""
+    message = message[:500].lower() if isinstance(message, str) else ""
+    if content_refusal_in({"code": code, "message": message}) or code == "content_refused":
+        raise ProviderContentRefusedError("Content policy")
+    # Classify known options without exposing echoed input or credentials.
+    if code in {
+        "invalid_voice",
+        "invalid_voice_id",
+        "voice_not_found",
+        "voice_unavailable",
+        "unsupported_voice",
+        "voice_not_available",
+    } or re.search(
+        r"\bvoice (?:is )?(?:unavailable|not available|not found|unsupported)\b", message
+    ):
+        raise SpeechOptionRejectedError("voice")
+    if code in {
+        "unsupported_format",
+        "unsupported_output_format",
+        "unsupported_response_format",
+        "unsupported_audio_format",
+        "invalid_response_format",
+    } or re.search(
+        r"\b(?:unsupported (?:output |audio |response )?format|format (?:is )?not supported)\b",
+        message,
+    ):
+        raise SpeechOptionRejectedError("output format")
 
 
 def _mistral_audio(payload: Any) -> bytes:
@@ -866,17 +914,19 @@ def _transcription_result(payload: Any) -> SpeechTranscriptionResult:
     if not isinstance(text, str):
         raise ProviderError("Speech transcription response is missing text", retryable=False)
     language = payload.get("language")
-    raw_segments = payload.get("segments")
-    segments = (
-        tuple(segment for segment in raw_segments if isinstance(segment, dict))
-        if isinstance(raw_segments, list)
-        else ()
-    )
+
+    def entries(key: str) -> tuple[JsonObject, ...]:
+        raw = payload.get(key)
+        return (
+            tuple(item for item in raw if isinstance(item, dict)) if isinstance(raw, list) else ()
+        )
+
     usage = payload.get("usage")
     return SpeechTranscriptionResult(
         text=text,
         language=language if isinstance(language, str) else None,
-        segments=segments,
+        segments=entries("segments"),
+        words=entries("words"),
         usage=dict(usage) if isinstance(usage, dict) else None,
         raw=dict(payload),
     )
@@ -910,7 +960,7 @@ def _google_transcription_config(options: JsonObject) -> JsonObject:
 
 
 def _google_candidate(payload: Any, *, final: bool) -> Mapping[str, Any] | None:
-    """Return the first candidate of a Gemini answer or stream event.
+    """Return the primary candidate of a Gemini answer or stream event.
 
     A blocked prompt or a safety finish is a refusal; any other finish than
     ``STOP``, or none on a *final* answer, leaves the result unconfirmed.
@@ -918,12 +968,7 @@ def _google_candidate(payload: Any, *, final: bool) -> Mapping[str, Any] | None:
 
     if not isinstance(payload, Mapping):
         raise ValueError("Google response must be a JSON object")
-    candidates = payload.get("candidates")
-    candidate = (
-        candidates[0]
-        if isinstance(candidates, list) and candidates and isinstance(candidates[0], Mapping)
-        else None
-    )
+    candidate = _primary_candidate(payload) or None
     finish = candidate.get("finishReason") if candidate is not None else None
     feedback = payload.get("promptFeedback")
     outcome = _gemini_finish_reason(finish, has_tool_calls=False, prompt_feedback=feedback)
@@ -1008,6 +1053,8 @@ def _google_transcription_result(payload: Any) -> SpeechTranscriptionResult:
     texts: list[str] = []
     segments: list[JsonObject] = []
     for part in parts:
+        if part.get("thought") is True:
+            continue
         transcription = part.get("audioTranscription")
         details = transcription if isinstance(transcription, Mapping) else {}
         text = details.get("text")
