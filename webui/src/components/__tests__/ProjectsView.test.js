@@ -759,6 +759,7 @@ describe('ProjectsView Project settings', () => {
       const replacing = Promise.withResolvers();
       const refreshing = Promise.withResolvers();
       const reverting = Promise.withResolvers();
+      let failHistoryRead = true;
       let deferMemoryRead = false;
       let record = serveProject();
       listProjectsMock.mockImplementation(async () => ({ projects: [record] }));
@@ -801,13 +802,23 @@ describe('ProjectsView Project settings', () => {
         if (method === 'memory.remove')
           entries = entries.filter((entry) => entry.id !== params.entry_id);
         if (method === 'memory.revert') {
+          if (!entries.some((entry) => entry.id === 2))
+            return { ...response(), revisions: [] };
           scopeVersion = 'after-revert';
           entries = entries.filter((entry) => entry.id !== 2);
           if (refreshOutcome === 'early failure')
-            return { project_id: 'demo', refresh_required: true };
-          const result = response();
+            return {
+              project_id: 'demo',
+              refresh_required: true,
+              revisions: [{ id: 3 }],
+            };
+          const result = { ...response(), revisions: [{ id: 3 }] };
           await reverting.promise;
           return result;
+        }
+        if (method === 'memory.history' && failHistoryRead) {
+          failHistoryRead = false;
+          throw new Error('History unavailable');
         }
         if (method === 'memory.history')
           return {
@@ -949,6 +960,12 @@ describe('ProjectsView Project settings', () => {
       );
       buttonWithTextContent(t('memory.history.show')).click();
       await waitForCondition(() =>
+        document.querySelector('.memory-history [role="alert"]'),
+      );
+      const history = document.querySelector('.memory-history');
+      expect(history.textContent).not.toContain(t('memory.history.empty'));
+      buttonWithTextContent(t('common.retry'), history).click();
+      await waitForCondition(() =>
         document.querySelector('.memory-history__revisions'),
       );
       const historyRows = document.querySelectorAll(
@@ -1016,6 +1033,14 @@ describe('ProjectsView Project settings', () => {
         project_id: 'demo',
         revisions: [2],
       });
+      buttonWithTextContent(t('memory.history.show')).click();
+      await waitForCondition(() =>
+        document.querySelector('.memory-history__revisions'),
+      );
+      buttonWithTextContent(t('memory.history.revert')).click();
+      flushSync();
+      confirmDialog(t('memory.history.revert'));
+      await waitForCondition(() => onToast.mock.calls.length === 4);
       buttonWithTextContent(t('common.delete'), scope).click();
       flushSync();
       confirmDialog(t('memory.deleteConfirmAction'));
@@ -1032,6 +1057,7 @@ describe('ProjectsView Project settings', () => {
         { title: t('memory.updated'), variant: 'success' },
         { title: t('memory.saved'), variant: 'success' },
         { title: t('memory.history.reverted'), variant: 'success' },
+        { title: t('memory.history.alreadyReverted'), variant: 'info' },
         { title: t('memory.deleted'), variant: 'success' },
       ]);
     },
@@ -1375,6 +1401,43 @@ describe('ProjectsView Project settings', () => {
     expect(setProjectMock.mock.calls[1][1]).toEqual({
       default_thinking_effort: null,
     });
+  });
+
+  it('lets an explicit effort matching the shared default follow it on reselection', async () => {
+    const record = serveProject({ default_thinking_effort: 'high' });
+    setProjectMock.mockImplementation(async (_id, changes) => {
+      Object.assign(record, changes);
+      return { project: record, scan: cleanScan() };
+    });
+    mockCatalogs({
+      settings: { defaults: { agent: { thinking_effort: 'high' } } },
+    });
+    const coordinator = createAutosaveCoordinator();
+    view.mount({}, coordinator);
+    await selectDemo();
+    const selected = () =>
+      document.querySelector(
+        '#project-edit-thinking-effort [aria-checked="true"]',
+      );
+    await waitForCondition(() => selected()?.dataset.value === '');
+    const panel = document.querySelector('#project-detail-panel-defaults');
+    expect(panel.textContent).toContain(
+      t('projects.manage.thinkingEffortFixed'),
+    );
+    expect(coordinator.hasPending()).toBe(false);
+    selected().click();
+    flushSync();
+    expect(panel.textContent).not.toContain(
+      t('projects.manage.thinkingEffortFixed'),
+    );
+    await expect(coordinator.flushPending()).resolves.toBe(true);
+    expect(setProjectMock).toHaveBeenCalledExactlyOnceWith('demo', {
+      default_thinking_effort: null,
+    });
+    await waitForCondition(() => !coordinator.hasPending());
+    selected().click();
+    flushSync();
+    expect(coordinator.hasPending()).toBe(false);
   });
 
   it('offers the Team as default agents, keeps a stored agent outside it, and clears the default', async () => {

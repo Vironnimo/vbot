@@ -155,6 +155,24 @@ describe('runFooterParts', () => {
       latest: { footerRuns: [first, second, latest], headerRuns: [] },
     });
 
+    // A clock rollback makes these spans overlap. Only a missing marker
+    // should allow the older end time to decide which footer to use.
+    const overlap = run('overlap', '17:59:59', '18:00:01', 1);
+    const separate = withSpan(overlap, at('17:59:59'));
+    expect(runSpanGroups([separate, first]).get('first')).toEqual({
+      footerRuns: [first],
+      headerRuns: [first],
+    });
+    expect(runSpanGroups([overlap, first]).get('first').footerRuns).toEqual([
+      overlap,
+      first,
+    ]);
+    const rolledBack = withSpan(before, spanStart);
+    expect(runSpanGroups([rolledBack, first]).get('first').footerRuns).toEqual([
+      rolledBack,
+      first,
+    ]);
+
     const options = {
       workStartedAt: spanStart,
       runs: groups.get('latest').footerRuns,
@@ -564,7 +582,7 @@ describe('change statistics', () => {
     [
       'a Windows network share',
       [lines('\\\\host\\share\\b.txt', 1, 0)],
-      ['\\', '\\', 'host\\', 'share'],
+      ['\\\\host\\', 'share'],
       [['', 1, 0, [['b.txt', 1, 0]]]],
     ],
     [
@@ -631,6 +649,25 @@ describe('change statistics', () => {
       ).toEqual(fileStats.map((entry) => entry.path).sort());
     },
   );
+
+  it('keeps the network host and its share independently expandable beside a drive', () => {
+    const card = changedFilesCard(
+      {
+        files: 2,
+        added: 2,
+        removed: 0,
+        fileStats: [
+          lines('\\\\nas\\share\\plan.md', 1, 0),
+          lines('C:\\work\\todo.md', 1, 0),
+        ],
+      },
+      { tree: true },
+    );
+    const host = card.groups.find((group) => group.directory === '\\\\nas');
+    expect(host.path).toBe('\\\\nas');
+    expect(host.children[0].path).toBe('\\\\nas\\share');
+    expect(host.children[0].rows[0].path).toBe('\\\\nas\\share\\plan.md');
+  });
 
   it('shows only the count columns some file has', () => {
     const card = (fileStats) =>
