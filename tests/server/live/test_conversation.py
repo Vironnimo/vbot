@@ -30,6 +30,7 @@ from core.runs import Run, RunStatus
 from core.secrets.agent_secrets import EMPTY_MASKER
 from core.sessions import ChatSession
 from core.tools.live import LiveToolHosts, register_live_tools
+from server.live import _conversation
 from server.live._context import RpcInvoker
 from server.live._conversation import WorkConversation
 from server.live.owner import LiveOwnerStream
@@ -319,8 +320,63 @@ async def test_only_explicit_switches_replace_the_pin_and_never_retarget_waiting
         assert [m.content for m in call.other.load_active()] == ["Other request"]
 
 
-async def test_lost_switch_announcement_closes_before_waiting_actions_can_run(
+async def test_withdrawn_switch_keeps_the_call_link_until_a_real_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _call(tmp_path, monkeypatch, StubAdapter()) as call:
+        frame = await call.frame("sessions")
+        sessions = call.state.runtime.chat_sessions
+        (voice,) = sessions.list(LIVE_VOICE_AGENT_ID)
+        original = sessions.get_metadata(voice.address)["live_work_session"]
+        assert original["generation_id"] == frame["work"]["generation_id"]
+        switch = WireToolCall(
+            "cancel", "live_session", {"action": "switch", "target": "Networking"}
+        )
+        context = _conversation.work_context
+
+        async def withdraw(*args, **kwargs):
+            value = await context(*args, **kwargs)
+            switch.withdrawn.set()
+            return value
+
+        monkeypatch.setattr(_conversation, "work_context", withdraw)
+        call.wire.push(switch)
+        action = await call.frame("action")
+        assert not action["ok"] and action["links"][0]["session_id"] == call.selected.id
+        assert sessions.get_metadata(voice.address)["live_work_session"] == original
+        assert call.wire.focus_changes == 0
+        assert await call.rpc("live.focus", {"call_id": call.wire.call_id, **_pin(call.other)}) == {
+            "ok": True
+        }
+        assert "live_work_session" not in sessions.get_metadata(voice.address)
+
+
+async def test_revalidated_chat_labels_refresh_links_without_switching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _call(tmp_path, monkeypatch, StubAdapter()) as call:
+        sessions = call.state.runtime.chat_sessions
+        assert (await call.frame("sessions"))["work"]["title"] == "Export"
+        for action, title in (("status", "Plan"), ("switch", "Review"), ("focus", "Ready")):
+            sessions.set_title(call.selected.address, title)
+            if action == "focus":
+                params = {"call_id": call.wire.call_id, **_pin(call.selected)}
+                assert await call.rpc("live.focus", params) == {"ok": True}
+            else:
+                arguments = {"action": action}
+                if action == "switch":
+                    arguments["target"] = title
+                answer = await call.wire.answer(WireToolCall(action, "live_session", arguments))
+                assert title in answer
+                assert (await call.frame("action"))["links"][0]["label"] == title
+            work = (await call.frame("sessions"))["work"]
+            assert work["title"] == title and work["generation_id"] == call.selected.generation_id
+            assert call.wire.focus_changes == 0
+
+
+@pytest.mark.parametrize("cancel_during_unlink", [False, True])
+async def test_lost_switch_announcement_closes_before_waiting_actions_can_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_during_unlink: bool
 ) -> None:
     adapter = StubAdapter()
     async with _call(tmp_path, monkeypatch, adapter) as call:
@@ -336,9 +392,27 @@ async def test_lost_switch_announcement_closes_before_waiting_actions_can_run(
             await call.frame("caption")
             raise WireSendError
 
-        monkeypatch.setattr(call.wire, "announce", lose_announcement)
-        response = await call.rpc("live.focus", {"call_id": call.wire.call_id, **_pin(call.other)})
-        assert response == {"error": "focus_failed"}
+        params = {"call_id": call.wire.call_id, **_pin(call.other)}
+        if cancel_during_unlink:
+            unlink = _conversation.unlink_voice_session
+            started = asyncio.Event()
+            release = asyncio.Event()
+
+            async def pause_unlink(*args, **kwargs):
+                started.set()
+                await release.wait()
+                await unlink(*args, **kwargs)
+
+            monkeypatch.setattr(_conversation, "unlink_voice_session", pause_unlink)
+            switch = asyncio.ensure_future(call.rpc("live.focus", params))
+            await started.wait()
+            switch.cancel()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await switch
+        else:
+            monkeypatch.setattr(call.wire, "announce", lose_announcement)
+            assert await call.rpc("live.focus", params) == {"error": "focus_failed"}
         assert (await call.frame("closed"))["reason"] == "connection_lost"
         assert not adapter.requests
         assert [m.content for m in call.selected.load_active()] == ["Original request"]

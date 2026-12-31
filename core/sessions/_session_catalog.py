@@ -133,6 +133,14 @@ class _SessionCatalog:
         """Return the fixed Live work Session id and generation for this Identity Agent."""
         return self._store.fixed_live_session(agent_id, incarnation)
 
+    def recent_voice_sessions(
+        self, work_generation_id: str, *, limit: int
+    ) -> builtins.list[tuple[SessionAddress, str]]:
+        """Find Live call candidates. The caller must verify the entire link before use."""
+        if limit < 1:
+            raise ValueError("Session limit must be positive")
+        return self._store.recent_voice_sessions(work_generation_id, limit=limit)
+
     def personal_chat_title_matches(
         self,
         matches: Callable[[str], bool],

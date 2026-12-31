@@ -6,6 +6,9 @@ import json
 import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from unicodedata import normalize
+
+import regex
 
 from core.agents import LIVE_VOICE_AGENT_ID
 from core.chat.model_resolution import resolve_agent_model_target
@@ -174,8 +177,14 @@ def _intent(content: str, masker: SecretMasker, sources: list[str]) -> LiveInten
     if action == "switch" and target and not text:
         if target.casefold() == "previous":
             return LiveIntent("switch", target="previous")
-        if spoken := _spoken(target, sources):
-            return LiveIntent("switch", target=spoken)
+        # Unicode word boundaries admit names next to ideographs and Japanese
+        # particles without accepting a Latin prefix inside another name.
+        name = regex.compile(
+            rf"\b{regex.escape(normalize('NFC', target))}\b", regex.WORD | regex.IGNORECASE
+        )
+        for source in sources:
+            if match := name.search(normalize("NFC", source)):
+                return LiveIntent("switch", target=match.group())
     if not target and len(text) <= MAX_LIVE_TEXT_CHARS:
         if action == "clarify":
             return LiveIntent(action, text)

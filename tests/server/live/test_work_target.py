@@ -78,7 +78,7 @@ async def test_chat_pin_resolves_the_exact_project_and_refuses_address_reuse(
     )
     assert target.address == chat.address
     assert target.agent_name == "Team Coder" and target.title == "Project work"
-    assert (await validate_work_target(runtime, target)).name == "Team Coder"
+    assert (await validate_work_target(runtime, target))[1].name == "Team Coder"
     sessions.delete(chat.address)
     sessions.create("coder", "shared", "demo")
     with pytest.raises(ConversationUnavailable):
@@ -206,7 +206,7 @@ async def test_only_admission_establishes_a_legacy_agent_identity(
     assert "created_at" not in persisted(agents, "coder")
     target = await resolve_work_target(state, agent_id="coder", session_id=session_id)
     assert target.agent_created_at == persisted(agents, "coder")["created_at"]
-    assert (await validate_work_target(runtime, target)).created_at == target.agent_created_at
+    assert (await validate_work_target(runtime, target))[1].created_at == target.agent_created_at
     rewrite(agents, "coder", "created_at")
     with pytest.raises(ConversationUnavailable):
         await validate_work_target(runtime, target)

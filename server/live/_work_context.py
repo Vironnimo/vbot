@@ -143,7 +143,7 @@ def _history_pages(
     before = None
     # Tool-only Assistant messages can fill many pages without a single
     # spoken word. Bound the scan as well as the returned text.
-    for _ in range(1 if captions else 16):
+    for _ in range(16):
         snapshot = session.read_chat_history_snapshot(
             limit=64,
             before=before,
@@ -212,17 +212,14 @@ def _history(
     masker: SecretMasker,
     *,
     max_chars: int,
-    captions: bool = False,
     active_run_id: str | None = None,
 ) -> tuple[list[_Turn], bool]:
     turns: list[_Turn] = []
     has_user = False
-    pages = _history_pages(sessions.get(address), generation, captions=captions)
+    pages = _history_pages(sessions.get(address), generation, captions=False)
     for snapshot in pages:
         messages = list(snapshot.page.messages)
-        if captions:
-            _correct_captions(messages)
-        checkpoint = None if captions else latest_compaction_checkpoint(messages)
+        checkpoint = latest_compaction_checkpoint(messages)
         if checkpoint:
             messages = effective_compaction_messages(messages)
         for message in reversed(messages):
@@ -230,13 +227,13 @@ def _history(
             # its question within the same bounded scan.
             if max_chars <= 0 and message.role != "user":
                 continue
-            if turn := _turn(message, masker, captions=captions):
+            if turn := _turn(message, masker, captions=False):
                 has_user |= turn["role"] == "user"
                 if max_chars <= 0 and not has_user:
                     continue
                 turns.append(turn)
                 max_chars -= len(turn["text"])
-                if max_chars <= 0 and (has_user or captions):
+                if max_chars <= 0 and has_user:
                     return turns[::-1], True
         if checkpoint:
             if not has_user and active_run_id:
@@ -251,32 +248,54 @@ def _history(
     return turns[::-1], max_chars <= 0 or snapshot.page.has_more
 
 
+def _captions(
+    session: ChatSession, generation: str, masker: SecretMasker, max_chars: int
+) -> tuple[list[_Turn], bool]:
+    # A correction Note and the speech it revises may be on different pages.
+    # Project them in chronological order over the same bounded scan.
+    messages: list[ChatMessage] = []
+    speech = 0
+    for snapshot in _history_pages(session, generation, captions=True):
+        page = snapshot.page
+        messages[:0] = page.messages
+        speech += sum(message.role in ("user", "assistant") for message in page.messages)
+        if speech >= 64:
+            break
+    _correct_captions(messages)
+    turns: list[_Turn] = []
+    for message in reversed(messages):
+        if turn := _turn(message, masker, captions=True):
+            if len(turns) == 64:
+                return turns[::-1], True
+            turns.append(turn)
+            max_chars -= len(turn["text"])
+            if max_chars <= 0:
+                return turns[::-1], True
+    return turns[::-1], page.has_more
+
+
 def _previous(
     sessions: ChatSessionManager, target: WorkTarget, masker: SecretMasker, max_chars: int
 ) -> tuple[list[_Turn], bool]:
-    page = sessions.list_summaries_page([(None, LIVE_VOICE_AGENT_ID)], limit=64)
-    addresses = [SessionAddress(None, LIVE_VOICE_AGENT_ID, row["id"]) for row in page.sessions]
-    sources = sessions.descriptor_sources(addresses)
-    for address in addresses:
-        source = sources.get(address)
-        if not source or not source.generation_id:
-            continue
-        link = _link(target, source.generation_id)
-        if source.metadata.get(_LINK) != link:
-            continue
+    candidates = sessions.recent_voice_sessions(target.generation_id, limit=65)
+    for address, generation in candidates[:64]:
+        link = _link(target, generation)
         try:
-            turns, more = _history(
-                sessions, address, source.generation_id, masker, max_chars=max_chars, captions=True
-            )
-            # The just-opened call may already be linked but have no captions.
-            if not turns:
+            metadata = sessions.get_metadata(address, expected_generation_id=generation)
+            if metadata.get(_LINK) != link:
                 continue
-            current = sessions.get_metadata(address, expected_generation_id=source.generation_id)
+            turns, more = _captions(sessions.get(address), generation, masker, max_chars)
+            # Only a provably empty call permits falling back to an older one.
+            if not turns and not more:
+                continue
+            current = sessions.get_metadata(address, expected_generation_id=generation)
             if current.get(_LINK) == link:
                 return turns, more
-        except SessionNotFoundError, ConversationUnavailable:
+        except SessionNotFoundError:
             continue
-    return [], False
+        except ConversationUnavailable, SessionPageCursorError:
+            return [], True
+    return [], len(candidates) > 64
 
 
 def _recent_tools(

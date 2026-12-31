@@ -55,6 +55,29 @@ class _CatalogReads(_StoreTransactions):
 
         return self._read(read)
 
+    def recent_voice_sessions(
+        self, work_generation_id: str, *, limit: int
+    ) -> list[tuple[SessionAddress, str]]:
+        from core.agents import LIVE_VOICE_AGENT_ID
+
+        def read(connection: sqlite3.Connection) -> list[tuple[SessionAddress, str]]:
+            # Filter before the limit in Session-list order. A fork can have
+            # the same metadata but cannot inherit the voice generation.
+            rows = connection.execute(
+                f"""SELECT s.project_id, s.agent_id, s.session_id, s.generation_id
+                    FROM sessions AS s
+                    WHERE s.state = 'live' AND s.project_id = '' AND s.agent_id = ?
+                      AND json_extract(s.metadata_json, '$.live_work_session.generation_id') = ?
+                      AND json_extract(s.metadata_json, '$.live_work_session.voice_generation_id')
+                          = s.generation_id
+                      AND {_store_visibility._session_list_listable_sql()}
+                    ORDER BY s.last_activity_at DESC, s.session_id LIMIT ?""",
+                (LIVE_VOICE_AGENT_ID, work_generation_id, limit),
+            )
+            return [(_store_values._address(row), str(row["generation_id"])) for row in rows]
+
+        return self._read(read)
+
     def personal_chat_title_matches(
         self, matches: Callable[[str], bool], excluded_agent_ids: Sequence[str]
     ) -> list[tuple[SessionAddress, str]]:

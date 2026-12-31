@@ -97,6 +97,21 @@ async def test_native_request_uses_one_disposable_request_owned_by_voice() -> No
             LiveIntent("switch", target="Ada"),
         ),
         ("User: Danke", '{"action":"clarify"}', LiveIntent("clarify")),
+        (
+            "User: 请切换到小林的会话。",
+            '{"action":"switch","target":"小林"}',
+            LiveIntent("switch", target="小林"),
+        ),
+        (
+            "User (still speaking): Adaに切り替えてください。",
+            '{"action":"switch","target":"Ada"}',
+            LiveIntent("switch", target="Ada"),
+        ),
+        (
+            "User: Cafe\u0301",
+            '{"action":"switch","target":"Café"}',
+            LiveIntent("switch", target="Café"),
+        ),
     ],
 )
 async def test_handoff_without_request_uses_user_speech(
@@ -123,6 +138,7 @@ async def test_no_request_and_no_user_speech_does_not_infer_orders() -> None:
         ('{"action":"clarify","text":"\\ud800"}', "stop"),
         ('{"action":"queue","text":"Hi","target":"Bob"}', "stop"),
         ('{"action":"switch","target":"Bob"}', "stop"),
+        ('{"action":"switch","target":"Wa"}', "stop"),
         ('{"action":"end_call","approved":true}', "stop"),
         ('{"action":"run"}', "stop"),
         ("", "stop"),
