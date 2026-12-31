@@ -106,6 +106,7 @@ class Picker(ModalScreen[Any]):
         *,
         query: str = "",
         search_text: Callable[[Any], str] | None = None,
+        prefer_exact_value: bool = False,
     ) -> None:
         super().__init__()
         self.heading = terminal_text(title)
@@ -113,6 +114,7 @@ class Picker(ModalScreen[Any]):
         self.filtered = self.choices
         self.initial_query = query
         self.search_text = search_text
+        self.prefer_exact_value = prefer_exact_value
 
     @override
     def compose(self) -> ComposeResult:
@@ -136,6 +138,8 @@ class Picker(ModalScreen[Any]):
                 for word in words
             )
         ]
+        if query and self.prefer_exact_value:
+            self.filtered.sort(key=lambda choice: choice[1] != query)
         options = self.query_one(OptionList)
         options.clear_options()
         options.add_options(

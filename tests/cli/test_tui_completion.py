@@ -128,6 +128,9 @@ def test_models_offer_the_reference_a_model_message_needs() -> None:
 
 def test_files_offer_the_server_path_itself() -> None:
     assert file_suggestions(["src/app.py"]) == [Suggestion("src/app.py", "src/app.py", "file")]
+    files = file_suggestions(["Plan.md", "old/plan.md", "plan.md.bak", "plan.md", "plan.md "])
+    assert matching(files, "plan.md")[0].value == "plan.md"
+    assert matching(files, "plan.md ")[0].value == "plan.md "
 
 
 def _bar(app: ConversationApp) -> CompletionBar:
@@ -252,7 +255,7 @@ async def test_an_at_token_offers_server_files_and_enter_mentions_the_path() -> 
         async def rpc(self, method: str, params: JsonObject | None = None) -> JsonObject:
             if method == "files.list":
                 self.reads += 1
-                return {"root": self.root, "files": ["first[bold].txt"]}
+                return {"root": self.root, "files": ["first[bold].txt", "Plan.md", "plan.md"]}
             return await super().rpc(method, params)
 
     server = BracketedFilename()
@@ -261,6 +264,12 @@ async def test_an_at_token_offers_server_files_and_enter_mentions_the_path() -> 
         await pilot.pause()
         editor = app.query_one("#composer", TextArea)
 
+        editor.insert("read @plan.md")
+        await pilot.press("ctrl+space")
+        assert isinstance(app.screen, Picker)
+        assert app.screen.filtered[0][1] == "plan.md"
+        await pilot.press("escape")
+        editor.load_text("")
         editor.insert("look at @first")
         await pilot.pause()
         assert _bar(app).has_class("visible")

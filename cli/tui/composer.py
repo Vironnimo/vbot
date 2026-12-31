@@ -153,6 +153,7 @@ async def server_file(app: ConversationApp, trigger: Trigger | None = None) -> N
             f"Working directory · {response.get('root', '')}",
             choices,
             query=trigger.query if trigger else "",
+            prefer_exact_value=True,
         )
     )
     while isinstance(choice, tuple):

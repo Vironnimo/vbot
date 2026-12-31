@@ -52,6 +52,15 @@ def test_mention_tokens_round_trip_listed_names(path: str) -> None:
         "- > @no",
         "- - > @no",
         "-     @no",
+        "9. Task\n\n       @no",
+        "10. Task\n\n        @no",
+        "10. Task\n\n    > @no",
+        "10. Task\n    > quoted\n   @no",
+        "- Task\n\n    ```\n   @no\n  ```",
+        "10. Task\n\n    ```\n    @no\n    ```",
+        "10. Task\n\nDone\n\n    @no",
+        "- - -\n\n    @no",
+        "Text\n10. No list\n\n    @no",
         "- ```js\n  @no\n  ```",
         "10. ~~~\n    @no\n    ~~~",
         "```py\n@no\n```",
@@ -85,6 +94,10 @@ def test_examples_never_open_the_picker_or_turn_into_snapshots(literal: str) -> 
         'I use a 15" display and @ok with "this"',
         'Use "@" in @ok',
         "See `open\n\n@ok\n\nend`",
+        "10. Task\n    @ok",
+        "10. Task\n\n       @ok",
+        "100) Task\n\n     @ok",
+        "- Task\n  - Subtask\n\n    @ok",
         '@"open @hidden\n@ok\nfinish"',
         '`@"unfinished` @ok',
         'Use `@"` with "quotes" and @ok',
@@ -98,6 +111,7 @@ def test_examples_leave_independent_mentions_available(text: str) -> None:
     prefix = text[: text.index("@ok") + 3]
     trigger = trigger_for(text, prefix.count("\n"), len(prefix.split("\n")[-1]))
     assert trigger is not None and trigger.query == "ok"
+    assert retained_mentions(text, ["ok"]) == ["ok"]
 
 
 @pytest.mark.asyncio
@@ -112,7 +126,7 @@ async def test_submitted_tokens_resolve_index_ignored_files_and_quoted_paths() -
             return {"entries": [{"name": "ignored.txt", "kind": "file", "ignored": True}]}
 
     text = (
-        'user@example.com @new.py. @docs\\Übersicht.md @"notes/a\\"b.md" '
+        '10. user@example.com @new.py. @docs\\Übersicht.md\n\n    @"notes/a\\"b.md" '
         '@secret/ignored.txt @../outside.txt @"C:/outside.txt" @nobody'
     )
     paths, root = await resolve_mentions(
