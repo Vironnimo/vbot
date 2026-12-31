@@ -156,7 +156,7 @@ class VideoRecovery:
         directory: Path,
         result: VideoGenerationResult,
         guard: BeforeOutputWrite,
-    ) -> GeneratedMediaArtifact:
+    ) -> tuple[GeneratedMediaArtifact, str]:
         digest = await persist_artifacts(_digest, result.data)
         path = directory / f"{identifier}.{video_extension(result.media_type)}"
         sessions = self.runtime.chat_sessions
@@ -172,9 +172,10 @@ class VideoRecovery:
             raise
         except (OSError, VBotError, ValueError) as error:
             raise OutputWriteError(directory, str(error)) from error
-        return GeneratedMediaArtifact(
+        artifact = GeneratedMediaArtifact(
             identifier, path.name, result.media_type, len(result.data), path, index=result.index
         )
+        return artifact, digest
 
     async def _watch(self) -> None:
         while not self._closing:
@@ -240,13 +241,13 @@ class VideoRecovery:
 
         path = directory / f"{job.id}.{video_extension(job.media_type or 'video/mp4')}"
         await guard(path)
-        already_saved = (
-            job.digest is not None
-            and job.media_type is not None
-            and await persist_artifacts(_existing_video, path, job.digest, resource=path.absolute())
-        )
+        digest = job.digest
         index = job.video_index
-        if not already_saved:
+        if (
+            digest is None
+            or job.media_type is None
+            or not await persist_artifacts(_existing_video, path, digest, resource=path.absolute())
+        ):
             target = parse_task_model_target_id(job.target)
             client = await ProviderVideoClient.from_runtime_async(self.runtime, target)
             try:
@@ -282,14 +283,14 @@ class VideoRecovery:
                 raise
             if result is None:
                 return
-            artifact = await self.save(job.id, directory, result, guard)
+            artifact, digest = await self.save(job.id, directory, result, guard)
             path = artifact.file_path
             index = artifact.index
         await guard(path)
         message = f"Video saved to {quote_external_value(path.as_posix())}"
         if index:
             message += f". {video_selection_note(index)}"
-        await self._deliver(job, message, path=path)
+        await self._deliver(job, message, published=(path, digest))
 
     async def _enrich_usage(self, job: VideoJob, report: Mapping[str, Any]) -> None:
         assert self._usage_recorder is not None and job.usage_call_id is not None
@@ -322,21 +323,24 @@ class VideoRecovery:
                     raise ValueError("Original video Run is stopping")
         return current[0]
 
-    async def _deliver(self, job: VideoJob, message: str, *, path: Path | None = None) -> None:
+    async def _deliver(
+        self, job: VideoJob, message: str, *, published: tuple[Path, str] | None = None
+    ) -> None:
         async def recheck(_address: SessionAddress, body: str) -> str:
             try:
-                current = await self._check_origin(job)
+                await self._check_origin(job)
             except ValueError:
                 # A request boundary may have committed the first notice before its
                 # Run was interrupted. That receipt no longer exposes a fresh path.
                 return f"Video job {job.id}: This result is no longer pending."
-            if path is not None:
+            if published is not None:
+                path, digest = published
                 try:
                     await self._authorize(job, path)
                     # A notice may wait for the Session long after publication.
                     # Never present a replacement file as the generated video.
-                    if current.digest is not None and not await persist_artifacts(
-                        _existing_video, path, current.digest, resource=path.absolute()
+                    if not await persist_artifacts(
+                        _existing_video, path, digest, resource=path.absolute()
                     ):
                         raise VideoDestinationChangedError("The published video is missing")
                 except VideoDestinationChangedError:

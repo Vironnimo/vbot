@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import io
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeGuard, override
@@ -41,7 +42,7 @@ from core.utils.errors import ConfigError, VBotError
 from core.utils.logging import get_logger
 from core.utils.retry import caller_owns_retries
 from core.utils.surrogates import replace_lone_surrogates
-from core.utils.workers import cancel_and_wait
+from core.utils.workers import BoundedWorkerPool, cancel_and_wait
 
 JsonObject = dict[str, Any]
 VIDEO_CREATE_ENDPOINT = "/videos"
@@ -68,6 +69,7 @@ _GOOGLE_VIDEO_RETRY_POLICY = TaskRequestRetryPolicy(
 GOOGLE_FRAME_PAIR_MAX_SECONDS = 10
 _MAX_REASON_CHARS = 500
 _LOGGER = get_logger("video.providers")
+_VIDEO_CONTENT_WORKERS = BoundedWorkerPool(name="video-content", max_workers=2)
 _sleep = asyncio.sleep
 
 #: Takes over the polling of a job whose caller was cancelled; see ``generate``.
@@ -236,7 +238,9 @@ class ProviderVideoClient(ProviderTaskClient):
         self, job_id: str, status_payload: JsonObject
     ) -> VideoGenerationResult:
         if self._provider.adapter == "google":
-            content, media_type, index = _google_video_content(job_id, status_payload)
+            content, media_type, index = await _VIDEO_CONTENT_WORKERS.run(
+                _google_video_content, job_id, status_payload
+            )
             return VideoGenerationResult(
                 data=content,
                 media_type=media_type,
@@ -253,6 +257,8 @@ class ProviderVideoClient(ProviderTaskClient):
                 timeout=VIDEO_REQUEST_TIMEOUT_SECONDS,
                 parse=_parse_video_content,
             )
+            if not await _VIDEO_CONTENT_WORKERS.run(_has_video_frame, content, media_type):
+                raise ProviderError("The downloaded video has no readable frame.", retryable=False)
         except VBotError as exc:
             raise VideoJobUnfinishedError(
                 job_id, f"the finished video could not be downloaded: {exc}"
@@ -493,6 +499,37 @@ def _parse_video_content(response: httpx.Response) -> tuple[bytes, str]:
     return response.content, media_type
 
 
+def _has_video_frame(data: bytes, media_type: str) -> bool:
+    """A recognizable container prefix or embedded cover is not a finished clip."""
+    import av
+    from av.stream import Disposition
+
+    demuxer = {
+        "video/mp4": "mov",
+        "video/quicktime": "mov",
+        "video/webm": "matroska",
+        "video/x-msvideo": "avi",
+    }.get(media_type)
+    if demuxer is None:
+        return False
+    # Keep the probe in memory and bound decoder work even for malformed metadata.
+    options = {"protocol_whitelist": "pipe", "max_pixels": "33554432"}
+    try:
+        with av.open(io.BytesIO(data), mode="r", format=demuxer, options=options) as source:
+            tracks = [
+                track
+                for track in source.streams.video
+                if track.codec_context is not None
+                and not track.disposition & Disposition.attached_pic
+            ]
+            for track in tracks:
+                track.codec_context.thread_count = 1
+                track.codec_context.options["max_pixels"] = options["max_pixels"]
+            return bool(tracks) and next(source.decode(*tracks), None) is not None
+    except av.error.FFmpegError, ValueError, OverflowError:
+        return False
+
+
 def _video_error_message(payload: Mapping[str, Any]) -> str:
     error = payload.get("error")
     if isinstance(error, str) and error:
@@ -590,7 +627,7 @@ def _parse_interaction(response: httpx.Response) -> JsonObject:
     result = dict(payload)
     errors = payload.get("errors")
     status = payload.get("status")
-    if isinstance(status, str) and status in _GOOGLE_FAILURE_STATUSES and isinstance(errors, list):
+    if isinstance(status, str) and (status in _GOOGLE_FAILURE_STATUSES or status == "incomplete"):
         key = response.request.headers.get("x-goog-api-key")
 
         def clean(value: Any) -> str:
@@ -600,21 +637,32 @@ def _parse_interaction(response: httpx.Response) -> JsonObject:
                 value = value.replace(key, "[REDACTED]")
             return " ".join(replace_lone_surrogates(value).split())
 
-        result["errors"] = [
-            {"code": clean(item.get("code")), "message": clean(item.get("message"))}
-            for item in errors
-            if isinstance(item, Mapping)
-        ]
+        if isinstance(errors, list):
+            result["errors"] = [
+                {"code": clean(item.get("code")), "message": clean(item.get("message"))}
+                for item in errors
+                if isinstance(item, Mapping)
+            ]
+        if status == "incomplete" and isinstance(steps := result.get("steps"), list):
+            for step in steps:
+                if not isinstance(step, dict) or step.get("type") != "model_output":
+                    continue
+                if isinstance(content := step.get("content"), list):
+                    for item in content:
+                        if isinstance(item, dict) and item.get("type") == "text":
+                            item["text"] = clean(item.get("text"))
     return result
 
 
 def _google_job_failure(payload: Mapping[str, Any]) -> ProviderError | None:
-    """Classify all terminal diagnostics before bounding the displayed reasons."""
     status = payload.get("status")
-    if status not in _GOOGLE_FAILURE_STATUSES:
+    if not isinstance(status, str) or status not in _GOOGLE_FAILURE_STATUSES:
         return None
+    return _google_failure(status, payload.get("errors"))
 
-    errors = payload.get("errors")
+
+def _google_failure(status: str, errors: Any) -> ProviderError:
+    """Classify all terminal diagnostics before bounding the displayed reasons."""
     refusals: set[str] = set()
     limits: set[str] = set()
     coded: set[str] = set()
@@ -663,9 +711,8 @@ def _google_job_failure(payload: Mapping[str, Any]) -> ProviderError | None:
 def _google_video_content(job_id: str, payload: Mapping[str, Any]) -> tuple[bytes, str, int]:
     """Return the first readable inline video and its zero-based position.
 
-    A finished interaction with text but no video is the Model declining;
-    with neither it is an ordinary failure. A video vBot cannot decode, or one
-    reported without inline data, still exists at Google under the job id.
+    Text alone implies refusal only on completion, not on early termination.
+    A video vBot cannot decode or collect inline still has a job id at Google.
     """
 
     videos: list[Mapping[str, Any]] = []
@@ -687,6 +734,19 @@ def _google_video_content(job_id: str, payload: Mapping[str, Any]) -> tuple[byte
             ):
                 texts.append(text)
     if not videos:
+        if payload.get("status") == "incomplete":
+            detail = "Google ended the video job (incomplete) without a video."
+            if errors := payload.get("errors"):
+                failure = _google_failure("incomplete", errors)
+                if isinstance(failure, ProviderContentRefusedError):
+                    raise failure
+                detail = f"{detail} {failure}"
+            if texts:
+                message = " ".join(texts)
+                if content_refusal_in(message):
+                    raise ProviderContentRefusedError(message[:_MAX_REASON_CHARS])
+                detail += f" Provider note: {message[:_MAX_REASON_CHARS]}"
+            raise VideoJobEndedError(detail, retryable=False)
         if texts:
             raise ProviderContentRefusedError("\n".join(texts)[:_MAX_REASON_CHARS])
         raise VideoJobEndedError(
@@ -702,7 +762,7 @@ def _google_video_content(job_id: str, payload: Mapping[str, Any]) -> tuple[byte
         except binascii.Error, ValueError:
             continue
         media_type = sniff_media_type(content_bytes, "video")
-        if media_type.startswith("video/"):
+        if _has_video_frame(content_bytes, media_type):
             return content_bytes, media_type, index
     raise VideoJobUncollectableError(job_id, "Google returned no readable inline video")
 

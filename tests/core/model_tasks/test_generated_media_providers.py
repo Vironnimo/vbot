@@ -32,7 +32,9 @@ from core.providers.errors import (
     ProviderUsageLimitError,
 )
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
-from tests.core.model_tasks.model_tasks_test_support import MP4
+from tests.core.model_tasks.model_tasks_test_support import sample_mp4
+
+MP4 = sample_mp4()
 
 
 def _data_url(image: ImageInput) -> str:
@@ -110,6 +112,8 @@ async def test_video_client_submits_polls_and_downloads_same_origin_content() ->
         httpx.Response(200, json={"error": "render failed"}),
         httpx.Response(200, text="unavailable", headers={"content-type": "video/mp4"}),
         httpx.Response(206, content=MP4),
+        httpx.Response(200, content=MP4[:12]),
+        httpx.Response(200, content=MP4[: MP4.index(b"moov") - 4]),
     ],
 )
 @pytest.mark.asyncio
@@ -771,14 +775,18 @@ async def test_google_video_collects_first_readable_clip_across_steps() -> None:
     response = _interaction(
         {"type": "video", "uri": "https://example.invalid/video"},
         {"type": "video", "data": "!"},
+        status="incomplete",
     )
-    response["steps"].extend(_interaction(b"not video", MP4, MP4 + b"later")["steps"])
+    unknown_codec = MP4.replace(b"mp4v", b"z99z").replace(b"esds", b"z99z")
+    response["steps"].extend(
+        _interaction(b"not video", MP4[:12], unknown_codec, MP4, MP4 + b"later")["steps"]
+    )
     poll = respx.get(f"{GOOGLE_INTERACTIONS_URL}/int-1").respond(200, json=response)
     client = _google_video_client()
     result = await client.generate("A river", options={}, poll_interval=0)
     recovered = await client.collect_existing("int-1", GOOGLE_BASE)
     assert recovered == result
-    assert (result.index, result.data, result.media_type) == (3, MP4, "video/mp4")
+    assert (result.index, result.data, result.media_type) == (5, MP4, "video/mp4")
     assert (create.call_count, poll.call_count) == (1, 2)
 
 
@@ -878,6 +886,17 @@ async def test_google_terminal_errors_survive_reordering_and_collection(
         ),
         pytest.param({"status": "requires_action"}, "requires_action", id="awaits-input"),
         pytest.param(_interaction(), "without a video", id="no-video"),
+        pytest.param(
+            _interaction({"type": "text", "text": "Frame layout prepared."}, status="incomplete"),
+            VideoJobEndedError,
+            id="progress-without-video",
+        ),
+        pytest.param(
+            _interaction(status="incomplete", errors=[{"code": "CONTENT_BLOCKED"}]),
+            ProviderContentRefusedError,
+            id="incomplete-with-explicit-block",
+        ),
+        pytest.param(_interaction(MP4[:12]), VideoJobUncollectableError, id="truncated-video"),
         # A video vBot cannot read is still stored at Google under the job id.
         pytest.param(
             _interaction({"type": "video", "uri": "https://example.invalid/v.mp4"}),
@@ -920,6 +939,12 @@ async def test_google_video_outcomes_never_resubmit_the_interaction(
 
     if isinstance(outcome, type):
         assert isinstance(caught.value, outcome)
+        if finished.get("status") == "incomplete":
+            with pytest.raises(outcome) as incomplete:
+                await _google_video_client().collect_existing("int-1", GOOGLE_BASE)
+            if outcome is VideoJobEndedError:
+                for error in (caught.value, incomplete.value):
+                    assert "incomplete" in str(error) and "Frame layout prepared." in str(error)
     elif isinstance(caught.value, ProviderContentRefusedError):
         assert caught.value.reason == outcome
     else:

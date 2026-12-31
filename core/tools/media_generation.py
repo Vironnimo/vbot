@@ -7,6 +7,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from core.chat.wire_shaping import quote_external_value
 from core.model_tasks import (
     ImageInputError,
     MusicConfigurationError,
@@ -24,6 +25,7 @@ from core.model_tasks import (
 from core.model_tasks.artifacts import OutputDirectoryError, OutputWriteError
 from core.model_tasks.music import MusicTrackCountError
 from core.model_tasks.video import VideoProfile
+from core.model_tasks.video_providers import VideoJobEndedError
 from core.model_tasks.video_recovery import VideoDelivery
 from core.model_tasks.video_types import video_selection_note
 from core.tools._image_inputs import (
@@ -36,6 +38,7 @@ from core.tools._image_inputs import (
 from core.tools._media_failures import (
     outcome_unknown_message,
     output_failure_message,
+    provider_detail,
     provider_failure_message,
     refusal_message,
     settings_place,
@@ -228,6 +231,11 @@ def _media_failure(
         )
     elif isinstance(error, VideoOutcomeUnknownError):
         message = outcome_unknown_message(task=task, product=product)
+    elif isinstance(error, VideoExecutionError) and isinstance(error.__cause__, VideoJobEndedError):
+        message = (
+            f"No video was saved. Provider status: {quote_external_value(provider_detail(error))}. "
+            "Tell the user and ask before starting another job at possible additional cost."
+        )
     elif isinstance(error, (VideoExecutionError, MusicExecutionError)):
         message = provider_failure_message(error, task=task, setting=setting)
     elif isinstance(error, MusicTrackCountError):

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Mapping
+from functools import cache
 from types import SimpleNamespace
 from typing import cast
 
@@ -16,7 +18,26 @@ from core.models import Capabilities, Model, ModelQuery, ModelRegistry, Reasonin
 from core.providers.accounts import ConnectionRef, split_connection_id
 from core.providers.http import ProviderHTTPTransports, ProviderHTTPTransportScope
 
-MP4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
+@cache
+def sample_mp4() -> bytes:
+    """One small, silent, decodable video frame."""
+    import av
+
+    output = io.BytesIO()
+    with av.open(output, "w", format="mp4") as target:
+        stream = target.add_stream("mpeg4", rate=1)
+        stream.width = stream.height = 32
+        stream.pix_fmt = "yuv420p"
+        frame = av.VideoFrame(32, 32, format="yuv420p")
+        for plane in frame.planes:
+            plane.update(bytes(plane.buffer_size))
+        for packet in stream.encode(frame):
+            target.mux(packet)
+        for packet in stream.encode(None):
+            target.mux(packet)
+    return output.getvalue()
+
 
 # Installed by the task tests' fixture and drained at the end of each test.
 http_transports: ProviderHTTPTransports | None = None

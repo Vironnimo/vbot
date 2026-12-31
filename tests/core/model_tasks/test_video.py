@@ -116,6 +116,7 @@ def test_profile_offers_real_choices_in_order() -> None:
         "directory-replaced",
         "video-replaced",
         "replaced-before-delivery",
+        "receipt-write-failed",
     ],
 )
 async def test_accepted_video_survives_restart_and_delivers_original_job_once(
@@ -276,10 +277,11 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
                 **kwargs: Any,
             ) -> None:
                 assert _address == address and expected_session_generation_id == generation
-                if outcome == "replaced-before-delivery":
+                if outcome in {"replaced-before-delivery", "receipt-write-failed"}:
+                    assert path.name in await kwargs["filter_body"](_address, body)
                     path.write_bytes(b"replacement")
                 filtered = await kwargs["filter_body"](_address, body)
-                if outcome == "replaced-before-delivery":
+                if outcome in {"replaced-before-delivery", "receipt-write-failed"}:
                     assert path.name in body and path.name not in filtered
                 else:
                     assert filtered == body
@@ -315,9 +317,20 @@ async def test_accepted_video_survives_restart_and_delivers_original_job_once(
                     path.write_bytes(b"replacement")
             if outcome == "active":
                 assert job.state == "pending"
-            await resumed._try_collect(job)
+            if outcome == "receipt-write-failed":
+                with patch.object(
+                    type(manager.video_jobs), "ready", side_effect=sqlite3.OperationalError()
+                ):
+                    await resumed._try_collect(job)
+            else:
+                await resumed._try_collect(job)
             assert client.generate.await_count == (2 if outcome == "fallback" else 1)
-            if outcome in {"directory-replaced", "video-replaced", "replaced-before-delivery"}:
+            if outcome in {
+                "directory-replaced",
+                "video-replaced",
+                "replaced-before-delivery",
+                "receipt-write-failed",
+            }:
                 replacement = directory if outcome == "directory-replaced" else path
                 assert replacement.read_bytes() == b"replacement"
                 assert client.collect_existing.await_count == int(outcome != "directory-replaced")
