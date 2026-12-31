@@ -10,8 +10,10 @@ from __future__ import annotations
 import io
 import json
 import sys
+from datetime import datetime, tzinfo
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, override
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -535,6 +537,8 @@ def test_add_takes_the_use_spellings_users_type(
         pytest.param(["--for", "9999999999w"], "shorter duration", id="duration-overflow"),
         pytest.param(["--for", "0m"], "is no duration", id="zero-duration"),
         pytest.param(["--until", "2026-11-01"], "2026-11-01T23:59", id="date-without-time"),
+        pytest.param(["--until", "20261230"], "2026-12-30T23:59", id="compact-date"),
+        pytest.param(["--until", "2026W533"], "2026-12-30T23:59", id="week-date"),
         pytest.param(["--for", "2h", "--until", "2026-11-01T18:00"], "not allowed", id="both"),
     ],
 )
@@ -550,6 +554,33 @@ def test_add_refuses_invalid_uses_and_expiries_as_usage_errors(
 
     assert done.value.code == 2 and fragment in capsys.readouterr().err
     assert rpc.calls == []
+
+
+def test_expiry_refuses_missing_wall_time_but_accepts_explicit_offset(
+    rpc: FakeRpc, run_cli: RunCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    berlin = ZoneInfo("Europe/Berlin")
+
+    class BerlinLocalTime(datetime):
+        @override
+        def astimezone(self, tz: tzinfo | None = None) -> BerlinLocalTime:
+            if self.tzinfo is None:
+                return self.replace(tzinfo=berlin)
+            return super().astimezone(tz or berlin)
+
+    monkeypatch.setattr("cli._parser_agent_secrets.datetime", BerlinLocalTime)
+    command = ("agent-secrets", "add", "KEY", "--value-stdin", "--until")
+    with pytest.raises(SystemExit) as done:
+        run_cli(*command, "2027-03-28T02:30")
+    assert done.value.code == 2 and not rpc.calls
+
+    _stdin(monkeypatch, _VALUE.encode())
+    rpc.reply("agent_secrets.list", _overview()).reply("agent_secrets.create", {"secret": _token()})
+    code, *_ = run_cli(*command, "20270328T02:30+01:00")
+    assert code == 0
+    assert datetime.fromisoformat(rpc.params("agent_secrets.create")["expires_at"]) == (
+        datetime.fromisoformat("2027-03-28T01:30Z")
+    )
 
 
 def test_the_parser_offers_the_kinds_and_sinks_of_the_secret_store() -> None:
