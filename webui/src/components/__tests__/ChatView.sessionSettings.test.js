@@ -637,7 +637,7 @@ describe('ChatView Session settings', () => {
       await waitForCondition(() =>
         readOnlyProject()?.textContent.includes('devbox:C:/shop'),
       );
-      expect(document.querySelector('[data-more-changed]')).toBeNull();
+      expect(document.querySelector('.session-settings__computer')).toBeNull();
       expect(
         rpcCalls('chat.stream').map((params) => params.new_session),
       ).toEqual(

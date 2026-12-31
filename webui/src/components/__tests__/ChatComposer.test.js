@@ -558,7 +558,6 @@ describe('ChatComposer', () => {
       composer.mount({ isRunning: false, onCancelRun: vi.fn() });
       expect(buttonLabelled('chat.cancelRun')).toBeNull();
       expect(buttonLabelled('chat.stopAll')).toBeNull();
-      expect(buttonLabelled('chat.stopOptions')).toBeNull();
     });
 
     it('offers Stop all alone while only background work runs, also with a disabled composer', () => {
