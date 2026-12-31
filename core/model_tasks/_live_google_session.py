@@ -645,11 +645,7 @@ class GoogleSession:
             "reasoning_tokens": metadata.get("thoughtsTokenCount"),
             "cache_read_tokens": metadata.get("cachedContentTokenCount"),
         }
-        changed = False
-        for key, value in counts.items():
-            if self._usage.add(key, value):
-                changed = True
-        if changed or total is not None:
+        if self._usage.add_turn(counts) or total is not None:
             measured_prompt = request_token_count(prompt)
             measured_response = request_token_count(response)
             if unclassified is None and (

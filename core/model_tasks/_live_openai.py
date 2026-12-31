@@ -58,7 +58,7 @@ from core.providers.task_client import (
     NON_IDEMPOTENT_TASK_REQUEST_RETRY_POLICY,
     ProviderTaskClient,
 )
-from core.usage import request_token_count
+from core.usage import discard_inconsistent_token_subsets, request_token_count
 from core.utils.tls import shared_ssl_context
 
 DIALECT_CODEX = "codex"
@@ -603,13 +603,19 @@ def _usage(event: JsonObject, previous: dict[str, int]) -> JsonObject | None:
     result: JsonObject = {**previous, **usage}
     result.pop("request_token_parts", None)
     for key, value in usage.items():
-        if key.endswith("_tokens"):
-            if (count := request_token_count(value)) is not None:
-                previous[key] = count
-            elif key in previous:
+        if key.endswith("_tokens") and request_token_count(value) is None:
+            if key in previous:
                 result[key] = previous[key]
             else:
                 result.pop(key)
+    # These snapshots are cumulative. Do not carry a rejected detail into
+    # a later snapshot whose new total could mask the inconsistency.
+    discard_inconsistent_token_subsets(result)
+    if rejected := previous.keys() - result.keys():
+        result.update((key, previous[key]) for key in rejected)
+        discard_inconsistent_token_subsets(result)
+    previous.clear()
+    previous.update((key, value) for key, value in result.items() if key.endswith("_tokens"))
     return result
 
 

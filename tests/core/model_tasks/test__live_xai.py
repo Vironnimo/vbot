@@ -886,7 +886,9 @@ def test_usage_accumulates_numeric_counts_and_ignores_empty_usage():
     session.receive(_created("r1"))
     empty = session.receive(_done("r1", usage={}))
     session.receive(_created("r2"))
-    counted = session.receive(_done("r2", usage={"input_tokens": 3, "output_tokens": 5}))
+    counted = session.receive(
+        _done("r2", usage={"input_tokens": 3, "output_tokens": 5, "cache_read_tokens": 4})
+    )
     duplicate = session.receive(_done("r2", usage={"input_tokens": 3, "output_tokens": 5}))
     assert duplicate.events == []
     assert (

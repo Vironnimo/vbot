@@ -469,8 +469,13 @@ async def test_codex_events_become_turn_captions_delegations_and_close(final, ex
             },
             {
                 "type": "session.usage.updated",
-                "usage": {"audio_duration_ms": 1200, "input_tokens": 32},
+                "usage": {"audio_duration_ms": 1200, "input_tokens": 32, "cache_read_tokens": 1},
             },
+            {
+                "type": "session.usage.updated",
+                "usage": {"cache_read_tokens": 33, "cache_write_tokens": 65},
+            },
+            {"type": "session.usage.updated", "usage": {"input_tokens": 80}},
             {"type": "error", "error": {"code": "invalid_value", "message": "bad"}},
             "not json",
             {
@@ -494,11 +499,18 @@ async def test_codex_events_become_turn_captions_delegations_and_close(final, ex
         WireCaption(role="user", text="Please check", final=False),
         WireDelegation(delegation_id="item_1", request="Check whether the build passed"),
         WireCaption(role="user", text=expected, final=True, turn=1),
-        WireUsage({"audio_duration_ms": 1200, "input_tokens": 32}),
+        WireUsage({"audio_duration_ms": 1200, "input_tokens": 32, "cache_read_tokens": 1}),
+        WireUsage({"input_tokens": 32, "cache_read_tokens": 1}),
+        WireUsage({"input_tokens": 80, "cache_read_tokens": 1}),
         WireProblem(code="invalid_value", message="bad"),
         WireClosed(
             reason="client_request",
-            usage={"audio_duration_ms": 1700, "input_tokens": 32, "cost": 0.1},
+            usage={
+                "audio_duration_ms": 1700,
+                "input_tokens": 80,
+                "cache_read_tokens": 1,
+                "cost": 0.1,
+            },
             confirmed=True,
         ),
     ]
