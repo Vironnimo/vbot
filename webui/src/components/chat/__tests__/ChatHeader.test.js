@@ -615,6 +615,44 @@ describe('ChatHeader', () => {
 
       search('infra');
       expect(rows().map((row) => row.name)).toEqual(['Infra', 'Deployer']);
+      search('reviewer@web');
+      expect(rows().map((row) => row.name)).toEqual(['Website', 'Reviewer']);
+    });
+
+    it('distinguishes Team members with matching Agent and Project names by address', async () => {
+      const onSelectAgent = vi.fn();
+      mountWithProjects({
+        projectGroups: ['south', 'north'].map((projectId) => ({
+          projectId,
+          name: 'Pilot',
+          members: [{ agent_id: 'reviewer', display_name: 'Reviewer' }],
+        })),
+        selectedAddress: 'reviewer@north',
+        onSelectAgent,
+      });
+      const input = await openTree();
+      input.value = 'review';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      const members = document.querySelectorAll(
+        '[role="treeitem"][aria-level="2"]',
+      );
+      vi.useFakeTimers();
+      for (const [index, address] of [
+        'reviewer@south',
+        'reviewer@north',
+      ].entries()) {
+        expect(members[index].textContent).toContain(address);
+        expect(members[index].getAttribute('aria-label')).toContain(address);
+        members[index].dispatchEvent(new Event('pointerenter'));
+        await vi.advanceTimersByTimeAsync(TOOLTIP_SHOW_DELAY_MS);
+        expect(tooltipDetails().rows).toContainEqual([
+          t('agents.form.id'),
+          address,
+        ]);
+      }
+      members[0].click();
+      expect(onSelectAgent).toHaveBeenCalledWith('reviewer@south');
     });
   });
 
