@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from typing import Protocol
 
@@ -96,9 +97,14 @@ def _listing_order(item: tuple[str, ListingEntry]) -> tuple[str, str]:
 
 
 def _listing_name(name: str) -> str:
-    """Keep one line per name, reserving leading quotes for JSON strings."""
-    if not name.isprintable() or name.startswith('"'):
-        return json.dumps(name.removesuffix("/")) + ("/" if name.endswith("/") else "")
+    """Reserve leading quotes for JSON and size suffixes for actual metadata."""
+    raw = name.removesuffix("/")
+    if (
+        not raw.isprintable()
+        or raw.startswith('"')
+        or re.search(r"  [0-9]+(?:\.[0-9])? [KMGT]?B\Z", raw)
+    ):
+        return json.dumps(raw) + ("/" if name.endswith("/") else "")
     return name
 
 
