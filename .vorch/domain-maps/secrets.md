@@ -6,7 +6,7 @@
 
 Use `StorageManager` for data-directory credentials, including Skill environment requirements, Extension and MCP writes and credential RPCs (`storage.md`). Consumers choose their environment-variable names. Runtime resolves process environment first (`runtime/service-properties.md`). Provider `TokenStore`, doctor validation and offline CLI commands can use the Secret Store directly.
 
-`store.py` coordinates reads and writes through the public store API (`secrets/store-internals.md`). `_document.py` owns the schema and structural checks. `AgentSecrets` (`agent_secrets.py`) owns records, grants and masking. Tools declare sinks and dispatch substitutes values (`tools.md` -> Contracts). Chat and Compaction apply the masker. Extensions contribute Secret Sources. The `secrets` Tool, `/secret` and RPCs live with their callers (`secrets/agent-secrets.md` -> Source).
+`store.py` coordinates reads and writes through the public store API (`secrets/store-internals.md`). `_document.py` owns the schema and structural checks. `AgentSecrets` exposes records, grants and masking through separate modules listed in `secrets/agent-secrets.md` -> Source. Tools declare sinks and dispatch substitutes values (`tools.md` -> Contracts). Chat and Compaction apply the masker. Extensions contribute Secret Sources. The `secrets` Tool, `/secret` and RPCs live with their callers.
 
 ## Terms
 

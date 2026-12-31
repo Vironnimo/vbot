@@ -87,7 +87,9 @@ Chat's dispatcher (`core/chat/tool_dispatch.py`) fails a call to a Tool announce
 
 ## Prompt blocks
 
-A Tool's `ToolPromptBlockRegistry` block renders only when the Tool is effectively allowlisted; `requires_generated` makes static text render nothing while the named Producer renders nothing (`prompts.md` -> Data Model). A renderer may return a `RenderedBlock` whose `BlockCatalog` lets Chat announce a mid-epoch change entry by entry, because Chat pins every dynamic block's text per prompt epoch (`chat/request-building.md` -> Dynamic prompt blocks per prompt epoch). Built-in `subagent` uses a dynamic block for its current catalog, and `secrets` one for the Agent's own Secrets (`secrets/agent-secrets.md` -> How the Agent learns its Secrets); `project` lists choices in its parameter Definition Profile instead (`tools/project.md`).
+`ToolPromptBlockRegistry` defaults the Block Owner to `tool:<name>`, gated by effective Tool access. The Librarian excludes `tool:skill_manage`. An explicit owner replaces the default, as for Live guidance owned by `builtin:live_backend` (`prompts/core-blocks.md` -> Owner gates). A static block with `requires_generated` renders nothing when the named Producer returns nothing (`prompts.md` -> Data Model).
+
+A renderer may return a `RenderedBlock` whose `BlockCatalog` lets Chat announce a mid-epoch change entry by entry, because Chat pins every dynamic block's text per prompt epoch (`chat/request-building.md` -> Dynamic prompt blocks per prompt epoch). Built-in `subagent` uses a dynamic block for its current catalog, and `secrets` one for the Agent's own Secrets (`secrets/agent-secrets.md` -> How the Agent learns its Secrets). `project` lists choices in its parameter Definition Profile instead (`tools/project.md`).
 
 ## Catalog publication
 
