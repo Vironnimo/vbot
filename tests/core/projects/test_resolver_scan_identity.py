@@ -512,6 +512,11 @@ def test_incomplete_team_reports_preserve_membership_until_a_readable_scan(
             member.agent_id == "builder" and not member.unavailable_reason
             for member in partial.team
         )
+        # A cold resolver cannot prove absence from the same partial scan.
+        cold = _resolver(agents, projects, _openai_configured())
+        with pytest.raises(AgentResolutionError) as error:
+            cold.resolve_agent("vbot", "builder")
+        assert not isinstance(error.value, ResolutionAgentNotFoundError)
     finally:
         if unavailable == "repository":
             offline.rename(repo)

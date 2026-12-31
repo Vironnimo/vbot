@@ -255,30 +255,58 @@ async def test_targets_outside_the_callers_choices_are_refused_with_them(
     assert harness.sessions.list("worker") == []
 
 
+@pytest.mark.parametrize("project", [None, "acme"])
 async def test_generic_worker_alias_requires_a_known_absent_target(
-    harness: SubAgentHarness, deny_access, monkeypatch: pytest.MonkeyPatch
+    harness: SubAgentHarness, deny_access, monkeypatch: pytest.MonkeyPatch, project: str | None
 ) -> None:
     root = harness.storage.data_dir
     agents = AgentStore(root, sessions=harness.sessions)
+    projects = ProjectStore(root, sessions=harness.sessions)
+    caller = harness.parent
+    source = root / "repo" / ".opencode" / "agents"
+    other = root / "repo" / ".claude" / "agents"
+    if project:
+        source.mkdir(parents=True)
+        other.mkdir(parents=True)
     for agent_id in ("parent", "generalist", "other"):
-        agents.create(agent_id, model="fixture/model")
+        if project:
+            directory = other if agent_id == "other" else source
+            (directory / f"{agent_id}.md").write_text(
+                "---\ndescription: Review.\nmodel: fixture/model\n---\nReview.\n", encoding="utf-8"
+            )
+        else:
+            agents.create(agent_id, model="fixture/model")
     harness.runtime.agents = agents
     harness.resolver._agents = cast(Any, agents)
+    if project:
+        projects.create(project, "Acme", root / "repo")
+        caller = address("parent", "caller", project)
+        harness.sessions.create("parent", "caller", project_id=project)
+        harness.runtime.projects = projects
+        harness.runtime.agent_resolver = AgentResolver(
+            agents, projects, Mock(spec=ModelConfigurationChecker), dict, sessions=harness.sessions
+        )
     task = {"description": "Review", "content": "review", "agent_id": "generalist"}
-    deny_access(root / "agents" / "generalist" / "agent.json")
-    refused = await harness.call(task)
+    deny_access(source if project else root / "agents" / "generalist" / "agent.json")
+    refused = await harness.call(task, caller)
     assert refused["error"]["code"] == "agent_unavailable"
     assert refused["error"]["retryable"] is True
-    assert harness.sessions.subagent_children(harness.parent) == []
+    assert harness.sessions.subagent_children(caller) == []
     assert not harness.loop.turns
     monkeypatch.undo()
 
-    deny_access(root / "agents" / "other" / "agent.json")
-    assert (await harness.call(task))["data"]["agent_id"] == "generalist"
+    suffix = f"@{project}" if project else ""
+    deny_access(other if project else root / "agents" / "other" / "agent.json")
+    selected = await harness.call(task, caller)
+    assert selected["ok"], selected
+    assert selected["data"]["agent_id"] == f"generalist{suffix}"
     await harness.settle()
     monkeypatch.undo()
-    assert (await harness.call({**task, "agent_id": "generic"}))["data"]["agent_id"] == "parent"
+    generic = await harness.call({**task, "agent_id": "generic"}, caller)
+    assert generic["ok"], generic
+    assert generic["data"]["agent_id"] == f"parent{suffix}"
     await harness.settle()
+    projects.close()
     agents.close()
 
 
