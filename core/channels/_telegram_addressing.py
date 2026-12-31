@@ -6,12 +6,15 @@ import re
 from dataclasses import replace
 from typing import Any
 
+import regex
+
 from core.channels.adapter import (
     ConversationFacts,
     RouteFacts,
     UpdateOffsetStore,
 )
 from core.utils.logging import get_logger
+from core.utils.text_match import canonical_casefold
 
 from ._telegram_messages import (
     _compile_display_name_pattern,
@@ -30,7 +33,7 @@ _LOGGER = get_logger("channels.telegram")
 # with '+'). Keep punctuation around a standalone @mention, e.g. **@bot**.
 _PUNCT = r".!#$%&'*+/=?^`{|}~-"
 _LOCAL = rf"[\w{_PUNCT}]"
-_EMAIL_TOKEN = re.compile(
+_EMAIL_TOKEN = regex.compile(
     rf'(?<!{_LOCAL})(?:"(?:[^"\\\r\n]|\\.)+"|[{_PUNCT}]*+\w{_LOCAL}*+|[{_PUNCT}]++(?=@[\w-]+\.\w))@[\w.-]+'
 )
 
@@ -45,21 +48,22 @@ class TelegramAddressing:
         self.bot_id: int | None = None
         self.username: str | None = None
         self.bot_info: TelegramBotInfo | None = None
-        self._bot_address_patterns: tuple[re.Pattern[str], ...] = ()
+        self._username_pattern: re.Pattern[str] | None = None
+        self._display_pattern: regex.Pattern[str] | None = None
 
     def set_bot_identity(self, bot_user: Any) -> None:
         bot_id = getattr(bot_user, "id", None)
         self.bot_id = bot_id if _is_integer(bot_id) else None
 
-        address_patterns: list[re.Pattern[str]] = []
         username = getattr(bot_user, "username", None)
         if isinstance(username, str) and username.strip():
             self.username = username.strip()
-            address_patterns.append(
-                re.compile(rf"@{re.escape(self.username)}(?!\w)", re.IGNORECASE)
+            self._username_pattern = re.compile(
+                rf"@{re.escape(self.username)}(?!\w)", re.IGNORECASE
             )
         else:
             self.username = None
+            self._username_pattern = None
 
         self.bot_info = (
             TelegramBotInfo.from_user(bot_user)
@@ -68,9 +72,11 @@ class TelegramAddressing:
         )
 
         display_name = _telegram_bot_display_name(bot_user)
-        if display_name is not None:
-            address_patterns.append(_compile_display_name_pattern(display_name))
-        self._bot_address_patterns = tuple(address_patterns)
+        self._display_pattern = (
+            _compile_display_name_pattern(canonical_casefold(display_name))
+            if display_name
+            else None
+        )
 
     def _mentions_bot(self, message: Any) -> bool:
         # Regex over text and caption instead of entity offsets: Telegram entity offsets
@@ -83,10 +89,13 @@ class TelegramAddressing:
                     return True
                 # An address can contain both @username and a visible name.
                 # Mask only for this check, not for the turn or configured aliases.
-                value = _EMAIL_TOKEN.sub("\0", value)
-                for pattern in self._bot_address_patterns:
-                    if pattern.search(value):
-                        return True
+                visible = _EMAIL_TOKEN.sub("\0", value)
+                if self._username_pattern and self._username_pattern.search(visible):
+                    return True
+                if self._display_pattern and self._display_pattern.search(
+                    canonical_casefold(visible)
+                ):
+                    return True
         return False
 
     def _is_reply_to_bot(self, message: Any) -> bool:

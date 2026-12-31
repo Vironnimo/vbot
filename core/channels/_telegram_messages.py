@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeGuard
+
+import regex
 
 from core.channels._message_chunks import split_message
 from core.channels._message_chunks import utf16_length as _utf16_length
@@ -140,17 +140,18 @@ def _telegram_bot_display_name(bot_user: Any) -> str | None:
     return " ".join(name_parts) or None
 
 
-def _compile_display_name_pattern(display_name: str) -> re.Pattern[str]:
+def _compile_display_name_pattern(display_name: str) -> regex.Pattern[str]:
     """Compile an exact, whitespace-tolerant display-name address pattern."""
-    name_parts = re.split(r"\s+", display_name.strip())
-    escaped_name = r"\s+".join(re.escape(part) for part in name_parts)
+    name_parts = display_name.split()
+    escaped_name = r"\s+".join(regex.escape(part) for part in name_parts)
     prefix = r"(?<!\w)" if _is_word_character(name_parts[0][0]) else ""
     suffix = r"(?!\w)" if _is_word_character(name_parts[-1][-1]) else ""
-    return re.compile(f"{prefix}{escaped_name}{suffix}", re.IGNORECASE)
+    return regex.compile(f"{prefix}{escaped_name}{suffix}")
 
 
 def _is_word_character(value: str) -> bool:
-    return re.fullmatch(r"\w", value) is not None
+    # Case folding can introduce combining marks (İ -> i + combining dot).
+    return regex.fullmatch(r"\w", value) is not None
 
 
 def _render_structured_message(message: Any) -> str | None:
@@ -219,6 +220,21 @@ def _render_venue(venue: Any) -> str | None:
     return None
 
 
+def _quoted_location(message: Any) -> dict[str, str]:
+    """Only the map embedded in this reply. Never look up a message in another chat."""
+    external = getattr(message, "external_reply", None)
+    venue = getattr(external, "venue", None)
+    details: dict[str, str] = {}
+    for field in ("title", "address"):
+        value = getattr(venue, field, None)
+        if isinstance(value, str) and value.strip():
+            details[field] = value
+    location = getattr(venue, "location", None) or getattr(external, "location", None)
+    if coordinates := _location_coordinates(location):
+        details["coordinates"] = coordinates
+    return details
+
+
 def _render_contact(contact: Any) -> str | None:
     name = " ".join(
         value.strip()
@@ -261,7 +277,10 @@ def _render_poll(poll: Any, *, results: bool = True) -> str | None:
     if show_key:
         explanation = getattr(poll, "explanation", None)
         if isinstance(explanation, str) and explanation.strip():
-            lines.append(f"Explanation: {json.dumps(explanation, ensure_ascii=False)}")
+            from core.chat.wire_shaping import quote_external_value
+
+            linked = _linked_text(explanation, getattr(poll, "explanation_entities", None))
+            lines.append(f"Explanation: {quote_external_value(linked or explanation)}")
     return "\n".join(lines)
 
 
@@ -271,16 +290,16 @@ def _metadata_text(value: object) -> str | None:
     return value if len(value) <= 512 else value[:512] + "..."
 
 
-def _url_buttons(message: Any) -> list[dict[str, str]]:
+def _url_buttons(message: Any) -> list[dict[str, str | int]]:
     """Read passive link targets in display order, independently of tap handling."""
     markup = getattr(message, "reply_markup", None)
-    links = []
-    for row in getattr(markup, "inline_keyboard", None) or ():
-        for button in row:
+    links: list[dict[str, str | int]] = []
+    for number, row in enumerate(getattr(markup, "inline_keyboard", None) or (), 1):
+        for column, button in enumerate(row, 1):
             label = getattr(button, "text", None)
             url = getattr(button, "url", None)
             if isinstance(label, str) and label.strip() and isinstance(url, str) and url.strip():
-                links.append({"label": label, "url": url})
+                links.append({"row": number, "column": column, "label": label, "url": url})
     return links
 
 
@@ -321,9 +340,17 @@ def _forward_details(origin: Any) -> dict[str, object]:
 def _metadata_values(message: Any) -> Iterator[str]:
     """Check raw fields as JSON escape sequences can obscure a key's boundary."""
     for button in _url_buttons(message):
-        yield from button.values()
-    for field in ("entities", "caption_entities"):
-        for entity in getattr(message, field, None) or ():
+        yield from (value for value in button.values() if isinstance(value, str))
+    yield from _quoted_location(message).values()
+    groups = [getattr(message, field, None) for field in ("entities", "caption_entities")]
+    poll = getattr(message, "poll", None)
+    if getattr(poll, "type", None) == "quiz" and getattr(poll, "is_closed", None) is True:
+        explanation = getattr(poll, "explanation", None)
+        if isinstance(explanation, str):
+            yield explanation
+            groups.append(getattr(poll, "explanation_entities", None))
+    for entities in groups:
+        for entity in entities or ():
             url = getattr(entity, "url", None)
             if getattr(entity, "type", None) == "text_link" and isinstance(url, str):
                 yield url
@@ -343,18 +370,25 @@ def _message_content(message: Any, text: str | None) -> str | None:
     """Quote URL buttons and keep a forwarded message together with its origin."""
     origin = getattr(message, "forward_origin", None)
     links = _url_buttons(message)
-    if origin is None and not links:
+    location = _quoted_location(message)
+    if origin is None and not links and not location:
         return text
 
     from core.chat.wire_shaping import quote_external_value
 
     if origin is None:
-        buttons = f"[Telegram URL buttons] {quote_external_value(links)}"
-        return f"{text}\n{buttons}" if text else buttons
+        parts = [text] if text else []
+        if location:
+            parts.append(f"[Telegram quoted location] {quote_external_value(location)}")
+        if links:
+            parts.append(f"[Telegram URL buttons] {quote_external_value(links)}")
+        return "\n".join(parts)
 
     details = _forward_details(origin)
     if text:
         details["text"] = text
+    if location:
+        details["quoted_location"] = location
     if links:
         details["url_buttons"] = links
     return f"[Telegram forward] {quote_external_value(details)}"

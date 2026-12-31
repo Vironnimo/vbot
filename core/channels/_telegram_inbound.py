@@ -180,6 +180,7 @@ class TelegramInboundBuffer:
             turn.conversation,
             tuple(turn.messages),
             message_ids=tuple(_telegram_message_id(message) for message in turn.messages),
+            quote_source=comment.raw_message if comment else None,
             companion_text=comment.text if comment else None,
             rendered_companion=comment.rendered if comment else None,
             render_observed_caption=_message_content,
@@ -227,7 +228,11 @@ class TelegramInboundBuffer:
             else None
         )
         forwarded = getattr(raw_message, "forward_origin", None) is not None
-        if forwarded or getattr(raw_message, "reply_markup", None):
+        if (
+            forwarded
+            or getattr(raw_message, "reply_markup", None)
+            or getattr(raw_message, "external_reply", None)
+        ):
             rendered = _message_content(raw_message, rendered or message_text)
         if excerpt:
             rendered = f"{rendered or message_text}\n{excerpt}"

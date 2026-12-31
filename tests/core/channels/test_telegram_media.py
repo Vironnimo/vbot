@@ -558,6 +558,58 @@ async def test_a_forwarding_comment_joins_the_forwarded_media_in_one_run(
     await adapter.stop()
 
 
+async def test_group_forward_comment_keeps_its_own_quote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter, _sessions, trigger, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[-10001],
+        trigger_run=AsyncMock(
+            return_value=make_completed_run(output_text="ok", session_id=_GROUP_SESSION)
+        ),
+        bot_username="MyBot",
+        bot_id=999,
+        attachment_store=AttachmentStore(tmp_path),
+        clock=ManualClock(),
+    )
+    bot.get_file.return_value = telegram_file(PNG_BYTES)
+    comment = make_update(
+        chat_id=-10001,
+        message_id=700,
+        text="@MyBot compare",
+        reply_to_message=SimpleNamespace(
+            from_user=SimpleNamespace(id=77, full_name="Juan"),
+            caption="North or South",
+            photo=photo("old"),
+        ),
+    )
+    comment.effective_message.quote = SimpleNamespace(text="South")
+    await adapter._handle_inbound_message(comment, None)
+    bot.get_file.assert_not_awaited()
+    await adapter._handle_inbound_media(
+        make_media_update(
+            chat_id=-10001,
+            message_id=701,
+            forward_origin=SimpleNamespace(type="hidden_user"),
+            photo=photo("new"),
+        ),
+        None,
+    )
+    await drain_chat_queue(adapter, -10001)
+    [[question, _origin, photo_now, author, excerpt, caption, photo_before]] = _run_contents(
+        trigger
+    )
+    assert question.text == "@MyBot compare"
+    assert "Juan|77" in author.text and '"South"' in excerpt.text
+    assert caption.text == "North or South"
+    assert (photo_now.filename, photo_before.filename) == (
+        "telegram-photo-new.jpg",
+        "telegram-photo-old.jpg",
+    )
+    await adapter.stop()
+
+
 async def test_observed_group_forwards_keep_commands_quoted_without_downloading(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -598,7 +650,9 @@ async def test_observed_group_forwards_keep_commands_quoted_without_downloading(
             "type": "hidden_user",
             "name": "@MyBot",
             "text": text,
-            "url_buttons": [{"label": "@MyBot", "url": "https://plan.invalid"}],
+            "url_buttons": [
+                {"row": 1, "column": 1, "label": "@MyBot", "url": "https://plan.invalid"}
+            ],
         }
         for text in ("/start", "/new")
     ]
