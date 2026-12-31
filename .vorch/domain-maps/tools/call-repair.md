@@ -57,6 +57,8 @@ Coverage: `test_contracts.py::test_dispatch_rejects_invalid_arguments_before_han
 
 ## Validation messages
 
+Argument errors distinguish literal names from nested paths. A literal key containing path syntax uses JSON brackets, for example `arguments["weights[0]"]`, while `"weights[0]"` names an array element. Schema and result errors append JSON Pointers, including `/0` for index zero. Keep the paths distinct before deduplicating identical problems.
+
 A validation failure reports every problem at once in Agent-readable sentences (`<tool> was not run: ...`; at most six, then `...and N more.`): the field, the expectation, the received value, for a missing parameter its valid values when it has an `enum` (a first sentence that describes the values one by one ends mid-list), else the first sentence of its description, a suggested parameter for an unknown name (never applied), and the parameter list whenever a name was missing or unknown. A call that arrived as exactly `{}` and is refused, by the owner's repair or by validation, lost its arguments on the way (mostly Tool-call markup a Provider could not read), so it gets `ToolContract.no_arguments_message()` instead: `<tool> was not run: the call arrived with no arguments at all. Send the complete call again.` plus the parameter list. A call the owner's repair emptied did send arguments and keeps the ordinary message. Coverage: `test_contracts.py::test_a_call_that_arrived_without_arguments_is_asked_for_again_complete`.
 
 ## Owner-selected call repair

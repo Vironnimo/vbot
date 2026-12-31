@@ -117,7 +117,7 @@ def ignored_fields_note(tool_name: str, names: Collection[str]) -> str:
 
 def _describe_problem(root_schema: Any, error: ValidationError, unknown: set[str]) -> list[str]:
     field = _field_name(error.absolute_path)
-    subject = f'"{field}"' if field else "The arguments"
+    subject = field or "The arguments"
     keyword = error.validator
     expected = error.validator_value
     instance = error.instance
@@ -133,7 +133,7 @@ def _describe_problem(root_schema: Any, error: ValidationError, unknown: set[str
         # only names already reported as unknown to the entire Tool.
         branch = error.schema if isinstance(error.schema, Mapping) else {}
         return [
-            f'"{_field_name([*error.absolute_path, key])}" is not a known field of {subject}.'
+            f"{_field_name([*error.absolute_path, key])} is not a known field of {subject}."
             for key in instance
             if (error.absolute_path or key not in unknown) and not field_declarations(branch, key)
         ]
@@ -194,10 +194,10 @@ def _missing_parameter(field: str, property_schema: Any) -> str:
         # The valid values say what to send; a description cut to its first
         # sentence can stop mid-list (an action described value by value).
         named = ", ".join(json.dumps(option, ensure_ascii=False) for option in options)
-        return f'"{field}" is required: one of {named}.'
+        return f"{field} is required: one of {named}."
     description = property_schema.get("description") if isinstance(property_schema, dict) else None
     if not isinstance(description, str) or not description.strip():
-        return f'"{field}" is required.'
+        return f"{field} is required."
     hint = description.strip()
     sentence_end = hint.find(". ")
     if sentence_end >= 0:
@@ -206,17 +206,24 @@ def _missing_parameter(field: str, property_schema: Any) -> str:
         hint = hint[: _MAX_HINT_LENGTH - 3].rstrip() + "..."
     if not hint.endswith((".", "?", "!")):
         hint += "."
-    return f'"{field}" is required: {hint}'
+    return f"{field} is required: {hint}"
 
 
 def _field_name(path: Any) -> str:
+    """Keep ordinary paths short, quoting literal keys that look like path syntax."""
     name = ""
+    bracketed = False
     for segment in path:
         if isinstance(segment, int):
             name += f"[{segment}]"
+        elif not segment or not segment.isprintable() or any(c in segment for c in '.[]"\\/'):
+            bracketed = True
+            name += f"[{json.dumps(segment, ensure_ascii=not segment.isprintable())}]"
         else:
-            name += f".{segment}" if name else str(segment)
-    return name
+            name += f".{segment}"
+    if bracketed:
+        return "arguments" + name
+    return f'"{name.removeprefix(".")}"' if name else ""
 
 
 def _expected_types(expected: Any) -> str:
@@ -399,11 +406,5 @@ def _alternative_prefixes(path: tuple[Any, ...]) -> list[tuple[Any, ...]]:
 
 
 def _format_path(path: Any) -> str:
-    parts: list[str] = []
-    for segment in path:
-        if isinstance(segment, int):
-            parts.append(f"[{segment}]")
-        else:
-            escaped = str(segment).replace("~", "~0").replace("/", "~1")
-            parts.append(f"/{escaped}")
-    return "".join(parts)
+    """JSON Pointer keeps array indices separate from literal brackets in keys."""
+    return "".join("/" + str(segment).replace("~", "~0").replace("/", "~1") for segment in path)

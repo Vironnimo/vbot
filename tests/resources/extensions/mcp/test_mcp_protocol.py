@@ -1449,7 +1449,7 @@ async def test_calls_run_concurrently_and_server_requests_belong_to_their_call(
 async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
     host, monkeypatch, caplog
 ):
-    tools = ["add", "pair", "odd", "add"]
+    tools = ["add", "pair", "odd", "add", "lost"]
     published: list[list[str]] = []
     refresh_waiting = asyncio.Event()
     release_refresh = asyncio.Event()
@@ -1458,7 +1458,18 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
     # an older draft is listed in the contract's dialect.
     schemas = {
         "odd": {"type": "object", "properties": {}, "required": ["missing"]},
-        "pair": {"type": "object", "properties": {"pair": {"items": [{"type": "string"}]}}},
+        "pair": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "definitions": {"name": {"type": "string"}},
+            "properties": {"pair": {"items": [{"$ref": "#/definitions/name", "minLength": 5}]}},
+        },
+        "lost": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "$ref": "#/properties%2Fentry",
+            "properties": {"entry": {"type": "object"}},
+        },
     }
 
     async def call(server_context, params):
@@ -1506,7 +1517,7 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
         assert listings == 2
         assert published == [["add", "pair"], ["add", "pair", "added"]]
         assert runner.catalog["tools"][1]["inputSchema"]["properties"]["pair"] == {
-            "prefixItems": [{"type": "string"}]
+            "prefixItems": [{"$ref": "#/definitions/name"}]
         }
         assert _notified(runner) == ["catalog_changed"] * 3
         shared = await runner.invoke("events", {}, context(host, session="other"))
@@ -1517,10 +1528,10 @@ async def test_legacy_list_changed_refreshes_and_republishes_a_changed_catalog(
         # The left-out Tool is reported once, when it starts being left out.
         events = runner.events()["events"]
         skipped = [event["payload"] for event in events if event["kind"] == "tool_skipped"]
-        assert [payload["tool"] for payload in skipped] == ["odd", "add"]
+        assert [payload["tool"] for payload in skipped] == ["odd", "add", "lost"]
         assert "requires unknown properties: missing" in skipped[0]["problem"]
         logged = [record.getMessage() for record in caplog.records if "skipped" in record.msg]
-        assert len(logged) == 2
+        assert len(logged) == 3
         assert "missing" not in logged[0]
     finally:
         await runner.close()

@@ -203,6 +203,56 @@ def test_older_draft_spellings_read_as_their_2020_12_form() -> None:
 
 
 @pytest.mark.parametrize(
+    ("dialect", "ref_only"),
+    [
+        ("draft-04", True),
+        ("draft-06", True),
+        ("draft-07", True),
+        ("draft/2019-09", False),
+        ("draft/2020-12", False),
+    ],
+)
+def test_reference_siblings_follow_the_declared_source_dialect(
+    dialect: str, ref_only: bool
+) -> None:
+    reference = {"$ref": "#/definitions/name"}
+    source: JsonObject = {
+        "$schema": f"http://json-schema.org/{dialect}/schema#",
+        "type": "object",
+        "definitions": {"name": {"type": "string", "minLength": 1}},
+        "properties": {
+            "name": {**reference, "minLength": 5},
+            "combined": {"allOf": [reference], "minLength": 5},
+        },
+    }
+    converted = current_dialect_schema(source)
+    contract = compile_tool_contract(
+        name="sample", input_schema=converted, require_closed_input=False
+    )
+    assert converted["properties"]["name"] == (
+        reference if ref_only else source["properties"]["name"]
+    )
+    assert contract.input_validator.is_valid({"name": "Ost"}) is ref_only
+    assert not contract.input_validator.is_valid({"name": ""})
+    assert not contract.input_validator.is_valid({"combined": "Ost"})
+    contract.validate_arguments({"name": "Westhafen", "combined": "Westhafen"})
+
+
+def test_conversion_refuses_to_drop_a_reference_target_in_an_embedded_schema() -> None:
+    embedded = {
+        "$id": "urn:example:record",
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"text": {"type": "string"}},
+        "properties": {
+            "wrapper": {"$ref": "#/definitions/text", "properties": {"name": {"type": "number"}}},
+            "name": {"$ref": "#/properties/wrapper/properties/name"},
+        },
+    }
+    with pytest.raises(ToolContractError, match="target would be lost"):
+        current_dialect_schema({"type": "object", "properties": {"record": embedded}})
+
+
+@pytest.mark.parametrize(
     ("schema", "parameters"),
     [
         pytest.param({"properties": {"value": {"type": "string"}}}, "value", id="properties"),
@@ -769,6 +819,54 @@ def test_nested_argument_problems_name_the_field_by_its_path() -> None:
         '- "edits[0].old_text" must not be empty.\n'
         '- "edits[1].new" is not a known field of "edits[1]".'
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_literal_field_names_do_not_hide_nested_failures(programmatic: bool) -> None:
+    value = {"type": "string", "minLength": 1}
+    schema = {
+        "type": "object",
+        "properties": {
+            "weights[0]": value,
+            "weights": {"type": "array", "items": value},
+            "a.b~/c": value,
+            "a": {"type": "object", "properties": {"b~/c": value}, "additionalProperties": False},
+        },
+        "additionalProperties": False,
+    }
+    received: list[JsonObject] = []
+
+    def handler(_context: ToolContext, arguments: JsonObject) -> JsonObject:
+        received.append(arguments)
+        return tool_success(arguments)
+
+    registry = ToolRegistry()
+    registry.register("sample", "Sample.", schema, handler, result_schema=schema)
+    context = replace(make_context("sample"), programmatic=programmatic)
+    arguments: JsonObject = {"weights[0]": "", "weights": [""], "a.b~/c": "", "a": {"b~/c": ""}}
+    with pytest.raises(ToolContractError) as both:
+        await registry.dispatch(context, arguments, ["sample"])
+    arguments.update({"weights[0]": "ok", "a.b~/c": "ok"})
+    with pytest.raises(ToolContractError) as nested:
+        await registry.dispatch(context, arguments, ["sample"])
+    for field in ('arguments["weights[0]"]', 'arguments["a.b~/c"]'):
+        assert field in str(both.value) and field not in str(nested.value)
+    for field in ('"weights[0]"', 'arguments.a["b~/c"]'):
+        assert field in str(both.value) and field in str(nested.value)
+    arguments.update({"weights": ["ok"], "a": {"b~/c": "ok"}})
+    await registry.dispatch(context, arguments, ["sample"])
+    assert received == [arguments]
+
+    contract = compile_tool_contract(name="sample", input_schema=schema, result_schema=schema)
+    for data, pointer in (
+        ({"weights[0]": ""}, "/weights[0]"),
+        ({"weights": [""]}, "/weights/0"),
+        ({"a": {"b~/c": ""}}, "/a/b~0~1c"),
+    ):
+        with pytest.raises(ToolContractError) as result:
+            contract.validate_success_data(data)
+        assert str(result.value).startswith(f"data{pointer}:")
 
 
 @pytest.mark.parametrize(

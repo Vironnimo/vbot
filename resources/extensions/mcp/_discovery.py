@@ -115,8 +115,8 @@ def usable_tool(connection: str, tool: dict[str, Any]) -> tuple[dict[str, Any], 
     contract's invariants), with the options its registration uses, which then
     finds the compiled contract cached.
     """
-    tool = {**tool, "inputSchema": current_dialect_schema(tool["inputSchema"])}
     try:
+        tool = {**tool, "inputSchema": current_dialect_schema(tool["inputSchema"])}
         compile_tool_contract(
             name=remote_tool_name(connection, tool["name"]),
             input_schema=tool["inputSchema"],
