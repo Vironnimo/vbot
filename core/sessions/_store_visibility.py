@@ -10,8 +10,8 @@ if TYPE_CHECKING:
     from core.sessions._types import JsonObject
 
 
-# Chat History display sources. Copied Runs retain a label but have neither
-# notification records nor Accessor receipts of their own. The caller aliases the Run r.
+# Chat History display sources. Copies retain labels and counts without owning
+# notification records, Accessor receipts or dispatches. The caller aliases the Run r.
 RUN_HISTORY_SCHEDULE_ID = (
     "COALESCE(r.history_schedule_id, (SELECT n.schedule_id FROM run_notifications AS n "
     "WHERE n.run_key = r.run_key))"
@@ -23,6 +23,19 @@ RUN_HISTORY_TASK_INPUT_ID = (
     "WHERE i.session_key = r.session_key AND i.run_key = r.run_key AND i.state = 'started' "
     "AND substr(i.input_id, 1, instr(i.input_id, ':') - 1) "
     "= json_extract(s.metadata_json, '$.input_source_id')))"
+)
+RUN_HISTORY_TOOL_CALL_COUNT = (
+    "CASE WHEN r.inherited = 1 THEN r.history_tool_call_count ELSE "
+    # A proxy and its target count once. Use the exact Result when linked.
+    # Even a child stopped before its Result has a declaration persisted
+    # before dispatch. An outer call can start before its declaration.
+    "(SELECT COUNT(*) FROM tool_invocations AS i "
+    "LEFT JOIN entries AS result ON result.entry_key = i.result_entry_key "
+    "WHERE i.run_key = r.run_key AND CASE WHEN i.result_entry_key IS NOT NULL "
+    "THEN result.programmatic = 0 ELSE NOT EXISTS ("
+    "SELECT 1 FROM tool_calls AS c JOIN entries AS a ON a.entry_key = c.entry_key "
+    "WHERE a.run_key = i.run_key AND a.programmatic = 1 AND c.result_entry_key IS NULL "
+    "AND c.call_id = i.call_id AND c.name = i.name) END) END"
 )
 
 _LIST_VISIBILITY_SUBAGENT_SESSION = 1 << 0
@@ -129,7 +142,7 @@ _COMPLETION_ACTIVITY_JOIN = f"""
     LEFT JOIN runs AS unread ON unread.run_key = (
       SELECT n.run_key FROM run_notifications AS n
       WHERE {_LOCAL_UNREAD_WHERE} ORDER BY n.run_key DESC LIMIT 1)
-    LEFT JOIN runs AS marker ON marker.run_key = CASE s.notification_policy
+    LEFT JOIN runs AS marker ON marker.run_key = CASE {_CHAT_NOTIFICATION_POLICY_SQL}
       WHEN 'all' THEN unread.run_key
       WHEN 'errors' THEN (
         SELECT n.run_key FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key

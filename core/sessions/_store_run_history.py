@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
 HAS_TEXT = (
     "EXISTS (SELECT 1 FROM entry_text AS t WHERE t.entry_key = e.entry_key "
-    "AND (NULLIF(t.content, '') IS NOT NULL "
+    "AND (session_has_text(t.content) "
     "OR (t.blocks_json IS NOT NULL AND json_array_length(t.blocks_json) > 0)))"
 )
 

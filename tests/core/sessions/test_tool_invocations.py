@@ -138,6 +138,18 @@ async def test_started_calls_count_without_results_and_declarations_do_not(manag
     with pytest.raises(ChatSessionError):
         session.append(ChatMessage.tool(tool_call_id="two", name="probe", content=_SUCCESS))
 
+    # The display count follows the summary even when the dispatch ledger disappears.
+    _finish(session.start_run("no-tools"))
+    fork = await manager.fork(session.address)
+    manager.delete(session.address)
+    child = await manager.fork(fork.address, side_chat_note="question")
+    manager.delete(fork.address)
+    assert [run["tool_call_count"] for run in child.read_chat_history_snapshot(limit=10).runs] == [
+        2,
+        0,
+    ]
+    assert child.tool_invocations_since().invocations == ()
+
 
 @pytest.mark.asyncio
 async def test_invocation_result_link_is_exact_and_transactional(manager):

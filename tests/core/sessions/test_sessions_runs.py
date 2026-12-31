@@ -112,6 +112,7 @@ async def test_ephemeral_results_stay_out_of_chat_attention(manager):
     settle_run(manager, session.address, "earlier")
     manager.set_metadata(session.address, {"ephemeral": True})
     assert manager.summary(session.address)["notification_count"] == 0
+    assert manager.summary(session.address)["unread_marker"] is None
     assert manager.notifications.run_status(session.address, "earlier")["policy"] == "muted"
 
     run = Run(run_id="setup", agent_id="scout", session_id=session.id)
@@ -123,6 +124,7 @@ async def test_ephemeral_results_stay_out_of_chat_attention(manager):
     assert result["notification_allowed"] is False
     assert result["notification_activity"]["notification_count"] == 0
     assert result["notification_activity"]["notification_run_id"] is None
+    assert result["notification_activity"]["unread_marker"] is None
     assert manager.list_completion_activity([(None, "scout")]) == {(None, "scout"): []}
     assert manager.notifications.run_status(session.address, run.id)["policy"] == "muted"
     # The result is still available and unread when explicitly opened by address.
@@ -130,6 +132,7 @@ async def test_ephemeral_results_stay_out_of_chat_attention(manager):
     assert summary["notification_policy"] == "all"
     assert summary["local_unread_count"] == 1
     assert summary["unread_run_id"] == run.id
+    assert summary["unread_marker"] is None
 
 
 @pytest.mark.asyncio
@@ -912,21 +915,22 @@ async def test_failed_terminal_transaction_never_claims_persistence(manager, mon
     await runs.aclose()
 
 
-def test_run_result_keeps_last_text_and_latest_model_when_interrupted_in_a_tool(manager):
+@pytest.mark.parametrize("tool_text", [None, " \t\n\u00a0\u2003"])
+def test_run_result_keeps_last_text_and_latest_model_when_interrupted_in_a_tool(manager, tool_text):
     session = manager.create("coder").start_run("review")
-    session.append(ChatMessage.assistant(model="test/primary", content="Reviewing"))
+    session.append(ChatMessage.assistant(model="test/primary", content="  Reviewing\n"))
     session.append(
         ChatMessage.assistant(
             model="test/fallback",
             thinking_effort="high",
-            content=None,
+            content=tool_text,
             tool_calls=[ToolCall(id="call", name="read", arguments={})],
         )
     )
     manager.recover_interrupted_runs()
 
     result = session.load_run_result()
-    assert result.assistant.content == "Reviewing"
+    assert result.assistant.content == "  Reviewing\n"
     assert (result.latest_model, result.latest_thinking_effort) == ("test/fallback", "high")
 
 
