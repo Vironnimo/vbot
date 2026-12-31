@@ -558,7 +558,7 @@ def test_local_status_recognizes_sessions_with_an_older_search_format(
     spec = session_database_spec(database_path)
     older = replace(
         spec,
-        schema_sql=spec.schema_sql.removesuffix(SEARCH_EVENTS_SCHEMA),
+        schema_sql=spec.schema_sql.replace(SEARCH_EVENTS_SCHEMA, ""),
         migrations=tuple(
             m for m in spec.migrations if m.name < "sessions.0030_external_search_index"
         ),
