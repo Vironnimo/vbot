@@ -43,6 +43,11 @@ evidence (`usage/history-import.md`).
   `request_token_parts` for that field. Its bounded integers must sum to
   the exact value. A final-attempt snapshot alone cannot establish the
   earlier parts. Group and report totals have no per-request limit.
+- Live can report a measured total whose input and output shares are
+  unknown. `unclassified_tokens` stores these tokens separately from both
+  subtotals. An unresolved gap in a turn's count sets
+  `incomplete_token_usage` for the call. A later measured turn cannot
+  close that gap. See `models/pricing.md` for catalog valuation.
 - Chat captures duration at the response boundary and settles the outcome,
   completed counters, validated `speed` (`chat/usage.md` -> Output speed),
   cost and input calibration in one write. Other producer metadata such as

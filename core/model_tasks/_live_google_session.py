@@ -54,6 +54,7 @@ from core.model_tasks._live_wire import (
     WireUsage,
 )
 from core.providers.tool_schema import render_tool_definitions
+from core.usage import request_token_count
 
 # Microphone PCM goes out at the relay rate, which Gemini accepts as declared.
 INPUT_MIME_TYPE = f"audio/pcm;rate={RELAY_SAMPLE_RATE}"
@@ -608,17 +609,62 @@ class GoogleSession:
         """Sum each turn's counts; every turn bills its whole prompt again."""
         if not isinstance(metadata, Mapping):
             return
+        prompt = metadata.get("promptTokenCount")
+        response = metadata.get("responseTokenCount")
+        total = request_token_count(metadata.get("totalTokenCount"))
+        unclassified = None
+        # LiveUsageMetadata defines the total as prompt plus response. Infer
+        # only a missing side, never a malformed one or an ambiguous split
+        # involving extra Tool prompts or Reasoning.
+        plain_split = all(
+            metadata.get(key) is None or request_token_count(metadata[key]) == 0
+            for key in ("toolUsePromptTokenCount", "thoughtsTokenCount")
+        )
+        if total is not None and plain_split:
+            if prompt is None and response is None:
+                if total:
+                    unclassified = total
+                else:
+                    prompt = response = 0
+            elif (
+                prompt is None
+                and (known := request_token_count(response)) is not None
+                and known <= total
+            ):
+                prompt = total - known
+            elif (
+                response is None
+                and (known := request_token_count(prompt)) is not None
+                and known <= total
+            ):
+                response = total - known
         counts = {
-            "input_tokens": _count(metadata, "promptTokenCount", "toolUsePromptTokenCount"),
-            "output_tokens": _count(metadata, "responseTokenCount", "thoughtsTokenCount"),
-            "reasoning_tokens": _count(metadata, "thoughtsTokenCount"),
-            "cache_read_tokens": _count(metadata, "cachedContentTokenCount"),
+            "input_tokens": _count(prompt, metadata.get("toolUsePromptTokenCount")),
+            "output_tokens": _count(response, metadata.get("thoughtsTokenCount")),
+            "unclassified_tokens": unclassified,
+            "reasoning_tokens": metadata.get("thoughtsTokenCount"),
+            "cache_read_tokens": metadata.get("cachedContentTokenCount"),
         }
         changed = False
         for key, value in counts.items():
             if self._usage.add(key, value):
                 changed = True
-        if changed:
+        if changed or total is not None:
+            measured_prompt = request_token_count(prompt)
+            measured_response = request_token_count(response)
+            if unclassified is None and (
+                measured_prompt is None
+                or measured_response is None
+                or request_token_count(counts["input_tokens"]) is None
+                or request_token_count(counts["output_tokens"]) is None
+                or (
+                    total is not None
+                    and plain_split
+                    and measured_prompt + measured_response != total
+                )
+            ):
+                # Later turns cannot supply the missing part of this turn.
+                self._usage["incomplete_token_usage"] = True
             step.events.append(WireUsage(usage=TurnUsage(self._usage)))
 
 
@@ -656,10 +702,8 @@ def _arguments(arguments: Any) -> Any:
         return arguments
 
 
-def _count(metadata: Mapping[str, Any], name: str, extra: str | None = None) -> int | None:
+def _count(value: Any, addition: Any) -> int | None:
     """A reported zero is a measurement, not the default for a missing field."""
-    value = metadata.get(name)
-    addition = metadata.get(extra) if extra else None
     if addition is None:
         addition = 0
     if type(addition) is not int or addition < 0:

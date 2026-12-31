@@ -318,6 +318,10 @@ def task_usage(usage: Any) -> JsonObject:
         )
         if name in usage
     }
+    if isinstance(usage, TurnUsage):
+        for name in ("unclassified_tokens", "incomplete_token_usage"):
+            if name in usage:
+                result[name] = usage[name]
     parts = usage.get("request_token_parts", {}) if isinstance(usage, TurnUsage) else {}
     evidence = {key: parts[key] for key in result if key in parts}
     for canonical, wire in (

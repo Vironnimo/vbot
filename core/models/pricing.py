@@ -203,8 +203,23 @@ def price_usage(usage: Mapping[str, Any] | None, pricing: TokenPricing | None) -
         return supplied
 
     unknown: dict[str, Any] = {"amount_usd": None, "source": "unknown", **details}
-    input_tokens = _count(usage.get("input_tokens"))
-    output_tokens = _count(usage.get("output_tokens"))
+    unclassified = _count(usage.get("unclassified_tokens", 0))
+    if unclassified is None or usage.get("incomplete_token_usage") is True:
+        return {**unknown, "reason": "missing_usage"}
+    # A known total without an input/output split has a price only when
+    # neither the split nor a context tier can affect the valuation.
+    if (
+        unclassified
+        and pricing
+        and (
+            pricing.tiers
+            or pricing.rates.input != pricing.rates.output
+            or pricing.rates.reasoning not in (None, pricing.rates.output)
+        )
+    ):
+        return {**unknown, "reason": "missing_usage"}
+    input_tokens = _count(usage.get("input_tokens", 0 if unclassified else None))
+    output_tokens = _count(usage.get("output_tokens", 0 if unclassified else None))
     if input_tokens is None or output_tokens is None:
         return {**unknown, "reason": "missing_usage"}
     if pricing is None:
@@ -231,6 +246,7 @@ def price_usage(usage: Mapping[str, Any] | None, pricing: TokenPricing | None) -
     ):
         return {**unknown, "reason": "missing_reasoning_usage"}
     buckets = [
+        (unclassified, rates.input),
         (input_tokens - read - write, rates.input),
         (read, rates.cache_read),
         (write, rates.cache_write),

@@ -5,13 +5,22 @@ import sqlite3
 from collections.abc import Iterator
 from typing import Any
 
-from core.usage._request_usage import MAX_REQUEST_TOKENS, TOKEN_COUNTERS, normalize_request_usage
+from core.usage._request_usage import MAX_REQUEST_TOKENS, normalize_request_usage
 
 # The partial index keeps normal opens cheap, also after an older writer added new rows.
 # Proven multi-request totals can enter the index and survive the final evidence check.
 OUTLIER_PREDICATE = " OR ".join(
     f"json_extract(usage_json, '$.{field}') > {MAX_REQUEST_TOKENS}"
-    for field in (*TOKEN_COUNTERS, "speed.tokens")
+    # This Generation 1 index covers the fields older writers could overstate.
+    # Keep its definition stable when introducing new validated counters.
+    for field in (
+        "input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "speed.tokens",
+    )
 )
 OUTLIER_INDEX_SQL = (
     f"CREATE INDEX usage_token_outliers ON usage_calls(id) WHERE {OUTLIER_PREDICATE};"

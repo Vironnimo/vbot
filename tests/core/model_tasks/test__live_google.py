@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import re
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, override
 
@@ -16,6 +17,7 @@ from websockets.frames import Close
 from websockets.http11 import Response
 from websockets.protocol import State
 
+from core.database import write_bootstrap_marker
 from core.model_tasks._live_google import GoogleLiveWire, open_google_live_wire
 from core.model_tasks._live_google_session import GoogleSession
 from core.model_tasks._live_results import LIVE_FOCUS_UPDATE
@@ -33,6 +35,8 @@ from core.model_tasks._live_wire import (
     relay_media,
 )
 from core.model_tasks.model_tasks import parse_task_model_target_id
+from core.model_tasks.task_execution import TaskUsage
+from core.models.pricing import TokenPricing, TokenRates
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
@@ -41,6 +45,8 @@ from core.providers.errors import (
 )
 from core.providers.providers import AuthConfig, ConnectionConfig, ProviderConfig
 from core.providers.token_getter import StaticTokenGetter
+from core.usage import UsageRecorder
+from tests.core.usage.usage_test_support import read_ledger
 
 TARGET = "google/gemini-3.8-live::api-key"
 INSTRUCTIONS = "Talk with the user."
@@ -408,8 +414,70 @@ def test_usage_sums_every_turn_and_counts_thoughts_as_output():
                 "thoughtsTokenCount": 1_000_000_001,
             }
         }
-    ).events == [WireUsage({**totals, "input_tokens": 1103})]
-    assert session.finish()[-1].usage == {**totals, "input_tokens": 1103}
+    ).events == [WireUsage({**totals, "input_tokens": 1103, "incomplete_token_usage": True})]
+    assert session.finish()[-1].usage == {
+        **totals,
+        "input_tokens": 1103,
+        "incomplete_token_usage": True,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("partial", "output_rate", "counters", "amount"),
+    [
+        ({"totalTokenCount": 70, "responseTokenCount": 20}, 2, (250, 30, None), 0.00031),
+        ({"totalTokenCount": 70, "promptTokenCount": 50}, 2, (250, 30, None), 0.00031),
+        ({"totalTokenCount": 70}, 1, (200, 10, 70), 0.00028),
+        ({"totalTokenCount": 70}, 2, (200, 10, 70), None),
+        ({"totalTokenCount": 0}, 2, (200, 10, None), 0.00022),
+        ({"promptTokenCount": 50}, 2, (250, 10, None), None),
+        ({"totalTokenCount": 70, "promptTokenCount": -1}, 1, (200, 10, None), None),
+        (
+            {"totalTokenCount": 70, "promptTokenCount": 0, "responseTokenCount": 0},
+            1,
+            (200, 10, None),
+            None,
+        ),
+    ],
+)
+async def test_partial_turn_usage_never_prices_a_subtotal_as_the_whole_call(
+    tmp_path: Path, partial, output_rate, counters, amount
+):
+    write_bootstrap_marker(tmp_path)
+    path = tmp_path / "model-usage.db"
+    rates = TokenPricing("test", TokenRates(input=1, output=output_rate))
+    recorder = UsageRecorder(path, pricing_lookup=lambda _: rates)
+    complete = {"promptTokenCount": 200, "responseTokenCount": 10, "totalTokenCount": 210}
+    try:
+        for reports in ((complete, partial), (partial, complete)):
+            accounting = TaskUsage(recorder, "live_voice", parse_task_model_target_id(TARGET))
+            call_id = await accounting.start()
+            session = _session()
+            for report in reports:
+                step = session.receive({**_turn_complete(), "usageMetadata": report})
+                for event in step.events:
+                    if isinstance(event, WireUsage):
+                        await accounting.update(call_id, event.usage)
+            final = session.finish()[-1]
+            assert isinstance(final, WireClosed)
+            await accounting.finish(call_id, usage=final.usage)
+    finally:
+        recorder.close()
+    reopened = UsageRecorder(path)
+    try:
+        _, records = read_ledger(reopened)
+        assert len(records) == 2
+        for record in records:
+            usage = record.usage
+            assert (
+                usage["input_tokens"],
+                usage["output_tokens"],
+                usage.get("unclassified_tokens"),
+            ) == counters
+            assert usage["cost"]["amount_usd"] == amount
+    finally:
+        reopened.close()
 
 
 @pytest.mark.parametrize(

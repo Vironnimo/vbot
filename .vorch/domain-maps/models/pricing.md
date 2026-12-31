@@ -12,6 +12,10 @@ Google bills Lyria 3 Clip, Lyria 3 Pro and Lyria 3.5 per song. Their `google.ove
 
 ## Cost computation
 
+Live call totals without an input/output split (`usage/recording.md`) can
+be priced only at a flat rate shared by input, output and Reasoning.
+A call with incomplete token coverage has no catalog valuation.
+
 OpenCode's input and output thresholds are independent. The catalog importer carries forward each active override when building complete tiers. In the shared format an omitted tier rate inherits the base rate. An explicit null overrides it with an unknown rate, including in saved price snapshots.
 
 Pricing selects Context tiers from the complete input of each request (including cache); explicit `tiers` take precedence over legacy `context_over_200k`. Cache reads/writes are removed from ordinary input before applying their rates. Reasoning is already in output. A missing breakdown prevents estimation only for positive output with distinct Reasoning and output prices in the selected tier. Zero is a valid price, absent used bucket rates are unknown, and unsupported tier shapes are not silently treated as flat pricing. A finite Provider-reported amount wins over estimation. A catalog rate whose computed charge exceeds the numeric range yields an unknown price while Usage retains the counters. Prices value API usage; they do not establish actual subscription charges. Chat and Compaction snapshot this result in canonical Usage; historical aggregation and coverage belong to `statistics.md`.
