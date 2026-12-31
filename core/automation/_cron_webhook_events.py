@@ -281,9 +281,8 @@ def render_body(content_type: str, body: bytes) -> tuple[Any, bool]:
     media_type = content_type.split(";", 1)[0].strip().casefold()
     is_json = media_type.endswith(("/json", "+json"))
     if media_type.startswith("text/") and not is_json:
-        text = _decode_text(content_type, body)
-    else:
-        text = body.decode("utf-8")
+        return _cut(_decode_text(content_type, body), WEBHOOK_BODY_MAX_CHARS)
+    text = body.decode("utf-8")
     value: Any = text
     if media_type == "application/x-www-form-urlencoded":
         value = _form_value(text)
