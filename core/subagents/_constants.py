@@ -31,6 +31,14 @@ SUBAGENT_SEND_STARTED_NOTE = (
 SUBAGENT_SEND_QUEUED_NOTE = (
     "Queued your message for the Sub-Agent's next turn. Its final answers then return to you."
 )
+SUBAGENT_SEND_NOT_DELIVERED = "The Sub-Agent did not receive your message."
+SUBAGENT_SEND_SETTINGS_SAVED = "Its Session settings were saved when your message was queued."
+SUBAGENT_SEND_STORAGE_UNAVAILABLE = (
+    "Session storage was unavailable. Retry the same send when storage recovers."
+)
+SUBAGENT_SEND_START_REFUSED = (
+    "The Run could not start. Tell the user the message was not delivered."
+)
 SUBAGENT_ACTIVITY_NOTE_TEMPLATE = (
     "Activity log of this Sub-Agent: {path}. Read it only if its progress matters."
 )

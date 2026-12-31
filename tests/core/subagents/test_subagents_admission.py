@@ -246,6 +246,8 @@ async def test_rejected_send_keeps_settings_and_waiting_capacity(
 
     assert result["ok"] is False
     if rejection == "persistence":
+        assert result["error"]["code"] == "delivery_unavailable"
+        assert result["error"]["retryable"] is True
         await harness.settle()
         assert harness.triggers.notices == notices_before
     assert harness.manager.waiting_work_count() == before
@@ -302,13 +304,13 @@ async def test_a_send_waiting_for_the_child_leaves_tree_control_available(
 
 
 @pytest.mark.parametrize(
-    ("busy", "drain"),
-    [(False, False), (True, False), (True, True)],
-    ids=["idle", "busy", "drained-during-preparation"],
+    "scenario", ["idle", "busy", "drained-during-preparation", "drained-and-refused"]
 )
 async def test_send_preparation_claims_work_without_blocking_other_sessions(
-    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch, busy: bool, drain: bool
+    harness: SubAgentHarness, monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:
+    busy = scenario != "idle"
+    refused = scenario == "drained-and-refused"
     if busy:
         harness.loop.hold("review")
     child = await harness.spawn("review", model="fixture/original", thinking_effort="low")
@@ -377,18 +379,28 @@ async def test_send_preparation_claims_work_without_blocking_other_sessions(
         # No global Run-manager lock is held across the stalled settings write.
         unrelated = await harness.start_turn(harness.parent, "unrelated")
         await unrelated.wait()
-        if drain:
+        if scenario == "drained-during-preparation" or refused:
             initial_run = harness.manager.active_run(
                 agent_id=address.agent_id,
                 session_id=address.session_id,
                 project_id=address.project_id,
             )
             assert initial_run is not None
+            if refused:
+
+                async def refuse(_run: Run) -> None:
+                    raise DatabaseUnavailableError("admission unavailable")
+
+                monkeypatch.setattr(harness.sessions, "start_run", refuse)
             harness.loop.hold("review").set()
             await initial_run.wait()
             drained = await queued.future
             assert drained is not initial_run
-            await drained.wait_admitted()
+            if refused:
+                with pytest.raises(DatabaseUnavailableError):
+                    await drained.wait_admitted()
+            else:
+                await drained.wait_admitted()
             assert not executed.is_set()
             assert harness.manager.waiting_work_count() == 0
         sending.cancel()
@@ -397,12 +409,18 @@ async def test_send_preparation_claims_work_without_blocking_other_sessions(
     finally:
         release.set()
     result = await sending
-    assert result["ok"], result
+    if refused:
+        assert result["error"]["code"] == "delivery_unavailable"
+        assert result["error"]["retryable"] is True
+        stored = await harness.resolver.session_overrides_async(address)
+        assert (stored.model, stored.thinking_effort) == ("fixture/accepted", "high")
+    else:
+        assert result["ok"], result
     if busy:
         await harness.finished("review")
     else:
         await harness.settle()
-    assert executed.is_set()
+    assert executed.is_set() is not refused
     assert harness.manager.waiting_work_count() == 0
 
 

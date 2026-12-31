@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any, cast
 
+from core.database import DatabaseUnavailableError
 from core.projects import (
     ProjectNotFoundError,
     WorkingProjectMissingError,
@@ -13,6 +14,7 @@ from core.projects.projects import SshProjectAccessError
 from core.runs import (
     ActiveRunError,
     Run,
+    RunError,
     RunNotFoundError,
 )
 from core.sessions import (
@@ -25,9 +27,13 @@ from core.subagents._constants import (
     SUBAGENT_NOT_DIRECT_CHILD_MESSAGE_TEMPLATE,
     SUBAGENT_NOT_DIRECT_CHILD_STOP_TEMPLATE,
     SUBAGENT_NOT_FOUND_MESSAGE_TEMPLATE,
+    SUBAGENT_SEND_NOT_DELIVERED,
     SUBAGENT_SEND_QUEUED_NOTE,
+    SUBAGENT_SEND_SETTINGS_SAVED,
+    SUBAGENT_SEND_START_REFUSED,
     SUBAGENT_SEND_STARTED_NOTE,
     SUBAGENT_SEND_STEERED_NOTE,
+    SUBAGENT_SEND_STORAGE_UNAVAILABLE,
     SUBAGENT_SEND_WITHOUT_CONTENT_MESSAGE_TEMPLATE,
     SUBAGENT_SEND_WITHOUT_ID_MESSAGE_TEMPLATE,
     SUBAGENT_SESSION_PROJECT_MISSING_MESSAGE_TEMPLATE,
@@ -258,23 +264,39 @@ async def _deliver_send(
         ),
     )
 
-    async def confirm_start() -> bool:
-        if not item.future.done() or item.future.cancelled():
-            return False
-        run = item.future.result()
+    started = False
+
+    async def confirm_start(*, settings_saved: bool) -> JsonObject | None:
+        nonlocal started
+        if started or not item.future.done() or item.future.cancelled():
+            return None
+        run = None
         try:
+            run = item.future.result()
             await run.wait_admitted()
-        except Exception:
+        except Exception as error:
             # The calling Tool reports the refusal while we still hold admission.
             # A separate failure notice would wake the Parent for the same refusal.
-            coordinator._forwarding.silence(run.id)
-            raise
-        return True
+            if run is not None:
+                coordinator._forwarding.silence(run.id)
+            if not isinstance(error, (DatabaseUnavailableError, RunError)):
+                raise
+            retryable = isinstance(error, DatabaseUnavailableError)
+            parts = [SUBAGENT_SEND_NOT_DELIVERED]
+            if settings_saved:
+                parts.append(SUBAGENT_SEND_SETTINGS_SAVED)
+            parts.append(
+                SUBAGENT_SEND_STORAGE_UNAVAILABLE if retryable else SUBAGENT_SEND_START_REFUSED
+            )
+            return tool_failure("delivery_unavailable", " ".join(parts), retryable=retryable)
+        started = True
+        return None
 
     try:
         # An idle Session installs a Run before its durable admission. A refusal
         # must not change the child's settings. A queued send can start later.
-        started = await confirm_start()
+        if refusal := await confirm_start(settings_saved=False):
+            return refusal
         if overrides:
             await sessions.run_async(
                 runtime.agent_resolver.update_session_overrides, address, overrides
@@ -285,6 +307,10 @@ async def _deliver_send(
         if ceiling is not None:
             await sessions.run_async(runtime.agent_resolver.join_session_ceiling, address, ceiling)
         await sessions.run_async(_narrow_session_execution, runtime, address, context.execution)
+        # If the Queue drained during the writes, report any failure together
+        # with the accepted settings. A rollback could widen the child's access.
+        if refusal := await confirm_start(settings_saved=True):
+            return refusal
         # Queued input cannot be steered before its settings commit;
         # an idle or drained Run waits at the executor gate instead.
         if not item.future.cancelled() and not item.withdrawn and not item.steering:
@@ -304,8 +330,7 @@ async def _deliver_send(
     finally:
         prepared.set()
     status, note = "queued", SUBAGENT_SEND_QUEUED_NOTE
-    # The Queue can also drain while the accepted settings are being saved.
-    if started or await confirm_start():
+    if started:
         status, note = "started", SUBAGENT_SEND_STARTED_NOTE
     elif steerable:
         try:
