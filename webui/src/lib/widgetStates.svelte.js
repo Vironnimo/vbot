@@ -30,6 +30,8 @@ const PERSIST_DEBOUNCE_MS = 400;
 // At most this many states ride on one send (the server's limit).
 export const MAX_WIDGET_STATES_PER_SEND = 8;
 
+// Keys seen during the last successful interaction with storage.
+let storedKeys = [];
 let entries = $state.raw(readStore() ?? {});
 // Entry keys this tab set or removed since its last persist.
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping, never rendered
@@ -66,14 +68,16 @@ function isStoredEntry(entry) {
   );
 }
 
-// The stored entries, `{}` when absent, or `null` when storage is unavailable
-// or holds no usable map (the caller then keeps its in-memory copy).
+// An absent map is empty. A malformed one (null) can be replaced on edit,
+// but a failed read (undefined) must never authorize overwriting another tab.
 function readStore() {
   try {
-    if (typeof localStorage === 'undefined') return null;
-    return parseStore(localStorage.getItem(STORAGE_KEY));
+    if (typeof localStorage === 'undefined') return undefined;
+    const stored = parseStore(localStorage.getItem(STORAGE_KEY));
+    if (stored) storedKeys = Object.keys(stored);
+    return stored;
   } catch {
-    return null;
+    return undefined;
   }
 }
 
@@ -96,11 +100,14 @@ function parseStore(raw) {
 
 function writeStore(value) {
   try {
-    if (typeof localStorage === 'undefined') return;
+    if (typeof localStorage === 'undefined') return false;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+    storedKeys = Object.keys(value);
+    return true;
   } catch {
-    // Storage unavailable or full: the in-memory entries still serve this
-    // page; only a reload loses them.
+    // Keep unsaved changes on top of later storage events and retry on the
+    // next edit or pagehide.
+    return false;
   }
 }
 
@@ -135,9 +142,10 @@ function persistNow() {
     persistTimer = null;
   }
   if (dirty.size === 0) return;
-  const merged = withLocalChanges(readStore() ?? entries);
-  dirty.clear();
-  writeStore(merged);
+  const stored = readStore();
+  if (stored === undefined) return;
+  const merged = withLocalChanges(stored ?? entries);
+  if (writeStore(merged)) dirty.clear();
   entries = merged;
 }
 
@@ -164,6 +172,12 @@ function setEntries(changes) {
   for (const key of Object.keys(next)) {
     if (!Object.hasOwn(kept, key)) dirty.add(key);
   }
+  // During a long storage outage, only previously stored entries need a
+  // pending removal. Do not accumulate keys for evicted memory-only widgets.
+  for (const key of dirty) {
+    if (!Object.hasOwn(kept, key) && !storedKeys.includes(key))
+      dirty.delete(key);
+  }
   entries = kept;
   schedulePersist();
 }
@@ -175,8 +189,8 @@ function adoptOtherTabWrites() {
   if (typeof window === 'undefined' || !window.addEventListener) return;
   window.addEventListener('storage', (event) => {
     if (event.key !== null && event.key !== STORAGE_KEY) return;
-    const external =
-      event.key === null ? readStore() : parseStore(event.newValue);
+    // A newer write (even this tab's own) can have overtaken the event.
+    const external = readStore();
     if (external) entries = withLocalChanges(external);
   });
   window.addEventListener('pagehide', persistNow);
