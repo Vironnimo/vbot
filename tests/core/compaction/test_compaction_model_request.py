@@ -272,7 +272,7 @@ async def test_compaction_attempt_records_usage_before_checkpoint_acceptance(rej
             yield {"type": "content_delta", "text": "Summary"}
             yield {"type": "usage", "input_tokens": 100, "cache_read_tokens": 20}
             yield {"type": "finish", "reason": "stop"}
-            yield {"type": "usage", "output_tokens": 6, "reasoning_tokens": 10}
+            yield {"type": "usage", "output_tokens": 16, "reasoning_tokens": 10}
 
     recorder = RecordingUsageRecorder()
     adapter = UsageAdapter()
@@ -313,7 +313,7 @@ async def test_compaction_attempt_records_usage_before_checkpoint_acceptance(rej
     assert (call["agent_id"], call["session_id"], call["project_id"]) == ("coder", "one", "project")
     assert call["usage"] == {
         "input_tokens": 100,
-        "output_tokens": 6,
+        "output_tokens": 16,
         "cache_read_tokens": 20,
         "reasoning_tokens": 10,
         "usage_call_id": call["id"],
