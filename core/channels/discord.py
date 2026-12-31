@@ -294,7 +294,10 @@ class DiscordChannelAdapter(ChannelAdapter):
         if user_id == self._effective_bot_id():
             return None
         blocks: list[ContentBlock] = []
-        if content := _rendered_content(replied_message):
+        content, fields = _group_context(replied_message)
+        if any(self._engine.is_sensitive_input_text(text) for text in fields):
+            raise GroupAttachmentKeyError(_snowflake_string(getattr(replied_message, "id", None)))
+        if content:
             blocks.append(TextBlock(type="text", text=content))
         for attachment in _message_attachments(replied_message):
             try:
@@ -410,10 +413,12 @@ class DiscordChannelAdapter(ChannelAdapter):
             self._remember_conversation(conversation)
             should_backfill = self._should_backfill(conversation, content)
             observed_context = (
-                await self._backfill_history(message, channel) if should_backfill else []
+                await self._backfill_history(message, channel, conversation)
+                if should_backfill
+                else []
             )
             # A Gateway operation can finish normally while stop drains its callbacks.
-            if self._stopping:
+            if self._stopping or observed_context is None:
                 return
 
             if attachments:
@@ -424,7 +429,7 @@ class DiscordChannelAdapter(ChannelAdapter):
                     quote_source=quote_source,
                     companion_text=content,
                     rendered_companion=rendered if rendered != content else None,
-                    observation_body=_observed_message_body(message),
+                    observation_body=_observed_message_body(message, rendered),
                     observed_context=observed_context,
                 )
             elif rendered is not None:
@@ -483,10 +488,11 @@ class DiscordChannelAdapter(ChannelAdapter):
         return self._engine.should_respond(conversation, (content,))
 
     async def _backfill_history(
-        self, triggering_message: Any, channel: Any
-    ) -> list[tuple[ConversationFacts, str]]:
+        self, triggering_message: Any, channel: Any, trigger: ConversationFacts
+    ) -> list[tuple[ConversationFacts, str]] | None:
         seen_ids = self._seen_message_ids(str(channel.id))
         observed: list[tuple[ConversationFacts, str]] = []
+        card_fields: list[tuple[ConversationFacts, str]] = []
         bot_id = self._effective_bot_id()
         try:
             history = channel.history(
@@ -503,10 +509,12 @@ class DiscordChannelAdapter(ChannelAdapter):
                 if message_id is None or message_id in seen_ids:
                     continue
 
-                body = _observed_message_body(message)
+                content, fields = _group_context(message)
+                body = _observed_message_body(message, content)
                 conversation = self._conversation_facts(message, channel)
                 if body is None or conversation is None:
                     continue
+                card_fields.extend((conversation, text) for text in fields)
                 observed.append((conversation, body))
         except Exception as error:
             _LOGGER.warning(
@@ -516,6 +524,8 @@ class DiscordChannelAdapter(ChannelAdapter):
             )
             return []
 
+        if card_fields and await self._engine.reject_group_keys(trigger, (), card_fields):
+            return None
         return list(reversed(observed))
 
     def _conversation_facts(self, message: Any, channel: Any) -> ConversationFacts | None:
@@ -859,9 +869,40 @@ def _cached_reply(reference: Any, chat_id: str | None) -> Any:
     ) or _matching_reply(getattr(reference, "cached_message", None), reference, chat_id)
 
 
-def _observed_message_body(message: Any) -> str | None:
-    parts: list[str] = []
+def _group_context(message: Any) -> tuple[str | None, list[str]]:
+    """Retain rich cards only in quotes and history, with raw fields for key checks."""
+    from core.chat.wire_shaping import quote_external_value
+
     content = _rendered_content(message)
+    cards: list[dict[str, object]] = []
+    raw: list[str] = []
+    for embed in getattr(message, "embeds", None) or ():
+        if getattr(embed, "type", None) != "rich":
+            continue
+        card: dict[str, object] = {}
+        for key in ("title", "description"):
+            text = getattr(embed, key, None)
+            if isinstance(text, str) and text.strip():
+                card[key] = text
+                raw.append(text)
+        fields: list[dict[str, str]] = []
+        for item in getattr(embed, "fields", None) or ():
+            name, value = getattr(item, "name", None), getattr(item, "value", None)
+            if isinstance(name, str) and isinstance(value, str):
+                fields.append({"name": name, "value": value})
+                raw.extend((name, value))
+        if fields:
+            card["fields"] = fields
+        if card:
+            cards.append(card)
+    if cards:
+        data = f"[Discord embeds] {quote_external_value(cards)}"
+        content = f"{content}\n{data}" if content else data
+    return content, raw
+
+
+def _observed_message_body(message: Any, content: str | None) -> str | None:
+    parts: list[str] = []
     if content is not None:
         parts.append(content)
 

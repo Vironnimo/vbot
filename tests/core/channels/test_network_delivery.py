@@ -69,8 +69,17 @@ async def test_incomplete_destination_never_posts_or_caches_a_guess(
         await h.adapter.stop()
 
 
-@pytest.mark.parametrize("platform", ["slack", "mattermost"])
-@pytest.mark.parametrize("mismatch", ["chat", "thread"])
+@pytest.mark.parametrize(
+    ("platform", "mismatch"),
+    [
+        ("slack", "chat"),
+        ("slack", "thread"),
+        ("slack", "repeated-id"),
+        ("slack", "conflicting-ids"),
+        ("mattermost", "chat"),
+        ("mattermost", "thread"),
+    ],
+)
 async def test_contradictory_post_receipt_stops_without_replaying(
     tmp_path: Path, platform: str, mismatch: str
 ) -> None:
@@ -81,12 +90,16 @@ async def test_contradictory_post_receipt_stops_without_replaying(
         chat = "C2" if not first and mismatch == "chat" else "C1"
         thread = "B" if not first and mismatch == "thread" else "A"
         if platform == "slack":
+            message = {"thread_ts": thread, "text": "reformatted"}
+            if not first and mismatch == "conflicting-ids":
+                message["ts"] = "902.0"
             return httpx.Response(
                 200,
                 json={
                     "ok": True,
                     "channel": chat,
-                    "message": {"thread_ts": thread, "text": "reformatted"},
+                    "ts": "900.0" if first or mismatch == "repeated-id" else "901.0",
+                    "message": message,
                 },
             )
         return httpx.Response(
@@ -428,6 +441,49 @@ async def test_mattermost_keeps_ordered_list_numbers_across_posts(
                 for line in chunk.replace(continuation, "").splitlines()
             )
         assert seen == items
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "<https://example.invalid/north|Plan for North>",
+        "<!date^1798603200^{date_short} at {time}|Dec 30 at noon>",
+    ],
+)
+async def test_slack_keeps_each_labeled_expression_in_one_post(
+    tmp_path: Path,
+    expression: str,
+) -> None:
+    h = make_adapter(tmp_path, "slack")
+    intro = ("word " * 700)[: 3499 - expression.index(" ")]
+    try:
+        await h.adapter.send_text("C1", intro + " " + expression, thread_id="A")
+        posts = h.posted_texts()
+        assert len(posts) == 2 and all(len(post) <= 3500 for post in posts)
+        assert posts[1] == expression
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.parametrize(("sign", "underline", "heading"), [("-", "---", "h2"), ("+", "===", "h1")])
+async def test_mattermost_preserves_signs_and_headings_at_post_boundaries(
+    tmp_path: Path, sign: str, underline: str, heading: str
+) -> None:
+    h = make_adapter(tmp_path, "mattermost")
+    renderer = MarkdownIt("commonmark")
+    try:
+        gap = " " if sign == "-" else "   "
+        await h.adapter.send_text("C1", "Value".rjust(3500, "x") + f"{gap}{sign} 18 C.\n\n  - item")
+        rendered = renderer.render(h.posted_texts()[-1])
+        assert f"{sign} 18 C." in rendered and rendered.count("<li>") == 1
+        intro = "~~~\n" + "x" * 3487 + "\n~~~\n"
+        await h.adapter.send_text("C1", intro + f"Plan\n{underline}\nNext\n\n---")
+        posts = h.posted_texts()[-2:]
+        assert all(len(post) <= 3500 for post in posts)
+        rendered = "".join(renderer.render(post) for post in posts)
+        assert f"<{heading}>Plan</{heading}>" in rendered and rendered.count("<hr") == 1
     finally:
         await h.adapter.stop()
 

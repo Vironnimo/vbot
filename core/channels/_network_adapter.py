@@ -20,7 +20,7 @@ from typing import Any, override
 import httpx
 
 from core.attachments import AttachmentStore
-from core.channels._group_attachments import store_inbound_attachment
+from core.channels._group_attachments import GroupAttachmentKeyError, store_inbound_attachment
 from core.channels._message_chunks import split_message
 from core.channels.adapter import (
     ChannelAdapter,
@@ -174,11 +174,24 @@ class NetworkChannelAdapter(ChannelAdapter):
             )
             return
         async with self._ingress_lock:
-            # A fast replay check; the transaction admitting the work decides.
+            # Both replay checks share one extra read, independent of the write retry.
             receipt = f"{facts.chat_id}:{facts.message_id}"
-            if facts.message_id is None or await self._received.has_received(
-                self._config.id, receipt
-            ):
+            retry_read = True
+
+            async def received() -> bool:
+                nonlocal retry_read
+                while True:
+                    try:
+                        return await self._received.has_received(self._config.id, receipt)
+                    except DatabaseUnavailableError, OSError, sqlite3.DatabaseError:
+                        if not retry_read:
+                            raise ChannelError(
+                                "Local Channel receipts could not be read", retryable=True
+                            ) from None
+                        retry_read = False
+                        _LOGGER.debug("Retrying inbound receipt read (channel=%s)", self._config.id)
+
+            if facts.message_id is None or await received():
                 return
             self.remember(facts)
             claim = self._received.receipt_claim(self._config.id, receipt)
@@ -212,7 +225,7 @@ class NetworkChannelAdapter(ChannelAdapter):
                 except DatabaseUnavailableError, OSError, sqlite3.DatabaseError:
                     # Socket events may never replay. Only retry before admission,
                     # never after a command or queued work could have taken effect.
-                    if await self._received.has_received(self._config.id, receipt):
+                    if await received():
                         raise
                     _LOGGER.debug("Retrying inbound admission (channel=%s)", self._config.id)
                     await admit()
@@ -247,6 +260,15 @@ class NetworkChannelAdapter(ChannelAdapter):
             self._attachment_store.ensure_within_limit(item.get("size"))
             file = await retry_async(self._resolve_file, item)
             self._attachment_store.ensure_within_limit(file.get("size"))
+            title = file.get("title")
+            if isinstance(title, str) and title.strip() and title != file.get("name"):
+                from core.chat.wire_shaping import quote_external_value
+
+                if raw_message.get("group") and self._engine.is_sensitive_input_text(title):
+                    raise GroupAttachmentKeyError(None)
+                blocks.append(
+                    TextBlock(type="text", text=f"[media title] {quote_external_value(title)}")
+                )
             data = await self.download(file)
             record = await store_inbound_attachment(
                 self._attachment_store,
@@ -387,4 +409,5 @@ class NetworkChannelAdapter(ChannelAdapter):
             ordered_lists=mattermost,
             reference_links=mattermost,
             block_quotes=mattermost,
+            slack_markup=self.platform == "slack",
         )

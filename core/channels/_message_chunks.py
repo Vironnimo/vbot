@@ -25,6 +25,7 @@ _BREAK_SPACE = re.compile(r"[^\S\u00a0\u2007\u202f]")
 _ORDERED_ITEM = re.compile(r"^((?: {0,3}>[ \t]?)*+)([ \t]*)([0-9]{1,9})([.)])(?=[ \t\r\n]|$)")
 # A quote can start inside a list item, including nested bullet/number pairs.
 _QUOTE_MARKER = re.compile(r" {0,3}(?:(?:[0-9]{1,9}[.)]|[-+*])[ \t]{1,4}+)*>[ \t]?")
+_SLACK_MARKUP = re.compile(r"<(?:[a-zA-Z][a-zA-Z0-9+.-]*:|[!@#])[^<>\r\n]+>")
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,43 @@ def _quote_prefix(lines: list[tuple[int, int]], rest: str, position: int) -> tup
     return "> " * depth, offset
 
 
+def _setext_headings(message: str, tokens: list[Token]) -> list[InlineSpan]:
+    """Keep a heading and its underline together, ignoring rules and code samples."""
+    starts = [0, *(m.end() for m in re.finditer(r"\r\n?|\n", message)), len(message)]
+    spans: list[InlineSpan] = []
+    for token in tokens:
+        if token.type == "heading_open" and token.markup in ("-", "=") and token.map:
+            first, after = token.map
+            end = starts[after]
+            while end and message[end - 1] in "\r\n":
+                end -= 1
+            spans.append(InlineSpan(starts[first] - len(message), end - len(message)))
+    return spans
+
+
+def _keep_span(
+    spans: list[InlineSpan],
+    rest: str,
+    tail: str,
+    budget: int,
+    limit: int,
+    measure: Callable[[str], int],
+) -> int | None:
+    """Finish a short heading or Slack expression, or move it to the next post."""
+    index = bisect_right(spans, -len(tail), key=lambda span: span.start) - 1
+    if index < 0:
+        return None
+    span = spans[index]
+    start, end = len(rest) + span.start, len(rest) + span.end
+    if start < 0 or not span.start < -len(tail) < span.end:
+        return None
+    if measure(rest[:end]) <= budget:
+        return end
+    if start > 0 and measure(rest[start:end]) <= limit:
+        return start
+    return None
+
+
 def utf16_length(text: str) -> int:
     """Count code units, including one for each unpaired surrogate."""
     if text.isascii():
@@ -182,6 +220,7 @@ def split_message(
     ordered_lists: bool = False,
     reference_links: bool = False,
     block_quotes: bool = False,
+    slack_markup: bool = False,
 ) -> list[str]:
     """Split ``message`` into chunks whose ``measure`` never exceeds ``limit``.
 
@@ -198,6 +237,12 @@ def split_message(
     refs: list[InlineSpan] = []
     lines: dict[int, _ListItem] = {}
     quotes: list[tuple[int, int]] = []
+    spans: list[InlineSpan] = []
+    if slack_markup and measure(message) > limit:
+        spans = [
+            InlineSpan(m.start() - len(message), m.end() - len(message))
+            for m in _SLACK_MARKUP.finditer(message)
+        ]
     references = reference_links and "]:" in message
     if (ordered_lists or references or block_quotes) and measure(message) > limit:
         tokens = parse_markdown(message, references=references)
@@ -205,6 +250,7 @@ def split_message(
             message, refs = resolve_references(message, tokens)
         if ordered_lists:
             lines = _list_lines(message, tokens)
+            spans = _setext_headings(message, tokens)
         if block_quotes and ">" in message:
             quotes = _quote_lines(message, tokens)
     rest = message
@@ -224,6 +270,17 @@ def split_message(
                 continue
             if measure(quote) + measure(rest[0]) <= limit:
                 prefix = quote
+        if (
+            ordered_lists
+            and fence is None
+            and (sign := re.match(r"( {0,3})[-+](?=[ \t])", rest))
+            and source_position > -len(message)
+            and message[source_position - 1] not in "\r\n"
+            and measure(prefix + "\\" + sign[0]) <= limit
+        ):
+            # A sign in the middle of a sentence becomes a bullet on a fresh post.
+            prefix += sign[1] + "\\"
+            rest = rest[len(sign[1]) :]
         budget = limit - measure(prefix)
         selected: list[InlineSpan] = []
         if refs:
@@ -245,6 +302,10 @@ def split_message(
                 end = len(rest) + ref.end
                 chunk, tail = prefix + rest[:end], rest[end:]
                 break
+        if spans and tail and fence is None:
+            cut = _keep_span(spans, rest, tail, budget, limit, measure)
+            if cut is not None:
+                chunk, tail = prefix + rest[:cut].rstrip(" \t\r\n"), rest[cut:]
         marker = None
         if fence is None and (item := lines.get(len(tail))):
             # A multiline item fits better at the start of the next post.
