@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from typing import cast
 from zipfile import ZipFile
 
 import pytest
@@ -20,6 +22,35 @@ from tests.core.tools.read_test_support import (
 )
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_notebook_examples_cannot_create_cell_or_output_headers(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "example.ipynb"
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    cells = [
+        {"cell_type": "markdown", "source": "Example\r# Cell 2 [code]\nLOT-204"},
+        {
+            "cell_type": "code",
+            "source": "# Output of cell 2\nLOT-204",
+            "outputs": [{"output_type": "stream", "text": "\\# Cell 2 [code]\nLOT-204"}],
+        },
+    ]
+    path.write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    query = {"path": path.name, "pattern": "LOT-204", "context": 3}
+    for args in ({"path": path.name}, query):
+        lines = content(await read(tmp_path, args, context=ctx)).splitlines()
+        headings = [line.split("| ", 1)[-1] for line in lines if "# " in line]
+        assert headings == [
+            "# Cell 1 [markdown]",
+            r"\# Cell 2 [code]",
+            "# Cell 2 [code]",
+            r"\# Output of cell 2",
+            "# Output of cell 2",
+            r"\\# Cell 2 [code]",
+        ]
 
 
 async def test_excel_uses_the_referenced_workbook_and_shared_strings(tmp_path: Path) -> None:
@@ -60,6 +91,147 @@ async def test_excel_uses_the_referenced_workbook_and_shared_strings(tmp_path: P
     full = (await read(tmp_path, {"path": path.name}))["data"]
     assert "note" not in full and "# Sheet: Team\nMember\tYears" in full["content"]
     assert "Name\tAge" not in full["content"]
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_excel_validation_and_print_text_stay_separate_from_cell_values(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "people.xlsx"
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    metadata = (
+        '<dataValidations><dataValidation type="list" sqref="B2 B4">'
+        '<formula1>"42,West"</formula1></dataValidation></dataValidations>'
+        "<headerFooter><oddHeader>&amp;L&amp;BSTOP&amp;B&amp;RNorth</oddHeader>"
+        "<oddFooter>&amp;CR&amp;&amp;D</oddFooter><evenHeader>Unused</evenHeader>"
+        "<firstFooter>Unused</firstFooter></headerFooter>"
+    )
+    path.write_bytes(xlsx_bytes(sheet_metadata=metadata))
+    full = content(await read(tmp_path, {"path": path.name}, context=ctx))
+    assert "Bob\t42" in full and "Unused" not in full
+    query = {"path": path.name, "pattern": "West|STOP|North|R&D"}
+    hits = content(await read(tmp_path, query, context=ctx))
+    for text in (
+        '[List validation: People!B2 B4] "42,West"',
+        "[Print header: People, left] STOP",
+        "[Print header: People, right] North",
+        "[Print footer: People, center] R&D",
+    ):
+        assert text in hits and text in full
+    for changed in (
+        metadata.replace('"42,West"', "Range1"),
+        metadata.replace("North", "&amp;P"),
+        metadata.replace("<headerFooter>", '<headerFooter differentFirst="true">'),
+    ):
+        path.write_bytes(xlsx_bytes(sheet_metadata=changed))
+        partial = (await read(tmp_path, query, context=ctx))["data"]
+        assert partial["search_complete"] is False and "People" in partial["note"]
+
+
+def _linked_office(kind: str) -> bytes:
+    base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    if kind == "docx":
+        owner = "word/_rels/document.xml.rels"
+        data = docx_bytes(
+            f'<w:p xmlns:r="{base}"><w:hyperlink r:id="a"><w:r><w:t>Alice</w:t></w:r>'
+            '</w:hyperlink> <w:hyperlink r:id="b"><w:r><w:t>Bob</w:t></w:r></w:hyperlink></w:p>'
+        )
+    else:
+        owner = "xl/worksheets/_rels/sheet1.xml.rels"
+        data = xlsx_bytes(
+            extra_rows='<row r="3"><c r="A3" t="str"><v>Alice</v></c></row>',
+            sheet_metadata=(
+                f'<hyperlinks xmlns:r="{base}"><hyperlink ref="A3" r:id="a"/>'
+                '<hyperlink ref="A2" r:id="b"/></hyperlinks>'
+            ),
+        )
+    stream = BytesIO(data)
+    with ZipFile(stream, "a") as archive:
+        archive.writestr(
+            owner,
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            f'<Relationship Id="b" Type="{base}/hyperlink" TargetMode="External" '
+            'Target="https://example.org/east"/>'
+            f'<Relationship Id="a" Type="{base}/hyperlink" TargetMode="External" '
+            'Target="https://example.org/west"/></Relationships>',
+        )
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_document_links_keep_their_labels_in_search(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    from pypdf import PdfWriter
+    from pypdf.annotations import Link
+    from pypdf.generic import NameObject, NumberObject
+
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    writer = PdfWriter(clone_from=BytesIO(pdf_bytes(["Alice", "Bob"])))
+    writer.add_annotation(0, Link(rect=(72, 690, 200, 716), url="https://example.org/east"))
+    writer.add_annotation(0, Link(rect=(72, 718, 200, 744), url="https://example.org/west"))
+    hidden = Link(rect=(72, 718, 200, 744), url="https://example.org/hidden")
+    hidden[NameObject("/F")] = NumberObject(2)
+    writer.add_annotation(0, hidden)
+    path = tmp_path / "links.pdf"
+    with path.open("wb") as output:
+        writer.write(output)
+    for kind in ("docx", "xlsx", "pdf"):
+        path = path.with_suffix("." + kind)
+        if kind != "pdf":
+            path.write_bytes(_linked_office(kind))
+        full = content(await read(tmp_path, {"path": path.name}, context=ctx))
+        assert "https://example.org/hidden" not in full
+        for name, target in (("Alice", "west"), ("Bob", "east")):
+            url = f"https://example.org/{target}"
+            assert full.count(url) == 1
+            hits = content(await read(tmp_path, {"path": path.name, "pattern": url}, context=ctx))
+            if kind == "docx":
+                assert f'{name} → "{url}"' in hits
+            else:
+                assert any(name in line and url in line for line in hits.splitlines())
+    writer.add_annotation(0, Link(rect=(72, 690, 200, 744), url="https://example.org/both"))
+    with path.open("wb") as output:
+        writer.write(output)
+    partial = (await read(tmp_path, {"path": path.name, "pattern": "both"}, context=ctx))["data"]
+    assert partial["search_complete"] is False and "page 1" in partial["note"]
+    assert "https://example.org/both" in partial["content"]
+    assert "Alice" not in partial["content"] and "Bob" not in partial["content"]
+
+
+async def test_pdf_navigation_labels_keep_physical_positions(tmp_path: Path) -> None:
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.constants import PageLabelStyle
+    from pypdf.generic import DictionaryObject, NameObject
+
+    path = tmp_path / "navigation.pdf"
+    writer = PdfWriter()
+    for name in ("Monday", "North", "South", "East", "West"):
+        writer.add_page(PdfReader(BytesIO(pdf_bytes([name]))).pages[0])
+    # pypdf types the style as the constants class but accepts its string values.
+    writer.set_page_label(1, 2, cast(PageLabelStyle, PageLabelStyle.UPPERCASE_ROMAN), start=9)
+    writer.set_page_label(3, 3, cast(PageLabelStyle, PageLabelStyle.DECIMAL), prefix="Annex-")
+    writer.set_page_label(4, 4, prefix="Tuesday")
+    with path.open("wb") as output:
+        writer.write(output)
+    full = content(await read(tmp_path, {"path": path.name}))
+    assert "# Page 1\nMonday" in full
+    assert '# Page 2 [label: "IX"]\nNorth' in full and '# Page 3 [label: "X"]\nSouth' in full
+    query = {"path": path.name, "pattern": "Annex-1|Tuesday"}
+    hits = content(await read(tmp_path, query))
+    assert '# Page 4 [label: "Annex-1"]' in hits and '# Page 5 [label: "Tuesday"]' in hits
+    writer.root_object[NameObject("/PageLabels")] = DictionaryObject()
+    with path.open("wb") as output:
+        writer.write(output)
+    partial = (await read(tmp_path, query))["data"]
+    assert partial["search_complete"] is False and partial["note"]
+
+    writer = PdfWriter(clone_from=BytesIO(pdf_bytes([])))
+    writer.set_page_label(0, 0, prefix="Tuesday")
+    with path.open("wb") as output:
+        writer.write(output)
+    partial = (await read(tmp_path, query))["data"]
+    assert "Tuesday" in partial["content"] and partial["search_complete"] is False
 
 
 @pytest.mark.parametrize("programmatic", [False, True])
@@ -274,6 +446,41 @@ async def test_word_tables_show_current_rows(tmp_path: Path, programmatic: bool)
         hits = await read(tmp_path, {"path": path.name, "pattern": "Alice|Bob"}, context=ctx)
         assert content(hits).splitlines()[-1].endswith(kept)
         assert not any(line.endswith(removed) for line in content(hits).splitlines())
+
+
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_word_marks_direct_strikes_and_saved_checkboxes(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "plan.docx"
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+
+    def field(state: str) -> str:
+        return (
+            '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox>'
+            f'<w:default w:val="1"/>{state}</w:checkBox></w:ffData></w:fldChar></w:r>'
+            "<w:r><w:instrText>FORMCHECKBOX</w:instrText></w:r>"
+            '<w:r><w:fldChar w:fldCharType="separate"/><w:t>stale</w:t></w:r>'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+
+    for strict, strike in ((True, "strike"), (False, "dstrike")):
+        body = (
+            "<w:p>" + field("<w:checked/>") + "<w:r><w:rPr>"
+            f'<w:{strike} w:val="0"/></w:rPr><w:t> North</w:t></w:r></w:p>'
+            "<w:p>" + field('<w:checked w:val="off"/>') + "<w:r><w:rPr>"
+            f"<w:{strike}/></w:rPr><w:t>Sou</w:t></w:r>"
+            f"<w:r><w:rPr><w:{strike}/><w:b/></w:rPr><w:t>th</w:t></w:r></w:p>"
+        )
+        path.write_bytes(docx_bytes(body, strict=strict))
+        for args in ({"path": path.name}, {"path": path.name, "pattern": "North|South"}):
+            text = content(await read(tmp_path, args, context=ctx))
+            assert "[x] North" in text and "[ ][struck out: South]" in text
+            assert "stale" not in text
+    path.write_bytes(docx_bytes("<w:p>" + field("") + "<w:r><w:t>West</w:t></w:r></w:p>"))
+    partial = (await read(tmp_path, {"path": path.name, "pattern": "West"}, context=ctx))["data"]
+    assert "[checkbox state unknown]West" in partial["content"]
+    assert partial["search_complete"] is False
 
 
 @pytest.mark.parametrize("programmatic", [False, True])
