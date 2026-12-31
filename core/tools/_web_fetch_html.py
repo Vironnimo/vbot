@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, override
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 
-from core.utils.html_markdown import ListSoup, StructuredMarkdown
+from core.utils.html_markdown import ListSoup, StructuredMarkdown, select_text, selected_options
 
 _NOISE = re.compile(
     r"^(?:cookie[-_]?(?:bar|banner|consent|notice|popup|overlay)"
@@ -134,6 +134,7 @@ class _Converter(StructuredMarkdown):
         # The alt texts shown for each image of the view being converted.
         self._images: dict[str, set[str]] = {}
 
+    @override
     def process_tag(self, node, parent_tags=None):
         # In these containers the subtree has the same Markdown as a standalone
         # view. Earlier images could change how a repeated image is rendered.
@@ -299,6 +300,7 @@ def _select_math_content(soup: BeautifulSoup) -> None:
 
 
 def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
+    selects: list[tuple[Tag, set[int]]] = []
     # Token boundaries matter: thread/download containers and articles about
     # GDPR are content, not ad containers or consent dialogs.
     for node in list(soup.find_all(True)):
@@ -313,7 +315,11 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
         if node.name in _STRIP or hidden or any(_NOISE.fullmatch(token) for token in tokens):
             node.decompose()
             continue
-        if node.name in {"canvas", "svg", "iframe"}:
+        if node.name == "select" and node.find_parent("select") is None:
+            # A hidden selected option still prevents the first visible one
+            # from becoming selected. Render labels only after hidden text is gone.
+            selects.append((node, selected_options(node)))
+        elif node.name in {"canvas", "svg", "iframe"}:
             label = _attr(node, "aria-label") or _attr(node, "title")
             if not label:
                 title = node.find("title")
@@ -355,6 +361,10 @@ def _clean(soup: BeautifulSoup, base: str, page_url: str) -> None:
                 node.attrs.pop("href", None)
     for comment in list(soup.find_all(string=lambda value: isinstance(value, Comment))):
         comment.extract()
+    for field, selected in selects:
+        if text := select_text(field, selected=selected):
+            name = _attr(field, "aria-label") or _attr(field, "title")
+            field.replace_with(f" {name}: {text} " if name else f" {text} ")
     _select_math_content(soup)
     _mark_checkboxes(soup)
     # A table left without text is layout (a grid of colored swatches), not data.

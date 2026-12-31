@@ -154,6 +154,7 @@ async def test_page_facts_survive_main_content_selection(
     echo `done`</code></pre>Then <b>start</b> it.<ul><li>Child A</li><li>Child B</li></ul></li></ol>
     <ol start="4"><li>Base<li value="9">Jump<ol reversed><li>Two<li>One</ol><li>Continue</ol>
     <ol reversed><li hidden>Unused<li>A<li>B<li>C</ol>
+    <ol reversed type="A"><li value="4">Oak<li type="i">Elm<li>Birch</ol>
     <table><caption>Prices in EUR per month</caption><tr><th>Plan</th><th>Price</th></tr>
     <tr><td rowspan="2">Basic</td><td>12</td></tr><tr><td>15</td></tr></table>
     <p><label for="north">North gate</label><label for="south">South gate</label>
@@ -245,6 +246,7 @@ async def test_page_facts_survive_main_content_selection(
     for view in (main, page):
         assert "4. Base\n9. Jump\n   2. Two\n   1. One\n10. Continue" in view["content"]
         assert "3. A\n2. B\n1. C" in view["content"]
+        assert "D. Oak\niii. Elm\nB. Birch" in view["content"]
         for address in (
             "plan,west.png",
             "plan.png?hall=A,East",
@@ -404,11 +406,34 @@ async def test_without_main_markup_navigation_and_footer_stay_in_the_page_view(
             "<p><sup>289</sup>Fl, 3.0&times;10<sup>5</sup> s, 10<sup>&minus;6</sup>, "
             "H<sub>2</sub>O, Br<sup>&minus;</sup>, 10<sup>n</sup>, T<sub>c</sub>, "
             "<sup>80m</sup>Br, the 1<sup>st</sup> one, a claim"
-            '<sup class="reference"><a href="#cite-1">[1]</a></sup>.</p>',
+            '<sup class="reference"><a href="#cite-1">[1]</a></sup>.</p>'
+            '<p>x<sup><a href="/guide2">2</a></sup>, '
+            'x<sub><a href="/guide2"><b>2</b></a></sub>, x<a href="/guide2">2</a>.</p>'
+            '<p>Source<sup><a role="doc-noteref" href="/notes/2">2</a></sup>.</p>'
+            '<p>z<sup>1<a href="/guide2">2</a></sup>, z<sub><a href="/guide2">2</a>3</sub>.</p>',
             [
                 "²⁸⁹Fl, 3.0×10⁵ s, 10⁻⁶, H₂O, Br⁻, 10^n, T_c, ^(80m)Br, the 1st one, a claim[1].",
+                "x[²](/guide2), x[**₂**](/guide2), x[2](/guide2).",
+                "Source[2](/notes/2).",
+                "z¹[²](/guide2), z[₂](/guide2)₃.",
             ],
             [],
+            None,
+        ),
+        (
+            '<p><select disabled multiple aria-label="Hours">'
+            '<optgroup label="Monday"><option selected>09:00<option>10:00'
+            '<optgroup label="Tuesday"><option>09:00<option selected>10:00</select></p>'
+            "<p><select><option selected hidden>Secret<option>North<option>West</select></p>"
+            '<p><select><option disabled>Choose<option label="South">S</select></p>'
+            "<p><select multiple><option>East</select></p>",
+            [
+                "Hours: Monday ([x] 09:00; [ ] 10:00); Tuesday ([ ] 09:00; [x] 10:00)",
+                "[ ] North; [ ] West",
+                "[ ] Choose; [x] South",
+                "[ ] East",
+            ],
+            ["Secret"],
             None,
         ),
     ],
@@ -420,6 +445,7 @@ async def test_without_main_markup_navigation_and_footer_stay_in_the_page_view(
         "deep-nesting",
         "main-view-has-its-own-first-image",
         "superscripts-and-subscripts",
+        "select-options",
     ],
 )
 async def test_html_becomes_readable_text(

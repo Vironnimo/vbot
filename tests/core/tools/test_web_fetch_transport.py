@@ -673,6 +673,17 @@ async def test_server_or_ambiguous_failures_never_change_the_dns_pin(
             "Grüße aus Köln",
         ),
         ("text/html", b"<p>Gr\xc3\xbc\xc3\x9fe aus K\xc3\xb6ln</p>", "Grüße aus Köln"),
+        (
+            "text/html",
+            b'<?xml-stylesheet encoding="windows-1252"?>'
+            b'<!-- <meta charset="windows-1252"> -->'
+            b'<template><meta charset="windows-1252"></template>'
+            b'<meta data-charset="windows-1252">'
+            b'<meta name="description" content="charset=windows-1252">'
+            b'<script>var old = "<meta charset=windows-1252>";</script>'
+            b'<meta charset="utf-8"><p>S\xc3\xbcdfl\xc3\xbcgel</p>',
+            "Südflügel",
+        ),
         ("text/plain", b"Gr\xfc\xdfe \x93aus\x94 K\xf6ln", "Grüße \u201caus\u201d Köln"),
         ("text/plain", b"Gr\xfc\xdfe " * 12000, "Grüße"),
         # A codec label that names no page charset falls back to detection.
@@ -688,6 +699,7 @@ async def test_server_or_ambiguous_failures_never_change_the_dns_pin(
         "byte-order-mark",
         "meta-charset",
         "undeclared-utf-8",
+        "inert-charset-declarations",
         "undeclared",
         "large-body",
         "failing-codec",
