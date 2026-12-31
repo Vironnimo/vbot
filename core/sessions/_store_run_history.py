@@ -16,7 +16,7 @@ from core.sessions import (
     _store_visibility,
 )
 from core.sessions._store_compression import decode_payload
-from core.sessions._store_history import current_view, own_floor, view_batch
+from core.sessions._store_history import current_view, own_floor
 from core.sessions._types import (
     JsonObject,
     SessionRunRecord,
@@ -88,24 +88,30 @@ def run_messages(
     expected_generation_id: str | None = None,
 ) -> Callable[[], list[ChatMessage]]:
     """Load the current entries one Run wrote in the requested Session generation."""
-    _, _, batch = run_batch(connection, address, run_id, expected_generation_id)
-    return batch.consume_messages
+    _, _, rows = run_rows(connection, address, run_id, expected_generation_id)
+    return _store_decode.select_batch(connection, rows).consume_messages
 
 
-def run_batch(
+def run_rows(
     connection: sqlite3.Connection,
     address: SessionAddress,
     run_id: str,
     expected_generation_id: str | None,
-) -> tuple[int, tuple[ViewRange, ...], _store_decode.EntryBatch]:
+) -> tuple[int, tuple[ViewRange, ...], list[sqlite3.Row]]:
     """Keep the complete current view alongside the Run for positional checks."""
     state, ranges, key = _run_view(connection, address, run_id, expected_generation_id)
-    batch = (
-        _store_decode.EntryBatch([])
+    rows = (
+        []
         if key is None
-        else view_batch(connection, ranges, where="e.run_key = ?", params=(key,))
+        else _store_lineage.ordered_rows(
+            connection,
+            ranges,
+            columns=_store_decode.ENTRY_COLUMNS,
+            where="e.run_key = ?",
+            params=(key,),
+        )
     )
-    return own_floor(state), ranges, batch
+    return own_floor(state), ranges, rows
 
 
 def _run_view(

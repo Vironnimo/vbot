@@ -55,9 +55,8 @@ def _history_segment(
 ) -> list[JsonObject]:
     items: list[JsonObject] = []
     run: RunTimeline | None = None
-    # Goal changes and Sub-Agent messages outside a Run that land between its
-    # records, such as a `/goal pause` while it works, follow that Run instead
-    # of splitting it.
+    # Older History can have several unowned display records in a row.
+    # The next record tells us whether they sit inside or after this Run.
     held: list[JsonObject] = []
 
     def flush() -> None:
@@ -73,10 +72,10 @@ def _history_segment(
                 or item.get("status") in {"cancelled", "interrupted", "failed"}
             )
             run = None
-        items.extend(held)
+        items.extend(_standalone_display_row(message) for message in held)
         held.clear()
 
-    for index, message in enumerate(messages):
+    for message in messages:
         role = message.get("role")
         record_key = _record_key(message)
         if message.get("external_history") is not None:
@@ -95,33 +94,18 @@ def _history_segment(
         run_id = message.get("history_run_id") or message.get("run_id")
         if not run_id and run is not None and role in {"assistant", "tool", "run_summary"}:
             run_id = run.run_id
-        # History can contain a standalone clear between records of the
-        # same Run. Place it there even if it predates live delivery.
-        if (
-            role == "goal_event"
-            and not run_id
-            and message.get("event") == "cleared"
-            and run is not None
-            and "runSummaryMessage" not in run.run
-            and index + 1 < len(messages)
-        ):
-            following = messages[index + 1]
-            if (following.get("history_run_id") or following.get("run_id")) == run.run_id:
-                run_id = run.run_id
         if role in _DISPLAY_ROWS and not run_id:
-            row = {
-                "id": f"{_DISPLAY_ROWS[role]}-{message['id']}",
-                "type": role,
-                "timestamp": message.get("timestamp"),
-                "message": copy.deepcopy(message),
-            }
             if run is None:
-                items.append(row)
+                items.append(_standalone_display_row(message))
             else:
-                held.append(row)
+                held.append(message)
             continue
         if run is not None and run.run_id != run_id:
             flush()
+        if held and run is not None and "runSummaryMessage" not in run.run:
+            for display in held:
+                _apply_display_record(run, display)
+            held.clear()
         if role in {"note", "history_edit", "system"}:
             continue
         if role == "agent_takeover":
@@ -163,6 +147,9 @@ def _history_segment(
                 continue
         if run is None:
             run = RunTimeline(str(run_id), timestamp=message.get("timestamp"), history=True)
+        if role in _DISPLAY_ROWS:
+            _apply_display_record(run, message)
+            continue
         event: JsonObject = {
             "run_id": run.run_id,
             "sequence": 0,
@@ -179,12 +166,6 @@ def _history_segment(
             event["type"] = "error_message_persisted"
         elif role == "model_fallback":
             event.update(type="model_fallback_activated", payload=message)
-        elif role == "goal_event":
-            event.update(type="goal_event_recorded", payload=message)
-        elif role == "subagent_message":
-            event.update(type="subagent_message_recorded", payload=message)
-        elif role == "widget_state":
-            event.update(type="widget_state_recorded", payload=message)
         elif role == "compaction_checkpoint":
             event["type"] = "compaction_completed"
         elif role == "run_summary":
@@ -205,6 +186,28 @@ def _history_segment(
         run.apply(event)
     flush()
     return items
+
+
+def _standalone_display_row(message: JsonObject) -> JsonObject:
+    role = message["role"]
+    return {
+        "id": f"{_DISPLAY_ROWS[role]}-{message['id']}",
+        "type": role,
+        "timestamp": message.get("timestamp"),
+        "message": copy.deepcopy(message),
+    }
+
+
+def _apply_display_record(run: RunTimeline, message: JsonObject) -> None:
+    run.apply(
+        {
+            "type": f"{message['role']}_recorded",
+            "run_id": run.run_id,
+            "sequence": 0,
+            "timestamp": message.get("timestamp"),
+            "payload": message,
+        }
+    )
 
 
 def history_tool_call(

@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         _ModelTarget,
         _RunExecutionContext,
     )
+    from core.sessions import ChatSessionManager
 
 _LOGGER = get_logger("chat")
 
@@ -37,6 +38,8 @@ async def serve_with_fallback(
     requests: RequestBuilder,
     progression: AgenticProgression,
     recovery_note: str,
+    *,
+    sessions: ChatSessionManager,
 ) -> ChatMessage:
     """Serve the Run on the primary route, then on the Model fallback chain.
 
@@ -133,6 +136,7 @@ async def serve_with_fallback(
                         context,
                         requests,
                         recovery_note,
+                        sessions=sessions,
                         from_route=previous
                         or (primary_route if primary.public_model == agent.model else None),
                         to_route=route,
@@ -172,7 +176,7 @@ async def serve_with_fallback(
                         health.failed(route.reference)
                     continue
                 except (ChatError, ConfigError, VBotError) as failure:
-                    await _persist_run_error(run, session, failure)
+                    await _persist_run_error(run, session, failure, sessions=sessions)
                     raise
                 health.recovered(route.reference)
                 return completed
@@ -186,11 +190,11 @@ async def serve_with_fallback(
             f"{reset_time.astimezone(primary.adapter.display_timezone):%Y-%m-%d %H:%M %Z}.",
             resets_at=reset_time,
         )
-        await _persist_run_error(run, session, cached_limit)
+        await _persist_run_error(run, session, cached_limit, sessions=sessions)
         raise cached_limit
     assert first_failure is not None and last_failure is not None
     if not isinstance(last_failure, RunInterruptedError):
-        await _persist_run_error(run, session, last_failure)
+        await _persist_run_error(run, session, last_failure, sessions=sessions)
     if last_failure is first_failure:
         raise last_failure
     raise last_failure from first_failure
@@ -201,6 +205,7 @@ async def _switch_route(
     requests: RequestBuilder,
     recovery_note: str,
     *,
+    sessions: ChatSessionManager,
     from_route: _ChainRoute | None,
     to_route: _ChainRoute,
     previous_inputs: str,
@@ -240,14 +245,6 @@ async def _switch_route(
             from_model,
             to_route.binding,
         )
-    run.emit(
-        MODEL_FALLBACK_ACTIVATED_EVENT,
-        {
-            "from_model": from_model,
-            "to_model": to_route.binding,
-            **({"retry_at": retry_at_text} if retry_at_text is not None else {}),
-        },
-    )
     direct_inputs = target.direct_inputs
     suffix = direct_inputs if direct_inputs != previous_inputs else ""
     # A Provider failure can leave a fresh partial, while an exhausted
@@ -261,14 +258,19 @@ async def _switch_route(
             and history[-1].role == "assistant"
             and history[-1].id == context.interruption_chain[-1].id
         )
-    await session.add_note_async(
-        f"Model {from_model} unavailable. Switched to {to_route.binding} for this run{suffix}.",
-        model_fallback=ModelFallback(
-            from_model=from_model,
-            to_model=to_route.binding,
-            retry_at=retry_at_text,
-        ),
-    )
+
+    async def record_switch() -> None:
+        switch = ModelFallback(from_model, to_route.binding, retry_at=retry_at_text)
+        await session.add_note_async(
+            f"Model {from_model} unavailable. Switched to {to_route.binding} for this run{suffix}.",
+            model_fallback=switch,
+        )
+        run.emit(MODEL_FALLBACK_ACTIVATED_EVENT, switch.to_dict(), allow_after_cancel=True)
+
+    # Publish in the same order as concurrent Goal changes, even if Stop
+    # arrives during the append. Rebuild the request outside the lock.
+    async with sessions.write_lock(session.address):
+        await settle_before_cancelling(record_switch())
     if needs_continuation:
         await session.add_note_async(recovery_note)
     await context.session_snapshot.refresh(session)

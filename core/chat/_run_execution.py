@@ -230,7 +230,7 @@ class RunExecution:
                     )
                 run.set_compaction_state("unavailable")
         except BaseException as exc:
-            await persist_terminal_error(run, session, exc)
+            await persist_terminal_error(run, session, exc, sessions=self._dependencies.sessions)
             raise
 
     async def _load_snapshot(
@@ -567,10 +567,14 @@ class RunExecution:
             context.request_build_started = request_build_started
 
             return await serve_with_fallback(
-                context, self._requests, self._progression, OUTPUT_INTEGRITY_RECOVERY_NOTE
+                context,
+                self._requests,
+                self._progression,
+                OUTPUT_INTEGRITY_RECOVERY_NOTE,
+                sessions=self._dependencies.sessions,
             )
         except BaseException as exc:
-            await persist_terminal_error(run, session, exc)
+            await persist_terminal_error(run, session, exc, sessions=self._dependencies.sessions)
             raise
         finally:
             if context_commands is not None:

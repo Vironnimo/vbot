@@ -602,8 +602,10 @@ class ChatCompactionHost:
             committed = await _finish_visible_boundary(
                 session.commit_compaction_async(checkpoint, since=since, epoch=epoch), run, True
             )
-        if committed is None:
-            return False
+            if committed is None:
+                return False
+            if run.timeline is not None:
+                run.timeline.mark_checkpoint_committed()
         await _finish_visible_boundary(
             self._stamp_prompt_files_read(session, refresh, request_state), run, True
         )
@@ -634,8 +636,10 @@ class ChatCompactionHost:
                 context.run,
                 True,
             )
-        if not committed:
-            return False
+            if not committed:
+                return False
+            if context.run.timeline is not None:
+                context.run.timeline.mark_checkpoint_committed()
         context.image_budget = request_state.image_budget or RequestImageBudget()
         if refresh is not None:
             self.apply_prompt_refresh(context, refresh)

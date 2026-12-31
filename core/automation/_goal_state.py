@@ -7,6 +7,7 @@ from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from core.chat.events import record_display_note
 from core.chat.messages import ChatMessage, GoalEvent
 from core.database import DatabaseUnavailableError
 from core.sessions import (
@@ -160,8 +161,12 @@ class GoalRestarts:
             if generation_id not in self._restart_pauses:
                 return
             try:
-                paused = await self._service._sessions.run_async(
-                    self._pause_restart_goal, address, generation_id
+                paused = await record_display_note(
+                    self._service._sessions,
+                    self._service._run_manager,
+                    address,
+                    lambda metadata: _stage_pause(metadata, "restart"),
+                    expected_generation_id=generation_id,
                 )
             except SessionNotFoundError:
                 # The target moved again. It can still retry at its new address.

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Awaitable, Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, cast
 from weakref import WeakKeyDictionary, WeakValueDictionary
 
@@ -42,6 +42,7 @@ from core.automation._goal_state import (
 )
 from core.chat import ReplySurface, reply_surface_from_note
 from core.chat.commands import CommandExecutionContext, CommandOutcome
+from core.chat.events import record_display_note
 from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX, ChatMessage, GoalEvent, MessageSender
 from core.chat.wire_shaping import quote_external_value
 from core.database import DatabaseUnavailableError
@@ -180,8 +181,8 @@ class GoalService:
     ) -> Callable[[], None]:
         """Call *callback* with the Session whenever its goal changes.
 
-        The flag is True when the change also appended a goal row to the
-        Session's History outside a Run, which a reader of the History lacks.
+        The flag is True when the change separately appended a goal row to
+        History, including one delivered to the active Run.
         """
         self._changed_callbacks.append(callback)
 
@@ -393,7 +394,14 @@ class GoalService:
                 session = await self._sessions.get_async(address)
                 if generation_id is not None and session.generation_id != generation_id:
                     return False
-                await session.add_note_async(text, goal_event=event)
+                assert session.generation_id is not None
+                return await record_display_note(
+                    self._sessions,
+                    self._run_manager,
+                    address,
+                    lambda _: ChatMessage.note(text, goal_event=event),
+                    expected_generation_id=session.generation_id,
+                )
         except Exception:
             _LOGGER.warning(
                 "Could not record a goal change (agent=%s session=%s event=%s)",
@@ -403,7 +411,6 @@ class GoalService:
                 exc_info=True,
             )
             return False
-        return True
 
     def _pause_metadata(
         self,
@@ -446,12 +453,13 @@ class GoalService:
         word = text.casefold()
         if not text:
             return _commands.notice(_commands.status_text(await self.goal(address)))
-        if word in ("pause", "clear"):
-            return await _commands.pause_or_clear_goal(
-                self, address, context.expected_generation_id, clear=word == "clear"
+        if context.expected_generation_id is None:
+            session = await self._sessions.get_async(address)
+            context = replace(context, expected_generation_id=session.generation_id)
+        if word in ("pause", "clear", "resume"):
+            return await settle_before_cancelling(
+                _commands.change_goal(self, address, context, word)
             )
-        if word == "resume":
-            return await settle_before_cancelling(_commands.resume_goal(self, address, context))
         return await settle_before_cancelling(_commands.set_goal(self, address, context, text))
 
     # -- Run observation -----------------------------------------------------------
