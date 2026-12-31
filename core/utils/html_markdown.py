@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from itertools import groupby
 from textwrap import indent
 from typing import Any, override
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, NavigableString, Tag
 from markdownify import MarkdownConverter
 
 
@@ -41,6 +43,80 @@ def _ordinal(value: object, default: int) -> int:
     return int(match[1] + digits) if len(digits) <= 10 else default
 
 
+def _list_marker(number: int, style: object) -> str:
+    """HTML ordered-list labels fall back to decimal outside their range."""
+    if style in ("A", "a") and number > 0:
+        label = ""
+        while number:
+            number, digit = divmod(number - 1, 26)
+            label = chr(ord("A") + digit) + label
+    elif style in ("I", "i") and 1 <= number <= 3999:
+        label = (
+            "M" * (number // 1000)
+            + ("", "C", "CC", "CCC", "CD", "D", "DC", "DCC", "DCCC", "CM")[number // 100 % 10]
+            + ("", "X", "XX", "XXX", "XL", "L", "LX", "LXX", "LXXX", "XC")[number // 10 % 10]
+            + ("", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX")[number % 10]
+        )
+    else:
+        return str(number)
+    return label.lower() if style in ("a", "i") else label
+
+
+def selected_options(field: Tag) -> set[int]:
+    """Identify selected options before removing hidden ones, including implicit defaults."""
+    options = [option for option in field.find_all("option") if isinstance(option, Tag)]
+    selected = [id(option) for option in options if option.has_attr("selected")]
+    if field.has_attr("multiple"):
+        return set(selected)
+    if selected:
+        return {selected[-1]}
+    if _ordinal(field.get("size"), 1) <= 1:
+        for option in options:
+            group = option.parent
+            if not option.has_attr("disabled") and not (
+                group and group.name == "optgroup" and group.has_attr("disabled")
+            ):
+                return {id(option)}
+    return set()
+
+
+def select_text(
+    field: Tag,
+    hidden: Callable[[Tag], bool] | None = None,
+    *,
+    selected: set[int] | None = None,
+) -> str:
+    """Keep each visible option's label, selection and group together."""
+    if selected is None:
+        selected = selected_options(field)
+    options = (
+        option
+        for option in field.find_all("option")
+        if isinstance(option, Tag) and not (hidden and hidden(option))
+    )
+    labels: list[str] = []
+    # Group by identity. BeautifulSoup compares tags by contents, even for
+    # separate groups offering the same options.
+    for _, choices in groupby(options, key=lambda option: id(option.parent)):
+        entries: list[str] = []
+        for option in choices:
+            marker = "[x] " if id(option) in selected else "[ ] "
+            label = option.get("label") or " ".join(
+                text
+                for node in option.strings
+                if (text := node.strip())
+                and not (
+                    hidden and node.parent and node.parent is not option and hidden(node.parent)
+                )
+            )
+            entries.append(marker + str(label))
+        parent = option.parent
+        group = parent.get("label") if parent and parent.name == "optgroup" else None
+        text = "; ".join(entries)
+        labels.append(f"{group} ({text})" if group else text)
+    return "; ".join(labels)
+
+
 # Superscript and subscript forms of the characters Unicode has them for.
 _SUPERSCRIPT = str.maketrans("0123456789+-−–=()", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁻⁼⁽⁾")
 _SUBSCRIPT = str.maketrans("0123456789+-−–=()", "₀₁₂₃₄₅₆₇₈₉₊₋₋₋₌₍₎")
@@ -59,6 +135,7 @@ def _script(node: Tag, text: str, translation: dict[int, int], mark: str) -> str
     """
     plain = node.get_text()
     stripped = plain.strip()
+    # Linked digits were translated before Markdown added the link destination.
     if not stripped or node.find("a") is not None:
         return text
     if all(character in _SCRIPT_CHARACTERS for character in stripped):
@@ -89,6 +166,39 @@ class StructuredMarkdown(MarkdownConverter):
         self._readings: dict[int, list[str]] = {}
         return super().convert_soup(soup)
 
+    @override
+    def process_tag(self, node: Tag, parent_tags: set[str] | None = None) -> str:  # type: ignore[misc]
+        # Translate the entire linked number before Markdown adds URLs.
+        # A link may wrap only part of an exponent or index.
+        if (
+            self.annotations
+            and node.name in {"sup", "sub"}
+            and "reference" not in node.get_attribute_list("class")
+            and (links := node.find_all("a"))
+            and _SCRIPT_CHARACTERS.issuperset(node.get_text().strip())
+            and all(
+                isinstance(link, Tag)
+                and link.get("role") != "doc-noteref"
+                and link.has_attr("href")
+                and not str(link["href"]).startswith("#")
+                for link in links
+            )
+        ):
+            parent_tags = (parent_tags or set()) | {f"_linked_{node.name}"}
+        return str(super().process_tag(node, parent_tags))  # type: ignore[misc]
+
+    @override
+    def process_text(  # type: ignore[misc]
+        self, el: NavigableString, parent_tags: set[str] | None = None
+    ) -> str:
+        text = str(super().process_text(el, parent_tags))  # type: ignore[misc]
+        if parent_tags and "_noformat" not in parent_tags:
+            if "_linked_sup" in parent_tags:
+                return text.translate(_SUPERSCRIPT)
+            if "_linked_sub" in parent_tags:
+                return text.translate(_SUBSCRIPT)
+        return text
+
     # markdownify's stubs omit the tag-specific hooks.
     @override
     def convert_li(self, el: Tag, text: str, parent_tags: set[str]) -> str:  # type: ignore[misc]
@@ -105,7 +215,11 @@ class StructuredMarkdown(MarkdownConverter):
         self._next_number[id(parent)] = number + step
         if not (body := text.strip()):
             return "\n"
-        marker = f"{number}. "
+        style = el.get("type")
+        if style not in ("1", "a", "A", "i", "I"):
+            style = parent.get("type")
+        label = _list_marker(number, style) if self.annotations else str(number)
+        marker = f"{label}. "
         return marker + indent(body, " " * len(marker)).lstrip() + "\n"
 
     @override

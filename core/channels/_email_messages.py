@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import copy
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
@@ -19,6 +20,7 @@ from email.utils import format_datetime, getaddresses, make_msgid, parsedate_to_
 from io import StringIO
 from typing import TYPE_CHECKING, override
 
+from core.channels._email_subject import subject_from_text
 from core.channels.adapter import FileData
 from core.channels.config import normalize_email_address
 from core.channels.mail import MAIL_TEXT_MAX_CHARS, InboundMail, MailAttachment, MailboxReference
@@ -28,26 +30,13 @@ from core.utils.timestamps import format_canonical_timestamp
 if TYPE_CHECKING:
     from bs4 import Tag
 
-_SUBJECT_MAX_CHARS = 78
-_DEFAULT_SUBJECT = "Message"
 _AUTOMATIC_PRECEDENCE = frozenset(("bulk", "junk", "list"))
 _BOUNCE_LOCAL_PARTS = frozenset(("mailer-daemon", "postmaster"))
-_REPLY_PREFIX = re.compile(r"^\s*(re|aw|sv|antw)\s*:\s*", re.IGNORECASE)
 _RESULT = re.compile(r"(dkim|dmarc)\s*=\s*pass(?=\s|$)", re.IGNORECASE | re.ASCII)
 _PROPERTY = re.compile(
     r'\s+([a-z0-9._-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^\s"]+)(?=\s|$)',
     re.IGNORECASE | re.ASCII,
 )
-_MARKDOWN_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
-_MARKDOWN_LEAD = re.compile(r"^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
-# Stop at the next identical delimiter. Searching to the end of the line for
-# every unpaired opening mark takes quadratic time on long lists of wildcards.
-_MARKDOWN_MARKS = re.compile(
-    r"(?<![\w\\])(?P<mark>\*{1,3}|_{1,3}|`{1,3}|~~)(?!\s)"
-    r"(?P<body>(?:(?!(?P=mark)).)+)"
-    r"(?<!\s)(?P=mark)(?!\w)"
-)
-_FILE_EXTENSION = re.compile(r"\.\w")
 _MESSAGE_ID = re.compile(r"<[^<>\s]+>")
 _TEXT_CUT_MARK = "\n\n[Cut: the mail is longer.]"
 
@@ -162,11 +151,11 @@ def parse_mail(
     if not header_message_id and (legacy := _MESSAGE_ID.search(str(first_message_id or ""))):
         message_id = legacy[0]
     body = _body_text(message)
-    text, cut = _bounded_text(body.text)
-    command_text = text if body.command_text is None else _bounded_text(body.command_text)[0]
+    text, cut = _bounded_text(body.text, content=True)
+    command_text = _bounded_text(body.text if body.command_text is None else body.command_text)[0]
     if not cut and (report := _delivery_report(message)):
-        # A delivery report is sender data, never part of a Command.
-        text, cut = _bounded_text(f"{text}\n\n{report}")
+        # A report is sender data, never part of a Command.
+        text, cut = _bounded_text(f"{text}\n\n{report}", content=True)
     to = _recipient_addresses(message, "To")
     return ParsedMail(
         message_id=message_id,
@@ -209,10 +198,11 @@ def _recipient_addresses(message: Message, key: str) -> tuple[str, ...]:
 
 
 def _delivery_report(message: EmailMessage) -> str:
-    """Keep each delivery status block with its own recipient and diagnostic."""
+    """Keep delivery and disposition reports with their own recipient and status."""
     parts = message.iter_parts() if message.get_content_type() == "multipart/report" else (message,)
     for part in parts:
-        if part.get_content_type() != "message/delivery-status":
+        kind = part.get_content_type()
+        if kind not in {"message/delivery-status", "message/disposition-notification"}:
             continue
         # FeedParser represents the report and each recipient as a separate
         # header block. They have neither a text body nor file bytes.
@@ -226,7 +216,7 @@ def _delivery_report(message: EmailMessage) -> str:
             if output.tell() > MAIL_TEXT_MAX_CHARS:
                 break
         if status := output.getvalue().strip():
-            return f"message/delivery-status\n{status}"
+            return f"{kind}\n{status}"
     return ""
 
 
@@ -336,44 +326,14 @@ def conversation_text(mail: ParsedMail, *, is_command: bool) -> str:
         # The media path receives content and never executes Commands.
         return mail.text if mail.attachments else mail.command_text
     subject = mail.subject or "(no subject)"
-    return f"Subject: {subject}\n\n{mail.text}".rstrip()
-
-
-def reply_subject(subject: str) -> str:
-    """``Re: <subject>`` without stacking another reply prefix."""
-    base = subject.strip()
-    while (match := _REPLY_PREFIX.match(base)) is not None:
-        base = base[match.end() :]
-    return f"Re: {base}" if base else f"Re: {_DEFAULT_SUBJECT}"
-
-
-def _subject_inline_text(match: re.Match[str]) -> str:
-    # In __init__.py and *logs*.csv the marks belong to the filename or glob.
-    # Emphasis around the whole name, such as **run_logs.csv**, still unwraps.
-    if match["mark"][0] in "_*" and _FILE_EXTENSION.match(match.string, match.end()):
-        return match[0]
-    return match["body"]
-
-
-def subject_from_text(text: str | None) -> str:
-    """A subject from the first non-empty line, without Markdown markers."""
-    for line in (text or "").splitlines():
-        plain = _MARKDOWN_LINK.sub(r"\1", line)
-        plain = _MARKDOWN_MARKS.sub(_subject_inline_text, _MARKDOWN_LEAD.sub("", plain)).strip()
-        if not plain:
-            continue
-        if len(plain) <= _SUBJECT_MAX_CHARS:
-            return plain
-        cut = plain[: _SUBJECT_MAX_CHARS - 1].rsplit(" ", 1)[0].rstrip()
-        return f"{cut or plain[: _SUBJECT_MAX_CHARS - 1]}…"
-    return _DEFAULT_SUBJECT
+    return f"Subject: {subject}\n\n{mail.text}".rstrip("\r\n")
 
 
 def build_mail(
     *,
     sender: str,
     recipient: str,
-    subject: str,
+    subject: str | None,
     text: str | None,
     files: list[FileData] | None,
     is_reply: bool,
@@ -385,7 +345,7 @@ def build_mail(
     message = EmailMessage(policy=policy.SMTP)
     message["From"] = sender
     message["To"] = recipient
-    message["Subject"] = subject
+    message["Subject"] = subject if subject is not None else subject_from_text(text)
     message["Date"] = format_datetime(now or datetime.now(UTC))
     message["Message-ID"] = make_msgid(domain=sender.rpartition("@")[2])
     message["Auto-Submitted"] = "auto-replied" if is_reply else "auto-generated"
@@ -522,7 +482,7 @@ def _body_text(message: MIMEPart) -> _BodyText:
             if command.lstrip().startswith("/"):
                 interrupted.append(_bounded_text(command)[0])
         return _BodyText(
-            text="\n\n".join(section.text.strip() for section in sections),
+            text="\n\n".join(section.text.strip("\r\n") for section in sections),
             command_text="",
             commands_with_values=tuple(
                 text for section in sections for text in section.commands_with_values
@@ -551,8 +511,10 @@ def _body_text(message: MIMEPart) -> _BodyText:
     return _BodyText(text)
 
 
-def _bounded_text(text: str) -> tuple[str, bool]:
-    text = text.replace("\r\n", "\n").strip()
+def _bounded_text(text: str, *, content: bool = False) -> tuple[str, bool]:
+    # A leading or trailing tab can mark an empty column. Command readings
+    # still trim all surrounding whitespace before applying their own limit.
+    text = text.replace("\r\n", "\n").strip("\r\n" if content else None)
     if len(text) <= MAIL_TEXT_MAX_CHARS:
         return text, False
     limit = MAIL_TEXT_MAX_CHARS - len(_TEXT_CUT_MARK)
@@ -680,7 +642,7 @@ def _hidden_field(field: Tag) -> bool:
 
 def _form_value(field: Tag) -> str | None:
     """None for a hidden control, empty text for a visible one without a readable value."""
-    from bs4 import Tag
+    from core.utils.html_markdown import select_text
 
     if _hidden_field(field):
         return None
@@ -693,23 +655,28 @@ def _form_value(field: Tag) -> str | None:
         if kind in ("text", "number"):
             return str(field.get("value", ""))
         return ""
-    options = [option for option in field.find_all("option") if isinstance(option, Tag)]
-    selected = [option for option in options if option.has_attr("selected")]
-    if not field.has_attr("multiple"):
-        if not selected and str(field.get("size", "1")) == "1":
-            for option in options:
-                group = option.find_parent("optgroup")
-                if not option.has_attr("disabled") and not (group and group.has_attr("disabled")):
-                    selected.append(option)
-                    break
-        selected = selected[-1:]
-    chosen = {id(option) for option in selected}
-    labels: list[str] = []
-    for option in options:
-        if not _hidden_field(option):
-            marker = "[x] " if id(option) in chosen else "[ ] "
-            labels.append(marker + str(option.get("label") or option.get_text(" ", strip=True)))
-    return "; ".join(labels)
+    return select_text(field, _hidden_field)
+
+
+def _external_labels(soup: Tag) -> dict[str, list[Tag]]:
+    """Move only unambiguous, visible captions outside their own control."""
+    from bs4 import Tag
+
+    labels = soup.find_all("label", attrs={"for": True})
+    if not labels:
+        return {}
+    ids = Counter(str(tag["id"]) for tag in soup.find_all(id=True) if isinstance(tag, Tag))
+    result: dict[str, list[Tag]] = {}
+    for label in labels:
+        if not isinstance(label, Tag):
+            continue
+        target = str(label["for"])
+        if not target or ids[target] != 1 or not label.get_text(strip=True):
+            continue
+        # A wrapping label already displays its own control in place.
+        if label.find(["label", "input", "select", "textarea", "button"]) is None:
+            result.setdefault(target, []).append(label)
+    return result
 
 
 def _interrupted_readings(joined: str, spaced: str) -> tuple[str, ...]:
@@ -770,6 +737,12 @@ def _html_text(html: str) -> _BodyText:
     for tag in soup.find_all(["script", "style", "template"]):
         if tag.parent is not None:
             tag.clear()
+    # A hidden label can contain Command text. Reuse the gap check for
+    # Commands that would only exist after removing it or a hidden child.
+    for tag in soup.select("label, label [hidden], label [style]"):
+        # Hidden options still participate in selection before they disappear.
+        if tag.parent is not None and _hidden_field(tag) and not tag.find_parent("select"):
+            tag.replace_with(soup.new_tag("template"))
     tables = {
         id(table): table
         for cell in soup.select("td[rowspan], th[rowspan], td[colspan], th[colspan]")
@@ -791,6 +764,14 @@ def _html_text(html: str) -> _BodyText:
 
         convert_select = convert_img = convert_input
         convert_template = convert_script = convert_style = convert_input
+
+        def convert_abbr(self, el: Tag, text: str, parent_tags: set[str]) -> str:
+            meaning = _header_text(el.get("title"))
+            if not self.annotations or not meaning or _hidden_field(el):
+                return text
+            if not text.strip() or meaning == text.strip():
+                return text
+            return f"{text} ({meaning})"
 
         def convert_time(self, el: Tag, text: str, parent_tags: set[str]) -> str:
             value = str(el.get("datetime", ""))
@@ -836,6 +817,17 @@ def _html_text(html: str) -> _BodyText:
 
     # Form values and annotations are data. They cannot supply a Command or change
     # its arguments, even by pushing visible text beyond the truncation limit.
+    labels = _external_labels(soup)
+    prose_labels = {
+        id(label)
+        for group in labels.values()
+        for label in group
+        if len(group) == 1
+        and any(
+            isinstance(node, str) and node.strip()
+            for node in (label.previous_sibling, label.next_sibling)
+        )
+    }
     fields = []
     for field in soup.find_all(["input", "select"]):
         if isinstance(field, Tag) and field.parent is not None:
@@ -856,12 +848,18 @@ def _html_text(html: str) -> _BodyText:
         if fields or visible.strip() != separated.strip():
             interrupted = _interrupted_readings(visible, separated)
     images = [image for image in soup.find_all("img") if image.get("alt") or image.get("usemap")]
-    annotated = soup.find(("audio", "time", "ruby", "sup", "sub"))
+    annotated = soup.find(("abbr", "audio", "time", "ruby", "sup", "sub")) or soup.find(
+        ("ol", "li"), type=True
+    )
     if not images and not fields and not annotated:
         return _BodyText(visible, "" if interrupted else None, interrupted_commands=interrupted)
+    captions = []
     for field, value in fields:
         if value:
-            field.replace_with(value)
+            replacement = NavigableString(value)
+            field.replace_with(replacement)
+            if external := labels.get(str(field.get("id", ""))):
+                captions.append((replacement, external))
     maps: dict[str, Tag] = {}
     for item in soup.find_all("map"):
         if isinstance(item, Tag) and item.get("name"):
@@ -878,6 +876,21 @@ def _html_text(html: str) -> _BodyText:
     # Refuse a hidden Secret or a lost argument based on form values and alt
     # text alone. A date, media source or map link cannot supply an argument.
     with_values = render() if fields or images else visible
+    # Keep the original order for every Command reading, including refusals.
+    for _, external in captions:
+        for label in external:
+            if id(label) not in prose_labels:
+                label.extract()
+    for replacement, external in captions:
+        for label in external:
+            suffix = " " if label.get_text(strip=True).endswith(":") else ": "
+            if id(label) in prose_labels:
+                # Preserve prose around an inline label.
+                label.insert_after(suffix, replacement.extract())
+            else:
+                if replacement.previous_sibling:
+                    replacement.insert_before(" ")
+                replacement.insert_before(label, suffix)
     for alternative, mapping in linked:
         links = soup.new_tag("span")
         for area in mapping.find_all("area"):
@@ -888,7 +901,7 @@ def _html_text(html: str) -> _BodyText:
                 links.append(link)
         alternative.insert_after(links)
     return _BodyText(
-        text=render(content=True) if annotated or linked else with_values,
+        text=render(content=True) if annotated or linked or captions else with_values,
         command_text="" if interrupted else visible,
         commands_with_values=(_bounded_text(with_values)[0],)
         if with_values.lstrip().startswith("/")
@@ -920,8 +933,10 @@ def _attachments(message: Message) -> list[ParsedAttachment]:
     attachments: list[ParsedAttachment] = []
     # A mail can consist entirely of one file without a multipart wrapper.
     parts: Iterable[MIMEPart]
-    if message.get_content_type() == "message/rfc822" or (
-        not message.is_multipart() and message.get_body() is None
+    if (
+        message.get_content_type() == "message/rfc822"
+        or (message.is_attachment() and message.get_content_maintype() == "multipart")
+        or (not message.is_multipart() and message.get_body() is None)
     ):
         parts = (message,)
     else:
@@ -941,7 +956,20 @@ def _attachments(message: Message) -> list[ParsedAttachment]:
                         )
             continue
         if part.is_multipart():
-            attachments.extend(_attachments(part))
+            if part.get_content_maintype() == "multipart" and (
+                part.is_attachment()
+                or (part.get_filename() and part.get_content_disposition() != "inline")
+            ):
+                # An attached MIME document owns its body and resources.
+                attachments.append(
+                    ParsedAttachment(
+                        filename=part.get_filename() or "attachment.mime",
+                        media_type=part.get_content_type(),
+                        data=_attached_message_bytes(part),
+                    )
+                )
+            else:
+                attachments.extend(_attachments(part))
             continue
         payload = part.get_payload(decode=True)
         if not isinstance(payload, bytes):
