@@ -13,6 +13,7 @@ from typing import Any
 
 from core.tools._calendar_arguments import DEFAULT_FREE_TIME_MINUTES, CalendarCallRefusedError
 from core.tools._programmatic_results import MAX_RESPONSE_BYTES
+from core.utils.text_match import canonical_casefold
 
 PAGE_MAX_CHARACTERS = 30_000
 # A cursor's offset counts rendered characters, including field continuation prefixes.
@@ -100,7 +101,8 @@ class CalendarPage:
         )
         query = arguments.get("query")
         if changed or (
-            query is not None and query.casefold() != request.get("query", "").casefold()
+            query is not None
+            and canonical_casefold(query) != canonical_casefold(request.get("query", ""))
         ):
             raise CalendarCallRefusedError(
                 "calendar was not run: cursor already retains the query's window and filters. "

@@ -29,6 +29,7 @@ from core.tools._calendar_arguments import (
 )
 from core.tools._calendar_pages import CalendarPage, Position, Record, catalog_identity
 from core.tools.tools import JsonObject, tool_success
+from core.utils.text_match import canonical_casefold
 from core.utils.timestamps import named_timezone, parse_schedule_datetime
 
 
@@ -52,7 +53,7 @@ class _CalendarRead:
         page, start, end = self._page(arguments, days=30)
         assert start is not None and end is not None
         arguments = page.arguments
-        query = arguments.get("query", "").casefold()
+        query = canonical_casefold(arguments.get("query", ""))
         events = self._calendar.list_events()
         chosen_id = arguments.get("id")
         if chosen_id:
@@ -147,7 +148,7 @@ class _CalendarRead:
 
     def _search(self, arguments: JsonObject) -> JsonObject:
         page, _, _ = self._page(arguments)
-        query = page.arguments.get("query", "").casefold()
+        query = canonical_casefold(page.arguments.get("query", ""))
 
         def records() -> Iterator[Record]:
             for event in self._calendar.list_events():
@@ -340,13 +341,13 @@ class _CalendarRead:
 
 
 def _matches(value: Any, query: str) -> bool:
-    return any(
-        query
-        in str(
-            (value.get(name) if isinstance(value, dict) else getattr(value, name, None)) or ""
-        ).casefold()
-        for name in ("title", "description", "location")
-    )
+    if not query:
+        return True
+    for name in ("title", "description", "location"):
+        field = value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+        if query in canonical_casefold(str(field or "")):
+            return True
+    return False
 
 
 def _fields_text(fields: JsonObject) -> str:
