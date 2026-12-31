@@ -1144,15 +1144,17 @@ describe('ChatView Runs', () => {
         serveSubAgentHistory(history);
         const source = await mountRunningSubAgent();
 
-        await settle(3);
-        expect(subAgentState()).toBe(state);
+        // Recovery starts after the first paint, even for rows that stay running.
+        await waitForCondition(
+          () => statusChecks() > 0 && subAgentState() === state,
+        );
         expect(
           subAgentRow().querySelector('.te-time')?.textContent.trim() || null,
         ).toBe(time);
         expect(statusChecks()).toBe(1);
 
         rerenderTimeline(source, 'call-read');
-        await settle(3);
+        await settle();
         expect(statusChecks()).toBe(1);
         expect(subAgentState()).toBe(state);
       },
