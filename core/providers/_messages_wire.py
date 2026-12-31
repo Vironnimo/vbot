@@ -15,6 +15,7 @@ from core.providers._messages_constants import (
     THINKING_BLOCK_TYPE,
 )
 from core.providers._opencode_usage import apply_opencode_tokens, opencode_usage
+from core.providers._tool_calls import claim_tool_call_id
 from core.providers.adapter import (
     canonical_tool_result_is_error,
     normalize_tool_call_candidates,
@@ -28,7 +29,11 @@ from core.providers.reasoning import (
 )
 from core.providers.tool_schema import render_tool_definitions
 from core.providers.wire_profile import RequestRules, ToolSchemaProfile
-from core.usage import normalize_request_usage, request_token_count
+from core.usage import (
+    discard_inconsistent_token_subsets,
+    normalize_request_usage,
+    request_token_count,
+)
 
 
 def _to_anthropic_messages(
@@ -490,12 +495,13 @@ def _extract_anthropic_tool_calls(content_blocks: Any) -> list[dict[str, Any]] |
         else []
     )
     tool_calls: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
     for position, block in enumerate(blocks):
         if not isinstance(block, Mapping) or block.get("type") != "tool_use":
             continue
         tool_calls.extend(
             normalize_tool_call_candidates(
-                tool_call_id=block.get("id"),
+                tool_call_id=claim_tool_call_id(used_ids, block.get("id"), f"tool_call_{position}"),
                 name=block.get("name"),
                 arguments=block.get("input"),
                 fallback_id=f"tool_call_{position}",
@@ -516,6 +522,7 @@ def extract_anthropic_usage(response: dict[str, Any]) -> dict[str, Any] | None:
     apply_anthropic_cache_usage(normalized, usage)
     apply_anthropic_reasoning_usage(normalized, usage)
     apply_opencode_tokens(normalized, usage, prompt_style="messages")
+    discard_inconsistent_token_subsets(normalized)
     return normalize_request_usage(normalized) or None
 
 

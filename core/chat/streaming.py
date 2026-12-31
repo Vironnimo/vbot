@@ -90,7 +90,7 @@ from core.runs import (
     TOOL_CALL_DELTA_EVENT,
 )
 from core.tools import registry_tool_name
-from core.usage import normalize_request_usage
+from core.usage import discard_inconsistent_token_subsets, normalize_request_usage
 from core.utils.errors import ProviderError
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp
@@ -203,7 +203,18 @@ class StreamingAccumulator:
     @property
     def usage(self) -> JsonObject | None:
         """Return reported counters even when the attempt has no usable output."""
-        return dict(self._usage) if self._usage is not None else None
+        if self._usage is None:
+            return None
+        usage = dict(self._usage)
+        # Deltas can report subsets before a later increase in the total.
+        # Only reconcile the snapshot. Repaired requests sum partial attempts.
+        if "last_request_usage" in usage:
+            last = dict(usage["last_request_usage"])
+            discard_inconsistent_token_subsets(last)
+            usage["last_request_usage"] = last
+        else:
+            discard_inconsistent_token_subsets(usage)
+        return usage
 
     @property
     def partial_reasoning(self) -> str | None:
@@ -383,7 +394,7 @@ class StreamingAccumulator:
             reasoning_meta=self._reasoning_snapshot(),
             tool_calls=tool_calls or None,
             finish_reason=finish_reason,
-            usage=dict(self._usage) if self._usage is not None else None,
+            usage=self.usage,
             reasoning_timing=self.reasoning_timing,
             reasoning_summary=["".join(section) for section in self._reasoning_summary] or None,
         )

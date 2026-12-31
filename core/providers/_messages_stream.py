@@ -22,6 +22,7 @@ from core.providers._messages_wire import (
     extract_anthropic_usage,
 )
 from core.providers._opencode_usage import merge_opencode_usage
+from core.providers._tool_calls import claim_tool_call_id
 from core.providers.adapter import (
     TERMINAL_OUTCOME_CONTENT_FILTERED,
     TERMINAL_OUTCOME_ERROR,
@@ -73,6 +74,7 @@ class AnthropicMessagesStreamDecoder:
         drop_stopped_reasoning_block: bool = False,
     ) -> None:
         self.content_blocks_by_index: dict[int, dict[str, Any]] = {}
+        self._used_ids: set[str] = set()
         self.reasoning_meta_blocks: list[dict[str, Any]] = []
         # Cumulative raw Messages usage counters seen so far in the stream.
         self._usage: dict[str, Any] = {}
@@ -179,9 +181,9 @@ class AnthropicMessagesStreamDecoder:
         block_type = content_block.get("type")
         block_state: dict[str, Any] = {"type": block_type}
         if block_type == TOOL_USE_BLOCK_TYPE:
-            tool_call_id = content_block.get("id")
-            if not isinstance(tool_call_id, str) or not tool_call_id:
-                tool_call_id = f"tool_call_{index}"
+            tool_call_id = claim_tool_call_id(
+                self._used_ids, content_block.get("id"), f"tool_call_{index}"
+            )
             name = content_block.get("name")
             block_state["id"] = tool_call_id
             block_state["name"] = name if isinstance(name, str) else ""

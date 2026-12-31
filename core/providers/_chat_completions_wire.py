@@ -50,7 +50,7 @@ from core.providers.reasoning import (
 )
 from core.providers.tool_schema import ToolSchemaProfile, render_tool_definitions
 from core.providers.wire_profile import WireProfile
-from core.usage import request_token_count
+from core.usage import discard_inconsistent_token_subsets, request_token_count
 
 
 def _openai_transport_failure(
@@ -609,6 +609,7 @@ def _extract_openai_usage(response: dict[str, Any]) -> dict[str, Any] | None:
                 normalized["reported_output_duration_ms"] = duration_ms
     if usage is not None:
         apply_opencode_tokens(normalized, usage, prompt_style="chat")
+    discard_inconsistent_token_subsets(normalized)
     return normalized or None
 
 

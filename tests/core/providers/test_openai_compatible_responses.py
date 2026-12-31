@@ -407,6 +407,16 @@ _NO_USAGE = None
             {
                 "prompt_tokens": 42,
                 "completion_tokens": 13,
+                "prompt_tokens_details": {"cached_tokens": 30, "cache_write_tokens": 13},
+                "completion_tokens_details": {"reasoning_tokens": 14},
+            },
+            {"input_tokens": 42, "output_tokens": 13},
+            id="disjoint-cache-and-reasoning-cannot-exceed-totals",
+        ),
+        pytest.param(
+            {
+                "prompt_tokens": 42,
+                "completion_tokens": 13,
                 "prompt_tokens_details": {"cached_tokens": 30, "cache_write_tokens": 5},
                 "completion_tokens_details": {"reasoning_tokens": 8},
             },

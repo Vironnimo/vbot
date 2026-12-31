@@ -50,6 +50,23 @@ def defer_tool_calls(deltas: Sequence[JsonObject]) -> None:
             delta["defer_tool_calls"] = True
 
 
+def claim_tool_call_id(used: set[str], supplied: Any, fallback: str) -> str:
+    """Claim one whole Call's identity in arrival order, before emitting any fragments.
+
+    Even a later explicit id can match an earlier fallback. An earlier Call
+    may already be running, so only the new Call can be assigned a fresh id.
+    """
+    candidate = supplied if isinstance(supplied, str) and supplied else fallback
+    if candidate in used:
+        candidate = fallback
+        suffix = 0
+        while candidate in used:
+            suffix += 1
+            candidate = f"{fallback}_{suffix}"
+    used.add(candidate)
+    return candidate
+
+
 def normalize_tool_call_candidates(
     *,
     tool_call_id: Any,

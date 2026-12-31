@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, override
 
 import httpx
@@ -91,9 +91,7 @@ class OllamaCloudAdapter(OpenAICompatibleAdapter):
     ) -> dict[str, Any]:
         """Normalize a Cloud response without trusting impossible zero input usage."""
 
-        normalized = super().normalize_response(response, model_id=model_id)
-        _drop_ollama_cloud_zero_prompt_tokens(normalized.get("usage"), response.get("usage"))
-        return normalized
+        return super().normalize_response(_without_zero_prompt(response), model_id=model_id)
 
     @override
     def _normalize_stream_chunk(
@@ -101,19 +99,12 @@ class OllamaCloudAdapter(OpenAICompatibleAdapter):
         raw_chunk: dict[str, Any],
         tool_call_slots: set[int],
         normalization_state: dict[str, Any] | None = None,
-    ) -> list[dict[str, Any]]:
-        deltas = super()._normalize_stream_chunk(
-            raw_chunk,
+    ) -> Iterable[dict[str, Any]]:
+        return super()._normalize_stream_chunk(
+            _without_zero_prompt(raw_chunk),
             tool_call_slots,
             normalization_state,
         )
-        raw_usage = raw_chunk.get("usage")
-        for delta in deltas:
-            if delta.get("type") == "usage":
-                _drop_ollama_cloud_zero_prompt_tokens(delta, raw_usage)
-        # Drop only an emptied usage delta. Cache and reasoning counters are
-        # independent measurements even when neither primary total is known.
-        return [delta for delta in deltas if delta.get("type") != "usage" or len(delta) > 1]
 
 
 def _is_pro_allowance_exhausted(detail: str) -> bool:
@@ -138,7 +129,7 @@ def _is_pro_allowance_exhausted(detail: str) -> bool:
     )
 
 
-def _drop_ollama_cloud_zero_prompt_tokens(normalized_usage: Any, raw_usage: Any) -> None:
+def _without_zero_prompt(response: dict[str, Any]) -> dict[str, Any]:
     """Treat Cloud ``prompt_tokens: 0`` as absent for non-empty chat requests.
 
     MiniMax M3 returns zero for short and Tool requests while returning positive
@@ -147,12 +138,17 @@ def _drop_ollama_cloud_zero_prompt_tokens(normalized_usage: Any, raw_usage: Any)
     field lets the chat layer retain measured output while estimating input.
     """
 
-    if not isinstance(normalized_usage, dict) or not isinstance(raw_usage, Mapping):
-        return
+    raw_usage = response.get("usage")
+    if not isinstance(raw_usage, Mapping):
+        return response
     prompt_tokens = raw_usage.get("prompt_tokens")
     if (
         isinstance(prompt_tokens, int)
         and not isinstance(prompt_tokens, bool)
         and prompt_tokens == 0
     ):
-        normalized_usage.pop("input_tokens", None)
+        # Ignore the impossible total before comparing it to valid cache reads.
+        usage = dict(raw_usage)
+        del usage["prompt_tokens"]
+        return {**response, "usage": usage}
+    return response

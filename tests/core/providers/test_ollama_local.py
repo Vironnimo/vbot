@@ -197,6 +197,37 @@ async def test_think_control_follows_catalog_reasoning_facts(
 
 @respx.mock
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_native_images_stay_with_their_text_in_block_order(streaming: bool) -> None:
+    route = respx.post(LOCAL_CHAT_URL).mock(
+        return_value=ndjson(TEXT_RESPONSE) if streaming else httpx.Response(200, json=TEXT_RESPONSE)
+    )
+    blocks = [
+        {"type": "text", "text": "North"},
+        {"type": "media", "base64": "YQ==", "media_type": "image/png"},
+        {"type": "media", "base64": "Yg==", "media_type": "image/png"},
+        {"type": "text", "text": "South"},
+        {"type": "media", "base64": "Yw==", "media_type": "image/png"},
+        {"type": "text", "text": "Which cards belong to South?"},
+    ]
+    messages: list[dict[str, Any]] = [{"role": "user", "content": blocks}]
+    before = json.dumps(messages)
+    async with local_adapter() as adapter:
+        if streaming:
+            async for _ in adapter.stream(messages, model_id="thinking-model"):
+                pass
+        else:
+            await adapter.send(messages, model_id="thinking-model")
+    assert sent_body(route)["messages"] == [
+        {"role": "user", "content": "North", "images": ["YQ==", "Yg=="]},
+        {"role": "user", "content": "South", "images": ["Yw=="]},
+        {"role": "user", "content": "Which cards belong to South?"},
+    ]
+    assert json.dumps(messages) == before
+
+
+@respx.mock
+@pytest.mark.asyncio
 async def test_rich_tool_result_images_use_a_request_only_user_fallback() -> None:
     route = respx.post(LOCAL_CHAT_URL).mock(return_value=httpx.Response(200, json=TEXT_RESPONSE))
 
@@ -323,6 +354,11 @@ def test_malformed_tool_arguments_become_a_rejected_call() -> None:
             {"prompt_eval_count": 611, "prompt_eval_cached_count": 512, "eval_count": 12},
             {"input_tokens": 611, "cache_read_tokens": 512, "output_tokens": 12},
             id="prompt-total-includes-cache-reads",
+        ),
+        pytest.param(
+            {"prompt_eval_count": 10, "prompt_eval_cached_count": 11},
+            {"input_tokens": 10},
+            id="cache-exceeds-prompt",
         ),
         pytest.param(
             {"prompt_eval_cached_count": 0},

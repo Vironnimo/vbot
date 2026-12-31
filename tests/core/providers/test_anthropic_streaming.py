@@ -268,6 +268,52 @@ async def test_tool_use_without_fragments_keeps_complete_input_once(
     assert accumulator.finalize_assistant_fields().tool_calls == expected
 
 
+@pytest.mark.parametrize("explicit_first", [True, False])
+@pytest.mark.asyncio
+async def test_mixed_messages_ids_never_merge_distinct_calls(explicit_first: bool) -> None:
+    blocks: list[dict[str, Any]] = [
+        {"type": "tool_use", "name": "read", "input": {"path": "a"}},
+        {"type": "tool_use", "name": "search", "input": {"query": "b"}},
+    ]
+    blocks[0 if explicit_first else 1]["id"] = "tool_call_1" if explicit_first else "tool_call_0"
+    events: list[dict[str, Any]] = []
+    for index, block in enumerate(blocks):
+        events.extend(
+            [
+                {
+                    "type": "content_block_start",
+                    "index": index,
+                    "content_block": {**block, "input": {}},
+                },
+                {
+                    "type": "content_block_delta",
+                    "index": index,
+                    "delta": {
+                        "type": "input_json_delta",
+                        "partial_json": json.dumps(block["input"]),
+                    },
+                },
+                {"type": "content_block_stop", "index": index},
+            ]
+        )
+    events.append({"type": "message_delta", "delta": {"stop_reason": "tool_use"}})
+    accumulator = StreamingAccumulator()
+    for delta in await stream_chunks(sse(*events)):
+        accumulator.add_delta(delta)
+    calls = accumulator.finalize_assistant_fields().tool_calls
+    assert calls and len({call["id"] for call in calls}) == 2
+    assert [(call["name"], call["arguments"]) for call in calls] == [
+        ("read", {"path": "a"}),
+        ("search", {"query": "b"}),
+    ]
+    assert (
+        calls
+        == make_adapter().normalize_response({"content": blocks, "stop_reason": "tool_use"})[
+            "tool_calls"
+        ]
+    )
+
+
 @pytest.mark.parametrize("name", [None, ""])
 @pytest.mark.asyncio
 async def test_tool_call_with_invalid_name_survives_for_canonical_rejection(name) -> None:

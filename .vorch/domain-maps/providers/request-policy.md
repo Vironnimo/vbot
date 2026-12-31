@@ -24,6 +24,8 @@ Chat Completions also carries typed Mistral `content` arrays, directly and throu
 
 ## Tool-call terminal safety and correlation
 
+Messages, Gemini and native Ollama claim one id per Tool Call in arrival order. A missing id or one that matches a previously claimed id uses an unused positional fallback. Keep earlier claims stable because Chat can start a Call before its siblings arrive. Gemini replays the signed parts unmodified and matches their explicit ids on the corresponding Function responses.
+
 `core/providers/tool_schema.py` emits `strict: false` for Responses because omission can enable strict mode. Other wires omit the flag. Leave optional fields optional, without inserting nullable placeholders or stripping schema keywords.
 
 Valid Tool arguments leave intake as plain JSON values with recursively sorted object keys, matching Session persistence. This keeps serialization identical for in-Run follow-up, later Runs, forks and Compaction. Do not depend on the Model's input key order (`test_adapter_tools.py::test_valid_arguments_become_recursively_key_sorted_json_values`).
@@ -262,6 +264,8 @@ Task-specific payload/response semantics remain in `model_tasks.md` and its task
 `post_and_parse(..., consume=...)` lets an asynchronous task parser consume a successful response while its HTTP stream is open; the ordinary synchronous `parse` callback remains the buffered path. Error bodies are read before auth recovery and status classification. The stream closes on completion, parser failure, read failure or cancellation, with the same attempt and non-idempotent retry policy as buffered requests. Debug capture tees arriving bytes without reading ahead. Usage observation reads only already-buffered bodies, before parsing when available or after the consumer chose to buffer; binary streaming never forces a full read for accounting. Coverage: `tests/core/providers/test_task_client.py`.
 
 ## Usage normalization
+
+For each physical request, omit cache reads or writes above the measured input total and Reasoning above measured output. When disjoint reads and writes fit individually but together exceed input, omit both unless a native measurement outranks a gateway value. Apply these checks before adding repaired attempts. Totals and subsets can be missing on different attempts, so a sum of reported values alone cannot establish a contradiction.
 
 Responses streams emit any Usage carried by a `response.failed` event before propagating the original classified error, on SSE and WebSocket alike; callers can retain that consumption for a failed attempt. When rejection learning transparently repairs a request, it sums reported counters and Provider costs across rejected attempts and offsets the final attempt's cumulative snapshots by that sum. The sums include only reported values; they do not prove that unreported consumption is zero. The `last_request_usage` metadata on those deltas instead carries the latest physical attempt's unadjusted counters; `{}` means it reported none, not that it used zero. Consumers use it for Context and estimate calibration and the top-level totals for accounting. Responses and Chat Completions normalize refusal text as visible Assistant content, including streamed fragments and completed snapshots. Responses replay neutralizes Reminder-like tags in refusal text as it does in other readable output.
 
