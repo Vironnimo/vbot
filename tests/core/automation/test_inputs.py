@@ -604,6 +604,22 @@ async def test_task_claim_and_budget_follow_the_published_catalog(tmp_path, monk
         with pytest.raises(DirectInputNotFoundError):
             await tasks.result(job.id, "one")
 
+        if published:
+            # Even a no-op edit can publish a pending claim's reconciliation.
+            with monkeypatch.context() as interrupted:
+                interrupt(interrupted)
+                with pytest.raises(CronDurabilityError) as edited:
+                    await service.update_job(job.id, name=job.name)
+                assert edited.value.result.pending_task_id is None
+                assert edited.value.result.remaining_runs == 2
+                with pytest.raises(DirectInputUnavailableError):
+                    await tasks.submit(job.id, {"prompt": "First"}, request_id="one")
+                # While the previous claim cannot be cleared durably, the next
+                # request must not introduce another claim.
+                with pytest.raises(DirectInputUnavailableError):
+                    await tasks.submit(job.id, {"prompt": "Second"}, request_id="two")
+                assert service.get_job(job.id).pending_task_id is None
+
         # A missing receipt allows the next submission. Interrupt the next
         # catalog write only after Chat has accepted that request.
         submit = tasks.chat.submit_accessor_input

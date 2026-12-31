@@ -70,6 +70,7 @@ class CronProgress:
         silent = _delivery.is_silent(answer)
         answer = self._owner._secret_masker().mask(answer)
         latest.last_completed_at = completed_at
+        latest.last_completed_run_id = run_id if isinstance(run_id, str) else None
         latest.last_outcome = "success"
         if latest.startup_mode == "once" and latest.status == "active":
             latest.status = "completed"
@@ -141,6 +142,7 @@ class CronProgress:
         if job is None:
             return False
         job.last_completed_at = _timing._utc_now_iso()
+        job.last_completed_run_id = job.last_run_id
         job.last_outcome = "cancelled" if type(error).__name__ == "RunCancelledError" else "failed"
         job.last_error = self._masked_error(str(error) or type(error).__name__)
         job.last_run_silent = False

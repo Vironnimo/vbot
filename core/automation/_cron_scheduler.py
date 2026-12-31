@@ -32,6 +32,34 @@ if TYPE_CHECKING:
     from core.automation.cron import CronService
 
 
+def _final_outcome_known(job: CronJob, claimed_at: str | None) -> bool:
+    """Does this exhausted job's saved outcome belong to its final admission?"""
+    if (
+        job.remaining_runs != 0
+        or job.last_outcome not in {"success", "failed", "cancelled"}
+        or job.last_completed_at is None
+        or job.last_fired_at is None
+    ):
+        return False
+    fired = datetime.fromisoformat(job.last_fired_at)
+    if claimed_at is not None and fired < datetime.fromisoformat(claimed_at):
+        return False
+    if job.last_completed_run_id is not None:
+        return job.last_completed_run_id == job.last_run_id
+    if job.last_run_id is None:
+        # Extension handlers and old records without any Run IDs.
+        return datetime.fromisoformat(job.last_completed_at) >= fired
+    # Before completion IDs, only a stored answer identifies the successful Run.
+    # Silent and failed Runs retain the previous answer.
+    return (
+        job.last_outcome == "success"
+        and not job.last_run_silent
+        and job.last_result is not None
+        and job.last_result.run_id == job.last_run_id
+        and job.last_result.at == job.last_completed_at
+    )
+
+
 class CronScheduler:
     def __init__(self, owner: CronService) -> None:
         self._owner = owner
@@ -112,8 +140,13 @@ class CronScheduler:
                     or (job.status in {"active", "paused"} and job.remaining_runs == 0)
                 ):
                     try:
-                        await self._owner.tasks.reconcile(job, recovering=True)
-                        await self._owner._execution._finalize_exhausted_job(job.id)
+                        if job.pending_task_id:
+                            # Reconciliation finalizes the budget itself. A published
+                            # checkpoint remains authoritative even if the catalog
+                            # writer logged an unconfirmed directory flush.
+                            await self._owner.tasks.reconcile(job, recovering=True)
+                        else:
+                            await self._owner._execution._finalize_exhausted_job(job.id)
                     except (DatabaseError, CronStorageError) as error:
                         # The claim remains on disk. A subsequent submit or edit must
                         # reconcile it successfully before accepting another request.
@@ -180,20 +213,7 @@ class CronScheduler:
                     # Application-ready startup resolves the actual Run receipt.
                     continue
                 # The final outcome and terminal status can be separate saves.
-                # An older finish belongs to the preceding Run.
-                final_settled = (
-                    job.remaining_runs == 0
-                    and job.last_outcome in {"success", "failed", "cancelled"}
-                    and job.last_completed_at is not None
-                    and job.last_fired_at is not None
-                    and datetime.fromisoformat(job.last_completed_at)
-                    >= datetime.fromisoformat(job.last_fired_at)
-                    and (
-                        claimed_at is None
-                        or datetime.fromisoformat(job.last_fired_at)
-                        >= datetime.fromisoformat(claimed_at)
-                    )
-                )
+                final_settled = _final_outcome_known(job, claimed_at)
                 job.remaining_runs = 0
                 job.status = (
                     "failed" if final_settled and job.last_outcome != "success" else "completed"

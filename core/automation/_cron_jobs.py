@@ -195,6 +195,7 @@ class CronJob:
     event_offset_minutes: int | None = None
     last_attempt_at: str | None = None
     last_completed_at: str | None = None
+    last_completed_run_id: str | None = None
     last_run_id: str | None = None
     last_outcome: CronRunOutcome | None = None
     last_error: str | None = None
@@ -418,6 +419,7 @@ class CronJob:
             "armed_after_startup_id",
             "last_started_startup_id",
             "last_started_at",
+            "last_completed_run_id",
             "last_work_id",
             "last_session_id",
         ):
@@ -544,6 +546,7 @@ class CronJob:
             ),
             last_attempt_at=payload.get("last_attempt_at"),
             last_completed_at=payload.get("last_completed_at"),
+            last_completed_run_id=payload.get("last_completed_run_id"),
             last_run_id=payload.get("last_run_id"),
             notification_policy=payload.get("notification_policy", "all"),
             last_outcome=payload.get("last_outcome"),

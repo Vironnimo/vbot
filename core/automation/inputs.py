@@ -328,9 +328,11 @@ class ProgramTasks:
         claimed = False
         if prior is None:
             try:
-                await self.reconcile(job)
+                pending = await self.reconcile(job)
             except CronStorageError as error:
                 raise DirectInputUnavailableError(_CLAIM_UNAVAILABLE) from error
+            if pending is not None:
+                raise DirectInputUnavailableError(_CLAIM_UNAVAILABLE) from pending
             if job.status != "active" or job.remaining_runs == 0:
                 raise DirectInputNotFoundError("Program automation is inactive")
             overrides = patch_run_overrides(job.run_overrides, requested) or AgentOverrides()

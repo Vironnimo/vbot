@@ -64,8 +64,11 @@ async def edit(
                     raise CronJobValidationError(
                         "The Automation trigger changed. Read the Automation again before editing."
                     )
+        # A changed edit saves the whole catalog again and supersedes this
+        # warning. A no-op edit has no later checkpoint.
+        warning = None
         if current is not None and current.pending_task_id is not None:
-            await service.tasks.reconcile(current)
+            warning = await service.tasks.reconcile(current)
         job, candidate, changed_fields, restart_task = stage_update(
             service, job_id, fields, validate_references=False, rename=rename, actor=actor
         )
@@ -73,7 +76,6 @@ async def edit(
             await service._event_binding.check_binding_removal(job)
         issued = False
         issued_task: CronJob | None = None
-        warning = None
         try:
             if not rename and set(fields) != {"notification_policy"}:
                 await _targets.check_ssh_target(service, candidate, allowed_ssh_directory)
@@ -379,6 +381,7 @@ def stage_update(
             None
         )
         candidate.last_session_id = candidate.last_run_id = candidate.last_completed_at = None
+        candidate.last_completed_run_id = None
         candidate.last_outcome = candidate.last_error = None
     if rename and candidate.agent_id != job.agent_id:
         candidate.notifications = tuple(
