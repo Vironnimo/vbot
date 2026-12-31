@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -259,16 +260,31 @@ async def test_semantic_pages_replace_complete_runs_at_both_edges(manager):
         ]
 
 
-def test_legacy_before_page_ending_within_a_run_remains_incomplete(manager):
-    session = manager.create("coder").start_run("run")
+def test_before_page_keeps_the_admission_prefix_and_only_timeline_completes_the_run(manager):
+    standalone = manager.create("coder")
+    session = standalone.start_run("run")
+    # This notice follows admission but predates the first Run-owned record.
+    notice = ChatMessage.note("", goal_event=GoalEvent("resumed"))
+    standalone.append(notice)
     user = ChatMessage.user("question")
     assistant = ChatMessage.assistant(content="answer", model="test")
     session.append_many([user, assistant])
-    complete_run(session, summary("run"))
+    end = complete_run(session, summary("run"))
     older = read(session, before=assistant.id, limit=1, complete_run_segment=True)
-    assert [message.id for message in older.page.messages] == [user.id]
+    assert [message.id for message in older.page.messages] == [notice.id, user.id]
     assert older.runs[0]["run_id"] == "run"
     assert not older.runs[0]["complete"]
+    timeline = read(
+        session, before=assistant.id, limit=1, complete_run_segment=True, complete_runs=True
+    )
+    assert [message.id for message in timeline.page.messages] == [
+        notice.id,
+        user.id,
+        assistant.id,
+        end.id,
+    ]
+    assert timeline.page.record_run_ids == (None, "run", "run", "run")
+    assert timeline.runs[0]["complete"]
 
 
 def test_edit_invalidates_append_cursor_and_excludes_old_lineage(manager):
@@ -361,37 +377,47 @@ def test_unchanged_after_read_skips_whole_session_facts_on_request(manager):
     assert advanced.session_usage["input_tokens"] == 4
 
 
-def test_background_candidates_are_narrow_and_follow_the_read_range(manager):
+def test_command_outcomes_follow_the_current_view_and_cursor(manager):
     session = manager.create("coder")
 
-    def tool(name, call_id):
+    def tool(name, call_id, command, status):
+        body = json.dumps({"ok": True, "data": {"command_id": command, "status": status}})
         append_tool_fixture(
-            session, ChatMessage.tool(tool_call_id=call_id, name=name, content=f"{name} result")
+            session, ChatMessage.tool(tool_call_id=call_id, name=name, content=body)
         )
 
-    def candidates(snapshot):
-        return [
-            (record.role, record.name, record.content) for record in snapshot.background_records
-        ]
+    tool("bash", "one", "cmd_one", "stopped")
+    tool("read", "two", "cmd_unrelated", "stopped")
+    tool("background_tasks", "three", "cmd_out", "not_run")
+    tool("bash", "late", "cmd_one", "running")
+    session.append(ChatMessage.note("Unrelated"))
+    baseline = read(session, limit=1, include_command_statuses=True)
+    assert baseline.command_statuses == {"cmd_one": "stopped", "cmd_out": "failed"}
+    assert read(session).command_statuses == {}
 
-    marker = "### Bash process — "
-    background = {"background_tool_names": ("bash",), "background_note_marker": marker}
-    tool("bash", "call-one")
-    tool("read", "call-two")
+    target = ChatMessage.user("new work")
     session.append_many(
-        [ChatMessage.note("Skill context: unrelated"), ChatMessage.note(f"done\n{marker}completed")]
+        [
+            target,
+            ChatMessage.note(
+                "The background command cmd_one (one) exited with code 0 after 1s.\n"
+                "Output: (none)\n"
+                "The background command cmd_two (two) exited with code 2 after 1s."
+            ),
+        ]
     )
-    baseline = read(session, **background)
-    assert candidates(baseline) == [
-        ("tool", "bash", "bash result"),
-        ("note", None, f"done\n{marker}completed"),
-    ]
-
-    tool("bash", "call-three")
-    delta = read(session, after=baseline.after_cursor, **background)
+    delta = read(session, after=baseline.after_cursor, include_command_statuses=True)
     assert delta.incremental
-    assert candidates(delta) == [("tool", "bash", "bash result")]
-    assert read(session, after=delta.after_cursor, **background).background_records == ()
+    assert delta.command_statuses == {"cmd_one": "completed", "cmd_two": "failed"}
+    assert (
+        read(session, after=delta.after_cursor, include_command_statuses=True).command_statuses
+        == {}
+    )
+
+    session.apply_edit(target.id, [ChatMessage.user("replacement")])
+    reset = read(session, after=delta.after_cursor, include_command_statuses=True)
+    assert not reset.incremental
+    assert reset.command_statuses == baseline.command_statuses
 
 
 def test_session_usage_matches_the_canonical_python_aggregation(manager):
@@ -438,7 +464,8 @@ def test_session_usage_matches_the_canonical_python_aggregation(manager):
     session.append(messages[0])  # Older history without Run attribution.
     assert read(session).run_usage is None
     session = session.start_run("second")
-    session.append_many(messages[1:])
+    steer = ChatMessage.user("adapt")
+    session.append_many([messages[1], steer, messages[2]])
     complete_run(session, summary("second"))
 
     # Older writers accepted arbitrary SQLite integers. Two such values overflow SUM.
@@ -462,6 +489,16 @@ def test_session_usage_matches_the_canonical_python_aggregation(manager):
     ]
     fork = asyncio.run(manager.fork(session.address))
     assert read(fork, limit=1).run_usage == page.run_usage
+    # An edit can clip a single Run without changing its owner's spend.
+    fork.apply_edit(steer.id, [ChatMessage.user("different steer")])
+    clipped = read(fork, limit=1)
+    assert clipped.session_usage == aggregate_session_usage([])
+    assert clipped.run_usage == aggregate_session_usage(messages[1:2])
+    source = manager.get(session.address)
+    source.apply_edit(steer.id, [ChatMessage.user("other replacement")])
+    edited = read(source, limit=1)
+    assert edited.session_usage == page.session_usage
+    assert edited.run_usage == clipped.run_usage
     asyncio.run(manager.archive(session.address))
     exported = {row["message_id"]: row["usage"] for row in manager.usage_history()}
     assert exported[messages[1].id] == messages[1].usage
@@ -475,13 +512,17 @@ def test_output_measurements_follow_the_full_current_view_across_pages_forks_and
         content="long answer", model="provider/first", usage={"speed": speed}
     )
     next_question = ChatMessage.user("second")
-    latency = {"first_token_ms": 20, "duration_ms": 25}
-    short = ChatMessage.assistant(content="yes", model="provider/second", usage={"speed": latency})
+    latency = {"first_token_ms": 20, "duration_ms": 25, "basis": "streaming"}
+    short = ChatMessage.assistant(
+        content="yes",
+        model="provider/second",
+        usage={"speed": {**latency, "output_tokens_per_second": 999}},
+    )
     session.append_many([question, measured, next_question, short, ChatMessage.user("latest")])
     manager.database.write(
         lambda connection: connection.execute(
             "UPDATE assistant_entries SET usage_extra_json=json_set(usage_extra_json,"
-            "'$.speed.tokens',1000000001,'$.speed.output_tokens_per_second',999) "
+            "'$.speed.tokens',1000000001) "
             "WHERE entry_key=(SELECT entry_key FROM entries WHERE entry_id=?)",
             (short.id,),
         )

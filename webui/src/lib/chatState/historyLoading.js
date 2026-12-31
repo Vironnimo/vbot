@@ -328,14 +328,12 @@ export function createChatHistory({
 
   function startHistoryRead(sessionState) {
     const request = beginHistoryRequest(sessionState);
-    // Only a read without `after` carries reflection Runs.
-    const reflectionRequest = sessionState.historyAfter
-      ? null
-      : reflections.beginRequest(sessionState);
+    // Preserve live events from the start of a fresh History read, but
+    // request durable Reflection outcomes only once the page has applied.
+    if (!sessionState.historyAfter) reflections.prepare(sessionState);
     return {
       sessionState,
       request,
-      reflectionRequest,
       runId: sessionState.currentRun?.runId ?? '',
       result: readCurrentHistory(sessionState, request),
     };
@@ -375,19 +373,6 @@ export function createChatHistory({
     }
   }
 
-  function applyReflections(session, request, rows, changedGeneration) {
-    if (changedGeneration) {
-      // Supersede any read for the former Session. A replacement returned
-      // for an incremental cursor has no Reflection rows of its own.
-      if (!Array.isArray(rows)) {
-        void reflections.refresh(session);
-        return;
-      }
-      request = reflections.beginRequest(session);
-    }
-    request?.apply(rows);
-  }
-
   async function loadHistoryForSession(
     agentId,
     sessionId,
@@ -407,7 +392,7 @@ export function createChatHistory({
       preparedHistory = null;
     }
     read ??= startHistoryRead(sessionState);
-    const { request, reflectionRequest } = read;
+    const { request } = read;
     const isDisplayed = () => isDisplayedSession(agentId, sessionId);
     const startedDisplayed = isDisplayed();
     if (startedDisplayed) {
@@ -454,12 +439,9 @@ export function createChatHistory({
         void syncSessionQueue(sessionState);
       read.applied = true;
       retainHistory(sessionState);
-      applyReflections(
-        sessionState,
-        reflectionRequest,
-        history.reflection_runs,
-        sessionState.generationEpoch !== epoch,
-      );
+      void reflections.restore(sessionState, {
+        changedGeneration: sessionState.generationEpoch !== epoch,
+      });
       sessionState.markReadFailedRunId = '';
       if (
         !history?.active_run &&
@@ -512,10 +494,8 @@ export function createChatHistory({
         ? displayedHistoryRequest
         : null;
     const request = beginHistoryRequest(sessionState);
-    const reflectionRequest = sessionState.historyAfter
-      ? null
-      : (initialLoad?.reflectionRequest ??
-        reflections.beginRequest(sessionState));
+    if (!sessionState.historyAfter && !initialLoad)
+      reflections.prepare(sessionState);
     const isLatestRequest = request.isLatest;
     const observedRunId = sessionState.currentRun?.runId;
     try {
@@ -570,12 +550,7 @@ export function createChatHistory({
         clearDisplayedHistoryLoad();
       }
       retainHistory(sessionState);
-      applyReflections(
-        sessionState,
-        reflectionRequest,
-        history.reflection_runs,
-        changedGeneration,
-      );
+      void reflections.restore(sessionState, { changedGeneration });
       sessionState.markReadFailedRunId = '';
       if (keepSuccessor) {
         await syncSessionQueue(sessionState);

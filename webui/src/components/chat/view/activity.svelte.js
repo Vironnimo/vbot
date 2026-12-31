@@ -24,6 +24,23 @@ import { t } from '$lib/i18n.js';
 // One displayed-work projection feeds every Chat surface and unread indicator.
 export function createChatViewActivity(context) {
   const { chatState, target } = context;
+  // Leave a frame for the initial Timeline before starting the tree reads.
+  // The panel and status recovery should still share a single tree request.
+  let readySession = $state.raw(null);
+  $effect(() => {
+    const session = target.activeSessionState;
+    if (!context.active || !session || target.openingHistory) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        readySession = session;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      readySession = null;
+    };
+  });
+
   // The displayed Session's rendered rows, projected once per update and
   // shared by the timeline, the Activity panel and Sub-Agent reconciliation.
   let activeTimelineItems = $derived(
@@ -211,6 +228,9 @@ export function createChatViewActivity(context) {
     untrack(() => context.onNavigationIndicator(indicator));
   });
   return {
+    get readySession() {
+      return readySession === target.activeSessionState ? readySession : null;
+    },
     get timelineItems() {
       return activeTimelineItems;
     },

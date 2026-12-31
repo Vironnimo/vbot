@@ -22,6 +22,7 @@ from core.sessions import (
     _store_decode,
     _store_lineage,
     _store_metadata,
+    _store_usage_totals,
     _store_values,
 )
 from core.sessions._store_compression import decode_payload
@@ -33,7 +34,6 @@ from core.sessions._types import (
     SessionReadCursor,
     SessionToolResultText,
 )
-from core.usage import MAX_REQUEST_TOKENS
 from core.utils.surrogates import replace_lone_surrogates
 
 if TYPE_CHECKING:
@@ -135,48 +135,13 @@ def _own_audit(connection: sqlite3.Connection, state: sqlite3.Row, lower: int) -
 # -- Usage -------------------------------------------------------------------
 
 
-_SESSION_USAGE_KEYS = (
-    "input_tokens",
-    "output_tokens",
-    "cache_read_tokens",
-    "cache_write_tokens",
-    "reasoning_tokens",
-)
-
-
-def _usage_sum(key: str) -> str:
-    # Keep the common case column-only. An exceptional total needs the same proof
-    # as in-memory Usage: an array of bounded physical counts with that exact sum.
-    path = f"'$.request_token_parts.{key}'"
-    valid = f"part.type = 'integer' AND part.atom BETWEEN 0 AND {MAX_REQUEST_TOKENS}"
-    return f"""COALESCE(SUM(CASE
-        WHEN a.{key} BETWEEN 0 AND {MAX_REQUEST_TOKENS} THEN a.{key}
-        WHEN a.{key} > {MAX_REQUEST_TOKENS}
-            AND json_type(a.usage_extra_json, {path}) = 'array'
-            AND a.{key} = (SELECT SUM(CASE WHEN {valid} THEN part.atom END)
-                FROM json_each(a.usage_extra_json, {path}) AS part
-                HAVING COUNT(*) = COUNT(CASE WHEN {valid} THEN 1 END))
-            THEN a.{key}
-        ELSE 0 END), 0) AS {key}"""
-
-
-_USAGE_SUMS = ", ".join(_usage_sum(key) for key in _SESSION_USAGE_KEYS)
-_USAGE_SQL = f"""
-SELECT {_USAGE_SUMS}
-FROM entries AS e
-JOIN assistant_entries AS a ON a.entry_key = e.entry_key
-WHERE e.session_key = ? AND e.role = 'assistant' AND e.seq >= ? AND a.usage_present = 1
-"""
-
-
 def session_usage(connection: sqlite3.Connection, state: sqlite3.Row) -> JsonObject:
-    """Sum the Session's own spend: its Assistant usage, superseded turns included.
-
-    A fork's inherited prefix is the origin's spend and is not counted. The
-    shape matches ``core.chat.usage.aggregate_session_usage``.
-    """
-    row = connection.execute(_USAGE_SQL, (state["session_key"], own_floor(state))).fetchone()
-    return {key: int(row[key]) for key in _SESSION_USAGE_KEYS}
+    """Read own spend including superseded turns, excluding any inherited prefix."""
+    row = connection.execute(
+        f"SELECT {_store_usage_totals.COLUMNS} FROM session_usage_totals WHERE session_key = ?",
+        (state["session_key"],),
+    ).fetchone()
+    return dict(row) if row is not None else dict.fromkeys(_store_usage_totals.COUNTERS, 0)
 
 
 def latest_run_usage(
@@ -195,9 +160,19 @@ def latest_run_usage(
     )
     if latest is None or latest["run_key"] is None:
         return None
+    # Only a Run whose measurements all fit in this visible range is reusable.
+    # An edit can leave only a prefix even if the original Run is intact.
+    segment = next(r for r in ranges if r.from_seq <= latest["seq"] < r.upto_seq)
+    totals = connection.execute(
+        f"SELECT {_store_usage_totals.COLUMNS} FROM run_usage_totals "
+        "WHERE run_key = ? AND first_seq >= ? AND last_seq = ?",
+        (latest["run_key"], segment.from_seq, latest["seq"]),
+    ).fetchone()
+    if totals is not None:
+        return dict(totals)
     sql, params = _store_lineage.view_query(
         ranges,
-        _USAGE_SUMS,
+        _store_usage_totals.SUMS,
         joins="JOIN assistant_entries AS a ON a.entry_key = e.entry_key",
         where="e.run_key = ? AND a.usage_present = 1",
     )

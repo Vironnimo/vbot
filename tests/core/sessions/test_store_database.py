@@ -33,6 +33,7 @@ from core.sessions import (
     ArchiveEntryFilter,
     ChatSessionManager,
     SessionAddress,
+    _store_command_status,
     _store_fts,
     _store_schema,
 )
@@ -510,6 +511,81 @@ def test_explicit_search_coverage_checks_retain_evidence_and_prevent_false_misse
     assert sidecar.read_bytes() == original_index
 
 
+def test_command_outcomes_upgrade_compressed_results_and_include_old_writers(
+    tmp_path: Path, manager: ChatSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = manager.create("coder", "old")
+    session.append_many(
+        [
+            ChatMessage.assistant(
+                content=None,
+                model="test",
+                tool_calls=[ToolCall(id="call", name="bash", arguments={})],
+            ),
+            ChatMessage.tool(
+                tool_call_id="call",
+                name="bash",
+                content=json.dumps(
+                    {
+                        "ok": True,
+                        "data": {
+                            "command_id": "cmd_one",
+                            "status": "stopped",
+                            "output": "x" * 5000,
+                        },
+                    }
+                ),
+            ),
+            ChatMessage.note("The background command cmd_two (two) exited with code 0 after 1s."),
+            ChatMessage.user("later"),
+        ]
+    )
+    manager.close()
+    with closing(sqlite3.connect(tmp_path / "sessions.db")) as connection:
+        connection.execute("DROP TRIGGER command_status_pending")
+        connection.execute("DROP TRIGGER command_status_superseded")
+        connection.execute("DROP TABLE entry_command_statuses")
+        connection.execute("DROP TABLE pending_command_statuses")
+        connection.execute(
+            "DELETE FROM kernel_migrations WHERE name = 'sessions.0034_command_statuses'"
+        )
+        connection.commit()
+
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as reopened:
+        session = reopened.get(session.address)
+        baseline = session.read_chat_history_snapshot(limit=1, include_command_statuses=True)
+        assert baseline.command_statuses == {"cmd_one": "stopped", "cmd_two": "completed"}
+
+        # A pre-upgrade writer appends without knowing how to maintain the new table.
+        with monkeypatch.context() as legacy:
+            legacy.setattr(_store_command_status, "record", lambda *args: None)
+            session.add_note(
+                "The background command cmd_one (one) exited with code 2 after 1s.\n"
+                "Output: (none)\n"
+                "The background command cmd_legacy (legacy) exited with code 0 after 1s."
+            )
+        delta = session.read_chat_history_snapshot(
+            limit=1, after=baseline.after_cursor, include_command_statuses=True
+        )
+        assert delta.command_statuses == {"cmd_one": "failed", "cmd_legacy": "completed"}
+        session.add_note("The background command cmd_one (one) exited with code 0 after 1s.")
+        latest = session.read_chat_history_snapshot(limit=1, include_command_statuses=True)
+        assert latest.command_statuses == {
+            "cmd_one": "completed",
+            "cmd_two": "completed",
+            "cmd_legacy": "completed",
+        }
+
+    # Reopening makes old writers' outcomes as cheap to read as native ones.
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as recovered:
+        with recovered.database.read() as connection:
+            assert connection.execute("SELECT 1 FROM pending_command_statuses").fetchone() is None
+        page = recovered.get(session.address).read_chat_history_snapshot(
+            limit=1, include_command_statuses=True
+        )
+        assert page.command_statuses == latest.command_statuses
+
+
 def test_subagent_reply_routing_upgrades_existing_sessions_once(
     tmp_path: Path, manager: ChatSessionManager
 ) -> None:
@@ -719,6 +795,53 @@ async def test_attachment_delivery_survives_fork_migration_and_source_deletion(
         assert await delivery((await manager.fork(grandchild.address)).address) == initial
     finally:
         manager.close()
+
+
+@pytest.mark.asyncio
+async def test_usage_upgrade_keeps_own_spend_separate_from_frozen_run_usage(
+    tmp_path: Path, manager: ChatSessionManager
+) -> None:
+    source = manager.create("coder", "source").start_run("running")
+    source.append(
+        ChatMessage.assistant(
+            model="test",
+            content="measured",
+            usage={
+                "input_tokens": 1_000_000_010,
+                "request_token_parts": {"input_tokens": [1_000_000_000, 10]},
+                "speed": {"first_token_ms": 35},
+            },
+        )
+    )
+    side = await manager.fork(source.address, side_chat_note="Frozen")
+    source.append(ChatMessage.assistant(model="test", content="later", usage={"input_tokens": 3}))
+    manager.close()
+
+    with closing(sqlite3.connect(tmp_path / "sessions.db")) as connection:
+        connection.execute("DROP TRIGGER usage_step_added")
+        connection.execute("DROP TRIGGER usage_step_superseded")
+        connection.execute("DROP TABLE session_usage_totals")
+        connection.execute("DROP TABLE run_usage_totals")
+        connection.execute("DROP TABLE assistant_output_samples")
+        # Summing two such unproven legacy values would overflow SQLite.
+        connection.execute("UPDATE assistant_entries SET cache_read_tokens = 9223372036854775807")
+        connection.execute(
+            "DELETE FROM kernel_migrations WHERE name = 'sessions.0033_usage_totals'"
+        )
+        connection.commit()
+
+    with closing(ChatSessionManager(tmp_path, maintain_search=False)) as reopened:
+        current = reopened.get(source.address).read_chat_history_snapshot(limit=1)
+        frozen = reopened.get(side.address).read_chat_history_snapshot(limit=1)
+        assert current.session_usage["input_tokens"] == 1_000_000_013
+        assert current.session_usage["cache_read_tokens"] == 0
+        assert current.run_usage == current.session_usage
+        assert frozen.session_usage["input_tokens"] == 0
+        assert frozen.run_usage and frozen.run_usage["input_tokens"] == 1_000_000_010
+        assert frozen.output_latency and frozen.output_latency["first_token_ms"] == 35
+        child = reopened.get(side.address)
+        child.append(ChatMessage.assistant(model="test", content="new", usage={"input_tokens": 7}))
+        assert child.read_chat_history_snapshot(limit=1).session_usage["input_tokens"] == 7
 
 
 @pytest.mark.asyncio

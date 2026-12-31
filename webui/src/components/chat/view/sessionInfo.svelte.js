@@ -40,13 +40,13 @@ export function createSessionInfo(context) {
   let stats = $state.raw(undefined);
   let retryStats = $state.raw(null);
   let statsRequest = 0;
-  let statsJob = null;
+  let activeJob = null;
   let filesWanted = false;
   let summary = $state.raw(null);
   let row = $state.raw(null);
   let usage = $state.raw(null);
   let subAgents = $state.raw([]);
-  let infoSessionKey = '';
+  let selection = null;
   let baseKey = '';
   let liveKey = '';
   let pending = null;
@@ -60,9 +60,10 @@ export function createSessionInfo(context) {
   let usageRevision = $derived(sessionUsageRevision(context.sessionUsage));
 
   $effect(() => {
-    const open = wanted;
+    const open = wanted && context.ready;
     const addressing = context.target.activeAddressing();
     const displayKey = context.target.displayedSessionKey();
+    const epoch = context.target.activeSessionState?.generationEpoch;
     // Closed, the panel does not follow the streaming timeline at all.
     const base = open ? `${displayKey}::${context.sessionsRefreshToken}` : '';
     const live = open
@@ -70,10 +71,9 @@ export function createSessionInfo(context) {
       : '';
     const running = open && isRunActive(context.target.activeSessionState);
     untrack(() => {
-      if (displayKey !== infoSessionKey) {
-        infoSessionKey = displayKey;
-        statsRequest += 1;
-        statsJob = null;
+      if (displayKey !== selection?.key || epoch !== selection?.epoch) {
+        selection = { key: displayKey, epoch };
+        activeJob = null;
         stats = undefined;
         retryStats = null;
         summary = null;
@@ -86,13 +86,18 @@ export function createSessionInfo(context) {
       // The Run's end reads its final figures without waiting.
       const runEnded = wasRunning && !running;
       wasRunning = running;
-      if (!open) {
-        // Reopening reads again; what the panel showed stays until then.
+      if (
+        !open ||
+        !displayKey ||
+        !addressing.agentAddress ||
+        !addressing.sessionId
+      ) {
+        // Retain displayed values, but never let a response or file request
+        // from a hidden panel update it after it becomes visible again.
+        activeJob = null;
+        retryStats = null;
         baseKey = '';
         pending = null;
-        return;
-      }
-      if (!displayKey || !addressing.agentAddress || !addressing.sessionId) {
         return;
       }
       const urgent = base !== baseKey || runEnded;
@@ -102,7 +107,6 @@ export function createSessionInfo(context) {
       baseKey = base;
       liveKey = live;
       pending = {
-        sessionKey: displayKey,
         agentAddress: addressing.agentAddress,
         sessionId: addressing.sessionId,
         urgent: urgent || Boolean(pending?.urgent),
@@ -115,7 +119,7 @@ export function createSessionInfo(context) {
     clearTimeout(timer);
     timer = null;
     pending = null;
-    statsRequest += 1;
+    activeJob = null;
   });
 
   function pump() {
@@ -141,6 +145,7 @@ export function createSessionInfo(context) {
     }
     const job = pending;
     pending = null;
+    activeJob = job;
     reading = true;
     lastReadAt = Date.now();
     read(job).finally(() => {
@@ -149,13 +154,15 @@ export function createSessionInfo(context) {
     });
   }
 
+  function currentSelection(job) {
+    return wanted && context.ready && job === activeJob;
+  }
+
   // Expansion and retry read only Changes, independent of a slower Usage
   // read. Never publish partial folder sums or pages from an older read.
   async function readStats(job) {
-    statsJob = job;
     const request = ++statsRequest;
-    const current = () =>
-      wanted && request === statsRequest && job.sessionKey === infoSessionKey;
+    const current = () => request === statsRequest && currentSelection(job);
     retryStats = null;
     const page = (cursor = null) =>
       context.chatController.getSessionChangeStats(
@@ -211,7 +218,7 @@ export function createSessionInfo(context) {
   // Full reads answer one at a time. Drop answers for another Session.
   async function read(job) {
     const { agentAddress, sessionId } = job;
-    const current = () => job.sessionKey === infoSessionKey;
+    const current = () => currentSelection(job);
     const controller = context.chatController;
     const previousStatuses = context.subAgentStatuses;
     await Promise.all([
@@ -283,7 +290,8 @@ export function createSessionInfo(context) {
         value && untrack(() => wanted) && expanded && !filesWanted;
       filesWanted = expanded;
       wanted = Boolean(value);
-      if (loadFiles && statsJob) void readStats(statsJob);
+      if (loadFiles && activeJob && currentSelection(activeJob))
+        void readStats(activeJob);
     },
   };
 }

@@ -1,10 +1,6 @@
 import { parseAgentAddress, qualifyAgentAddress } from '../agentAddress.js';
 import { isReflectionRunKind } from '../chatTimelinePresentation.js';
-import {
-  TERMINAL_RUN_STATUSES,
-  isRecord,
-  supersedeRenamedSessionKey,
-} from './sessionState.js';
+import { TERMINAL_RUN_STATUSES, isRecord } from './sessionState.js';
 
 const RPC_ERROR_LEARNING_UNDO_CONFLICT = 'learning_undo_conflict';
 
@@ -23,7 +19,7 @@ function reviewOutcome(value) {
 }
 
 // The reflection reviews of one source Session as its Activity panel shows
-// them: rows restored from `chat.history`/`chat.reflections` with each
+// them: rows restored from `chat.reflections` with each
 // finished review's outcome, plus the change list and undo of one review
 // (`learning.changes`, `learning.undo`). Change lists and undo state live in
 // `reflectionDetails`, apart from the rows, so a row refresh keeps an open
@@ -33,18 +29,18 @@ export function createChatReflections({
   isDisplayedSession,
   errorMessage,
 }) {
-  const loadVersions = new Map();
+  // A fresh History can establish its cursor before these rows arrive.
+  // Missing = no restore owed, null = retry on the next accepted History.
+  const pending = new WeakMap();
   const detailReads = new WeakMap();
 
-  function beginRequest(sessionState) {
-    const version = (loadVersions.get(sessionState.key) ?? 0) + 1;
-    loadVersions.set(sessionState.key, version);
+  function prepare(sessionState) {
     const baseline = { ...sessionState.reflectionTasks };
-    const isLatest = () => loadVersions.get(sessionState.key) === version;
-    return {
-      isLatest,
+    const request = {
+      started: false,
       apply(rows) {
-        if (!isLatest() || !Array.isArray(rows)) return;
+        if (pending.get(sessionState) !== request || !Array.isArray(rows))
+          return;
         const restored = {};
         for (const row of rows) {
           if (
@@ -84,27 +80,53 @@ export function createChatReflections({
           }
         }
         sessionState.reflectionTasks = restored;
+        pending.delete(sessionState);
       },
     };
+    pending.set(sessionState, request);
   }
 
-  // Reread the Session's reviews, for example after one finished or after a
-  // reconnect; finished rows then carry their outcome.
+  // Reconnects and terminal events supersede an outstanding read. If the
+  // first History page is still pending, let it establish the generation
+  // before starting the read.
   async function refresh(sessionState) {
-    const request = beginRequest(sessionState);
+    const awaitingHistory = pending.get(sessionState)?.started === false;
+    prepare(sessionState);
+    if (awaitingHistory) return;
+    return restore(sessionState, { reportError: true });
+  }
+
+  async function restore(
+    sessionState,
+    { changedGeneration, reportError } = {},
+  ) {
+    if (changedGeneration || pending.get(sessionState) === null)
+      prepare(sessionState);
+    const request = pending.get(sessionState);
+    if (!request || request.started) return;
+    request.started = true;
     try {
       const result = await operations.loadReflectionRuns({
         agent_id: sessionState.agentId,
         session_id: sessionState.sessionId,
       });
+      if (
+        sessionState.historyGeneration &&
+        sessionState.historyGeneration !== result?.history_generation
+      )
+        return;
       request.apply(result?.reflection_runs);
     } catch (error) {
       if (
-        request.isLatest() &&
+        reportError &&
+        pending.get(sessionState) === request &&
         isDisplayedSession(sessionState.agentId, sessionState.sessionId)
       ) {
         sessionState.actionError = errorMessage(error);
       }
+    } finally {
+      if (pending.get(sessionState) === request)
+        pending.set(sessionState, null);
     }
   }
 
@@ -233,9 +255,9 @@ export function createChatReflections({
   }
 
   // A renamed Session's reads in flight stay superseded under its new key.
-  function renameSession(oldKey, newKey) {
-    supersedeRenamedSessionKey(loadVersions, oldKey, newKey);
+  function renameSession(sessionState) {
+    if (pending.has(sessionState)) pending.set(sessionState, null);
   }
 
-  return { beginRequest, refresh, loadChanges, undo, renameSession };
+  return { prepare, restore, refresh, loadChanges, undo, renameSession };
 }

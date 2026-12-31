@@ -17,9 +17,11 @@ from core.database import (
 from core.sessions import (
     _store_archive_backfill,
     _store_attachments,
+    _store_command_status,
     _store_fts,
     _store_notifications,
     _store_tool_invocations,
+    _store_usage_totals,
     _store_visibility,
     _store_working_projects,
 )
@@ -148,8 +150,11 @@ def session_database_spec(
                 breaks_older=True,
                 apply=_store_visibility.capture_temporary_origins,
             ),
+            Migration("sessions.0033_usage_totals", apply=_store_usage_totals.backfill),
+            Migration("sessions.0034_command_statuses", apply=_store_command_status.backfill),
         ),
         connection_setup=register_session_text,
+        after_open=_store_command_status.reconcile_pending,
         snapshot_facts=_SNAPSHOT_FACTS,
         health=report_health,
         # Session writes, and so Runs, go on while a data snapshot is taken; the

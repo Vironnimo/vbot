@@ -562,7 +562,6 @@ describe('History reads', () => {
         background_command_processes: {
           cmd_one: { processes: ['node (pid 7)'], observed_at: 2 },
         },
-        reflection_runs: [],
       })
       .mockResolvedValueOnce({
         messages: [],
@@ -599,7 +598,10 @@ describe('History reads', () => {
     controller.applyConnectionSnapshot({ active_runs: [] });
 
     await controller.loadHistoryForSession('alpha', 'source');
-    reflections.resolve({ reflection_runs: [reflectionRun()] });
+    reflections.resolve({
+      history_generation: 'g1',
+      reflection_runs: [reflectionRun()],
+    });
     await vi.waitFor(() =>
       expect(source.reflectionTasks['review-one']?.status).toBe('completed'),
     );
@@ -870,12 +872,13 @@ describe('History reads', () => {
       await controller.loadHistoryForSession('alpha', 'shown');
       const shown = chatState.sessions['alpha::shown'];
       await controller.loadOlderHistory(shown);
+      loadReflectionRuns.mockClear();
 
       controller.applyConnectionSnapshot({
         replay_status: replayStatus,
         active_runs: [],
       });
-      // A read on carries no reflections; they are read on their own.
+      // Reconnect restores Reflections independently of the incremental read.
       await vi.waitFor(() => expect(loadReflectionRuns).toHaveBeenCalled());
       if (readOn) {
         await vi.waitFor(() =>

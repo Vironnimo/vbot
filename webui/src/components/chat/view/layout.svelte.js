@@ -60,7 +60,7 @@ export function createChatViewLayout(context) {
 
   // History normally arrives quickly enough that loading feedback would only
   // flash. Keep the transition calm, while still explaining a real delay.
-  const HISTORY_LOADING_FEEDBACK_DELAY_MS = 300;
+  const HISTORY_LOADING_FEEDBACK_DELAY_MS = 80;
 
   let historyLoadingFeedbackVisible = $state(false);
 
@@ -71,12 +71,12 @@ export function createChatViewLayout(context) {
   $effect(() => {
     const sessionKey = historyLoadingFeedbackSessionKey;
     historyLoadingFeedbackVisible = false;
-    if (!context.chatState.loadingHistory || !sessionKey) {
+    if (!context.target.openingHistory || !sessionKey) {
       return undefined;
     }
     const timeoutId = setTimeout(() => {
       if (
-        context.chatState.loadingHistory &&
+        context.target.openingHistory &&
         historyLoadingFeedbackSessionKey === sessionKey
       ) {
         historyLoadingFeedbackVisible = true;

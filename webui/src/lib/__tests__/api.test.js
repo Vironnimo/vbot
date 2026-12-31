@@ -41,7 +41,11 @@ describe('rpc()', () => {
     expect(sentEnvelopes(fetch)).toEqual([
       {
         method: 'chat.timeline',
-        params: { ...params, include_inherited: false },
+        params: {
+          ...params,
+          include_inherited: false,
+          include_reflections: false,
+        },
       },
       {
         method: 'chat.timeline',

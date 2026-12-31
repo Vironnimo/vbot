@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from core.chat.errors import ChatSessionError
 from core.sessions import (
     _store_auto_resume,
+    _store_command_status,
     _store_context,
     _store_decode,
     _store_history,
@@ -22,11 +23,10 @@ from core.sessions import (
     _store_visibility,
 )
 from core.sessions._io import _encode_chat_history_cursor
-from core.sessions._store_compression import decode_payload
+from core.sessions._store_timeline_window import select_window
 from core.sessions._types import (
     JsonObject,
     RunRetryCandidate,
-    SessionBackgroundRecord,
     SessionChatHistorySnapshot,
     SessionMessagePage,
 )
@@ -82,20 +82,20 @@ def _latest_output_measurements(
     """Find the newest valid sample for each metric in the current Session view."""
     from core.chat import output_measurements
 
-    candidates = {
-        "output_speed": "json_extract(a.usage_extra_json, '$.speed.basis') = 'streaming' "
-        "AND json_extract(a.usage_extra_json, '$.speed.output_tokens_per_second') > 0",
-        "output_latency": "json_extract(a.usage_extra_json, '$.speed.first_token_ms') >= 0",
-    }
     latest: JsonObject = {}
-    for field, predicate in candidates.items():
+    for metric in ("speed", "latency"):
+        field = f"output_{metric}"
         for span in reversed(ranges):
             rows = connection.execute(
-                "SELECT e.model, e.entry_id, a.usage_extra_json FROM entries AS e INDEXED BY entries_by_role "
-                "CROSS JOIN assistant_entries AS a ON a.entry_key=e.entry_key "
-                f"WHERE {_store_lineage.range_predicate()} AND e.role='assistant' AND e.programmatic=0 "
-                f"AND {predicate} ORDER BY e.seq DESC",
-                _store_lineage.range_params(span),
+                "SELECT e.model, e.entry_id, a.usage_extra_json "
+                f"FROM assistant_output_samples AS s INDEXED BY assistant_by_{metric} "
+                "CROSS JOIN entries AS e ON e.session_key = s.session_key AND e.seq = s.seq "
+                "CROSS JOIN assistant_entries AS a ON a.entry_key = e.entry_key "
+                # SQLite transfers the Session equality across the join, but
+                # the sample index needs explicit sequence bounds for a fork.
+                f"WHERE s.has_{metric} AND s.seq >= ? AND s.seq < ? "
+                f"AND {_store_lineage.range_predicate()} ORDER BY s.seq DESC",
+                (span.from_seq, span.upto_seq, *_store_lineage.range_params(span)),
             )
             with closing(rows):
                 for row in rows:
@@ -175,6 +175,7 @@ def _message_page(
     *,
     has_more: bool = False,
     before_cursor: str | None = None,
+    timeline_structure: tuple[JsonObject, ...] = (),
 ) -> SessionMessagePage:
     return SessionMessagePage(
         messages=tuple(batch.messages()),
@@ -187,6 +188,7 @@ def _message_page(
             for row in batch.rows
         ),
         fork_point=fork_point,
+        timeline_structure=timeline_structure,
     )
 
 
@@ -195,6 +197,9 @@ def run_page(
     address: SessionAddress,
     run_id: str,
     expected_generation_id: str | None,
+    *,
+    child_limit: int | None = None,
+    before_child: str | None = None,
 ) -> Callable[[], SessionMessagePage]:
     fork_point, full_view, rows = _store_run_history.run_rows(
         connection, address, run_id, expected_generation_id
@@ -216,9 +221,11 @@ def run_page(
             if visible[left]["run_key"] == visible[right]["run_key"] == key:
                 rows.extend(visible[left + 1 : right])
         rows.sort(key=lambda row: row["seq"])
-    batch = _store_decode.select_batch(connection, rows)
+    batch, structure = select_window(
+        connection, rows, child_limit, before=before_child, keep_measurements=before_child is None
+    )
     editable = _editable_sequences(connection, full_view, batch)
-    return lambda: _message_page(batch, editable, fork_point)
+    return lambda: _message_page(batch, editable, fork_point, timeline_structure=structure)
 
 
 def _interleaved_run_key(
@@ -249,6 +256,35 @@ def _interleaved_run_key(
     return left if left is not None and left == neighbor(earlier=False) else None
 
 
+def _extend_page(
+    connection: sqlite3.Connection,
+    ranges: Sequence[ViewRange],
+    rows: list[sqlite3.Row],
+    *,
+    where: str,
+    params: Sequence[Any],
+    lower: int,
+    upper: int | None = None,
+) -> None:
+    """Extend an ordered, nonempty page without rereading the same entries."""
+
+    def read(start: int, stop: int) -> list[sqlite3.Row]:
+        return _store_lineage.ordered_rows(
+            connection,
+            ranges,
+            columns=_store_decode.ENTRY_COLUMNS,
+            where=where,
+            params=params,
+            lower=start,
+            upper=stop,
+        )
+
+    if lower < rows[0]["seq"]:
+        rows[:0] = read(lower, rows[0]["seq"])
+    if upper is not None and upper > rows[-1]["seq"] + 1:
+        rows.extend(read(rows[-1]["seq"] + 1, upper))
+
+
 def _page(
     connection: sqlite3.Connection,
     state: sqlite3.Row,
@@ -262,7 +298,7 @@ def _page(
     complete_run_segment: bool,
     rows_only: bool,
 ) -> tuple[_store_decode.EntryBatch, bool, int | None]:
-    """Read one page; with ``rows_only`` just its entry rows, for a caller that rereads them."""
+    """With ``rows_only``, let the caller extend the page before selecting payloads."""
     where, params = _role_filter(excluded_roles)
     cutoff = int(state["next_seq"])
     if before_sequence is not None:
@@ -308,15 +344,11 @@ def _page(
             start = connection.execute(
                 "SELECT start_seq FROM runs WHERE run_key = ?", (rows[0]["run_key"],)
             ).fetchone()
-            if start is not None and int(start[0]) < int(rows[0]["seq"]):
-                rows = _store_lineage.ordered_rows(
-                    connection,
-                    ranges,
-                    columns=_store_decode.ENTRY_COLUMNS,
-                    where=where,
-                    params=params,
-                    lower=int(start[0]),
-                    upper=cutoff,
+            if start is not None:
+                # A standalone notice can precede the first entry attributed
+                # to this Run, but still follow the Run's admission.
+                _extend_page(
+                    connection, ranges, rows, where=where, params=params, lower=int(start[0])
                 )
     if rows_only or not rows:
         return _store_decode.EntryBatch(rows), False, None
@@ -327,51 +359,6 @@ def _page(
         is not None
     )
     return batch, has_more, page_floor
-
-
-def _background_records(
-    connection: sqlite3.Connection,
-    ranges: Sequence[ViewRange],
-    *,
-    tool_names: Sequence[str],
-    note_marker: str | None,
-    lower: int,
-    upper: int,
-) -> list[SessionBackgroundRecord]:
-    """Read current Tool results of ``tool_names`` and Notes holding ``note_marker``.
-
-    Only the values a status fold reads are selected, in seq order.
-    """
-    clipped = _store_lineage.clip(ranges, lower, upper)
-    names = tuple(dict.fromkeys(tool_names))
-    candidates: list[str] = []
-    params: list[Any] = []
-    if note_marker:
-        candidates.append("(e.role = 'note' AND instr(t.content, ?) > 0)")
-        params.append(note_marker)
-    if names:
-        candidates.append(f"(e.role = 'tool' AND c.name IN ({', '.join('?' for _ in names)}))")
-        params.extend(names)
-    if not candidates or not clipped:
-        return []
-    sql, view_params = _store_lineage.view_query(
-        clipped,
-        "e.role, c.name, t.content, t.content_zstd",
-        joins=(
-            "LEFT JOIN entry_text AS t ON t.entry_key = e.entry_key "
-            "LEFT JOIN tool_calls AS c ON c.result_entry_key = e.entry_key"
-        ),
-        where=f"e.role IN ('note', 'tool') AND ({' OR '.join(candidates)})",
-        tail="ORDER BY e.seq",
-    )
-    return [
-        SessionBackgroundRecord(
-            role=str(row["role"]),
-            name=None if row["name"] is None else str(row["name"]),
-            content=decode_payload(row["content"], row["content_zstd"]),
-        )
-        for row in connection.execute(sql, [*view_params, *params])
-    ]
 
 
 def _page_runs(
@@ -467,9 +454,10 @@ def chat_history_snapshot(
     expected_generation_id: str | None,
     excluded_roles: Sequence[str],
     complete_run_segment: bool,
-    background_tool_names: Sequence[str] = (),
-    background_note_marker: str | None = None,
+    include_command_statuses: bool = False,
     complete_runs: bool = False,
+    child_limit: int | None = None,
+    live_run_id: str | None = None,
     after: tuple[str, int] | None = None,
     skip_unchanged: bool = False,
     include_inherited: bool = True,
@@ -514,7 +502,7 @@ def chat_history_snapshot(
         )
         has_more, page_floor = False, None
         if complete_runs:
-            # The Runs these rows touch are read below, with their side rows.
+            # Extend to Run boundaries before reading any side rows.
             batch = _store_decode.EntryBatch(rows)
         else:
             batch = _store_decode.select_batch(connection, rows)
@@ -529,9 +517,10 @@ def chat_history_snapshot(
             expected_generation_id=expected_generation_id,
             excluded_roles=excluded_roles,
             complete_run_segment=complete_run_segment,
-            # The Runs the page touches are read below, with their side rows.
+            # Extend to Run boundaries before reading any side rows.
             rows_only=complete_runs,
         )
+    structure: tuple[JsonObject, ...] = ()
     if complete_runs and batch.rows:
         # A semantic element replaces its entire Run. Expand either page edge
         # to the visible Run boundaries in this same database snapshot; a
@@ -556,9 +545,17 @@ def chat_history_snapshot(
             if last is not None:
                 ceiling = max(ceiling, last + 1)
         where, params = _role_filter(excluded_roles)
-        batch = _store_history.view_batch(
-            connection, ranges, where=where, params=params, lower=floor, upper=ceiling
+        rows = batch.rows
+        _extend_page(
+            connection, ranges, rows, where=where, params=params, lower=floor, upper=ceiling
         )
+        if live_run_id and child_limit:
+            from core.sessions._store_live_timeline import live_run_rows
+
+            rows = live_run_rows(
+                connection, rows, session_key=int(state["session_key"]), live_run_id=live_run_id
+            )
+        batch, structure = select_window(connection, rows, child_limit)
         through = max(through, ceiling)
         if not incremental:
             # Run boundaries may include hidden Notes; a before cursor must
@@ -591,9 +588,10 @@ def chat_history_snapshot(
                 expected_generation_id=expected_generation_id,
                 excluded_roles=excluded_roles,
                 complete_run_segment=complete_run_segment,
-                background_tool_names=background_tool_names,
-                background_note_marker=background_note_marker,
+                include_command_statuses=include_command_statuses,
                 complete_runs=complete_runs,
+                child_limit=child_limit,
+                live_run_id=live_run_id,
                 include_inherited=include_inherited,
                 include_summary_state=include_summary_state,
             )
@@ -603,18 +601,17 @@ def chat_history_snapshot(
         context = _store_context.context_batch(connection, full_view)
         run_usage = _store_history.latest_run_usage(connection, full_view, context)
         output = _latest_output_measurements(connection, full_view)
-        background = _background_records(
-            connection,
-            ranges,
-            tool_names=background_tool_names,
-            note_marker=background_note_marker,
-            # The transcript includes inherited calls, but their work belongs to the source.
-            lower=max(fork_point, after[1]) if incremental and after is not None else fork_point,
-            upper=through,
-        )
     else:
         usage, run_usage = {}, None
-        context, output, background = _store_decode.EntryBatch([]), {}, []
+        context, output = _store_decode.EntryBatch([]), {}
+    command_statuses = {}
+    if include_summary_state and include_command_statuses:
+        command_statuses = _store_command_status.read(
+            connection,
+            int(state["session_key"]),
+            lower=after[1] if incremental and after is not None else fork_point,
+            upper=through,
+        )
     has_newer = through < int(state["next_seq"])
     runs = _page_runs(connection, ranges, batch, through=through, incremental=incremental)
 
@@ -624,6 +621,7 @@ def chat_history_snapshot(
                 batch,
                 editable,
                 fork_point,
+                timeline_structure=structure,
                 has_more=has_more,
                 before_cursor=(
                     _encode_chat_history_cursor(generation, page_floor)
@@ -634,7 +632,7 @@ def chat_history_snapshot(
             session_usage=usage,
             run_usage=run_usage,
             context_messages=tuple(context.messages()),
-            background_records=tuple(background),
+            command_statuses=command_statuses,
             generation_id=generation,
             after_cursor=_encode_chat_history_cursor(generation, through),
             incremental=incremental,
@@ -655,7 +653,7 @@ def _unchanged_history_snapshot(
         page=SessionMessagePage(messages=(), has_more=False),
         session_usage={},
         context_messages=(),
-        background_records=(),
+        command_statuses={},
         generation_id=generation,
         after_cursor=_encode_chat_history_cursor(generation, through),
         incremental=True,

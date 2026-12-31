@@ -7,9 +7,9 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from core.tools._background_tasks_arguments import BACKGROUND_TASKS_TOOL_NAME
+from core.tools.availability import BACKGROUND_TASKS_TOOL_NAME
 from core.tools.model_names import BASH_TOOL_NAME
-from core.tools.tools import JsonObject
+from core.utils.surrogates import replace_lone_surrogates
 
 # The durable records the status fold reads: results of these Tools, and the
 # delivered results of background commands, which start with this text.
@@ -24,14 +24,14 @@ _DELIVERY_STATUS = re.compile(
 )
 
 
-def background_command_statuses(records: Sequence[Any]) -> JsonObject:
+def background_command_statuses(records: Sequence[Any]) -> dict[str, str]:
     """Fold durable command results and deliveries into the statuses of background commands.
 
     Maps each command id to ``running``, ``completed`` (exit code 0),
     ``failed`` (another or an unknown exit code) or ``stopped``. Folding a later
     range of records onto an earlier fold equals folding both ranges at once.
     """
-    statuses: JsonObject = {}
+    statuses: dict[str, str] = {}
     for record in records:
         role = getattr(record, "role", None)
         content = getattr(record, "content", None)
@@ -39,12 +39,12 @@ def background_command_statuses(records: Sequence[Any]) -> JsonObject:
             continue
         if role == "tool" and getattr(record, "name", None) in COMMAND_STATUS_TOOL_NAMES:
             _fold_result(statuses, content)
-        elif role == "note":
+        elif role == "note" and COMMAND_STATUS_NOTE_MARKER in content:
             _fold_delivery(statuses, content)
     return statuses
 
 
-def _fold_delivery(statuses: JsonObject, content: str) -> None:
+def _fold_delivery(statuses: dict[str, str], content: str) -> None:
     """Read framed deliveries, never headers a command printed in its output.
 
     Older bodies did not delimit source or output. After either field there
@@ -85,11 +85,15 @@ def _delivered_status(match: re.Match[str]) -> str:
     return "completed" if match["code"] == "0" else "failed"
 
 
-def _fold_result(statuses: JsonObject, content: str) -> None:
+def _fold_result(statuses: dict[str, str], content: str) -> None:
     """A result that names a background command: running, or the end it showed."""
+    # Most shell Results were never handed off. Skip their output without
+    # excluding an imported document with a Unicode-escaped JSON key.
+    if "command_id" not in content and "\\u" not in content:
+        return
     try:
         envelope = json.loads(content)
-    except json.JSONDecodeError:
+    except ValueError, RecursionError:
         return
     data = envelope.get("data") if isinstance(envelope, dict) and envelope.get("ok") else None
     if not isinstance(data, dict):
@@ -97,6 +101,8 @@ def _fold_result(statuses: JsonObject, content: str) -> None:
     command_id = data.get("command_id")
     if not isinstance(command_id, str) or not command_id:
         return
+    # An escape in stored JSON can decode to a lone surrogate.
+    command_id = replace_lone_surrogates(command_id)
     status = data.get("status")
     if status == "running":
         # A result taken before the end never overrides the end.

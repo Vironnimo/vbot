@@ -302,7 +302,7 @@ async def _timeline_snapshot(state: Any, run: Run, *, child_limit: int) -> JsonO
     else:
         address = SessionAddress(run.project_id, run.agent_id, run.session_id)
         session = await state.runtime.chat_sessions.get_async(address)
-        page = await session.load_run_page_async(run.id)
+        page = await session.load_run_page_async(run.id, child_limit=child_limit)
 
         def project() -> tuple[list[JsonObject], JsonObject]:
             from core.chat import output_measurements
@@ -411,7 +411,7 @@ async def timeline_children(
         assert captured is not None
         page = _child_page(captured["items"], before, limit)
     else:
-        history = await session.load_run_page_async(run_id)
+        history = await session.load_run_page_async(run_id, child_limit=limit, before_child=before)
 
         def project() -> list[JsonObject]:
             delivery = state.file_delivery

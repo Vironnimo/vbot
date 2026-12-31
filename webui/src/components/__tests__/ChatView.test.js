@@ -303,7 +303,7 @@ describe('ChatView', () => {
     it.each(['empty', 'populated', 'running', 'failed'])(
       'waits for initial History before showing the empty state: %s',
       async (outcome) => {
-        const HISTORY_LOADING_FEEDBACK_DELAY_MS = 300;
+        const HISTORY_LOADING_FEEDBACK_DELAY_MS = 80;
         const loading = t('loading.history');
         let resolveHistory;
         let rejectHistory;

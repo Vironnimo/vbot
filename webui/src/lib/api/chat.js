@@ -37,7 +37,15 @@ export function loadChatTimeline(params = {}, options = {}) {
     'Chat timeline request must be an object',
     'chat.timeline',
   );
-  return rpc('chat.timeline', params, options);
+  // The Chat controller requests Reflection outcomes after applying the
+  // timeline. Cursor reads already omit them on the server.
+  return rpc(
+    'chat.timeline',
+    params.before || params.after
+      ? params
+      : { include_reflections: false, ...params },
+    options,
+  );
 }
 
 export function loadChatTimelineChildren(params, options = {}) {

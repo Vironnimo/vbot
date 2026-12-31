@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from core.chat.errors import ChatSessionError
 from core.sessions import (
     _store_attachments,
+    _store_command_status,
     _store_fts,
     _store_lineage,
     _store_tool_invocations,
@@ -330,6 +331,8 @@ def insert_entry(
                 for ordinal, item in enumerate(message.widget_states)
             ],
         )
+    if message.role in {"tool", "note"}:
+        _store_command_status.record(connection, session_key, seq, message)
     _store_attachments.record(connection, entry_key, serialized)
     return entry_key, searchable
 

@@ -350,13 +350,19 @@ def run_records(
     return tuple(SessionRunRecord(*row) for row in rows)
 
 
-def reflection_runs(connection: sqlite3.Connection, address: SessionAddress) -> list[JsonObject]:
+def reflection_runs(
+    connection: sqlite3.Connection,
+    address: SessionAddress,
+    expected_generation_id: str | None = None,
+) -> list[JsonObject]:
     """Read each settled review attempt, including retries in the same live fork.
 
     Review ownership was captured in the original Agent scope. Return the
     review's own address so callers retain that attribution after source moves.
     """
-    source = _store_values._require_live(connection, address)
+    source = _store_values._require_live(
+        connection, address, expected_generation_id=expected_generation_id
+    )
     rows = connection.execute(
         f"""
         SELECT s.session_id, s.agent_id, NULLIF(s.project_id, '') AS project_id,

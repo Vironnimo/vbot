@@ -9,6 +9,7 @@ restarts and needs no in-memory registry. All functions here are blocking.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -74,12 +75,12 @@ def find_link(sessions: ChatSessionManager, subagent_id: str) -> SubAgentLink | 
 
 
 def read_links(
-    sessions: ChatSessionManager, addresses: Sequence[SessionAddress]
+    sessions: ChatSessionManager, addresses: Sequence[SessionAddress], *, strict: bool = True
 ) -> dict[SessionAddress, SubAgentLink]:
-    """Read live Parent links strictly from one Session snapshot."""
+    """Read live Parent links from one Session snapshot."""
     return {
         address: link
-        for address, snapshot in sessions.subagent_links_metadata(addresses, strict=True).items()
+        for address, snapshot in sessions.subagent_links_metadata(addresses, strict=strict).items()
         if (link := _link_from_snapshot(address, snapshot)) is not None
     }
 
@@ -126,6 +127,42 @@ def descendants(
                 next_level.append(link.session)
         pending = next_level
     return found
+
+
+def descendant_paths(
+    sessions: ChatSessionManager,
+    root: SessionAddress,
+    generation_id: str,
+    candidates: set[SessionAddress],
+) -> list[SubAgentLink]:
+    """Read just the branches reaching candidate Sessions, for display only.
+
+    Walk up from the few known owners in batches. Only links reachable from
+    the requested generation belong to its tree. Return them in the same
+    parent-before-child order that direct_subagent_ids uses for a full walk.
+    """
+    children_by_parent: dict[SessionAddress, list[SubAgentLink]] = {}
+    seen = {root}
+    pending = candidates - seen
+    while pending:
+        seen.update(pending)
+        level = read_links(sessions, list(pending), strict=False)
+        for link in level.values():
+            children_by_parent.setdefault(link.parent, []).append(link)
+        pending = {link.parent for link in level.values()} - seen
+
+    # No cycle can reach the root: each child has one Parent, and we never
+    # read the root's own Parent. An address can change between level reads.
+    queue: deque[tuple[SessionAddress, str | None]] = deque([(root, generation_id)])
+    paths = []
+    while queue:
+        parent, generation = queue.popleft()
+        for link in children_by_parent.get(parent, ()):
+            if link.parent_generation_id and link.parent_generation_id != generation:
+                continue
+            paths.append(link)
+            queue.append((link.session, link.generation_id))
+    return paths
 
 
 def direct_subagent_ids(links: Sequence[SubAgentLink]) -> dict[SessionAddress, str]:
@@ -261,6 +298,7 @@ __all__ = [
     "ancestors",
     "children",
     "depth_limit_reached",
+    "descendant_paths",
     "descendants",
     "direct_subagent_ids",
     "find_link",

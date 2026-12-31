@@ -434,6 +434,19 @@ class RunTimeline:
             }
         )
 
+    def apply_history_record(self, event: JsonObject) -> frozenset[str]:
+        """Identify the child rows this Assistant, Result or checkpoint contributes to.
+
+        History folds have no outstanding live snapshot to invalidate. Each
+        event can use the reducer's own changed rows, including updates to
+        earlier slots when a Tool result arrives or a call id is reused.
+        """
+        if self.run["source"] != "history":
+            raise ValueError("Only a history fold can track record positions")
+        self._rows.dirty.clear()
+        self.apply(event)
+        return frozenset(self._rows.dirty)
+
     def apply_history_tools(self, event: JsonObject) -> None:
         """Track durable Tool occurrences for raw lookup without building previews."""
         if event["type"] == "assistant_output":
