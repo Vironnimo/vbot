@@ -32,12 +32,23 @@ from time import monotonic
 from typing import Any, Literal, cast, override
 from urllib.parse import quote
 
+import httpx
+
 from core.model_tasks.options import (
     TaskModelOptionValidationError,
     validate_text_embedding_options,
 )
-from core.providers.errors import ProviderError, classify_in_band_provider_error
-from core.providers.task_client import ProviderTaskClient, TaskRequestRoute, merge_extra_options
+from core.providers.errors import (
+    ProviderError,
+    classify_in_band_provider_error,
+    provider_rejection_message,
+)
+from core.providers.task_client import (
+    ProviderTaskClient,
+    StatusClassifier,
+    TaskRequestRoute,
+    merge_extra_options,
+)
 from core.usage import request_token_count
 
 JsonObject = dict[str, Any]
@@ -121,9 +132,13 @@ _BASE64_REJECTION = re.compile(
 )
 # Unlike "base64", a bare "float" refusal could concern another input field.
 _FLOAT_REJECTION = re.compile(
-    r"""\bencoding_format\b.{0,64}\b(?:must be|only supports?|supports? only|expected)\b"""
+    r"\bencoding_format\b.{0,64}\b(?:must be|only supports?|supports? only|expected|requires?)\b"
     r""".{0,32}\bbase64\b|\b(?:unsupported|invalid) (?:encoding(?: format)?|encoding_format)"""
     r"""[ :=]+['"`]?float\b""",
+    re.IGNORECASE,
+)
+_BASE64_REQUIRED = re.compile(
+    r"""\b(?:must be|only supports?|supports? only|expected|requires?)\s*[:=]?\s*['"`]?base64\b""",
     re.IGNORECASE,
 )
 
@@ -240,8 +255,10 @@ class ProviderEmbeddingClient(ProviderTaskClient):
             None,
         )
         remaining = list(dict.fromkeys(choices))
+        attempted: set[_EmbeddingEncoding] = set()
         while True:
             encoding = remaining.pop(0)
+            attempted.add(encoding)
             if encoding is None:
                 payload.pop("encoding_format", None)
             else:
@@ -250,7 +267,16 @@ class ProviderEmbeddingClient(ProviderTaskClient):
                 result = await send()
                 break
             except ProviderError as error:
-                if not remaining or not _rejects_encoding_format(error, encoding=encoding):
+                if not _rejects_encoding_format(error, encoding=encoding):
+                    raise
+                # Even a float-default route can explicitly require Base64.
+                if "base64" not in attempted and _BASE64_REQUIRED.search(
+                    provider_rejection_message(str(error))
+                ):
+                    if "base64" in remaining:
+                        remaining.remove("base64")
+                    remaining.insert(0, "base64")
+                if not remaining:
                     raise
         if encoding_preference is not None and encoding != initial_encoding:
             encoding_preference.route = None if encoding == default_encoding else route
@@ -281,6 +307,7 @@ class ProviderEmbeddingClient(ProviderTaskClient):
                 timeout=DEFAULT_EMBEDDING_TIMEOUT,
                 parse_json=partial(
                     _parse_google_response,
+                    classify_status=self._classify_status,
                     expected_count=len(chunk),
                     expected_dimension=options.get("dimensions"),
                 ),
@@ -387,8 +414,53 @@ def _build_google_payload(
     return {"requests": requests}
 
 
+def _embedding_rows(
+    payload: JsonObject, key: str, *, classify_status: StatusClassifier | None = None
+) -> list[Any]:
+    """A top-level rejection applies to the whole batch, even alongside vectors."""
+
+    rows = payload.get(key)
+    body_error = payload.get("error")
+    if isinstance(body_error, dict) and body_error:
+        # Do not include echoed inputs or upstream metadata in failure logs.
+        detail = f"Embeddings request failed: {_describe_payload(payload)}"
+        code = body_error.get("code")
+        if classify_status is not None and isinstance(code, int) and 400 <= code <= 599:
+            # Preserve Google's quota and retry semantics for native RPC errors.
+            try:
+                classify_status(
+                    code,
+                    idempotent=True,
+                    extra_retryable=set(ProviderEmbeddingClient.EXTRA_RETRYABLE_STATUS_CODES),
+                    detail=json.dumps(body_error),
+                    response_headers=httpx.Headers(),
+                )
+            except ProviderError as native_error:
+                native_error.args = (detail,)
+                raise
+        error = classify_in_band_provider_error(
+            body_error,
+            detail=detail,
+            lenient_unknown=isinstance(code, int)
+            and code in ProviderEmbeddingClient.EXTRA_RETRYABLE_STATUS_CODES,
+        )
+        if isinstance(code, int) and 400 <= code <= 599:
+            error.status_code = code
+        raise error
+    if not isinstance(rows, list) or not rows:
+        raise ProviderError(
+            f"Embeddings response contains no data: {_describe_payload(payload)}",
+            retryable=not body_error,
+        )
+    return rows
+
+
 def _parse_google_response(
-    payload: Any, *, expected_count: int, expected_dimension: int | None
+    payload: Any,
+    *,
+    expected_count: int,
+    expected_dimension: int | None,
+    classify_status: StatusClassifier,
 ) -> ProviderEmbeddingResponse:
     """Validate ``{"embeddings": [{"values": [...]}], "usageMetadata": ...}``.
 
@@ -403,12 +475,7 @@ def _parse_google_response(
             f"Embeddings response must be a JSON object: {_describe_payload(payload)}",
             retryable=False,
         )
-    embeddings = payload.get("embeddings")
-    if not isinstance(embeddings, list) or not embeddings:
-        raise ProviderError(
-            f"Embeddings response contains no data: {_describe_payload(payload)}",
-            retryable=not payload.get("error"),
-        )
+    embeddings = _embedding_rows(payload, "embeddings", classify_status=classify_status)
     normalized: JsonObject = {
         "data": [
             {"embedding": entry.get("values")} if isinstance(entry, dict) else entry
@@ -449,24 +516,7 @@ def _parse_embeddings_response(
             f"Embeddings response must be a JSON object: {_describe_payload(payload)}",
             retryable=False,
         )
-    data = payload.get("data")
-    if not isinstance(data, list) or not data:
-        # OpenRouter can report the upstream failure inside an HTTP 200.
-        # Use a summary so the failure log does not include upstream metadata.
-        body_error = payload.get("error")
-        detail = f"Embeddings response contains no data: {_describe_payload(payload)}"
-        if isinstance(body_error, dict) and body_error:
-            code = body_error.get("code")
-            error = classify_in_band_provider_error(
-                body_error,
-                detail=detail,
-                lenient_unknown=isinstance(code, int)
-                and code in ProviderEmbeddingClient.EXTRA_RETRYABLE_STATUS_CODES,
-            )
-            if isinstance(code, int) and 400 <= code <= 599:
-                error.status_code = code
-            raise error
-        raise ProviderError(detail, retryable=not body_error)
+    data = _embedding_rows(payload, "data")
 
     if expected_count <= 0:
         raise ProviderError("Expected embedding count must be positive", retryable=False)

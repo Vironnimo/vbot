@@ -158,11 +158,26 @@ async def test_explicitly_rejected_encoding_uses_the_validated_default_across_cl
     ]
 
 
-@pytest.mark.parametrize("status", [400, 200])
+@pytest.mark.parametrize("status", [400, 422, 200])
+@pytest.mark.parametrize(
+    ("provider", "initial", "fallback", "rejection"),
+    [
+        ("openrouter", "base64", "float", {"message": "Unsupported encoding format: base64"}),
+        ("proxy", "float", "base64", {"message": 'encoding_format requires "base64"'}),
+        (
+            "proxy",
+            "float",
+            "base64",
+            {"param": "encoding_format", "message": "Value must be 'base64'."},
+        ),
+    ],
+)
 @respx.mock
 @pytest.mark.asyncio
-async def test_rejected_base64_value_falls_back_to_float_for_the_same_route(status: int) -> None:
-    refusal = {"error": {"code": 400, "message": "Unsupported encoding format: base64"}}
+async def test_rejected_value_learns_the_supported_encoding_for_the_same_route(
+    status: int, provider: str, initial: str, fallback: str, rejection: dict[str, str]
+) -> None:
+    refusal = {"error": {"code": 400, **rejection}}
     preference = EmbeddingEncodingPreference()
     route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(
         side_effect=[
@@ -173,14 +188,18 @@ async def test_rejected_base64_value_falls_back_to_float_for_the_same_route(stat
         ]
     )
     for _ in range(2):
-        response = await _client().embed(["x"], options={}, encoding_preference=preference)
+        response = await _client(provider_id=provider).embed(
+            ["x"], options={}, encoding_preference=preference
+        )
         assert response.vectors == ([0.1],)
-    await _client(model_id="next/model").embed(["x"], options={}, encoding_preference=preference)
+    await _client(provider_id=provider, model_id="next/model").embed(
+        ["x"], options={}, encoding_preference=preference
+    )
     assert [json.loads(call.request.content)["encoding_format"] for call in route.calls] == [
-        "base64",
-        "float",
-        "float",
-        "base64",
+        initial,
+        fallback,
+        fallback,
+        initial,
     ]
 
 
@@ -593,21 +612,43 @@ async def test_embedding_error_in_a_200_preserves_the_status_and_message(
     assert route.call_count == 1
 
 
-@pytest.mark.parametrize("code", [429, 503, 529])
+@pytest.mark.parametrize("google", [True, False])
+@pytest.mark.parametrize("count", [1, 2])
+@respx.mock
+@pytest.mark.asyncio
+async def test_batch_error_overrides_partial_or_complete_vectors(google: bool, count: int) -> None:
+    payload = _google_vectors(count) if google else _vectors_for(["x"] * count)
+    payload["error"] = {"code": 400, "message": "Rejected.", "metadata": {"raw": "private"}}
+    route = respx.post(GOOGLE_BATCH_URL if google else OPENROUTER_EMBEDDINGS_URL).respond(
+        200, json=payload
+    )
+    client = _google_client() if google else _client()
+    with pytest.raises(ProviderError) as failure:
+        await client.embed(["x", "y"], options={})
+    assert failure.value.status_code == 400
+    assert not failure.value.retryable
+    assert "private" not in str(failure.value)
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("code", "google"), [(429, False), (503, False), (529, False), (503, True)]
+)
 @pytest.mark.parametrize("in_band", [False, True])
 @respx.mock
 @pytest.mark.asyncio
-async def test_overloaded_provider_is_retried(code: int, in_band: bool) -> None:
-    route = respx.post(OPENROUTER_EMBEDDINGS_URL).mock(
+async def test_overloaded_provider_is_retried(code: int, in_band: bool, google: bool) -> None:
+    route = respx.post(GOOGLE_BATCH_URL if google else OPENROUTER_EMBEDDINGS_URL).mock(
         side_effect=[
             httpx.Response(200 if in_band else code, json={"error": {"code": code}}),
-            httpx.Response(200, json=_vectors_for(["alpha"])),
+            httpx.Response(200, json=_google_vectors(1) if google else _vectors_for(["alpha"])),
         ]
     )
 
-    response = await _client().embed(["alpha"], options={})
+    client = _google_client() if google else _client()
+    response = await client.embed(["alpha"], options={})
 
-    assert response.vectors == ([0.1],)
+    assert response.vectors == (([0.0, 1.0],) if google else ([0.1],))
     assert route.call_count == 2
     assert route.calls[0].request.content == route.calls[1].request.content
 
