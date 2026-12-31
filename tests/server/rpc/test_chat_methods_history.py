@@ -1163,6 +1163,29 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
         ),
     )
     steps.insert(6, ChatMessage.assistant(model="test/model", content=" [SILENT] "))
+    # Put the page boundary between two visible outputs of one Model step.
+    steps.insert(
+        7,
+        ChatMessage.assistant(
+            model="test/model",
+            content="Answer",
+            phase="final_answer",
+            reasoning_meta={
+                "response_output": [
+                    {"type": "reasoning", "encrypted_content": "private"},
+                    {
+                        "type": "message",
+                        "phase": "commentary",
+                        "content": [
+                            {"type": "output_text", "text": "<think>private</think>Checking."},
+                            {"type": "reasoning_text", "text": "private"},
+                        ],
+                    },
+                    {"type": "message", "phase": "final_answer", "content": "Answer"},
+                ]
+            },
+        ),
+    )
     seed_history(
         history.session(),
         [ChatMessage.user("Question"), *steps, _summary("run-one", "summary")],
@@ -1198,7 +1221,7 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     gap, *window = run["items"]
     assert run["toolCallCount"] == 4
     children = full_run["items"]
-    start = 10
+    start = 12
     assert [child["type"] for child in children[start:]] == [
         "tool_call",
         "reasoning",
@@ -1249,11 +1272,16 @@ async def test_timeline_bounds_run_delivery_and_pages_the_same_durable_children(
     assert pages == [{**child, "position": index} for index, child in enumerate(children[:start])]
     assert pages[3]["message"]["editable"] is True
     assert pages[7]["messages"][0]["content"] == "Found it"
+    assert [(row["content"], row["finalAnswer"]) for row in pages[8:10]] == [
+        ("Checking.", False),
+        ("Answer", True),
+    ]
+    assert "private" not in json.dumps(pages)
     assert [
         child["messages"][0]["history_sequence"]
         for child in pages
-        if child["type"] == "assistant_output"
-    ] == [1, 4, 8]
+        if child["type"] == "assistant_output" and child.get("messages")
+    ] == [1, 4, 8, 9]
     # A fresh stream of a settled Run must retain the same Tool result data.
     settled = Run(run_id="run-one", agent_id="coder", session_id="session-one")
     settled.mark_completed(None)

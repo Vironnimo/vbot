@@ -29,7 +29,6 @@ from core.chat._skill_activation import activate_input_skills
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.content_blocks import ContentBlock, masked_content
 from core.chat.errors import ChatError
-from core.chat.events import _visible_message_payload
 from core.chat.messages import (
     PARENT_AGENT_STEERING_SYSTEM_REMINDER,
     SUBAGENT_REPLY_TO_USER_SYSTEM_REMINDER,
@@ -302,7 +301,7 @@ async def persist_steering_input(
         context.run.emit(
             USER_MESSAGE_EVENT,
             {
-                "message": _visible_message_payload(message),
+                "message": message.display_fields(),
                 "queue_item_id": item.item_id,
             },
             allow_after_cancel=True,

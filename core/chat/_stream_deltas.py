@@ -104,6 +104,8 @@ def _merge_adjacent_visible_deltas(
         return None
 
     if existing.event_type == ASSISTANT_OUTPUT_DELTA_EVENT:
+        if incoming.payload.get("starts_message"):
+            return None
         return _merge_text_visible_delta(existing, incoming, "content_delta")
     if existing.event_type == REASONING_DELTA_EVENT:
         if existing.payload.get("summary_index") != incoming.payload.get("summary_index"):
@@ -145,6 +147,7 @@ def _merge_text_visible_delta(
     return StreamingVisibleDelta(
         event_type=existing.event_type,
         payload={
+            **existing.payload,
             payload_key: f"{existing.payload.get(payload_key, '')}"
             f"{incoming.payload.get(payload_key, '')}",
         },

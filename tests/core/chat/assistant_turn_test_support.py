@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from core.chat.events import _visible_message_payload
 from core.chat.messages import ChatMessage, JsonObject
 from core.chat.wire_shaping import (
     _assistant_continuation_dict,
@@ -65,4 +64,4 @@ def request_history(
 def event_payload(turn: ChatMessage) -> JsonObject:
     """The message a Run event shows for this turn, without opaque Reasoning state."""
 
-    return _visible_message_payload(turn)
+    return turn.display_fields()

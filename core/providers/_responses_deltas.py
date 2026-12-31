@@ -152,6 +152,7 @@ class ResponsesStreamState:
     calls_by_id: dict[str, _StreamCall] = field(default_factory=dict)
     incomplete_calls: set[_StreamCall] = field(default_factory=set)
     emitted_output_text: StringIO = field(default_factory=StringIO)
+    last_text_item: int | None = None
     output_sections: dict[tuple[int | None, int], StringIO] = field(default_factory=dict)
     open_output_section: tuple[int | None, int] | None = None
     unindexed_text_position: int = 0
@@ -267,6 +268,15 @@ def _output_text_delta(
     parts.write(text)
     state.emitted_output_text.write(text)
     delta: dict[str, Any] = {"type": "content_delta", "text": text}
+    index = key[0] if key[0] is not None else state.unindexed_text_position
+    previous = state.last_text_item
+    if (
+        previous is not None
+        and index != previous
+        and state.output_items_by_index.get(previous, {}).get("phase") == "commentary"
+    ):
+        delta["starts_message"] = True
+    state.last_text_item = index
     if snapshot:
         delta["streamed"] = False
     return [delta]

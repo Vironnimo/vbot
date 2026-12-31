@@ -10,6 +10,7 @@ from core.runs._timeline_rows import JsonObject, TimelineRows
 _MESSAGE_KEYS_SHOWN_ELSEWHERE = frozenset(
     {
         "content",
+        "commentary",
         "tool_calls",
         "reasoning",
         "reasoning_summary",
@@ -34,32 +35,47 @@ class TextRows:
         different messages and must survive either kind of finalization.
         """
         items = self._rows.run["items"]
-        if not self.streaming:
-            for kind, content in zip(
-                _TEXT_KINDS, (message.get("reasoning"), message.get("content")), strict=True
-            ):
-                self.add(kind, content, event, streaming=False)
-            return
-        phase = [item for item in items if item["type"] in _TEXT_KINDS and item.get("streaming")]
-        position = items.index(phase[0]) if phase else len(items)
-        phase_ids = {item["id"] for item in phase}
-        self._rows.run["items"] = [item for item in items if item["id"] not in phase_ids]
-        canonical = []
-        for kind, content in (
-            ("reasoning", message.get("reasoning")),
-            ("assistant_output", message.get("content")),
+        drafts: list[JsonObject] = []
+        if self.streaming:
+            drafts = [
+                item for item in items if item["type"] in _TEXT_KINDS and item.get("streaming")
+            ]
+            self.streaming = False
+        # Match by occurrence, never by text. The answer can repeat a comment.
+        outputs = (item for item in drafts if item["type"] == "assistant_output")
+        settled = []
+        for kind, content, comment in (
+            ("reasoning", message.get("reasoning"), False),
+            *(("assistant_output", text, True) for text in message.get("commentary", ())),
+            ("assistant_output", message.get("content"), False),
         ):
             if not isinstance(content, str) or not content:
                 continue
-            child = next((item for item in phase if item["type"] == kind), None)
-            if child is not None:
-                self._rows.run["items"].append(child)
-            self.add(kind, content, event, streaming=False)
-            canonical.append(self._rows.run["items"].pop())
-        self._rows.run["items"][position:position] = canonical
-        self.streaming = False
-        retained_ids = {item["id"] for item in canonical}
-        dropped = phase_ids - retained_ids
+            draft = (
+                next(outputs, None)
+                if kind == "assistant_output"
+                else next((item for item in drafts if item["type"] == kind), None)
+            )
+            child = draft or self._new_row(kind, event)
+            self._rows.dirty.add(child["id"])
+            self._rows.text_parts.pop(child["id"], None)
+            child.update(
+                content=content, streaming=False, interrupted=bool(message.get("interrupted"))
+            )
+            if comment:
+                # Only the answer owns the Message identity, Usage and file spans.
+                child["finalAnswer"] = False
+            else:
+                self._attach_message(child, message)
+            settled.append(child)
+        if not drafts:
+            items.extend(settled)
+            return
+        position = items.index(drafts[0])
+        draft_ids = {item["id"] for item in drafts}
+        items[:] = [item for item in items if item["id"] not in draft_ids]
+        items[position:position] = settled
+        dropped = draft_ids.difference(item["id"] for item in settled)
         if dropped:
             # A normalized-away draft has no History row. Its slot must be free
             # before the next step so a live paging cursor still works after settlement.
@@ -68,14 +84,51 @@ class TextRows:
             self._rows.text_parts.pop(child_id, None)
             self._rows.dirty.discard(child_id)
 
+    def _new_row(self, kind: str, event: JsonObject) -> JsonObject:
+        return {
+            "id": self._rows.new_id(kind),
+            "type": kind,
+            "content": "",
+            "durationMs": None,
+            "durationEstimateMs": None,
+            "timestamp": event.get("timestamp"),
+            "interrupted": False,
+        }
+
+    @staticmethod
+    def _attach_message(child: JsonObject, message: JsonObject) -> None:
+        child["messageId"] = message.get("id")
+        if child["type"] == "reasoning":
+            child["reasoningSummary"] = copy.deepcopy(message.get("reasoning_summary"))
+            child["timing"] = copy.deepcopy(message.get("reasoning_timing"))
+            child["durationMs"] = (child["timing"] or {}).get("duration_ms")
+            child["durationEstimateMs"] = None
+            return
+        # Only a settled Message can identify a finished answer to the user.
+        child["finalAnswer"] = (
+            not message.get("tool_calls")
+            and not child["interrupted"]
+            and message.get("phase") != "commentary"
+        )
+        metadata = {
+            key: copy.deepcopy(value)
+            for key, value in message.items()
+            if key not in _MESSAGE_KEYS_SHOWN_ELSEWHERE
+        }
+        # The public projector needs the original line offsets only
+        # when this Message holds live or deferred file references.
+        if message.get("output_files") or message.get("widget_reference"):
+            metadata["content"] = child["content"]
+        child["messages"] = [metadata]
+
     def add(self, kind: str, content: Any, event: JsonObject, *, streaming: bool) -> None:
         if not isinstance(content, str) or not content:
             return
-        message = (event.get("payload") or {}).get("message") or {}
-        message_id = message.get("id")
+        payload = event.get("payload") or {}
         items = self._rows.run["items"]
-        child = self.active.get(event["type"]) if streaming else None
-        if child is None and self.streaming:
+        starts_message = payload.get("starts_message") is True
+        child = self.active.get(event["type"]) if streaming and not starts_message else None
+        if child is None and self.streaming and not starts_message:
             for item in reversed(items):
                 if item["type"] == kind:
                     if item.get("streaming"):
@@ -86,21 +139,10 @@ class TextRows:
                 ):
                     break
         if child is None:
-            child = {
-                "id": self._rows.new_id(kind),
-                "type": kind,
-                "content": "",
-                "durationMs": None,
-                "durationEstimateMs": None,
-                "timestamp": event.get("timestamp"),
-                "streaming": streaming,
-                "interrupted": False,
-            }
+            child = self._new_row(kind, event)
             position = len(items)
             if streaming and kind == "reasoning":
-                # A late Reasoning delta belongs before this step's answer,
-                # just as in canonical History. Keep one row per text kind
-                # even when the Provider alternates their deltas.
+                # Late Reasoning belongs before all this step's output rows.
                 for row_index in range(len(items) - 1, -1, -1):
                     item = items[row_index]
                     if item["type"] == "tool_call":
@@ -110,48 +152,15 @@ class TextRows:
                     position = row_index
             items.insert(position, child)
         self._rows.dirty.add(child["id"])
+        child["streaming"] = streaming
         if streaming:
-            if message:
-                self.active.pop(event["type"], None)
-            else:
-                self.active[event["type"]] = child
+            self.active[event["type"]] = child
             self._rows.text_parts.setdefault(child["id"], []).append(content)
+            if kind == "reasoning":
+                self.update_reasoning_delta(child, payload, event.get("timestamp"))
         else:
             self._rows.text_parts.pop(child["id"], None)
             child["content"] = content
-        child["streaming"] = streaming
-        child["interrupted"] = bool(message.get("interrupted"))
-        if message:
-            child["messageId"] = message_id
-            if kind == "assistant_output":
-                # A streamed prefix can still be followed by Tool calls. The
-                # settled message is the first shared live/History boundary
-                # which can identify a finished answer to the user.
-                child["finalAnswer"] = (
-                    not message.get("tool_calls")
-                    and not child["interrupted"]
-                    and message.get("phase") != "commentary"
-                )
-                metadata = {
-                    key: copy.deepcopy(value)
-                    for key, value in message.items()
-                    if key not in _MESSAGE_KEYS_SHOWN_ELSEWHERE
-                }
-                # The public projector needs the original line offsets only
-                # when this Message holds live or deferred file references.
-                if message.get("output_files") or message.get("widget_reference"):
-                    metadata["content"] = content
-                child["messages"] = [metadata]
-        if kind == "reasoning":
-            if not streaming:
-                child["reasoningSummary"] = copy.deepcopy(message.get("reasoning_summary"))
-                child["timing"] = copy.deepcopy(message.get("reasoning_timing"))
-                child["durationMs"] = (child["timing"] or {}).get("duration_ms")
-                child["durationEstimateMs"] = None
-            else:
-                self.update_reasoning_delta(
-                    child, event.get("payload") or {}, event.get("timestamp")
-                )
 
     @staticmethod
     def update_reasoning_delta(

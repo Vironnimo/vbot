@@ -120,7 +120,7 @@ def _queued_response(item: QueuedRunItem, session_id: str) -> JsonObject:
 
 
 def _history_record(message: ChatMessage) -> JsonObject:
-    record = message.to_dict()
+    record = message.display_fields()
     if message.role == "assistant" and isinstance(message.content, str):
         files = history_file_references(message.content, message.output_files or [])
         if files and files is not message.output_files:

@@ -268,7 +268,7 @@ def _completed_event_deltas(
         and (content_backfill := _text_backfill_delta(content, emitted))
     ):
         state.emitted_output_text.write(content_backfill)
-        deltas.append({"type": "content_delta", "text": content_backfill, "streamed": False})
+        deltas.extend(_missing_output_deltas(output_items, content, content_backfill))
     reasoning_meta = _extract_reasoning_meta(response, output_items)
     if reasoning_meta is not None:
         _record_reasoning_meta(reasoning_meta, state)
@@ -296,6 +296,35 @@ def _completed_event_deltas(
     if answer is not None:
         finish["final_answer"] = answer
     deltas.append(finish)
+    return deltas
+
+
+def _missing_output_deltas(
+    items: list[Mapping[str, Any]], content: str, suffix: str
+) -> list[dict[str, Any]]:
+    """A terminal snapshot can supply the end of a comment and the answer together."""
+    deltas: list[dict[str, Any]] = []
+    start = len(content) - len(suffix)
+    boundaries = []
+    if any(item.get("phase") == "commentary" for item in items):
+        offset = 0
+        for item in items:
+            offset += sum(map(len, _extract_output_text_parts([item])))
+            if item.get("phase") == "commentary" and start <= offset < len(content):
+                boundaries.append(offset)
+    starts_message = False
+    for end in [*boundaries, len(content)]:
+        if end > start:
+            delta: dict[str, Any] = {
+                "type": "content_delta",
+                "text": content[start:end],
+                "streamed": False,
+            }
+            if starts_message:
+                delta["starts_message"] = True
+            deltas.append(delta)
+        starts_message = end > 0
+        start = end
     return deltas
 
 
