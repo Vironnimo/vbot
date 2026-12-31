@@ -263,10 +263,16 @@ class SetupScreen(ModalScreen[bool]):
             for status in self.query("#setup-status").results(Static):
                 status.update(terminal_text(f"{spinner} {self._working}"))
 
-    async def _guard(self, action: Callable[[], Awaitable[None]], *, working: str = "") -> None:
+    async def _guard(
+        self,
+        action: Callable[[], Awaitable[None]],
+        *,
+        working: str = "",
+        source_step: str | None = None,
+    ) -> None:
         """Run one operation at a time; ``working`` is shown and locks the form meanwhile."""
         async with self._operation_lock:
-            if self._finished:
+            if self._finished or (source_step is not None and source_step != self.step):
                 return
             body = self.query_one("#setup-body", VerticalScroll)
             focused = self.focused
@@ -1047,15 +1053,22 @@ class SetupScreen(ModalScreen[bool]):
                 pass
             return
         if self.step in ("components", "services"):
-            self.run_worker(self._guard(lambda: self._move(-1)), group="setup-action")
+            self.back_pressed()
+
+    def _navigate(self, action: Callable[[], Awaitable[None]]) -> None:
+        # The same buttons serve several steps. A second click cannot save a
+        # different step, even if both events arrive before the worker runs.
+        if self._operation_lock.locked():
+            return
+        self.run_worker(self._guard(action, source_step=self.step), group="setup-action")
 
     @on(Button.Pressed, "#setup-next")
     def next_pressed(self) -> None:
-        self.run_worker(self._guard(lambda: self._move(1)), group="setup-action")
+        self._navigate(lambda: self._move(1))
 
     @on(Button.Pressed, "#setup-back")
     def back_pressed(self) -> None:
-        self.run_worker(self._guard(lambda: self._move(-1)), group="setup-action")
+        self._navigate(lambda: self._move(-1))
 
     async def _move(self, direction: int) -> None:
         if not self._state_loaded:
@@ -1082,7 +1095,7 @@ class SetupScreen(ModalScreen[bool]):
 
     @on(Button.Pressed, "#setup-finish")
     def action_finish(self) -> None:
-        self.run_worker(self._guard(self._finish), group="setup-action")
+        self._navigate(self._finish)
 
     async def _finish(self) -> None:
         try:
@@ -1098,7 +1111,7 @@ class SetupScreen(ModalScreen[bool]):
 
     @on(Button.Pressed, "#setup-retry")
     def retry_pressed(self) -> None:
-        self.run_worker(self._guard(self._retry_action or self._initialize), group="setup-action")
+        self._navigate(self._retry_action or self._initialize)
 
     @on(Button.Pressed, "#setup-close")
     def close_pressed(self) -> None:
