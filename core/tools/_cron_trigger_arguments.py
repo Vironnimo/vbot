@@ -192,9 +192,9 @@ def _read_webhook(arguments: dict[str, Any], problems: _Problems) -> None:
                 continue
             # Dropped, the job would run for every event the call meant to filter out.
             problems.add(
-                f'"{key}" is not available: every request that proves the job\'s secret starts '
-                "a run, and the run sees the request's headers, such as X-GitHub-Event. To act "
-                "on some events only, name them in prompt."
+                f'"{key}" is not available. Webhook jobs do not filter by event type. '
+                "Each run gets selected request headers, such as X-GitHub-Event. "
+                "To act on some events only, name them in prompt."
             )
         elif word in _WEBHOOK_SECRET_KEYS:
             item = arguments.pop(key)

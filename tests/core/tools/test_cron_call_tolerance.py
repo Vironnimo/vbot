@@ -1026,6 +1026,7 @@ def test_a_webhook_route_of_another_harness_keeps_vbots_secret_and_no_event_filt
     assert "s3cret" not in text
     assert 'note: "secret" had no effect' in text
     assert '"events" is not available' in message
+    assert "selected request headers" in message
     assert message.endswith(
         f'Send: {{"action":"create","prompt":"{JOB_PROMPT}","schedule":"webhook"}}'
     )
