@@ -448,6 +448,20 @@ async def test_generate_decodes_every_image_with_its_media_type(
     assert result.usage == usage
 
 
+@respx.mock
+@pytest.mark.asyncio
+async def test_svg_batch_preserves_only_complete_variants() -> None:
+    valid = b'<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'
+    body = _unified_image_response(valid[:-6], valid, b"<svg><rect></svg>")
+    route = respx.post(_url("openrouter")).respond(200, json=body)
+
+    result = await _client("openrouter").generate("a cat", options={"output_format": "svg"})
+
+    assert [(image.index, image.data) for image in result.images] == [(1, valid)]
+    assert [failure.index for failure in result.failures] == [0, 2]
+    assert route.call_count == 1
+
+
 @pytest.mark.parametrize(
     ("wire", "response", "message"),
     [

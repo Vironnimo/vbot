@@ -75,7 +75,7 @@ Both Codex image decoding and Usage collection use the shared Responses SSE fram
 
 Keep usable Gemini images even when a known finish reason reports a limit, refusal or error. Pass that reason through `carrier_issue` separately from any failed image entries. Never interpolate an unrecognized finish string into the Tool result.
 
-For Google and OpenCode Zen image replies, measured Gemini `usageMetadata` takes precedence over parallel `usage` fields. An explicit native zero wins, but an inferred cache miss never replaces a reported gateway cache count. These are measurements of one request, not additive. Omit cache or Reasoning subsets that exceed the resulting input or output total. If cache reads and writes fit individually but together exceed input, keep only the native measurements. Keep independent gateway charges, with top-level OpenCode billing taking precedence. The observer applies the same rules before result validation, including on refusals.
+For inline image replies, measured Gemini `usageMetadata` takes precedence over parallel `usage` fields. An explicit native zero wins, but an inferred cache miss never replaces a reported gateway cache count. These are measurements of one request, not additive. Omit cache or Reasoning subsets that exceed the resulting input or output total. If cache reads and writes fit individually but together exceed input, keep only the native measurements. Keep independent gateway charges, with top-level OpenCode billing taking precedence. The observer applies the same rules to all inline image replies before result validation, including on refusals.
 
 ## Generated Files
 
@@ -85,7 +85,7 @@ Artifact ids start with `img_`, `aud_`, `vid_` or `mus_` plus 12 lowercase base3
 
 For every image wire, identify raster bytes by Attachment signatures. The resulting MIME type and canonical extension take precedence over declarations and requested formats. Keep the bytes unchanged. An unrecognized entry is an indexed failure.
 
-SVG is a separate vector case. Require an SVG root element and a declared `image/svg+xml` type, or an SVG root and `output_format=svg` when the type is omitted. The entry format precedes the final request format, including `extra_options`. Save as `.svg`.
+SVG is a separate vector case. Require well-formed XML through the end of the document with an SVG root element and either a declared `image/svg+xml` type or `output_format=svg` when the type is omitted. The entry format precedes the final request format, including `extra_options`. Save as `.svg`.
 
 The image Tool owns root selection: Identity Agents always use `<Workspace>/image-gen/`, also in a Session working in a Project; Project Agents use `<Project cwd>/image-gen/`. Chat file presentation uses the ordinary signed `/api/files/` path when an Assistant references the returned absolute path, so image generation needs no image-specific HTTP endpoint or central copy.
 
