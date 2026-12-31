@@ -65,7 +65,8 @@ def open_terminal_delete(connection: sqlite3.Connection, terminal_id: str) -> No
     )
 
 
-def _drain_open_terminals(connection: sqlite3.Connection) -> tuple[ClosedTerminalRecord, ...]:
+def _closed_terminals(connection: sqlite3.Connection) -> tuple[ClosedTerminalRecord, ...]:
+    """Keep each checkpoint until the Note carrying its receipt commits."""
     rows = connection.execute(
         "SELECT t.terminal_id, t.call_name, t.program, t.computer_id, t.started_at, "
         "s.project_id, s.agent_id, s.session_id, s.generation_id "
@@ -73,7 +74,6 @@ def _drain_open_terminals(connection: sqlite3.Connection) -> tuple[ClosedTermina
         "JOIN sessions AS s ON s.session_key = t.session_key "
         "WHERE s.state = 'live' ORDER BY t.started_at, t.terminal_id"
     ).fetchall()
-    connection.execute("DELETE FROM session_open_terminals")
     return tuple(
         ClosedTerminalRecord(
             terminal_id=str(row["terminal_id"]),
@@ -96,7 +96,7 @@ def _within_window(reference_iso: str, now: datetime, max_age_seconds: float) ->
     except ValueError:
         return False
     age = (now - reference).total_seconds()
-    return age <= max_age_seconds
+    return 0 <= age <= max_age_seconds
 
 
 def _run_finished_answering(connection: sqlite3.Connection, run_key: int) -> bool:
@@ -330,14 +330,14 @@ def claim_auto_resume_candidates(
     max_age_seconds: float,
     now_iso: str | None = None,
 ) -> AutoResumeRecoverySnapshot:
-    """Evaluate unchecked host-stopped Runs and drain closed-terminal records in one transaction.
+    """Evaluate unchecked host-stopped Runs and read closed-terminal records in one transaction.
 
     Every unchecked Run stopped by ``shutdown``, ``update`` or ``process_restart``
     is marked ``auto_resume_checked = 1`` so a later restart cannot revive it.
     """
     now_text = now_iso or utc_now_timestamp()
     now = parse_timestamp(now_text).astimezone(UTC)
-    closed_terminals = _drain_open_terminals(connection)
+    closed_terminals = _closed_terminals(connection)
 
     rows = connection.execute(
         "SELECT r.run_key, r.session_key, r.run_id, r.run_kind, r.work_id, "

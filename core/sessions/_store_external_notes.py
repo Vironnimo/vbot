@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Sequence
+from dataclasses import replace
 
 from core.chat.errors import ChatSessionError
 from core.sessions import _store_mutations, _store_values
@@ -37,6 +38,7 @@ def append_notes_once(
     *,
     generation_id: str,
     content_hash: str | None = None,
+    completion_receipts: tuple[str, ...] = (),
 ) -> None:
     """Commit a whole external Note batch with its receipt, or do nothing on replay."""
     from core.chat.messages import ChatMessage
@@ -61,9 +63,10 @@ def append_notes_once(
         if existing["content_hash"] != digest:
             raise ChatSessionError("External Note delivery conflicts with its prior content")
         return
-    _store_mutations.append_messages(
-        connection, address, [ChatMessage.note(note) for note in notes]
-    )
+    messages = [ChatMessage.note(note) for note in notes]
+    if completion_receipts:
+        messages[-1] = replace(messages[-1], completion_receipts=completion_receipts)
+    _store_mutations.append_messages(connection, address, messages)
     connection.execute(
         "INSERT INTO session_external_note_receipts (session_key, delivery_id, content_hash) "
         "VALUES (?, ?, ?)",

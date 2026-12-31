@@ -17,8 +17,8 @@ from core.automation._cron_jobs import (
     CronStorageError,
 )
 from core.chat import ChatLoop, ReplySurface, reply_surface_from_note
-from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX
-from core.database import DatabaseError
+from core.chat.messages import REPLY_SURFACE_NOTE_PREFIX, ChatMessage
+from core.database import DatabaseError, DatabaseUnavailableError
 from core.projects import AgentOverrides
 from core.runs import (
     ActiveRunError,
@@ -72,6 +72,10 @@ CLOSED_TERMINALS_HEADER = (
     "These interactive terminals attached to this Session were closed by the vBot restart "
     "and are no longer running:"
 )
+
+
+def _terminal_receipts(terminals: tuple[ClosedTerminalRecord, ...]) -> tuple[str, ...]:
+    return tuple(f"terminal:{terminal.terminal_id}" for terminal in terminals)
 
 
 def format_closed_terminals_section(terminals: tuple[ClosedTerminalRecord, ...]) -> str:
@@ -309,21 +313,22 @@ class AutoResumeCoordinator:
         self._run_relay = relay
 
     def prepare(self, *, enabled: bool) -> AutoResumePlan:
-        """Claim unchecked host-stopped Runs and closed Terminals synchronously at bootstrap."""
+        """Claim unchecked host-stopped Runs and read pending terminal notices at bootstrap."""
         if self._prepared:
             return self._plan
-        self._prepared = True
         try:
             snapshot = self._sessions.claim_auto_resume_candidates(
                 enabled=enabled, max_age_seconds=self._max_age_seconds
             )
-        except Exception:
-            _LOGGER.warning(
-                "Auto-Resume candidate scan failed; continuing without resume", exc_info=True
+        except DatabaseUnavailableError:
+            # This claim is transactional. Retry a transient failure once.
+            # A failed scan cannot authorize pausing every active goal.
+            _LOGGER.debug("Auto-Resume candidate scan failed, retrying", exc_info=True)
+            snapshot = self._sessions.claim_auto_resume_candidates(
+                enabled=enabled, max_age_seconds=self._max_age_seconds
             )
-            self._plan = AutoResumePlan.empty()
-            return self._plan
         self._plan = build_plan(snapshot)
+        self._prepared = True
         self._unassigned_terminal_notices.update(self._plan.closed_terminals_by_session)
         self._hold_cron_jobs()
         if self._plan.resuming_addresses:
@@ -439,7 +444,7 @@ class AutoResumeCoordinator:
                     address = goal.address
                     if address in excluded or any(
                         child.address in admitted
-                        and child.parent_generation_id == goal.generation_id
+                        and child.parent_generation_id in (None, goal.generation_id)
                         for child in plan.resuming_children_by_parent.get(address, ())
                     ):
                         continue
@@ -504,17 +509,22 @@ class AutoResumeCoordinator:
         generation_id = terminals[0].generation_id
         delivery_id = f"restart-terminals:{self._startup_id}"
 
-        try:
+        def deliver(target: SessionAddress) -> None:
             self._sessions.append_notes_once(
-                address, delivery_id, [body], generation_id=generation_id
+                target,
+                delivery_id,
+                [body],
+                generation_id=generation_id,
+                completion_receipts=_terminal_receipts(terminals),
             )
+
+        try:
+            deliver(address)
         except SessionNotFoundError:
             # Only the notice follows a moved Session, never the Run.
             moved = self._sessions.generation_address(generation_id)
             if moved is not None and moved != address:
-                self._sessions.append_notes_once(
-                    moved, delivery_id, [body], generation_id=generation_id
-                )
+                deliver(moved)
 
     async def _resume_candidate(
         self, candidate: AutoResumeCandidate, plan: AutoResumePlan, admitted: set[SessionAddress]
@@ -653,6 +663,11 @@ class AutoResumeCoordinator:
                 contributes_to_agent_activity=False if job else candidate.contributes_to_activity,
                 expected_session_generation_id=candidate.generation_id,
                 auto_resume_of=candidate.run_id,
+                context_note=replace(
+                    ChatMessage.note(""), completion_receipts=_terminal_receipts(terminals)
+                )
+                if terminals
+                else None,
                 input_persisted_hook=persisted.set if terminals else None,
                 continuation_source=source,
                 schedule_id=source.schedule_id,

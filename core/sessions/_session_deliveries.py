@@ -266,10 +266,15 @@ class _SessionDeliveries:
         notes: Sequence[str],
         *,
         generation_id: str,
+        completion_receipts: tuple[str, ...] = (),
     ) -> None:
         """Persist a complete external Note delivery once for its original generation."""
         self._store.execution.append_notes_once(
-            address, delivery_id, notes, generation_id=generation_id
+            address,
+            delivery_id,
+            notes,
+            generation_id=generation_id,
+            completion_receipts=completion_receipts,
         )
 
     def temporary_binding(self, address: SessionAddress) -> TemporarySessionBinding | None:

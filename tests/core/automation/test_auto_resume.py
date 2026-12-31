@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import DEFAULT, AsyncMock, Mock
 
 import pytest
 
@@ -307,7 +307,17 @@ def test_claim_enforces_age_crash_loop_approval_kind_and_answered_guards(tmp_pat
             )
         )
         sessions.recover_interrupted_runs()
-        snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)
+        # A clock rollback must not make a future stop eligible.
+        now = datetime.now(UTC)
+        _admit_and_finish(
+            sessions,
+            SessionAddress(None, "main", "ses_future_shutdown"),
+            run_id="run_future_shutdown",
+            completed_at=format_canonical_timestamp(now + timedelta(seconds=1)),
+        )
+        snapshot = sessions.claim_auto_resume_candidates(
+            enabled=True, max_age_seconds=1800, now_iso=format_canonical_timestamp(now)
+        )
         assert [c.run_id for c in snapshot.candidates] == ["run_progressed"]
         assert [c.address for c in snapshot.skipped_subagents] == [child]
         assert [item.run_id for item in sessions.pending_subagent_answers()] == ["old_child"]
@@ -452,16 +462,22 @@ async def test_terminal_notice_follows_its_generation_when_resume_input_is_not_s
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop_at", ["prepared", "activating", "admitting"])
+@pytest.mark.parametrize("stop_at", ["prepared", "activating", "admitting", "failed-close"])
 async def test_shutdown_preserves_only_unassigned_terminal_notices(
-    tmp_path: Path, stop_at: str
+    tmp_path: Path, stop_at: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     address = SessionAddress(None, "main", "stopped")
     async with _terminal_recovery(tmp_path, address) as (sessions, manager, chat, coordinator):
         started: asyncio.Future[Run] = asyncio.get_running_loop().create_future()
         manager.add_run_started_callback(started.set_result)
         coordinator.prepare(enabled=True)
-        if stop_at == "prepared":
+        if stop_at == "failed-close":
+            monkeypatch.setattr(
+                sessions, "append_notes_once", Mock(side_effect=DatabaseUnavailableError("offline"))
+            )
+            await coordinator.aclose()
+            assert not _terminal_notes(sessions, address)
+        elif stop_at == "prepared":
             coordinator.stop()
         else:
             coordinator.activate()
@@ -473,10 +489,23 @@ async def test_shutdown_preserves_only_unassigned_terminal_notices(
             await started.result().wait()
             assert "term_stopped" in chat.calls[0]["content"]
             assert not _terminal_notes(sessions, address)
-        else:
+            # Simulate Chat persisting the internal input with its acknowledgements.
+            note = chat.calls[0]["context_note"]
+            sessions.get(address).append(replace(note, content=chat.calls[0]["content"]))
+        elif stop_at != "failed-close":
             assert not chat.calls
             [note] = _terminal_notes(sessions, address)
             assert "term_stopped" in note
+
+    async with _terminal_recovery(tmp_path) as (sessions, _, _, coordinator):
+        plan = coordinator.prepare(enabled=False)
+        assert (address in plan.closed_terminals_by_session) is (stop_at == "failed-close")
+        coordinator.stop()
+        [written] = _terminal_notes(sessions, address)
+        assert "term_stopped" in written
+        assert not sessions.claim_auto_resume_candidates(
+            enabled=False, max_age_seconds=1800
+        ).closed_terminals
 
 
 @pytest.mark.asyncio
@@ -639,7 +668,18 @@ async def test_coordinator_resumes_subagent_and_parent_with_context_and_closed_t
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "scenario", ["normal", "deferred", "replaced", "moved", "user", "parent", "superseded"]
+    "scenario",
+    [
+        "normal",
+        "deferred",
+        "retry",
+        "replaced",
+        "moved",
+        "user",
+        "parent",
+        "legacy-parent",
+        "superseded",
+    ],
 )
 async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_when_skipped(
     tmp_path: Path,
@@ -698,7 +738,7 @@ async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_
         )
 
         child = SessionAddress(None, "helper", "ses_child")
-        if scenario in {"user", "parent", "superseded"}:
+        if scenario in {"user", "parent", "legacy-parent", "superseded"}:
             _create_session(sessions, child)
             link_session(
                 sessions,
@@ -716,8 +756,25 @@ async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_
             _admit_and_finish(
                 sessions, child, run_id="run_child", run_kind="subagent", work_id="sub_worker"
             )
+            if scenario == "legacy-parent":
+                sessions._store._execute_write(
+                    lambda conn: conn.execute(
+                        "UPDATE sessions SET subagent_parent_generation_id = NULL "
+                        "WHERE session_id = ?",
+                        (child.session_id,),
+                    )
+                )
 
+        if scenario == "retry":
+            scan = Mock(
+                wraps=sessions.claim_auto_resume_candidates,
+                side_effect=[DatabaseUnavailableError("scan unavailable"), DEFAULT],
+            )
+            monkeypatch.setattr(sessions, "claim_auto_resume_candidates", scan)
         plan = coordinator.prepare(enabled=True)
+        if scenario == "retry":
+            assert coordinator.prepare(enabled=True) is plan
+            assert scan.call_count == 2
         if scenario == "superseded":
             _admit_and_finish(
                 sessions, child, run_id="run_newer", status="completed", completion_reason=None
@@ -800,7 +857,7 @@ async def test_active_goals_stay_active_for_resumed_and_idle_sessions_but_pause_
         else:
             assert ("ses_goal_resume" in started_sessions) == (scenario != "moved")
             assert sum(c["session_id"] == "ses_goal_idle" for c in chat_loop.calls) == int(
-                scenario != "parent"
+                scenario not in {"parent", "legacy-parent"}
             )
             assert "ses_goal_skipped" not in started_sessions
     finally:
