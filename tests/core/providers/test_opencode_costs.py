@@ -10,7 +10,7 @@ import pytest
 import respx
 
 from core.chat.streaming import StreamingAccumulator
-from core.models.pricing import TokenPricing, price_usage
+from core.models.pricing import TokenPricing, price_usage, project_cost
 from core.providers.opencode_go import OpenCodeGoAdapter
 from core.providers.opencode_zen import OpenCodeZenAdapter
 
@@ -293,13 +293,18 @@ def test_gemini_fills_only_missing_output_components_that_match_console(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("final_priced", [True, False])
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize(
+    ("first_priced", "final_priced"), [(True, True), (True, False), (False, True)]
+)
 async def test_repaired_request_adds_billing_once_and_retains_final_usage(
+    streaming: bool,
+    first_priced: bool,
     final_priced: bool,
 ) -> None:
     model, url = WIRES["responses"]
     adapter = go_adapter()
-    failed = {
+    failed: dict[str, Any] = {
         "status": "failed",
         "error": {
             "code": "invalid_request_error",
@@ -314,6 +319,8 @@ async def test_repaired_request_adds_billing_once_and_retains_final_usage(
     final["usage"].update(
         {"cost": 0.25, "opencode": {"billing_source": "balance", "list_cost": 0.25}}
     )
+    if not first_priced:
+        failed["usage"].pop("cost")
     if not final_priced:
         final["usage"].pop("cost")
         final["usage"]["opencode"]["billing_source"] = "byok"
@@ -323,16 +330,22 @@ async def test_repaired_request_adds_billing_once_and_retains_final_usage(
                 httpx.Response(
                     200, text=f"event: response.{name}\ndata: {json.dumps({'response': body})}\n\n"
                 )
+                if streaming
+                else httpx.Response(200, json=body)
                 for name, body in (("failed", failed), ("completed", final))
             ]
         )
-        accumulator = StreamingAccumulator()
-        async for delta in adapter.stream(HELLO, model_id=model, max_output_tokens=8000):
-            accumulator.add_delta(delta)
+        if streaming:
+            accumulator = StreamingAccumulator()
+            async for delta in adapter.stream(HELLO, model_id=model, max_output_tokens=8000):
+                accumulator.add_delta(delta)
+            observed = accumulator.finalize_assistant_fields().usage
+        else:
+            response = await adapter.send(HELLO, model_id=model, max_output_tokens=8000)
+            observed = adapter.normalize_response(response, model_id=model).get("usage")
     await adapter.aclose()
-    observed = accumulator.finalize_assistant_fields().usage
     assert route.call_count == 2
-    expected_amount = (
+    final_amount = (
         {"source": "provider", "amount_usd": 0.25}
         if final_priced
         else {
@@ -341,15 +354,21 @@ async def test_repaired_request_adds_billing_once_and_retains_final_usage(
             "reason": "missing_price",
         }
     )
+    expected_amount = (
+        final_amount
+        if first_priced
+        else {"source": "unknown", "amount_usd": None, "reason": "missing_price"}
+    )
     assert observed and observed.get("reported_cost_usd") == expected_amount["amount_usd"]
-    assert observed["cost"] == {
+    assert price_usage(observed, None)["source"] == expected_amount["source"]
+    assert project_cost(observed["cost"]) == {
         **expected_amount,
         "allowance_usd": 0.01,
         "list_cost_usd": 0.35,
         "billing_source": "mixed",
     }
-    assert observed["last_request_usage"]["cost"] == {
-        **expected_amount,
+    assert project_cost(observed["last_request_usage"]["cost"]) == {
+        **final_amount,
         "list_cost_usd": 0.25,
         "billing_source": "balance" if final_priced else "byok",
     }
