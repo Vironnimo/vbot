@@ -188,6 +188,8 @@ def test_revision_history_refuses_repeated_cursors_on_the_final_page(
 
 def test_memory_revert_sends_every_revision(rpc: FakeRpc, run_cli: RunCli) -> None:
     rpc.reply("memory.revert", {**memory_response(), "revisions": []})
+    failed_read = {"revisions": [], "refresh_required": True, "warning": "read failed"}
+    rpc.reply("memory.revert", failed_read)
 
     code, out, _err = run_cli("memory", "revert", "assistant", "7", "4")
 
@@ -196,6 +198,12 @@ def test_memory_revert_sends_every_revision(rpc: FakeRpc, run_cli: RunCli) -> No
     assert out.strip() == (
         "nothing to revert in assistant: the changes of revisions 7, 4 are already gone"
     )
+    command = ("memory", "revert", "demo", "7", "--project")
+    code, out, _ = run_cli(*command)
+    assert code == 0 and "vbot memory list demo --project" in out and "--port 8420" in out
+    assert "Memory was saved" not in out
+    code, out, _ = run_cli(*command, "--json")
+    assert code == 0 and json.loads(out)["result"] == failed_read
 
 
 def test_memory_remove_runs_without_confirmation_and_links_the_recorded_revision(

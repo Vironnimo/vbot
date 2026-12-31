@@ -268,6 +268,7 @@ def test_cron_create_confirms_the_target_schedule_and_next_fire(
             "target": "builder@vbot",
             "name": "Build check",
             "prompt": "Check the build",
+            "watch": {"command": "cat 'Plan  A\tB\nC\\n.txt'"},
             "schedule_type": "cron",
             "cron_expression": "0 9 * * *",
             "run_at": None,
@@ -282,6 +283,7 @@ def test_cron_create_confirms_the_target_schedule_and_next_fire(
     code, out, _err = run_cli(
         "automation", "create", "builder@vbot", "--name", "Build check",
         "--prompt", "Check the build",
+        "--watch", "cat 'Plan  A\tB\nC\\n.txt'",
         "--cron", "0 9 * * *",
     )  # fmt: skip
 
@@ -289,6 +291,7 @@ def test_cron_create_confirms_the_target_schedule_and_next_fire(
     assert rpc.params("automation.create")["agent_id"] == "builder@vbot"
     for text in (
         "name=Build check",
+        r"watch=command[cat 'Plan  A\tB\nC\\n.txt']",
         "agent=builder@vbot",
         "next_fire_at=2026-07-21T07:00:00+00:00",
         "working_project=vbot",
@@ -988,6 +991,10 @@ def test_automation_text_pages_resume_after_every_visible_row(
             },
         }
         method = "automation.overview"
+    with pytest.raises(SystemExit) as conflict:
+        run_cli(*args, "--all", "--limit", "1")
+    assert conflict.value.code == 2 and not rpc.calls
+    assert "--limit" in capsys.readouterr().err
     rpc.reply(method, report)
     shown: list[str] = []
     cursor: list[str] = []

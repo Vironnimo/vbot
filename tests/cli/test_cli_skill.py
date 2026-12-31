@@ -531,7 +531,10 @@ _PROJECT_SELECTION = {"name": "notes", "package_id": "first-id", "next_package_i
 
 def test_skill_inventory_resolves_project_order_across_pages(rpc: FakeRpc, run_cli: RunCli) -> None:
     project = {"project_id": "demo", "skills": [{**_PROJECT_SELECTION, "active": True}]}
-    rpc.reply("skill.inventory", {"skills": _PROJECT_PACKAGES, "projects": [project]})
+    inventory = {"skills": _PROJECT_PACKAGES, "projects": [project]}
+    excluded = {**project, "skills": [{**_PROJECT_SELECTION, "active": False}]}
+    rpc.reply("skill.inventory", inventory).reply("skill.inventory", inventory)
+    rpc.reply("skill.inventory", {**inventory, "projects": [excluded]})
 
     code, out, _ = run_cli("skill", "inventory", "--limit", "1")
     assert code == 0 and "first-id" in out and "next-id" not in out
@@ -541,11 +544,34 @@ def test_skill_inventory_resolves_project_order_across_pages(rpc: FakeRpc, run_c
     code, out, _ = run_cli("skill", "inventory", "--json")
     assert code == 0
     assert json.loads(out)["result"] == {
-        "skills": _PROJECT_PACKAGES,
+        "skills": [
+            {
+                **package,
+                "project_selection": {
+                    "active": True,
+                    "package_id": "first-id",
+                    "next_package_id": "next-id",
+                },
+            }
+            for package in _PROJECT_PACKAGES
+        ],
         "archived": [],
         "stale_shared": [],
         "policy_diagnostics": [],
     }
+
+    code, out, _ = run_cli("skill", "inventory", "--json", "--limit", "1")
+    assert code == 0
+    assert json.loads(out)["result"]["skills"] == [
+        {
+            **_PROJECT_PACKAGES[0],
+            "project_selection": {
+                "active": False,
+                "package_id": "first-id",
+                "next_package_id": "next-id",
+            },
+        }
+    ]
 
 
 _SAME_NAMED_PACKAGES = {

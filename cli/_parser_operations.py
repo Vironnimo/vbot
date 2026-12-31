@@ -73,12 +73,13 @@ def _add_automation_report_options(parser: argparse.ArgumentParser) -> None:
         type=partial(decode_cursor, scope="Automation report"),
         help="Continue the text report after the last shown row. Omit for the first page.",
     )
-    parser.add_argument(
+    size = parser.add_mutually_exclusive_group()
+    size.add_argument(
         "--all",
         action="store_true",
         help="Return every report row without shortening. Output can be large.",
     )
-    parser.add_argument(
+    size.add_argument(
         "--limit",
         type=int,
         help="Text rows per page, 1 to 40. Omit for 40.",
@@ -841,8 +842,14 @@ def _add_debug_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentP
     speech_list.add_argument(
         "--limit", type=int, default=20, help="Rows per page, 1-100. Omit for 20."
     )
-    speech_list.add_argument(
-        "--offset", type=int, default=0, help="Rows to skip. Omit for the first page."
+    position = speech_list.add_mutually_exclusive_group()
+    position.add_argument(
+        "--offset", type=int, default=0, help="Rows to skip in the current list. Omit for 0."
+    )
+    position.add_argument(
+        "--cursor",
+        type=partial(decode_cursor, scope="speech recording"),
+        help="Continue after the last recording on the previous page.",
     )
     speech_show = _add_command_parser(
         debug_subparsers,

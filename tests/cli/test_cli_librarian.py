@@ -153,30 +153,61 @@ def test_librarian_status_reports_the_passes_and_how_to_undo_the_last_one(
     ]
     assert "  merge: did not finish (3 skills it may change)" in out.splitlines()
     assert "saved pass" in out and "changed no skill" not in out
+    assert "Restore the missing Skill history" in out and "Undo:" not in out
+
+
+@pytest.mark.parametrize(
+    ("running", "extra", "expected"),
+    [
+        (False, {"pass_id": "lib_new", "ambiguous_start": True}, "--pass-id lib_new"),
+        (False, {"pass_id": "lib_new", "history_incomplete": True}, None),
+        (True, {}, None),
+        (False, {"ambiguous_start": True}, None),
+    ],
+)
+def test_status_only_offers_undo_for_an_identifiable_complete_idle_pass(
+    rpc: FakeRpc, run_cli: RunCli, running: bool, extra: dict[str, Any], expected: str | None
+) -> None:
+    rpc.reply(
+        "librarian.status",
+        {**_STATUS, "last_pass": {**_LAST_PASS, **extra}, "running": running},
+    )
+    code, out, _ = run_cli("librarian", "status", "assistant")
+    assert code == 0
+    assert ("vbot librarian undo" in out) == (expected is not None)
+    if expected:
+        assert expected in out and "--started-at" not in out
+    elif extra.get("ambiguous_start"):
+        assert "cannot safely identify" in out
+    elif running:
+        assert "Check status again" in out
+    else:
+        assert "Restore the missing Skill history" in out
 
 
 @pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize(
+    ("field", "value"), [("started_at", _LAST_PASS["started_at"]), ("pass_id", "lib_new")]
+)
 def test_librarian_undo_addresses_one_pass_and_reports_its_result(
-    rpc: FakeRpc, run_cli: RunCli, as_json: bool
+    rpc: FakeRpc, run_cli: RunCli, as_json: bool, field: str, value: str
 ) -> None:
     rpc.reply("librarian.undo", _STATUS)
     code, out, _err = run_cli(
         "librarian",
         "undo",
         "assistant",
-        "--started-at",
-        _LAST_PASS["started_at"],
+        "--" + field.replace("_", "-"),
+        value,
         *(["--json"] if as_json else []),
     )
     assert code == 0
-    assert rpc.calls == [
-        ("librarian.undo", {"agent_id": "assistant", "started_at": _LAST_PASS["started_at"]})
-    ]
+    assert rpc.calls == [("librarian.undo", {"agent_id": "assistant", field: value})]
     if as_json:
         assert json.loads(out) == _STATUS
     else:
         assert "assistant" in out.splitlines()[0]
-        assert _LAST_PASS["started_at"] in out.splitlines()[0]
+        assert value in out.splitlines()[0]
         assert "deploy-api (release)" in out
         assert "vbot skill revert" not in out
 

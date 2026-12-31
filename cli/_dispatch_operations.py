@@ -183,7 +183,7 @@ def dispatch_log_command(
     if args.command == "list":
         return list_logs_fn(instance)
     if args.command == "read":
-        if args.limit < 0:
+        if args.limit is not None and args.limit < 0:
             return CommandResult(
                 ok=False,
                 message="--limit must be zero or positive",
@@ -193,6 +193,13 @@ def dispatch_log_command(
         if args.page_size is not None and args.page_size < 1:
             return CommandResult(
                 False, "--page-size requires a positive entry count.", instance, refused=True
+            )
+        if args.all and (args.page_size is not None or args.limit):
+            return CommandResult(
+                False,
+                "Choose --all, a positive --limit or --page-size.",
+                instance,
+                refused=True,
             )
         if args.cursor is not None and args.before is None:
             return CommandResult(
@@ -205,9 +212,10 @@ def dispatch_log_command(
         from cli._output import json_requested
 
         paged = args.page_size is not None or args.before is not None or args.all
+        limit = 100 if args.limit is None else args.limit
         if (
             paged
-            or args.limit != 100
+            or limit != 100
             or args.level is not None
             or args.query is not None
             or json_requested(args)
@@ -215,7 +223,7 @@ def dispatch_log_command(
             return log_read(
                 instance,
                 args.file,
-                limit=0 if args.all else args.page_size or args.limit,
+                limit=0 if args.all else args.page_size or limit,
                 level=args.level,
                 query=args.query,
                 before=args.before,
@@ -373,7 +381,13 @@ def dispatch_librarian_command(
     if args.command == "run":
         return librarian_run(instance, args.agent)
     if args.command == "undo":
-        return librarian_undo(instance, args.agent, args.started_at, as_json=args.json)
+        return librarian_undo(
+            instance,
+            args.agent,
+            started_at=args.started_at,
+            pass_id=args.pass_id,
+            as_json=args.json,
+        )
     raise ValueError(f"Unsupported librarian command: {args.command}")
 
 
@@ -735,7 +749,7 @@ def dispatch_debug_command(
         return debug_trace_list(instance)
     if args.command == "speech-list":
         return debug_speech_recordings(
-            instance, limit=args.limit, offset=args.offset, all_rows=args.all
+            instance, limit=args.limit, offset=args.offset, cursor=args.cursor, all_rows=args.all
         )
     if args.command == "speech-show":
         return debug_speech_recordings(instance, recording_id=args.recording_id)

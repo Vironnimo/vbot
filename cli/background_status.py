@@ -81,6 +81,11 @@ def read_background_status(args: argparse.Namespace, instance: ServerInstance) -
         lines.append(
             f"Last error: {inline_text(error.get('code'))}: {inline_text(error.get('message'))}"
         )
+    if state == "idle" and status["skipped"] > 0:
+        lines.append(
+            "To retry skipped passages, use Settings > Conversation search > Rebuild in the WebUI. "
+            "This rebuilds the entire semantic index and can incur embedding costs."
+        )
     if state == "unconfigured":
         lines.append(
             "Next: "
@@ -157,6 +162,7 @@ def _activity_page(
     end = offset + len(page)
     next_offset = end if end < total else None
     next_cursor = encode_cursor(cursor(end)) if next_offset is not None else None
+    needs_attention = any(item["state"] in ("failed", "action_required") for item in page)
     if args.json:
         message = json.dumps(
             {
@@ -180,6 +186,11 @@ def _activity_page(
         else:
             heading = "No background activities are currently reported."
         lines = [heading, *rows]
+        if needs_attention:
+            lines.append(
+                "In WebUI Settings > General, Dismiss hides the notice for all clients "
+                "without changing the underlying work."
+            )
         if warning:
             lines.append(warning)
         if next_cursor is not None:
@@ -199,7 +210,6 @@ def _activity_page(
                 )
             )
         message = "\n".join(lines)
-    needs_attention = any(item["state"] in ("failed", "action_required") for item in page)
     return CommandResult(
         True,
         message,
