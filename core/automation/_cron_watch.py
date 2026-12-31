@@ -342,11 +342,16 @@ def write_baseline(directory: Path, job_id: str, baseline: WatchBaseline) -> Non
     if baseline.execution_target is not None:
         payload["execution_target"] = baseline.execution_target
     serialized = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(path, serialized)
-    except OSError as error:
-        raise CronStorageError(f"Cannot write {path}: {error}") from error
+    # Retry only the identical write on the ordered worker. Repeating the
+    # check instead can spend another Run on an already handled change.
+    for attempt in range(2):
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(path, serialized)
+            return
+        except OSError as error:
+            if attempt:
+                raise CronStorageError(f"Cannot write {path}: {error}") from error
 
 
 def remove_baseline(directory: Path, job_id: str) -> None:

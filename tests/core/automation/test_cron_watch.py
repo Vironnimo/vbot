@@ -13,6 +13,7 @@ import pytest
 
 from core.automation import _cron_schedule as cron_schedule
 from core.automation import _cron_timing as cron_timing
+from core.automation import _cron_watch as cron_watch
 from core.automation import _cron_watcher as cron_watcher
 from core.automation._cron_watch import WATCH_STATE_DIR_NAME, baseline_path
 from core.automation.cron import (
@@ -106,7 +107,7 @@ async def test_completed_watch_check_survives_a_transient_save_error_and_restart
 
 @pytest.mark.asyncio
 async def test_a_watching_job_runs_only_when_its_check_output_changed(
-    tmp_path: Path, clock: _Clock
+    tmp_path: Path, clock: _Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service, trigger_service = make_service(tmp_path, tz="Europe/Berlin")
     checks = FakeChecks(["v1\r\n", "v1  \n\n", "v2\n<b>", "v2\n<b>", "v2\n<b>\n"])
@@ -145,7 +146,20 @@ async def test_a_watching_job_runs_only_when_its_check_output_changed(
     }
     # Its Run failed, so the change is found again and runs again.
     assert _baseline(service, job_id)["output"] == "v1"
+    # A transient baseline write failure after success must not repeat the Run.
+    write = cron_watch.atomic_write_text
+    attempts = 0
+
+    def fail_once(path: Path, text: str) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("temporary failure")
+        write(path, text)
+
+    monkeypatch.setattr(cron_watch, "atomic_write_text", fail_once)
     await fire()
+    assert attempts == 2
     assert trigger_service.trigger_run.await_count == 2
     changed = service.get_job(job_id)
     assert changed.last_changed_at == "2026-10-05T08:00:00+00:00"
