@@ -220,6 +220,8 @@ async def test_unknown_local_task_target_is_an_invalid_request(method: str) -> N
     result = await dispatch_rpc(state, {"method": f"task_model.{method}", "params": params})
 
     assert result["error"]["code"] == "invalid_request"
+    if method == "update":
+        assert result["error"]["data"]["reason"] == "invalid_target"
     assert service.settings() == {}
     state.runtime.apply_settings_change.assert_not_awaited()
 

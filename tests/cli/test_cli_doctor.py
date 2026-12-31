@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -296,7 +297,7 @@ def test_doctor_report_writes_the_failed_start_attempt_and_keeps_ten_reports(
     ) in lines
     assert "Read the file" in lines[-1]
     # The newest ten reports stay; the oldest one gave way to the new report.
-    assert len(list(reports.iterdir())) == 10
+    assert len(list(reports.glob("*.md"))) == 10
     assert not (reports / "20261110T000000Z.md").exists()
     text = written.read_text(encoding="utf-8")
     sections = text.split("\n## ")
@@ -309,6 +310,33 @@ def test_doctor_report_writes_the_failed_start_attempt_and_keeps_ten_reports(
     assert "Provider request failed earlier" in recent
     assert any(section.startswith("Data store") for section in sections)
     assert any(section.startswith("Configuration check") for section in sections)
+    instance = server_management.ServerInstance(
+        host="127.0.0.1",
+        port=22353,
+        url="http://127.0.0.1:22353",
+        data_dir=tmp_path,
+        log_path=logs,
+    )
+    report = write_recovery_report(instance, trigger="server_start")
+    commands = report.path.read_text(encoding="utf-8").split("## Commands")[1].split("## ")[0]
+    for action in ("server status", "server start", "server stop", "data-store status"):
+        assert f"{action} --host 127.0.0.1 --port 22353" in commands
+    assert "doctor config --data-dir" in commands
+    if os.name == "nt":
+        assert "`& " in commands
+
+    # Numeric suffixes must also order same-second writes after a clock rollback.
+    from datetime import UTC, datetime, timedelta
+
+    first = datetime(2026, 11, 1, tzinfo=UTC)
+    issued = [
+        write_recovery_report(
+            instance, trigger="manual", now=first - timedelta(seconds=step // 6)
+        ).path
+        for step in range(12)
+    ]
+    assert len(set(issued)) == 12
+    assert set(reports.glob("*.md")) == set(issued[-10:])
 
 
 @pytest.mark.parametrize("blocked", ["data_dir", "report"])
@@ -318,7 +346,6 @@ def test_recovery_report_falls_back_when_a_location_cannot_be_checked(
     caplog: pytest.LogCaptureFixture,
     blocked: str,
 ) -> None:
-    import os
     import tempfile
     from datetime import UTC, datetime
 
