@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import io
 from collections.abc import Mapping
 from typing import Any
 
@@ -18,7 +17,7 @@ from core.model_tasks.image_types import (
 from core.providers._gemini_wire import _normalize_gemini_usage
 from core.providers._opencode_usage import opencode_usage
 from core.providers.task_client import is_omittable_option
-from core.usage import request_token_count
+from core.usage import discard_inconsistent_token_subsets, request_token_count
 
 _MAX_CARRIER_REPLY_CHARS = 500
 
@@ -38,26 +37,7 @@ def _image_usage(payload: Mapping[str, Any]) -> JsonObject | None:
         or {}
     )
     usage.update(native)
-    # A gateway subset can exceed the total after a native replacement.
-    # Keep the measured total and leave the incompatible subset unknown.
-    for subset, total in (
-        ("cache_read_tokens", "input_tokens"),
-        ("cache_write_tokens", "input_tokens"),
-        ("reasoning_tokens", "output_tokens"),
-    ):
-        count = request_token_count(usage.get(subset))
-        limit = request_token_count(usage.get(total))
-        if count is not None and limit is not None and count > limit:
-            del usage[subset]
-    # Reads and writes are disjoint input shares. If each fits alone but
-    # not together, neither gateway count outranks its sibling.
-    inputs = request_token_count(usage.get("input_tokens"))
-    read = request_token_count(usage.get("cache_read_tokens"))
-    write = request_token_count(usage.get("cache_write_tokens"))
-    if inputs is not None and read is not None and write is not None and read + write > inputs:
-        for subset in ("cache_read_tokens", "cache_write_tokens"):
-            if subset not in native:
-                del usage[subset]
+    discard_inconsistent_token_subsets(usage, preferred=native)
     usage.update(opencode_usage(payload))
     return usage or None
 
@@ -91,9 +71,14 @@ def _decode_image_entries(
                 svg = declared.partition(";")[0].strip().lower() == "image/svg+xml"
             else:
                 svg = (entry.get("output_format") or requested_output_format) == "svg"
-            if not svg or not _has_svg_root(decoded):
+            if not svg or not _is_svg(decoded):
                 failures.append(
-                    ImageGenerationFailure(index, "The returned data was not a recognizable image.")
+                    ImageGenerationFailure(
+                        index,
+                        "The returned SVG was incomplete or invalid."
+                        if svg
+                        else "The returned data was not a recognizable image.",
+                    )
                 )
                 continue
             media_type = "image/svg+xml"
@@ -111,15 +96,24 @@ def _decode_image_entries(
     return tuple(images), tuple(failures)
 
 
-def _has_svg_root(data: bytes) -> bool:
-    """Attachments treats SVG as text. Only accept a declared SVG with an SVG root."""
-    from xml.etree import ElementTree
+def _is_svg(data: bytes) -> bool:
+    """Check the root and the whole XML document without building a tree."""
+    from xml.parsers import expat
 
+    parser = expat.ParserCreate(namespace_separator="}")
+    root = ""
+
+    def record_root(name: str, attrs: dict[str, str]) -> None:
+        nonlocal root
+        root = name
+        parser.StartElementHandler = None
+
+    parser.StartElementHandler = record_root
     try:
-        _, root = next(ElementTree.iterparse(io.BytesIO(data), events=("start",)))
-    except ElementTree.ParseError, LookupError, ValueError, StopIteration:
+        parser.Parse(data, True)
+    except expat.ExpatError, LookupError, ValueError:
         return False
-    return root.tag in ("svg", "{http://www.w3.org/2000/svg}svg")
+    return root in ("svg", "http://www.w3.org/2000/svg}svg")
 
 
 def _carrier_reply(texts: list[str]) -> str | None:

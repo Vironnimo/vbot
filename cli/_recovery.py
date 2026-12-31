@@ -158,6 +158,17 @@ def recovery_guidance(args: argparse.Namespace, result: CommandResult | None) ->
     )
     area = args.area
     inspection = _inspection(args)
+    if (
+        area == "task-model"
+        and args.command == "set"
+        and failure is not None
+        and (
+            failure.method == "task_model.options"
+            or (failure.data or {}).get("reason") == "invalid_target"
+            or (code is not None and code.endswith("_not_found"))
+        )
+    ):
+        inspection = ["task-model", "target", "list", args.task_type]
     if code == "agent_not_found":
         if area == "agent" and args.command == "soul" and args.soul_command == "set":
             explanation = (
@@ -428,6 +439,12 @@ def _inspection(args: argparse.Namespace) -> list[str] | None:
     if area == "task-model" and args.command == "local-unload":
         return ["task-model", "local", "memory"]
     if area == "task-model" and getattr(args, "task_type", None):
+        if args.command == "options":
+            return ["task-model", "target", "list", args.task_type]
+        if args.command == "set":
+            if not (args.option_pairs or args.options_json is not None or args.options_stdin):
+                return ["task-model", "target", "list", args.task_type]
+            return ["task-model", "option", "list", args.task_type, args.target]
         return ["task-model", "option", "list", args.task_type]
     if area in {"doctor", "home", "uninstall", "desktop"}:
         # These can fail before a target is resolved, or use an install-record target.

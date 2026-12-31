@@ -216,6 +216,7 @@ def xlsx_bytes(
     extra_rows: str = "",
     sheet_state: str = "visible",
     columns: str = "",
+    sheet_metadata: str = "",
     missing_sheet: bool = False,
     defined_names: str = "",
 ) -> bytes:
@@ -234,7 +235,7 @@ def xlsx_bytes(
             '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
             '<row r="2"><c r="A2" t="str"><v>Bob</v></c><c r="B2"><v>42</v></c>'
             '<c r="C2"><f>1+2</f></c><c r="IW2"><v>9</v></c></row>'
-            f"{extra_rows}</sheetData></worksheet>",
+            f"{extra_rows}</sheetData>{sheet_metadata}</worksheet>",
         )
         if worksheet_target is not None:
             missing = '<sheet name="South" sheetId="2" r:id="rId2"/>' if missing_sheet else ""

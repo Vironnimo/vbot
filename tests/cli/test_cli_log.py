@@ -130,10 +130,15 @@ def test_log_read_resumes_at_the_oldest_shown_byte_offset_and_can_read_all(
     assert "--json" in result["next_command"]
     assert "--cursor first" in result["next_command"]
     assert rpc.calls[-1] == ("log.read", {"file": "test.log", "before": 200, "cursor": "first"})
-    for all_matches in (("--all",), ("--limit", "0")):
+    for all_matches in (("--all",), ("--limit", "0"), ("--all", "--limit", "0")):
         code, out, _ = run_cli("log", "read", "test.log", *all_matches, "--json")
         result = json.loads(out)["result"]
         assert code == 0 and result["entries"] == rows and result["next_before"] is None
+
+    calls = len(rpc.calls)
+    for conflict in (("--limit", "100", "--all"), ("--all", "--page-size", "1", "--json")):
+        code, *_ = run_cli("log", "read", "test.log", *conflict)
+        assert code == 2 and len(rpc.calls) == calls
 
 
 def test_log_read_rejects_a_stalled_cursor(rpc: FakeRpc, run_cli: RunCli) -> None:

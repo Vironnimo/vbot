@@ -79,6 +79,38 @@ function closeComputers() {
 describe('ChatView computer selection', () => {
   const chat = setupChatViewTestSuite();
 
+  it('keeps catalog retry reachable for a server Session after a failed read', async () => {
+    getSessionMock.mockResolvedValue({ session: { id: 'session-1' } });
+    rpcMock.mockImplementation(createChatRpcMock());
+    let failed = true;
+    chat.mount(
+      {
+        target: document.body,
+        props: {
+          component: ChatView,
+          readComputers: async () => {
+            if (failed) throw new Error('offline');
+            return { computers };
+          },
+        },
+      },
+      ComputerContextHost,
+    );
+    flushSync();
+    await waitForCondition(() => computerStatus().includes('Server'));
+    openComputers();
+    const retry = () =>
+      document.querySelector('.modal-body [role="alert"] button');
+    await waitForCondition(retry);
+    failed = false;
+    retry().click();
+    await waitForCondition(() => !retry());
+    expect(
+      document.querySelector('[role="checkbox"][aria-label="Office PC"]'),
+    ).not.toBeNull();
+    expect(rpcCalls('session.set_execution')).toEqual([]);
+  });
+
   it.each(['pending', 'failed', 'missing'])(
     'does not invent a default for an existing Session while its metadata read is %s',
     async (failure) => {

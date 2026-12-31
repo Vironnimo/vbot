@@ -526,7 +526,8 @@ async def test_mixed_mail_preserves_independent_sections_in_order(
     message.attach(html)
     if html_first:
         message.set_payload(list(reversed(list(message.iter_parts()))))
-    message.add_attachment("Check in", subtype="plain", disposition="inline")
+    message.add_attachment("\tEast\tWest\t", subtype="plain", disposition="inline")
+    message.add_attachment("Check in\t", subtype="plain", disposition="inline")
     message.add_attachment("<p>Private</p>", subtype="html", filename="note.html")
     await harness.deliver(message.as_bytes())
     message.replace_header("Message-ID", "<second@example.org>")
@@ -535,9 +536,41 @@ async def test_mixed_mail_preserves_independent_sections_in_order(
     [(_facts, text, media)] = harness.engine.inbound
     [trigger] = harness.sink.mails
     expected = "Gate South\n\nOrder A" if html_first else "Order A\n\nGate South"
-    assert trigger.text == f"{expected}\n\nCheck in"
+    assert trigger.text == f"{expected}\n\n\tEast\tWest\t\n\nCheck in\t"
     assert text == f"Subject: Plan\n\n{trigger.text}"
     assert media == 1 and [a.filename for a in trigger.attachments] == ["note.html"]
+
+
+@pytest.mark.parametrize("subtype", ["related", "alternative", "mixed"])
+def test_attached_mime_document_keeps_its_body_and_parts_together(subtype: str) -> None:
+    message = EmailMessage()
+    message.set_content("See attached plan")
+    message.make_mixed()
+    plan = EmailMessage()
+    plan.set_type(f"multipart/{subtype}")
+    plan.add_header("Content-Disposition", "attachment", filename="Plan.mime")
+    body = EmailMessage()
+    body.set_content("/new\nSouth gate")
+    plan.attach(body)
+    extra = EmailMessage()
+    extra.set_content(b"image", maintype="image", subtype="png")
+    plan.attach(extra)
+    message.attach(plan)
+    message.add_attachment(
+        b"next", maintype="application", subtype="octet-stream", filename="B.bin"
+    )
+
+    mail = parse_mail(message.as_bytes(), fallback_message_id="unused")
+    assert mail.command_text == mail.text == "See attached plan"
+    document, other = mail.attachments
+    assert (other.filename, other.data) == ("B.bin", b"next")
+    assert (document.filename, document.media_type) == ("Plan.mime", f"multipart/{subtype}")
+    restored = BytesParser(policy=policy.default).parsebytes(document.data)
+    assert isinstance(restored, EmailMessage)
+    assert restored.get_content_type() == f"multipart/{subtype}"
+    text, image = restored.iter_parts()
+    assert text.get_content().splitlines() == ["/new", "South gate"]
+    assert image.get_payload(decode=True) == b"image"
 
 
 @pytest.mark.asyncio
@@ -558,6 +591,16 @@ async def test_html_form_values_reach_conversation_and_triggers_as_data(harness:
             "<p>None: <select><optgroup disabled><option>A<option>B</select></p>"
             "<p>Fixed: <select><optgroup disabled><option selected>A</optgroup>"
             "<option>B</select></p>"
+            '<p><label for="return">Return</label></p>'
+            '<p><label for="pickup">Pickup<span hidden>secret</span></label></p>'
+            '<label hidden for="pickup">secret</label>'
+            f'<p><input id="pickup" type="number" value="{number}">'
+            '<input id="return" type="checkbox" checked></p>'
+            '<p>Then <label for="drop">Drop</label> boxes.</p><input id="drop" value="5">'
+            "<label>Gate: <select><option hidden selected>secret<option>Other</select></label>"
+            '<p><select><optgroup label="Monday"><option>09:00<span hidden>secret</span>'
+            "<option>10:00"
+            '<optgroup label="Tuesday"><option selected>09:00<option>10:00</select></p>'
             '<template><input value="secret"><select><option>secret</select></template>'
             '<input type="hidden" value="secret"><input type="password" value="secret">'
             '<input hidden value="secret"><input placeholder="secret">'
@@ -575,6 +618,11 @@ async def test_html_form_values_reach_conversation_and_triggers_as_data(harness:
         assert "Auto: [ ] A; [x] B" in trigger.text
         assert "None: [ ] A; [ ] B" in trigger.text
         assert "Fixed: [x] A; [ ] B" in trigger.text
+        assert f"Pickup: {number} Return: [x]" in trigger.text
+        assert trigger.text.count("Pickup") == trigger.text.count("Return") == 1
+        assert "Then Drop: 5 boxes." in trigger.text
+        assert "Gate: [ ] Other" in trigger.text
+        assert "Monday ([ ] 09:00; [ ] 10:00); Tuesday ([x] 09:00; [ ] 10:00)" in trigger.text
         assert f"Boxes: {number}" in trigger.text and f"Order: AT-{number}" in trigger.text
         for label in ("North", "South", "West"):
             marker = "[x]" if label in (selected, "West") else "[ ]"
@@ -610,12 +658,15 @@ def test_html_mail_preserves_annotations_without_changing_command_arguments() ->
         'B <time datetime="2026-10-25T02:30+01:00">02:30</time> '
         '<time datetime="2027-02-29">Monday</time></p>'
         '<p><time datetime="24:00">Midnight</time></p>'
+        '<p><abbr title="Goods inbound">GI</abbr> <span title="ignored">GO</span></p>'
         "<p><ruby>東<rp>(</rp><rt>とう</rt><rp>)</rp></ruby><ruby>京<rt>きょう</rt></ruby> "
         "10<sup>3</sup> A<sub>12</sub></p>"
     )
     mail = parse_mail(make_mail(html=html), fallback_message_id="unused")
     assert "Friday (2027-01-15)" in mail.text and "2027-02-29" not in mail.text
     assert "24:00" not in mail.text
+    assert "GI (Goods inbound)" in mail.text and "ignored" not in mail.text
+    assert "Goods inbound" not in mail.command_text
     assert "A 02:30 (2026-10-25T02:30+02:00) B 02:30 (2026-10-25T02:30+01:00)" in mail.text
     assert "東京（とうきょう） 10³ A₁₂" in mail.text
     assert mail.command_text.startswith("/rename Friday\n") and "2027" not in mail.command_text
@@ -660,14 +711,35 @@ def test_delivery_report_keeps_each_recipient_with_its_status_outside_commands()
     assert "b@example.org\nAction: delayed\nStatus: 4.2.2" in mail.text
 
 
+def test_disposition_report_keeps_receipt_fields_outside_commands() -> None:
+    raw = (
+        b"Content-Type: multipart/report; report-type=disposition-notification;"
+        b" boundary=mdn\r\n\r\n"
+        b"--mdn\r\nContent-Type: text/plain\r\n\r\nReceipt\r\n"
+        b"--mdn\r\nContent-Type: message/disposition-notification\r\n\r\n"
+        b"Final-Recipient: rfc822; a@example.org\r\n"
+        b"Original-Message-ID: <original@example.org>\r\n"
+        b"Disposition: manual-action/MDN-sent-manually; deleted\r\n\r\n--mdn--\r\n"
+    )
+    mail = parse_mail(raw, fallback_message_id="unused")
+    assert mail.command_text == "Receipt" and not mail.attachments
+    assert "Final-Recipient: rfc822; a@example.org" in mail.text
+    assert "Original-Message-ID: <original@example.org>" in mail.text
+    assert "Disposition: manual-action/MDN-sent-manually; deleted" in mail.text
+
+
 def test_html_mail_keeps_ordered_list_numbers() -> None:
     html = (
         '<ol reversed start="4"><li>A</li><li value="0">B</li><li>C</li></ol>'
         '<ol reversed><li>A<ol reversed><li>X<li>Y</ol><li value="9">B<li>C</ol>'
+        '<ol type="A" start="26"><li>East<li>North<li type="i" value="4">West</ol>'
+        '<ol type="I" reversed start="10"><li>First<li>Next<li value="0">Last</ol>'
     )
     text = parse_mail(make_mail(html=html), fallback_message_id="unused").text
     assert "4. A\n0. B\n-1. C" in text
     assert "3. A\n   2. X\n   1. Y\n9. B\n8. C" in text
+    assert "Z. East\nAA. North\niv. West" in text
+    assert "X. First\nIX. Next\n0. Last" in text
 
 
 def test_html_mail_preserves_literal_markdown_in_a_code_block() -> None:
@@ -1150,6 +1222,7 @@ async def test_a_conversation_mail_the_queue_rejects_is_not_handed_over_again(
             "Subject: Re: Plan\n\n/report/current.csv",
         ),
         ('<img alt="/stop all" src="a">', None, "Subject: Re: Plan\n\n/stop all"),
+        ('<label hidden for="f">/new</label>Plan', None, "Subject: Re: Plan\n\nPlan"),
         ('/rename Me<img alt=" tracking">', None, "/rename Me"),
         ('/new<img alt=" tracking">', None, "/new"),
         ('<time datetime="2027-01-01">/model</time>', None, "/model"),
@@ -1185,6 +1258,7 @@ async def test_interrupted_mail_commands_receive_only_one_refusal(
 ) -> None:
     examples = [
         "/ne<select><option>North</option></select>w",
+        "/ne<label hidden>unseen</label>w",
         "/rename A<select><option>North</option></select>B",
         "/rename <input value='North'>",
         "/sec<img alt='logo'>ret TOKEN private-value",
@@ -1363,6 +1437,21 @@ async def test_reply_headers_use_only_real_message_ids(
     assert reply["References"] == (" ".join(references) or None)
     sent_thread = harness.state.email.thread(_CHANNEL, str(reply["Message-ID"]))
     assert sent_thread is not None and sent_thread.references == references
+
+
+@pytest.mark.asyncio
+async def test_new_mail_subject_uses_link_text_and_image_labels(harness: Harness) -> None:
+    text = (
+        '[**Plan**](https://example.org/a_(B)/revision) ![Map (A)](<a(b)> "Title (B)") '
+        "`[x](y)` __init__.py\nBody"
+    )
+    await harness.adapter.send_text(_ME, text)
+    sent = BytesParser(policy=policy.default).parsebytes(harness.sent[-1].as_bytes())
+    assert isinstance(sent, EmailMessage)
+    assert sent["Subject"] == "Plan Map (A) [x](y) __init__.py"
+    assert sent.get_content().splitlines() == text.splitlines()
+    thread = harness.state.email.thread(_CHANNEL, str(sent["Message-ID"]))
+    assert thread is not None and thread.subject == sent["Subject"]
 
 
 @pytest.mark.asyncio

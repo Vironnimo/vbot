@@ -195,6 +195,56 @@ describe('Extension requests', () => {
     expect(listRequests).toHaveBeenCalledTimes(2);
   });
 
+  it('offers a retry after a failed first read and never revives a confirmed answer', async () => {
+    vi.useFakeTimers();
+    const request = {
+      id: 'request',
+      extension: 'mcp',
+      response_operation: 'respond',
+      kind: 'elicitation',
+      payload: namePayload,
+    };
+    listRequests
+      .mockRejectedValueOnce(new Error('read failed'))
+      .mockResolvedValue({ requests: [request] });
+    operation.mockResolvedValue({ answered: true });
+    mountRequests();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notice.actions[0].label).toBe(t('common.retry'));
+    await notice.actions[0].onClick();
+    flushSync();
+    expect(notice.actions[0].label).toBe(REVIEW);
+    notice.actions[0].onClick();
+    flushSync();
+    await vi.dynamicImportSettled();
+    flushSync();
+    const stale = Promise.withResolvers();
+    listRequests
+      .mockReturnValueOnce(stale.promise)
+      .mockRejectedValueOnce(new Error('read failed'));
+    invalidate('mcp', 'pending_inputs');
+    button(DECLINE).click();
+    invalidate('mcp', 'pending_inputs');
+    await vi.advanceTimersByTimeAsync(0);
+    closed();
+    expect(notice).toBeNull();
+    const other = {
+      ...request,
+      extension: 'other',
+      payload: { message: 'other owner' },
+    };
+    stale.resolve({ requests: [request, other] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(notice.message).toBe(t('extensions.inputWaitingOne'));
+    notice.actions[0].onClick();
+    flushSync();
+    await vi.dynamicImportSettled();
+    flushSync();
+    expect(document.querySelector('[role="dialog"]').textContent).toContain(
+      'other owner',
+    );
+  });
+
   it('converts typed answers into an accepted response and closes the dialog', async () => {
     operation.mockResolvedValue({ answered: true });
     const expiresAt = new Date(Date.now() + 3 * 3600 * 1000).toISOString();

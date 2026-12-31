@@ -28,6 +28,8 @@ The `core/performance/_gc.py` callback runs inside the collector on the allocati
 
 The ready server freezes its startup heap and raises the old generation collection threshold (`server/process-lifecycle.md` -> `create_app` hooks). A full `gc.gen2` collection traverses tracked objects outside that freeze. Retaining large dict and list graphs lengthens pauses, and promotion of surviving containers can drive more full collections. Bound retained per-Run and per-step data. Finished Runs keep a bounded settled ending (`runs.md`). Model requests share the live message dicts read-only (`chat.md`).
 
+Callbacks stored on a `ToolContext` can keep the whole Tool round and Run state alive through a reference cycle. Capture just the call id when possible. When a check needs live authority, use `ToolContext._weak_call()` to look up the context at check time. The owner of ongoing work must hold the context for as long as it uses it.
+
 ## Heap Census cost
 
 - What a census counts: the objects the cyclic garbage collector tracks, per generation and by type name (`module.qualname`), aggregated by module (the first two package segments). Changes are relative to the same service's previous census. Objects frozen at startup (`server/process-lifecycle.md` -> `create_app` hooks) count only as `frozen`, so the generations show what serving created.

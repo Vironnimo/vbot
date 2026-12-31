@@ -355,6 +355,14 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
                 reader.read(source, "s", path=str(path))
         else:
             with closing(sqlite3.connect(path)) as db, db:
+                db.execute(
+                    "UPDATE session_part SET data = ? WHERE session_id COLLATE BINARY = 's'",
+                    (r'{"type":"text","text":"other","te\u0078t":"hello"}',),
+                )
+            with pytest.raises(ExternalHistoryError):
+                reader.read(source, "s", path=str(path), for_import=True)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE session_part SET data = ?", (json.dumps(part["data"]),))
                 db.execute("INSERT INTO session_part VALUES ('missing', 's', 1, '{}')")
             with pytest.raises(ExternalHistoryError):
                 reader.read(source, "s", path=str(path), for_import=True)
@@ -362,6 +370,40 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
             db.execute("DROP TABLE session_part" if variant == "v2" else "DROP TABLE part")
         with pytest.raises(ExternalHistoryError, match="Unsupported opencode database schema"):
             reader.read(source, "s", path=str(path))
+
+
+@pytest.mark.parametrize(("seq", "ordinal"), [(7, 2), (None, 2), (0, 7), (0, None)])
+def test_opencode_positions_must_identify_one_order(
+    tmp_path: Path, seq: int | None, ordinal: int | None
+) -> None:
+    path = tmp_path / "source.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript(
+            "CREATE TABLE session_v2 (id TEXT);"
+            "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, "
+            "seq INTEGER, time_created INTEGER, data TEXT);"
+            "CREATE TABLE session_part (message_id TEXT, ordinal INTEGER, data TEXT);"
+            "INSERT INTO session_v2 VALUES ('s');"
+            "INSERT INTO session_message VALUES ('a','s','assistant',7,1,'{}');"
+        )
+        db.execute("INSERT INTO session_message VALUES ('b','s','user',?,1,'{}')", (seq,))
+        db.executemany(
+            "INSERT INTO session_part VALUES (?,?,?)",
+            [
+                ("a", 7, '{"type":"text","text":"answer"}'),
+                ("b", 7, '{"type":"text","text":"second"}'),
+                ("b", ordinal, '{"type":"text","text":"first"}'),
+            ],
+        )
+    reader = ExternalHistory()
+    with pytest.raises(ExternalHistoryError):
+        reader.read("opencode", "s", path=str(path))
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE session_message SET seq = 0 WHERE id = 'b'")
+        db.execute("UPDATE session_part SET ordinal = 2 WHERE data LIKE '%first%'")
+    ordered = reader.read("opencode", "s", path=str(path), for_import=True)
+    assert [entry.raw["message"]["id"] for entry in ordered.entries] == ["b", "a"]
+    assert [part["ordinal"] for part in ordered.entries[0].raw["parts"]] == [2, 7]
 
 
 @pytest.mark.parametrize("session_type", ["INTEGER", ""])
@@ -472,6 +514,36 @@ def test_large_entries_page_without_losing_text_and_invalid_logs_refuse(tmp_path
     )
     with pytest.raises(ExternalHistoryError):
         reader.read("claude-code", "broken", path=str(invalid))
+
+
+@pytest.mark.parametrize(
+    ("suffix", "message"),
+    [
+        ("json", '{"role":"user","content":"north","content":"south"}'),
+        (
+            "jsonl",
+            r'{"role":"user","content":[{"type":"text","text":"north","te\u0078t":"south"}]}',
+        ),
+    ],
+)
+def test_conflicting_json_fields_invalidate_the_transcript(
+    tmp_path: Path, suffix: str, message: str
+) -> None:
+    path = tmp_path / f"s.{suffix}"
+    first = '{"role":"user","content":"first"}'
+    source = f"[{first},{message}]" if suffix == "json" else f"{first}\n{message}"
+    reader = ExternalHistory()
+    path.write_text(source, encoding="utf-8")
+    with pytest.raises(ExternalHistoryError) as error:
+        reader.show("hermes", "s", path=str(path))
+    assert "north" not in str(error.value) and "south" not in str(error.value)
+    if suffix == "jsonl":
+        assert f"{path.as_posix()}:2" in str(error.value)
+    path.write_text(source.replace("north", "south"), encoding="utf-8")
+    assert [entry.content for entry in reader.read("hermes", "s", path=str(path)).entries] == [
+        "first",
+        "south",
+    ]
 
 
 @pytest.mark.parametrize("source", ["codex", "claude-code", "openclaw", "hermes"])

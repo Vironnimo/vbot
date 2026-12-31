@@ -404,13 +404,14 @@ _CATALOG = [
         ),
         pytest.param(json.dumps(_CATALOG), {"model_count": 3, "models": _CATALOG}, id="bare-array"),
         pytest.param('{"data":[]}', {"model_count": 0, "models": []}, id="empty-catalog"),
+        pytest.param('{"error":"denied"}', None, id="missing-catalog"),
     ],
 )
 async def test_model_probe_returns_raw_response_preview_and_a_redacted_trace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     raw_body: str,
-    preview: JsonObject,
+    preview: JsonObject | None,
 ) -> None:
     state = _make_debug_state(tmp_path)
     _add_probe_provider(
@@ -451,7 +452,11 @@ async def test_model_probe_returns_raw_response_preview_and_a_redacted_trace(
     assert result["raw_response"] == raw_body
     assert result["status_code"] == 200
     assert decoded and result["duration_ms"] == 0
-    assert result["model_preview"] == preview
+    if preview is None:
+        assert result["model_preview"]["error"]
+        assert "model_count" not in result["model_preview"]
+    else:
+        assert result["model_preview"] == preview
     # The probe is kept as a ``model_probe`` trace with credentials and session
     # headers redacted.
     assert len(DebugTraceStore(tmp_path, trace_limit=50).get_traces()) == 1

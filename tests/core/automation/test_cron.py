@@ -652,7 +652,8 @@ async def test_unreadable_jobs_file_disables_cron_without_overwriting_it(
     with caplog.at_level(logging.ERROR):
         assert service.list_jobs() == []
     start = datetime(2030, 1, 1, tzinfo=UTC)
-    assert service.project_occurrences(start, start + timedelta(days=1)).incomplete
+    preview = service.project_occurrences(start, start + timedelta(days=1))
+    assert preview.incomplete and preview.incomplete_reason == "storage"
     with pytest.raises(CronStorageError, match=message):
         service.list_jobs(owner="factory")
     with pytest.raises(CronStorageError, match=message):

@@ -99,8 +99,10 @@ async def authorize_accesses(
                     pending.append(requirement)
 
     await check_targets(prepare, paths)
+    live_call = context._weak_call()
 
     def check_prepared(targets: Sequence[_PreparedPath], addresses: Sequence[str]) -> None:
+        context = live_call()
         for path, access, opts, identity in targets:
             identity_opts = (
                 {**opts, "subtree": True, "filtered": True} if identity.filtered else opts
@@ -176,6 +178,7 @@ async def authorize_command(
     computer = context.permission_access.computer_id
 
     analysis = CommandAnalysisCache()
+    live_call = context._weak_call()
 
     async def assess() -> tuple[
         CommandPlan | None,
@@ -183,7 +186,7 @@ async def authorize_command(
         list[ApprovalRequirement],
         tuple[ApprovalRequirement, ...],
     ]:
-        boundary = context.permissions
+        boundary = live_call().permissions
         if command is not None:
             assert shell is not None
             plan, decision = await checker.prepare_line(
@@ -259,7 +262,7 @@ async def authorize_command(
             raise ToolContractError(
                 "The command changed while approval was pending. Call the Tool again."
             )
-        if any(not context.permission_access.permits(item) for item in fresh_missing):
+        if any(not live_call().permission_access.permits(item) for item in fresh_missing):
             if fresh_refusals:
                 raise PermissionDenied(fresh_refusals[0])
             raise ToolContractError(

@@ -254,6 +254,11 @@ def test_normalize_response_preserves_terminal_outcome(stop_reason, expected_out
             id="cache-folded-into-input",
         ),
         pytest.param(
+            {"output_tokens": 3, "output_tokens_details": {"thinking_tokens": 4}},
+            {"output_tokens": 3},
+            id="thinking-exceeds-output",
+        ),
+        pytest.param(
             {"input_tokens": True, "output_tokens": 8}, {"output_tokens": 8}, id="boolean-input"
         ),
         pytest.param(

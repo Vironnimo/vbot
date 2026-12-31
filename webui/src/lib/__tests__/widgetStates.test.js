@@ -151,8 +151,48 @@ describe('widget state store', () => {
     expect(reloaded.changedWidgetStates(SESSION)).toHaveLength(199);
   });
 
+  it('reads current storage on delayed events while preserving unsaved edits', () => {
+    reportWidgetState(SESSION, 'w1', { state: { size: 1 } });
+    flushWidgetStates();
+    const delayed = new StorageEvent('storage', {
+      key: STORAGE_KEY,
+      newValue: localStorage.getItem(STORAGE_KEY),
+    });
+    reportWidgetState(SESSION, 'w1', { state: { size: 2 } });
+    flushWidgetStates();
+    reportWidgetState(SESSION, 'w2', { state: { size: 3 } });
+    window.dispatchEvent(delayed);
+    expect(pendingWidgetStates(SESSION)).toEqual([
+      { widget_id: 'w2', state: { size: 3 } },
+      { widget_id: 'w1', state: { size: 2 } },
+    ]);
+
+    localStorage.removeItem(STORAGE_KEY);
+    window.dispatchEvent(delayed);
+    expect(changedIds()).toEqual(['w2']);
+    markWidgetStatesSent(SESSION, pendingWidgetStates(SESSION));
+    flushWidgetStates();
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw new Error('unavailable');
+    });
+    window.dispatchEvent(delayed);
+    expect(pendingWidgetStates(SESSION)).toEqual([]);
+
+    // A transient read failure during persistence must not discard an edit
+    // from a different tab whose storage event has yet to arrive.
+    localStorage.setItem(STORAGE_KEY, delayed.newValue);
+    reportWidgetState(SESSION, 'w3', { state: { size: 4 } });
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementationOnce(() => {
+      throw new Error('unavailable');
+    });
+    flushWidgetStates();
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(delayed.newValue);
+    flushWidgetStates();
+    expect(changedIds()).toEqual(['w1', 'w3']);
+  });
+
   it('keeps working in memory when storage refuses writes', () => {
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
       throw new Error('quota');
     });
 
@@ -161,6 +201,10 @@ describe('widget state store', () => {
 
     expect(storedWidgetState(SESSION, 'w1')).toEqual({ size: 2 });
     expect(localStorage.getItem(STORAGE_KEY) ?? '').not.toContain('w1');
+    window.dispatchEvent(new StorageEvent('storage', { key: STORAGE_KEY }));
+    expect(changedIds()).toEqual(['w1']);
+    flushWidgetStates();
+    expect(localStorage.getItem(STORAGE_KEY)).toContain('w1');
   });
 
   it("moves a renamed Identity Agent's entries to its new id", () => {

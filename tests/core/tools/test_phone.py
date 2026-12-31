@@ -385,6 +385,9 @@ async def test_phone_app_handoff_reports_only_the_confirmed_step(
         ("phone_clock", {"action": "alarm", "time": "07:30", "date": "2030-01-01"}),
         ("phone_clock", {"action": "alarm", "time": "07:30", "day_of_week": "Saturday"}),
         ("phone_clock", {"action": "alarm", "time": "07:30", "tz": "UTC"}),
+        ("phone_clock", {"action": "alarm", "time": "07:30", "every": "Friday"}),
+        ("phone_clock", {"action": "alarm", "time": "07:30", "frequency": "daily"}),
+        ("phone_clock", {"action": "timer", "seconds": 60, "interval": 120}),
         ("phone_clock", {"action": "timer", "seconds": 60, "start_at": "13:00"}),
         ("phone_clock", {"action": "timer", "seconds": 60, "time": "13:00"}),
         ("phone_clock", {"action": "timer", "seconds": 120, "duration_seconds": 240}),
@@ -394,6 +397,7 @@ async def test_phone_app_handoff_reports_only_the_confirmed_step(
         ("phone_map", {"query": "London", "lat": -29, "lon": 25}),
         ("phone_map", {"query": "London", "app": "com.example.maps"}),
         ("phone_map", {"query": "London", "route": "walking"}),
+        ("phone_map", {"query": "London", "mapType": "satellite"}),
     ],
 )
 async def test_phone_app_handoff_refuses_ambiguous_or_invalid_requests_before_dispatch(

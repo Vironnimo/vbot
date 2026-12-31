@@ -377,7 +377,9 @@ export function createAppController({
             entry.account !== snapshot.account,
         );
         state.providerObservations =
-          snapshot.windows.length || snapshot.credits?.enabled
+          snapshot.windows.length ||
+          snapshot.credits?.enabled ||
+          Number.isFinite(snapshot.credits?.balance)
             ? [...others, snapshot]
             : others;
       }

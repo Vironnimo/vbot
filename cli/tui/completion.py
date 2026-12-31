@@ -117,12 +117,13 @@ def matching(suggestions: list[Suggestion], query: str) -> list[Suggestion]:
     if not words:
         return list(suggestions)
     matches = [item for item in suggestions if all(word in item.label.casefold() for word in words)]
-    if matches and matches[0].kind == "model":
-        if words == ["reset"]:
+    if matches and matches[0].kind in {"file", "model"}:
+        model = matches[0].kind == "model"
+        if model and words == ["reset"]:
             return []
-        # Enter must not replace a complete id with a current Connection pin
-        # or a longer Model name that happens to contain it.
-        typed = query.strip()
+        # A typed path (including case and spaces) or complete Model id takes
+        # precedence over any partial match, including a Connection pin.
+        typed = query.strip() if model else query
         matches.sort(key=lambda item: item.value != typed)
     elif matches and matches[0].kind in {"command", "skill"}:
         # Enter can submit the top row immediately. Prefer the typed name

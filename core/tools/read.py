@@ -37,6 +37,7 @@ from core.tools._read_media import (
     _read_extracted_document,
     _read_file_bytes_with_limit,
     _read_visual_media,
+    _Transcript,
     _transcription_page,
 )
 from core.tools._read_observations import _checked, _RemoteObservation
@@ -152,7 +153,7 @@ def make_read_handler(
 
     # Recent paged transcripts keep a continuation on the same recognition result.
     # Only the same Session and identical recording bytes can reuse one.
-    transcripts: OrderedDict[tuple[str, str, bytes], str] = OrderedDict()
+    transcripts: OrderedDict[tuple[str, str, bytes], _Transcript] = OrderedDict()
 
     def prepare_read(
         context: ToolContext, arguments: JsonObject, observation: _RemoteObservation | None = None
@@ -272,7 +273,13 @@ def make_read_handler(
                 for name in ("offset", "limit")
                 if isinstance(arguments.get(name), int) and arguments[name] > 0
             }
-            page = wiki_page_call(resolved, cwd, context.offers, positions=positions)
+            page = wiki_page_call(
+                resolved,
+                cwd,
+                context.offers,
+                positions=positions,
+                line_numbers=any(key in arguments for key in ("lines", "character", "pattern")),
+            )
             return tool_failure(
                 "file_not_found",
                 missing_file_message(
@@ -557,7 +564,7 @@ def make_read_handler(
             fresh = transcript is None
             if transcript is None:
                 recognized = await _read_audio(speech_service, prepared)
-                if isinstance(recognized, str):
+                if isinstance(recognized, _Transcript):
                     transcript = recognized
                 else:
                     if observation is not None:
@@ -576,7 +583,7 @@ def make_read_handler(
                 # A completed read supersedes an older paged version too. A
                 # continuation still rendering that version must not restore it.
                 transcripts.pop(key, None)
-                if len(transcript) <= 2_000_000:
+                if len(transcript.text) <= 2_000_000:
                     transcripts[key] = transcript
                     if len(transcripts) > 8:
                         transcripts.popitem(last=False)

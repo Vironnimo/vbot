@@ -40,7 +40,7 @@ Continuation provenance is independent of the child Run used for cancellation. E
 
 The writer skips appends when it cannot reopen the lease. It remembers up to 512 transcripts with a failed reopen or append, so resuming a retained file marks the gap. Recreating an expired file starts a fresh transcript.
 
-If a watcher joins after the replay window has dropped events, the first streamed Assistant text may lack its prefix. Until the next message or Tool boundary, the watcher holds those deltas for fallback and prefers the finalized message. Later messages stream normally.
+If a watcher joins after the replay window has dropped events, it marks the gap before the first retained event. A finalized answer can restore the first Assistant message but cannot rule out lost Tool steps. Until the next message or Tool boundary, the watcher holds those deltas for fallback and prefers the finalized message. Later messages stream normally.
 
 An allocation failure leaves the next use free to try again. Allocation waits at most one second. While a timed-out allocation is still on the shared writer, other callers proceed without allocating a file. If every waiter has gone, the completed file starts retention immediately.
 

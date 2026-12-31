@@ -238,8 +238,23 @@ def test_statistics_measurement_period_controls_and_uses_the_server_start(
         ),
         (
             "extensions",
-            {"extensions": [{"name": "swarm", "activity": {"tool_calls": 7}}]},
-            "tool_calls=7",
+            {
+                "extensions": [
+                    {
+                        "name": "swarm",
+                        "activity": {
+                            "tool_calls": 7,
+                            "totals": {"calls": 2, "unpriced_calls": 1, "cost_usd": 0},
+                        },
+                    }
+                ]
+            },
+            "tool_calls=7 errors=0 calls=2 cost=$0.0000 unpriced_calls=1",
+        ),
+        (
+            "extensions",
+            {"extensions": [{"name": "tiny", "activity": {"totals": {"cost_usd": 1e-9}}}]},
+            "cost=$0.000000001",
         ),
     ],
 )
@@ -405,6 +420,18 @@ def test_statistics_overview_prints_cost_runs_leaders_and_insights(
                 "severity": "warn",
                 "values": {"share": 0.1787, "cost_usd": 0.12, "runs": 1},
             },
+            {
+                "id": "top_runs_share",
+                "values": {"share": 0.909, "runs": 1, "priced_runs": 10, "total_runs": 30},
+            },
+            {
+                "id": "failed_attempt_burst",
+                "values": {"failed": 20, "model": "p/m", "model_failed": 13, "top_models": 1},
+            },
+            {
+                "id": "failed_attempt_burst",
+                "values": {"failed": 20, "model": None, "model_failed": 10, "top_models": 2},
+            },
             {"id": "future_signal", "severity": "info", "values": {"b": 2, "a": "x"}},
         ],
     }
@@ -429,6 +456,12 @@ def test_statistics_overview_prints_cost_runs_leaders_and_insights(
         "  anthropic/claude-sonnet-4: calls=5 input=145000 output=8700 cache_hit=62.8% "
         "cost=unknown",
         "  [warn] cancelled_cost: cancelled Runs (1) cost $0.1200, 17.9% of cost",
+        "90.9%",
+        "1 of the 10",
+        "30 Runs",
+        "13 for p/m",
+        "2 Models",
+        "10 each",
         # An insight the CLI does not know still prints all of its values.
         "  [info] future_signal: a=x b=2",
     ):
@@ -610,7 +643,18 @@ def test_statistics_errors_reads_the_runs_section(rpc: FakeRpc, run_cli: RunCli)
         "daily": [],
         "by_hour": [{"hour": hour, "count": 2 if hour == 9 else 0} for hour in range(24)],
     }
-    rpc.reply("statistics.report", {"window": ALL_TIME, "runs": {"errors": errors}})
+    ranked = [{"key": f"model-{i}", "count": 1} for i in range(24)]
+    many = {
+        **errors,
+        "total": 24,
+        "by_provider": ranked,
+        "by_model": ranked,
+        "by_hour": [{"hour": hour, "count": 1} for hour in range(24)],
+    }
+    report = {"window": ALL_TIME, "runs": {"errors": many}}
+    rpc.reply("statistics.report", {"window": ALL_TIME, "runs": {"errors": errors}}).reply(
+        "statistics.report", report
+    )
 
     code, out, _err = run_cli("statistics", "errors")
 
@@ -624,6 +668,14 @@ def test_statistics_errors_reads_the_runs_section(rpc: FakeRpc, run_cli: RunCli)
         "by local hour (Europe/Berlin):\n  09: 2\n",
     ):
         assert text in out + "\n"
+    assert "--json" not in out
+
+    code, out, _ = run_cli("statistics", "errors")
+    assert code == 0
+    assert out.count("20 of 24") == out.count("--json") == 2
+    assert "model-20" not in out and "23: 1" in out
+    code, out, _ = run_cli("statistics", "errors", "--json")
+    assert code == 0 and json.loads(out) == report
 
 
 def test_statistics_failures_reads_the_diagnostics_section(rpc: FakeRpc, run_cli: RunCli) -> None:

@@ -616,6 +616,30 @@ async def _choose_provider(app: SetupApp, pilot: Pilot[int]) -> None:
 
 
 @pytest.mark.asyncio
+async def test_setup_repeated_continue_cannot_save_the_next_step() -> None:
+    server = SetupServer()
+    server.connected = True
+    server.held_method = "setup.update"
+    app = SetupApp(server)
+    async with app.run_test(size=(110, 40)) as pilot:
+        await pilot.pause()
+        button = app.screen.query_one("#setup-next", Button)
+        button.press()
+        await pilot.pause()
+        assert ("setup.update", {"step": "model"}) in server.calls
+        button.press()
+        await pilot.pause()
+        server.release.set()
+        await _settled(app, pilot)
+        assert server.state["step"] == "model"
+        assert not any(method == "agent.update" for method, _ in server.calls)
+        button.press()
+        await _settled(app, pilot)
+        assert server.state["step"] == "components"
+        assert server.model == "test/model"
+
+
+@pytest.mark.asyncio
 async def test_setup_shows_progress_and_locks_the_form_while_connecting() -> None:
     server = SetupServer()
     server.held_method = "provider.set_key"

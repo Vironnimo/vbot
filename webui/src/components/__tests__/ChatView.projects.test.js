@@ -309,11 +309,11 @@ describe('ChatView Projects', () => {
       // default, then the Identity Agent.
       await waitForCondition(() => showsProjectAgent('Builder Bot'));
       vi.useFakeTimers();
-      // An id the name does not already say follows as its own row.
+      // The complete Project Agent address follows as its own row.
       expect(
         await hoveredTooltipText(agentPill(projectAgentName('Builder Bot'))),
       ).toBe(
-        `${projectAgentName('Builder Bot')}\nActivity: Idle\nModel: openai/gpt-5.2\nThinking effort: medium\nAgent ID: builder`,
+        `${projectAgentName('Builder Bot')}\nActivity: Idle\nModel: openai/gpt-5.2\nThinking effort: medium\nAgent ID: builder@vbot`,
       );
       vi.useRealTimers();
 

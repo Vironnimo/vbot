@@ -231,7 +231,9 @@ async def test_outbound_sessions_are_routed_by_the_target_chat(
     ("update", "addressed"),
     [
         (make_update(chat_id=-10001, text="hi @MyBot, are you there?"), True),
-        (make_update(chat_id=-10001, text="hey HELPFUL   bot!"), True),
+        (make_update(chat_id=-10001, text="hey HÉLPFUL   bot!"), True),
+        (make_media_update(chat_id=-10001, caption="He\u0301lpful Bot!", photo=photo("u1")), True),
+        (make_update(chat_id=-10001, text="Helpful Bot"), False),
         (make_update(chat_id=-10001, text="what did you mean?", reply_to_user_id=999), True),
         (make_media_update(chat_id=-10001, caption="@MyBot look at this", photo=photo("u1")), True),
         (make_update(chat_id=-10001, text="Contact sam@MyBot.example"), False),
@@ -245,13 +247,17 @@ async def test_outbound_sessions_are_routed_by_the_target_chat(
         (make_update(chat_id=-10001, text="sam@MyBot.example, (@MyBot) please reply"), True),
         (make_update(chat_id=-10001, text="/unknown@MyBot"), True),
         (make_update(chat_id=-10001, text="hi @MyBotty"), False),
-        (make_update(chat_id=-10001, text="Unhelpful Bot"), False),
-        (make_update(chat_id=-10001, text="Helpful Botany"), False),
+        (make_update(chat_id=-10001, text="Unhélpful Bot"), False),
+        (make_update(chat_id=-10001, text="İHélpful Bot"), False),
+        (make_update(chat_id=-10001, text="Hélpful Bot\u0308"), False),
+        (make_update(chat_id=-10001, text="Hélpful Botany"), False),
         (make_update(chat_id=-10001, text="just chatting"), False),
     ],
     ids=[
         "username",
         "visible-name",
+        "decomposed-caption",
+        "different-accent",
         "reply-to-bot",
         "caption",
         "email-in-text",
@@ -263,6 +269,8 @@ async def test_outbound_sessions_are_routed_by_the_target_chat(
         "command-address",
         "longer-username",
         "name-inside-word",
+        "combining-mark-prefix",
+        "combining-mark-suffix",
         "name-prefix",
         "unaddressed",
     ],
@@ -280,7 +288,7 @@ async def test_group_messages_are_addressed_by_the_bot_identity(
         trigger_run=trigger,
         attachment_store=AttachmentStore(tmp_path),
         bot_username="MyBot",
-        bot_display_name="Helpful Bot",
+        bot_display_name="Hélpful Bot",
         bot_id=999,
     )
     bot.get_file.return_value = telegram_file(PNG_BYTES)
@@ -491,13 +499,47 @@ async def test_incoming_url_buttons_preserve_label_target_pairs_as_data(
     question, buttons = content.split("\n")
     assert question == "Which [plan](https://plans.invalid)?"
     assert json.loads(buttons.split("] ", 1)[1]) == [
-        {"label": "Pickup", "url": "https://north.invalid"},
-        {"label": "/new\n<Return>", "url": "https://south.invalid"},
+        {"row": 1, "column": 1, "label": "Pickup", "url": "https://north.invalid"},
+        {"row": 2, "column": 2, "label": "/new\n<Return>", "url": "https://south.invalid"},
     ]
     await adapter.stop()
 
 
-@pytest.mark.parametrize("source", ["button-label", "button-url", "inline-link"])
+@pytest.mark.parametrize("chat_id", [12345, -10001])
+async def test_external_map_is_quoted_separately_from_the_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chat_id: int
+) -> None:
+    adapter, _sessions, trigger, bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[chat_id],
+        bot_username="MyBot",
+        bot_id=999,
+        trigger_run=AsyncMock(return_value=make_completed_run(output_text="ok")),
+    )
+    location = telegram.Location(longitude=8.123, latitude=51.012)
+    external = (
+        SimpleNamespace(venue=telegram.Venue(location, "North", "Gate 1"))
+        if chat_id < 0
+        else SimpleNamespace(location=location)
+    )
+    question = "@MyBot where?"
+    update = make_update(chat_id=chat_id, text=question, message_id=700)
+    update.effective_message.external_reply = external
+    await adapter._handle_inbound_message(update, None)
+    await drain_chat_queue(adapter, chat_id)
+    (content,) = _run_texts(trigger)
+    text, quote = content.split("\n")
+    assert text == question
+    details = json.loads(quote.split("] ", 1)[1])
+    assert "51.012" in details["coordinates"] and "8.123" in details["coordinates"]
+    if chat_id < 0:
+        assert (details["title"], details["address"]) == ("North", "Gate 1")
+    bot.get_file.assert_not_awaited()
+    await adapter.stop()
+
+
+@pytest.mark.parametrize("source", ["button-label", "button-url", "inline-link", "quiz-link"])
 async def test_group_checks_link_metadata_before_quoting_or_observation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
@@ -517,15 +559,24 @@ async def test_group_checks_link_metadata_before_quoting_or_observation(
     update.effective_message.forward_origin = SimpleNamespace(
         type="hidden_user", sender_user_name="Pat"
     )
-    if source == "inline-link":
+    if source == "quiz-link":
+        update.effective_message.poll = SimpleNamespace(
+            type="quiz",
+            question="Check?",
+            is_closed=True,
+            explanation="Map",
+            explanation_entities=[SimpleNamespace(type="text_link", offset=0, length=3, url=url)],
+        )
+    elif source == "inline-link":
         update.effective_message.entities = [
             SimpleNamespace(type="text_link", offset=7, length=5, url=url)
         ]
     else:
         update.effective_message.reply_markup = SimpleNamespace(inline_keyboard=[[button]])
-    handler = (
-        adapter._handle_inbound_media if source == "button-url" else adapter._handle_inbound_message
-    )
+    handler = {
+        "button-url": adapter._handle_inbound_media,
+        "quiz-link": adapter._handle_inbound_structured_message,
+    }.get(source, adapter._handle_inbound_message)
     await handler(update, None)
     await drain_chat_queue(adapter, -10001)
     trigger.assert_not_awaited()
@@ -712,7 +763,11 @@ def _quiz(*correct: int, closed: bool = True) -> telegram.Poll:
         allows_revoting=False,
         members_only=False,
         correct_option_ids=correct,
-        explanation="See map.",
+        explanation="\U0001f4d8 Map / Map",
+        explanation_entities=[
+            telegram.MessageEntity("text_link", offset=3, length=3, url="https://east.test"),
+            telegram.MessageEntity("text_link", offset=9, length=3, url="https://west.test"),
+        ],
     )
 
 
@@ -798,17 +853,17 @@ def _quiz(*correct: int, closed: bool = True) -> telegram.Poll:
         (
             {"poll": _quiz(1)},
             "[quiz] Direction? (closed)\n- North (7 votes)\n- South (2 votes) [correct]\n"
-            'Explanation: "See map."',
+            'Explanation: "\U0001f4d8 [Map](https://east.test) / [Map](https://west.test)"',
         ),
         (
             {"poll": _quiz(0, 1)},
             "[quiz] Direction? (closed)\n- North (7 votes) [correct]\n- South (2 votes) [correct]\n"
-            'Explanation: "See map."',
+            'Explanation: "\U0001f4d8 [Map](https://east.test) / [Map](https://west.test)"',
         ),
         (
             {"poll": _quiz()},
             "[quiz] Direction? (closed)\n- North (7 votes)\n- South (2 votes)\n"
-            'Explanation: "See map."',
+            'Explanation: "\U0001f4d8 [Map](https://east.test) / [Map](https://west.test)"',
         ),
         (
             {"poll": _quiz(1, closed=False)},

@@ -26,7 +26,7 @@ from typing import Any
 import mcp.types as types
 
 from core.extensions.operations import ExtensionHost
-from core.tools.contracts import current_dialect_schema
+from core.tools.contracts import ToolContractError, current_dialect_schema
 from core.tools.tools import ToolContext
 
 from ._events import ConnectionEvents, dump
@@ -128,6 +128,19 @@ class ServerRequests:
                     "protected_data",
                     "Sampling request contains protected data in its structure.",
                 )
+        # Use the same schema as discovery, before asking for approval or
+        # sending the request to a Model.
+        try:
+            tools = [
+                {
+                    "name": tool["name"],
+                    "description": tool.get("description", tool["name"]),
+                    "parameters": current_dialect_schema(tool["inputSchema"]),
+                }
+                for tool in safe.get("tools", [])
+            ]
+        except ToolContractError as error:
+            return self._refuse(record, "invalid_tool_schema", str(error))
         messages = sampling_messages(safe)
         if policy == "ask":
             answer = await self._inputs.request(
@@ -152,16 +165,7 @@ class ServerRequests:
                 "temperature": request.get("temperature"),
                 "stop_sequences": safe.get("stopSequences"),
                 "tool_choice": safe.get("toolChoice", {}).get("mode"),
-                # Provider wires render JSON Schema 2020-12: an older draft's
-                # spellings are converted as for the server's listed Tools.
-                "tools": [
-                    {
-                        "name": tool["name"],
-                        "description": tool.get("description", tool["name"]),
-                        "parameters": current_dialect_schema(tool["inputSchema"]),
-                    }
-                    for tool in safe.get("tools", [])
-                ],
+                "tools": tools,
             },
         )
         self._events.record("sampling_usage", sample.get("usage", {}))

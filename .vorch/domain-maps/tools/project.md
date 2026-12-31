@@ -35,7 +35,7 @@ All handler failures say no new Project Context was loaded, identify the input o
 - `project_access_denied`: restore the vBot server's read access.
 - `project_io_error`: storage failure; known transient POSIX/Windows errors allow one retry after recovery, other failures ask to restore storage access.
 - `project_load_failed`: unexpected internal failure; retry once, then report it for log inspection. Only transient I/O and unexpected internal failures are retryable.
-- `project_memory_unavailable`: an enabled Project Memory could not be read; repair or restore it in the Project settings before loading again. No new Project Context is activated by this failure.
+- `project_memory_unavailable`: an enabled Project Memory could not be read. Use the same storage and access guidance as other Project reads. Only content failures require repair or restoration in Project settings. No new Project Context is activated by this failure.
 
 Coverage: `tests/core/tools/test_project.py` dispatches through the production registry and shared renderer, including partial reads, permission-sensitive guidance, strict ids, configuration failures, transient storage errors, and unavailable catalog recovery.
 
@@ -64,4 +64,5 @@ Coverage: `tests/core/tools/test_project.py` dispatches through the production r
 | `Some Project instruction files were not included. Not included: ...` | F4/F5: a partial success must not imply unreadable rules were seen. Dispatch tests cover missing, denied, non-file, encoding, I/O, and oversized inputs. Each notice names its recovery; oversized details remain in their shared file notice. |
 | `If these instructions are needed, restore the file and reload the Project.` | F4: an absent configured file can be intentional, including a previously seeded `AGENTS.md`. Restore needed instructions or remove an unwanted configuration entry. |
 | `Not included: <path> is refused by the permission rules. If the task needs it, tell the user.` | F4/F5: a partial load must not imply the refused rules were seen; reading the file elsewhere is refused too, so only the user can change it. |
+| `Retry this load once after the storage or connection is available` / `Restore read access for the vBot server` | F4: a blocked Project Memory read needs the same bounded retry or access recovery as a blocked repository read. File repair cannot fix either. |
 | `No new Project Context was loaded. ...` plus the cause and next step | F4/F5: failures neither claim success nor imply unknown side effects. Distinct errors above direct id repair, configuration/path/access repair, or one retry followed by reporting the failure. |

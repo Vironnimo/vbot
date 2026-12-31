@@ -5,6 +5,8 @@ from __future__ import annotations
 import codecs
 import re
 from dataclasses import dataclass
+from html.parser import HTMLParser
+from typing import override
 
 from core.tools._web_fetch_budget import long_retry
 
@@ -79,9 +81,8 @@ _BYTE_ORDER_MARKS = (
     (codecs.BOM_UTF16_LE, "utf-16"),
     (codecs.BOM_UTF16_BE, "utf-16"),
 )
-_HEADER_CHARSET = re.compile(r"""charset\s*=\s*["']?([^"';\s]+)""", re.I)
-_XML_ENCODING = re.compile(rb"""<\?xml[^>]*?encoding\s*=\s*["']([\w.:-]+)""")
-_META_CHARSET = re.compile(rb"""<meta[^>]+?charset\s*=\s*["']?\s*([\w.:-]+)""", re.I)
+_HEADER_CHARSET = re.compile(r"""(?:^|;)\s*charset\s*=\s*["']?\s*([^"';\s]+)""", re.I)
+_XML_ENCODING = re.compile(rb"""<\?xml(?=\s)[^>]*?\sencoding\s*=\s*["']([\w.:-]+)""")
 # Text codecs that are no charset of a page, as browsers ignore them: they fail
 # on ordinary bytes (``idna``, ``undefined``), rewrite them (the escape codecs,
 # ``punycode``, ``utf-7``) or depend on the host (``mbcs``, ``oem``).
@@ -97,6 +98,33 @@ _NOT_CHARSETS = frozenset(
         "oem",
     }
 )
+
+
+class _MetaCharset(HTMLParser):
+    """Read actual charset declarations from a bounded, ASCII-compatible prefix."""
+
+    codec: str | None = None
+    _templates = 0
+
+    @override
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "template" and self._templates:
+            self._templates -= 1
+
+    @override
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "template":
+            self._templates += 1
+        if tag != "meta" or self.codec is not None or self._templates:
+            return
+        # HTML keeps the first instance of a duplicate attribute.
+        attributes = dict(reversed(attrs))
+        label = attributes.get("charset")
+        if label is None and (attributes.get("http-equiv") or "").lower() == "content-type":
+            match = _HEADER_CHARSET.search(attributes.get("content") or "")
+            label = match[1] if match else None
+        if label and label.isascii():
+            self.codec = _codec(label.strip(), in_body=True)
 
 
 def _decoded(content: bytes, content_type: str) -> str:
@@ -116,8 +144,12 @@ def _decoded(content: bytes, content_type: str) -> str:
     media_type = content_type.split(";", 1)[0].strip().lower()
     head = content[:4096].lstrip()
     if codec is None and ("html" in media_type or "xml" in media_type or head[:1] == b"<"):
-        found = _XML_ENCODING.match(head) or _META_CHARSET.search(head)
-        codec = _codec(found[1].decode("ascii"), in_body=True) if found else None
+        if found := _XML_ENCODING.match(head):
+            codec = _codec(found[1].decode("ascii"), in_body=True)
+        elif b"<meta" in head.lower():
+            parser = _MetaCharset()
+            parser.feed(head.decode("latin1"))
+            codec = parser.codec
     if codec is not None:
         return content.decode(codec, errors="replace")
     try:

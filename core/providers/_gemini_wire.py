@@ -8,7 +8,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from core.providers._opencode_usage import apply_opencode_tokens, opencode_usage
-from core.providers._tool_calls import defer_tool_calls
+from core.providers._tool_calls import claim_tool_call_id, defer_tool_calls
 from core.providers.adapter import (
     TERMINAL_OUTCOME_CONTENT_FILTERED,
     TERMINAL_OUTCOME_ERROR,
@@ -28,7 +28,12 @@ from core.providers.errors import (
     ProviderError,
 )
 from core.providers.tool_schema import render_tool_definitions
-from core.usage import MAX_REQUEST_TOKENS, normalize_request_usage, request_token_count
+from core.usage import (
+    MAX_REQUEST_TOKENS,
+    discard_inconsistent_token_subsets,
+    normalize_request_usage,
+    request_token_count,
+)
 
 GEMINI_MAX_IMAGES_PER_REQUEST = 3_600
 """Images the Gemini wire accepts in one request."""
@@ -46,6 +51,7 @@ def gemini_input_payload(
     system_parts: list[dict[str, str]] = []
     contents: list[dict[str, Any]] = []
     tool_names: dict[str, str] = {}
+    replay_ids: dict[str, str] = {}
     image_count = 0
     for message in projected:
         if message.get("role") == "system":
@@ -73,13 +79,17 @@ def gemini_input_payload(
                 if isinstance(call_id, str) and isinstance(name, str):
                     tool_names[call_id] = name
         projected_message = message
-        if message.get("role") == "tool" and not message.get("name"):
+        if message.get("role") == "tool":
             call_id = message.get("tool_call_id")
-            if isinstance(call_id, str) and call_id in tool_names:
+            if not message.get("name") and isinstance(call_id, str) and call_id in tool_names:
                 projected_message = {**message, "name": tool_names[call_id]}
+            if isinstance(call_id, str) and call_id in replay_ids:
+                projected_message = {**projected_message, "tool_call_id": replay_ids[call_id]}
         content, added_images = _to_gemini_content(projected_message, media_types)
         image_count += added_images
         if content is not None:
+            if message.get("role") == "assistant":
+                replay_ids = _replay_call_ids(message, content)
             contents.append(content)
     if image_count > GEMINI_MAX_IMAGES_PER_REQUEST:
         raise ProviderError(
@@ -140,6 +150,45 @@ def _replay_part(part: Mapping[str, Any]) -> dict[str, Any]:
     ):
         replayed["text"] = neutralize_system_reminder_tags(text)
     return replayed
+
+
+def _replay_call_ids(message: Mapping[str, Any], content: Mapping[str, Any]) -> dict[str, str]:
+    """Match Results to the unmodified ids of signed native Function Calls.
+
+    A later native id can match a previously generated id. Keep the native
+    id on replay and move the anonymous Result out of its way.
+    """
+    if not message.get("reasoning_meta") or not message.get("tool_calls"):
+        return {}
+    canonical = [
+        call.get("id")
+        for call in message["tool_calls"]
+        if isinstance(call, Mapping) and call.get(TOOL_CALL_ARGUMENT_SEQUENCE_INDEX_FIELD, 0) == 0
+    ]
+    native = [
+        call.get("id")
+        for part in content["parts"]
+        if isinstance(call := part.get("functionCall"), Mapping)
+    ]
+    if len(canonical) != len(native):
+        return {}
+    unclaimed = {value for value in native if isinstance(value, str) and value}
+    used = unclaimed.copy()
+    replacements: dict[str, str] = {}
+    for index, (local, original) in enumerate(zip(canonical, native, strict=True)):
+        if not isinstance(local, str):
+            continue
+        # Only the first Call can claim a duplicate native id. Keep the
+        # remaining Results distinct without editing signed Assistant parts.
+        if isinstance(original, str) and original in unclaimed:
+            unclaimed.remove(original)
+            if original != local:
+                replacements[local] = original
+        elif local in used:
+            replacements[local] = claim_tool_call_id(used, None, f"tool_call_{index}")
+        else:
+            used.add(local)
+    return replacements
 
 
 def _to_gemini_content(
@@ -306,6 +355,7 @@ def _normalize_gemini_response(response: Mapping[str, Any]) -> dict[str, Any]:
     text_parts: list[str] = []
     reasoning_parts: list[str] = []
     tool_calls: list[dict[str, Any]] = []
+    used_ids: set[str] = set()
     for index, part in enumerate(replay_parts):
         text = part.get("text")
         if isinstance(text, str):
@@ -314,7 +364,7 @@ def _normalize_gemini_response(response: Mapping[str, Any]) -> dict[str, Any]:
         if function_call is not None:
             tool_calls.extend(
                 normalize_tool_call_candidates(
-                    tool_call_id=_gemini_tool_call_id(function_call, response, index),
+                    tool_call_id=_gemini_tool_call_id(function_call, response, index, used_ids),
                     name=function_call.get("name"),
                     arguments=function_call.get("args"),
                     fallback_id=f"tool_call_{index}",
@@ -359,6 +409,7 @@ class GeminiStreamDecoder:
         self.has_tool_calls = False
         self.finished = False
         self._received_parts = 0
+        self._used_ids: set[str] = set()
         self._sent_parts = 0
         self._last_plain_thought: bool | None = None
         self._text_suffix: list[str] = []
@@ -403,7 +454,9 @@ class GeminiStreamDecoder:
                 deltas.append(
                     {
                         "type": "tool_call_delta",
-                        "id": _gemini_tool_call_id(function_call, chunk, part_index),
+                        "id": _gemini_tool_call_id(
+                            function_call, chunk, part_index, self._used_ids
+                        ),
                         "name_delta": name if isinstance(name, str) else "",
                         "arguments_delta": arguments
                         if isinstance(arguments, str)
@@ -569,6 +622,7 @@ def _normalize_gemini_usage(raw: Any, *, prior_cache_read: int | None = 0) -> di
         # physical request already reported the cached share in an earlier chunk.
         # None leaves the share unset for callers merging separate measurements.
         usage.setdefault("cache_read_tokens", prior_cache_read)
+    discard_inconsistent_token_subsets(usage)
     return normalize_request_usage(usage) or None
 
 
@@ -610,13 +664,12 @@ def _gemini_finish_reason(
     return TERMINAL_OUTCOME_UNKNOWN
 
 
-def _gemini_tool_call_id(call: Mapping[str, Any], response: Mapping[str, Any], index: int) -> str:
-    call_id = call.get("id")
-    if isinstance(call_id, str) and call_id:
-        return call_id
+def _gemini_tool_call_id(
+    call: Mapping[str, Any], response: Mapping[str, Any], index: int, used_ids: set[str]
+) -> str:
     response_id = response.get("responseId")
     suffix = response_id if isinstance(response_id, str) and response_id else "response"
-    return f"gemini_{suffix}_{index}"
+    return claim_tool_call_id(used_ids, call.get("id"), f"gemini_{suffix}_{index}")
 
 
 def _gemini_tool_choice(value: Any) -> dict[str, Any]:

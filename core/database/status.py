@@ -124,10 +124,10 @@ def data_store_status(
         state, reason = "maintenance", f"data maintenance is incomplete ({guard.operation})"
     elif problems or unavailable:
         state, reason = "unavailable", "; ".join(problems + unavailable)
-    elif incidents and not pending:
-        state, reason = "recovered_with_incident", None
     elif degraded:
         state, reason = "degraded", "; ".join(degraded)
+    elif incidents:
+        state, reason = "recovered_with_incident", None
     elif checkpoint_problem or not snapshots or snapshot_health.get("state") != "healthy":
         state = "snapshot_degraded"
         reason = checkpoint_problem or str(

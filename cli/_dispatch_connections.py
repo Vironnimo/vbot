@@ -11,6 +11,7 @@ from cli._input import (
     _read_stdin_utf8,
     _read_text_file,
 )
+from cli._recovery import format_command, target_options
 from cli.channel_management import channel_set_app_token, channel_set_member_tools, channel_whatsapp
 from cli.extensions_management import extensions_operation
 from cli.model_management import model_favorites, model_forget_wire_facts
@@ -472,6 +473,16 @@ def dispatch_task_model_command(
     if args.command == "options":
         return task_model_options(instance, args.task_type, args.target)
     if args.command == "set":
+        if not args.target.strip():
+            targets = format_command(
+                ("vbot", "task-model", "target", "list", args.task_type, *target_options(instance))
+            )
+            return CommandResult(
+                False,
+                f"Choose a non-empty target id from {targets}.",
+                instance,
+                refused=True,
+            )
         options_json = args.options_json
         if args.options_stdin:
             try:

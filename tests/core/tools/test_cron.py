@@ -1121,6 +1121,12 @@ async def test_watch_runs_always_starts_every_run_and_stays_with_its_watch(
             '"watch":"<command or URL to check>"}',
             id="long-command",
         ),
+        pytest.param(
+            {"schedule": "every 1h", "watch": "https://example.org/" + "x" * 2030},
+            "2048",
+            '"watch":"<command or URL to check>"}',
+            id="long-url",
+        ),
     ],
 )
 def test_a_watch_the_job_cannot_check_is_refused(
@@ -1490,8 +1496,12 @@ def test_an_email_job_names_its_channel_and_filters_and_shows_its_mails(tmp_path
     tool.succeeded({"action": "update", "id": job_id, "schedule": "every 2h"})
     assert tool.service.get_job(job_id).email is None
     timed = tool.refused({"action": "update", "id": job_id, "email_subject": "x"})
-    assert 'apply only to a job that runs on mails, schedule "email"' in timed
-    assert '"schedule":"email"' in timed
+    corrected = json.loads(timed.split("Send: ")[-1])
+    assert corrected["schedule"] == "email"
+    assert corrected["email_channel"] == "<email Channel id>"
+    assert corrected["email_subject"] == "x"
+    tool.succeeded({**corrected, "email_channel": "mail-main"})
+    tool.succeeded({"action": "update", "id": job_id, "schedule": "every 2h"})
     tool.succeeded(
         {"action": "update", "id": job_id, "email_subject": "", "email_from": [], "name": "Timed"}
     )

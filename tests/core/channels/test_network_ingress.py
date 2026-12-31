@@ -239,6 +239,54 @@ async def test_inbound_uses_real_engine_and_persists_dedup(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform", ["slack", "mattermost"])
+async def test_receipt_read_retries_before_admission_and_never_guesses(
+    tmp_path: Path, platform: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = make_adapter(tmp_path, platform)
+    database = channel_state(tmp_path, f"test-{platform}").database
+    check = database.read_async
+    now = 0.0
+    faults: list[tuple[float, Exception]] = []
+    budgets: list[float] = []
+
+    async def read(*args: Any, **kwargs: Any) -> Any:
+        nonlocal now
+        if "patience_s" in kwargs:
+            budgets.append(kwargs["patience_s"])
+            if faults:
+                elapsed, fault = faults.pop(0)
+                now += elapsed
+                raise fault
+        return await check(*args, **kwargs)
+
+    monkeypatch.setattr("core.channels._network_adapter.monotonic", lambda: now)
+    monkeypatch.setattr(database, "read_async", read)
+    try:
+        message = event(platform)
+        faults.append((20.0, DatabaseUnavailableError("contention exhausted")))
+        with pytest.raises(ChannelError) as error:
+            await h.adapter.handle_event(message)
+        assert error.value.retryable and budgets == [20.0]
+        budgets.clear()
+        faults.extend([(12.0, OSError("temporary")), (0.0, sqlite3.OperationalError("busy"))])
+        with pytest.raises(ChannelError) as error:
+            await h.adapter.handle_event(message)
+        assert budgets == [20.0, 8.0]
+        assert error.value.retryable and not faults
+        h.reserve_waiting_work.assert_not_called()
+        for failure in (sqlite3.OperationalError("busy"), OSError("temporary")):
+            faults.append((0.0, failure))
+            await h.adapter.handle_event(message)
+            await h.drain()
+            assert not faults
+            h.trigger.assert_awaited_once()
+            h.reserve_waiting_work.assert_called_once()
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["slack", "mattermost"])
 async def test_own_unaddressed_and_denied_messages_are_not_admitted(
     tmp_path: Path, platform: str
 ) -> None:
@@ -264,6 +312,7 @@ async def test_failed_attachment_preserves_caption_and_other_file(
         file_id: {
             "id": file_id,
             "name": f"{file_id.lower()}.txt",
+            "title": f"Title {file_id}",
             "size": size,
             "url_private_download": f"https://files.slack.com/{file_id.lower()}",
         }
@@ -291,7 +340,9 @@ async def test_failed_attachment_preserves_caption_and_other_file(
     incoming = event("slack", text="keep this caption")
     # An event with an invalid size must use files.info even if it has a URL.
     incoming["files"] = (
-        [{"id": "BIG"}, {**metadata["SMALL"], "size": -1}] if lookup else list(metadata.values())
+        [{"id": "BIG"}, {**metadata["SMALL"], "title": None, "size": -1}]
+        if lookup
+        else list(metadata.values())
     )
     try:
         await h.adapter.handle_event(incoming)
@@ -300,9 +351,10 @@ async def test_failed_attachment_preserves_caption_and_other_file(
         assert h.trigger.await_args is not None
         content = h.trigger.await_args.args[1]
         assert content[0] == TextBlock(type="text", text="keep this caption")
-        assert len(content) == 3
-        assert content[1].filename == "small.txt"
-        assert isinstance(content[2], TextBlock) and "1" in content[2].text
+        assert len(content) == 4
+        assert isinstance(content[1], TextBlock) and '"Title SMALL"' in content[1].text
+        assert content[2].filename == "small.txt"
+        assert isinstance(content[3], TextBlock) and "1" in content[3].text
         # Refuse the oversized file before download. Retry only the current read.
         assert reads == (["BIG", "SMALL", "SMALL"] if lookup else []) + ["/small", "/small"]
     finally:

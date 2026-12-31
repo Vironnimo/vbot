@@ -808,6 +808,7 @@ export default Object.freeze({
   'memory.history.confirmBody':
     'Undo this revision for every Agent using the Project. Later unrelated changes are kept.',
   'memory.history.reverted': 'Memory revision reverted.',
+  'memory.history.alreadyReverted': 'Already reverted. No changes made.',
   'memory.history.revertError': 'Memory revision could not be reverted.',
   'memory.history.added': 'Added:',
   'memory.history.removed': 'Removed:',
@@ -868,6 +869,8 @@ export default Object.freeze({
   'projects.manage.defaultAgentUnavailable': '{agentId} (not in team)',
   'projects.manage.defaultModel': 'Default model',
   'projects.manage.defaultThinkingEffort': 'Default thinking effort',
+  'projects.manage.thinkingEffortFixed':
+    'Thinking effort is fixed for this Project. Select the marked level again to follow the shared default.',
   'projects.manage.autoLoad': 'Additional file',
   'projects.manage.autoLoadPlaceholder': 'Type a file path and press Enter…',
   'projects.manage.autoLoadBrowse': 'Add file…',
@@ -1411,7 +1414,10 @@ export default Object.freeze({
   'archive.problem.agentIdReferenced':
     'Agent Secrets are still granted to the ID {id}, kept for another archived Agent.',
   'archive.problem.projectIdTaken': 'A Project with the ID {id} exists.',
-  'archive.problem.sessionTaken': 'A Session with the ID {ids} exists.',
+  'archive.problem.sessionTaken':
+    'Session IDs in use or reserved for cleanup ({ids}).',
+  'archive.problem.scopeUnavailable':
+    'Could not verify Agent {agent} in the Team of Project {project}. Check the Project and retry.',
   'archive.problem.projectCwdClaimed':
     'The Project {project} already uses the repository {cwd}.',
   'archive.problem.agentNotInTeam':

@@ -31,7 +31,7 @@ The store keeps at most 16 resources. Successful resources accept new readers fo
 Failure/cancellation ends playback immediately. Expiry removes idle temporary
 files, and shutdown cancels playback and joins file cleanup through `aclose`.
 
-`SpeechTranscriptionResult` contains normalized `text`, optional `language`, optional `segments`, optional `usage`, and the raw response payload when available.
+`SpeechTranscriptionResult` contains normalized `text`, optional `language`, optional `segments` and top-level `words`, optional `usage`, and the raw response payload when available. `read` distinguishes partial evidence from silence when the full text is blank (`tools/read.md`).
 
 OpenRouter and Google transcription label `audio/wav`, `audio/x-wav` and `audio/wave` as WAV independently of the filename.
 
@@ -67,7 +67,10 @@ Mistral routes, mono or stereo PCM16 WAV of at least 128 KiB can travel as FLAC
 when it is smaller, keeping the sample values, sample rate and channel order.
 Custom WAV keeps the original WAV. Supported compressed audio is forwarded directly.
 Unsupported sources, mixed audio/video containers, and originals over the target's
-byte budget use the configured WAV/FLAC conversion. No HTTP request is sent if
+byte budget use the configured WAV/FLAC conversion. Local and Provider decoding
+use the first default audio track or the first track if none is marked. A RIFF WAV
+data chunk shorter than its declared size is rejected before decoding, except
+for streaming size placeholders. No HTTP request is sent if
 validation or required conversion fails.
 
 Desktop can wrap native PCM16 WAV for upload with the multipart file media type
@@ -450,12 +453,14 @@ stays top-level. OpenRouter receives only OpenAI speaking instructions nested un
 `instructions` at the top level.
 An explicit audio content type wins; for generic or absent content types the decoder
 and artifact use `response_format` from the final payload, including `extra_options`.
-An empty body or an explicit text, JSON or XML response leaves the outcome unknown,
+An empty body or explicit non-audio type leaves the outcome unknown,
 even on HTTP 200. Keep reported JSON Usage and never play or save that body as audio.
 
 Mistral sends `voice_id`, `response_format` and `stream`, consuming Base64 `audio_data`
 from JSON, or `speech.audio.delta` SSE events with a required `speech.audio.done`
 terminal event. An error on a delta or the terminal event invalidates the result.
+Before the first audio delta, a clear voice, format or content rejection is
+reported as such. Ambiguous errors and failures after audio keep the outcome unknown.
 The common Usage observer retains measurements even from a failed event.
 Invalid Base64, missing audio and incomplete/error streams fail without replay.
 Formats and voices come from Model catalog facts; the fallback is MP3 and
@@ -470,7 +475,10 @@ Targets whose Provider uses the `google` adapter call Gemini's native
 quota/key status classification through `classify_task_http_status`, a 600 s timeout because
 Gemini answers only with the complete result). Options and voices are Model catalog facts
 from `core/providers/google.py`; `extra_options` merges at the top level of the JSON body.
-Usage comes from `usageMetadata` through the Gemini Usage normalization. Sources:
+STT and TTS use the shared Gemini primary candidate for both content and finish
+(index zero, or the first unindexed candidate if zero is implicit). STT ignores
+parts marked `thought: true`. Usage comes from `usageMetadata` through the Gemini
+Usage normalization. Sources:
 [speech generation](https://aistudio.google.com/docs/speech-generation) and
 [transcription](https://aistudio.google.com/docs/transcribe), reviewed and checked live
 2026-11-17.

@@ -294,6 +294,16 @@ async def analyzer() -> AsyncIterator[CommandAnalyzer]:
             paths=("read w/p/abc^1..abc/**", "read w/p/def^1..def/**"),
         ),
         case(
+            "$hashes='abc','def'; foreach ($m in $hashes) { "
+            'git -C repo log --oneline "$m^1..$m"; git -C repo diff --stat "$m^1..$m" }',
+            id="bounded loop assigned list keeps git inspection roots and ranges",
+            paths=(
+                "start_dir w/p/repo",
+                "read w/p/repo/abc^1..abc/**",
+                "read w/p/repo/def^1..def/**",
+            ),
+        ),
+        case(
             "foreach ($m in 'a','b') { foreach ($n in 'x','y') { Get-Content \"$m/$n\" } }",
             id="bounded loop different variables in one path stay unresolved",
             unresolved=("path_read",),

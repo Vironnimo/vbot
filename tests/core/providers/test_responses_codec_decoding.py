@@ -542,6 +542,16 @@ def test_an_unfinished_item_does_not_start_when_the_next_call_arrives(
             {
                 "input_tokens": 11,
                 "output_tokens": 7,
+                "input_tokens_details": {"cached_tokens": 12, "cache_write_tokens": 2},
+                "output_tokens_details": {"reasoning_tokens": 8},
+            },
+            {"input_tokens": 11, "output_tokens": 7, "cache_write_tokens": 2},
+            id="only-impossible-subsets-are-dropped",
+        ),
+        pytest.param(
+            {
+                "input_tokens": 11,
+                "output_tokens": 7,
                 "input_tokens_details": {"cached_tokens": None},
             },
             {"input_tokens": 11, "output_tokens": 7},
@@ -624,7 +634,8 @@ def test_usage_keeps_only_valid_counters_in_responses_and_streams(
         "output": [],
         "usage": {**usage, "input_tokens_details": {"cached_tokens": 4}},
     }
-    expected = {**expected, "cache_read_tokens": 4}
+    if expected.get("input_tokens") != 0:
+        expected = {**expected, "cache_read_tokens": 4}
 
     assert normalize_responses_response(response)["usage"] == expected
     accumulator = StreamingAccumulator()

@@ -1139,7 +1139,7 @@ def test_temporary_profiles_keep_owner_tool_limits_and_materialize_skill_rules(
         assert overridden.tool_access.fixed
 
 
-@pytest.mark.parametrize("alias", ["real-source", "links-only", "linked-parent"])
+@pytest.mark.parametrize("alias", ["real-source", "links-only", "linked-parent", "linked-root"])
 def test_a_skill_folder_linked_to_another_supplies_its_skills_once(repo, alias):
     external_target = alias == "links-only"
     folder = repo.parent / "shared-skills" if external_target else repo / ".agents/skills"
@@ -1152,6 +1152,10 @@ def test_a_skill_folder_linked_to_another_supplies_its_skills_once(repo, alias):
     if external_target:
         (repo / ".agents").mkdir()
         link_directory(repo / ".agents/skills", folder)
+    if alias == "linked-root":
+        linked = repo.parent / "linked-repository"
+        link_directory(linked, repo)
+        repo = linked
     detected = {
         item.definition.id for item in detect_sources(repo) if item.definition.kind == "skills"
     }

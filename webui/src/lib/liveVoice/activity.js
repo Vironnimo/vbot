@@ -32,6 +32,7 @@ function boundCaption(text) {
 export function createCallActivity(state) {
   // Orders captions and actions of the current state.
   let sequence = 0;
+  const emptyTurns = [];
 
   // Each caption frame carries the role's whole current turn so far, so it
   // replaces the open turn's text; a final frame also closes that turn.
@@ -72,18 +73,33 @@ export function createCallActivity(state) {
         ...(turn ? { turn } : {}),
       });
     } else {
-      if (!text) return;
-      sequence += 1;
-      next = [
-        ...captions,
-        {
-          seq: sequence,
-          role,
-          text: boundCaption(text),
-          final,
-          ...(turn ? { turn } : {}),
-        },
-      ];
+      if (!text) {
+        // A provider may close a turn before delivering its first text.
+        // Reserve its position without showing an empty caption.
+        if (final && turn) {
+          emptyTurns.push({ role, turn, seq: ++sequence });
+          if (emptyTurns.length > CAPTION_LIMIT) emptyTurns.shift();
+        }
+        return;
+      }
+      const pending =
+        frame.late === true
+          ? emptyTurns.findIndex(
+              (entry) => entry.role === role && entry.turn === turn,
+            )
+          : -1;
+      // Its position expired, so it must not become the newest caption.
+      if (frame.late === true && pending < 0) return;
+      const seq =
+        pending >= 0 ? emptyTurns.splice(pending, 1)[0].seq : ++sequence;
+      const after = captions.findLastIndex((entry) => entry.seq < seq);
+      next = captions.toSpliced(after + 1, 0, {
+        seq,
+        role,
+        text: boundCaption(text),
+        final,
+        ...(turn ? { turn } : {}),
+      });
     }
     state.captions = next.slice(-CAPTION_LIMIT);
   }

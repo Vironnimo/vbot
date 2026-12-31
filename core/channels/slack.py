@@ -162,7 +162,7 @@ class SlackChannelAdapter(NetworkChannelAdapter):
         )
 
     def _event_file(self, file: dict[str, Any]) -> dict[str, Any]:
-        item = {"id": file.get("id"), "name": file.get("name")}
+        item = {"id": file.get("id"), "name": file.get("name"), "title": file.get("title")}
         # An invalid size requires a fresh lookup, even with a download URL.
         if self.valid_file_size(file.get("size")):
             item["size"] = file.get("size")
@@ -191,6 +191,7 @@ class SlackChannelAdapter(NetworkChannelAdapter):
             **file,
             "url": url,
             "name": info.get("name") or file.get("name"),
+            "title": info.get("title") or file.get("title"),
             "size": size,
         }
 
@@ -242,6 +243,7 @@ class SlackChannelAdapter(NetworkChannelAdapter):
         self.remember(known)
         with DeliveryProgress() as progress:
             chunks = self.message_chunks(message)
+            post_ids: set[str] = set()
             for index, chunk in enumerate(chunks):
                 payload: dict[str, Any] = {
                     "channel": platform_target,
@@ -259,6 +261,21 @@ class SlackChannelAdapter(NetworkChannelAdapter):
                     confirmed_thread = posted_message["thread_ts"] or None
                     if confirmed_thread != (thread_id or None):
                         raise self.mismatched_destination(index, "thread")
+                # Optional timestamps identify individual posts, even in one thread.
+                timestamps = {
+                    obj["ts"]
+                    for obj in (post, posted_message)
+                    if isinstance(obj, dict)
+                    and isinstance(obj.get("ts"), str)
+                    and obj["ts"].strip()
+                }
+                if len(timestamps) > 1 or post_ids.intersection(timestamps):
+                    raise ChannelError(
+                        f"Slack returned conflicting message ids for part {index + 1}. "
+                        f"Earlier parts confirmed: {index}.",
+                        possibly_delivered=True,
+                    )
+                post_ids.update(timestamps)
                 progress.delivered()
             completed: set[str] = set()
             for index, file in enumerate(files or []):

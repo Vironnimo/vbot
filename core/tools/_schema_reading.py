@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import unquote
 
+from core.tools._contract_error import ToolContractError
 from core.utils.json_schema import map_subschemas
 
 JsonObject = dict[str, Any]
@@ -20,14 +21,16 @@ DATA_KEYWORDS = frozenset({"const", "default", "enum", "examples"})
 _DRAFT4_EXCLUSIVE_BOUNDS = {"exclusiveMinimum": "minimum", "exclusiveMaximum": "maximum"}
 # The 2019-09 keywords that split draft-07 ``dependencies``.
 _DEPENDENT_KEYWORDS = ("dependentRequired", "dependentSchemas")
-_OLDER_DIALECT = re.compile(r"https?://json-schema\.org/(?:draft-0[467]|draft/2019-09)/schema#?")
+_OLDER_DIALECT = re.compile(
+    r"https?://json-schema\.org/(?:(?P<ref_only>draft-0[467])|draft/2019-09)/schema#?"
+)
 
 
 def current_dialect_schema(schema: Any) -> Any:
     """Return a copy of *schema* with older JSON Schema spellings in their 2020-12 form.
 
     Tool contracts are JSON Schema 2020-12. Schemas from outside vBot, such as
-    MCP servers' Tool schemas, are often written for draft-04 to 2019-09; three
+    MCP servers' Tool schemas, are often written for draft-04 to 2019-09. Some
     spellings of those drafts are invalid in 2020-12 or ignored by it, and each
     means one thing there, so they are converted wherever a schema holds another:
 
@@ -38,22 +41,57 @@ def current_dialect_schema(schema: Any) -> Any:
       ``false`` is dropped;
     - ``dependencies`` splits by value: an array of names joins
       ``dependentRequired``, a schema joins ``dependentSchemas``; a name either
-      keyword already lists keeps its entry there.
+      keyword already lists keeps its entry there;
+    - only in declared drafts through draft-07, a reference replaces its
+      siblings rather than adding another constraint.
 
     A converted schema declaring an older draft must identify the new dialect
     too, or following a local reference can switch back to the original rules.
     A schema without these spellings comes back equal.
     """
-    return copy.deepcopy(_convert_dialect(schema))
+    return copy.deepcopy(_convert_dialect(schema, set(), root=True))
 
 
-def _convert_dialect(schema: Any) -> Any:
-    if not isinstance(schema, dict):
-        return schema
-    converted = _current_dialect_keywords(map_subschemas(schema, _convert_dialect))
-    dialect = schema.get("$schema")
-    if isinstance(dialect, str) and _OLDER_DIALECT.fullmatch(dialect) and converted != schema:
+def _convert_dialect(
+    node: Any, pointers: set[str], *, root: bool = False, ref_only: bool = False
+) -> Any:
+    if not isinstance(node, dict):
+        return node
+    dialect = node.get("$schema")
+    older = _OLDER_DIALECT.fullmatch(dialect) if isinstance(dialect, str) else None
+    if dialect is not None:
+        ref_only = bool(older and older["ref_only"])
+    ref = node.get("$ref")
+    source = node
+    if ref_only and isinstance(ref, str):
+        # Definitions remain addressable. MCP requires the root
+        # object declaration independently of the validation dialect.
+        keep = {"$schema", "$ref", "definitions", "$defs"}
+        if root:
+            keep.add("type")
+        source = {key: value for key, value in node.items() if key in keep}
+    # Within an embedded resource, #/ refers to that resource instead of
+    # the document root. Check each pointer against its own original target.
+    identifier = source.get("$id")
+    embedded = isinstance(identifier, str) and bool(identifier.partition("#")[0])
+    if embedded:
+        pointers = set()
+    if isinstance(ref, str) and ref.startswith("#/"):
+        pointers.add(ref)
+    converted = _current_dialect_keywords(
+        map_subschemas(source, lambda child: _convert_dialect(child, pointers, ref_only=ref_only))
+    )
+    if older and converted != node:
         converted["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    if (root or embedded) and converted != node:
+        for pointer in pointers:
+            if (
+                _local_reference(pointer, converted) is None
+                and _local_reference(pointer, node) is not None
+            ):
+                raise ToolContractError(
+                    "A local $ref target would be lost in JSON Schema conversion."
+                )
     return converted
 
 
@@ -334,11 +372,19 @@ def _local_reference(reference: Any, root: Any) -> Any:
     if not isinstance(reference, str) or not reference.startswith("#/"):
         return None
     node = root
-    for part in reference[2:].split("/"):
-        key = unquote(part).replace("~1", "/").replace("~0", "~")
+    # Decode the URI fragment before splitting, just as the validator does.
+    # A slash in one key is escaped as ~1, while %2F still separates keys.
+    for part in unquote(reference[2:]).split("/"):
+        key = part.replace("~1", "/").replace("~0", "~")
         if isinstance(node, Mapping) and key in node:
             node = node[key]
-        elif isinstance(node, list) and key.isdigit() and int(key) < len(node):
+        elif (
+            isinstance(node, list)
+            and key.isascii()
+            and key.isdecimal()
+            and len(key) <= len(str(len(node)))
+            and int(key) < len(node)
+        ):
             node = node[int(key)]
         else:
             return None

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import discord
 import pytest
 
 from core.attachments import AttachmentStore
@@ -127,6 +129,49 @@ async def test_mention_receives_earlier_posts_in_order(tmp_path: Path, observe: 
         assert channel.history_calls[0]["limit"] == 50
         assert channel.history_calls[0]["oldest_first"] is False
     await h.adapter.stop()
+
+
+@pytest.mark.parametrize("sensitive", [False, True])
+async def test_rich_cards_are_group_context_and_never_trigger_their_own_run(
+    tmp_path: Path, sensitive: bool
+) -> None:
+    channel = FakeChannel(100, guild=SimpleNamespace(id=1))
+    card = discord.Embed(title="Meeting", description="North")
+    value = "9 AM"
+    if sensitive:
+        value += "\nghp_" + ("AbCdEf0123456789" * 3)[:36]
+    card.add_field(name="Time", value=value)
+    original = make_message(channel, message_id=1, author_id=67, author_is_bot=True, content=None)
+    original.embeds = [card, discord.Embed(title="Return")]
+    channel.history_messages = [original]
+    h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
+    observed = record_notes_at_trigger(h)
+    try:
+        await h.receive(original)
+        h.trigger.assert_not_awaited()
+        await h.receive(
+            mention(channel, 2, reference=SimpleNamespace(message_id=1, resolved=original))
+        )
+        await h.drain()
+        if sensitive:
+            h.trigger.assert_not_awaited()
+            assert not h.sessions.exists(session_address(100))
+            return
+        h.trigger.assert_awaited_once()
+        assert h.trigger.await_args is not None
+        _, _, quote = h.trigger.await_args.args[1]
+        assert len(observed) == 1 and observed[0].endswith(quote.text)
+        assert json.loads(quote.text.split("] ", 1)[1]) == [
+            {
+                "title": "Meeting",
+                "description": "North",
+                "fields": [{"name": "Time", "value": "9 AM"}],
+            },
+            {"title": "Return"},
+        ]
+        channel.fetch_message.assert_not_awaited()
+    finally:
+        await h.adapter.stop()
 
 
 async def test_history_failure_still_processes_triggering_message(

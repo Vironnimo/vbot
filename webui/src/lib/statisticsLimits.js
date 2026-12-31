@@ -319,6 +319,7 @@ export function usageHistorySummary(samples) {
       if (
         snapshot?.error ||
         (!snapshot?.credits?.enabled &&
+          !Number.isFinite(snapshot?.credits?.balance) &&
           (!Array.isArray(snapshot?.windows) || snapshot.windows.length === 0))
       ) {
         failures.push({
@@ -403,24 +404,39 @@ export function usageWindowUnitsText(window, locale = 'en') {
       ? t('statistics.limits.usedAmount', { used })
       : t('statistics.limits.usedUnits', { used, unit: unitLabel });
   }
+  if (window?.remaining_units != null) {
+    const remaining = amount(window.remaining_units);
+    return money
+      ? t('statistics.limits.remainingOnlyAmount', { remaining })
+      : t('statistics.limits.remainingOnlyUnits', {
+          remaining,
+          unit: unitLabel,
+        });
+  }
+  if (window?.total_units != null) {
+    const total = amount(window.total_units);
+    return money
+      ? t('statistics.limits.totalAmount', { total })
+      : t('statistics.limits.totalUnits', { total, unit: unitLabel });
+  }
   return null;
 }
 
-// The credit label of a Provider card, or null when credits are off.
+// Availability and the last reported balance are independent measurements.
 export function usageCreditsText(credits, locale = 'en') {
-  if (!credits?.enabled) {
-    return null;
+  if (!Number.isFinite(credits?.balance)) {
+    return credits?.enabled ? t('statistics.limits.creditsAvailable') : null;
   }
-  if (credits.balance == null) {
-    return t('statistics.limits.creditsAvailable');
-  }
-  return credits.unit
+  const label = credits.unit
     ? t('statistics.limits.balance', {
         balance: formatUsageAmount(credits.balance, credits.unit, locale),
       })
     : t('statistics.limits.credits', {
         balance: formatCreditBalance(credits.balance, locale),
       });
+  return !credits.enabled && credits.balance > 0
+    ? t('statistics.limits.disabledBalance', { label })
+    : label;
 }
 
 // Build a relative ("3h 12m") + absolute reset-time model for a usage window.

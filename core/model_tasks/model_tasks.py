@@ -57,6 +57,8 @@ class TaskModelError(VBotError):
 class TaskModelValidationError(TaskModelError):
     """Raised when a task-model payload or target id is malformed."""
 
+    invalid_target: bool = False
+
 
 @dataclass(frozen=True)
 class TaskModelBinding:
@@ -364,7 +366,11 @@ class TaskModelService:
             self.validate_binding(normalized_task_type, fallback)
 
         normalized_target = target.strip()
-        self._validate_target(normalized_task_type, normalized_target)
+        try:
+            self._validate_target(normalized_task_type, normalized_target)
+        except TaskModelValidationError as error:
+            error.invalid_target = True
+            raise
         _validate_binding_options(self.options(normalized_task_type, normalized_target), options)
 
     def prepare_update(

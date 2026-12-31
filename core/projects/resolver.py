@@ -873,9 +873,11 @@ class AgentResolver:
         """
         return self._team_resolution.scan_project_report(project)
 
-    def team_for_project(self, project_id: str | Project) -> list[AgentProfile]:
-        """Return the current cached Team snapshot for one registered Project."""
-        return self._team_resolution.team_for_project(project_id)
+    def team_for_project(
+        self, project_id: str | Project, *, check_member: str | None = None
+    ) -> list[AgentProfile]:
+        """Return the cached Team, raising if *check_member*'s absence is unproven."""
+        return self._team_resolution.team_for_project(project_id, check_member=check_member)
 
     def rescan_project(self, project: Project) -> ScanResult:
         """Re-run the project scan and refresh the cached Team for this project.

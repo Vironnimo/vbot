@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any
 
 from cli._statistics_format import (
     _MISSING,
-    _TOP_ROWS,
     _TOP_RUNS,
     Section,
     _dict_rows,
@@ -61,11 +61,13 @@ def _format_extensions(section: Section, window: object) -> str:
     for owner in owners:
         activity = _mapping(owner.get("activity"))
         totals = _mapping(activity.get("totals"))
+        unpriced = _int(totals.get("unpriced_calls"))
+        coverage = f" unpriced_calls={unpriced}" if unpriced else ""
         lines.append(
             f"  {inline_text(owner.get('name'))}: groups={_int(owner.get('total_groups'))} "
             f"runs={_int(_mapping(activity.get('runs')).get('total'))} "
             f"tool_calls={_int(activity.get('tool_calls'))} errors={_int(activity.get('errors'))} "
-            f"calls={_int(totals.get('calls'))} cost={_usd(totals.get('cost_usd'))}"
+            f"calls={_int(totals.get('calls'))} cost={_usd(totals.get('cost_usd'))}{coverage}"
         )
     return "\n".join(lines if owners else [*lines, "  no Extension activity recorded"])
 
@@ -163,6 +165,33 @@ def _insight_line(row: Mapping[str, Any]) -> str:
     return f"  [{_text(row.get('severity'))}] {insight}: {text}"
 
 
+def _top_runs_share(values: Section) -> str:
+    share = _percent(values.get("share"))
+    runs = _int(values.get("runs"))
+    priced = _int(values.get("priced_runs"))
+    total = _int(values.get("total_runs"))
+    if not priced or not total:
+        return f"top Runs by known cost ({runs}) account for {share} of known Run costs"
+    return (
+        f"{share} of known Run costs came from {runs} of the {priced} Runs "
+        f"with cost data ({total} Runs in all)"
+    )
+
+
+def _failed_attempt_burst(values: Section) -> str:
+    total = (
+        f"{_int(values.get('failed'))} failed Model requests in the hour from "
+        f"{_text(values.get('hour_start'))}"
+    )
+    count = _int(values.get("model_failed"))
+    leaders = _int(values.get("top_models"))
+    if leaders > 1:
+        return f"{total}, {leaders} Models tied for the most failures ({count} each)"
+    if count and values.get("model"):
+        return f"{total}, {count} for {inline_text(values.get('model'))}"
+    return total
+
+
 _INSIGHTS: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "uncached_value": lambda values: (
         "estimated cost of calls that reported no cache counters is "
@@ -174,14 +203,8 @@ _INSIGHTS: dict[str, Callable[[Mapping[str, Any]], str]] = {
         f"cancelled Runs ({_int(values.get('runs'))}) cost {_usd(values.get('cost_usd'))}, "
         f"{_percent(values.get('share'))} of cost"
     ),
-    "top_runs_share": lambda values: (
-        f"the costliest 10% of Runs ({_int(values.get('runs'))}) hold "
-        f"{_percent(values.get('share'))} of Run cost"
-    ),
-    "failed_attempt_burst": lambda values: (
-        f"{_int(values.get('failed'))} failed Model requests in the hour from "
-        f"{_text(values.get('hour_start'))}, most for {_text(values.get('model'))}"
-    ),
+    "top_runs_share": _top_runs_share,
+    "failed_attempt_burst": _failed_attempt_burst,
     "runaway_runs": lambda values: f"Runs with 100 or more iterations: {_int(values.get('runs'))}",
     "tool_failure": lambda values: (
         f"Tool {_text(values.get('tool'))} rejected {_percent(values.get('rate'))} "
@@ -213,8 +236,13 @@ def _format_usage(section: Section, window: object) -> str:
     ):
         lines.append("")
         lines.append(f"{title}:")
-        rows = [_breakdown_line(row, dimension) for row in _dict_rows(breakdowns.get(dimension))]
-        lines.extend(rows[:_TOP_ROWS] or ["  no model calls recorded"])
+        lines.extend(
+            _rows(
+                breakdowns.get(dimension),
+                partial(_breakdown_line, dimension=dimension),
+                "  no model calls recorded",
+            )
+        )
 
     lines.append("")
     lines.append("costliest runs:")

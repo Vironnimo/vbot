@@ -35,7 +35,6 @@
     const revision = pendingRevision;
     if (revision === null || disabled) return;
     pendingRevision = null;
-    error = '';
     onRevert(revision);
   }
 
@@ -67,8 +66,7 @@
         {error}
         <Button variant="secondary" onClick={load}>{t('common.retry')}</Button>
       </Banner>
-    {/if}
-    {#if loading}
+    {:else if loading}
       <p role="status">{t('memory.history.loading')}</p>
     {:else if revisions.length === 0}
       <p>{t('memory.history.empty')}</p>

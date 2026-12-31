@@ -871,11 +871,7 @@ class XaiSession:
     def _add_usage(self, step: _Step, usage: Any) -> None:
         if not isinstance(usage, dict):
             return
-        changed = False
-        for key, value in usage.items():
-            if self._usage.add(key, value):
-                changed = True
-        if changed:
+        if self._usage.add_turn(usage):
             step.events.append(WireUsage(usage=TurnUsage(self._usage)))
 
 

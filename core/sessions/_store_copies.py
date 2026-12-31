@@ -106,8 +106,11 @@ def copy_entries(
     for row in rows:
         if row["role"] == "run_summary" and row["run_key"] is not None:
             connection.execute(
-                "UPDATE runs SET end_entry_key = ? WHERE run_key = ? AND end_entry_key IS NULL",
-                (entry_map[int(row["entry_key"])], run_map[int(row["run_key"])]),
+                "UPDATE runs SET end_entry_key = ?, history_tool_call_count = "
+                f"(SELECT {_store_visibility.RUN_HISTORY_TOOL_CALL_COUNT} "
+                "FROM runs AS r WHERE r.run_key = ?) "
+                "WHERE run_key = ? AND end_entry_key IS NULL",
+                (entry_map[int(row["entry_key"])], row["run_key"], run_map[int(row["run_key"])]),
             )
     return list(entry_map.values())
 
@@ -125,6 +128,7 @@ def _copy_run(connection: sqlite3.Connection, run_key: int, target_key: int, now
         "inherited": "1",
         "contributes_to_activity": "0",
         "end_entry_key": "NULL",
+        "history_tool_call_count": "NULL",
         "status": "CASE WHEN status = 'running' THEN 'interrupted' ELSE status END",
         "completed_at": "CASE WHEN status = 'running' THEN ? ELSE completed_at END",
         "history_schedule_id": _store_visibility.RUN_HISTORY_SCHEDULE_ID,

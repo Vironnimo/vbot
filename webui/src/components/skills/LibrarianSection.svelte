@@ -347,8 +347,12 @@
         <Button
           variant="secondary"
           class="skills-librarian__revert"
-          disabled={busy || status.running || !lastPass.started_at}
-          onClick={() => onRevertPass(subjectId, lastPass.started_at)}
+          disabled={busy ||
+            status.running ||
+            lastPass.history_incomplete ||
+            !lastPass.started_at ||
+            (lastPass.ambiguous_start && !lastPass.pass_id)}
+          onClick={() => onRevertPass(subjectId, lastPass)}
           >{t('skills.revert.togetherAction')}</Button
         >
       </details>

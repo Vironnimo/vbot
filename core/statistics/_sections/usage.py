@@ -12,7 +12,7 @@ import json
 from collections import Counter
 from typing import Literal
 
-from core.statistics._projection import UNKNOWN_COST, hour_sql
+from core.statistics._projection import UNKNOWN_COST
 from core.statistics._rollups import USAGE_ORIGIN_SQL
 from core.statistics._sections.common import (
     RUN_COST_ORDER,
@@ -22,6 +22,7 @@ from core.statistics._sections.common import (
     cost_order,
     grouped_totals,
     provider_sql,
+    series_totals,
     totals_sql,
     usage_totals,
 )
@@ -174,18 +175,18 @@ def _first_token_percentiles(context: ReportContext, key_sql: str) -> dict[str, 
 
 def _series(context: ReportContext, *, sparse: bool) -> JsonObject:
     buckets = context.buckets
-    hourly = grouped_totals(context, "a.hour")
-    run_hours: dict[int, int] = dict(
+    usage = series_totals(context)
+    run_counts: dict[int, int] = dict(
         context.query(
-            f"SELECT {hour_sql('r.start_instant')} AS hour, COUNT(*) FROM agg_runs r "
-            f"WHERE {context.instant_condition('r.start_instant')} GROUP BY hour"
+            f"SELECT {buckets.instant_sql('r.start_instant')} AS bucket, COUNT(*) FROM agg_runs r "
+            f"WHERE {context.instant_condition('r.start_instant')} GROUP BY bucket"
         )
     )
-    active = hourly.keys() | run_hours.keys()
+    active = usage.keys() | run_counts.keys()
     extra: JsonObject = {}
     if sparse and (span := buckets.span(active)) is not None:
         first, bucket_count = span
-        keys = sorted({buckets.key(hour) for hour in active})
+        keys = sorted({buckets.key(bucket) for bucket in active})
         if bucket_count - len(keys) >= 2:
             # One empty row would cost less than the template and its bounds.
             extra["series_range"] = {
@@ -199,10 +200,10 @@ def _series(context: ReportContext, *, sparse: bool) -> JsonObject:
         keys = buckets.keys(active)
     points = {key: Totals() for key in keys}
     runs = dict.fromkeys(points, 0)
-    for hour, totals in hourly.items():
-        points[buckets.key(hour)].merge(totals)
-    for hour, count in run_hours.items():
-        runs[buckets.key(hour)] += count
+    for bucket, totals in usage.items():
+        points[buckets.key(bucket)].merge(totals)
+    for bucket, count in run_counts.items():
+        runs[buckets.key(bucket)] += count
     return {
         "series": [
             {buckets.field: key, **totals.json(), "runs": runs[key]}

@@ -271,16 +271,36 @@ async def test_only_matching_unmixed_calls_are_recalled_and_links_never_touch_wo
     )
     fork = await sessions.fork(voice.address)
     sessions.get(fork.address).append(ChatMessage.assistant(model="voice", content="PRIVATE fork"))
+    # The final valid correction and its original speech can span pages.
+    voice.append_many(
+        [
+            ChatMessage.note(
+                LIVE_CORRECTION_PREFIX
+                + json.dumps(
+                    {
+                        "message_id": user.id,
+                        "role": "user",
+                        "text": f"Revised {i} {_SECRET}",
+                    }
+                )
+            )
+            for i in range(65)
+        ]
+    )
     sessions.create(LIVE_VOICE_AGENT_ID, "next")
     await link_voice_session(runtime, "next", target)
+    # Unrelated calls must not crowd out the newest matching transcript.
+    for _ in range(65):
+        sessions.create(LIVE_VOICE_AGENT_ID)
     with pytest.raises(ConversationUnavailable):
         await unlink_voice_session(runtime, "first", "stale-generation")
     raw = await work_context(runtime, target, _MASKER, max_chars=2000, include_previous=True)
     assert json.loads(raw)["previous_call"] == [
-        {"role": "user", "text": "Asked [masked]"},
+        {"role": "user", "text": "Revised 64 [masked]"},
         {"role": "assistant", "text": "Answer"},
     ]
     assert "PRIVATE" not in raw and json.loads(raw)["history"] == []
+    assert not json.loads(raw)["truncated"]
     assert "previous_call" not in await work_context(runtime, target, _MASKER, max_chars=2000)
     sessions.get(target.address).append(ChatMessage.user("x" * 2000 + "latest question"))
     raw = await work_context(runtime, target, _MASKER, max_chars=700, include_previous=True)

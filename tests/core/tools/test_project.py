@@ -136,8 +136,11 @@ def test_project_tool_loads_shared_memory_under_both_gates_even_when_read_only(
         assert "atlas" in result["data"]["content"]
 
 
+@pytest.mark.parametrize("cause", [None, errno.EBUSY, errno.EACCES])
 def test_project_tool_reports_unreadable_memory_without_loading_partial_context(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cause: int | None,
 ) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -146,7 +149,17 @@ def test_project_tool_reports_unreadable_memory_without_loading_partial_context(
     instructions = repo / "AGENTS.md"
     instructions.write_text("Use the Project's build script.", encoding="utf-8")
     anchor = projects.memory_workspace("atlas")
-    (anchor / "MEMORY.md").write_bytes(b"\xff")
+    memory = anchor / "MEMORY.md"
+    memory.write_bytes(b"\xff" if cause is None else b"- Delivery gate: North.\n")
+    if cause is not None:
+        original = Path.open
+
+        def blocked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            if path == memory:
+                raise OSError(cause, "read failed")
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", blocked)
     state = FileReadState()
     registry = _registry(projects, file_state=state, memory_service=MemoryService())
     context = _context(tmp_path, project_memory_enabled=True)
@@ -155,8 +168,13 @@ def test_project_tool_reports_unreadable_memory_without_loading_partial_context(
 
     assert result["ok"] is False
     assert result["error"]["code"] == "project_memory_unavailable"
-    assert result["error"]["retryable"] is False
+    assert result["error"]["retryable"] is (cause == errno.EBUSY)
     assert state.check_stale(context.session_id, instructions) is StaleReason.NEVER_READ
+    if cause == errno.EBUSY:
+        monkeypatch.undo()
+        retried = asyncio.run(dispatch_as_executor(registry, context, {"project_id": "atlas"}))
+        assert "Delivery gate: North." in retried["data"]["content"]
+        assert state.check_stale(context.session_id, instructions) is None
 
 
 @pytest.mark.parametrize(

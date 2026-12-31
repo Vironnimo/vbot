@@ -825,7 +825,8 @@ async def test_session_change_stats_pages_by_exact_path_with_whole_session_total
     paths = [f"/repo/{i:03d}.py" for i in range(499)] + ["/repo/x ", "/repo/y.py"]
     for start in range(0, len(paths), 200):
         batch = paths[start : start + 200]
-        await session.start_run(f"run-{start}").record_change_stats_async(
+        run = session.start_run(f"run-{start}")
+        await run.record_change_stats_async(
             {"files": len(batch), "added": 1, "removed": 0, "paths": batch}
         )
     params = {"agent_id": "coder", "session_id": "work"}
@@ -837,6 +838,31 @@ async def test_session_change_stats_pages_by_exact_path_with_whole_session_total
         stats = page["change_stats"]
         assert (stats["files"], stats["added"], stats["removed"]) == (501, 3, 0)
         assert [row["path"] for row in stats["file_stats"]] == expected
+    revision = first["change_stats"]["files_revision"]
+    assert second["change_stats"]["files_revision"] == revision
+
+    # The last Run straddles the boundary. Neither a rename on the earlier
+    # page nor a redistribution of lines changes the three totals.
+    original = paths[400:]
+    renamed = ["/repo/400.md", *original[1:]]
+    for current, added_at in ((original, 0), (renamed, 0), (renamed, 1)):
+        await run.record_change_stats_async(
+            {
+                "files": len(current),
+                "added": 1,
+                "removed": 0,
+                "paths": current,
+                "file_stats": [
+                    {"path": path, "added": int(i == added_at), "removed": 0}
+                    for i, path in enumerate(current)
+                ],
+            }
+        )
+        page = await rpc_result(
+            state, "session.change_stats", **params, cursor=first["next_cursor"]
+        )
+        assert page["change_stats"]["files_revision"] != revision
+        revision = page["change_stats"]["files_revision"]
 
 
 @pytest.mark.asyncio

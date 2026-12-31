@@ -15,6 +15,7 @@ from core.model_tasks.live import (
 from core.model_tasks.live_intent import LiveIntent, LiveIntentError, interpret_live_request
 from core.secrets.agent_secrets import SecretMasker
 from core.tools.live import TOOL_LIVE_SESSION
+from core.utils.workers import settle_before_cancelling
 from server.live._context import LiveToolError, RpcInvoker
 from server.live._tools import action_update
 from server.live._work_context import link_voice_session, unlink_voice_session, work_context
@@ -117,13 +118,16 @@ class WorkConversation:
             await validate_work_target(self._runtime, target)
         except ConversationUnavailable:
             return False
-        return self._active() and self._target is target
+        return self._active() and (target.address, target.generation_id) == (
+            self._target.address,
+            self._target.generation_id,
+        )
 
     async def prepare(
         self, voice_session_id: str, masker: SecretMasker, *, max_tokens: int | None = None
     ) -> str:
         try:
-            await validate_work_target(self._runtime, self._target)
+            self._target, _ = await validate_work_target(self._runtime, self._target)
             context = await work_context(
                 self._runtime,
                 self._target,
@@ -148,15 +152,24 @@ class WorkConversation:
         """Load the new snapshot before committing. Mixed calls are never recalled."""
         current = self._target
         changed = (target.address, target.generation_id) != (current.address, current.generation_id)
+
+        async def commit() -> None:
+            # The work lock serializes switches. Once admitted, revoke the link
+            # and move the focus together even if cancellation arrives during I/O.
+            self._check_active()
+            if self._voice_generation:
+                await unlink_voice_session(self._runtime, self._voice_id, self._voice_generation)
+                self._voice_generation = ""
+            self._previous, self._target = current, target
+
         try:
             self._check_active()
             context = await work_context(self._runtime, target, masker, max_chars=8000)
-            if changed and self._voice_generation:
-                await unlink_voice_session(self._runtime, self._voice_id, self._voice_generation)
-                self._voice_generation = ""
-            self._check_active()
             if changed:
-                self._previous, self._target = current, target
+                await settle_before_cancelling(commit())
+            else:
+                self._check_active()
+                self._target = target
             return context
         finally:
             if (
@@ -181,8 +194,8 @@ class WorkConversation:
         if key == "previous":
             if self._previous is None:
                 raise ConversationUnavailable()
-            await validate_work_target(self._runtime, self._previous)
-            return self._previous
+            previous, _ = await validate_work_target(self._runtime, self._previous)
+            return previous
         agents = await self._rpc("agent.list", {})
         matches = [
             WorkSelection(self._state, agent["id"], mode="active")
@@ -212,7 +225,7 @@ class WorkConversation:
         try:
             self._check_active()
             if arguments is None:
-                agent = await validate_work_target(self._runtime, self._target)
+                self._target, agent = await validate_work_target(self._runtime, self._target)
                 intent = await interpret_live_request(
                     self._runtime,
                     agent=agent,
@@ -256,8 +269,8 @@ class WorkConversation:
         if intent.action == "switch":
             return await self._switch(await self._spoken_target(intent.target), masker)
         if intent.action == "status":
-            await validate_work_target(self._runtime, target)
-            return await work_context(self._runtime, target, masker, max_chars=8000)
+            self._target, _ = await validate_work_target(self._runtime, target)
+            return await work_context(self._runtime, self._target, masker, max_chars=8000)
         if intent.action == "stop":
             return await stop_work(
                 self._runtime, target, rpc=self._rpc, expected_run_id=expected_run_id

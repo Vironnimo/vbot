@@ -268,7 +268,9 @@ async def test_a_watched_url_answers_with_its_main_text(tmp_path: Path) -> None:
         b"<html><head><title>Status</title></head><body><nav><a href='/'>Home</a></nav>"
         b"<main><h1>Service status</h1><p>All systems are up since this morning.</p>"
         b"<p><label><input id=n type=checkbox checked disabled>North gate</label></p>"
-        b"<p><label><input type=checkbox>South gate</label><input type=checkbox hidden></p></main>"
+        b"<p><label><input type=checkbox>South gate</label><input type=checkbox hidden></p>"
+        b"<p><select disabled><option>North<option selected>South</select></p>"
+        b"<div hidden><select><option selected>West</select></div></main>"
         b"<footer><label for=n>North gate in footer</label></footer></body></html>"
     )
     page = _runner(tmp_path, transport=_page(200, "text/html; charset=utf-8", html))
@@ -279,7 +281,7 @@ async def test_a_watched_url_answers_with_its_main_text(tmp_path: Path) -> None:
 
     assert await page.fetch_url("https://status.example/") == (
         "# Service status\n\nAll systems are up since this morning."
-        "\n\n[x] North gate\n\n[ ] South gate"
+        "\n\n[x] North gate\n\n[ ] South gate\n\n[ ] North; [x] South"
     )
     assert await data.fetch_url("https://status.example/api") == '{"ok": true}'
     assert await long.fetch_url("https://status.example/log") == log[:-1]

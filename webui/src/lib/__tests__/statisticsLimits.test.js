@@ -33,6 +33,12 @@ describe('statisticsLimits provider usage', () => {
       }),
     ).toBe('225 of 300 interactions remaining');
     expect(
+      usageWindowUnitsText({ remaining_units: 0, unit: 'interactions' }),
+    ).toBe('0 interactions remaining');
+    expect(
+      usageWindowUnitsText({ total_units: 110, unit: 'interactions' }),
+    ).toBe('110 interactions total');
+    expect(
       usageWindowUnitsText({
         remaining_units: 4.731,
         total_units: 10,
@@ -61,9 +67,10 @@ describe('statisticsLimits provider usage', () => {
     expect(usageCreditsText({ enabled: true, balance: null })).toBe(
       'Credits available',
     );
-    expect(
-      usageCreditsText({ enabled: false, balance: 0, unit: 'USD' }),
-    ).toBeNull();
+    expect(usageCreditsText({ enabled: false, balance: 0, unit: 'USD' })).toBe(
+      'Balance $0.00',
+    );
+    expect(usageCreditsText({ enabled: false, balance: null })).toBeNull();
     expect(usageCreditsText(null)).toBeNull();
   });
 
@@ -259,13 +266,19 @@ describe('statisticsLimits usage history', () => {
             windows: [],
             credits: { enabled: true, balance: 0, unit: 'USD' },
           },
+          {
+            connection: 'ollama-cloud:api-key',
+            account: 'default',
+            windows: [],
+            credits: { enabled: false, balance: 0, unit: 'USD' },
+          },
         ],
       },
     ];
 
     expect(usageHistorySummary(withError)).toMatchObject({
       samples: 4,
-      targets: 2,
+      targets: 3,
       failures: [
         {
           sampledAt: '2026-07-25T13:00:00Z',

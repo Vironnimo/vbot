@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
+from typing import Literal
 
 from core.automation import _cron_events as events
 from core.automation import _cron_schedule as schedule
@@ -18,6 +19,8 @@ from core.calendar.errors import CalendarEventNotFoundError
 MAX_PREVIEW_STEPS = 8192
 MAX_PREVIEW_STEPS_PER_JOB = 1024
 
+type _IncompleteReason = Literal["storage", "pending", "limit"]
+
 
 @dataclass(frozen=True, slots=True)
 class CronPreview:
@@ -25,6 +28,7 @@ class CronPreview:
 
     occurrences: list[CronOccurrence]
     incomplete: bool
+    incomplete_reason: _IncompleteReason | None = None
 
 
 class _PreviewLimitError(Exception):
@@ -85,17 +89,19 @@ class CronProjection:
         if isinstance(max_per_job, bool) or not isinstance(max_per_job, int) or max_per_job < 1:
             raise CronJobValidationError("max_per_job must be a positive integer")
         occurrences: list[CronOccurrence] = []
-        incomplete = self.incomplete
+        reason: _IncompleteReason | None = "storage" if self.incomplete else None
         work = _PreviewWork(MAX_PREVIEW_STEPS)
         for job in self.jobs:
             if job.status != "active" or job.remaining_runs == 0:
                 continue
             if job.once_fire_held:
                 instant = schedule._parse_run_at_utc(self.timezone, job)
-                if window_start <= instant < window_end and not any(
-                    a <= instant < b for a, b in excluded_times
+                if (
+                    reason != "storage"
+                    and window_start <= instant < window_end
+                    and not any(a <= instant < b for a, b in excluded_times)
                 ):
-                    incomplete = True
+                    reason = "pending"
                 continue
             work.job_remaining = MAX_PREVIEW_STEPS_PER_JOB
             if job.schedule_type != "event":
@@ -134,11 +140,11 @@ class CronProjection:
                     ):
                         continue
                     if count == max_per_job:
-                        incomplete = True
+                        reason = reason or "limit"
                         break
                     occurrences.append(occurrence)
                     count += 1
             except _PreviewLimitError:
-                incomplete = True
+                reason = reason or "limit"
         occurrences.sort(key=lambda item: (item.fire_at_utc, item.job_id))
-        return CronPreview(occurrences, incomplete)
+        return CronPreview(occurrences, reason is not None, reason)

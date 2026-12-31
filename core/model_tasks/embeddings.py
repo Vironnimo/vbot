@@ -167,8 +167,10 @@ class _EmbeddingAvailability:
         ) and not (
             isinstance(error, ProviderError)
             and error.retryable
-            and status is not None
-            and (status == 429 or 500 <= status <= 599)
+            and (
+                (status is not None and (status == 429 or 500 <= status <= 599))
+                or (status is None and error.retry_after is not None and error.retry_after > 0)
+            )
         ):
             return
         # Concurrent requests admitted before the first refusal share one outage.

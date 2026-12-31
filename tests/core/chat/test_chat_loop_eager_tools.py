@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import weakref
 from collections.abc import AsyncIterator, Callable
@@ -342,18 +343,20 @@ async def test_a_started_tool_call_writes_to_its_session_while_its_turn_is_persi
     started: list[str] = []
     address = session_address("coder", SESSION_ID)
     tasks: list[weakref.ReferenceType[asyncio.Task[Any]]] = []
+    calls: list[weakref.ReferenceType[ToolContext]] = []
 
-    def track_task() -> None:
+    def track_call(context: ToolContext) -> None:
         task = asyncio.current_task()
         assert task is not None
         tasks.append(weakref.ref(task))
+        calls.append(weakref.ref(context))
 
-    async def child(_context: ToolContext, _arguments: JsonObject) -> JsonObject:
-        track_task()
+    async def child(context: ToolContext, _arguments: JsonObject) -> JsonObject:
+        track_call(context)
         return tool_success({})
 
     async def write_note(context: ToolContext, arguments: JsonObject) -> JsonObject:
-        track_task()
+        track_call(context)
         # Wait until Chat holds the Session lock to persist this turn and waits
         # for this call, then write under the same lock (as channel_send does).
         await _until(lambda: any(message.tool_calls for message in history(runtime)))
@@ -372,9 +375,11 @@ async def test_a_started_tool_call_writes_to_its_session_while_its_turn_is_persi
         yield {"type": "finish", "reason": "tool_calls"}
 
     async def final_turn() -> AsyncIterator[JsonObject]:
-        # Neither the outer batch nor the child scheduler retains its tasks.
+        # Neither the outer batch nor the child scheduler retains tasks or
+        # execution contexts while the Model works on the next step.
         parent_task, child_task = tasks
         assert parent_task() is None and child_task() is None
+        assert all(call() is None for call in calls)
         for delta in answer("Done"):
             yield delta
 
@@ -382,8 +387,16 @@ async def test_a_started_tool_call_writes_to_its_session_while_its_turn_is_persi
     adapter = _ScriptedStreamAdapter(tool_turn, final_turn)
     runtime = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter, tools=tools)
 
-    async with asyncio.timeout(5):
-        assistant = await build_chat_loop(runtime).send("coder", "Note it", session_id=SESSION_ID)
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        async with asyncio.timeout(5):
+            assistant = await build_chat_loop(runtime).send(
+                "coder", "Note it", session_id=SESSION_ID
+            )
+    finally:
+        if enabled:
+            gc.enable()
 
     assert assistant.content == "Done"
     assert started == ["call_note"]

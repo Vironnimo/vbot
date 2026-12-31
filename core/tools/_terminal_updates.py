@@ -61,8 +61,8 @@ class TerminalUpdates:
         self._discard: re.Pattern[str] | None = None
         self._conceal = False
         self._saved = False
-        self._alternate_modes: set[int] = set()
-        self._primary: tuple[bool, bool] | None = None
+        self._other_saved = False
+        self._alternate = False
 
     def append(self, text: str) -> None:
         """Frame controls once, keeping private control-string payloads out of Agent data."""
@@ -174,43 +174,37 @@ class TerminalUpdates:
         return stop
 
     def _rendition(self, final: str, params: str, *, esc: bool, csi: bool) -> None:
+        if csi and params.count(";") + params.count(":") >= _MAX_CSI_PARAMETERS:
+            return
         if esc and final == "c":
             self._conceal = self._saved = False
-            self._primary = None
-            self._alternate_modes.clear()
-        elif esc and final == "7" or csi and final == "s" and re.fullmatch(r"[0-9;]*", params):
+            self._alternate = self._other_saved = False
+        elif esc and final == "7" or csi and final == "s" and re.fullmatch(r"[0-9:;]*", params):
             self._saved = self._conceal
-        elif esc and final == "8" or csi and final == "u" and re.fullmatch(r"[0-9;]*", params):
+        elif esc and final == "8" or csi and final == "u" and re.fullmatch(r"[0-9:;]*", params):
             self._conceal = self._saved
-        elif csi and final == "p" and params == "!":
+        elif csi and final == "p" and re.fullmatch(r"[0-9:;]*!", params):
             self._conceal = self._saved = False
-        elif csi and final in "hl" and params.startswith("?"):
-            modes = {
-                int(mode.lstrip("0")[:5] or 0)
-                for mode in params[1:].split(";")
-                if mode.isascii() and mode.isdecimal()
-            }
-            alternate = _ALTERNATE_SCREEN_MODES.intersection(modes)
-            if final == "h" and alternate:
-                self._alternate_modes.update(alternate)
-                if self._primary is None:
-                    if 1049 in modes:
-                        self._saved = self._conceal
-                    self._primary = (self._conceal, self._saved)
-                    self._conceal = self._saved = False
-            elif alternate:
-                self._alternate_modes.difference_update(alternate)
-                if not self._alternate_modes and self._primary is not None:
-                    self._conceal, self._saved = self._primary
-                    self._primary = None
+        elif csi and final in "hl" and re.fullmatch(r"\?[0-9:;]*", params):
+            # Match _EmulatorStream._dispatch_csi in wire order. The current
+            # pen crosses buffers, but each has its own saved cursor.
+            setting = final == "h"
+            for group in params[1:].split(";"):
+                mode = int(group.partition(":")[0].lstrip("0")[:5] or 0)
+                if setting and mode in (1048, 1049):
+                    self._saved = self._conceal
+                if mode in _ALTERNATE_SCREEN_MODES and self._alternate != setting:
+                    self._saved, self._other_saved = self._other_saved, self._saved
+                    self._alternate = setting
+                if not setting and mode in (1048, 1049):
+                    self._conceal = self._saved
         elif csi and final == "m" and re.fullmatch(r"[0-9:;]*", params):
-            if params.count(";") + params.count(":") < _MAX_CSI_PARAMETERS:
-                groups = [
-                    [int(d.lstrip("0")[:5] or 0) for d in g.split(":")] for g in params.split(";")
-                ]
-                for code, _ in _sgr_parameters(groups):
-                    if code in (0, 8, 28):
-                        self._conceal = code == 8
+            groups = [
+                [int(d.lstrip("0")[:5] or 0) for d in g.split(":")] for g in params.split(";")
+            ]
+            for code, _ in _sgr_parameters(groups):
+                if code in (0, 8, 28):
+                    self._conceal = code == 8
 
     def baseline(self, *, masker: SecretMasker, running: bool, end: int | None = None) -> int:
         """Offset represented by a full screen, before any unfinished control or Secret."""

@@ -15,7 +15,9 @@ class _Resolver:
     def __init__(self, teams: dict[str, list[SimpleNamespace]]) -> None:
         self._teams = teams
 
-    def team_for_project(self, project: SimpleNamespace) -> list[SimpleNamespace]:
+    def team_for_project(
+        self, project: SimpleNamespace, *, check_member: str | None = None
+    ) -> list[SimpleNamespace]:
         return list(self._teams[project.project_id])
 
 

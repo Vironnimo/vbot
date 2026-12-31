@@ -150,6 +150,13 @@ class _WorkTurn:
     final_user: asyncio.Future[str] | None
 
 
+def _selection_changed(before: JsonObject, after: JsonObject) -> bool:
+    """Renaming a Chat or Agent refreshes links without fencing concurrent requests."""
+    return any(
+        before.get(key) != after.get(key) for key in ("agent_id", "session_id", "generation_id")
+    )
+
+
 class LiveCallSession:
     """Implements :class:`core.model_tasks.live.LiveCall` for one joined wire.
 
@@ -183,8 +190,7 @@ class LiveCallSession:
         self._backend = (
             backend_factory(self, self._publish_sessions) if backend_factory is not None else None
         )
-        self._sessions_published = False
-        self._backend_session_published: str | None = None
+        self._published_sessions: JsonObject | None = None
         self._host = host
         self._conversation = host.conversation
         # Reading status fences parallel Tool calls, but notices for the
@@ -670,10 +676,17 @@ class LiveCallSession:
             if self._phase != "live" or self._reconnecting:
                 return "focus_failed"
             before = conversation.work
-            context = await conversation.focus(selection, self._voice.secret_masker)
+            try:
+                context = await conversation.focus(selection, self._voice.secret_masker)
+            except asyncio.CancelledError:
+                # An in-flight unlink completes its switch before cancellation
+                # propagates. The Provider cannot target that chat yet.
+                if _selection_changed(before, conversation.work):
+                    self.abort_soon("connection_lost")
+                raise
             if context is None:
                 return "no_live_call" if self._closing else "conversation_unavailable"
-            if conversation.work != before:
+            if _selection_changed(before, conversation.work):
                 # A relay sees announcements as user input. It must fetch the
                 # quoted history through the ordinary Tool result instead.
                 update = LIVE_FOCUS_UPDATE
@@ -691,6 +704,8 @@ class LiveCallSession:
                     return "focus_failed"
                 self._needs_status = self._wire.announces_as_user_input
                 self._focus_changed()
+            else:
+                self._publish_sessions()
             return None
 
     def _focus_changed(self) -> None:
@@ -703,7 +718,6 @@ class LiveCallSession:
         self._partial.clear()
         self._user_settled.set()
         self._unspoken.clear()
-        self._sessions_published = False
         self._publish_sessions()
 
     async def _backend_request(self, request: str | None) -> BackendRequest:
@@ -792,18 +806,20 @@ class LiveCallSession:
                 sent = await self._respond(event, previous_work=before)
             finally:
                 self._work_turn = None
-                if before != conversation.work:
+                if _selection_changed(before, conversation.work):
                     # The Model can only address the new Session once it has
                     # received the switch result. Abort after an ambiguous send.
                     if sent:
                         self._focus_changed()
                     else:
                         self.abort_soon("connection_lost")
-                elif not sent:
-                    self._needs_status = needs_status
-                elif needs_status and not self._needs_status:
-                    # Calls submitted alongside status cannot know its result.
-                    self._focus_epoch += 1
+                else:
+                    self._publish_sessions()
+                    if not sent:
+                        self._needs_status = needs_status
+                    elif needs_status and not self._needs_status:
+                        # Calls submitted alongside status cannot know its result.
+                        self._focus_epoch += 1
 
     async def _respond(
         self,
@@ -847,7 +863,7 @@ class LiveCallSession:
         changed = (
             previous_work is not None
             and self._conversation is not None
-            and self._conversation.work != previous_work
+            and _selection_changed(previous_work, self._conversation.work)
         )
         sent = await self._send_command(send, focus_changed=changed)
         return sent and result is not None and result.get("ok") is True
@@ -966,22 +982,19 @@ class LiveCallSession:
 
     def _publish_sessions(self) -> None:
         backend = self._backend.session_id if self._backend is not None else None
-        if self._sessions_published and backend == self._backend_session_published:
-            return
-        self._sessions_published = True
-        self._backend_session_published = backend
-        self._publish(
-            {
-                "type": "sessions",
-                **({"work": self._conversation.work} if self._conversation is not None else {}),
-                "voice": {"agent_id": self._voice.agent_id, "session_id": self._voice.session_id},
-                "backend": (
-                    {"agent_id": LIVE_BACKEND_AGENT_ID, "session_id": backend}
-                    if backend is not None
-                    else None
-                ),
-            }
-        )
+        sessions = {
+            "type": "sessions",
+            **({"work": self._conversation.work} if self._conversation is not None else {}),
+            "voice": {"agent_id": self._voice.agent_id, "session_id": self._voice.session_id},
+            "backend": (
+                {"agent_id": LIVE_BACKEND_AGENT_ID, "session_id": backend}
+                if backend is not None
+                else None
+            ),
+        }
+        if sessions != self._published_sessions:
+            self._published_sessions = sessions
+            self._publish(sessions)
 
     async def _watch_start(self) -> None:
         await asyncio.sleep(self._start_timeout)

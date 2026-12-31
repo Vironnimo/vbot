@@ -307,6 +307,7 @@ describe('Skills manager', () => {
     const started_at = '2026-10-01T08:00:00.000000Z';
     const pass = {
       agent_id: 'main',
+      pass_id: 'lp_one',
       started_at,
       finished_at: started_at,
       changed: 1,
@@ -320,10 +321,16 @@ describe('Skills manager', () => {
           settings: { enabled: true, interval_days: 7 },
           running: 'reviewer',
           running_session_id: 'current',
-          passes: [pass],
+          passes: [pass, { ...pass, pass_id: 'lp_two', session_id: null }],
         };
       if (method === 'skill.activity')
-        return { groups: [], passes: [{ ...pass, undone, can_undo: !undone }] };
+        return {
+          groups: [],
+          passes: [
+            { ...pass, pass_id: 'lp_two', can_undo: false },
+            { ...pass, undone, can_undo: !undone },
+          ],
+        };
       if (method === 'librarian.undo') undone = true;
       return defaultRpc(method, params);
     });
@@ -362,7 +369,9 @@ describe('Skills manager', () => {
       ),
     );
     await settle();
-    expect(calls('librarian.undo')).toEqual([{ agent_id: 'main', started_at }]);
+    expect(calls('librarian.undo')).toEqual([
+      { agent_id: 'main', pass_id: 'lp_one' },
+    ]);
     expect(section.textContent).toContain(t('skills.overview.undone'));
     expect(
       section.querySelectorAll('.skills-overview__pass .btn-tertiary'),

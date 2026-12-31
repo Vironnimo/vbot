@@ -38,6 +38,8 @@ OpenCode JSON and SQLite parts must match the exact Message and Session ids. Che
 
 For both OpenCode SQLite layouts, each raw record holds the original `message` row and its ordered `parts` rows. Each row keeps its native columns alongside its decoded `data` object. The conversation projection can supply defaults without changing this record. Native ids, ordinals and source timestamps including `time_updated` participate in the import digest. File modification times do not. Reimporting an older snapshot that lacked this provenance creates a separate Session and leaves the earlier import intact.
 
+Reject conflicting values for the same decoded JSON field within an object in transcript files and SQLite payloads. OpenCode v2 requires unique integer positions for messages within a Session and for parts within a message. Gaps are allowed.
+
 OpenClaw SQLite requires a unique event sequence within the selected path. Each active position must resolve to exactly one event.
 
 Hermes SQLite text that parses as a JSON array is treated as content blocks only for a nonempty array of recognized blocks. Ordinary JSON lists, including `[]`, stay literal conversation text.

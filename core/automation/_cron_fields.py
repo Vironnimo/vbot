@@ -340,8 +340,10 @@ def normalize_job_fields(job: CronJob) -> None:
         job.last_error = _truncate_error(job.last_error)
     if job.covered_until is not None:
         _parse_utc_timestamp(job.covered_until, field_name="covered_until")
-    if job.last_run_id is not None and not isinstance(job.last_run_id, str):
-        raise CronJobValidationError("last_run_id must be a string when provided")
+    for field_name in ("last_run_id", "last_completed_run_id"):
+        value = getattr(job, field_name)
+        if value is not None and not isinstance(value, str):
+            raise CronJobValidationError(f"{field_name} must be a string when provided")
     if job.delivery is not None:
         if not isinstance(job.delivery, CronDelivery):
             raise CronJobValidationError("delivery must be a delivery target or null")

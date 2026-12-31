@@ -51,6 +51,7 @@ class DuplicateJsonFieldError(ValueError):
     """A repeated field that cannot be silently combined by this reader."""
 
     def __init__(self, key: str, first: Any, second: Any, *, equal: bool) -> None:
+        self.key = key
         self.equal = equal
         super().__init__(
             f"Duplicate JSON field {key}; provide one intended value."

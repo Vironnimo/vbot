@@ -124,6 +124,22 @@ async def test_duckduckgo_domains_use_the_site_operator(tmp_path: Path) -> None:
     )
     assert result_urls(assert_success_envelope(filtered)) == ["https://example.com/guide"]
 
+    direct, _ = await _search_duckduckgo(
+        tmp_path,
+        {"query": "issues", "domains": ["example.com"]},
+        html="""
+            <a class="result__a" href="https://example.com/017?uddg=yes">One</a>
+            <a class="result__a" href="https://example.com/l/?a=b&amp;uddg=yes">Two</a>
+            <a class="result__a" href="/l/?uddg=https%3A%2F%2Fexample.com%2F052%3Fuddg%3Dyes">3</a>
+            <a class="result__a" href="https://duckduckgo.com/x?uddg=https://example.com/">Four</a>
+        """,
+    )
+    assert result_urls(assert_success_envelope(direct)) == [
+        "https://example.com/017?uddg=yes",
+        "https://example.com/l/?a=b&uddg=yes",
+        "https://example.com/052?uddg=yes",
+    ]
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(

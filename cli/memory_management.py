@@ -250,12 +250,15 @@ def _memory_mutation(
     )
 
 
-def memory_reload_guidance(instance: ServerInstance, owner_id: str, project: bool) -> list[str]:
-    """Recover a failed list refresh without repeating the successful write."""
+def memory_reload_guidance(
+    instance: ServerInstance, owner_id: str, project: bool, *, saved: bool = True
+) -> list[str]:
+    """Recover a failed list refresh without repeating the operation."""
     owner_flags = ("--project",) if project else ()
     command = ("vbot", "memory", "list", owner_id, *owner_flags, *target_options(instance))
     return [
-        "Memory was saved. Reload the list before making another change.",
+        ("Memory was saved. " if saved else "The Memory list could not be read. ")
+        + "Reload the list before making another change.",
         "Next: " + format_command(command),
     ]
 
@@ -491,22 +494,17 @@ def memory_revert(
     named = ", ".join(str(revision) for revision in revisions)
     noun = "revisions" if len(revisions) > 1 else "revision"
     recorded = _records(payload.data.get("revisions"))
-    if not recorded:
-        message = f"nothing to revert in {agent_id}: the changes of {noun} {named} are already gone"
-        return CommandResult(
-            ok=True,
-            message=message,
-            instance=instance,
-            data=public_fields(payload.data, "agent_id", "project_id", "revisions"),
-        )
-    lines = [f"reverted {noun} {named} in {agent_id}"]
-    for revision in recorded:
-        lines.extend(_format_revision(revision))
-    counts = _scope_counts(payload.data)
-    if counts is not None:
-        lines.append(f"entries now: {counts}")
+    if recorded:
+        lines = [f"reverted {noun} {named} in {agent_id}"]
+        for revision in recorded:
+            lines.extend(_format_revision(revision))
+        counts = _scope_counts(payload.data)
+        if counts is not None:
+            lines.append(f"entries now: {counts}")
+    else:
+        lines = [f"nothing to revert in {agent_id}: the changes of {noun} {named} are already gone"]
     if payload.data.get("refresh_required") is True:
-        lines.extend(memory_reload_guidance(instance, agent_id, project))
+        lines.extend(memory_reload_guidance(instance, agent_id, project, saved=bool(recorded)))
     return CommandResult(
         ok=True,
         message="\n".join(lines),

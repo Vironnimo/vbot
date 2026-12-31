@@ -287,7 +287,9 @@ class PendingReplyStore(Protocol):
 class ReceivedMessageStore(Protocol):
     """Durable inbound receipt window for platforms that redeliver after reconnects."""
 
-    async def has_received(self, channel_id: str, message_ref: str, *aliases: str) -> bool: ...
+    async def has_received(
+        self, channel_id: str, message_ref: str, *aliases: str, patience_s: float | None = None
+    ) -> bool: ...
 
     def receipt_claim(self, channel_id: str, message_ref: str) -> InboundClaim: ...
 

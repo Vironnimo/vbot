@@ -9,6 +9,7 @@ from typing import Any
 from core.sessions import ChatSessionManager, SessionAddress, recall_visibilities
 from core.tools._session_recall_results import _SessionSearchError
 from core.tools.tools import JsonObject, ToolContext, run_tool_worker
+from core.utils.text_match import canonical_casefold
 
 # Agent ids and display names in the requested Project or Identity scope.
 AgentRoster = Callable[[str | None], Sequence[tuple[str, str]]]
@@ -123,7 +124,7 @@ async def _resolve_agent_id(
     """Return the Agent id *requested* names, with a note when a display name was read.
 
     An exact or uniquely case-folded id of an Agent or Session owner wins; otherwise one
-    scoped Agent whose display name matches, ignoring case. A value nothing
+    scoped Agent whose display name matches, ignoring case and canonical spelling. A value nothing
     matches is returned unchanged under restrictive permission rules, whose
     refusal follows, and refused otherwise with the Agents it could name.
     """
@@ -154,8 +155,9 @@ async def _resolve_agent_id(
             f'Nothing was searched. Several Agent ids match "{requested}": '
             f"{', '.join(matches)}. Set agent_id to one of these exact ids.",
         )
+    requested_name = canonical_casefold(requested)
     named = [
-        (agent_id, name) for agent_id, name in roster if name.casefold() == requested.casefold()
+        (agent_id, name) for agent_id, name in roster if canonical_casefold(name) == requested_name
     ]
     if len(named) == 1:
         agent_id, name = named[0]

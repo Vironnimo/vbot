@@ -41,18 +41,22 @@
   <li class="stats-limit-window">
     <div class="stats-limit-window__head">
       <span class="stats-limit-window__label">{window.label}</span>
-      <span class="stats-limit-window__used">
-        {t('statistics.limits.usedPercent', {
-          percent: Math.round(percent),
-        })}
-      </span>
+      {#if !window.unlimited}
+        <span class="stats-limit-window__used">
+          {t('statistics.limits.usedPercent', {
+            percent: Math.round(percent),
+          })}
+        </span>
+      {/if}
     </div>
-    <span class="stats-limit-window__track">
-      <span
-        class={`stats-limit-window__fill stats-limit-window__fill--${severity}`}
-        style={`width: ${percent}%`}
-      ></span>
-    </span>
+    {#if !window.unlimited}
+      <span class="stats-limit-window__track">
+        <span
+          class={`stats-limit-window__fill stats-limit-window__fill--${severity}`}
+          style={`width: ${percent}%`}
+        ></span>
+      </span>
+    {/if}
     {#if reset}
       <span
         class="stats-limit-window__reset"

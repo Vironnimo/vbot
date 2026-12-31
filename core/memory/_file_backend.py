@@ -9,6 +9,7 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
+from weakref import WeakValueDictionary
 
 from core.memory import _revert_journal as journal
 from core.memory._definitions import (
@@ -78,7 +79,7 @@ class FilePinnedMemoryBackend:
     # lost update that os.replace's atomicity does not prevent. Serialize the
     # read-modify-write per file, process-wide and keyed by canonical path so every
     # backend instance shares the same lock for a given file.
-    _file_locks: ClassVar[dict[str, threading.Lock]] = {}
+    _file_locks: ClassVar[WeakValueDictionary[str, threading.Lock]] = WeakValueDictionary()
     _file_locks_guard: ClassVar[threading.Lock] = threading.Lock()
 
     def __init__(

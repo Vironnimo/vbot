@@ -62,10 +62,21 @@ class _Fraction:
     text: str
 
 
+class _Struck(str):
+    """Adjacent runs can be fragments of the same struck word."""
+
+
 def _render(pieces: list[str | _Fraction]) -> str:
     """Keep a fraction distinct from adjacent operands without splitting text runs."""
     result = []
     for index, piece in enumerate(pieces):
+        if isinstance(piece, _Struck):
+            if not index or not isinstance(pieces[index - 1], _Struck):
+                result.append("[struck out: ")
+            result.append(re.sub(r"\r\n?|\n", "]\n[struck out: ", piece))
+            if index + 1 == len(pieces) or not isinstance(pieces[index + 1], _Struck):
+                result.append("]")
+            continue
         if isinstance(piece, str):
             result.append(piece)
             continue
@@ -147,6 +158,28 @@ def _dropdown_selection(dropdown: Element, w: str) -> str | None:
     except ValueError:
         return None
     return entries[index].get(w + "val") if index < len(entries) else None
+
+
+def _switch(parent: Element, w: str, name: str) -> bool | None:
+    values = parent.findall(w + name)
+    if len(values) != 1:
+        return None
+    match values[0].get(w + "val", "true").lower():
+        case "true" | "1" | "on":
+            return True
+        case "false" | "0" | "off":
+            return False
+        case _:
+            return None
+
+
+def _selection(control: Element, w: str) -> str | None:
+    if control.tag == w + "ddList":
+        return _dropdown_selection(control, w)
+    checked = _switch(control, w, "checked")
+    if checked is None:
+        return None
+    return "[x]" if checked else "[ ]"
 
 
 def _lists(numbering: Element, w: str) -> dict[str, _DecimalList]:
@@ -272,19 +305,32 @@ def page_references(body: Element, settings: Element | None) -> Iterator[PageRef
 
 
 def paragraphs(
-    stories: list[tuple[str, Element]], numbering: Element | None, styles: Element | None
+    stories: list[tuple[str, Element]],
+    numbering: Element | None,
+    styles: Element | None,
+    links: dict[Element, str],
 ) -> Iterator[tuple[str, str, bool]]:
     """Parse shared definitions once; headers cannot advance the body's lists."""
     w = _STRICT if stories[0][1].tag.startswith(_STRICT) else _TRANSITIONAL
     lists = _lists(numbering, w) if numbering is not None else {}
     style_numbers = _style_numbers(styles, w) if styles is not None else {}
     for prefix, story in stories:
-        for text, partial in _paragraphs(story, w, lists, style_numbers):
+        for text, partial in _paragraphs(story, w, lists, style_numbers, links):
             yield prefix, text, partial
 
 
+@dataclass(frozen=True, slots=True)
+class _LinkEnd:
+    start: int
+    target: str
+
+
 def _paragraphs(
-    root: Element, w: str, lists: dict[str, _DecimalList], style_numbers: dict[str, Element]
+    root: Element,
+    w: str,
+    lists: dict[str, _DecimalList],
+    style_numbers: dict[str, Element],
+    links: dict[Element, str],
 ) -> Iterator[tuple[str, bool]]:
     """Yield each paragraph once, flagging omissions for the search result."""
     counters: dict[str, int] = {}
@@ -316,32 +362,64 @@ def _paragraphs(
                     pieces.append("[list marker omitted] ")
 
         # Property tabs are stops, and nested text boxes have their own turn.
-        # A dropdown's result can also be cached in later runs. Replace that
+        # A form field's result can also be cached in later runs. Replace that
         # span only once its matching end is known, accounting for nested fields.
         fields: list[tuple[int, int, Element] | None] = []
-        pending = list(reversed(paragraph))
+        pending: list[tuple[Element, bool] | _LinkEnd] = [
+            (child, False) for child in reversed(paragraph)
+        ]
         while pending:
-            node = pending.pop()
-            if node.tag == w + "fldChar":
+            item = pending.pop()
+            if isinstance(item, _LinkEnd):
+                # A URL used as its own label need only appear once.
+                if not item.target:
+                    pieces.append(" → target omitted")
+                    partial = True
+                elif len(pieces) != item.start + 1 or pieces[-1] != item.target:
+                    pieces.append(" → " + json.dumps(item.target, ensure_ascii=False))
+                pieces.append("]")
+                continue
+            node, struck = item
+            if node.tag == w + "hyperlink":
+                target = links.get(node)
+                if target is None:
+                    anchor = node.get(w + "anchor")
+                    target = f"#{anchor}" if anchor else ""
+                pieces.append("[Link: ")
+                pending.append(_LinkEnd(len(pieces), target))
+                pending.extend((child, struck) for child in reversed(node))
+            elif node.tag == w + "fldChar":
                 kind = node.get(w + "fldCharType")
                 if kind == "begin":
-                    dropdown = node.find(f"{w}ffData/{w}ddList")
-                    if dropdown is None:
+                    control = node.find(f"{w}ffData/{w}ddList")
+                    if control is None:
+                        control = node.find(f"{w}ffData/{w}checkBox")
+                    if control is None:
                         fields.append(None)
                     else:
-                        fields.append((len(pieces), len(readings), dropdown))
-                        pieces.append("[dropdown selection omitted]")
+                        fields.append((len(pieces), len(readings), control))
+                        pieces.append(
+                            "[dropdown selection omitted]"
+                            if control.tag == w + "ddList"
+                            else "[checkbox state unknown]"
+                        )
                 elif kind == "end" and fields:
                     field = fields.pop()
                     if field is not None:
-                        start, count, dropdown = field
+                        start, count, control = field
                         del pieces[start + 1 :]
                         del readings[count:]
-                        selected = _dropdown_selection(dropdown, w)
+                        selected = _selection(control, w)
                         if selected is None:
                             partial = True
                         else:
                             pieces[start] = selected
+            elif node.tag == w + "r":
+                props = node.find(w + "rPr")
+                struck = props is not None and any(
+                    _switch(props, w, name) for name in ("strike", "dstrike")
+                )
+                pending.extend((child, struck) for child in reversed(node))
             elif node.tag.startswith(_MATH):
                 formula = _math(node)
                 if formula is None:
@@ -351,7 +429,7 @@ def _paragraphs(
                     pieces.extend(formula)
             elif node.tag.rsplit("}", 1)[-1] == "t":
                 if node.text:
-                    pieces.append(node.text)
+                    pieces.append(_Struck(node.text) if struck else node.text)
             elif node.tag in _DRAWING_PROPERTIES:
                 if (description := node.get("descr", "")).strip():
                     alt = json.dumps(description, ensure_ascii=False)
@@ -362,7 +440,7 @@ def _paragraphs(
                 base = node.find(w + "rubyBase")
                 guide = node.find(w + "rt")
                 if base is not None:
-                    pending.append(base)
+                    pending.append((base, struck))
                 if guide is not None:
                     reading = "".join(t.text or "" for t in guide.iter(w + "t"))
                     word = (
@@ -382,6 +460,6 @@ def _paragraphs(
             elif node.tag in controls:
                 pieces.append(controls[node.tag])
             elif node.tag not in skip:
-                pending.extend(reversed(node))
+                pending.extend((child, struck) for child in reversed(node))
         partial |= any(field is not None for field in fields)
         yield _render(pieces) + "".join(readings), partial

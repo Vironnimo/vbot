@@ -41,7 +41,7 @@ from core.model_tasks.embeddings_providers import (
     EmbeddingUsage,
     ProviderEmbeddingResponse,
 )
-from core.providers.errors import ProviderAuthError, ProviderRateLimitError
+from core.providers.errors import ProviderAuthError, ProviderError, ProviderRateLimitError
 from core.secrets.agent_secrets import EMPTY_MASKER, SecretMasker
 from core.utils.errors import ConfigError
 from tests.core.model_tasks.model_tasks_test_support import configured_task_target
@@ -258,9 +258,12 @@ async def test_embed_returns_ordered_vectors_with_the_resolved_identity(
     ) == ("openrouter", "google/gemini-embedding-2", "openrouter:api-key", "api-key")
 
 
+@pytest.mark.parametrize(
+    "error", [ProviderRateLimitError("throttled"), ProviderError("offline", retryable=True)]
+)
 @pytest.mark.asyncio
 async def test_search_and_indexing_share_only_the_current_targets_transport_outage(
-    provider_factory: MagicMock, monkeypatch: pytest.MonkeyPatch
+    provider_factory: MagicMock, monkeypatch: pytest.MonkeyPatch, error: ProviderError
 ) -> None:
     import core.model_tasks.embeddings as embeddings
 
@@ -268,7 +271,6 @@ async def test_search_and_indexing_share_only_the_current_targets_transport_outa
     monkeypatch.setattr(embeddings, "monotonic", lambda: now)
     tasks = _ModelTasks(OPENROUTER_TARGET)
     service = EmbeddingService(tasks, MagicMock())
-    error = ProviderRateLimitError("throttled")
     error.retry_after = 3600
     client = _FakeProviderClient(embed_exception=error)
     provider_factory.return_value = client

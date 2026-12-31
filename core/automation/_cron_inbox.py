@@ -24,7 +24,6 @@ import hashlib
 import json
 import re
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import pairwise
@@ -254,8 +253,13 @@ class CronInbox[Item: InboxItem]:
         """Refresh stored arrivals before their scheduling tasks start."""
         for job_id in job_ids:
             async with self._lock(job_id):
-                with suppress(CronStorageError):
+                try:
                     state = await self._owner._writer.call_async(partial(self._read_state, job_id))
+                except CronStorageError:
+                    # A stopped scheduler can restart on the same instance. Never
+                    # overwrite unread arrivals from the previous in-memory copy.
+                    self._states.pop(job_id, None)
+                else:
                     self._states[job_id] = self._bound_state(state)
 
     def wake(self, job_id: str) -> asyncio.Event:

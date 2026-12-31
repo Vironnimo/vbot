@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from core.usage._request_usage import (
     MAX_REQUEST_TOKENS,
     bounded_usage_count,
+    discard_inconsistent_token_subsets,
     historical_output_window,
     last_request_usage,
     normalize_request_usage,
@@ -53,6 +54,7 @@ __all__ = [
     "RetainedUsageAttribution",
     "OWN_CHAT_ORIGINS",
     "MAX_REQUEST_TOKENS",
+    "discard_inconsistent_token_subsets",
     "normalize_request_usage",
     "request_token_count",
     "set_request_token_sum",

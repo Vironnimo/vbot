@@ -3,6 +3,7 @@ limits, engines that did not answer, and the configured address."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import respx
 from tests.core.tools.web_search_test_support import (
     SEARXNG_ENDPOINT,
     SEARXNG_SETTINGS,
+    TAVILY_ENDPOINT,
     assert_failure_envelope,
     assert_success_envelope,
     make_context,
@@ -173,6 +175,37 @@ async def test_engines_that_did_not_answer_fail_an_empty_search_instead_of_findi
         "INFO",
     ]
     assert [level for level, message in logged if "ddg-slow" in message] == ["WARNING"]
+
+
+@pytest.mark.asyncio
+async def test_an_unresponsive_engine_allows_fallback_without_pausing_other_searches(
+    tmp_path: Path,
+) -> None:
+    registry = web_search_registry({**SEARXNG_SETTINGS, "fallback_provider": "tavily"})
+    inventory = make_context(tmp_path)
+    timetable = replace(inventory, session_id="session-2")
+    first = {"title": "First", "url": "https://inventory.test/1"}
+    second = {"title": "Second", "url": "https://inventory.test/2"}
+    bus = {"title": "Bus", "url": "https://bus.test/sunday"}
+    with respx.mock() as router:
+        primary = router.get(SEARXNG_ENDPOINT).mock(
+            side_effect=[
+                httpx.Response(200, json={"results": [first]}),
+                httpx.Response(
+                    200,
+                    json={"results": [first], "unresponsive_engines": [["bus-engine", "timeout"]]},
+                ),
+                httpx.Response(200, json={"results": [second]}),
+            ]
+        )
+        backup = router.post(TAVILY_ENDPOINT).respond(200, json={"results": [bus]})
+        assert_success_envelope(await registry.dispatch(inventory, {"query": "inventory"}))
+        route = await registry.dispatch(timetable, {"query": "bus", "domains": ["bus.test"]})
+        assert result_urls(assert_success_envelope(route)) == [bus["url"]]
+        page = await registry.dispatch(inventory, {"query": "inventory", "page": 2})
+        assert result_urls(assert_success_envelope(page)) == [second["url"]]
+        assert primary.calls[-1].request.url.params["pageno"] == "2"
+        assert backup.call_count == 1
 
 
 @pytest.mark.asyncio

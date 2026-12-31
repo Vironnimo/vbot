@@ -293,9 +293,8 @@ export function subAgentSessionPresentation(entry, statuses = {}) {
     durationMs: Number.isFinite(duration) && duration >= 0 ? duration : null,
     lastToolName:
       dotStatus === 'running'
-        ? trimmedString(
-            statuses[`sessionTool:${key}`] ?? (sameRun ? entry.tool_name : ''),
-          )
+        ? trimmedString(statuses[`sessionTool:${key}`]) ||
+          (sameRun ? trimmedString(entry.tool_name) : '')
         : '',
   };
 }

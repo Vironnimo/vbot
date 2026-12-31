@@ -256,17 +256,19 @@ class _EmittingToolRegistry(ToolRegistry):
             if tool.deferred or tool.name == BACKGROUND_TASKS_TOOL_NAME:
                 allowed_tools = dispatch.dispatch_allowed_tools()
                 denial = dispatch.dispatch_denial(allowed_tools)
+        # Capture only the identity. The replacement context owns these hooks.
+        call_id = context.tool_call_id
         context = replace(
             context,
-            assistant_message_id=self._declaring_message_id(context.tool_call_id),
+            assistant_message_id=self._declaring_message_id(call_id),
             tool_restriction=dispatch.tool_restriction,
             tool_denial_resolver=denial,
             catalog_allowed_tools=dispatch.catalog_allowed_tools,
             background_registration_hook=lambda callback: self._run.register_tool_background(
-                context.tool_call_id, lambda reason: reason == "user" and callback()
+                call_id, lambda reason: reason == "user" and callback()
             ),
             _background_wait_hook=lambda callback: self._run.register_tool_background(
-                context.tool_call_id, callback
+                call_id, callback
             ),
         )
         # Publish cancellation readiness before the started event reaches an

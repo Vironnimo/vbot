@@ -311,18 +311,23 @@ class TestList:
 
     def test_query_finds_text_in_title_description_and_location(self, tool: CalendarTool) -> None:
         for fields in [
-            {"title": "Piano lesson"},
-            {"title": "Lesson", "description": "Bring the PIANO book."},
-            {"title": "Concert", "location": "Piano hall"},
+            {"title": "Café lesson"},
+            {"title": "Lesson", "description": "At the CAFE\u0301."},
+            {"title": "Concert", "location": "Café hall"},
+            {"title": "Cafe"},
             {"title": "Dentist"},
         ]:
             tool.service.create_event(start="2030-01-10T15:00", **fields)
 
-        envelope, text = tool.call({"action": "list", "time_min": "2030-01-10", "query": "piano"})
-
-        assert envelope["data"]["occurrences"] == 3
-        assert "query" not in text
-        assert "Dentist" not in text
+        for call, count in [
+            ({"action": "list", "time_min": "2030-01-10", "query": "café"}, "occurrences"),
+            ({"action": "search", "query": "cafe\u0301"}, "events"),
+        ]:
+            envelope, text = tool.call(call)
+            assert envelope["data"][count] == 3
+            assert "CAFE\u0301" in text and "Café" in text
+            assert "query" not in text
+            assert "Dentist" not in text
 
     def test_a_long_series_lists_all_occurrences(self, tool: CalendarTool) -> None:
         event = tool.service.create_event(

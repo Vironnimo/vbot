@@ -275,14 +275,8 @@ def make_project_handler(
                 _project_choices_message(projects, project_id),
                 retryable=False,
             )
-        except MemoryError:
-            return tool_failure(
-                "project_memory_unavailable",
-                f"{_NO_LOAD} Project Memory for {project_id!r} could not be read. "
-                "Ask the user to repair or restore its Memory in the Project settings, "
-                "then load the Project again.",
-                retryable=False,
-            )
+        except MemoryError as error:
+            return _load_failure(error, f"Project Memory for {project_id!r}")
         except (ProjectError, OSError) as error:
             _LOGGER.warning("Project context load failed (project=%s)", project_id, exc_info=True)
             return _load_failure(error, subject)
@@ -300,6 +294,7 @@ def make_project_handler(
 
 
 def _load_failure(error: Exception, subject: str) -> JsonObject:
+    memory = isinstance(error, MemoryError)
     cause: BaseException | None = error
     seen: set[int] = set()
     while cause is not None and id(cause) not in seen:
@@ -315,23 +310,31 @@ def _load_failure(error: Exception, subject: str) -> JsonObject:
             }
             if isinstance(cause, PermissionError) and not transient:
                 return tool_failure(
-                    "project_access_denied",
+                    "project_memory_unavailable" if memory else "project_access_denied",
                     f"{_NO_LOAD} Access to {subject} was denied. Restore read access for "
                     "the vBot server, then load this Project again.",
                     retryable=False,
                 )
             remedy = (
-                "Retry this load once after the storage or connection is available; if it "
+                "Retry this load once after the storage or connection is available. If it "
                 "fails again, report the failure to the user."
                 if transient
                 else "Restore access to the Project's storage, then load this Project again."
             )
             return tool_failure(
-                "project_io_error",
+                "project_memory_unavailable" if memory else "project_io_error",
                 f"{_NO_LOAD} {subject} could not be read. {remedy}",
                 retryable=transient,
             )
         cause = cause.__cause__
+    if memory:
+        return tool_failure(
+            "project_memory_unavailable",
+            f"{_NO_LOAD} {subject} could not be read. "
+            "Ask the user to repair or restore its Memory in the Project settings, "
+            "then load the Project again.",
+            retryable=False,
+        )
     return tool_failure(
         "project_configuration_invalid",
         f"{_NO_LOAD} {subject} has invalid or incompatible Project configuration. "

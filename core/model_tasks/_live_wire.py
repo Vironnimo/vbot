@@ -21,7 +21,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from core.usage import MAX_REQUEST_TOKENS, request_token_count, set_request_token_sum
+from core.usage import (
+    MAX_REQUEST_TOKENS,
+    discard_inconsistent_token_subsets,
+    request_token_count,
+    set_request_token_sum,
+)
 
 JsonObject = dict[str, Any]
 
@@ -148,7 +153,17 @@ class WireUsage:
 class TurnUsage(dict[str, Any]):
     """Cumulative Usage from independent measured turns, including bounded subtotals."""
 
-    def add(self, key: str, value: Any) -> bool:
+    def add_turn(self, usage: Mapping[str, Any]) -> bool:
+        # Later turns could make an impossible share appear to fit the sum.
+        counts = dict(usage)
+        discard_inconsistent_token_subsets(counts)
+        changed = False
+        for key, value in counts.items():
+            if self._add(key, value):
+                changed = True
+        return changed
+
+    def _add(self, key: str, value: Any) -> bool:
         if (
             key == "request_token_parts"
             or isinstance(value, bool)

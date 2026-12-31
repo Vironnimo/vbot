@@ -172,20 +172,27 @@ export function runLibrarian(agentId, options = {}) {
 }
 
 // Reverts the exact pass shown, across all Skill homes and learning changes.
-export function undoLibrarianPass(agentId, startedAt, options = {}) {
+export function undoLibrarianPass(
+  agentId,
+  { passId, startedAt },
+  options = {},
+) {
   requireNonEmptyString(
     agentId,
     'Agent id must be a non-empty string',
     'librarian.undo',
   );
   requireNonEmptyString(
-    startedAt,
-    'Pass start must be a non-empty string',
+    passId ?? startedAt,
+    'Pass identity must be a non-empty string',
     'librarian.undo',
   );
   return rpc(
     'librarian.undo',
-    { agent_id: agentId, started_at: startedAt },
+    {
+      agent_id: agentId,
+      ...(passId ? { pass_id: passId } : { started_at: startedAt }),
+    },
     options,
   );
 }

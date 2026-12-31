@@ -308,6 +308,7 @@ CREATE TABLE runs (
   history_edit INTEGER NOT NULL DEFAULT 0,
   history_schedule_id TEXT,
   history_task_input_id TEXT,
+  history_tool_call_count INTEGER,
   -- The approval request a running Run waits for; restart recovery keeps it as
   -- the request nobody answered (``_store_runs.record_approval_wait``).
   approval_wait_json TEXT,
@@ -913,7 +914,7 @@ CREATE TABLE session_background_commands (
 CREATE INDEX session_background_commands_by_session
   ON session_background_commands (session_key);
 
--- Live Agent-attached interactive Terminals, drained on restart to report closed sessions.
+-- Agent-attached interactive Terminals, retained until exit or a restart notice commits.
 CREATE TABLE session_open_terminals (
   terminal_id TEXT PRIMARY KEY,
   session_key INTEGER NOT NULL REFERENCES sessions (session_key) ON DELETE CASCADE,

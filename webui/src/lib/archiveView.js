@@ -382,6 +382,11 @@ export function restoreProblemText(problem, { warning = false } = {}) {
         project: text(problem.project_id),
         cwd: text(problem.cwd),
       });
+    case 'scope_unavailable':
+      return t('archive.problem.scopeUnavailable', {
+        agent: text(problem.agent_id),
+        project: text(problem.project_id),
+      });
     case 'scope_missing':
       if (text(problem.project_id) && text(problem.agent_id)) {
         return t('archive.problem.agentNotInTeam', {

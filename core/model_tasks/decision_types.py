@@ -176,11 +176,13 @@ def validate_answers(payload: Any, questions: list[dict[str, Any]]) -> dict[str,
                         raise invalid()
                 normalized["probabilities"] = dict(probabilities)
         result[identifier] = normalized
-    usage = payload.get("usage", {})
+    usage = payload.get("usage")
+    if usage is None:
+        usage = {}
     if not isinstance(usage, dict):
         raise invalid()
     normalized_usage = {
-        key: usage[key] for key in ("input_tokens", "output_tokens") if key in usage
+        key: usage[key] for key in ("input_tokens", "output_tokens") if usage.get(key) is not None
     }
     for details_key, wire_key, canonical_key in (
         ("input_tokens_details", "cached_tokens", "cache_read_tokens"),
@@ -188,12 +190,12 @@ def validate_answers(payload: Any, questions: list[dict[str, Any]]) -> dict[str,
         ("output_tokens_details", "reasoning_tokens", "reasoning_tokens"),
     ):
         details = usage.get(details_key)
-        if isinstance(details, dict) and wire_key in details:
+        if isinstance(details, dict) and details.get(wire_key) is not None:
             normalized_usage[canonical_key] = details[wire_key]
     normalized_usage = normalize_request_usage(normalized_usage)
     if any(request_token_count(value) is None for value in normalized_usage.values()):
         raise invalid()
-    if "cost" in usage:
+    if usage.get("cost") is not None:
         if not finite_number(usage["cost"]):
             raise invalid()
         normalized_usage["cost"] = usage["cost"]

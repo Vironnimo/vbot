@@ -11,5 +11,5 @@
   scopes={['project']}
   activeScopes={enabled ? ['project'] : []}
   {refreshToken}
-  onToast={(title) => onToast({ title, variant: 'success' })}
+  onToast={(title, variant = 'success') => onToast({ title, variant })}
 />

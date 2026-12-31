@@ -212,6 +212,7 @@ def saved_input_record(value: JsonObject) -> JsonObject:
         project_selected=value.get("project_selected", False),
         ssh_directory=value.get("ssh_directory"),
         draft=kept_draft(value["text"]),
+        overrides=copy.deepcopy(value.get("overrides", {})),
         attachments=copy.deepcopy(value.get("attachments", [])),
         mentions=list(value.get("mentions", [])),
         mention_roots=dict(value.get("mention_roots", {})),

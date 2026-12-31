@@ -135,7 +135,6 @@
     agents.map((agent, index) =>
       describeAgent({
         address: agent.id,
-        id: agent.id,
         name: agent.name || agent.id,
         model: agent.model,
         thinkingEffort: agent.thinking_effort,
@@ -154,21 +153,47 @@
         !identityEntries.includes(entry) && entry.status === 'approval',
     ),
   );
+  function memberLabel(group, name) {
+    return t('chat.agentPicker.projectAgent', {
+      agent: name,
+      project: group.name || group.projectId,
+    });
+  }
+
+  // Display names can repeat both across Projects and within one Team.
+  const memberLabelCounts = $derived.by(() => {
+    const counts = Object.create(null);
+    for (const group of projectGroups) {
+      for (const member of group.members ?? []) {
+        const label = memberLabel(
+          group,
+          member.display_name || member.agent_id,
+        ).normalize();
+        counts[label] = (counts[label] ?? 0) + 1;
+      }
+    }
+    return counts;
+  });
   let groups = $derived(
     projectGroups
       .filter((group) => group.members?.length > 0)
       .map((group) => {
         const projectName = group.name || group.projectId;
         const entries = group.members.map((member, index) => {
-          const name = member.display_name || member.agent_id;
+          const address = formatAgentAddress(member.agent_id, group.projectId);
+          const display = member.display_name || member.agent_id;
+          const tooltipName = memberLabel(group, display);
+          const ambiguous = memberLabelCounts[tooltipName.normalize()] > 1;
+          const name = !ambiguous
+            ? display
+            : display === member.agent_id
+              ? address
+              : `${display} (${address})`;
           return describeAgent({
-            address: formatAgentAddress(member.agent_id, group.projectId),
-            id: member.agent_id,
+            address,
             name,
-            fullName: t('chat.agentPicker.projectAgent', {
-              agent: name,
-              project: projectName,
-            }),
+            fullName: memberLabel(group, name),
+            tooltipName,
             model: member.model,
             thinkingEffort: member.thinkingEffort,
             group: group.projectId,
@@ -323,9 +348,9 @@
 
   function describeAgent({
     address,
-    id,
     name,
     fullName = name,
+    tooltipName = fullName,
     model,
     thinkingEffort,
     group = '',
@@ -352,8 +377,8 @@
       // Built at each hover, so the work's span is current.
       tooltip: () =>
         agentActivityTooltip({
-          name: fullName,
-          id,
+          name: tooltipName,
+          id: address,
           status,
           unreadCount,
           work: activity.work ?? null,
@@ -368,6 +393,7 @@
     return {
       value: entry.address,
       label: entry.name,
+      searchText: `${entry.name} ${entry.address}`,
       triggerLabel: entry.fullName,
       group: entry.group,
       statusDot: entry.status,

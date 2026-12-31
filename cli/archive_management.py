@@ -14,7 +14,7 @@ from typing import Any
 
 from cli._pagination import encode_cursor
 from cli._recovery import format_command, target_options
-from cli.formatting import record_fields
+from cli.formatting import inline_text, record_fields
 from cli.formatting import string_or_default as _string_or_default
 from cli.rpc_client import RpcPayload, public_fields
 from cli.rpc_client import rpc_call as _rpc_call
@@ -235,6 +235,9 @@ def archive_restore(
         new_id = _string_or_default(restored.get(f"{kind}_id"), subject)
         what = f"{kind} {subject}" + (f" as {new_id}" if new_id != subject else "")
         notes.append(sessions_text(data.get("session_count")))
+        private_ids = _strings(restored.get("private_agent_ids"))
+        if private_ids:
+            notes.append(f"private agents: {', '.join(map(inline_text, private_ids))}")
     grants = _strings(data.get("grant_agent_ids"))
     if grants:
         notes.append(f"delegation grants: {', '.join(grants)}")
@@ -579,6 +582,8 @@ def _format_entry_row(entry: object) -> str:
         fields.append(f"owner={entry['owner_name']}")
     fields.append(f"label={json.dumps(entry.get('label'), ensure_ascii=False)}")
     fields.append(f"sessions={entry.get('session_count')}")
+    if private_agents := _records(entry.get("private_agents")):
+        fields.append(f"private_agents={len(private_agents)}")
     if entry.get("review_fork_count"):
         fields.append(f"review_forks={entry['review_fork_count']}")
     if entry.get("state") != "archived":
@@ -624,6 +629,11 @@ def _format_detail(data: Mapping[str, Any], instance: ServerInstance) -> str:
             "origin: recovered (vBot found its files without a record of when they were "
             "archived; only a purge that names it deletes it)"
         )
+    for member in _records(entry.get("private_agents")):
+        lines.append(
+            f"private agent: {inline_text(member.get('agent_id'))} "
+            f"({inline_text(member.get('name'))})"
+        )
     sessions = [session for session in data.get("sessions") or () if isinstance(session, dict)]
     lines.append(f"sessions: {data.get('session_count')} (showing {len(sessions)})")
     if entry.get("review_fork_count"):
@@ -632,10 +642,9 @@ def _format_detail(data: Mapping[str, Any], instance: ServerInstance) -> str:
         fields = [f"- id={session.get('session_id')}"]
         if session.get("review_fork"):
             fields.append("review_fork=yes")
-        if kind not in {"agent", "session"}:
-            fields.append(
-                f"agent={_agent_address(session.get('agent_id'), session.get('project_id'))}"
-            )
+        if session.get("agent_id"):
+            owner = _agent_address(session.get("agent_id"), session.get("project_id"))
+            fields.append(f"agent={inline_text(owner)}")
         if session.get("title"):
             fields.append(f"title={json.dumps(session['title'], ensure_ascii=False)}")
         fields.append(f"last_active_at={session.get('last_activity_at') or '-'}")

@@ -468,9 +468,11 @@ describe('ChatView Sessions', () => {
       const totals = () => ({ files: 3, added, removed: 2 });
       const cursor = '/repo/src/a ';
       const last = Promise.withResolvers();
+      let root = 'root.txt';
       const tail = () => ({
         change_stats: {
           ...totals(),
+          files_revision: `${root}:${added}`,
           file_stats: [
             { path: '/repo/src/nested/file.txt', added: added - 3, removed: 1 },
           ],
@@ -484,13 +486,15 @@ describe('ChatView Sessions', () => {
           // During the refresh the Run changes between pages. Only a
           // consistent second read may replace the open folder's counts.
           if (added === 10) added = 11;
+          if (root === 'obsolete.txt') root = 'renamed.txt';
           return added === 7 ? last.promise : tail();
         }
         return {
           change_stats: {
             ...totals(),
+            files_revision: `${root}:${added}`,
             file_stats: [
-              { path: '/repo/root.txt', added: 2, removed: 0 },
+              { path: `/repo/${root}`, added: 2, removed: 0 },
               { path: cursor, added: 1, removed: 1 },
             ],
           },
@@ -537,6 +541,12 @@ describe('ChatView Sessions', () => {
         expect(
           changes().querySelectorAll('.changed-files-card__copy'),
         ).toHaveLength(3);
+        root = 'obsolete.txt';
+        props.sessionsRefreshToken = 2;
+        await waitForCondition(() =>
+          changes().textContent.includes('renamed.txt'),
+        );
+        expect(changes().textContent).not.toContain('obsolete.txt');
         folders()[0].click();
         flushSync();
         expect(changes().textContent).not.toContain('file.txt');

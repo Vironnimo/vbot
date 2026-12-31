@@ -298,6 +298,38 @@ def test_task_model_duplicate_options_never_reach_a_write(
     assert all(method == "task_model.options" for method, _ in rpc.calls)
 
 
+@pytest.mark.parametrize("error", ["option", "target", "schema"])
+def test_task_model_set_recovery_preserves_the_requested_target(
+    rpc: FakeRpc, run_cli: RunCli, error: str
+) -> None:
+    if error != "schema":
+        rpc.fail(
+            "task_model.update",
+            "invalid_request",
+            "rejected",
+            data={"reason": "invalid_target"} if error == "target" else {},
+        )
+        args: tuple[str, ...] = ("--options", '{"voice":"invalid"}')
+    else:
+        rpc.fail("task_model.options", "invalid_request", "unknown target")
+        args = ("--option", "voice", "invalid")
+    code, _, err = run_cli("task-model", "set", "text_to_speech", TTS_TARGET, *args)
+    assert code == 1 and "--port 8420" in err
+    if error == "option":
+        assert f"task-model option list text_to_speech {TTS_TARGET}" in err
+    else:
+        assert "task-model target list text_to_speech" in err
+        assert "task-model option list" not in err
+
+
+def test_task_model_set_refuses_a_blank_target_before_reading_options(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    code, out, _ = run_cli("task-model", "set", "text_to_speech", " ", "--options-stdin")
+    assert code == 2 and not rpc.calls
+    assert "task-model target list text_to_speech" in out and "--port 8420" in out
+
+
 def test_task_model_clear_saves_an_empty_target(rpc: FakeRpc, run_cli: RunCli) -> None:
     rpc.reply("task_model.update", {"model_tasks": {}})
 

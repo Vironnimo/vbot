@@ -4,6 +4,7 @@ import pytest
 
 from core.secrets._references import EMPTY_MASKER, REDACTED, SecretMasker
 from core.tools._terminal_updates import TerminalUpdates
+from core.tools.terminal_emulator import TerminalEmulator
 
 
 def test_native_repaints_are_delivered_once_including_cursor_and_style_only_output() -> None:
@@ -60,6 +61,28 @@ def test_each_delivery_guards_keys_across_ansi_and_never_exposes_private_strings
     visible = updates.read(start, masker=EMPTY_MASKER, running=True, limit=300).text
     assert "private" not in visible and "Hidden" not in visible and "HIDDEN" not in visible
     assert "shown" in visible and visible.endswith("!")
+
+
+@pytest.mark.parametrize(
+    "controls",
+    [
+        "\x1b[?47h\x1b[8m\x1b[?47l",
+        "\x1b[8m\x1b[?1049h",
+        "\x1b[?47h\x1b[8m\x1b[?1049l",
+        "\x1b[8m\x1b[?1048;47h\x1b[m\x1b[?1047;1048l",
+        "\x1b[?47h\x1b[8m\x1b7\x1b[?47l\x1b[m\x1b[?1049h\x1b8",
+        "\x1b[8m\x1b[?1049h\x1b[m\x1b[?1049h\x1b[?1049l",
+    ],
+)
+def test_updates_follow_screen_conceal_across_buffer_switches(controls: str) -> None:
+    emulator = TerminalEmulator(40, 3, scrollback_lines=10)
+    updates = TerminalUpdates()
+    emulator.feed(controls + "value")
+    for char in controls:
+        updates.append(char)
+    updates.append("value")
+    result = updates.read(len(controls), masker=EMPTY_MASKER, running=False, limit=None)
+    assert result.text == emulator.screen_text().ljust(5)
 
 
 @pytest.mark.parametrize("length", [1_000, 200_000])

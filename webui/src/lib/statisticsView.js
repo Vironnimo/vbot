@@ -811,14 +811,24 @@ function insightText(id, values, locale) {
     case 'top_runs_share':
       return t('statistics.insight.topRunsShare', {
         runs: formatInteger(values.runs, locale),
+        priced: formatInteger(values.priced_runs, locale),
+        total: formatInteger(values.total_runs, locale),
         share: formatPercent(values.share, locale),
       });
     case 'failed_attempt_burst':
-      return values.model
+      if (values.top_models > 1)
+        return t('statistics.insight.failedAttemptBurstTie', {
+          failed: formatInteger(values.failed, locale),
+          time: formatDateTime(values.hour_start, locale),
+          models: formatInteger(values.top_models, locale),
+          count: formatInteger(values.model_failed, locale),
+        });
+      return values.model && values.model_failed != null
         ? t('statistics.insight.failedAttemptBurstModel', {
             failed: formatInteger(values.failed, locale),
             time: formatDateTime(values.hour_start, locale),
             model: values.model,
+            count: formatInteger(values.model_failed, locale),
           })
         : t('statistics.insight.failedAttemptBurst', {
             failed: formatInteger(values.failed, locale),

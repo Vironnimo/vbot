@@ -349,9 +349,7 @@ class ProviderImageClient(ProviderTaskClient):
 
     @override
     def _observe_json_response_usage(self, payload: Any) -> Mapping[str, Any] | None:
-        if self._provider.adapter == "google" or self._provider.id == "opencode-zen":
-            return _image_usage(payload) if isinstance(payload, Mapping) else None
-        return super()._observe_json_response_usage(payload)
+        return _image_usage(payload) if isinstance(payload, Mapping) else None
 
     @override
     async def _observe_response_usage(self, response: httpx.Response) -> Mapping[str, Any] | None:

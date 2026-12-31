@@ -406,8 +406,8 @@ class ProviderUsageService:
 
         Fetchers run concurrently; a single fetcher failure (timeout, HTTP
         error, or shape mismatch) becomes that snapshot's ``error`` and never
-        breaks its siblings (fail-open). Accounts with no windows, enabled
-        credits or error are dropped from the report.
+        breaks its siblings (fail-open). Accounts with no windows, known
+        balance, enabled credits or error are dropped from the report.
         """
 
         report, _ = await self._collect(connections)
@@ -882,7 +882,9 @@ class ProviderUsageService:
                     key_body = await self._get_json(
                         _join_url(base_url, OPENROUTER_KEY_PATH), headers
                     )
-            except TimeoutError:
+            except OSError, httpx.TransportError:
+                # The optional probe may time out or a custom transport may
+                # surface a network failure without wrapping it in UsageFetchError.
                 pass
             except UsageFetchError as exc:
                 if exc.retry_after and version is self._credential_versions.get(target):
@@ -946,14 +948,17 @@ class ProviderUsageService:
 
 
 def _is_meaningful(snapshot: ProviderUsageSnapshot) -> bool:
-    # Enabled credits alone are meaningful: OpenRouter keys without a spending
-    # cap (or with a failed /key probe) still report a credits balance.
-    credits_meaningful = snapshot.credits is not None and snapshot.credits.enabled
+    credits_meaningful = snapshot.credits is not None and (
+        snapshot.credits.enabled or snapshot.credits.balance is not None
+    )
     return bool(snapshot.windows) or credits_meaningful or bool(snapshot.error)
 
 
 def _has_limits(observation: dict[str, Any]) -> bool:
-    return bool(observation["windows"] or (observation["credits"] or {}).get("enabled"))
+    credits = observation["credits"] or {}
+    return bool(
+        observation["windows"] or credits.get("enabled") or credits.get("balance") is not None
+    )
 
 
 def _join_url(base_url: str, path: str) -> str:

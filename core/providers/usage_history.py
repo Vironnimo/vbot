@@ -85,6 +85,25 @@ CREATE TABLE usage_windows (
   FOREIGN KEY (sample_key, snapshot_ordinal)
     REFERENCES usage_snapshots (sample_key, ordinal) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+
+-- Generation 1 usage_windows requires a measured percentage. Keep explicit
+-- unlimited entitlements without one separate, with the same ordinal space.
+CREATE TABLE usage_unmetered_windows (
+  sample_key       INTEGER NOT NULL,
+  snapshot_ordinal INTEGER NOT NULL,
+  ordinal          INTEGER NOT NULL CHECK (ordinal >= 0),
+  label            TEXT NOT NULL,
+  reset_at         TEXT,
+  window_seconds   INTEGER CHECK (window_seconds IS NULL OR window_seconds > 0),
+  used_units       REAL,
+  remaining_units  REAL,
+  total_units      REAL,
+  unit             TEXT,
+  role             TEXT,
+  PRIMARY KEY (sample_key, snapshot_ordinal, ordinal),
+  FOREIGN KEY (sample_key, snapshot_ordinal)
+    REFERENCES usage_snapshots (sample_key, ordinal) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 """
 
 # Owner facts every data snapshot records for this member and re-verifies.
@@ -283,10 +302,16 @@ class ProviderUsageHistoryStore:
             window_rows = connection.execute(
                 "SELECT w.sample_key, w.snapshot_ordinal, w.label, w.used_percent, w.reset_at, "
                 "w.window_seconds, w.used_units, w.remaining_units, w.total_units, w.unit, "
-                "w.unlimited, w.role "
+                "w.unlimited, w.role, w.ordinal "
                 "FROM usage_windows AS w JOIN usage_samples AS s ON s.sample_key = w.sample_key"
+                f"{where} UNION ALL "
+                "SELECT w.sample_key, w.snapshot_ordinal, w.label, NULL, w.reset_at, "
+                "w.window_seconds, w.used_units, w.remaining_units, w.total_units, w.unit, "
+                "1, w.role, w.ordinal "
+                "FROM usage_unmetered_windows AS w "
+                "JOIN usage_samples AS s ON s.sample_key = w.sample_key"
                 f"{where} ORDER BY w.sample_key, w.snapshot_ordinal, w.ordinal",
-                parameters,
+                parameters * 2,
             ).fetchall()
         return _assemble_samples(sample_rows, snapshot_rows, window_rows)
 
@@ -303,6 +328,7 @@ def _insert_sample(connection: sqlite3.Connection, sample: UsageHistorySample) -
     sample_key = cursor.lastrowid
     snapshot_rows: list[tuple[Any, ...]] = []
     window_rows: list[tuple[Any, ...]] = []
+    unmetered_rows: list[tuple[Any, ...]] = []
     for snapshot_ordinal, snapshot in enumerate(sample.providers):
         credits = snapshot["credits"]
         snapshot_rows.append(
@@ -320,24 +346,23 @@ def _insert_sample(connection: sqlite3.Connection, sample: UsageHistorySample) -
             )
         )
         for ordinal, window in enumerate(snapshot["windows"]):
-            unlimited = window["unlimited"]
-            window_rows.append(
-                (
-                    sample_key,
-                    snapshot_ordinal,
-                    ordinal,
-                    window["label"],
-                    window["used_percent"],
-                    window["reset_at"],
-                    window["window_seconds"],
-                    window["used_units"],
-                    window["remaining_units"],
-                    window["total_units"],
-                    window["unit"],
-                    None if unlimited is None else int(unlimited),
-                    window.get("role"),
-                )
+            row = (
+                sample_key,
+                snapshot_ordinal,
+                ordinal,
+                window["label"],
+                window["reset_at"],
+                window["window_seconds"],
+                window["used_units"],
+                window["remaining_units"],
+                window["total_units"],
+                window["unit"],
+                window.get("role"),
             )
+            if window["used_percent"] is None:
+                unmetered_rows.append(row)
+            else:
+                window_rows.append((*row, window["used_percent"], window["unlimited"]))
     connection.executemany(
         "INSERT INTO usage_snapshots(sample_key, ordinal, connection, account, display_name, "
         "plan, credits_enabled, credits_balance, error, credits_unit) "
@@ -345,16 +370,23 @@ def _insert_sample(connection: sqlite3.Connection, sample: UsageHistorySample) -
         snapshot_rows,
     )
     connection.executemany(
-        "INSERT INTO usage_windows(sample_key, snapshot_ordinal, ordinal, label, used_percent, "
-        "reset_at, window_seconds, used_units, remaining_units, total_units, unit, unlimited, "
-        "role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO usage_windows(sample_key, snapshot_ordinal, ordinal, label, reset_at, "
+        "window_seconds, used_units, remaining_units, total_units, unit, role, used_percent, "
+        "unlimited) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         window_rows,
+    )
+    connection.executemany(
+        "INSERT INTO usage_unmetered_windows(sample_key, snapshot_ordinal, ordinal, label, "
+        "reset_at, window_seconds, used_units, remaining_units, total_units, unit, role) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        unmetered_rows,
     )
 
 
 def _delete_all(connection: sqlite3.Connection) -> int:
     row = connection.execute("SELECT COUNT(*) FROM usage_samples").fetchone()
     connection.execute("DELETE FROM usage_windows")
+    connection.execute("DELETE FROM usage_unmetered_windows")
     connection.execute("DELETE FROM usage_snapshots")
     connection.execute("DELETE FROM usage_samples")
     return int(row[0]) if row is not None else 0
@@ -395,6 +427,7 @@ def _assemble_samples(
             unit,
             unlimited,
             role,
+            _ordinal,
         ) = row
         windows.setdefault((sample_key, snapshot_ordinal), []).append(
             {
@@ -478,7 +511,7 @@ def _window_from_dict(raw: Any) -> JsonObject:
     if "role" in raw and raw["role"] not in ("primary", "secondary"):
         raise UsageHistoryError("invalid usage window role")
     used_percent = _optional_number(raw["used_percent"], "used_percent")
-    if used_percent is None:
+    if used_percent is None and raw["unlimited"] is not True:
         raise UsageHistoryError("used_percent must be a number")
     window_seconds = raw["window_seconds"]
     if window_seconds is not None and (
@@ -493,7 +526,7 @@ def _window_from_dict(raw: Any) -> JsonObject:
     reset_at = _optional_string(raw["reset_at"], "reset_at")
     return {
         "label": _required_string(raw["label"], "label"),
-        "used_percent": max(0.0, min(100.0, used_percent)),
+        "used_percent": None if used_percent is None else max(0.0, min(100.0, used_percent)),
         "reset_at": None if reset_at is None else _canonical_timestamp(reset_at),
         "window_seconds": window_seconds,
         "used_units": _optional_number(raw["used_units"], "used_units"),

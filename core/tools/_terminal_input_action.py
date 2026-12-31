@@ -136,9 +136,10 @@ async def _handle_input(
         )
 
     prepared_prompt = prompt_identity()
+    live_call = context._weak_call()
 
     async def check_input_state() -> None:
-        if permission_scope(context.permissions) != scope:
+        if permission_scope(live_call().permissions) != scope:
             raise PreparationChangedError(
                 "No input was sent. Permission Rules changed while the terminal was "
                 "prepared. Call terminal again."

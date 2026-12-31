@@ -56,6 +56,7 @@ _OUTCOME_TEXT = {
     "interrupted": "stopped early because vBot stopped",
 }
 _INCOMPLETE_HISTORY = "The counts come from the saved pass. Some Skill revisions may be missing."
+_AMBIGUOUS_START = "The start time cannot safely identify this pass for undo."
 # Each consolidation runs in a kept Session of the Librarian agent.
 _SESSION_HINT = (
     "read a pass's session in the WebUI under Settings > Memory > Skill maintenance, or ask the "
@@ -163,12 +164,22 @@ def librarian_run(instance: ServerInstance, agent_id: str) -> CommandResult:
 
 
 def librarian_undo(
-    instance: ServerInstance, agent_id: str, started_at: str, *, as_json: bool = False
+    instance: ServerInstance,
+    agent_id: str,
+    *,
+    started_at: str | None,
+    pass_id: str | None,
+    as_json: bool = False,
 ) -> CommandResult:
     """Undo one exact pass through the server's cross-owner learning transaction."""
-    payload = _rpc_call(
-        instance, "librarian.undo", {"agent_id": agent_id, "started_at": started_at}
-    )
+    if pass_id is not None:
+        selector = {"pass_id": pass_id}
+        reference = f"id {inline_text(pass_id)}"
+    else:
+        assert started_at is not None
+        selector = {"started_at": started_at}
+        reference = f"at {inline_text(started_at)}"
+    payload = _rpc_call(instance, "librarian.undo", {"agent_id": agent_id, **selector})
     if not payload.ok:
         result = payload.to_command_result()
         if as_json:
@@ -182,7 +193,7 @@ def librarian_undo(
         if as_json
         else "\n".join(
             [
-                f"Librarian pass of {inline_text(agent_id)} at {inline_text(started_at)} undone",
+                f"Librarian pass of {inline_text(agent_id)} {reference} undone",
                 *_format_status(instance, agent_id, payload.data),
             ]
         )
@@ -265,10 +276,7 @@ def _format_status(instance: ServerInstance, agent_id: str, data: Mapping[str, A
         lines.append("earlier passes, newest first:")
         lines.extend(f"- {_pass_line(record, agent=False)}" for record in earlier)
     changes = _records(data.get("changes"))
-    if not changes:
-        if not last_pass.get("history_incomplete"):
-            lines.append("the last pass changed no skill")
-    else:
+    if changes:
         lines.append(f"recorded changes of the last pass: {len(changes)} revisions, newest first")
         for revision in changes:
             owner = revision.get("skill_owner_id")
@@ -278,16 +286,24 @@ def _format_status(instance: ServerInstance, agent_id: str, data: Mapping[str, A
                 else revision
             )
             lines.extend(format_skill_revision(displayed))
-        started_at = last_pass.get("started_at")
-        if isinstance(started_at, str) and started_at:
+    if last_pass.get("history_incomplete"):
+        lines.append("Restore the missing Skill history or owner before undoing this pass.")
+    elif not changes:
+        lines.append("the last pass changed no skill")
+    elif data.get("running"):
+        lines.append("Check status again after the running pass ends.")
+    else:
+        started_at = _string_or_default(last_pass.get("started_at"), "")
+        pass_id = _string_or_default(last_pass.get("pass_id"), "")
+        if pass_id or (started_at and not last_pass.get("ambiguous_start")):
             command = format_command(
                 (
                     "vbot",
                     "librarian",
                     "undo",
                     agent_id,
-                    "--started-at",
-                    started_at,
+                    "--pass-id" if pass_id else "--started-at",
+                    pass_id or started_at,
                     *target_options(instance),
                 )
             )
@@ -322,6 +338,10 @@ def _format_pass(last_pass: Mapping[str, Any]) -> list[str]:
     ]
     if isinstance(last_pass.get("started_at"), str):
         lines.append(f"  started {last_pass['started_at']}")
+    if last_pass.get("pass_id"):
+        lines.append(f"  pass id {inline_text(last_pass['pass_id'])}")
+    elif last_pass.get("ambiguous_start"):
+        lines.append(f"  {_AMBIGUOUS_START}")
     stopped = _OUTCOME_TEXT.get(str(last_pass.get("outcome")))
     if stopped is not None:
         lines.append(f"  {stopped}")
@@ -355,6 +375,10 @@ def _pass_line(record: Mapping[str, Any], *, agent: bool) -> str:
     parts.append(_trigger_text(record))
     if isinstance(record.get("started_at"), str):
         parts.append(f"started {record['started_at']}")
+    if record.get("pass_id"):
+        parts.append(f"pass id {inline_text(record['pass_id'])}")
+    elif record.get("ambiguous_start"):
+        parts.append(_AMBIGUOUS_START)
     stopped = _OUTCOME_TEXT.get(str(record.get("outcome")))
     if stopped is not None:
         parts.append(stopped)

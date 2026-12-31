@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -19,11 +20,10 @@ from core.json_documents import (
     OPAQUE,
     JsonDocumentFormat,
     json_document,
-    json_list,
-    json_object,
     validate_format_version,
 )
 from core.utils.errors import VBotError
+from core.utils.ids import is_safe_id
 from core.utils.timestamps import format_canonical_timestamp, parse_timestamp
 
 LIBRARIAN_STATE_FILENAME = "librarian.json"
@@ -42,6 +42,7 @@ LIBRARIAN_OVERVIEW_PASSES = 20
 
 _PASS_FIELDS = frozenset(
     {
+        "pass_id",
         "started_at",
         "finished_at",
         "trigger",
@@ -64,10 +65,18 @@ _PASS_FIELDS = frozenset(
 # These slots change occupants. Keep unknown pass fields on the record
 # itself, so a later pass never inherits its predecessor's fields.
 LIBRARIAN_STATE_SHAPE = json_document(
-    {"first_seen_at", "last_pass", "earlier_passes", "running_pass", "consolidation_fingerprint"},
+    {
+        "first_seen_at",
+        "last_pass",
+        "earlier_passes",
+        "running_pass",
+        "consolidation_fingerprint",
+        "expired_start_through",
+        "untracked_starts",
+    },
     {
         "last_pass": OPAQUE,
-        "earlier_passes": json_list(json_object(_PASS_FIELDS), key="started_at"),
+        "earlier_passes": OPAQUE,
         "running_pass": OPAQUE,
     },
 )
@@ -103,7 +112,7 @@ _CONSOLIDATION_OUTCOMES = ("ran", "unchanged", "too_few", "disabled", "failed")
 _COUNT_FIELDS = ("archived", "candidates", "created", "changed", "merged")
 
 
-_TEXT_FIELDS = ("session_id", "run_id", "error")
+_TEXT_FIELDS = ("pass_id", "session_id", "run_id", "error")
 
 
 class LibrarianError(VBotError):
@@ -149,6 +158,8 @@ class LibrarianPass:
     merged: int = 0
     error: str | None = None
     counted_by_package: bool = True
+    pass_id: str | None = None
+    ambiguous_start: bool = False
     _unknown: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
@@ -191,6 +202,7 @@ class LibrarianPass:
             consolidation=data["consolidation"],
             session_id=data.get("session_id"),
             run_id=data.get("run_id"),
+            pass_id=data.get("pass_id"),
             created=int(data.get("created", 0)),
             changed=int(data.get("changed", 0)),
             merged=int(data.get("merged", 0)),
@@ -215,20 +227,47 @@ class LibrarianState:
     first_seen_at: str | None = None
     running_pass: LibrarianPass | None = None
     earlier_passes: tuple[LibrarianPass, ...] = ()
+    expired_start_through: str | None = None
+    untracked_starts: bool = False
 
     @property
     def passes(self) -> tuple[LibrarianPass, ...]:
         """The recorded passes, newest first, at most ``LIBRARIAN_PASS_HISTORY``."""
         newest = () if self.last_pass is None else (self.last_pass,)
-        return (*newest, *self.earlier_passes)[:LIBRARIAN_PASS_HISTORY]
+        records = (*newest, *self.earlier_passes)[:LIBRARIAN_PASS_HISTORY]
+        starts = Counter(item.started_at for item in records)
+        cutoff = parse_timestamp(self.expired_start_through) if self.expired_start_through else None
+        return tuple(
+            replace(item, ambiguous_start=True)
+            if (self.untracked_starts and item.pass_id is not None)
+            or starts[item.started_at] > 1
+            or (cutoff is not None and parse_timestamp(item.started_at) <= cutoff)
+            else item
+            for item in records
+        )
 
     def recorded(self, record: LibrarianPass) -> LibrarianState:
         """This state with ``record`` as the last pass, the older passes kept up to the bound."""
+        older = self.passes
+        # A timestamp can repeat after the original pass fell out of the
+        # bounded history. Keep the upper bound, never an unbounded id list.
+        expired = self.expired_start_through
+        untracked = self.untracked_starts
+        if len(older) == LIBRARIAN_PASS_HISTORY:
+            # A full history from before pass ids may already have expired
+            # earlier starts without recording the upper bound.
+            if expired is None and all(item.pass_id is None for item in older):
+                untracked = True
+            dropped = older[-1].started_at
+            if expired is None or parse_timestamp(dropped) > parse_timestamp(expired):
+                expired = dropped
         return replace(
             self,
             last_pass=record,
             running_pass=None,
-            earlier_passes=self.passes[: LIBRARIAN_PASS_HISTORY - 1],
+            earlier_passes=older[: LIBRARIAN_PASS_HISTORY - 1],
+            expired_start_through=expired,
+            untracked_starts=untracked,
         )
 
     def settled(self) -> LibrarianState:
@@ -239,6 +278,10 @@ class LibrarianState:
 
     def to_document(self) -> dict[str, Any]:
         document: dict[str, Any] = {}
+        if self.untracked_starts:
+            document["untracked_starts"] = True
+        if self.expired_start_through is not None:
+            document["expired_start_through"] = self.expired_start_through
         if self.first_seen_at is not None:
             document["first_seen_at"] = self.first_seen_at
         if self.last_pass is not None:
@@ -265,29 +308,40 @@ def _validate_state_document(data: Any) -> list[JsonDiagnostic]:
     if not validate_format_version(diagnostics, data, LIBRARIAN_STATE_FORMAT_VERSION):
         return diagnostics
     warn_unknown_keys(diagnostics, "$", data, LIBRARIAN_STATE_SHAPE.fields, "field")
-    first_seen = data.get("first_seen_at")
-    if first_seen is not None and not _is_timestamp(first_seen):
-        add_error(diagnostics, "$.first_seen_at", "must be an ISO 8601 timestamp")
+    for key in ("first_seen_at", "expired_start_through"):
+        if data.get(key) is not None and not _is_timestamp(data[key]):
+            add_error(diagnostics, f"$.{key}", "must be an ISO 8601 timestamp")
+    if "untracked_starts" in data and not isinstance(data["untracked_starts"], bool):
+        add_error(diagnostics, "$.untracked_starts", "must be a boolean")
     fingerprint = data.get("consolidation_fingerprint")
     if fingerprint is not None and not isinstance(fingerprint, str):
         add_error(diagnostics, "$.consolidation_fingerprint", "must be a string")
+    pass_ids: set[str] = set()
     for key in ("last_pass", "running_pass"):
         if data.get(key) is not None:
-            _validate_pass(diagnostics, f"$.{key}", data[key])
+            _validate_pass(diagnostics, f"$.{key}", data[key], pass_ids)
     earlier = data.get("earlier_passes", [])
     if not isinstance(earlier, list):
         add_error(diagnostics, "$.earlier_passes", "must be a list")
     else:
         for index, record in enumerate(earlier):
-            _validate_pass(diagnostics, f"$.earlier_passes[{index}]", record)
+            _validate_pass(diagnostics, f"$.earlier_passes[{index}]", record, pass_ids)
     return diagnostics
 
 
-def _validate_pass(diagnostics: list[JsonDiagnostic], path: str, record: Any) -> None:
+def _validate_pass(
+    diagnostics: list[JsonDiagnostic], path: str, record: Any, pass_ids: set[str]
+) -> None:
     if not isinstance(record, dict):
         add_error(diagnostics, path, "must be an object")
         return
     warn_unknown_keys(diagnostics, path, record, _PASS_FIELDS, "field")
+    if "pass_id" in record and not is_safe_id(record["pass_id"]):
+        add_error(diagnostics, f"{path}.pass_id", "must be a valid pass id")
+    elif "pass_id" in record:
+        if record["pass_id"] in pass_ids:
+            add_error(diagnostics, f"{path}.pass_id", "duplicate pass id")
+        pass_ids.add(record["pass_id"])
     for key in ("started_at", "finished_at"):
         if not _is_timestamp(record.get(key)):
             add_error(diagnostics, f"{path}.{key}", "must be an ISO 8601 timestamp")

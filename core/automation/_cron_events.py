@@ -227,6 +227,10 @@ def dues_in_window(
     step: Callable[[], None],
 ) -> Iterator[EventDue]:
     """Stream due candidates for a bounded preview; the consumer sorts their due times."""
+    # The due time can outlive the start of an occurrence already in progress.
+    window_start = max(window_start, _parse_utc_timestamp(job.created_at, field_name="created_at"))
+    if window_start >= window_end:
+        return
     tick = timedelta(microseconds=1)
     offset = _offset(job)
     scan_start = _scan_start(window_start, tick + offset)

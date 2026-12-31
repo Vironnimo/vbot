@@ -580,24 +580,13 @@ async def web_search_handler(
         and _clock() < cooldown.until
     )
 
-    async def run(
-        provider: _Provider, candidate: WebSearchRequest, credential: str
-    ) -> SearchResult:
-        assert settings is not None
-        payload, failure = await provider.search(credential, settings)(candidate)
-        if (
-            payload
-            and not payload.get("results")
-            and (unanswered := payload.get("unresponsive_engines"))
-        ):
-            return None, HttpRequestFailure(
-                _engines_did_not_answer(
-                    unanswered, provider.label, can_fetch=context.can_call(WEB_FETCH_TOOL_NAME)
-                ),
-                retryable=True,
-            )
-        return payload, failure
+    def unanswered_engines(payload: JsonObject | None) -> list[tuple[str, str]]:
+        if not payload or payload.get("results"):
+            return []
+        engines = payload.get("unresponsive_engines")
+        return engines if isinstance(engines, list) else []
 
+    provider = primary
     try:
         if paused:
             if alternative is None:
@@ -609,7 +598,7 @@ async def web_search_handler(
         else:
             token = FALLBACK_AVAILABLE.set(alternative is not None)
             try:
-                payload, failure = await run(primary, request, key)
+                payload, failure = await primary.search(key, settings)(request)
             finally:
                 FALLBACK_AVAILABLE.reset(token)
             if alternative is not None and failure is not None and failure.retryable:
@@ -619,20 +608,30 @@ async def web_search_handler(
                         max(deadline, cooldown.until) if cooldown.route == route else deadline
                     )
                     cooldown.route = route
-            else:
+            # Missing individual engines can justify fallback for this query,
+            # but the instance answered and remains available to other calls.
+            elif not unanswered_engines(payload):
                 alternative = None
         if alternative is not None:
             provider, request, key = alternative
-            payload, failure = await run(provider, request, key)
+            payload, failure = await provider.search(key, settings)(request)
     except _ResponseTooLargeError as error:
         return tool_failure("response_too_large", str(error), retryable=False)
     if failure is not None or payload is None:
-        failure = failure or HttpRequestFailure(f"{primary.label} returned no search results.")
+        failure = failure or HttpRequestFailure(f"{provider.label} returned no search results.")
         return tool_failure(
             "provider_request_failed",
             failure.message,
             retryable=failure.retryable,
             attempts_made=failure.attempts_made,
+        )
+    if unanswered := unanswered_engines(payload):
+        return tool_failure(
+            "provider_request_failed",
+            _engines_did_not_answer(
+                unanswered, provider.label, can_fetch=context.can_call(WEB_FETCH_TOOL_NAME)
+            ),
+            retryable=True,
         )
     raw_results = payload.get("results")
     results = raw_results if isinstance(raw_results, list) else []

@@ -16,8 +16,8 @@ export function createJobActions(
   { autosaveContext, onChanged, onConverted, onDeleted },
 ) {
   // Only the row with a pending mutation needs its controls disabled.
+  const mutating = new SvelteSet();
   const state = $state({
-    mutatingJobId: '',
     convertingJobId: '',
     deleteConfirmJob: null,
   });
@@ -40,8 +40,8 @@ export function createJobActions(
   }
 
   async function retryDelivery(job, delivery = null) {
-    if (!job?.id || state.mutatingJobId) return false;
-    state.mutatingJobId = job.id;
+    if (!job?.id || mutating.size) return false;
+    mutating.add(job.id);
     try {
       const result = await changeJob(
         job,
@@ -63,13 +63,13 @@ export function createJobActions(
       context.showToast(t('cron.delivery.retryError'), 'error', error);
       return false;
     } finally {
-      state.mutatingJobId = '';
+      mutating.delete(job.id);
     }
   }
 
   async function acknowledgeAlert(job) {
-    if (!job?.id || !job.unread_alert?.at || state.mutatingJobId) return;
-    state.mutatingJobId = job.id;
+    if (!job?.id || !job.unread_alert?.at || mutating.size) return;
+    mutating.add(job.id);
     try {
       // A newer alert may already be waiting while the list refreshes.
       const result = await markCronRead(job.id, {
@@ -86,14 +86,14 @@ export function createJobActions(
     } catch (error) {
       context.showToast(t('cron.alert.acknowledgeError'), 'error', error);
     } finally {
-      state.mutatingJobId = '';
+      mutating.delete(job.id);
     }
   }
 
   async function toggleJob(job) {
-    if (!job?.id || isTerminalJob(job)) return;
+    if (!job?.id || isTerminalJob(job) || mutating.has(job.id)) return;
 
-    state.mutatingJobId = job.id;
+    mutating.add(job.id);
 
     try {
       const active = job.status === CRON_STATUS_ACTIVE;
@@ -111,20 +111,20 @@ export function createJobActions(
     } catch (error) {
       context.showToast(t('cron.errors.toggle'), 'error', error);
     } finally {
-      state.mutatingJobId = '';
+      mutating.delete(job.id);
     }
   }
 
   function convertToReminder(job) {
-    if (!job?.can_convert_to_reminder || state.mutatingJobId) return;
+    if (!job?.can_convert_to_reminder || mutating.size) return;
     return autosaveContext.requestTransition(async () => {
       if (
-        state.mutatingJobId ||
+        mutating.size ||
         !context.jobs.find((item) => item.id === job.id)
           ?.can_convert_to_reminder
       )
         return;
-      state.mutatingJobId = job.id;
+      mutating.add(job.id);
       state.convertingJobId = job.id;
       try {
         const result = await changeJob(job, convertCronToReminder);
@@ -138,13 +138,13 @@ export function createJobActions(
         context.showToast(t('calendar.errors.convert'), 'error', error);
       } finally {
         state.convertingJobId = '';
-        state.mutatingJobId = '';
+        mutating.delete(job.id);
       }
     });
   }
 
   function deleteJob(job) {
-    if (!job?.id) {
+    if (!job?.id || mutating.has(job.id)) {
       return;
     }
     state.deleteConfirmJob = job;
@@ -157,11 +157,11 @@ export function createJobActions(
   async function confirmDeleteJob() {
     const job = state.deleteConfirmJob;
     state.deleteConfirmJob = null;
-    if (!job?.id) {
+    if (!job?.id || mutating.has(job.id)) {
       return;
     }
 
-    state.mutatingJobId = job.id;
+    mutating.add(job.id);
 
     try {
       const result = await deleteCronJob(job.id);
@@ -174,12 +174,15 @@ export function createJobActions(
     } catch (error) {
       context.showToast(t('cron.errors.delete'), 'error', error);
     } finally {
-      state.mutatingJobId = '';
+      mutating.delete(job.id);
     }
   }
 
   return {
     state,
+    isMutating(id) {
+      return id === undefined ? mutating.size > 0 : mutating.has(id);
+    },
     renameAgent(oldId, newId) {
       for (const request of requests) request.renameAgent(oldId, newId);
     },

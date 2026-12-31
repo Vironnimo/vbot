@@ -107,13 +107,17 @@ def recent_skill_activity(
     with agents.lifecycle_guard(), authoring.exclusive():
         roster = skill_owner_roster(agents, include_builtins=False)
         incarnations = {agent.id: agent.incarnation for agent in roster.agents}
-        running: dict[str, str] = {}
+        running: dict[str, tuple[str, str]] = {}
         for owner in incarnations:
-            records, running_since = librarian.recorded_passes(owner)
-            if running_since:
-                running[owner] = running_since
+            records, active_pass = librarian.recorded_passes(owner)
+            if active_pass:
+                running[owner] = active_pass
             for record in records:
-                key = f"pass:{owner}:{record.started_at}"
+                if not record.pass_id and record.ambiguous_start:
+                    # Keep these revisions individually available. No safe
+                    # pass identity exists to group or undo them together.
+                    continue
+                key = f"pass:{owner}:{record.pass_id or record.started_at}"
                 passes[key] = (owner, record)
                 if record.run_id:
                     by_run[record.run_id] = key
@@ -173,6 +177,7 @@ def recent_skill_activity(
         pass_states[key] = {
             "agent_id": owner,
             "started_at": record.started_at,
+            **({"pass_id": record.pass_id} if record.pass_id else {}),
             "undone": complete and not remaining,
             "can_undo": complete and owner not in running and _can_undo(remaining),
         }
@@ -193,7 +198,7 @@ def recent_skill_activity(
         active = latest.run_id is not None and run_active(latest.run_id)
         if key in passes:
             owner, record = passes[key]
-            active = running.get(owner) == record.started_at
+            active = running.get(owner) == (record.started_at, record.pass_id)
             group.update(pass_states[key], kind="librarian", run_id=record.run_id)
         elif key.startswith("reflection:"):
             remaining = [item for item in changes if not item.undone]
@@ -211,7 +216,7 @@ def recent_skill_activity(
         elif (
             latest.actor == "librarian"
             and changes[0].owner in running
-            and latest.at >= running[changes[0].owner]
+            and latest.at >= running[changes[0].owner][0]
         ):
             # Aging can publish an archive just before the progress record lands.
             active = True

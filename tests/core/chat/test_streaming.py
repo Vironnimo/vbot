@@ -682,6 +682,18 @@ def test_output_timing_follows_the_finalized_answer_boundary(
     assert timing.get("first_answer_ms") == (answer[0] if answer else None)
 
 
+def test_stream_usage_reconciles_partial_subsets_against_the_current_total() -> None:
+    accumulator = StreamingAccumulator()
+    accumulator.add_delta({"type": "usage", "output_tokens": 4})
+    accumulator.add_delta({"type": "usage", "reasoning_tokens": 5})
+    assert accumulator.usage == {"output_tokens": 4}
+    accumulator.add_delta({"type": "usage", "output_tokens": 7})
+    assert accumulator.finalize_assistant_fields().usage == {
+        "output_tokens": 7,
+        "reasoning_tokens": 5,
+    }
+
+
 @pytest.mark.parametrize(
     "usage",
     [

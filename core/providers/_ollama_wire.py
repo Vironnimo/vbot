@@ -10,6 +10,7 @@ from core.providers._ollama_constants import (
     _OLLAMA_OPENAI_PATH,
     _OLLAMA_TOOL_DONE_REASONS,
 )
+from core.providers._tool_calls import claim_tool_call_id
 from core.providers.adapter import (
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
     TERMINAL_OUTCOME_STOP,
@@ -22,7 +23,7 @@ from core.providers.adapter import (
     tool_result_text,
 )
 from core.providers.errors import ProviderError
-from core.usage import bounded_usage_count, request_token_count
+from core.usage import bounded_usage_count, discard_inconsistent_token_subsets, request_token_count
 
 if TYPE_CHECKING:
     from core.attachments.images import ImageConverter
@@ -91,10 +92,30 @@ def _to_ollama_messages(
 ) -> list[dict[str, Any]]:
     """Convert canonical messages; readable reasoning replays under ``history_field``."""
 
-    return [
-        _to_ollama_message(message, history_field=history_field)
-        for message in project_tool_result_content_fallbacks(messages)
-    ]
+    result = []
+    for message in project_tool_result_content_fallbacks(messages):
+        content = message.get("content")
+        if message.get("role") == "user" and isinstance(content, list):
+            # Native Ollama keeps one flat text and one image list per message.
+            # Partition at each return to text to retain the image positions.
+            start = 0
+            after_image = False
+            for index, block in enumerate(content):
+                if isinstance(block, dict) and block.get("type") == "media":
+                    after_image = True
+                elif after_image:
+                    result.append(
+                        _to_ollama_message(
+                            {**message, "content": content[start:index]},
+                            history_field=history_field,
+                        )
+                    )
+                    start = index
+                    after_image = False
+            if start:
+                message = {**message, "content": content[start:]}
+        result.append(_to_ollama_message(message, history_field=history_field))
+    return result
 
 
 def _to_ollama_message(message: dict[str, Any], *, history_field: str | None) -> dict[str, Any]:
@@ -243,15 +264,9 @@ def _ollama_tool_calls(
         raw_call = raw_call_value if isinstance(raw_call_value, Mapping) else {}
         function_value = raw_call.get("function")
         function = function_value if isinstance(function_value, Mapping) else {}
-        tool_call_id = raw_call.get("id")
-        if not isinstance(tool_call_id, str) or not tool_call_id or tool_call_id in used_ids:
-            base = f"tool_call_{len(used_ids)}"
-            tool_call_id = base
-            suffix = 0
-            while tool_call_id in used_ids:
-                suffix += 1
-                tool_call_id = f"{base}_{suffix}"
-        used_ids.add(tool_call_id)
+        tool_call_id = claim_tool_call_id(
+            used_ids, raw_call.get("id"), f"tool_call_{len(used_ids)}"
+        )
         yield tool_call_id, function
 
 
@@ -272,6 +287,7 @@ def _extract_ollama_usage(response: Mapping[str, Any]) -> dict[str, Any] | None:
         if output_tokens > 0 and eval_duration:
             usage["reported_output_tokens_per_second"] = output_tokens * 1e9 / eval_duration
             usage["reported_output_duration_ms"] = eval_duration / 1e6
+    discard_inconsistent_token_subsets(usage)
     return usage or None
 
 

@@ -305,6 +305,9 @@ async def test_a_pass_archives_inactive_skills_and_reports_them(
         for name, writer in (("reviewed-recently", _REFLECTION), ("edited-recently", _AGENT)):
             changed = _document(name, body="# Changed\n")
             harness.authoring.edit(root, name, changed, writer=writer)
+    # The next edit after a clock correction has an older timestamp. The
+    # recent attended edit still proves that the package was active.
+    harness.authoring.edit(root, "edited-recently", _document("edited-recently"), writer=_AGENT)
     harness.usage = {
         # Another Agent's use of the same name does not keep this Agent's Skill...
         ("other", "old-review"): SkillUse(last_activated=recent, count=1),
@@ -1053,6 +1056,45 @@ async def test_overview_limits_by_instant_and_keeps_the_pass_reference(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("expire_first", [False, True])
+async def test_undo_never_retargets_a_repeated_start_time(
+    harness: _Harness, expire_first: bool
+) -> None:
+    root = harness.home("main")
+    harness.settings["consolidate"] = False
+    harness.authoring.create(root, "first", _document("first"), writer=_AGENT)
+    first = (await harness.run_pass())["last_pass"]
+    if expire_first:
+        harness.authoring.create(root, "pinned", _document("pinned"), writer=_HUMAN)
+        harness.authoring.set_pinned(root, "pinned", True, writer=_HUMAN)
+        start = harness.now
+        for _ in range(LIBRARIAN_PASS_HISTORY - 1):
+            harness.now += timedelta(seconds=1)
+            await harness.run_pass()
+        harness.now = start
+    harness.authoring.create(root, "second", _document("second"), writer=_AGENT)
+    second = (await harness.run_pass())["last_pass"]
+    assert first["started_at"] == second["started_at"]
+    assert first["pass_id"] != second["pass_id"]
+
+    reopened = _Harness(harness.storage.data_dir)
+    overview = await reopened.service.overview(all_retained=True)
+    assert second["pass_id"] in {item["pass_id"] for item in overview["passes"]}
+    with pytest.raises(LibrarianUnavailableError):
+        await reopened.service.undo("main", first["started_at"])
+    if expire_first:
+        with pytest.raises(LibrarianUnavailableError):
+            await reopened.service.undo("main", pass_id=first["pass_id"])
+        assert not (root / "first").exists()
+    else:
+        await reopened.service.undo("main", pass_id=first["pass_id"])
+        assert (root / "first").exists()
+    assert not (root / "second").exists()
+    await reopened.service.undo("main", pass_id=second["pass_id"])
+    assert (root / "second").exists()
+
+
+@pytest.mark.asyncio
 async def test_a_pass_that_stops_early_is_recorded_and_every_pass_session_stays(
     harness: _Harness,
 ) -> None:
@@ -1092,6 +1134,11 @@ async def test_a_pass_that_stops_early_is_recorded_and_every_pass_session_stays(
         status["last_pass"]["started_at"],
         *(record["started_at"] for record in old_passes[:-1]),
     ]
+    # This older, full history may already have expired a pass with the
+    # same start. A timestamp cannot target a newly admitted pass here.
+    assert status["last_pass"]["ambiguous_start"] is True
+    with pytest.raises(LibrarianUnavailableError):
+        await harness.service.undo("main", status["last_pass"]["started_at"])
     # Future fields move with their pass across slots and stay off the wire.
     state = harness.state()
     assert "future" not in state["last_pass"]

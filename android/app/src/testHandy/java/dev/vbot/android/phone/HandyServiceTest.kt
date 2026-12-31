@@ -2,6 +2,7 @@ package dev.vbot.android.phone
 
 import android.text.InputType
 import android.view.accessibility.AccessibilityEvent
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -46,6 +47,32 @@ class HandyServiceTest {
         val filled = HandyText("Query", " Find ", null, showingHint = false, input = true)
         assertEquals("Query", filled.label)
         assertEquals(" Find ", filled.value)
+    }
+
+    @Test
+    fun inspectionReportsAvailableDirectionsAndOnlyTheFieldsItClips() {
+        fun JSONObject.strings(key: String) = getJSONArray(key).run { List(length()) { getString(it) } }
+
+        val prefix = "a".repeat(511)
+        val field = HandyElement(
+            role = "EditText", label = prefix + "b", value = prefix + "😀", checked = null,
+            tap = true, up = 1, down = null, bounds = "0 0 1 1", viewId = null,
+        )
+        val row = field.row("ref")
+        assertEquals(listOf("up"), row.strings("scroll_directions"))
+        assertEquals(listOf("value"), row.strings("truncated_fields"))
+        assertEquals(prefix, row.getString("value"))
+        assertEquals(prefix + "b", row.getString("text"))
+
+        val other = field.copy(up = null, down = 2, label = field.value!!, value = field.label).row("ref")
+        assertEquals(listOf("down"), other.strings("scroll_directions"))
+        assertEquals(listOf("text"), other.strings("truncated_fields"))
+        val both = field.copy(down = 2, value = field.label).row("ref")
+        assertEquals(listOf("up", "down"), both.strings("scroll_directions"))
+        assertFalse(both.has("truncated_fields"))
+        val fixed = field.copy(up = null).row("ref")
+        assertFalse(fixed.has("scroll_directions"))
+        assertEquals(listOf("tap", "input"), fixed.strings("actions"))
     }
 
     @Test

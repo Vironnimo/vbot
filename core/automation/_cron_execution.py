@@ -473,6 +473,11 @@ class CronExecution(CronProgress):
                     run_id = getattr(run, "id", None)
                     latest.last_run_id = run_id if isinstance(run_id, str) else None
                     self._spend_run(latest, firing_once_at)
+                    if latest.remaining_runs == 0:
+                        # The previous outcome can predate completion IDs. Do not
+                        # publish it as the outcome of the newly admitted final Run.
+                        latest.last_outcome = latest.last_error = None
+                        latest.last_run_silent = False
                     self._owner._jobs[latest.id] = latest
                     await self._persist_after_fire(latest.id)
 

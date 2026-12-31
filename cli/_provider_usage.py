@@ -285,14 +285,19 @@ def _units(value: float) -> str:
 
 
 def _format_usage_credits(credits: object) -> str | None:
-    if not isinstance(credits, dict) or credits.get("enabled") is not True:
+    if not isinstance(credits, dict):
         return None
     balance = _usage_number(credits.get("balance"))
+    enabled = credits.get("enabled") is True
     if balance is None:
-        return "  credits: available"
+        return "  credits: available" if enabled else None
     unit = _string_or_default(credits.get("unit"), "credits")
-    amount = f"{balance:.2f}" if unit == "USD" else f"{balance:g}"
-    return f"  credits: {amount} {unit}"
+    if unit == "USD":
+        amount = "<0.01" if 0 < balance < 0.005 else f"{balance:.2f}"
+    else:
+        amount = f"{balance:g}"
+    state = " (disabled)" if balance > 0 and not enabled else ""
+    return f"  credits: {amount} {unit}{state}"
 
 
 def _usage_number(value: object) -> float | None:

@@ -28,8 +28,6 @@ from core.channels._email_messages import (
     build_mail,
     conversation_text,
     parse_mail,
-    reply_subject,
-    subject_from_text,
 )
 from core.channels._email_state import (
     EmailMailState,
@@ -37,6 +35,7 @@ from core.channels._email_state import (
     MailThread,
     is_local_message_id,
 )
+from core.channels._email_subject import reply_subject
 from core.channels._email_transport import (
     IdleRejectedError,
     ImapMailbox,
@@ -604,9 +603,7 @@ class EmailChannelAdapter(ChannelAdapter):
             if thread_id
             else None
         )
-        subject = (
-            reply_subject(thread.subject) if thread is not None else subject_from_text(message)
-        )
+        subject = reply_subject(thread.subject) if thread is not None else None
         references = thread.references if thread is not None else ()
         parent_id = thread_id or None
         if thread is not None:
@@ -636,7 +633,7 @@ class EmailChannelAdapter(ChannelAdapter):
                     self._mail_state.record_message,
                     self._config.id,
                     self._sending_id,
-                    MailThread(subject=subject, references=references),
+                    MailThread(subject=str(mail["Subject"]), references=references),
                     outbound=True,
                 )
             except Exception:

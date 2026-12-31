@@ -118,9 +118,18 @@ def _decode_duckduckgo_url(raw_href: Any) -> str:
     href = _normalize_text(raw_href)
     if not href:
         return ""
-    prefixed = f"https:{href}" if href.startswith("//") else href
     try:
-        pairs = parse_qsl(urlsplit(prefixed).query, keep_blank_values=True)
+        link = urlsplit(href)
+        if link.path not in {"/l", "/l/"} or link.scheme not in {"", "http", "https"}:
+            return href
+        if (link.netloc or link.scheme) and link.hostname not in {
+            "duckduckgo.com",
+            "html.duckduckgo.com",
+            "www.duckduckgo.com",
+            "lite.duckduckgo.com",
+        }:
+            return href
+        pairs = parse_qsl(link.query, keep_blank_values=True)
     except ValueError:
         return href
     for name, value in pairs:

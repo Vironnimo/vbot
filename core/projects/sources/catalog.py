@@ -329,7 +329,12 @@ def _skill_folder_identity(
         return target, target == name
     path = root / relative
     resolved = path.resolve(strict=strict)
-    return resolved, resolved == path.absolute()
+    # A link to the repository itself is common to all of its Sources.
+    # Only a link below that root makes a repository folder an alias.
+    direct = resolved == path.absolute()
+    if not direct and path.is_relative_to(root):
+        direct = resolved == root.resolve(strict=strict) / path.relative_to(root)
+    return resolved, direct
 
 
 def normalize_sources(value: Any) -> list[SourceSelection]:

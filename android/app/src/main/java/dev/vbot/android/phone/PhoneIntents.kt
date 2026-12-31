@@ -176,8 +176,9 @@ internal class PhoneIntents(private val app: VBotApplication) {
         if (!manager.areNotificationsEnabled() || channel == null || channel.importance == NotificationManager.IMPORTANCE_NONE) {
             notOpened("Open vBot or allow Phone requests notifications on the phone.")
         }
+        // Keep delivery verifiable while App Lock delays the review after a tap.
         val alert = Alerts.builder(app, CHANNEL, request.title, "Available for up to 5 minutes.", key)
-            .setTimeoutAfter(duration).setAutoCancel(true).build()
+            .setTimeoutAfter(duration).setAutoCancel(false).build()
         request.checkAccess()
         manager.notify(key, ALERT_ID, alert)
     }
@@ -186,6 +187,7 @@ internal class PhoneIntents(private val app: VBotApplication) {
     fun open(owner: MainActivity, action: String?) {
         if (action == null || !action.startsWith(ACTION_PREFIX)) return
         val request = prompts.review(action) ?: return owner.feedback("This phone request is no longer available.")
+        manager.cancel(action, ALERT_ID)
         val label = if (request.operation == "show") "Open map" else "Send to Clock"
         val dialog = AlertDialog.Builder(owner)
             .setTitle(request.title)
@@ -198,6 +200,7 @@ internal class PhoneIntents(private val app: VBotApplication) {
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         review = action to dialog
         dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
     }
 
     private fun confirm(owner: MainActivity, action: String) {

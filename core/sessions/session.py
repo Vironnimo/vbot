@@ -53,6 +53,7 @@ class _SessionBuffers:
     activated_skill_contents: dict[str, str] = field(default_factory=dict)
     activated_skill_packages: dict[str, SkillPackageRef | None] = field(default_factory=dict)
     activated_skill_cache_loaded: bool = False
+    registered_skills: set[str] = field(default_factory=set)
     lock: threading.RLock = field(default_factory=threading.RLock)
     activation_write_lock: threading.RLock = field(default_factory=threading.RLock)
 
@@ -220,6 +221,7 @@ class ChatSession:
             self._buffers.activated_skill_contents = {}
             self._buffers.activated_skill_packages = {}
             self._buffers.activated_skill_cache_loaded = False
+            self._buffers.registered_skills.clear()
         return result
 
     async def apply_edit_async(
@@ -249,6 +251,7 @@ class ChatSession:
                 self._buffers.activated_skill_contents = current_skill_activation_contents(messages)
                 self._buffers.activated_skill_packages = skill_activation_packages(messages)
                 self._buffers.activated_skill_cache_loaded = True
+                self._buffers.registered_skills.clear()
 
     async def append_async(self, message: ChatMessage) -> None:
         await self._store.write_async(self.append, message, patience_s=TRANSCRIPT_WRITE_PATIENCE_S)
@@ -429,8 +432,14 @@ class ChatSession:
             messages = self._store.current_skill_activation_messages(
                 self.address, self.generation_id
             )
-            self._buffers.activated_skill_contents = skill_activation_contents(messages)
-            self._buffers.activated_skill_packages = skill_activation_packages(messages)
+            contents = skill_activation_contents(messages)
+            packages = skill_activation_packages(messages)
+            # A Tool can register a Skill before its Result reaches history.
+            for name in self._buffers.registered_skills:
+                contents[name] = self._buffers.activated_skill_contents[name]
+                packages[name] = self._buffers.activated_skill_packages[name]
+            self._buffers.activated_skill_contents = contents
+            self._buffers.activated_skill_packages = packages
             self._buffers.activated_skill_cache_loaded = True
 
     def activated_skill_packages(self) -> dict[str, SkillPackageRef | None]:
@@ -456,6 +465,7 @@ class ChatSession:
                 return False
             self._buffers.activated_skill_contents[name] = content
             self._buffers.activated_skill_packages[name] = package
+            self._buffers.registered_skills.add(name)
             return True
 
     def activate_skill_context(
@@ -484,10 +494,15 @@ class ChatSession:
                 packages = self._buffers.activated_skill_packages
                 previous = contents.get(name), packages.get(name)
             self.append(note)
-            # Keep intervening registrations and a checkpoint's new dictionaries.
             with self._buffers.lock:
-                if (contents.get(name), packages.get(name)) == previous:
+                if contents is not self._buffers.activated_skill_contents:
+                    # A refresh, checkpoint or edit can land on either side of
+                    # the commit. Only the current view proves the Note survived.
+                    self._buffers.activated_skill_cache_loaded = False
+                elif (contents.get(name), packages.get(name)) == previous:
+                    # Preserve a newer explicit registration in the same cache.
                     contents[name], packages[name] = content, package
+                    self._buffers.registered_skills.discard(name)
         return True
 
     def activated_skill_contents(self, messages: list[ChatMessage] | None = None) -> dict[str, str]:
@@ -500,6 +515,7 @@ class ChatSession:
             self._buffers.activated_skill_contents = dict(current)
             self._buffers.activated_skill_packages = skill_activation_packages(messages)
             self._buffers.activated_skill_cache_loaded = True
+            self._buffers.registered_skills.clear()
         return dict(current)
 
     def load(self) -> list[ChatMessage]:

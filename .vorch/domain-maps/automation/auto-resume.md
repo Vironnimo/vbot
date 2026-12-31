@@ -4,7 +4,7 @@ Automatic continuation of working Sessions interrupted by a server restart, upda
 
 ## Eligibility and safety guards
 
-Runtime calls `AutoResumeCoordinator.prepare(enabled=...)` once during normal operational startup (skipped in safe startup modes and when `operational_producers="disabled"`), after Channel initialization and `recover_interrupted_runs()` settle and before `GoalService.pause_after_restart()` and `CommandManager.start(recover=...)`. `claim_auto_resume_candidates` marks every unchecked Run stopped by `shutdown`, `update` or `process_restart` (`auto_resume_checked = 1`) in one transaction so a later restart cannot revive an earlier stop, and drains `session_open_terminals`.
+Runtime calls `AutoResumeCoordinator.prepare(enabled=...)` once during normal operational startup (skipped in safe startup modes and when `operational_producers="disabled"`), after Channel initialization and `recover_interrupted_runs()` settle and before `GoalService.pause_after_restart()` and `CommandManager.start(recover=...)`. `claim_auto_resume_candidates` marks every unchecked Run stopped by `shutdown`, `update` or `process_restart` (`auto_resume_checked = 1`) in one transaction so a later restart cannot revive an earlier stop. It reads `session_open_terminals` without consuming them. Each `terminal:<id>` receipt removes the corresponding checkpoint for that Session in the same transaction as the Auto-Resume input or fallback Note. Failed writes leave it available for the next restart.
 
 When enabled, a host-stopped Run qualifies when all hold:
 - Live Session, non-inherited, latest own Run of the Session, no newer conversation entry after it, and no queued durable Accessor input waiting in that Session.
@@ -12,10 +12,12 @@ When enabled, a host-stopped Run qualifies when all hold:
 - A `user` Run has its own non-superseded User entry after recovery. Manual Compaction has none, even when the Session has earlier User messages.
 - No outstanding approval. On clean shutdown or update, `Run.request_cancel` checks every live request before cancelling its waiters. If any still needs an answer, `finish_run` sets `auto_resume_checked = 1` even if cleanup cleared the stored wait. Crash recovery uses `approval_wait_json` (`sessions/runs.md`).
 - Did not already persist a complete non-interrupted Assistant answer without Tool Calls.
-- Stopped within `AUTO_RESUME_MAX_AGE_SECONDS` (30 minutes), measured from `completed_at` for `shutdown`/`update` and from `runs.pre_recovery_activity_at` (stored with interruption using the last activity before recovery, so another restart before selection keeps the same age) for `process_restart`.
+- Stopped in the last `AUTO_RESUME_MAX_AGE_SECONDS` (30 minutes), excluding timestamps in the future. Use `completed_at` for `shutdown`/`update` and `runs.pre_recovery_activity_at` for `process_restart` (the last activity before recovery, so another restart before selection keeps the same age).
 - Crash-loop guard: if the interrupted Run was itself started by Auto-Resume (`auto_resume_of IS NOT NULL`), it must have completed at least one Model step (`iteration_count > 0` or a non-interrupted non-programmatic Assistant entry).
 
 ## Startup coordination
+
+Retry the atomic candidate claim once if the Session database is temporarily unavailable. A failed scan stops startup before any Session Goal can be paused on the assumption that no work qualifies. A child with no recorded Parent generation follows the same address-based matching as Sub-Agent forwarding, including when deciding whether an idle goal should wait for its reply.
 
 - **Large image histories.** Chat paces the first large Responses uploads after admission (`chat/run-execution.md` -> Streaming recovery). An admitted Sub-Agent waiting for upload capacity is still working. The wait alone counts as no progress for the crash-loop guard.
 - **Background shell commands:** `prepare()` holds idle completion wakes on `TriggerService` (`hold_completion_wakes`) for every resuming Session so `CommandManager` recovery notices wait and join the resumed Run at its first Model-request boundary instead of starting a duplicate Run. Each Session's hold releases immediately after admission (or on skip/failure/shutdown).

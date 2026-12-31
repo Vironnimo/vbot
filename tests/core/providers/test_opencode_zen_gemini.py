@@ -740,6 +740,11 @@ async def test_broken_gemini_tool_stream_replays_only_dispatched_calls(with_ids:
             id="oversized-prompt-with-reported-cache-share",
         ),
         pytest.param(
+            {"promptTokenCount": 10, "cachedContentTokenCount": 11},
+            {"input_tokens": 10},
+            id="cache-exceeds-prompt",
+        ),
+        pytest.param(
             {"candidatesTokenCount": 2**62, "cachedContentTokenCount": 27},
             {"cache_read_tokens": 27},
             id="crossed-oversized-output-keeps-cache",
@@ -946,12 +951,16 @@ async def test_gemini_stream_encoded_tool_arguments_match_completed_response(
 async def test_gemini_stream_idless_calls_survive_chat_accumulation(
     response_id: str | None, batched: bool
 ) -> None:
+    native_id = response_id or "response"
     parts = [
         {"text": "Checking "},
         {"text": "now."},
         {"functionCall": {"name": "read", "args": {"path": "a"}}},
-        {"functionCall": {"name": "search", "args": {"q": "b"}}},
+        {"functionCall": {"id": f"gemini_{native_id}_2", "name": "search", "args": {"q": "b"}}},
         {"functionCall": {"id": "real_call", "name": "read", "args": {"path": "c"}}},
+        {"functionCall": {"id": f"gemini_{native_id}_6", "name": "search", "args": {"q": "d"}}},
+        {"functionCall": {"name": "read", "args": {"path": "e"}}},
+        {"functionCall": {"id": "real_call", "name": "read", "args": {"path": "f"}}},
     ]
     chunks: list[dict[str, Any]] = [
         {"responseId": response_id, "candidates": [{"content": {"parts": group}}]}
@@ -972,20 +981,42 @@ async def test_gemini_stream_idless_calls_survive_chat_accumulation(
 
     calls = fields.tool_calls
     assert calls is not None
-    native_id = response_id or "response"
-    assert [call["id"] for call in calls] == [
-        f"gemini_{native_id}_2",
-        f"gemini_{native_id}_3",
-        "real_call",
-    ]
+    assert len({call["id"] for call in calls}) == 6
+    assert calls[0]["id"] == f"gemini_{native_id}_2"
+    assert calls[2]["id"] == "real_call"
+    completed = zen_adapter().normalize_response(
+        {
+            "responseId": response_id,
+            "candidates": [{"content": {"parts": parts}, "finishReason": "STOP"}],
+        },
+        model_id=GEMINI_MODEL,
+    )
+    assert calls == completed["tool_calls"]
     assert [(call["name"], call["arguments"]) for call in calls] == [
         ("read", {"path": "a"}),
         ("search", {"q": "b"}),
         ("read", {"path": "c"}),
+        ("search", {"q": "d"}),
+        ("read", {"path": "e"}),
+        ("read", {"path": "f"}),
     ]
     assert fields.finish_reason == "tool_calls"
     assert fields.usage == {"input_tokens": 100000, "output_tokens": 10, "cache_read_tokens": 95000}
     assert fields.reasoning_meta == {"gemini_parts": [{"text": "Checking now."}, *parts[2:]]}
+    messages = [
+        {"role": "assistant", **fields.to_response_dict()},
+        *[{"role": "tool", "tool_call_id": call["id"], "content": "found"} for call in calls],
+    ]
+    with respx.mock:
+        route = respx.post(GEMINI_URL).respond(200, json=_DONE)
+        await zen_adapter().send(messages, model_id=GEMINI_MODEL)
+    replay, *results = json.loads(route.calls.last.request.content)["contents"]
+    assert replay["parts"] == fields.reasoning_meta["gemini_parts"]
+    ids = [result["parts"][0]["functionResponse"]["id"] for result in results]
+    assert len(set(ids)) == len(calls)
+    assert ids[1] == f"gemini_{native_id}_2"
+    assert ids[2] == "real_call"
+    assert ids[3] == f"gemini_{native_id}_6"
 
 
 @pytest.mark.parametrize(

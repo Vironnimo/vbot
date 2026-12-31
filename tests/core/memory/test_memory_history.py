@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -241,19 +242,32 @@ def test_edits_outside_the_service_are_recorded_when_next_noticed(
     assert service.history(workspace, "coder") == revisions
 
 
+@pytest.mark.parametrize("in_place", [False, True])
 def test_history_reads_a_replacement_file_with_preserved_metadata(
-    service: MemoryService, workspace: Path, agents_root: Path
+    service: MemoryService, workspace: Path, agents_root: Path, in_place: bool
 ) -> None:
     service.add_entry(workspace, "agent", "One fact.", writer=_TOOL)
     log = agents_root / "coder" / "memory-history.jsonl"
     assert service.recorded_revisions("coder")[0].actor == "tool"
     status = log.stat()
-    restored = log.with_suffix(".restore")
-    restored.write_bytes(log.read_bytes().replace(b'"actor":"tool"', b'"actor":"user"'))
+    restored = log if in_place else log.with_suffix(".restore")
+    # Restore both files from a different, valid one-revision history.
+    other = agents_root / "other"
+    other.mkdir()
+    service.add_entry(
+        other, "agent", "New fact.", writer=replace(_TOOL, agent_id="other", run_id="r-2")
+    )
+    data = (other / log.name).read_bytes()
+    assert len(data) == status.st_size
+    restored.write_bytes(data)
     os.utime(restored, ns=(status.st_atime_ns, status.st_mtime_ns))
-    os.replace(restored, log)
-
-    assert service.recorded_revisions("coder")[0].actor == "user"
+    if not in_place:
+        os.replace(restored, log)
+    (workspace / "MEMORY.md").write_bytes((other / "MEMORY.md").read_bytes())
+    revision = service.recorded_revisions("coder")[0]
+    assert (revision.changes[0].text, revision.run_id) == ("New fact.", "r-2")
+    assert len(service.history(workspace, "coder")) == 1
+    assert log.read_bytes() == data
 
 
 @pytest.mark.parametrize(
@@ -460,7 +474,6 @@ def test_revert_takes_back_the_named_revisions(
     service: MemoryService,
     workspace: Path,
     setup: list[tuple[str, ...]],
-    monkeypatch: pytest.MonkeyPatch,
     revert: list[int],
     expected: list[str],
 ) -> None:
@@ -487,13 +500,11 @@ def test_revert_takes_back_the_named_revisions(
     # Reload the persisted log, as after a restart: a cached state must not hide
     # a replay failure or cause a spurious external revision on the next read.
     recorded = service.recorded_revisions("coder")
-    monkeypatch.setattr(MemoryHistory, "_logs", {})
     before = [entry.content for entry in service.list_entries(workspace, "agent")]
     assert service.entries_at(workspace, "coder", None)["agent"] == before
     assert service.history(workspace, "coder") == recorded
     reverted = service.revert(workspace, revert, writer=_RPC)
 
-    monkeypatch.setattr(MemoryHistory, "_logs", {})
     assert service.entries_at(workspace, "coder", None)["agent"] == expected
     assert [entry.content for entry in service.list_entries(workspace, "agent")] == expected
     if expected == before:

@@ -7,7 +7,6 @@ from collections import Counter
 from typing import Any, NamedTuple
 
 from core.statistics._extensions import EXTENSION_ACTOR_PREFIX
-from core.statistics._projection import hour_sql
 from core.statistics._rollups import _NUSD, ORIGINS
 from core.statistics._sections.common import (
     RUN_STATUSES,
@@ -18,6 +17,7 @@ from core.statistics._sections.common import (
     failed_calls_sql,
     grouped_totals,
     percentile,
+    series_totals,
     usage_totals,
     usd,
 )
@@ -45,9 +45,9 @@ _KNOWN_COST = (
 
 
 class RunGroup(NamedTuple):
-    """In-window Runs that share a start hour, origin, status and Session."""
+    """In-window Runs that share a start bucket, origin, status and Session."""
 
-    hour: int
+    bucket: int
     origin: str
     status: str
     session_key: int
@@ -63,11 +63,11 @@ def _run_groups(context: ReportContext, window: ReportWindow | None = None) -> l
         RunGroup(*row)
         for row in context.query(
             f"""
-            SELECT {hour_sql("r.start_instant")} AS hour, r.origin, r.status,
+            SELECT {context.buckets.instant_sql("r.start_instant")} AS bucket, r.origin, r.status,
                 r.session_key, COUNT(*), SUM(COALESCE(r.iterations, 0) >= {RUNAWAY_ITERATIONS}),
                 COUNT({_KNOWN_COST}), COALESCE(SUM({_KNOWN_COST}), 0)
             FROM agg_runs r WHERE {context.instant_condition("r.start_instant", window)}
-            GROUP BY hour, r.origin, r.status, r.session_key
+            GROUP BY bucket, r.origin, r.status, r.session_key
             """
         )
     ]
@@ -200,13 +200,13 @@ def _active_sessions(context: ReportContext) -> int:
 
 def _series(context: ReportContext, runs: list[RunGroup]) -> list[JsonObject]:
     buckets = context.buckets
-    hourly = grouped_totals(context, "a.hour")
-    active = {*hourly, *(group.hour for group in runs)}
+    usage = series_totals(context)
+    active = {*usage, *(group.bucket for group in runs)}
     points = {key: (Totals(), Counter[str]()) for key in buckets.keys(active)}
-    for hour, totals in hourly.items():
-        points[buckets.key(hour)][0].merge(totals)
+    for bucket, totals in usage.items():
+        points[buckets.key(bucket)][0].merge(totals)
     for group in runs:
-        counts = points[buckets.key(group.hour)][1]
+        counts = points[buckets.key(group.bucket)][1]
         counts["runs"] += group.runs
         if group.status == "failed":
             counts["failed_runs"] += group.runs
@@ -341,7 +341,16 @@ def _insights(
         )
         share = top_cost / run_cost
         if share >= TOP_RUNS_SHARE:
-            emit("top_runs_share", {"share": share, "runs": top}, severity="info")
+            emit(
+                "top_runs_share",
+                {
+                    "share": share,
+                    "runs": top,
+                    "priced_runs": priced_runs,
+                    "total_runs": sum(group.runs for group in runs),
+                },
+                severity="info",
+            )
     burst = context.query(
         f"""
         SELECT a.hour, SUM({failed_calls_sql()}) AS failed FROM {context.aggregate("agg_usage")} a
@@ -352,17 +361,27 @@ def _insights(
     )
     if burst:
         hour, failed = burst[0]
-        model = context.query(
+        model, model_failed, leaders = context.query(
             f"""
-            SELECT a.model_key, SUM({failed_calls_sql()}) AS failed
-            FROM {context.aggregate("agg_usage")} a
-            WHERE a.hour = ? GROUP BY a.model_key ORDER BY failed DESC, a.model_key LIMIT 1
+            WITH per_model AS (
+                SELECT a.model_key, SUM({failed_calls_sql()}) AS failures
+                FROM {context.aggregate("agg_usage")} a
+                WHERE a.hour = ? GROUP BY a.model_key
+            )
+            SELECT CASE WHEN COUNT(*) = 1 THEN MIN(model_key) END, failures, COUNT(*)
+            FROM per_model GROUP BY failures ORDER BY failures DESC LIMIT 1
             """,
             (hour,),
-        )[0][0]
+        )[0]
         emit(
             "failed_attempt_burst",
-            {"hour_start": hour_timestamp(hour), "failed": failed, "model": model},
+            {
+                "hour_start": hour_timestamp(hour),
+                "failed": failed,
+                "model": model,
+                "model_failed": model_failed,
+                "top_models": leaders,
+            },
         )
     runaway = sum(group.runaway for group in runs)
     if runaway:

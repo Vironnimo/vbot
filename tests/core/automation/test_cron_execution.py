@@ -284,7 +284,7 @@ async def test_trigger_waits_for_run_and_records_execution_health(tmp_path: Path
     assert updated.last_attempt_at is not None
     assert updated.last_fired_at is not None
     assert updated.last_completed_at is not None
-    assert updated.last_run_id == "run-one"
+    assert updated.last_completed_run_id == updated.last_run_id == "run-one"
     assert updated.last_outcome == "success"
     assert updated.last_error is None
     assert updated.consecutive_failures == 0
@@ -657,7 +657,7 @@ async def test_interval_retries_a_lost_terminal_checkpoint_without_refiring(
     assert saved.last_result is not None
     assert saved.last_result.text == "Latest"
     assert saved.last_result.at == saved.last_completed_at
-    assert saved.last_result.run_id == saved.last_run_id == "run-2"
+    assert saved.last_result.run_id == saved.last_completed_run_id == saved.last_run_id == "run-2"
 
 
 @pytest.mark.asyncio
@@ -1268,19 +1268,32 @@ async def test_start_holds_only_the_once_job_with_an_unreadable_fire_claim(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("settled", "paused", "outcome", "claim"),
+    ("clock_back", "paused", "outcome", "claim", "run_id", "completion_id", "answer_id", "known"),
     [
-        (True, False, "failed", None),
-        (False, False, "failed", None),
-        (True, True, "failed", None),
-        (True, False, "failed", "09:59"),
-        (True, False, "success", "10:00"),
-        (True, False, "cancelled", "09:59"),
-        (True, False, "success", "10:02"),
+        (False, False, "failed", None, None, None, None, True),
+        (True, False, "failed", None, None, None, None, False),
+        (False, True, "failed", None, "final", "final", None, True),
+        (False, False, "failed", "09:59", "final", "final", None, True),
+        (False, False, "success", "10:00", "final", "final", None, True),
+        (False, False, "cancelled", "09:59", "final", "final", None, True),
+        (False, False, "success", "10:02", "final", "final", None, False),
+        (False, False, "success", None, "final", "previous", None, False),
+        (True, False, "failed", None, "final", "final", None, True),
+        (False, False, "failed", None, "final", None, None, False),
+        (False, False, "success", None, "final", None, "previous", False),
+        (True, False, "success", None, "final", None, "final", True),
     ],
 )
 async def test_restart_reports_only_the_exhausted_jobs_final_run(
-    tmp_path: Path, settled: bool, paused: bool, outcome: str, claim: str | None
+    tmp_path: Path,
+    clock_back: bool,
+    paused: bool,
+    outcome: str,
+    claim: str | None,
+    run_id: str | None,
+    completion_id: str | None,
+    answer_id: str | None,
+    known: bool,
 ) -> None:
     service, _ = make_service(tmp_path)
     job = await service.create_job(
@@ -1295,22 +1308,29 @@ async def test_restart_reports_only_the_exhausted_jobs_final_run(
         cron_claims.write(service._once_fire_claims_dir, job, f"2030-01-10T{claim}:00+00:00")
     path = tmp_path / "cron" / "jobs.json"
     catalog = json.loads(path.read_text(encoding="utf-8"))
+    completed_at = "2030-01-10T09:59:00+00:00" if clock_back else "2030-01-10T10:01:00+00:00"
     catalog["jobs"][0].update(
         status="paused" if paused else "active",
         remaining_runs=0,
         last_fired_at="2030-01-10T10:00:00+00:00",
-        last_completed_at=("2030-01-10T10:01:00+00:00" if settled else "2030-01-10T09:59:00+00:00"),
+        last_run_id=run_id,
+        last_completed_run_id=completion_id,
+        last_completed_at=completed_at,
         last_outcome=outcome,
-        last_run_silent=outcome == "success",
+        last_run_silent=outcome == "success" and not answer_id,
+        last_result={"text": "Answer", "run_id": answer_id, "at": completed_at}
+        if answer_id
+        else None,
     )
     path.write_text(json.dumps(catalog), encoding="utf-8")
     restarted, trigger = make_service(tmp_path)
     await restarted.start()
     try:
         result = restarted.get_job(job.id)
-        known = settled and claim != "10:02"
         assert result.last_outcome == (outcome if known else "unknown")
-        assert result.last_run_silent == (known and outcome == "success")
+        assert result.last_run_silent == (known and outcome == "success" and not answer_id)
+        if answer_id:
+            assert result.last_result is not None and result.last_result.run_id == answer_id
         assert result.status == ("failed" if known and outcome != "success" else "completed")
         assert not cron_claims.path_for(service._once_fire_claims_dir, job.id).exists()
         trigger.trigger_run.assert_not_awaited()

@@ -639,7 +639,7 @@ class ChatSessionManager(_SessionCatalog, _SessionDeliveries):
         max_age_seconds: float,
         now_iso: str | None = None,
     ) -> AutoResumeRecoverySnapshot:
-        """Claim unchecked host-stopped Runs and closed-terminal records once per startup."""
+        """Claim unchecked host-stopped Runs and read pending closed-terminal notices."""
         return self._store.execution.claim_auto_resume_candidates(
             enabled=enabled,
             max_age_seconds=max_age_seconds,

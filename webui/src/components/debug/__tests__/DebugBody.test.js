@@ -66,7 +66,7 @@ describe('DebugBody', () => {
 
   it('reads token values such as Model ids as code and multi-word strings as prose', () => {
     render(
-      '{"model":"gpt-5.6-luna","url":"https://example.test/v1","instructions":"Answer briefly.\\nThen stop.","empty":""}',
+      '{"model":"gpt-5.6-luna","url":"https://example.test/v1","instructions":"Answer briefly.\\nThen stop.","empty":"","quotes":"\\"\\""}',
     );
     const leaf = (name) =>
       Array.from(document.querySelectorAll('.json-leaf')).find(
@@ -78,6 +78,10 @@ describe('DebugBody', () => {
     expect(isCode('model')).toBe(true);
     expect(isCode('url')).toBe(true);
     expect(isCode('empty')).toBe(true);
+    expect(leaf('empty').querySelector('em').textContent).toBe(
+      t('debug.emptyString'),
+    );
+    expect(leaf('quotes').querySelector('pre').textContent).toBe('""');
     expect(isCode('instructions')).toBe(false);
   });
 
@@ -103,14 +107,45 @@ describe('DebugBody', () => {
     expect(pre.textContent).toBe(raw);
   });
 
-  it('searches all raw fields even when their readable branches are closed', () => {
-    const raw = '{"nested":{"hidden":"target"}}';
+  it('finds decoded values in closed branches and searches Raw literally', () => {
+    const raw =
+      '{"nested":{"proposal":"Caf\\u00e9 Nord","approved":"Café Nord"}}';
     render(raw);
-    find('target');
+    const input = find('Café Nord');
     expect(
-      document.querySelector('[id$="-tab-raw"]').getAttribute('aria-selected'),
+      document
+        .querySelector('[id$="-tab-readable"]')
+        .getAttribute('aria-selected'),
     ).toBe('true');
-    expect(document.querySelector('mark').textContent).toBe('target');
+    const found = () =>
+      document
+        .querySelector('mark')
+        .closest('.json-leaf')
+        .querySelector('.json-key').textContent;
+    expect(found()).toBe('proposal');
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    flushSync();
+    expect(found()).toBe('approved');
+    find('proposal');
+    const branch = document.querySelector('details');
+    branch.open = false;
+    branch.dispatchEvent(new Event('toggle'));
+    flushSync();
+    expect(document.querySelector('mark')).toBeNull();
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    flushSync();
+    expect(document.querySelector('mark').textContent).toBe('proposal');
+    find('nonexistent');
+    expect(document.querySelector('mark')).toBeNull();
+    tab('raw');
+    find('Café Nord');
+    expect(document.querySelector('mark').previousSibling.textContent).toBe(
+      raw.slice(0, raw.indexOf('Café Nord')),
+    );
     expect(document.querySelector('.body-content pre').textContent).toBe(raw);
   });
 
@@ -159,6 +194,10 @@ describe('DebugBody', () => {
   it('can reach fields beyond the initial rendering batch', () => {
     render(JSON.stringify(Array.from({ length: 55 }, (_, i) => `field-${i}`)));
     expect(document.querySelectorAll('.json-leaf')).toHaveLength(50);
+    find('field-54');
+    expect(document.querySelector('mark').textContent).toBe('field-54');
+    expect(document.querySelectorAll('.json-leaf')).toHaveLength(51);
+    find('');
     document.querySelector('.body-content button').click();
     flushSync();
     expect(document.querySelectorAll('.json-leaf')).toHaveLength(55);

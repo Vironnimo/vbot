@@ -87,7 +87,7 @@ def subagent_targets(
         try:
             project = runtime.projects.get(project_id)
             if project.ssh_directory == ssh_directory:
-                return _project_targets(runtime, caller_agent_id, project, allowed)
+                return _project_targets(runtime, caller_agent_id, project, allowed, check_alias)
         except SshProjectAccessError:
             if check_alias is not None:
                 raise
@@ -102,11 +102,12 @@ def _project_targets(
     caller_agent_id: str,
     project: Project,
     allowed: list[str],
+    check_alias: str | None,
 ) -> list[SubAgentPromptTarget]:
     allowed_set = set(allowed)
     wildcard = "*" in allowed_set
     targets: list[SubAgentPromptTarget] = []
-    for member in runtime.agent_resolver.team_for_project(project):
+    for member in runtime.agent_resolver.team_for_project(project, check_member=check_alias):
         if member.agent_id == caller_agent_id:
             continue
         if not wildcard and member.agent_id not in allowed_set:

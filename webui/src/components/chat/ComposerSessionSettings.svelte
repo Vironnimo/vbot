@@ -224,11 +224,12 @@
     project.remote || view.execution?.computer_id?.startsWith('ssh_'),
   );
   const leavesServer = $derived(executionLeavesServer(view.execution));
-  // With only the server there is nothing to choose. A remote directory
+  // A failed catalog read still needs a way to retry. A remote directory
   // already names its host in the Project picker.
   const computerVisible = $derived(
     !sshSelected &&
-      (leavesServer ||
+      (computers?.error ||
+        leavesServer ||
         computersWithSelection(computers?.computers ?? []).length > 1),
   );
   const computerLabel = $derived(

@@ -29,7 +29,7 @@ from core.providers.adapter import (
     normalize_tool_call_candidates,
 )
 from core.providers.reasoning import reasoning_token_count
-from core.usage import request_token_count
+from core.usage import discard_inconsistent_token_subsets, request_token_count
 
 
 def normalize_responses_response(
@@ -255,6 +255,7 @@ def _extract_responses_usage(
     if (reasoning := reasoning_token_count(usage)) is not None:
         normalized["reasoning_tokens"] = reasoning
     apply_opencode_tokens(normalized, usage)
+    discard_inconsistent_token_subsets(normalized)
     return normalized or None
 
 

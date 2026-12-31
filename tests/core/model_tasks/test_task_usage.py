@@ -21,6 +21,7 @@ import respx
 
 from core.chat.messages import ChatMessage
 from core.database import DatabaseUnavailableError, write_bootstrap_marker
+from core.model_tasks._live_wire import TurnUsage
 from core.model_tasks.decision_pricing import price_decision_usage, pricing_for_decision
 from core.model_tasks.decision_profile import decision_profile
 from core.model_tasks.decisions import DecisionService
@@ -45,12 +46,13 @@ from core.sessions import ChatSessionManager
 from core.usage import UsageRecorder
 from tests.core.model_tasks.image_providers_test_support import PNG
 from tests.core.model_tasks.model_tasks_test_support import (
-    MP4,
     configured_task_target,
+    sample_mp4,
     task_http_transport,
 )
 from tests.core.usage.usage_test_support import read_ledger
 
+MP4 = sample_mp4()
 BASE = "https://provider.example/api/v1"
 TASKS = (
     "text_embedding",
@@ -165,14 +167,16 @@ async def test_task_services_record_consumption_before_artifacts_or_experiment_h
         )
         await EmbeddingService(tasks, runtime, **kwargs).embed(["text"])
     elif kind == "image_generation":
+        image_usage = {"prompt_tokens": 3, "completion_tokens": 2, "cost": 0.04}
         respx.post(BASE + "/images").respond(
             200,
             json={
                 "data": [{"b64_json": base64.b64encode(PNG).decode()}],
-                "usage": usage,
+                "usage": {**image_usage, "cache_read_tokens": 4, "reasoning_tokens": 3},
             },
         )
-        await ImageService(tasks, runtime, **kwargs).generate("image", usage_context=SCOPE)
+        result = await ImageService(tasks, runtime, **kwargs).generate("image", usage_context=SCOPE)
+        assert result.usage == image_usage
     elif kind == "video_generation":
         respx.post(BASE + "/videos").respond(
             200, json={"id": "job", "status": "completed", "usage": usage}
@@ -242,6 +246,8 @@ async def test_task_services_record_consumption_before_artifacts_or_experiment_h
         assert record.usage["reported_cost_usd"] == 0.04
     if kind == "text_embedding":
         assert record.usage["output_tokens"] == 0
+    if kind == "image_generation":
+        assert "cache_read_tokens" not in record.usage and "reasoning_tokens" not in record.usage
 
 
 @pytest.mark.asyncio
@@ -604,6 +610,49 @@ async def test_cancelled_video_generation_follows_its_paid_job(
     assert not content.called
     logged_job = [r for r in caplog.records if r.levelname == "WARNING" and "job-7" in r.message]
     assert bool(logged_job) is not finishes
+
+
+def test_task_usage_only_reconciles_subsets_of_the_same_request() -> None:
+    reported = {
+        "input_tokens": 2,
+        "output_tokens": 2,
+        "cache_read_tokens": 3,
+        "reasoning_tokens": 3,
+    }
+    assert task_usage(reported) == {"input_tokens": 2, "output_tokens": 2}
+    assert task_usage(TurnUsage(reported)) == reported
+    assert task_usage({**reported, "last_request_usage": {}}) == reported
+    assert task_usage(
+        {
+            "prompt_tokens": 2,
+            "completion_tokens": 2,
+            "cache_read_tokens": 3,
+            "cache_write_tokens": 2,
+            "reasoning_tokens": 2,
+            "cost": 0.04,
+        }
+    ) == {
+        "input_tokens": 2,
+        "output_tokens": 2,
+        "cache_write_tokens": 2,
+        "reasoning_tokens": 2,
+        "reported_cost_usd": 0.04,
+    }
+
+
+@pytest.mark.asyncio
+async def test_task_usage_reconciles_the_final_measurements_across_wire_and_result(
+    recorder: UsageRecorder,
+) -> None:
+    observer = TaskUsage(recorder, "text_to_speech", parse_task_model_target_id("local/tts"))
+    await observer.finish(
+        await observer.start(),
+        usage={"prompt_tokens": 4, "cache_read_tokens": 4, "reasoning_tokens": 2},
+        result={"usage": {"input_tokens": 3, "output_tokens": 2}},
+    )
+    _, records = read_ledger(recorder)
+    assert "cache_read_tokens" not in records[0].usage
+    assert records[0].usage["reasoning_tokens"] == 2
 
 
 @pytest.mark.asyncio

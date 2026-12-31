@@ -66,16 +66,12 @@
   {#if windows}
     <div class="cell-period">{column.label}</div>
     {#each windows as window, index (index)}
-      {@const percent = clampUsagePercent(window.used_percent)}
       {@const reset = formatResetAt(window.reset_at, locale)}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (Focus reveals the exact reset time.) -->
       <div
         class="usage-window"
-        role="meter"
+        role="group"
         aria-label={`${row.snapshot.display_name} · ${window.label}`}
-        aria-valuemin="0"
-        aria-valuemax="100"
-        aria-valuenow={Math.round(percent)}
         tabindex={reset ? 0 : undefined}
         use:tooltip={() =>
           reset
@@ -88,19 +84,31 @@
         {#if windows.length > 1}
           <span class="window-label">{window.label}</span>
         {/if}
-        <div class="reading">
-          <span class="track">
-            <span
-              class={`fill fill--${usageSeverity(percent)}`}
-              style:width={`${percent}%`}
-            ></span>
-          </span>
-          <span class="used"
-            >{t('statistics.overview.limitsPercent', {
-              percent: Math.round(percent),
-            })}</span
+        {#if window.unlimited}
+          <span class="used">{t('statistics.limits.unlimited')}</span>
+        {:else}
+          {@const percent = clampUsagePercent(window.used_percent)}
+          <div
+            class="reading"
+            role="meter"
+            aria-label={`${row.snapshot.display_name} · ${window.label}`}
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow={Math.round(percent)}
           >
-        </div>
+            <span class="track">
+              <span
+                class={`fill fill--${usageSeverity(percent)}`}
+                style:width={`${percent}%`}
+              ></span>
+            </span>
+            <span class="used"
+              >{t('statistics.overview.limitsPercent', {
+                percent: Math.round(percent),
+              })}</span
+            >
+          </div>
+        {/if}
         {#if reset}
           <span class="reset">
             {reset.relative

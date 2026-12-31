@@ -19,23 +19,29 @@ async def test_spoken_titles_respect_visibility_and_ambiguity_beyond_the_first_p
 ) -> None:
     with closing(ChatSessionManager(tmp_path, maintain_search=False)) as sessions:
         runtime = SimpleNamespace(chat_sessions=sessions)
-        project = sessions.create("coder", "same", "demo", metadata={"auto_title": "C# Straße"})
+        project = sessions.create(
+            "coder", "same", "demo", metadata={"auto_title": "C# Straße Café"}
+        )
         for _ in range(100):
             sessions.create("coder", metadata={"title": "Other"})
-        sessions.create(LIVE_VOICE_AGENT_ID, metadata={"title": "C# Straße"})
-        sessions.create("coder", metadata={"ephemeral": True, "title": "C# Straße"})
+        sessions.create(LIVE_VOICE_AGENT_ID, metadata={"title": "C# Straße Café"})
+        sessions.create("coder", metadata={"ephemeral": True, "title": "C# Straße Café"})
         sessions.create(
-            "coder", metadata={"title": "C# Straße", "platform": "chat", "platform_conv_id": "123"}
+            "coder",
+            metadata={"title": "C# Straße Café", "platform": "chat", "platform_conv_id": "123"},
         )
-        cpp = sessions.create("coder", metadata={"title": "C++ Straße", "auto_title": "C# Straße"})
-        key = spoken_name("  c#   STRASSE  ")
+        cpp = sessions.create(
+            "coder", metadata={"title": "C++ Straße Café", "auto_title": "C# Straße Café"}
+        )
+        key = spoken_name("  c#   STRASSE  Cafe\u0301")
         assert await spoken_chat_matches(runtime, key) == [
             ("coder@demo", "same", project.generation_id)
         ]
-        assert await spoken_chat_matches(runtime, spoken_name("C++ straße")) == [
+        assert await spoken_chat_matches(runtime, spoken_name("C++ straße Café")) == [
             ("coder", cpp.id, cpp.generation_id)
         ]
-        chat = sessions.create("coder", "same", metadata={"title": "C# Strasse"})
+        assert await spoken_chat_matches(runtime, spoken_name("C# straße Cafe")) == []
+        chat = sessions.create("coder", "same", metadata={"title": "C# Strasse Cafe\u0301"})
         assert set(await spoken_chat_matches(runtime, key)) == {
             ("coder@demo", "same", project.generation_id),
             ("coder", "same", chat.generation_id),

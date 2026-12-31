@@ -1014,6 +1014,23 @@ async def test_projection_shows_each_due_time_with_its_event_and_occurrence(
     services: _Services,
     tmp_path: Path,
 ) -> None:
+    ongoing = services.calendar.create_event(
+        title="Workshop",
+        start="2030-01-05T12:00",
+        end="2030-01-05T14:00",
+        rrule="FREQ=DAILY;COUNT=2",
+    )
+    await _event_job(services, ongoing.id, "start")
+    after = await _event_job(services, ongoing.id, "end + 30m")
+    preview = services.cron.project_occurrences(
+        _local("2030-01-05T00:00"), _local("2030-01-07T00:00")
+    )
+    # Both jobs were created at 13:00 on the second day.
+    assert not preview.incomplete
+    assert [(row.job_id, row.fire_at_utc) for row in preview.occurrences] == [
+        (after.id, _local("2030-01-06T14:30"))
+    ]
+
     event = services.calendar.create_event(
         title="Standup", start="2030-01-07T09:00", rrule="FREQ=WEEKLY;BYDAY=MO"
     )

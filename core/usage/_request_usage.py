@@ -1,6 +1,6 @@
 """Normalize measurements of individual Model requests."""
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any, overload
 
 from core.models.pricing import TokenPricing, price_usage, provider_cost_evidence
@@ -12,6 +12,7 @@ TOKEN_COUNTERS = (
     "reasoning_tokens",
     "cache_read_tokens",
     "cache_write_tokens",
+    "unclassified_tokens",
 )
 
 
@@ -19,6 +20,41 @@ def request_token_count(value: object) -> int | None:
     """A reported token counter for one physical request, including the upper bound."""
     count = bounded_usage_count(value)
     return count if count is not None and count <= MAX_REQUEST_TOKENS else None
+
+
+def discard_inconsistent_token_subsets(
+    usage: dict[str, Any], *, preferred: Collection[str] = ()
+) -> None:
+    """Keep a physical request's totals and discard details that cannot fit them.
+
+    Missing totals do not invalidate measured subsets. When disjoint cache
+    shares only conflict together, preserve a higher-priority source if known.
+    """
+    # Inline image results can still use the wire's names. An explicit
+    # canonical zero takes precedence over a larger fallback.
+    inputs = request_token_count(usage.get("input_tokens"))
+    if inputs is None:
+        inputs = request_token_count(usage.get("prompt_tokens"))
+    outputs = request_token_count(usage.get("output_tokens"))
+    if outputs is None:
+        outputs = request_token_count(usage.get("completion_tokens"))
+    for subset, limit in (
+        ("cache_read_tokens", inputs),
+        ("cache_write_tokens", inputs),
+        ("reasoning_tokens", outputs),
+    ):
+        count = request_token_count(usage.get(subset))
+        if count is not None and limit is not None and count > limit:
+            del usage[subset]
+    read = request_token_count(usage.get("cache_read_tokens"))
+    write = request_token_count(usage.get("cache_write_tokens"))
+    if inputs is not None and read is not None and write is not None and read + write > inputs:
+        prefer_read = "cache_read_tokens" in preferred
+        prefer_write = "cache_write_tokens" in preferred
+        if prefer_write or not prefer_read:
+            del usage["cache_read_tokens"]
+        if prefer_read or not prefer_write:
+            del usage["cache_write_tokens"]
 
 
 def set_request_token_sum(target: dict[str, Any], field: str, parts: list[int]) -> None:

@@ -20,11 +20,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from cli._recovery import format_command
+from cli._recovery import format_command, target_options
 from cli._server_target import CommandResult, ServerInstance
 from core.utils.atomic import atomic_write_text
 from core.utils.config import VBOT_ROOT
-from core.utils.file_status import exists_strict, is_dir_strict
+from core.utils.file_lock import acquire_file_lock
+from core.utils.file_status import exists_strict, is_dir_strict, is_file_strict
 from core.utils.logging import get_logger
 
 Trigger = Literal["manual", "server_start", "update"]
@@ -33,7 +34,7 @@ REPORT_DIRECTORY = "recovery-reports"
 #: Reports kept per directory; older ones are deleted after each write.
 KEPT_REPORTS = 10
 
-_REPORT_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z(-[0-9]+)?\.md")
+_REPORT_NAME = re.compile(r"([0-9]{8}T[0-9]{6}Z)(?:-([0-9]+))?\.md")
 _DAILY_LOG = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}.*\.log")
 _LOG_TAIL_BYTES = 2 * 1024 * 1024
 _ATTEMPT_BUDGET = 16_000
@@ -79,12 +80,11 @@ def write_recovery_report(
     moment = (now or datetime.now(UTC)).astimezone()
     data_dir = instance.data_dir
     install = _installation(data_dir)
-    command = _command_prefix(install, data_dir)
     attempt = _collect(lambda: _last_start(data_dir, install, trigger))
     store = _collect(lambda: _data_store(instance))
     configuration = _collect(lambda: _configuration(data_dir))
     sections = [
-        _preamble(moment, trigger, command, install),
+        _preamble(moment, trigger, instance, install),
         _context(instance, install),
         _attempt_section(attempt),
         *_output_sections(data_dir, install),
@@ -378,13 +378,20 @@ def _configuration(data_dir: Path) -> _Configuration:
 def _preamble(
     moment: datetime,
     trigger: Trigger,
-    command: tuple[tuple[str, ...], tuple[str, ...]],
+    instance: ServerInstance,
     install: _Installation | None,
 ) -> str:
-    prefix, target = command
+    prefix, local = _command_prefix(install, instance.data_dir)
+    # A manual report can diagnose unreadable Settings with no resolved port.
+    target = target_options(instance, include_data_dir=bool(local)) if instance.port else local
 
     def run(*args: str, targeted: bool = True) -> str:
-        return "`" + format_command((*prefix, *args, *(target if targeted else ()))) + "`"
+        options = local if args[0] == "doctor" else target
+        command = format_command((*prefix, *args, *(options if targeted else ())))
+        # PowerShell needs its call operator for a quoted interpreter path.
+        if os.name == "nt" and install is None:
+            command = "& " + command
+        return f"`{command}`"
 
     entries: list[tuple[tuple[str, ...], str]] = [
         (("server", "status"), "shows whether the server runs."),
@@ -621,12 +628,9 @@ def _write(text: str, moment: datetime, data_dir: Path, install: _Installation |
     for directory in candidates:
         try:
             directory.mkdir(parents=True, exist_ok=True)
-            path = directory / f"{stamp}.md"
-            suffix = 2
-            while exists_strict(path):
-                path = directory / f"{stamp}-{suffix}.md"
-                suffix += 1
-            atomic_write_text(path, text)
+            with (directory / ".write.lock").open("a+b") as lock:
+                acquire_file_lock(lock.fileno(), blocking=True)
+                return _publish(directory, stamp, text)
         except OSError as error:
             failure = error
             if directory != candidates[-1]:
@@ -634,20 +638,36 @@ def _write(text: str, moment: datetime, data_dir: Path, install: _Installation |
                     "Recovery report skipped directory (path=%s error=%s)", directory, error
                 )
             continue
-        _prune(directory)
-        return path
     assert failure is not None
     raise failure
 
 
-def _prune(directory: Path) -> None:
+def _publish(directory: Path, stamp: str, text: str) -> Path:
+    """Choose a name and retire older files under the same directory lock."""
+    reports = sorted(
+        (match[1], int(match[2] or 1), entry)
+        for entry in directory.iterdir()
+        if (match := _REPORT_NAME.fullmatch(entry.name))
+        and is_file_strict(entry, follow_symlinks=False)
+    )
+    # Order by publication even if the wall clock went backwards.
+    # The report itself always records the actual observation time.
+    key, serial = stamp, 1
+    if reports and reports[-1][0] >= stamp:
+        key, previous, _ = reports[-1]
+        serial = previous + 1
+    path = directory / (f"{key}.md" if serial == 1 else f"{key}-{serial}.md")
+    while exists_strict(path, follow_symlinks=False):
+        serial += 1
+        path = directory / f"{key}-{serial}.md"
+    atomic_write_text(path, text)
+    _prune([entry for _, _, entry in reports])
+    return path
+
+
+def _prune(previous: list[Path]) -> None:
     try:
-        reports = sorted(
-            (entry for entry in directory.iterdir() if _REPORT_NAME.fullmatch(entry.name)),
-            # Names are UTC timestamps, so their order is the order of writing.
-            key=lambda entry: entry.name,
-        )
-        for entry in reports[:-KEPT_REPORTS]:
+        for entry in previous[: max(0, len(previous) + 1 - KEPT_REPORTS)]:
             entry.unlink(missing_ok=True)
     except OSError as error:
         _LOGGER.warning("Old recovery reports could not be removed (error=%s)", error)

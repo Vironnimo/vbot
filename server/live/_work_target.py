@@ -13,6 +13,7 @@ from core.projects import format_agent_address, parse_agent_address
 from core.runs import ActiveRunError
 from core.sessions import SESSION_ID_PATTERN, SessionAddress
 from core.utils.ssh_authority import ssh_work_scope
+from core.utils.text_match import canonical_casefold
 from core.utils.workers import settle_before_cancelling
 from server.access import bound_principal
 from server.rpc._session_creation import _create_session
@@ -263,14 +264,16 @@ async def resolve_work_target(
         raise ConversationUnavailable() from exc
 
 
-async def validate_work_target(runtime: RuntimeServices, target: WorkTarget) -> RuntimeAgent:
-    """Recheck the pinned address and return its effective Agent from the same admission."""
+async def validate_work_target(
+    runtime: RuntimeServices, target: WorkTarget
+) -> tuple[WorkTarget, RuntimeAgent]:
+    """Return fresh labels and the effective Agent after checking the pin in one admission."""
     try:
         address = target.address
         async with runtime.chat_run_manager.prepare_admission(
             address.agent_id, project_id=address.project_id, session_id=address.session_id
         ) as preparation:
-            _, agent = await _existing(
+            return await _existing(
                 runtime,
                 target.agent_id,
                 address,
@@ -278,7 +281,6 @@ async def validate_work_target(runtime: RuntimeServices, target: WorkTarget) -> 
                 generation_id=target.generation_id,
                 agent_created_at=target.agent_created_at,
             )
-            return agent
     except ConversationUnavailable:
         raise
     except (ValueError, ChatSessionError, ActiveRunError) as exc:
@@ -304,7 +306,7 @@ async def discard_unused_work_target(state: Any, target: WorkTarget) -> None:
 
 def spoken_name(text: str) -> str:
     """Match capitalization and spacing variants without merging names like C# and C++."""
-    return " ".join(text.casefold().split())
+    return " ".join(canonical_casefold(text).split())
 
 
 async def spoken_chat_matches(runtime: RuntimeServices, key: str) -> list[tuple[str, str, str]]:

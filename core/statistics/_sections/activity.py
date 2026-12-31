@@ -3,30 +3,30 @@
 A day counts as active when the user started a Run on it (origin ``user`` or
 ``channel``); work Agents do on their own (automation, Sub-Agents,
 Extensions, background learning) shows in the day figures but makes no day
-active. Days, hours of day and weekdays are local to the report zone; hours
-fold into the local date of their start like every day series.
+active. Days, hours of day and weekdays use the exact local Run start.
+Usage keeps the local date of its aggregated UTC hour.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, tzinfo
 from typing import NamedTuple
 
-from core.statistics._projection import hour_sql
 from core.statistics._sections.common import (
     JsonObject,
     ReportContext,
     Totals,
     grouped_totals,
 )
+from core.utils.timestamps import civil_date_edge
 
 # Run origins that are the user's own conversations.
 YOUR_ORIGINS = ("user", "channel")
 
 
 class _HourRuns(NamedTuple):
-    """In-window Runs that share a start hour, Session and whether they are the user's."""
+    """In-window Runs that share a local start hour, Session and whether they are the user's."""
 
     hour: int
     session_key: int
@@ -56,7 +56,7 @@ def build(context: ReportContext) -> JsonObject:
         _HourRuns(*row)
         for row in context.query(
             f"""
-            SELECT {hour_sql("r.start_instant")} AS hour, r.session_key,
+            SELECT stats_wall_hour(r.start_instant) AS hour, r.session_key,
                 r.origin IN ({origins}) AS yours, COUNT(*),
                 COALESCE(SUM(CASE WHEN r.origin IN ({origins}) THEN r.user_messages END), 0),
                 SUM(r.tool_calls), COALESCE(SUM(r.changed_files), 0),
@@ -72,21 +72,23 @@ def build(context: ReportContext) -> JsonObject:
     agents: Counter[str] = Counter()
     sessions: Counter[int] = Counter()
     for group in groups:
-        local_date, local_hour = calendar.local(group.hour)
-        day = days.setdefault(local_date, _Day())
+        day_number, local_hour = divmod(group.hour, 24)
+        local_date = date.fromordinal(day_number)
+        day = days.setdefault(local_date.isoformat(), _Day())
         day.runs += group.runs
         if not group.yours:
             continue
         day.your_runs += group.runs
         day.messages += group.messages
         by_hour[local_hour] += group.runs
-        by_weekday[date.fromisoformat(local_date).weekday()] += group.runs
+        by_weekday[local_date.weekday()] += group.runs
         sessions[group.session_key] += group.runs
         session = context.by_key.get(group.session_key)
         if session is not None:
             agents[session.display_key] += group.runs
     for hour, totals in grouped_totals(context, "a.hour").items():
-        days.setdefault(calendar.date(hour), _Day()).totals.merge(totals)
+        key = date.fromordinal(calendar.day(hour)).isoformat()
+        days.setdefault(key, _Day()).totals.merge(totals)
 
     usage = Totals()
     for day in days.values():
@@ -121,7 +123,7 @@ def build(context: ReportContext) -> JsonObject:
             "lines_added": sum(group.lines_added for group in groups),
             "lines_removed": sum(group.lines_removed for group in groups),
         },
-        "streaks": _streaks(active, today),
+        "streaks": _streaks(active, today, context.window.zone),
         "by_hour": by_hour,
         "by_weekday": by_weekday,
         "favorite_model": _favorite_model(context, usage),
@@ -138,7 +140,18 @@ def _tokens(totals: Totals) -> int:
     return totals["input_tokens"] + totals["output_tokens"]
 
 
-def _streaks(active: list[str], today: date) -> JsonObject:
+def _consecutive(previous: date, day: date, zone: tzinfo) -> bool:
+    if day <= previous or (day - previous).days > 2:
+        return False
+    following = previous + timedelta(days=1)
+    if day == following:
+        return True
+    # A date-line change can remove the entire intervening local date.
+    first, _ = civil_date_edge(datetime.combine(following, time.min), zone, end=False)
+    return first.astimezone(zone).date() == day
+
+
+def _streaks(active: list[str], today: date, zone: tzinfo) -> JsonObject:
     """The longest run of consecutive active days, and the current one.
 
     The current streak ends today, or yesterday while today has no activity
@@ -147,20 +160,21 @@ def _streaks(active: list[str], today: date) -> JsonObject:
     longest: tuple[int, str | None, str | None] = (0, None, None)
     current = 0
     current_start = None
-    start: date | None = None
+    start = None
+    length = 0
     previous: date | None = None
     for key in active:
         day = date.fromisoformat(key)
-        if previous is None or day - previous != timedelta(days=1):
-            start = day
+        if previous is None or not _consecutive(previous, day, zone):
+            start = key
+            length = 0
         previous = day
-        assert start is not None
-        length = (day - start).days + 1
+        length += 1
         if length > longest[0]:
-            longest = (length, start.isoformat(), key)
-        if 0 <= (today - day).days <= 1:
+            longest = (length, start, key)
+        if day == today or _consecutive(day, today, zone):
             current = length
-            current_start = start.isoformat()
+            current_start = start
     return {
         "current": current,
         "current_start": current_start,

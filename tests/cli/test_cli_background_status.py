@@ -71,6 +71,8 @@ def test_recall_status_reports_actual_coverage_failure_and_retry(
         "next_attempt_at": "2026-12-02T15:00:00Z",
     }
     rpc.reply("recall.status", status)
+    rpc.reply("recall.status", status)
+    rpc.reply("recall.status", {**status, "state": "idle", "waiting": 0})
     code, out, _ = run_cli("recall", "status")
     assert code == 0 and all(
         value in out
@@ -87,6 +89,9 @@ def test_recall_status_reports_actual_coverage_failure_and_retry(
     )
     code, out, _ = run_cli("recall", "status", "--json")
     assert code == 0 and json.loads(out) == status
+    code, out, _ = run_cli("recall", "status")
+    assert code == 0 and "Settings > Conversation search > Rebuild" in out
+    assert rpc.methods == ["recall.status"] * 3
 
 
 @pytest.mark.parametrize(("area", "verb"), [("activity", "list"), ("recall", "status")])

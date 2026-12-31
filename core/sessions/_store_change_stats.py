@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Sequence
@@ -74,6 +75,7 @@ def session_change_stats(
     ``MAX_SESSION_CHANGE_PATHS`` files in path order, each with its lines summed
     over the Runs; a count is ``None`` when a Run recorded the file without one.
     Continue after the exact path in ``cursor``, keeping totals across all pages.
+    Combine pages only while their ``files_revision`` matches.
     Without files, report how many distinct paths are available instead.
     The own Runs of the live Sessions in *merged* count as the Session's own;
     absent ones are skipped. Paths are absolute, so a file several of them
@@ -114,13 +116,26 @@ def session_change_stats(
     if not include_files:
         result["listed_files"] = listed
         return result
-    rows = connection.execute(
+    # A running Run can replace paths or redistribute counts without changing
+    # any totals. For a multi-page result fingerprint the entire ordered file
+    # projection in this read transaction, retaining only the requested page.
+    revision = (
+        hashlib.sha256(json.dumps(result).encode()) if listed > MAX_SESSION_CHANGE_PATHS else None
+    )
+    rows: list[sqlite3.Row] = []
+    for row in connection.execute(
         "SELECT p.path, SUM(p.lines_added) AS added, SUM(p.lines_removed) AS removed, "
         "COUNT(*) = COUNT(p.lines_added) AND COUNT(*) = COUNT(p.lines_removed) AS known "
         "FROM runs AS r JOIN run_change_paths AS p ON p.run_key = r.run_key "
-        f"WHERE {in_tree} AND (? IS NULL OR p.path > ?) GROUP BY p.path ORDER BY p.path LIMIT ?",
-        (selected, cursor, cursor, MAX_SESSION_CHANGE_PATHS + 1),
-    ).fetchall()
+        f"WHERE {in_tree} GROUP BY p.path ORDER BY p.path",
+        (selected,),
+    ):
+        if revision is not None:
+            revision.update(json.dumps(tuple(row)).encode())
+        if len(rows) <= MAX_SESSION_CHANGE_PATHS and (cursor is None or row["path"] > cursor):
+            rows.append(row)
+    if revision is not None:
+        result["files_revision"] = revision.hexdigest()
     if len(rows) > MAX_SESSION_CHANGE_PATHS:
         rows.pop()
         result["next_cursor"] = rows[-1]["path"]

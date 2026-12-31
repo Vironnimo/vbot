@@ -22,6 +22,7 @@ class _FakeLibrarian:
         self.error = error
         self.calls: list[tuple[str, str]] = []
         self.undo_started_at: str | None = None
+        self.undo_pass_id: str | None = None
         self.undo_actor: str | None = None
         self.all_retained = False
 
@@ -35,8 +36,11 @@ class _FakeLibrarian:
         self.all_retained = all_retained
         return await self._answer("overview", "librarian")
 
-    async def undo(self, agent_id: str, started_at: str, *, actor: str = "rpc") -> dict[str, Any]:
+    async def undo(
+        self, agent_id: str, started_at: str | None, *, pass_id: str | None, actor: str = "rpc"
+    ) -> dict[str, Any]:
         self.undo_started_at = started_at
+        self.undo_pass_id = pass_id
         self.undo_actor = actor
         return await self._answer("undo", agent_id)
 
@@ -61,6 +65,7 @@ def _state(librarian: _FakeLibrarian) -> Any:
         ("status", {"agent_id": "main"}, "main"),
         ("run", {"agent_id": "main"}, "main"),
         ("undo", {"agent_id": "main", "started_at": "2026-10-28T12:30:00Z"}, "main"),
+        ("undo", {"agent_id": "main", "pass_id": "lp_example"}, "main"),
         # Every Agent's passes at once, with the Librarian's availability.
         ("overview", {}, "librarian"),
         ("overview", {"all_retained": True}, "librarian"),
@@ -80,6 +85,7 @@ async def test_librarian_methods_answer(
     assert librarian.calls == [(method, agent_id)]
     assert librarian.all_retained == params.get("all_retained", False)
     assert librarian.undo_started_at == params.get("started_at")
+    assert librarian.undo_pass_id == params.get("pass_id")
     assert librarian.undo_actor == (actor if method == "undo" else None)
 
 
@@ -91,6 +97,12 @@ async def test_librarian_methods_answer(
         ("run", {"agent_id": "main", "force": True}, None, "invalid_request"),
         ("overview", {"agent_id": "main"}, None, "invalid_request"),
         ("undo", {"agent_id": "main"}, None, "invalid_request"),
+        (
+            "undo",
+            {"agent_id": "main", "pass_id": "lp_example", "started_at": "stamp"},
+            None,
+            "invalid_request",
+        ),
         (
             "undo",
             {"agent_id": "main", "started_at": "pass", "revisions": [1]},

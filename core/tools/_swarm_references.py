@@ -23,9 +23,8 @@ SWARM_WIKI_TOOL = "swarm_wiki"
 SWARM_BOARD_TOOL = "swarm_board"
 
 _PAGE_NUMBER = re.compile(r"w(\d+)(?:\.md)?", re.IGNORECASE)
-# swarm_wiki counts offset and limit in characters, file reads in lines. Values this
-# large come from a swarm_wiki continuation; smaller ones are line numbers (Swarm run
-# 2026-10-12: one of two such reads sent lines a peer had cited).
+# Only large, bare positions suggest a possible Wiki continuation (Swarm run
+# 2026-10-12). Explicit lines always keep their units regardless of size.
 _CHARACTER_POSITIONS = 1000
 
 
@@ -36,6 +35,7 @@ def wiki_page_call(
     *,
     change: bool = False,
     positions: Mapping[str, int] | None = None,
+    line_numbers: bool = False,
 ) -> str | None:
     """Name the swarm_wiki call for a missing path that is a bare Wiki page number.
 
@@ -54,9 +54,19 @@ def wiki_page_call(
         return _change_call(page)
     arguments: dict[str, str | int] = {"action": "read", "page_id": page}
     left_out = ""
-    if positions and all(value >= _CHARACTER_POSITIONS for value in positions.values()):
+    if (
+        positions
+        and not line_numbers
+        and "offset" in positions
+        and all(value >= _CHARACTER_POSITIONS for value in positions.values())
+    ):
         arguments.update(positions)
-    elif positions:
+        call = json.dumps(arguments, ensure_ascii=False)
+        return (
+            f"If these are character positions from a Wiki read, use {SWARM_WIKI_TOOL} {call}. "
+            "For line numbers, omit offset and limit and use query with words from the passage."
+        )
+    if positions:
         named = " and ".join(f"{name} {value}" for name, value in positions.items())
         left_out = (
             f" The call leaves out {named}: {SWARM_WIKI_TOOL} counts them in characters, not "

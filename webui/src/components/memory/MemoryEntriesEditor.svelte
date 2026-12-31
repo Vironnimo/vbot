@@ -390,7 +390,11 @@
       if (destroyed) return;
       applyMemoryMutation(result);
       historyRefresh += 1;
-      onToast(t('memory.history.reverted'));
+      if (result.revisions?.length === 0) {
+        onToast(t('memory.history.alreadyReverted'), 'info');
+      } else {
+        onToast(t('memory.history.reverted'));
+      }
     } catch (error) {
       if (!destroyed) {
         memoryError = viewErrorMessage(error, t('memory.history.revertError'));

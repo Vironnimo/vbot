@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from difflib import get_close_matches
 from typing import Any, override
 
@@ -21,7 +21,6 @@ _DURATION = re.compile(
     r"(\d+)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?|w|weeks?)", re.IGNORECASE
 )
 _DURATION_UNITS = {"m": "minutes", "h": "hours", "d": "days", "w": "weeks"}
-_DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _SINK_SPELLINGS = {"env": "environment", "file": "files", "type": "typing"}
 
 _SINK_WORDS = (
@@ -55,9 +54,13 @@ def expiry_from_duration(raw: str) -> datetime:
 def time_argument(raw: str) -> datetime:
     """An ISO 8601 time; without an offset, in this computer's time zone."""
     text = raw.strip()
-    if _DATE_ONLY.fullmatch(text):
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        pass
+    else:
         raise argparse.ArgumentTypeError(
-            f"{text} has no time of day; use {text}T00:00 for its start or {text}T23:59 for its end"
+            f"{text} has no time of day. Use {day}T00:00 for its start or {day}T23:59 for its end."
         )
     try:
         parsed = datetime.fromisoformat(text)
@@ -66,7 +69,20 @@ def time_argument(raw: str) -> datetime:
             f"{raw!r} is no ISO 8601 time; use for example 2026-11-01T18:00 or "
             "2026-11-01T18:00+01:00"
         ) from None
-    return parsed if parsed.tzinfo is not None else parsed.astimezone()
+    if parsed.tzinfo is not None:
+        return parsed
+    try:
+        local = parsed.astimezone()
+        resolved = local.astimezone(UTC).astimezone().replace(tzinfo=None)
+    except (OSError, OverflowError, ValueError) as error:
+        raise argparse.ArgumentTypeError(
+            "This local time is outside the system's range. Supply an explicit UTC offset."
+        ) from error
+    if resolved != parsed:
+        raise argparse.ArgumentTypeError(
+            f"{text} does not occur locally. Use a valid local time or an explicit offset."
+        )
+    return local
 
 
 class _ListArgument(argparse.Action):

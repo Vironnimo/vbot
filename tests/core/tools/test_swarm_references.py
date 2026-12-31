@@ -55,6 +55,21 @@ async def message(root: Path, tool: str, arguments: dict, offered: set[str]) -> 
             {"path": "w2", "offset": 190, "limit": 20},
             'swarm_wiki {"action": "read", "page_id": "w2"}.',
         ),
+        (
+            "read",
+            {"path": "w2", "start_line": 1000, "end_line": 1999},
+            'swarm_wiki {"action": "read", "page_id": "w2"}.',
+        ),
+        (
+            "read",
+            {"path": "w2", "view_range": [1200, 2299]},
+            'swarm_wiki {"action": "read", "page_id": "w2"}.',
+        ),
+        (
+            "read",
+            {"path": "w2", "start_line": 1000, "num_lines": 1000},
+            'swarm_wiki {"action": "read", "page_id": "w2"}.',
+        ),
         ("read", {"path": "W12.md"}, 'swarm_wiki {"action": "read", "page_id": "w12"}.'),
         ("edit", EDIT, 'swarm_wiki: action "update", page_id "w3"'),
         ("apply_patch", PATCH, 'swarm_wiki: action "update", page_id "w3"'),

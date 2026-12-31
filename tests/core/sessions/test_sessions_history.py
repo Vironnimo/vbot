@@ -252,6 +252,36 @@ def test_skill_activation_cache_follows_checkpoints_and_history_edits(
     assert reloaded.register_skill_activation("alpha", "ALPHA", replace(package, location="other"))
 
 
+@pytest.mark.parametrize("checkpoint_after", [False, True])
+def test_activation_racing_a_cache_refresh_follows_committed_order(
+    manager, monkeypatch, checkpoint_after
+) -> None:
+    session = manager.create("coder")
+    writer = session.start_run("activate")
+    package = SkillPackageRef("agent", "alpha", "owner")
+    append = writer.append
+
+    def refresh_during_append(note):
+        session.activated_skill_contents(session.load_active())
+        session.register_skill_activation("manual", "active")
+        append(note)
+        if checkpoint_after:
+            session.append(
+                ChatMessage.compaction_checkpoint(
+                    summary="checkpoint", projection=[], compacted_token_count=1
+                )
+            )
+
+    monkeypatch.setattr(writer, "append", refresh_during_append)
+    assert writer.activate_skill_context("alpha", {"activation_content": "A"}, package=package)
+    assert session.activated_skill_contents() == (
+        {} if checkpoint_after else {"alpha": "A", "manual": "active"}
+    )
+    assert session.activated_skill_packages() == (
+        {} if checkpoint_after else {"alpha": package, "manual": None}
+    )
+
+
 def test_recent_tool_results_hold_what_the_model_received_newest_first(manager) -> None:
     session = manager.create("coder", session_id="results").start_run("run-1")
 

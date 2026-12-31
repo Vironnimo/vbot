@@ -33,7 +33,7 @@ from core.model_tasks.speech_providers import (
     audio_format_from,
     rejects_transcription_format,
 )
-from core.model_tasks.speech_types import SpeechAudioChunk
+from core.model_tasks.speech_types import SpeechAudioChunk, SpeechOptionRejectedError
 from core.providers.errors import (
     ProviderContentRefusedError,
     ProviderError,
@@ -376,6 +376,7 @@ async def test_mistral_transcription_sends_repeated_fields_and_normalizes_speake
         "text": "test transcript",
         "language": "en",
         "segments": [{"text": "test transcript", "start": 0, "end": 1, "speaker_id": "speaker_1"}],
+        "words": [{"word": "test", "start": 0, "end": 0.5}],
         "usage": {"prompt_tokens": 10, "completion_tokens": 2},
     }
     route = respx.post(MISTRAL_BASE + "/audio/transcriptions").respond(200, json=payload)
@@ -465,6 +466,38 @@ async def test_mistral_tts_decodes_json_audio_and_sends_its_own_voice_field() ->
 
 
 @pytest.mark.parametrize(
+    ("event", "option"),
+    [
+        ({"type": "error", "code": "voice_unavailable"}, "voice"),
+        ({"error": {"code": "unsupported_output_format"}}, "output format"),
+        ({"error": {"code": "content_policy_violation"}}, None),
+    ],
+)
+@pytest.mark.asyncio
+@respx.mock
+async def test_mistral_speech_reports_explicit_rejection_before_audio(
+    event: dict[str, Any], option: str | None
+) -> None:
+    body = f"data: {json.dumps(event)}\n\n".encode()
+    route = respx.post(MISTRAL_BASE + "/audio/speech").mock(
+        return_value=httpx.Response(
+            200, stream=httpx.ByteStream(body), headers={"content-type": "text/event-stream"}
+        )
+    )
+    callback = AsyncMock()
+    with pytest.raises(
+        SpeechOptionRejectedError if option else ProviderContentRefusedError
+    ) as error:
+        await _client("mistral", "test-tts").synthesize(
+            "test speech", options={"response_format": "pcm"}, on_audio=callback
+        )
+    if option:
+        assert isinstance(error.value, SpeechOptionRejectedError) and error.value.option == option
+    callback.assert_not_awaited()
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize(
     "body",
     [
         pytest.param({}, id="missing-audio"),
@@ -475,6 +508,11 @@ async def test_mistral_tts_decodes_json_audio_and_sends_its_own_voice_field() ->
             id="unfinished-stream",
         ),
         pytest.param(b'data: {"type":"error"}\n\n', id="stream-error"),
+        pytest.param(
+            b'data: {"type":"speech.audio.delta","audio_data":"AQABAA=="}\n\n'
+            b'data: {"type":"error","code":"voice_unavailable"}\n\n',
+            id="rejection-after-audio",
+        ),
         pytest.param(
             b'data: {"type":"speech.audio.delta","audio_data":"AQABAA=="}\n\n'
             b'data: {"type":"speech.audio.done","error":{"code":500},'
@@ -582,6 +620,12 @@ async def test_openrouter_tts_sends_json_and_returns_audio_bytes(
         pytest.param(httpx.Response(502, text="invalid upstream response"), id="ambiguous-502"),
         pytest.param(httpx.Response(200, content=b""), id="empty-success"),
         pytest.param(httpx.Response(200, html="<h1>Maintenance</h1>"), id="html-success"),
+        pytest.param(
+            httpx.Response(
+                200, content=b"\x89PNG\r\n\x1a\n", headers={"content-type": "image/png"}
+            ),
+            id="wrong-binary-media",
+        ),
         pytest.param(
             httpx.Response(
                 200,
@@ -805,7 +849,11 @@ async def test_streamed_tts_plays_before_provider_completion_and_closes_without_
                 "diarize": False,
             },
             {"languageCodes": ["de-DE"], "mode": "SMART", "customVocabulary": ["vBot", "Gemini"]},
-            [{"thoughtSignature": "abc"}, {"audioTranscription": {"text": "Hallo vBot."}}],
+            [
+                {"thoughtSignature": "abc"},
+                {"thought": True, "text": "reasoning"},
+                {"audioTranscription": {"text": "Hallo vBot."}},
+            ],
             "Hallo vBot.",
             [],
             id="smart-vocabulary",
@@ -896,7 +944,10 @@ async def test_google_transcription_sends_inline_audio_and_reads_transcription_p
     route = respx.post(f"{GOOGLE_BASE}/models/gemini-3.5-transcribe:generateContent").respond(
         200,
         json={
-            "candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}],
+            "candidates": [
+                {"index": 1, "content": {"parts": [{"text": "other"}]}, "finishReason": "SAFETY"},
+                {"content": {"role": "model", "parts": parts}, "finishReason": "STOP"},
+            ],
             "usageMetadata": {"promptTokenCount": 130, "candidatesTokenCount": 12},
         },
     )

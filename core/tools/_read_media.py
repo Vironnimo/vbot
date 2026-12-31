@@ -196,7 +196,13 @@ def _read_visual_media(
     )
 
 
-async def _read_audio(speech_service: Any, audio: _PreparedAudio) -> str | JsonObject:
+@dataclass(frozen=True)
+class _Transcript:
+    text: str
+    partial: bool = False
+
+
+async def _read_audio(speech_service: Any, audio: _PreparedAudio) -> _Transcript | JsonObject:
     try:
         result = await speech_service.transcribe(
             audio.raw, filename=audio.resolved.name, media_type=audio.media_type
@@ -208,15 +214,28 @@ async def _read_audio(speech_service: Any, audio: _PreparedAudio) -> str | JsonO
             f"{str(error).rstrip('.')}. "
             "Ask the user to check speech-to-text availability or provide a transcript.",
         )
-    return result.text or ""
+    if not result.text.strip():
+        for entries, key in ((result.segments, "text"), (result.words, "word")):
+            parts = [
+                text
+                for entry in entries
+                if isinstance(text := entry.get(key), str) and text.strip()
+            ]
+            if parts:
+                return _Transcript("\n".join(parts), partial=True)
+    return _Transcript(result.text)
 
 
 def _transcription_page(
-    audio: _PreparedAudio, text: str, arguments: JsonObject, context: ToolContext
+    audio: _PreparedAudio, transcript: _Transcript, arguments: JsonObject, context: ToolContext
 ) -> JsonObject:
+    text = transcript.text
     if context.programmatic:
         try:
-            return _checked(context, tool_success(program.read_text(text, arguments)))
+            data = program.read_text(text, arguments)
+            if transcript.partial:
+                data["partial"] = True
+            return _checked(context, tool_success(data))
         except program.ReadTooLargeError:
             return bridge.result_too_large()
     if not text.strip():
@@ -225,6 +244,11 @@ def _transcription_page(
         )
     position = read_position(arguments)
     header = f"[Transcription of {audio.label} ({audio.media_type})]:\n"
+    if transcript.partial:
+        header = (
+            f"[Partial transcription of {audio.label} ({audio.media_type}). "
+            "The provider returned fragments without a full transcript.]\n"
+        )
     page = render_text_page(
         text,
         position.line,

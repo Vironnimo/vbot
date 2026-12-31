@@ -212,7 +212,11 @@ def _map_expected_error(error: Exception) -> RpcError:
     if isinstance(error, ModelConfigurationError):
         return RpcError(RPC_ERROR_INVALID_REQUEST, str(error))
     if isinstance(error, TaskModelValidationError):
-        return RpcError(RPC_ERROR_INVALID_REQUEST, str(error))
+        return RpcError(
+            RPC_ERROR_INVALID_REQUEST,
+            str(error),
+            data={"reason": "invalid_target"} if error.invalid_target else None,
+        )
     if isinstance(error, (AgentNotFoundError, ResolutionAgentNotFoundError)):
         return RpcError(RPC_ERROR_AGENT_NOT_FOUND, str(error))
     if isinstance(error, AgentPlacementError):

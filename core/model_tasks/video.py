@@ -417,7 +417,10 @@ class VideoService:
         if receipt is not None:
             assert self.recovery is not None and before_output_write is not None
             try:
-                return await self.recovery.save(receipt[0], directory, result, before_output_write)
+                artifact, _ = await self.recovery.save(
+                    receipt[0], directory, result, before_output_write
+                )
+                return artifact
             except (OutputWriteError, VideoDestinationChangedError) as error:
                 raise VideoOutcomeUnknownError(
                     str(error),

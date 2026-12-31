@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from difflib import get_close_matches
 from pathlib import Path
 from typing import Any
@@ -480,6 +480,14 @@ def skill_inventory(instance: ServerInstance) -> CommandResult:
     if "skills" not in payload.data or not all(isinstance(rows, list) for rows in groups.values()):
         return CommandResult(False, "The server returned no valid Skill inventory.", instance)
     packages = _project_package_details(payload.data)
+    if packages:
+        groups["skills"] = [
+            {**row, "project_selection": package.selection}
+            if isinstance(row, dict)
+            and (package := packages.get(_string_or_default(row.get("id"), "")))
+            else row
+            for row in groups["skills"]
+        ]
     return grouped_list_result(
         instance,
         groups,
@@ -520,7 +528,7 @@ def skill_set_disabled(instance: ServerInstance, target: str, disabled: bool) ->
                 origin += f" of {skill['owner_id']}"
             line = f"- {skill['id']}  [{origin}]"
             if details := packages.get(skill["id"]):
-                line += f"  {details}"
+                line += f"  {details.label}"
             lines.append(inline_text(line))
         return CommandResult(ok=False, message="\n".join(lines), instance=instance)
     entry_id = matches[0]["id"] if matches else target
@@ -534,7 +542,7 @@ def skill_set_disabled(instance: ServerInstance, target: str, disabled: bool) ->
     name = _string_or_default(payload.data.get("name"), target)
     message = f"{state} skill {name}"
     if details := _project_package_details(inventory.data, switched_id=entry_id).get(entry_id):
-        message += f"  [{details}]"
+        message += f"  [{details.label}]"
     return CommandResult(
         ok=True,
         message=inline_text(message),
@@ -827,9 +835,15 @@ def _format_archived(entry: Mapping[str, Any]) -> str:
     )
 
 
+@dataclass(frozen=True)
+class _ProjectPackage:
+    label: str
+    selection: dict[str, Any]
+
+
 def _project_package_details(
     inventory: Mapping[str, Any], *, switched_id: str | None = None
-) -> dict[str, str]:
+) -> dict[str, _ProjectPackage]:
     """Resolve Project precedence across pages. A switch invalidates the old ordering."""
     packages = {
         skill["id"]: skill
@@ -874,12 +888,19 @@ def _project_package_details(
                 fields.append("shadowed")
         if blocked:
             fields.append("name excluded in project")
-        details[entry_id] = "; ".join(fields)
+        selection = public_fields(choice, "active", "package_id", "next_package_id")
+        if blocked:
+            selection["active"] = False
+        details[entry_id] = _ProjectPackage("; ".join(fields), selection)
     return details
 
 
 def _format_inventory(
-    instance: ServerInstance, data: object, packages: Mapping[str, str], *, has_skills: bool
+    instance: ServerInstance,
+    data: object,
+    packages: Mapping[str, _ProjectPackage],
+    *,
+    has_skills: bool,
 ) -> str:
     """Render the manager inventory payload as deterministic plain text."""
 
@@ -931,7 +952,7 @@ def _format_inventory(
     return "\n".join(lines)
 
 
-def _format_inventory_row(skill: object, packages: Mapping[str, str]) -> str:
+def _format_inventory_row(skill: object, packages: Mapping[str, _ProjectPackage]) -> str:
     if not isinstance(skill, dict):
         return "- invalid inventory entry"
     name = _string_or_default(skill.get("name"), "?")
@@ -948,7 +969,7 @@ def _format_inventory_row(skill: object, packages: Mapping[str, str]) -> str:
         f"shared_with: {shared_with}",
     ]
     if package := packages.get(_string_or_default(skill.get("id"), "")):
-        details.append(package)
+        details.append(package.label)
     if skill.get("editable_scope"):
         details.append(f"created_by: {_string_or_default(skill.get('created_by'), 'unknown')}")
         details.append(f"pinned: {'yes' if skill.get('pinned') else 'no'}")

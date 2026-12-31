@@ -14,8 +14,9 @@ import { trimmedString } from './values.js';
 // each stretch of the span's Runs that follow each other directly in the
 // timeline. A Run records its span start as `timing.work_started_at`; the
 // latest Run of a Session that is still working or waiting takes it from
-// Session activity (`workStartedAt`). An earlier Run belongs to a later Run's
-// span when that span had begun before the earlier Run ended. Returns, by Run
+// Session activity (`workStartedAt`). Compare the exact UTC span markers, as
+// clock corrections can make separate spans overlap. For older Runs without
+// a marker, fall back to comparing their end with the span start. Returns, by Run
 // item id, `{ footerRuns, headerRuns }`: the Runs whose footer the Run shows
 // (the whole span for its last Run, else empty), and the Runs whose header
 // it shows (itself and the span's Runs right after it, else empty when a Run
@@ -26,7 +27,7 @@ export const runSpanGroups = (timelineItems, { workStartedAt = null } = {}) => {
   const spanOf = new Map();
   const footers = new Map();
   let group = [];
-  let spanStartMs = null;
+  let spanStart = null;
   const flush = () => {
     group.reverse();
     group.forEach((run, index) => {
@@ -37,18 +38,18 @@ export const runSpanGroups = (timelineItems, { workStartedAt = null } = {}) => {
   };
   for (let index = runs.length - 1; index >= 0; index -= 1) {
     const run = runs[index];
-    const endMs = timestampToMs(run.endTimestamp);
-    if (
-      group.length > 0 &&
-      !(spanStartMs !== null && endMs !== null && spanStartMs <= endMs)
-    ) {
-      flush();
+    const marker = run.timing?.work_started_at;
+    if (group.length > 0) {
+      if (marker != null) {
+        if (marker !== spanStart) flush();
+      } else {
+        const startMs = timestampToMs(spanStart);
+        const endMs = timestampToMs(run.endTimestamp);
+        if (startMs === null || endMs === null || startMs > endMs) flush();
+      }
     }
     if (group.length === 0) {
-      spanStartMs = timestampToMs(
-        run.timing?.work_started_at ??
-          (index === runs.length - 1 ? workStartedAt : null),
-      );
+      spanStart = marker ?? (index === runs.length - 1 ? workStartedAt : null);
     }
     group.push(run);
   }

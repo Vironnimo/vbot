@@ -418,6 +418,11 @@ def append_messages(
                     "(SELECT run_key FROM runs WHERE session_key = ?) AND delivered = 0",
                     (receipt.removeprefix("video:"), session_key),
                 )
+            elif receipt.startswith("terminal:"):
+                connection.execute(
+                    "DELETE FROM session_open_terminals WHERE session_key = ? AND terminal_id = ?",
+                    (session_key, receipt.removeprefix("terminal:")),
+                )
         entry_key, _ = _store_codec.insert_entry(
             connection, session_key, seq, message, serialized, run_key=run_key
         )

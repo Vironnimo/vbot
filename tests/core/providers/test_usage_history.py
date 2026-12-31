@@ -167,6 +167,9 @@ async def test_samples_reassemble_the_public_snapshot_projection(
         windows=[
             _window(label="5h", unlimited=False, used_units=3, total_units=10, unit="requests"),
             _window(
+                label="Chat", unlimited=True, used_percent=None, reset_at=None, window_seconds=None
+            ),
+            _window(
                 label="Week",
                 used_percent=40.5,
                 reset_at=None,
@@ -209,6 +212,7 @@ async def test_samples_reassemble_the_public_snapshot_projection(
                         "total_units": 10.0,
                     },
                     complete["windows"][1],
+                    complete["windows"][2],
                 ],
             },
             credits_only,
@@ -250,6 +254,7 @@ async def test_append_normalizes_timestamps_and_clamps_percentages(
     [
         ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(used_percent=float("nan"))])),
         ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(used_percent=True)])),
+        ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(used_percent=None)])),
         ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(window_seconds=0)])),
         ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(reset_at="2026-07-01")])),
         ("2026-07-01T01:00:00+00:00", _snapshot(windows=[_window(unlimited="yes")])),

@@ -162,6 +162,8 @@ def _usage_fields(value: Mapping[str, Any] | None) -> dict[str, Any]:
             result[flag] = source[flag]
     if source.get("request_token_parts"):
         result["request_token_parts"] = source["request_token_parts"]
+    if source.get("incomplete_token_usage") is True:
+        result["incomplete_token_usage"] = True
     reported = nonnegative_amount(source.get("reported_cost_usd"))
     if reported is not None:
         result["reported_cost_usd"] = reported

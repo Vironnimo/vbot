@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from cli._pagination import list_result
+from cli._pagination import encode_cursor, list_result
 from cli._recovery import format_command, target_options
 from cli.formatting import inline_text
 from cli.formatting import string_or_default as _string_or_default
@@ -84,12 +85,16 @@ def debug_speech_recordings(
     *,
     limit: int = 20,
     offset: int = 0,
+    cursor: Mapping[str, object] | None = None,
     recording_id: str | None = None,
     all_rows: bool = False,
 ) -> CommandResult:
-    if all_rows and offset:
+    if all_rows and (offset or cursor is not None):
         return CommandResult(
-            False, "--all starts at the beginning. Omit --offset.", instance, refused=True
+            False,
+            "--all starts at the beginning. Omit --offset and --cursor.",
+            instance,
+            refused=True,
         )
     if not 1 <= limit <= 100 or offset < 0:
         return CommandResult(
@@ -144,6 +149,18 @@ def debug_speech_recordings(
             message=json.dumps(row, indent=2, ensure_ascii=True),
             data=row,
         )
+    target = target_options(instance)
+    scope = hashlib.blake2s(json.dumps(target).encode(), digest_size=16).hexdigest()
+    if cursor is not None:
+        anchor = cursor.get("after")
+        index = next((i for i, row in enumerate(rows) if row["recording_id"] == anchor), None)
+        if cursor.get("scope") != scope or index is None:
+            return CommandResult(
+                False,
+                "The cursor no longer matches this recording list. Start again without --cursor.",
+                instance,
+            )
+        offset = index + 1
     selected = rows if all_rows else rows[offset : offset + limit]
     next_offset = offset + len(selected) if offset + len(selected) < len(rows) else None
     lines = [
@@ -159,17 +176,19 @@ def debug_speech_recordings(
             f"{state} {inline_text(row.get('duration_ms'))} ms, "
             f"{inline_text(row.get('size_bytes'))} bytes"
         )
+    next_cursor = None
     if next_offset is not None:
+        next_cursor = encode_cursor({"scope": scope, "after": selected[-1]["recording_id"]})
         lines.append(
             "Next: "
             + format_command(
                 (
                     *list_command,
-                    "--offset",
-                    str(next_offset),
+                    "--cursor",
+                    next_cursor,
                     "--limit",
                     str(limit),
-                    *target_options(instance),
+                    *target,
                 )
             )
         )
@@ -189,6 +208,7 @@ def debug_speech_recordings(
             "unreadable_count": unreadable,
             "offset": offset,
             "next_offset": next_offset,
+            "next_cursor": next_cursor,
         },
     )
 

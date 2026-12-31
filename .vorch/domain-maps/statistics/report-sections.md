@@ -15,7 +15,7 @@ Report-wide rules:
 - **Attribution instants.** Use canonical microseconds. Session diagnostics use Message timestamps, Tool counts use invocation starts, requests use attempt starts and imported calls use retained Message times. Non-canonical stored timestamps fail validation.
 - **Run activity.** `statistics.run_activity` (`_run_activity.py`) requires explicit offsets and uses exact half-open overlap bounds without hour alignment. It returns the total and at most 200 listed Runs per page, including Extension participants, newest start first. A zero-duration Run appears at its start. An empty interval returns no Runs. An open Run overlaps every nonempty interval ending after its start and has null `completed_at` and `duration_ms`. Token totals and Models cover the whole Run (`statistics/reconcile-and-aggregates.md` -> Run requests). The WebUI Limits tab compares these Runs with the selected Provider history interval. Both Limits and the Overview strip read `provider.usage` directly, and Limits also reads `provider.usage_history` (`providers/usage.md`).
   The HTTP-only `include_revision` option supplies an opaque `revision` for a multi-page selection. It covers the ordered Run rows and their Session generations independently of the page. Clients combining pages reject a changed or missing revision.
-- **Series** (overview and usage `series`, runs `daily`, errors `daily`) have one point per bucket, and `window.bucket` names the bucket: `hour` for a window of at most 48 hours (an open `until` counts to the end of the current hour), else `day` (also all-time). A day point is keyed `date` and folds hours into local dates of the IANA `timezone` (`zoneinfo`, DST-correct); an hour point is keyed `hour_start`, the canonical UTC timestamp of the hour, and the WebUI labels it in the Settings zone, including the UTC offset for repeated hours. Dense series fill empty buckets with zeros (sparse Usage below). An all-time series starts at the first active hour, an open end runs to the current hour. A zone with a half-hour offset gets its day boundary at the containing UTC hour. The `daily` names stay for hour buckets too. Errors' `by_hour` uses local hours of day.
+- **Series** (overview and usage `series`, runs `daily`, errors `daily`) have one point per bucket, and `window.bucket` names the bucket: `hour` for a window of at most 48 hours (an open `until` counts to the end of the current hour), else `day` (also all-time). A day point is keyed `date` and uses the IANA `timezone`; an hour point is keyed `hour_start`, the canonical UTC timestamp of the hour, and the WebUI labels it in the Settings zone, including the UTC offset for repeated hours. Dense series fill empty buckets with zeros (sparse Usage below). An all-time series starts at the first active hour, an open end runs to the current hour. The `daily` names stay for hour buckets too. Run starts and Session errors use their exact timestamps for local dates and hours, including fractional offsets. Usage totals use the local date of each UTC hour's start because the cube has hourly resolution.
 - **Money** is summed as integer nano-USD and converted to USD floats once. `null` means unknown, never 0: a cost is null when calls exist and none is priced, a Run's cost when every one of its requests is unpriced. The WebUI applies the same rule when combining days into weeks and months. Days without calls contribute no pricing evidence. An active period with zero or unknown cost still shows its trend data table. Cost rankings put the highest known cost first, unknown cost last, then calls and key.
 - **Percentiles** are nearest-rank over `agg_runs` rows (exact; durations and costs of finished Runs only) and approximate for Tools (the histogram's nearest-rank sample placed geometrically inside its bucket, clamped to the bucket and the Tool's `max_ms`).
 - **Shared shapes.** `_sections/common.py` defines `Totals.json` and RunRow
@@ -51,13 +51,17 @@ Report-wide rules:
   at least 20 calls to that Tool. Other insights require at least 25%
   uncached share of estimated value, 60% of spend held by the top 10% of
   at least ten priced Runs, 20 failed attempts in an hour or 100 iterations
-  in one Run.
+  in one Run. The top Run share includes the number of priced Runs and
+  all Runs, so a known subtotal never implies complete coverage. A failure
+  burst identifies a Model only when it leads alone. It reports the peak
+  failure count per Model and the number of Models at that count.
 - **activity** lists local dates with Runs or requests in ascending order.
   Only a user's Run (`user` or `channel` origin) makes a day active.
   Count User messages, Sessions and Agents only for those Runs. Token
   totals sum all ledger input and output. Tool calls and file changes
   cover all Runs.
-  A current streak can end yesterday or today. Hour and weekday counts use
+  A current streak can end today or on the previous date that occurred in the zone.
+  A skipped date adds no day and does not break a streak. Hour and weekday counts use
   local starts of the user's Runs, Monday first. Favorite Model ranks by
   token share and favorite Agent by share of the user's Runs. The busiest
   day (earlier date wins ties) and top listed Session have the most user

@@ -244,7 +244,6 @@ def _add_log_parsers(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
     count.add_argument(
         "--limit",
         type=int,
-        default=100,
         help="Print the newest N matching entries. Omit for 100. Zero reads all entries.",
     )
     count.add_argument(
@@ -648,11 +647,12 @@ def _add_librarian_parsers(
     run_parser.add_argument("agent", metavar="<agent-id>", help="Identity Agent id")
     undo_parser = _add_command_parser(commands, "undo", LIBRARIAN_HELP["undo"])
     undo_parser.add_argument("agent", metavar="<agent-id>", help="Identity Agent id")
-    undo_parser.add_argument(
+    selection = undo_parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--pass-id", metavar="<id>", help="Pass id printed by librarian status")
+    selection.add_argument(
         "--started-at",
-        required=True,
         metavar="<timestamp>",
-        help="Exact ISO 8601 start timestamp of the pass, printed by librarian status",
+        help="Exact ISO 8601 start timestamp from librarian status when it identifies one pass",
     )
     undo_parser.add_argument(
         "--json", action="store_true", help="Print the resulting status as JSON"

@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -22,7 +22,7 @@ import core.tools._programmatic_results as bridge
 import core.tools._read_text as read_text_module
 import core.tools.read as read_module
 import core.tools.read_extract as read_extract_module
-from core.model_tasks import SpeechError
+from core.model_tasks import SpeechError, SpeechTranscriptionResult
 from core.permissions import (
     BoundaryContext,
     PermissionBoundary,
@@ -304,12 +304,32 @@ async def test_a_directory_is_listed_and_paged_without_being_stamped(
             is_dir=Mock(side_effect=cause),
             stat=Mock(side_effect=cause),
         )
-        for name, cause in (("gone", FileNotFoundError), ("private", PermissionError))
+        for name, cause in (
+            ("gone", FileNotFoundError),
+            ("Plan  7 B", FileNotFoundError),
+            ("private", PermissionError),
+        )
     ]
+    unavailable.append(
+        SimpleNamespace(
+            name="Plan",
+            path=str(folder / "Plan"),
+            is_dir=lambda: False,
+            stat=lambda: SimpleNamespace(st_size=7),
+        )
+    )
     monkeypatch.setattr(
         read_module, "os", SimpleNamespace(scandir=lambda _: nullcontext(unavailable))
     )
-    assert content(await read(tmp_path, {"path": "folder"})).splitlines()[1:] == ["gone", "private"]
+    for programmatic in (False, True):
+        ctx = replace(make_context(tmp_path), programmatic=programmatic)
+        page = await read(tmp_path, {"path": "folder"}, context=ctx)
+        assert content(page).splitlines()[0 if programmatic else 1 :] == [
+            "gone",
+            "Plan  7 B",
+            '"Plan  7 B"',
+            "private",
+        ]
 
     # POSIX names may contain line breaks or bytes decoded with surrogateescape.
     # A literal JSON spelling is a different entry.
@@ -1253,6 +1273,26 @@ async def test_audio_is_transcribed(tmp_path: Path, transcript: str) -> None:
         assert "voice.mp3" in content(result) and "30 B" in content(result)
     assert speech.calls == [(_AUDIO, "voice.mp3", "audio/mpeg")]
     assert file_state.check_stale("session-1", (tmp_path / "voice.mp3").resolve()) is None
+
+
+@pytest.mark.asyncio
+async def test_audio_fragments_survive_without_a_complete_transcript(tmp_path: Path) -> None:
+    (tmp_path / "voice.mp3").write_bytes(_AUDIO)
+    transcribe = AsyncMock(
+        return_value=SpeechTranscriptionResult(
+            text=" ", segments=({"text": "North."}, {"text": "South."})
+        )
+    )
+    registry = read_registry(speech=SimpleNamespace(transcribe=transcribe))
+    ctx = make_context(tmp_path)
+    first = await registry.dispatch(ctx, {"path": "voice.mp3", "limit": 1})
+    assert "North." in content(first)
+    next_page = await registry.dispatch(
+        replace(ctx, programmatic=True),
+        {"path": "voice.mp3", "offset": first["data"]["next_offset"]},
+    )
+    assert next_page["data"] == {"content": "South.", "partial": True}
+    transcribe.assert_awaited_once()
 
 
 @pytest.mark.asyncio

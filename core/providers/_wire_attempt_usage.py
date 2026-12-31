@@ -26,7 +26,11 @@ def buffered_usage(
         return latest
     total = _failed_attempt_usage([*failed, latest or {}]) or {}
     total.pop("type", None)
-    return {**(latest or {}), **total, "last_request_usage": latest or {}}
+    result = {**(latest or {}), **total, "last_request_usage": latest or {}}
+    if "reported_cost_usd" not in total:
+        # An explicitly unknown aggregate must not inherit the last charge.
+        result.pop("reported_cost_usd", None)
+    return result
 
 
 _TOKEN_FIELDS = (

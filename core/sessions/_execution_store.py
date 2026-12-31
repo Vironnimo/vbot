@@ -649,10 +649,16 @@ class SessionExecutionStore:
         notes: Sequence[str],
         *,
         generation_id: str,
+        completion_receipts: tuple[str, ...] = (),
     ) -> None:
         self._store._execute_write(
             lambda connection: _store_external_notes.append_notes_once(
-                connection, address, delivery_id, notes, generation_id=generation_id
+                connection,
+                address,
+                delivery_id,
+                notes,
+                generation_id=generation_id,
+                completion_receipts=completion_receipts,
             ),
             patience_s=TRANSCRIPT_WRITE_PATIENCE_S,
         )

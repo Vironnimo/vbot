@@ -149,7 +149,7 @@ def test_debug_speech_lists_metadata_and_shows_the_selected_recording(
     rpc.reply("debug.speech_list", {"recordings": recordings})
     code, out, _ = run_cli("debug", "speech", "list", "--limit", "1")
     assert code == 0 and "two" in out and "private transcript" not in out
-    assert "debug speech list --offset 1 --limit 1 --host" in out
+    assert "debug speech list --cursor " in out and "--limit 1 --host" in out
     code, out, _ = run_cli("debug", "speech", "list", "--limit", "1", "--all", "--json")
     assert code == 0 and "private transcript" not in out
     assert [r["recording_id"] for r in json.loads(out)["result"]["recordings"]] == ["two", "one"]
@@ -166,6 +166,23 @@ def test_debug_speech_lists_metadata_and_shows_the_selected_recording(
     report = json.loads(out)
     assert code == 1 and report["result"] == {"recording_id": "one", "unreadable_count": 1}
     assert "debug speech show one --host" in report["error"]["message"]
+
+
+def test_debug_speech_cursor_survives_new_recordings_but_refuses_a_lost_anchor(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    rows = [{"recording_id": key} for key in ("new", "anchor", "old")]
+    rpc.reply("debug.speech_list", {"recordings": rows[1:]})
+    rpc.reply("debug.speech_list", {"recordings": rows})
+    rpc.reply("debug.speech_list", {"recordings": rows[:1]})
+    args = ("debug", "speech", "list", "--limit", "1", "--json")
+    code, out, _ = run_cli(*args)
+    assert code == 0
+    cursor = json.loads(out)["result"]["next_cursor"]
+    code, out, _ = run_cli(*args, "--cursor", cursor)
+    assert code == 0 and json.loads(out)["result"]["recordings"] == rows[2:]
+    code, out, _ = run_cli(*args, "--cursor", cursor)
+    assert code == 1 and json.loads(out)["ok"] is False
 
 
 def test_debug_speech_clear_requires_explicit_confirmation(rpc: FakeRpc, run_cli: RunCli) -> None:

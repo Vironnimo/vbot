@@ -14,6 +14,8 @@ A 202 response identifies the request, Session and status URL; a queued request 
 
 Admission requires a durable claim when the budget or Session needs one. A failed write or two failed directory flushes return HTTP 503 before acceptance. Reconciliation checks any visible claim against Chat. Once Chat accepts a task, a failed catalog save returns the receipt with `durability_warning`, including on an idempotent retry or after an optional wait. A visible settlement keeps the recorded budget and Session binding. An unpublished settlement leaves the durable claim for reconciliation. The task must not be submitted again to recover the catalog.
 
+An unconfirmed directory flush while clearing an earlier claim blocks the current new submission before acceptance. A no-op edit reports that warning with its applied result. A later confirmed catalog write covers the reconciliation too. Startup retains the published checkpoint and its budget, with the catalog writer's warning.
+
 During Queue drain, Chat can already have an active Run while its receipt still says queued. A program's wait follows that Run only when the input id and Session generation match. Status reads keep reporting the durable receipt.
 
 `ProgramTasks.run_started` captures the optional chat destination for each Run independently, including a Run starting from the Queue. The destination check (`cron.md` -> Delivery) leaves the program's receipt and Session result intact. Recovery of a terminal receipt with a pending claim uses the claimed job under the catalog edit lock, before an edit can replace it.

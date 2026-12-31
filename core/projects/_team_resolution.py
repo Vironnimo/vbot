@@ -70,12 +70,21 @@ class TeamResolution:
         report = result.report.with_findings(model_findings + pointer_findings)
         return replace(result, team=translated, report=report)
 
-    def team_for_project(self, project_id: str | Project) -> list[AgentProfile]:
-        """Return the current cached Team snapshot for one registered Project."""
+    def team_for_project(
+        self, project_id: str | Project, *, check_member: str | None = None
+    ) -> list[AgentProfile]:
+        """An incomplete scan can confirm a member but cannot prove absence."""
         project = (
             self._owner._load_project(project_id) if isinstance(project_id, str) else project_id
         )
-        return list(self._project_team(project))
+        result = self._cached_structure(project)
+        if (
+            check_member is not None
+            and not result.team_complete
+            and all(member.agent_id != check_member for member in result.team)
+        ):
+            raise AgentResolutionError(f"Team scan incomplete for project '{project.project_id}'")
+        return list(result.team)
 
     def _refresh_structure(self, project: Project) -> ScanResult:
         token = object()
@@ -137,15 +146,12 @@ class TeamResolution:
         # result is cached so the next turn does not re-walk the repo.
         return self._refresh_structure(project)
 
-    def _project_team(self, project: Project) -> list[AgentProfile]:
-        return self._cached_structure(project).team
-
     def fresh_member(
         self, project: Project, agent_id: str
     ) -> tuple[list[AgentProfile], AgentProfile]:
         """Check cached membership, then load the definition fresh for this operation."""
         project_id = project.project_id
-        team = self._project_team(project)
+        team = self.team_for_project(project, check_member=agent_id)
         if agent_id not in {member.agent_id for member in team}:
             raise ResolutionAgentNotFoundError(
                 f"agent '{agent_id}' is not on project '{project_id}' team"

@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
-_LIST_PREFIX = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]")
+_LIST_PREFIX = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|(?=\r?$))")
 _BLOCK = re.compile(r" {0,3}(?:>|\t)| {4}")
 _QUOTES = {
     '"': '"',
@@ -107,12 +107,33 @@ def _inline_literals(text: str, start: int, end: int) -> Iterator[tuple[int, int
     yield from sorted(ranges)
 
 
+def _list_blocks(text: str) -> dict[int, bool]:
+    """Identify which list rows are literal examples and which are prose."""
+    from markdown_it import MarkdownIt
+
+    # Match the line coordinates of splitlines(), including Unicode separators.
+    source = "\n".join(text.splitlines())
+    rows: dict[int, bool] = {}
+    items = quotes = 0
+    for token in MarkdownIt("commonmark").disable("inline").parse(source):
+        if token.tag == "li":
+            items += token.nesting
+        elif token.tag == "blockquote":
+            quotes += token.nesting
+        elif items and token.map and token.type in {"inline", "code_block", "fence"}:
+            literal = token.type != "inline" or quotes > 0
+            rows.update(dict.fromkeys(range(*token.map), literal))
+    return rows
+
+
 def _literal_ranges(text: str) -> Iterator[tuple[int, int]]:
     """Ranges where neither typing a token nor choosing a file can mention it."""
     offset = prose = 0
     fence = ""
     indent = 0
-    for line in text.splitlines(keepends=True):
+    saw_list = False
+    list_blocks: dict[int, bool] | None = None
+    for row, line in enumerate(text.splitlines(keepends=True)):
         literal = True
         if fence:
             # A fence inside a list can close at the item's indentation.
@@ -123,16 +144,24 @@ def _literal_ranges(text: str) -> Iterator[tuple[int, int]]:
         else:
             indent = 0
             while prefix := _LIST_PREFIX.match(line, indent):
+                saw_list = True
                 indent = prefix.end()
             body = line[indent:]
-            mark = _FENCE.match(body)
-            if mark and not (mark[1][0] == "`" and "`" in body[mark.end() :]):
-                fence = mark[1]
-            elif not _BLOCK.match(body):
-                if body.strip():
+            literal = bool(_BLOCK.match(body))
+            # Four columns can belong to the list marker itself. Resolve
+            # ambiguous blocks once, including less indented continuations.
+            if literal and saw_list and list_blocks is None:
+                list_blocks = _list_blocks(text)
+            if list_blocks is not None and line.startswith((" ", "\t")):
+                literal = list_blocks.get(row, literal)
+            if not literal:
+                mark = _FENCE.match(body)
+                if mark and not (mark[1][0] == "`" and "`" in body[mark.end() :]):
+                    fence = mark[1]
+                    literal = True
+                elif body.strip():
                     offset += len(line)
                     continue
-                literal = False
         yield from _inline_literals(text, prose, offset)
         # Include the last caret position on a literal line without a newline.
         if literal:

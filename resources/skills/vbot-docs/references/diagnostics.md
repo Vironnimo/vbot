@@ -11,7 +11,7 @@ vbot log list
 vbot log read <daily-log-name> --page-size 20 --level error
 ```
 
-- Use the file name from `log list`. With `--page-size`, follow `Next:` with both `--before` and `--cursor` to read older entries from the same file. Add `--json` for complete entries on a page. Without paging flags, `log read` prints the newest 100 matches in full, in file order. `--limit N` sets the count. `--query` matches timestamps, levels, logger names, messages and continuation lines without matching case. Use `--all` or `--limit 0` to read every match.
+- Use the file name from `log list`. With `--page-size`, follow `Next:` with both `--before` and `--cursor` to read older entries from the same file. Add `--json` for complete entries on a page. Without paging flags, `log read` prints the newest 100 matches in full, in file order. `--limit N` sets the count. `--query` matches timestamps, levels, logger names, messages and continuation lines without matching case. To read every match, replace the page size or positive limit with `--all` or `--limit 0`.
 
 ## Debug traces: raw Provider traffic
 
@@ -30,7 +30,7 @@ vbot debug clear
 
 ## Speech debug recordings
 
-Use `vbot debug speech list` to find a recording by timestamp, duration and size on the selected server. Add `--all` to list every retained recording. `vbot debug speech show <recording-id>` gives its metadata and full stored transcript or error. To listen to the original audio, open the recording in the WebUI under Settings > Debug > Speech recognition with Debug mode enabled. To remove all speech debug recordings there, use `vbot debug speech clear --yes`; Provider traces are managed separately.
+Use `vbot debug speech list` to find a recording by timestamp, duration and size on the selected server. Follow `Next:` with `--cursor` to continue after the last recording on the page, or add `--all` to list every retained recording. `vbot debug speech show <recording-id>` gives its metadata and full stored transcript or error. To listen to the original audio, open the recording in the WebUI under Settings > Debug > Speech recognition with Debug mode enabled. To remove all speech debug recordings there, use `vbot debug speech clear --yes`; Provider traces are managed separately.
 
 ## Performance: server responsiveness and timelines
 

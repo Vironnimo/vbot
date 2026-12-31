@@ -43,6 +43,12 @@ describe('StatisticsView', () => {
         credits: { enabled: true, balance: 3.52, unit: 'USD' },
         windows: [],
       },
+      {
+        connection: 'github-copilot:oauth',
+        account: 'work',
+        display_name: 'Copilot Work',
+        windows: [{ label: 'Chat', unlimited: true, used_percent: null }],
+      },
     );
     rpcMock.mockImplementation(routedRpc(usage));
 
@@ -63,9 +69,10 @@ describe('StatisticsView', () => {
       t('statistics.dimension.provider'),
       t('statistics.overview.limitsFiveHours'),
       t('statistics.granularity.week'),
+      'Chat',
       'Week (Opus)',
     ]);
-    const [openaiRow, claudeRow] = table.tBodies[0].rows;
+    const [openaiRow, claudeRow, copilotRow] = table.tBodies[0].rows;
     const percentIn = (row, index) =>
       row.cells[index]
         .querySelector('[role="meter"]')
@@ -75,11 +82,15 @@ describe('StatisticsView', () => {
       '88',
       undefined,
     ]);
-    expect([1, 2, 3].map((i) => percentIn(claudeRow, i))).toEqual([
+    expect([1, 2, 4].map((i) => percentIn(claudeRow, i))).toEqual([
       undefined,
       '0',
       '95',
     ]);
+    expect(copilotRow.cells[3].textContent).toContain(
+      t('statistics.limits.unlimited'),
+    );
+    expect(percentIn(copilotRow, 3)).toBeUndefined();
     expect(openaiRow.cells[2].querySelector('.fill--warn')).not.toBeNull();
     expect(openaiRow.cells[2].textContent).toMatch(/Resets in /);
     const balance = strip.querySelector('.balances li');
@@ -96,6 +107,11 @@ describe('StatisticsView', () => {
     expect(document.body.textContent).toContain('0.25 credits');
     expect(document.body.textContent).toContain('5h');
     expect(document.querySelector('.stats-limit-window__reset')).toBeTruthy();
+    const unlimited = [
+      ...document.querySelectorAll('.stats-limit-window'),
+    ].find((row) => row.textContent.includes(t('statistics.limits.unlimited')));
+    expect(unlimited.querySelector('.stats-limit-window__track')).toBeNull();
+    expect(unlimited.querySelector('.stats-limit-window__used')).toBeNull();
     // The error snapshot renders its message cleanly rather than crashing.
     expect(document.body.textContent).toContain('GitHub Copilot');
     expect(document.body.textContent).toContain('HTTP 401');

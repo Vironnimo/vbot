@@ -696,12 +696,7 @@ export function createCronEditor(context) {
     set submittingForm(value) {
       submittingForm = value;
     },
-    get mutatingJobId() {
-      return actions.state.mutatingJobId;
-    },
-    set mutatingJobId(value) {
-      actions.state.mutatingJobId = value;
-    },
+    isMutating: actions.isMutating,
     get deleteConfirmJob() {
       return actions.state.deleteConfirmJob;
     },

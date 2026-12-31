@@ -12,6 +12,7 @@ from typing import Any
 
 from core.external_history.errors import ExternalHistoryError
 from core.external_history.files import (
+    _decode_record,
     _lines,
     _opencode_entries,
     _opencode_message_error,
@@ -180,12 +181,13 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                         "conversation with Hermes before importing."
                     )
                 if isinstance(raw.get("tool_calls"), str):
-                    raw["tool_calls"] = json.loads(raw["tool_calls"])
+                    raw["tool_calls"] = _decode_record(raw["tool_calls"])
                 if isinstance(raw.get("content"), str) and raw["content"].lstrip().startswith("["):
                     try:
                         blocks = json.loads(raw["content"])
                         if isinstance(blocks, list) and blocks and all(map(_hermes_block, blocks)):
-                            raw["content"] = blocks
+                            # Only block arrays are protocol data. Literal JSON stays intact.
+                            raw["content"] = _decode_record(raw["content"])
                     except json.JSONDecodeError:
                         pass
                 result.entries.append(conversation_entry(raw, fallback))
@@ -247,7 +249,7 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                     raise _damaged_openclaw()
                 sequences.add(seq)
                 last_position = position
-                records.append(json.loads(payload))
+                records.append(_decode_record(payload))
             if not has_active_path:
                 _require_linear_openclaw(records)
             _lines(result, records)
@@ -268,7 +270,7 @@ def _damaged_openclaw() -> ExternalHistoryError:
 def _opencode_record(row: sqlite3.Row) -> dict[str, Any]:
     """Keep native columns separate from identically named JSON fields."""
     record = {k: _value(v) for k, v in dict(row).items() if k.lower() != "data"}
-    record["data"] = json.loads(row["data"])
+    record["data"] = _decode_record(row["data"])
     return record
 
 
@@ -291,11 +293,21 @@ def _opencode_messages(
 
     seen: set[str] = set()
     matched_parts = 0
+    previous_seq = None
     for row in db.execute(
         f'SELECT {_columns(db, message_table)} FROM "{message_table}" '
         f"WHERE {_id_match('session_id')} ORDER BY {order}",
         {"id": session_id},
     ):
+        if modern:
+            seq = row["seq"]
+            if not isinstance(seq, int) or seq == previous_seq:
+                raise ExternalHistoryError(
+                    f"Nothing was imported. OpenCode Session {session_id!r} lacks a unique "
+                    "integer position for each message. Use a complete export of the "
+                    "selected conversation."
+                )
+            previous_seq = seq
         record = _opencode_record(row)
         data = record["data"].copy()
         message_id = row["id"]
@@ -310,7 +322,17 @@ def _opencode_messages(
         keys = {"id": str(message_id), "session": session_id}
         raw_parts = []
         unscoped = False
+        previous_ordinal = None
         for part in db.execute(part_query, keys):
+            if modern:
+                ordinal = part["ordinal"]
+                if not isinstance(ordinal, int) or ordinal == previous_ordinal:
+                    raise ExternalHistoryError(
+                        f"Nothing was imported. OpenCode Session {session_id!r}, "
+                        f"message {message_id!r} lacks a unique integer position for each "
+                        "part. Use a complete export of the selected conversation."
+                    )
+                previous_ordinal = ordinal
             if not scoped or part["session_id"] is None:
                 unscoped = True
             else:
@@ -387,7 +409,7 @@ def _hermes_display_rows(db: sqlite3.Connection, info: dict[str, Any]) -> list[d
     parent_id = info.get("parent_session_id")
     config = info.get("model_config") or {}
     if isinstance(config, str):
-        config = json.loads(config)
+        config = _decode_record(config)
     explicit_child = info.get("source") == "tool" or (
         isinstance(config, dict)
         and parent_id
@@ -420,7 +442,7 @@ def _hermes_display_rows(db: sqlite3.Connection, info: dict[str, Any]) -> list[d
             continue
         metadata = row.get("display_metadata") or {}
         if isinstance(metadata, str):
-            metadata = json.loads(metadata)
+            metadata = _decode_record(metadata)
         if isinstance(metadata, dict) and metadata.get("model_only"):
             continue
         visible.append(row)

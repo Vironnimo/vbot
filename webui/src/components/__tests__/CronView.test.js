@@ -1195,12 +1195,26 @@ describe('CronView', () => {
     };
     const labels = (items) => items.map((item) => item.textContent.trim());
 
+    const pending = Promise.withResolvers();
+    disableCronJobMock.mockReturnValueOnce(pending.promise);
+    const activeToggle = buttonByTestId('cron-toggle-job-active');
+    activeToggle.click();
+    flushSync();
+    expect(activeToggle.disabled).toBe(true);
+
     let items = openRowMenu('job-paused');
     expect(labels(items)).toEqual(['Enable', 'Delete…']);
     items[0].click();
+    flushSync();
+    expect(activeToggle.disabled).toBe(true);
     await waitForCondition(() => enableCronJobMock.mock.calls.length === 1);
     expect(enableCronJobMock).toHaveBeenCalledWith('job-paused');
 
+    await waitForCondition(() => listCronJobsMock.mock.calls.length === 2);
+    expect(openRowMenu('job-active')[0].disabled).toBe(true);
+    activeToggle.click();
+    expect(disableCronJobMock).toHaveBeenCalledTimes(1);
+    pending.resolve({ ok: true });
     await waitForCondition(() => !buttonByText(t('calendar.convert')).disabled);
     const zone = 'Europe/Berlin';
     expect(document.querySelector('.cron-detail-pane').textContent).toContain(

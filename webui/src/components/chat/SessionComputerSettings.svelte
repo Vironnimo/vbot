@@ -1,6 +1,5 @@
 <script>
-  // The dialog that chooses a conversation's computers; the composer footer's
-  // more menu opens it.
+  // Opened by the Computers button in the composer footer.
   import { t } from '$lib/i18n.js';
   import {
     computerDescription,

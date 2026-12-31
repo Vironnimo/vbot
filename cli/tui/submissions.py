@@ -155,9 +155,13 @@ class SubmissionController:
                 parts.append(
                     ", ".join(terminal_label(item["filename"]) for item in record["attachments"])
                 )
-            if not record["draft"] and not record.get("session") and record.get("overrides"):
-                parts.extend(str(value) for value in record["overrides"].values())
-            elif record["draft"]:
+            if not record.get("session"):
+                overrides = record["overrides"]
+                if model := overrides.get("model"):
+                    parts.append(f"Model {terminal_label(str(model))}")
+                if effort := overrides.get("thinking_effort"):
+                    parts.append(f"Effort {terminal_label(str(effort))}")
+            if record["draft"]:
                 parts.append(record["draft"][:100])
             return " · ".join(parts)
 
@@ -276,6 +280,7 @@ class SubmissionController:
             "generation_id": view.generation_id,
             "project": view.project,
             "project_selected": view.project_selected,
+            "overrides": copy.deepcopy(view.overrides) if view.has_draft_settings else {},
             **({"ssh_directory": view.ssh_directory} if view.ssh_directory else {}),
             "draft_id": str(uuid.uuid4()),
             "retry_submission": copy.deepcopy(view.retry_submission),
@@ -407,9 +412,19 @@ class SubmissionController:
             if choice != "restore":
                 return
             later_draft = self.snapshot(view)
-            if any(later_draft[key] for key in ("text", "attachments", "mentions")) and any(
-                later_draft[key] != original.get(key, {})
-                for key in ("text", "attachments", "mentions", "mention_roots")
+            proposed = original_request.get("new_session")
+            if view.session is None and isinstance(proposed, dict):
+                prior_settings = proposed.get("agent_overrides", {})
+                if isinstance(prior_settings, dict):
+                    view.overrides = copy.deepcopy(prior_settings)
+            if any(
+                later_draft[key] for key in ("text", "attachments", "mentions", "overrides")
+            ) and (
+                (view.session is None and later_draft["overrides"] != view.overrides)
+                or any(
+                    later_draft[key] != original.get(key, {})
+                    for key in ("text", "attachments", "mentions", "mention_roots")
+                )
             ):
                 self.saved_drafts.append(later_draft)
             view.draft = original["text"]

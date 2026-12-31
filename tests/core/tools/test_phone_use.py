@@ -39,7 +39,9 @@ async def test_inspect_exposes_target_and_quotes_app_content(
     computers.call_phone.return_value = screen
     ctx = make_context("phone_use")
     result = await dispatch_as_executor(tools, ctx, {"action": "inspect"})
-    computers.call_phone.assert_awaited_once_with(ctx, None, "extension:android:use", "inspect", {})
+    computers.call_phone.assert_awaited_once_with(
+        ctx, None, "extension:android:use", "inspect", {"element_details": True}
+    )
     text = result["data"]["content"]
     assert _PACKAGE in text and _REF in text and "input" in text and "From an app" in text
     assert "<system-reminder>" not in text and label not in text
@@ -48,6 +50,61 @@ async def test_inspect_exposes_target_and_quotes_app_content(
         tools, make_context("phone_use", programmatic=True), {"action": "inspect"}
     )
     assert raw["data"] == screen
+
+
+async def test_inspect_distinguishes_scroll_directions_and_unreported_capabilities(
+    phone: tuple[ToolRegistry, Mock],
+) -> None:
+    tools, computers = phone
+    texts = set()
+    for directions in (["up"], ["down"], ["up", "down"], [], None):
+        row: JsonObject = {**_ELEMENT, "actions": ["input", "tap", "scroll"]}
+        screen: JsonObject = {**_SCREEN, "elements": [row]}
+        if directions is not None:
+            screen["elements_truncated"] = False
+            if directions:
+                row["scroll_directions"] = directions
+            else:
+                row["actions"].remove("scroll")
+        computers.call_phone.return_value = screen
+        result = await dispatch_as_executor(tools, make_context("phone_use"), {"action": "inspect"})
+        text = result["data"]["content"]
+        assert ("scroll" in text) == (directions != [])
+        for direction in ("up", "down"):
+            assert (direction in text) == (direction in (directions or []))
+        texts.add(text)
+        raw = await dispatch_as_executor(
+            tools, make_context("phone_use", programmatic=True), {"action": "inspect"}
+        )
+        assert raw["data"]["elements"][0].get("scroll_directions", []) == directions
+    assert len(texts) == 5
+
+
+async def test_inspect_distinguishes_clipped_fields_from_missing_elements(
+    phone: tuple[ToolRegistry, Mock],
+) -> None:
+    tools, computers = phone
+    prefix = "😀" * 256
+    field = {**_ELEMENT, "text": prefix, "value": prefix}
+    neighbor = {**field, "ref": "k7vtjll4qzfa-2"}
+    texts = set()
+    for key in ("text", "value", None):
+        screen = {
+            **_SCREEN,
+            "truncated": True,
+            "elements_truncated": key is None,
+            "elements": [{**field, "truncated_fields": [key]} if key else field, neighbor],
+        }
+        computers.call_phone.return_value = screen
+        result = await dispatch_as_executor(tools, make_context("phone_use"), {"action": "inspect"})
+        lines = result["data"]["content"].splitlines()
+        texts.add(lines[1])
+        assert (lines[1].split(" ", 1)[1] == lines[2].split(" ", 1)[1]) == (key is None)
+        raw = await dispatch_as_executor(
+            tools, make_context("phone_use", programmatic=True), {"action": "inspect"}
+        )
+        assert raw["data"] == screen
+    assert len(texts) == 3
 
 
 @pytest.mark.parametrize(
@@ -89,6 +146,7 @@ async def test_phone_actions_preserve_exact_target_and_payload(
         {"action": "input", "ref": _REF, "text": "x", "send_after": True},
         {"action": "scroll", "ref": _REF},
         {"action": "scroll", "ref": _REF, "direction": "up", "distance": 5},
+        {"action": "scroll", "ref": _REF, "direction": "down", "amount": 3},
     ],
 )
 async def test_ambiguous_actions_never_reach_android(
@@ -108,6 +166,34 @@ async def test_ambiguous_actions_never_reach_android(
         ("inspect", {**_SCREEN, "elements": [{**_ELEMENT, "actions": ["send"]}]}),
         ("inspect", {**_SCREEN, "elements": [{**_ELEMENT, "value": False}]}),
         ("inspect", {**_SCREEN, "elements": [{**_ELEMENT, "actions": ["tap"]}]}),
+        ("inspect", {**_SCREEN, "elements_truncated": True}),
+        (
+            "inspect",
+            {
+                **_SCREEN,
+                "elements_truncated": False,
+                "elements": [{**_ELEMENT, "scroll_directions": ["down"]}],
+            },
+        ),
+        (
+            "inspect",
+            {
+                **_SCREEN,
+                "elements_truncated": False,
+                "elements": [
+                    {**_ELEMENT, "actions": ["input", "scroll"], "scroll_directions": ["left"]}
+                ],
+            },
+        ),
+        (
+            "inspect",
+            {
+                **_SCREEN,
+                "elements_truncated": False,
+                "truncated": True,
+                "elements": [{**_ELEMENT, "truncated_fields": ["text"]}],
+            },
+        ),
         ("open", {"package": "org.example.other", "performed": True}),
         ("open", {"package": _PACKAGE, "performed": 1}),
     ],

@@ -17,11 +17,9 @@ import json
 import posixpath
 import re
 import zlib
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
-from string import ascii_letters
 from threading import RLock
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree
@@ -58,10 +56,6 @@ _EXTENSION_KINDS = {
     ".ipynb": "ipynb",
 }
 
-# Far-right spreadsheet cells are rendered with their address rather than
-# padding up to the last column with tabs.
-_MAX_COLUMNS = 256
-_LAST_XLSX_COLUMN = 16_384  # XFD, including columns rendered as sparse cells.
 _MAX_DOCUMENT_EXTRACTED_BYTES = 128 * 1024 * 1024
 _MAX_DOCUMENT_EXTRACTED_SIZE_LABEL = "128 MB"
 _PDF_DECOMPRESSION_LOCK = RLock()
@@ -233,7 +227,9 @@ def extract_document_text(data: bytes, kind: str) -> ExtractedDocument:
     with archive:
         if kind == "docx":
             return _word_document(archive, budget)
-        return _extract_xlsx(archive, budget)
+        from core.tools._read_excel import extract_workbook
+
+        return extract_workbook(archive, budget)
 
 
 def _labeled_text(text: str, prefix: str, output: _ExtractionBudget) -> str:
@@ -260,6 +256,8 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     import pypdf.filters as pypdf_filters
     from pypdf import PdfReader
 
+    from core.tools._read_pdf import page_labels
+
     # pypdf's Flate decoder normally materializes a whole stream at once. Replace
     # it only while this synchronous extraction runs, guarded process-wide because
     # the decoder is a dependency-module global. The lock keeps concurrent callers
@@ -275,17 +273,24 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
                 raise DocumentPasswordError("the PDF requires a password")
             # Many widgets can reference the same inherited field value.
             output = _ExtractionBudget()
+            labels = page_labels(reader, output)
             page_texts = []
+            has_text_layer = False
             cropped = _Unreadable()
             uncertain_annotations = _Unreadable()
+            uncertain_links = _Unreadable()
             for index, page in enumerate(reader.pages, 1):
-                text, uncertain = _pdf_page_text(page, output)
+                page_content = _pdf_page_text(page, index, output)
+                text = page_content.text
+                has_text_layer |= page_content.has_text_layer
                 # pypdf reports text runs, not reliable glyph bounds. Filtering by
                 # the run origin would drop text crossing the edge of a crop.
                 if text and "/CropBox" in page and page.cropbox != page.mediabox:
                     cropped.add(f"page {index}")
-                if uncertain:
+                if page_content.uncertain_annotations:
                     uncertain_annotations.add(f"page {index}")
+                if page_content.uncertain_links:
+                    uncertain_links.add(f"page {index}")
                 page_texts.append(text)
         except ExtractionError:
             raise
@@ -295,6 +300,14 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
             pypdf_filters.decompress = original_decompress
 
     warning = []
+    if labels is None:
+        warning.append("PDF page labels could not be read. Use the physical page numbers.")
+        labels = {}
+    if uncertain_links.count:
+        warning.append(
+            f"Check links in the PDF ({uncertain_links.summary()}). "
+            "Some link text or destinations could not be identified."
+        )
     if cropped.count:
         warning.append(
             f"PDF page crops were not applied ({cropped.summary()}). "
@@ -306,24 +319,41 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
             "Their displayed text can differ from or be missing in this extraction."
         )
     body = ""
-    if any(page_texts):
-        body = "\n\n".join(f"# Page {i}\n{text}" for i, text in enumerate(page_texts, 1))
+    if any(page_texts) or labels:
+        if not has_text_layer:
+            warning.append("No page text could be extracted. Check the displayed PDF.")
+        body = "\n\n".join(
+            f"# Page {i}{labels.get(i, '')}\n{text}" for i, text in enumerate(page_texts, 1)
+        )
     return ExtractedDocument(body, " ".join(warning))
 
 
-def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> tuple[str, bool]:
+@dataclass(frozen=True, slots=True)
+class _PageContent:
+    text: str
+    has_text_layer: bool
+    uncertain_annotations: bool
+    uncertain_links: bool
+
+
+def _pdf_page_text(page: PageObject, index: int, output: _ExtractionBudget) -> _PageContent:
     """Read page text and annotations, flagging unverified free-text appearances."""
     from pypdf.constants import AnnotationFlag, FieldDictionaryAttributes
     from pypdf.generic import DictionaryObject
 
+    from core.tools._read_pdf import LinkText
+
     hidden = AnnotationFlag.INVISIBLE | AnnotationFlag.HIDDEN | AnnotationFlag.NO_VIEW
     uncertain = False
+    unresolved = False
     parts = []
-    text = (page.extract_text() or "").strip()
+    links = LinkText()
+    annotations = page.annotations or ()
+    text = (page.extract_text(visitor_text=links.visit if annotations else None) or "").strip()
     if text:
         output.consume(len(text.encode("utf-8")))
         parts.append(text)
-    for reference in page.annotations or ():
+    for reference in annotations:
         annotation = reference.get_object()
         if not isinstance(annotation, DictionaryObject) or "/Subtype" not in annotation:
             continue
@@ -332,9 +362,37 @@ def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> tuple[str, bo
             flags = annotation["/F"]  # __getitem__ resolves indirect values.
             if not isinstance(flags, int):
                 uncertain |= subtype == "/FreeText"
+                unresolved |= subtype == "/Link"
                 continue
             if flags & hidden:
                 continue
+        if subtype == "/Link" and "/A" in annotation:
+            action = annotation["/A"]
+            if not isinstance(action, DictionaryObject) or "/S" not in action:
+                unresolved = True
+                continue
+            if action["/S"] != "/URI":
+                continue
+            if "/URI" not in action:
+                unresolved = True
+                continue
+            uri = action["/URI"]
+            if not isinstance(uri, str) or not uri.strip():
+                unresolved = True
+                continue
+            label, located = links.location(annotation)
+            unresolved |= not located
+            if located:
+                location = (
+                    ""
+                    if label == uri
+                    else (f", text starting inside: {json.dumps(label, ensure_ascii=False)}")
+                )
+            else:
+                location = label
+            output.consume(1)
+            parts.append(_labeled_text(uri, f"[Page {index} link{location}] ", output))
+            continue
         if subtype == "/FreeText":
             # An explicit appearance can override the annotation's opacity.
             if "/AP" not in annotation and "/CA" in annotation and annotation["/CA"] == 0:
@@ -365,7 +423,7 @@ def _pdf_page_text(page: PageObject, output: _ExtractionBudget) -> tuple[str, bo
         name = _pdf_field_name(annotation, output)
         output.consume(len(value.encode("utf-8")) + (3 if name else 1))
         parts.append(f"{name}: {value}" if name else value)
-    return "\n".join(parts), uncertain
+    return _PageContent("\n".join(parts), bool(text), uncertain, unresolved)
 
 
 def _pdf_field_name(widget: DictionaryObject, output: _ExtractionBudget) -> str:
@@ -477,17 +535,23 @@ def _extract_ipynb(data: bytes) -> ExtractedDocument:
     missing = _Unreadable()
     output_budget = _ExtractionBudget()
 
-    def add_block(block: str) -> None:
-        block = replace_lone_surrogates(block)
+    def add_block(heading: str, text: str) -> None:
+        # Reserve our two heading prefixes even for examples that already
+        # escape one. Keep the source lines (including their offsets) intact.
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        text = re.sub(r"(?m)^(?=\\*# (?:Cell |Output of cell ))", r"\\", text)
+        block = replace_lone_surrogates(f"{heading}\n{text}")
         output_budget.consume(len(block.encode("utf-8")) + (2 if blocks else 0))
         blocks.append(block)
 
     for index, cell in enumerate(cells, start=1):
         if not isinstance(cell, dict):
             continue
-        cell_type = cell.get("cell_type", "unknown")
+        cell_type = cell.get("cell_type")
+        if cell_type not in ("markdown", "code", "raw"):
+            cell_type = "unknown"
         source = _notebook_text(cell.get("source"))
-        add_block(f"# Cell {index} [{cell_type}]\n{source}")
+        add_block(f"# Cell {index} [{cell_type}]", source)
         outputs = cell.get("outputs")
         if not isinstance(outputs, list):
             continue
@@ -505,7 +569,7 @@ def _extract_ipynb(data: bytes) -> ExtractedDocument:
             else:
                 continue
             if text:
-                add_block(f"# Output of cell {index}\n{text}")
+                add_block(f"# Output of cell {index}", text)
 
     warning = ""
     if missing.count:
@@ -569,7 +633,7 @@ def _parse_xml(data: bytes) -> ElementTree.Element:
 def _office_targets(
     archive: ZipFile, owner: str, budget: _ExtractionBudget, *, workbook: bool = False
 ) -> dict[tuple[str, str], str] | None:
-    """Resolve internal targets, distinguishing a missing relationship part from an empty one."""
+    """Resolve package members and retain hyperlink destinations as inert text only."""
     folder, name = posixpath.split(owner)
     member = posixpath.join(folder, "_rels", name + ".rels")
     raw = _zip_member(archive, member, budget)
@@ -583,8 +647,13 @@ def _office_targets(
             kind = "worksheet"
         elif base not in _OFFICE_RELATIONSHIPS:
             continue
-        key = rel.get("Id", "") if kind in {"header", "footer", "worksheet"} else ""
+        key = rel.get("Id", "") if kind in {"header", "footer", "worksheet", "hyperlink"} else ""
         target = rel.get("Target")
+        if kind == "hyperlink":
+            if key:
+                # Conflicting relationships do not prove which URL is bound.
+                targets[kind, key] = "" if (kind, key) in targets else target or ""
+            continue
         if (
             target
             and ":" not in target
@@ -611,7 +680,7 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
         body.find(f".//{{*}}{kind}Reference") is not None for kind in ("header", "footer")
     )
     needs_targets = has_page_parts or any(
-        body.find(f".//{{*}}{name}") is not None for name in ("pStyle", "numPr")
+        body.find(f".//{{*}}{name}") is not None for name in ("pStyle", "numPr", "hyperlink")
     )
     targets = _office_targets(archive, main_part, budget) if needs_targets else {}
     if targets is None:
@@ -627,6 +696,7 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
         return _parse_xml(raw) if raw is not None else None
 
     stories = [("", body)]
+    story_members = {body: main_part}
     warnings: set[str] = set()
     if has_page_parts:
         seen: set[str] = set()
@@ -655,6 +725,8 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
                     "Check the Word layout to see which headers and footers appear on each page."
                 )
             stories.append((f"[Section {ref.section} {ref.variant} {ref.kind}] ", story))
+            if member:
+                story_members[story] = member
 
     styled = any(story.find(".//{*}pStyle") is not None for _, story in stories)
     numbered = any(story.find(".//{*}numPr") is not None for _, story in stories)
@@ -665,7 +737,20 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
 
     lines: list[str] = []
     output = _ExtractionBudget()
-    for prefix, line, partial in paragraphs(stories, numbering, styles):
+    # A hyperlink relationship can occur repeatedly within a single paragraph.
+    # Bound this expansion before assembling the paragraph itself.
+    expanded_links = _ExtractionBudget()
+    links: dict[ElementTree.Element, str] = {}
+    for story, member in story_members.items():
+        if story.find(".//{*}hyperlink") is None:
+            continue
+        rels = targets if story is body else _office_targets(archive, member, budget) or {}
+        for link in story.iterfind(".//{*}hyperlink"):
+            if key := _relationship_id(link.attrib):
+                target = rels.get(("hyperlink", key), "")
+                expanded_links.consume(len(target.encode()))
+                links[link] = target
+    for prefix, line, partial in paragraphs(stories, numbering, styles, links):
         if partial:
             warnings.add("Check the marked omissions in the original Word document.")
         if prefix and not line.strip():
@@ -694,371 +779,11 @@ class _Unreadable:
         return ", ".join(self.examples) + (f" and {extra} more" if extra else "")
 
 
-@dataclass(frozen=True, slots=True)
-class _Worksheet:
-    name: str
-    member: str
-    hidden: str = ""
-
-
-def _extract_xlsx(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocument:
-    """Render each worksheet as tab-separated rows, sheets separated by headers."""
-    package = _office_targets(archive, "", budget)
-    main_part = "xl/workbook.xml" if package is None else package.get(("officeDocument", ""), "")
-    workbook = _zip_member(archive, main_part, budget) if main_part else None
-    document = _parse_xml(workbook) if workbook is not None else None
-    # Minimal exports without package relationships can use conventional paths.
-    # Explicit links always win, even when broken or external.
-    string_part = "xl/sharedStrings.xml" if package is None else ""
-    if document is None and package is None:
-        sheets = _fallback_worksheet_targets(archive)
-    elif document is not None and _local_name(document.tag) == "workbook":
-        targets = _office_targets(archive, main_part, budget, workbook=True) or {}
-        sheets = _resolve_worksheet_targets(document, targets)
-        string_part = targets.get(("sharedStrings", ""), string_part)
-    else:
-        sheets = []
-    shared_strings = _load_shared_strings(archive, string_part, budget) if string_part else []
-
-    # A small shared-string table can be referenced millions of times. Bound the
-    # expanded text independently of the archive before paging or searching.
-    output = _ExtractionBudget()
-    rendered_sheets: list[str] = []
-    missing = _Unreadable()
-    invalid = _Unreadable()
-    missing_notes = _Unreadable()
-    missing_names = _Unreadable()
-    for sheet in sheets:
-        try:
-            sheet_xml = _zip_member(archive, sheet.member, budget) if sheet.member else None
-            if sheet_xml is None:
-                missing.add(sheet.name)
-                continue
-            root = _parse_xml(sheet_xml)
-        except ExtractionLimitExceededError:
-            raise
-        except ExtractionError:
-            missing.add(sheet.name)
-            continue
-        if _local_name(root.tag) != "worksheet" or root.find("{*}sheetData") is None:
-            missing.add(sheet.name)
-            continue
-        hidden_columns = _hidden_columns(root)
-        body = "\n".join(
-            _render_row_cells(row, number, sheet, hidden_columns, shared_strings, output, invalid)
-            for number, row in _worksheet_rows(root)
-        )
-        header = f"# Sheet: {_sheet_field(sheet.name)}" + (
-            f" [{sheet.hidden}]" if sheet.hidden else ""
-        )
-        output.consume(len(header.encode("utf-8")) + (3 if rendered_sheets else 1))
-        notes = _cell_notes(archive, sheet, budget, output, missing_notes)
-        rendered_sheets.append(f"{header}\n{body}{notes}")
-
-    if not rendered_sheets:
-        names_suffix = f" ({missing.summary()})" if missing.count else ""
-        raise ExtractionError(
-            "no readable worksheet", cause=f"no worksheet could be read{names_suffix}"
-        )
-    if document is not None:
-        names = "\n".join(_defined_names(document, output, missing_names))
-        if names:
-            rendered_sheets.append(names)
-    problems = []
-    if missing.count:
-        problems.append(f"unreadable sheets {missing.summary()}")
-    if invalid.count:
-        problems.append(f"invalid text references left blank at {invalid.summary()}")
-    if missing_notes.count:
-        problems.append(f"unreadable cell notes on {missing_notes.summary()}")
-    if missing_names.count:
-        problems.append(f"unreadable defined names {missing_names.summary()}")
-    warning = ""
-    if problems:
-        warning = "Workbook extraction is partial (" + ", ".join(problems) + ")."
-        warning += " Use an intact copy to check the missing content."
-    return ExtractedDocument("\n\n".join(rendered_sheets), warning)
-
-
-def _sheet_field(text: str) -> str:
-    """Only the renderer's own tabs and line breaks separate columns and rows."""
-    return text.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
-
-
-def _spreadsheet_text(item: ElementTree.Element) -> str:
-    """The cell's text runs exclude pronunciation guides inside rPh."""
-    pieces: list[str] = []
-    for child in item:
-        if _local_name(child.tag) == "t":
-            pieces.append(child.text or "")
-        elif _local_name(child.tag) == "r":
-            pieces.extend(node.text or "" for node in child if _local_name(node.tag) == "t")
-    return "".join(pieces)
-
-
-def _cell_notes(
-    archive: ZipFile,
-    sheet: _Worksheet,
-    budget: _ExtractionBudget,
-    output: _ExtractionBudget,
-    missing: _Unreadable,
-) -> str:
-    """Read classic Excel notes independently of values and sparse worksheet rows."""
-    try:
-        targets = _office_targets(archive, sheet.member, budget) or {}
-        member = targets.get(("comments", ""))
-        if member is None:
-            return ""
-        raw = _zip_member(archive, member, budget) if member else None
-        if raw is None:
-            missing.add(sheet.name)
-            return ""
-        root = _parse_xml(raw)
-    except ExtractionLimitExceededError:
-        raise
-    except ExtractionError:
-        missing.add(sheet.name)
-        return ""
-    comments = root.find("{*}commentList")
-    if comments is None:
-        missing.add(sheet.name)
-        return ""
-    prefix = f"[{sheet.hidden} sheet] " if sheet.hidden else ""
-    label = _sheet_field(sheet.name)
-    notes = []
-    for note in comments.findall("{*}comment"):
-        address = note.get("ref")
-        text = note.find("{*}text")
-        if not address or text is None:
-            missing.add(sheet.name)
-            continue
-        value = _sheet_field(_spreadsheet_text(text))
-        line = f"\n{prefix}[Cell note: {label}!{_sheet_field(address)}] {value}"
-        output.consume(len(line.encode("utf-8")))
-        notes.append(line)
-    return "".join(notes)
-
-
-def _indexed_text(value: str, table: list[str]) -> str | None:
-    # Python int also accepts digit separators and non-ASCII numerals.
-    digits = value.strip(" \t\r\n").removeprefix("+")
-    if not digits.isascii() or not digits.isdecimal():
-        return None
-    try:
-        index = int(digits.lstrip("0") or "0")
-    except ValueError:
-        return None
-    return table[index] if index < len(table) else None
-
-
-def _defined_names(
-    workbook: ElementTree.Element,
-    output: _ExtractionBudget,
-    missing: _Unreadable,
-) -> Iterator[str]:
-    """Show the stored expression, without evaluating or following it."""
-    labels = [
-        _sheet_field(sheet.get("name", "")) for sheet in workbook.iterfind("{*}sheets/{*}sheet")
-    ]
-    for definition in workbook.iterfind("{*}definedNames/{*}definedName"):
-        name = definition.get("name", "")
-        expression = definition.text
-        scope = "workbook"
-        local = definition.get("localSheetId")
-        if local is not None:
-            label = _indexed_text(local, labels)
-            if not label:
-                missing.add(name)
-                continue
-            scope = f"sheet {label}"
-        if not name or not expression:
-            missing.add(name)
-            continue
-        line = f"[Defined name ({scope})] {_sheet_field(name)} = {_sheet_field(expression)}"
-        output.consume(len(line.encode("utf-8")) + 2)
-        yield line
-
-
-def _load_shared_strings(archive: ZipFile, part: str, budget: _ExtractionBudget) -> list[str]:
-    """Read the workbook's shared-string table (cell text is stored once there)."""
-    member = _zip_member(archive, part, budget)
-    if member is None:
-        return []
-
-    root = _parse_xml(member)
-    if _local_name(root.tag) != "sst":
-        return []
-    return [_spreadsheet_text(item) for item in root if _local_name(item.tag) == "si"]
-
-
-def _resolve_worksheet_targets(
-    workbook: ElementTree.Element, targets: dict[tuple[str, str], str]
-) -> list[_Worksheet]:
-    """Map sheet display names to their archive members in workbook order."""
-    # With a workbook, unreferenced ZIP entries can be stale or belong to
-    # other parts. Never substitute them for missing sheet relationships.
-    sheets: list[_Worksheet] = []
-    for sheet in workbook.iterfind("{*}sheets/{*}sheet"):
-        name = sheet.attrib.get("name", "Sheet")
-        relationship_id = _relationship_id(sheet.attrib)
-        member = targets.get(("worksheet", relationship_id), "") if relationship_id else ""
-        state = sheet.get("state")
-        hidden = state if state in ("hidden", "veryHidden") else ""
-        sheets.append(_Worksheet(name, member, hidden))
-
-    return sheets
-
-
 def _relationship_id(attributes: dict[str, str]) -> str | None:
     for key, value in attributes.items():
         if _local_name(key) == "id":
             return value
     return None
-
-
-def _fallback_worksheet_targets(archive: ZipFile) -> list[_Worksheet]:
-    members = [
-        name
-        for name in archive.namelist()
-        if name.startswith("xl/worksheets/") and name.endswith(".xml")
-    ]
-    return [_Worksheet(Path(member).stem, member) for member in sorted(members)]
-
-
-def _hidden_columns(root: ElementTree.Element) -> bytearray:
-    """Index inclusive column ranges once, bounded even for a malformed maximum."""
-    hidden = bytearray(_LAST_XLSX_COLUMN + 1)
-    for col in root.iterfind("{*}cols/{*}col"):
-        try:
-            first = int(col.get("min", ""))
-            last = min(int(col.get("max", "")), _LAST_XLSX_COLUMN)
-        except ValueError:
-            continue
-        if 1 <= first <= last:
-            flag = col.get("hidden") in ("1", "true")
-            hidden[first : last + 1] = bytes([flag]) * (last - first + 1)
-    return hidden
-
-
-def _worksheet_rows(root: ElementTree.Element) -> Iterator[tuple[int, ElementTree.Element]]:
-    """Infer row numbers for labels on sparse or unreadable implicit cells."""
-    number = 0
-    for row in root.iterfind("{*}sheetData/{*}row"):
-        label = row.attrib.get("r", "")
-        if not label:
-            for cell in row:
-                if _local_name(cell.tag) == "c" and (address := cell.attrib.get("r")):
-                    label = address.lstrip(ascii_letters)
-                    break
-        number = int(label) if len(label) <= 7 and label.isdecimal() else number + 1
-        yield number, row
-
-
-def _render_row_cells(
-    row: ElementTree.Element,
-    number: int,
-    sheet: _Worksheet,
-    hidden_columns: bytearray,
-    shared_strings: list[str],
-    output: _ExtractionBudget,
-    invalid: _Unreadable,
-) -> str:
-    cells_by_column: dict[int, str] = {}
-    outside: list[str] = []
-    hidden: list[str] = []
-    max_column = 0
-    column = 0
-    for cell in row:
-        if _local_name(cell.tag) != "c":
-            continue
-        address = cell.attrib.get("r")
-        if address:
-            explicit = _column_index(address)
-            if not explicit:
-                continue
-            column = explicit
-        else:
-            column += 1
-        value = _cell_text(cell, shared_strings)
-        if not address and (value is None or column > _MAX_COLUMNS):
-            address = f"{_column_name(column)}{number}"
-        if value is None:
-            invalid.add(f"{sheet.name}!{address}")
-            value = ""
-        value = _sheet_field(value)
-        if column == 1 and value.startswith(
-            ("[hidden ", "[veryHidden ", "[Cell note: ", "[Defined name (")
-        ):
-            # A literal first cell must not look like a label added by the reader.
-            value = "\\" + value
-        output.consume(len(value.encode("utf-8")))
-        if value and column < len(hidden_columns) and hidden_columns[column]:
-            hidden.append(_column_name(column))
-        if column > _MAX_COLUMNS:
-            # Sparse far-right cells stay addressable without allocating thousands of tabs.
-            if value and address:
-                address = _sheet_field(address)
-                output.consume(len(address.encode("utf-8")) + 2)
-                outside.append(f"{address}={value}")
-            continue
-        cells_by_column[column] = value
-        max_column = max(max_column, column)
-
-    output.consume(max(1, max_column))
-    fields = [cells_by_column.get(column, "") for column in range(1, max_column + 1)]
-    # A search or a page can show just this row, without its sheet header.
-    visibility = [f"{sheet.hidden} sheet"] if sheet.hidden else []
-    if row.get("hidden") in ("1", "true"):
-        visibility.append(f"hidden row {number}")
-    if hidden:
-        label = "column" if len(hidden) == 1 else "columns"
-        visibility.append(f"hidden {label} {', '.join(hidden)}")
-    prefix = f"[{'; '.join(visibility)}] " if visibility else ""
-    output.consume(len(prefix))
-    return prefix + "\t".join([*fields, *outside])
-
-
-def _cell_text(cell: ElementTree.Element, shared_strings: list[str]) -> str | None:
-    cell_type = cell.attrib.get("t")
-    value = ""
-    inline = ""
-    formula = ""
-    for node in cell:
-        tag = _local_name(node.tag)
-        if tag == "v":
-            value = node.text or ""
-        elif tag == "f":
-            formula = node.text or ""
-        elif tag == "is":
-            inline = _spreadsheet_text(node)
-
-    if not value and formula:
-        return "=" + formula
-    if cell_type == "s":
-        return _indexed_text(value, shared_strings)
-    if cell_type == "inlineStr":
-        return inline
-    return value
-
-
-def _column_name(column: int) -> str:
-    name = ""
-    while column:
-        column, letter = divmod(column - 1, 26)
-        name = chr(ord("A") + letter) + name
-    return name
-
-
-def _column_index(cell_reference: str) -> int:
-    """Convert a cell ref like ``B12`` to a 1-based column index (``2``)."""
-    index = 0
-    for position, character in enumerate(cell_reference):
-        if not character.isascii() or not character.isalpha():
-            break
-        if position >= 3:
-            return 0
-        index = index * 26 + (ord(character.upper()) - ord("A") + 1)
-    return index
 
 
 __all__ = [

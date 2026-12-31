@@ -39,7 +39,13 @@ def _rows(
     rows = _dict_rows(entries)
     if not rows:
         return [empty]
-    return [render(row) for row in rows[:limit]]
+    lines = [render(row) for row in rows[:limit]]
+    if len(rows) > limit:
+        lines.append(
+            f"  Showing {limit} of {len(rows)} rows. "
+            "Repeat this command with --json for the full list."
+        )
+    return lines
 
 
 def _mapping(value: object) -> Mapping[str, Any]:
@@ -75,6 +81,9 @@ def _usd(value: object) -> str:
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return "unknown"
+    # A known nano-USD charge must remain distinguishable from free work.
+    if 0 < value < 0.00005:
+        return f"${value:.9f}".rstrip("0")
     return f"${value:.4f}"
 
 

@@ -487,7 +487,8 @@ async def test_last_webhook_batch_defers_new_deliveries_until_admission_settles(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "read_failure", [None, "io", "corrupt", "invalid-timestamp", "duplicate-seq", "invalid-body"]
+    "read_failure",
+    [None, "io", "warm-io", "corrupt", "invalid-timestamp", "duplicate-seq", "invalid-body"],
 )
 async def test_waiting_requests_survive_a_run_that_could_not_start_and_a_restart(
     tmp_path: Path,
@@ -504,8 +505,12 @@ async def test_waiting_requests_survive_a_run_that_could_not_start_and_a_restart
     assert outcome.admitted is False
     assert service.get_job(job_id).last_error == "Queue is full"
 
-    restarted, restarted_trigger = make_service(tmp_path)
-    restarted.set_webhook_secrets(secret_store(tmp_path))
+    if read_failure == "warm-io":
+        restarted, restarted_trigger = service, trigger_service
+        trigger_service.trigger_run.reset_mock(side_effect=True)
+    else:
+        restarted, restarted_trigger = make_service(tmp_path)
+        restarted.set_webhook_secrets(secret_store(tmp_path))
     scripted_runs(restarted_trigger, (RunStatus.COMPLETED, "Done."))
     retry = asyncio.Event()
 
@@ -519,7 +524,7 @@ async def test_waiting_requests_survive_a_run_that_could_not_start_and_a_restart
 
     def read(target: Path, *args: Any, **kwargs: Any) -> str:
         if target == path:
-            if read_failure == "io":
+            if read_failure in {"io", "warm-io"}:
                 raise PermissionError("temporarily unavailable")
             if read_failure == "corrupt":
                 return "not JSON"
@@ -551,6 +556,8 @@ async def test_waiting_requests_survive_a_run_that_could_not_start_and_a_restart
         await _until(restarted, lambda: restarted.get_job(job_id).last_outcome == "success")
         # The secret outlives the process, so the sender keeps working.
         assert await restarted.receive_webhook(job_id, _bearer(secret), b"two") == "accepted"
+        status = restarted.webhook_status(restarted.get_job(job_id))
+        assert status is not None and not status.error
     finally:
         await restarted.aclose()
     first = _records(_webhook_note(restarted_trigger, 0))
@@ -665,7 +672,7 @@ async def test_bodies_reach_the_run_rendered_and_cut(tmp_path: Path) -> None:
     service, trigger_service = make_service(tmp_path, tz="UTC")
     service.set_webhook_secrets(secret_store(tmp_path))
     job_id, secret = await _webhook_job(service)
-    scripted_runs(trigger_service, *[(RunStatus.COMPLETED, "[SILENT]")] * 6)
+    scripted_runs(trigger_service, *[(RunStatus.COMPLETED, "[SILENT]")] * 8)
 
     async def run_with(content_type: str, body: bytes) -> list[Any]:
         headers = _bearer(secret, **{"content-type": content_type})
@@ -680,6 +687,9 @@ async def test_bodies_reach_the_run_rendered_and_cut(tmp_path: Path) -> None:
     assert (await run_with("text/plain", b"line one\nline two"))[0]["body"] == (
         "line one\nline two"
     )
+    literal = b"[" + b"0," * 3400 + b'"END"]\n'
+    assert (await run_with("text/plain", literal))[0]["body"] == literal.decode()
+    assert (await run_with("application/example+json", b"[1,2]"))[0]["body"] == [1, 2]
     for invalid_json in (b'{"count":NaN}', b'{"count":1e999}', b'{"label":"\\ud800"}'):
         assert (await run_with("application/json", invalid_json))[0][
             "body"

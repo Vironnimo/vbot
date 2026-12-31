@@ -175,7 +175,7 @@ export function createSessionInfo(context) {
         },
       );
     try {
-      // A Run can change the totals between pages. Restart once before
+      // A Run can replace paths without changing totals. Restart once before
       // offering a retry, without replacing the displayed tree meanwhile.
       for (let attempt = 0; attempt < 2; attempt++) {
         let result = await page();
@@ -186,6 +186,7 @@ export function createSessionInfo(context) {
         }
         const value = sessionChangeStats(result?.change_stats);
         if (!value) break;
+        const revision = result.change_stats.files_revision;
         let cursor = result.next_cursor;
         while (cursor) {
           if (!filesWanted) return;
@@ -194,6 +195,8 @@ export function createSessionInfo(context) {
           const next = sessionChangeStats(result?.change_stats);
           if (
             !next ||
+            !revision ||
+            result.change_stats.files_revision !== revision ||
             !sameTotals(value, next) ||
             cursor === result.next_cursor
           )

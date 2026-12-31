@@ -232,13 +232,18 @@ def _format_watch(watch: object) -> str:
     runs = ",always" if watch.get("always") is True else ""
     if isinstance(watch.get("url"), str):
         return f"url[{watch['url']}]{runs}"
-    return f"command[{_prompt_preview(watch.get('command'))}]{runs}"
+    command = _string_or_default(watch.get("command"), "-")
+    preview = inline_text(command.replace("\\", "\\\\"))
+    return f"command[{_preview(preview)}]{runs}"
 
 
 def _prompt_preview(value: object) -> str:
     if not isinstance(value, str) or not value:
         return "-"
-    collapsed = " ".join(value.split())
-    if len(collapsed) <= _PROMPT_PREVIEW_LIMIT:
-        return collapsed
-    return collapsed[: _PROMPT_PREVIEW_LIMIT - 3] + "..."
+    return _preview(" ".join(value.split()))
+
+
+def _preview(text: str) -> str:
+    if len(text) <= _PROMPT_PREVIEW_LIMIT:
+        return text
+    return text[: _PROMPT_PREVIEW_LIMIT - 3] + "..."
