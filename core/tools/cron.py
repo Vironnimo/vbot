@@ -748,6 +748,12 @@ def _email_trigger(
     if schedule_type != "email":
         if sent:
             verb = "applies" if len(sent) == 1 else "apply"
+            if arguments.get("watch", NO_WATCH) != NO_WATCH or WATCH_RUNS_FIELD in arguments:
+                raise CronCallRefusedError(
+                    f'{REFUSAL_PREFIX}{", ".join(sent)} {verb} only to schedule "email". '
+                    'For incoming mail, use schedule "email" with email_channel and no watch '
+                    "or watch_runs. For a repeating check, omit the email fields."
+                )
             channel = arguments.get(
                 "email_channel", stored.channel_id if stored else "<email Channel id>"
             )

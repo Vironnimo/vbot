@@ -554,6 +554,12 @@ def _read_recurrence(arguments: dict[str, Any], problems: _Problems) -> None:
     kind = schedule_kind(schedule) if isinstance(schedule, str) else None
     if one_shot[0]:
         if kind == "interval" and isinstance(schedule, str):
+            if arguments.get("watch", NO_WATCH) != NO_WATCH or WATCH_RUNS_FIELD in arguments:
+                raise ToolContractError(
+                    f'{REFUSAL_PREFIX}watch needs a repeating schedule. Keep "{schedule}" '
+                    f'with repeat 1 for one watched run, or use "in {schedule.split(" ", 1)[1]}" '
+                    "without watch, watch_runs or repeat for one run at that time."
+                )
             problems.choose(
                 f'the schedule "{schedule}" repeats, but the call asks for a single run:',
                 [

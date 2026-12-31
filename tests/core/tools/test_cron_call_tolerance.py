@@ -489,6 +489,22 @@ def test_single_fire_of_an_interval_is_refused_with_both_readings(
     assert job.remaining_runs == 1
 
 
+@pytest.mark.parametrize("fields", [{"recurring": False, "repeat": 3}, {"email_subject": "x"}])
+def test_conflicting_watch_does_not_suggest_an_incompatible_schedule(
+    tool: CronTool, fields: dict[str, Any]
+) -> None:
+    message = tool.refused(
+        {
+            "action": "create",
+            "prompt": JOB_PROMPT,
+            "schedule": "every 2h",
+            "watch": "echo x",
+            **fields,
+        }
+    )
+    assert not re.findall(r"\{[^{}]+\}", message)
+
+
 def test_unreadable_schedule_keeps_a_required_choice_in_the_correction(tool: CronTool) -> None:
     bad = {"schedule": {"foo": "bar"}}
     job_id = tool.add_job()

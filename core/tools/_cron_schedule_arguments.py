@@ -164,7 +164,7 @@ def _read_schedule(arguments: dict[str, Any], problems: _Problems) -> None:
         if type_hint in _UNTIMED_SCHEDULES:
             # A webhook or email job keeps no time: its type alone is its schedule.
             arguments["schedule"] = type_hint
-        elif isinstance(schedule, dict) and schedule:
+        elif isinstance(schedule, dict) and schedule and "schedule" not in problems.overrides:
             problems.add("Provide the schedule as one string.", schedule="<when>")
         return
     if len(texts) > 1 and type_hint is not None:
