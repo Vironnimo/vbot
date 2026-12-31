@@ -73,6 +73,7 @@ async def test_calendar_window_returns_event_and_cron_layers(
             ),
         ],
         incomplete,
+        "storage" if incomplete else None,
     )
 
     window = await rpc_result(
@@ -119,13 +120,17 @@ async def test_calendar_window_returns_event_and_cron_layers(
     ]
     assert window["system_timezone"] == service.system_timezone_name()
     assert window["cron_incomplete"] is incomplete
+    assert window.get("cron_incomplete_reason") == ("storage" if incomplete else None)
     assert window["calendar_incomplete"] is False
 
     # An undecided job may yield no rows; the status still belongs to the window.
-    state.runtime.cron_service.project_occurrences.return_value = CronPreview([], incomplete)
+    state.runtime.cron_service.project_occurrences.return_value = CronPreview(
+        [], incomplete, "limit" if incomplete else None
+    )
     empty = await rpc_result(state, "calendar.window", **{"from": "2026-09-01", "to": "2026-09-30"})
     assert empty["cron"] == []
     assert empty["cron_incomplete"] is incomplete
+    assert empty.get("cron_incomplete_reason") == ("limit" if incomplete else None)
     assert empty["occurrences"] == window["occurrences"]
 
 

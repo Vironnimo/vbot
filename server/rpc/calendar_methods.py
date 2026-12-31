@@ -99,6 +99,11 @@ def _window_response(
         "events": [_event_payload(event) for event in calendar.list_events()],
         "cron": [_cron_occurrence_payload(item) for item in cron_preview.occurrences],
         "cron_incomplete": cron_preview.incomplete,
+        **(
+            {"cron_incomplete_reason": cron_preview.incomplete_reason}
+            if cron_preview.incomplete_reason is not None
+            else {}
+        ),
         "system_timezone": calendar.system_timezone_name(),
     }
 

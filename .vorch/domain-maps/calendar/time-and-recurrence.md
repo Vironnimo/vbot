@@ -24,7 +24,7 @@ Timed anchors and overrides may store `endpoints` (exact UTC start/end with thei
 
 ## Windows and free slots
 
-For explicit `from` and `to` bounds, `calendar.window` returns occurrences, events, projected Cron times and `system_timezone`. The WebUI presents both layers with their completeness flags. For `calendar_incomplete` the `calendar_incomplete_reason` is `storage` if the catalog is unavailable or entries were skipped, otherwise `limit` if a series was capped. `cron_incomplete` independently reports omitted job times (`automation/cron.md` -> Calendar preview).
+For explicit `from` and `to` bounds, `calendar.window` returns occurrences, events, projected Cron times and `system_timezone`. The WebUI presents both layers with their completeness flags. For `calendar_incomplete` the `calendar_incomplete_reason` is `storage` if the catalog is unavailable or entries were skipped, otherwise `limit` if a series was capped. `cron_incomplete` independently reports omitted job times. Its `cron_incomplete_reason` is `storage` for unreadable jobs or bindings, then `pending` for held one-time fires, then `limit` for preview caps, in priority order (`automation/cron.md` -> Calendar preview).
 
 Date bounds can interleave across a rollback over midnight. `parse_preview_window` uses `core.utils.timestamps.civil_date_edge` (shared with Session search) to return the outer UTC bounds and any half-open exclusions. Both layers apply them before counting rows. Timed spans intersecting either part appear once, while points and all-day labels retain their start day. Explicit instant bounds are not civil dates.
 

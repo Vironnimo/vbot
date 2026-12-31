@@ -506,6 +506,7 @@ class TestProjectOccurrences:
         monkeypatch.setattr(schedule_module, "_next_cron_fire_local", counted)
         preview = service.project_occurrences(now, now + timedelta(hours=2))
         assert preview.incomplete
+        assert preview.incomplete_reason == "limit"
         assert calls == 5
         assert [sum(row.job_id == job.id for row in preview.occurrences) for job in jobs] == [
             3,
