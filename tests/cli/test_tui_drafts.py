@@ -343,6 +343,7 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
         text = "Original @first.txt message" if implicit_project else "Original message"
         if implicit_project:
             assert app.conversation is not None
+            app.conversation.overrides = {"model": "test/first"}
             app.conversation.select_mention("first.txt", "/one")
         app.query_one("#composer", TextArea).load_text(text)
         await app.action_send().wait()
@@ -372,6 +373,10 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
         assert not any(method == "chat.stream" for method, _ in next_server.calls)
         assert reopened.conversation is not None and reopened.conversation.uncertain
         earlier_queue_reads = sum(method == "chat.queue_list" for method, _ in next_server.calls)
+        later_settings = {"model": "test/next", "thinking_effort": "high"}
+        if recovery == "restore":
+            # Even an otherwise identical draft owns its own settings.
+            reopened.conversation.overrides.update(later_settings)
         if recovery == "retry":
             next_server.release_send.clear()
         worker = reopened.action_send()
@@ -389,6 +394,14 @@ async def test_restored_submission_retains_its_identity_until_the_input_changes(
         if recovery not in {"retry", "retired"}:
             assert not any(method == "chat.stream" for method, _ in next_server.calls)
             assert reopened.conversation.mention_roots == {"first.txt": "/one"}
+            if recovery == "restore":
+                assert reopened.conversation.overrides == {"model": "test/first"}
+                (later,) = reopened.submissions.saved_drafts
+                await reopened.submissions.persist()
+                restored = restore_draft(
+                    later["draft_id"], reopened_store.load()[later["draft_id"]]
+                )
+                assert restored.submission(text)["new_session"]["agent_overrides"] == later_settings
             if recovery == "edited":
                 reopened.query_one("#composer", TextArea).load_text("Edited message")
                 await pilot.pause()
@@ -612,6 +625,20 @@ async def test_restore_picker_distinguishes_targets_and_attachment_only_drafts()
         "green": Conversation("main", project="green", project_selected=True, draft="Same"),
         "Workspace": Conversation("main", project_selected=True, draft="Same"),
         "Agent default": Conversation("main", draft="Same"),
+        "test/first": Conversation(
+            "main",
+            project="red",
+            project_selected=True,
+            draft="Same",
+            overrides={"model": "test/first"},
+        ),
+        "high": Conversation(
+            "main",
+            project="red",
+            project_selected=True,
+            draft="Same",
+            overrides={"thinking_effort": "high"},
+        ),
     }
     for name in ("one.txt", "two.txt"):
         choices[name] = Conversation(
