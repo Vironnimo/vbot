@@ -870,7 +870,10 @@ describe('ChatActivityPanel', () => {
           tool_name: 'read',
         },
       ],
-      subAgentStatuses: { 'sessionRun:worker::session-active': 'active-run' },
+      subAgentStatuses: {
+        'sessionRun:worker::session-active': 'active-run',
+        'sessionTool:worker::session-active': '',
+      },
       subAgentWork: {
         'sub-active': { runId: 'active-run', model: 'test/worker' },
       },
