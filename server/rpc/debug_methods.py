@@ -151,19 +151,19 @@ def _build_model_preview(raw_body: str, status_code: int, adapter: str) -> JsonO
     """Extract a lightweight model preview from a raw JSON response.
 
     Returns a dict with ``model_count`` and a ``models`` list of the
-    first 10 models (``id`` and ``name`` only).  On parse failure or
-    non-200 status, returns an ``error`` key.
+    first 10 models (``id`` and ``name`` only). An unsuccessful HTTP response
+    or a body without a readable catalog returns an ``error`` key.
     """
     if status_code != 200:
         return {"error": f"HTTP {status_code}", "models": []}
     try:
         payload = json.loads(raw_body)
-    except json.JSONDecodeError:
+    except ValueError, RecursionError:
         return {"error": "response is not valid JSON", "models": []}
 
     models = _extract_model_list(payload)
-    if not models:
-        return {"model_count": 0, "models": []}
+    if models is None:
+        return {"error": "response contains no Model list", "models": []}
 
     preview: list[dict[str, str]] = []
     max_preview = 10
@@ -187,7 +187,7 @@ def _build_model_preview(raw_body: str, status_code: int, adapter: str) -> JsonO
     return {"model_count": len(models), "models": preview}
 
 
-def _extract_model_list(payload: Any) -> list[Any]:
+def _extract_model_list(payload: Any) -> list[Any] | None:
     """Extract the model array from a provider models-endpoint response.
 
     Handles common response shapes (top-level ``data`` list, ``models``
@@ -196,12 +196,12 @@ def _extract_model_list(payload: Any) -> list[Any]:
     if isinstance(payload, list):
         return payload
     if not isinstance(payload, dict):
-        return []
+        return None
     if "data" in payload and isinstance(payload["data"], list):
         return payload["data"]
     if "models" in payload and isinstance(payload["models"], list):
         return payload["models"]
-    return []
+    return None
 
 
 # ---------------------------------------------------------------------------
