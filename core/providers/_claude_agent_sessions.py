@@ -55,6 +55,23 @@ USAGE_PROBE_MODEL = "haiku"
 _LOGGER = get_logger("providers.claude_agent")
 
 
+def _fingerprints(
+    model: str,
+    system: str,
+    tools: list[JsonObject],
+    controls: JsonObject,
+    messages: list[JsonObject],
+) -> tuple[dict[str, bytes], tuple[bytes, ...]]:
+    # Keep the reason for a settings mismatch identifiable without retaining
+    # the settings, messages or image payloads in idle Sessions.
+    return {
+        "model": json_digest(model),
+        "system": json_digest(system),
+        "tools": json_digest(tools),
+        "controls": json_digest(controls),
+    }, tuple(json_digest(continuation_message(m)) for m in messages)
+
+
 class ClaudeAgentBusyError(ProviderError):
     """The native process budget is occupied by work that cannot be evicted."""
 
@@ -322,25 +339,24 @@ class ClaudeAgentSessions:
             auth_epoch = self._auth_error_epoch
             try:
                 conversation_messages = messages_without_system(messages)
-                signature = b""
+                signature: dict[str, bytes] = {}
                 if conversation is not None:
-                    # Idle Sessions retain only fixed-size digests. Comparing a
-                    # prefix on the Event Loop never reads the image payloads.
                     signature, current = await SDK_POOL.run(
-                        lambda: (
-                            json_digest([model, system, tools, controls]),
-                            tuple(
-                                json_digest(continuation_message(m)) for m in conversation_messages
-                            ),
-                        )
+                        _fingerprints, model, system, tools, controls, conversation_messages
                     )
                 self._require_active(conversation, entry)
-                if (entry.session or entry.resume) and (
-                    entry.signature != signature or entry.history != current[: len(entry.history)]
-                ):
-                    await self._stop_entry(entry)
+                if entry.session or entry.resume:
+                    changed = [
+                        f"{key}_changed"
+                        for key, digest in signature.items()
+                        if entry.signature.get(key) != digest
+                    ]
+                    if changed:
+                        await self._stop_entry(entry, reason=",".join(changed))
+                    elif entry.history != current[: len(entry.history)]:
+                        await self._stop_entry(entry, reason="history_changed")
                 if entry.session and entry.session.closed:
-                    await self._suspend(entry)
+                    await self._suspend(entry, reason="process_closed")
                 if entry.session is not None:
                     missing = conversation_messages[len(entry.history) :]
                     if not missing:
@@ -355,7 +371,7 @@ class ClaudeAgentSessions:
                     if await self._continue_live(entry, missing, conversation):
                         prior_result_cost = previous
                     else:
-                        await self._stop_entry(entry)
+                        await self._stop_entry(entry, reason="incompatible_input")
                 if entry.session is None:
                     result_ids = ()
                     prompt, fresh_native_turn = await self._start(
@@ -472,7 +488,9 @@ class ClaudeAgentSessions:
                         entry.history = current
                         entry.pending_ids = ()
                     await finish_despite_cancel(
-                        self._suspend(entry, interrupted=True, result_ids=result_ids)
+                        self._suspend(
+                            entry, reason="interrupted", interrupted=True, result_ids=result_ids
+                        )
                     )
                 elif not complete or conversation is None:
                     await finish_despite_cancel(self._stop_entry(entry))
@@ -511,7 +529,7 @@ class ClaudeAgentSessions:
                 plan,
             )
             if prompt is None:
-                await self._stop_entry(entry)
+                await self._stop_entry(entry, reason="resume_unavailable")
         if conversation is not None and entry.cache is None and self._cache_files is not None:
             await settle_before_cancelling(self._open_cache(entry, self._cache_files))
         # Replacing old images on a live thread would itself force a full upload.
@@ -550,10 +568,28 @@ class ClaudeAgentSessions:
                     raise
                 # Startup has not sent any Model input. A rejected native
                 # transcript is safe to replace once, before the first query.
-                await self._stop_entry(entry)
+                await self._stop_entry(
+                    entry, reason="resume_rejected" if entry.resume else "cache_start_failed"
+                )
                 pending = PendingTools(tools)
                 prompt = None
                 continue
+            if conversation is not None:
+                mode = "reconstruction" if plan.transcript else "cold"
+                if prompt is not None:
+                    mode = "resume"
+                _LOGGER.info(
+                    "Claude Agent process started (project=%s agent=%s session=%s model=%s "
+                    "mode=%s reason=%s images=%d image_base64_bytes=%d)",
+                    conversation.project_id or "-",
+                    conversation.agent_id,
+                    conversation.session_id,
+                    model,
+                    mode,
+                    entry.start_reason,
+                    len(plan.image_sizes),
+                    sum(plan.image_sizes),
+                )
             if prompt is not None:
                 return prompt, False
             return plan.prompt, not plan.transcript
@@ -625,11 +661,11 @@ class ClaudeAgentSessions:
         if entry is None or entry.requests or entry.session is None:
             return
         if entry.pending_ids:
-            await settle_before_cancelling(self._retire(conversation, entry))
+            await settle_before_cancelling(self._retire(conversation, entry, reason="parked"))
         else:
             self._arm_idle(conversation, entry)
 
-    async def _retire(self, conversation: Conversation, entry: Entry) -> None:
+    async def _retire(self, conversation: Conversation, entry: Entry, *, reason: str) -> None:
         """Free a native process slot without throwing away a reusable transcript."""
         # Admission can already be held for process eviction. A new request
         # owning this Entry may itself be waiting for admission.
@@ -643,7 +679,7 @@ class ClaudeAgentSessions:
                     or not entry.session
                 ):
                     return
-                await self._suspend(entry)
+                await self._suspend(entry, reason=reason)
         finally:
             self._settle_idle(conversation, entry)
 
@@ -660,7 +696,7 @@ class ClaudeAgentSessions:
                 ):
                     return
                 if entry.session:
-                    await self._retire(conversation, entry)
+                    await self._retire(conversation, entry, reason="idle_timeout")
                 else:
                     await self._remove(conversation)
 
@@ -714,7 +750,7 @@ class ClaudeAgentSessions:
                         )
                         if candidate is not None:
                             await settle_before_cancelling(
-                                self._retire(candidate, self._entries[candidate])
+                                self._retire(candidate, self._entries[candidate], reason="evicted")
                             )
                             if len(self._temporary) < MAX_SESSIONS:
                                 return
@@ -729,7 +765,12 @@ class ClaudeAgentSessions:
             raise ClaudeAgentBusyError() from error
 
     async def _suspend(
-        self, entry: Entry, *, interrupted: bool = False, result_ids: tuple[str, ...] = ()
+        self,
+        entry: Entry,
+        *,
+        reason: str,
+        interrupted: bool = False,
+        result_ids: tuple[str, ...] = (),
     ) -> None:
         if entry.idle:
             entry.idle.cancel()
@@ -747,16 +788,18 @@ class ClaudeAgentSessions:
                         result_ids=result_ids,
                     )
                     if entry.resume is not None:
+                        entry.start_reason = reason
                         return
         finally:
             if entry.resume is None:
-                await self._stop_entry(entry)
+                await self._stop_entry(entry, reason=reason)
 
-    async def _stop_entry(self, entry: Entry) -> None:
+    async def _stop_entry(self, entry: Entry, *, reason: str = "no_session") -> None:
         if entry.idle:
             entry.idle.cancel()
             entry.idle = None
         native, entry.session = entry.session, None
+        entry.start_reason = reason
         entry.history = ()
         entry.pending_ids = ()
         entry.result_cost = None

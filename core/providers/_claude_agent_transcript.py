@@ -314,15 +314,14 @@ class Restore:
 
     transcript: list[JsonObject]
     prompt: list[JsonObject]
+    image_sizes: tuple[int, ...]
 
     def check_image_upload(self, upload: ImageUploadCheck) -> None:
         # A new Claude Code process can upload its entire history, even on
         # native resume. Only the prepared Base64 is measurable before the SDK.
-        messages = [*self.transcript, {"role": "user", "content": self.prompt}]
-        sizes = inline_image_sizes({"messages": messages}, upload.protocol)
-        size = sum(sizes)
+        size = sum(self.image_sizes)
         if size > upload.limit:
-            upload.on_excess(size, sizes)
+            upload.on_excess(size, self.image_sizes)
 
 
 def restore(
@@ -334,13 +333,14 @@ def restore(
     native = native_messages(messages, tool_name=tool_name, reasoning=reasoning)
     if not native or native[-1]["role"] != "user":
         raise ProviderError("Claude Agent received no new conversation input.", retryable=False)
+    image_sizes = inline_image_sizes({"messages": native}, "claude_agent")
     tail = native.pop()["content"]
     results = [block for block in tail if block["type"] == "tool_result"]
     if results:
         # Some CLI versions drop text mixed into the last restored Result
         # turn. Send that Steer as live input after the Tool Results are loaded.
         native.append({"role": "user", "content": results})
-    return Restore(native, [block for block in tail if block["type"] != "tool_result"])
+    return Restore(native, [block for block in tail if block["type"] != "tool_result"], image_sizes)
 
 
 def write_transcript(

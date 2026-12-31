@@ -69,7 +69,8 @@ class _Resume:
 class Entry:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     session: NativeSession | None = None
-    signature: bytes = b""
+    signature: dict[str, bytes] = field(default_factory=dict)
+    start_reason: str = "no_session"
     history: tuple[bytes, ...] = ()
     pending_ids: tuple[str, ...] = ()
     result_cost: ResultCost | None = None
