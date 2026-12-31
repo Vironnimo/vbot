@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
+from weakref import WeakValueDictionary
 
 from core.memory._revert_replay import MemoryRevertConflict as MemoryRevertConflict
 from core.memory._revert_replay import memory_edits_by_run as memory_edits_by_run
@@ -42,6 +43,7 @@ from core.memory._revision_codec import (
 from core.memory._revision_codec import MemoryChange as MemoryChange
 from core.memory._revision_codec import MemoryRevision as MemoryRevision
 from core.utils.file_status import is_dir_strict
+from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.timestamps import format_canonical_timestamp, utc_now_timestamp
 
@@ -58,7 +60,6 @@ _REVERT_FILE_NAME = "memory-revert.json"
 class _Log:
     """One history file as read: its revisions and each scope's current state."""
 
-    signature: tuple[int, int, int, int] | None
     revisions: list[MemoryRevision] = field(default_factory=list)
     skipped_tail: bool = False
     highest_id: int = 0
@@ -67,12 +68,21 @@ class _Log:
     unverified: set[str] = field(default_factory=set)
 
 
+@dataclass
+class _HistoryAccess:
+    """Share the owner lock and replay only while callers hold or await the lock."""
+
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    content: bytes | None = None
+    log: _Log | None = None
+
+
 class MemoryHistory:
     """The Memory histories of the Agents under one agents root."""
 
-    _locks: ClassVar[dict[str, threading.RLock]] = {}
+    _locks: ClassVar[WeakValueDictionary[str, _HistoryAccess]] = WeakValueDictionary()
     _locks_guard: ClassVar[threading.Lock] = threading.Lock()
-    _logs: ClassVar[dict[str, _Log]] = {}
+    _unreadable: ClassVar[LoggedConditions] = LoggedConditions()
 
     def __init__(self, agents_root: Path) -> None:
         self._agents_root = Path(agents_root)
@@ -90,8 +100,8 @@ class MemoryHistory:
         path = self._path(agent_id)
         if path is None:
             return
-        with self._lock(path):
-            log = self._load(path)
+        with self._lock(path) as access:
+            log = self._load(path, access)
             current = list(entries)
             known = log.states.get(scope)
             if known is None or log.hashes[scope] == _state_hash(current):
@@ -141,8 +151,8 @@ class MemoryHistory:
         path = self._path(owner_id)
         if path is None or not changes:
             return None
-        with self._lock(path):
-            log = self._load(path)
+        with self._lock(path) as access:
+            log = self._load(path, access)
             if revert_transaction is not None:
                 for revision in reversed(log.revisions):
                     if (
@@ -191,8 +201,8 @@ class MemoryHistory:
         path = self._path(agent_id)
         if path is None:
             return []
-        with self._lock(path):
-            return list(self._load(path).revisions)
+        with self._lock(path) as access:
+            return list(self._load(path, access).revisions)
 
     def revert_journal(self, owner_id: str | None) -> Path | None:
         """Return the intent beside the owner's history even if it cannot be stat'ed."""
@@ -203,8 +213,8 @@ class MemoryHistory:
         path = self._path(owner_id)
         if path is None:
             return 0
-        with self._lock(path):
-            revisions = self._load(path).revisions
+        with self._lock(path) as access:
+            revisions = self._load(path, access).revisions
             return next(
                 (
                     r.id
@@ -243,10 +253,16 @@ class MemoryHistory:
             raise MemoryError(f"failed to check Memory history in {agent_dir}: {exc}") from exc
 
     @classmethod
-    def _lock(cls, path: Path) -> threading.RLock:
+    @contextmanager
+    def _lock(cls, path: Path) -> Iterator[_HistoryAccess]:
         key = os.path.normcase(os.path.abspath(path))
         with cls._locks_guard:
-            return cls._locks.setdefault(key, threading.RLock())
+            access = cls._locks.get(key)
+            if access is None:
+                access = _HistoryAccess()
+                cls._locks[key] = access
+        with access.lock:
+            yield access
 
     @staticmethod
     def _sync_existing(path: Path) -> None:
@@ -259,42 +275,42 @@ class MemoryHistory:
             raise MemoryError(f"failed to sync Memory history {path}: {error}") from error
 
     @classmethod
-    def _load(cls, path: Path) -> _Log:
-        key = os.path.normcase(os.path.abspath(path))
-        signature = _signature(path)
-        cached = cls._logs.get(key)
-        if cached is not None and cached.signature == signature:
-            return cached
-        log = _Log(signature=signature)
-        if signature is not None:
-            try:
-                content = path.read_bytes()
-            except OSError as exc:
-                from core.memory.memory import MemoryError
+    def _load(cls, path: Path, access: _HistoryAccess) -> _Log:
+        # An in-place restore can preserve the inode, size and modification
+        # time. Reuse a replay only for the same bytes, even during one edit.
+        try:
+            content = path.read_bytes()
+        except FileNotFoundError:
+            content = b""
+        except OSError as exc:
+            from core.memory.memory import MemoryError
 
-                raise MemoryError(f"failed to read Memory history {path}: {exc}") from exc
-            skipped = 0
-            for line in content.split(b"\n"):
-                if not line.strip():
-                    continue
-                revision = _parse_revision(
-                    line, len(log.revisions), skipped_before=log.skipped_tail
-                )
-                if revision is None:
-                    skipped += 1
-                    log.skipped_tail = True
-                    continue
-                log.revisions.append(revision)
-                log.skipped_tail = False
-            _replay(log)
-            if skipped:
+            raise MemoryError(f"failed to read Memory history {path}: {exc}") from exc
+        if access.log is not None and access.content == content:
+            return access.log
+        log = _Log()
+        skipped = 0
+        for line in content.split(b"\n"):
+            if not line.strip():
+                continue
+            revision = _parse_revision(line, len(log.revisions), skipped_before=log.skipped_tail)
+            if revision is None:
+                skipped += 1
+                log.skipped_tail = True
+                continue
+            log.revisions.append(revision)
+            log.skipped_tail = False
+        _replay(log)
+        if skipped:
+            if cls._unreadable.started(path, skipped):
                 _LOGGER.warning("Skipped %d unreadable Memory history lines in %s", skipped, path)
-        cls._logs[key] = log
+        else:
+            cls._unreadable.ended(path)
+        access.content, access.log = content, log
         return log
 
-    @classmethod
+    @staticmethod
     def _append(
-        cls,
         path: Path,
         log: _Log,
         *,
@@ -332,10 +348,6 @@ class MemoryHistory:
             revert_transaction=revert_transaction,
         )
         append_revision(path, revision)
-        log.revisions.append(revision)
-        log.skipped_tail = False
-        _replay(log, start=revision.position)
-        log.signature = _signature(path)
         return revision
 
 
@@ -343,7 +355,7 @@ def state_at(
     revisions: list[MemoryRevision], revision_id: int | None, scopes: Sequence[MemoryScope]
 ) -> dict[MemoryScope, list[str]]:
     """Replay to a verified historical state, or the file-synced state for ``None``."""
-    log = _Log(signature=None, revisions=revisions)
+    log = _Log(revisions=revisions)
     _replay(log, revision_id)
     unverified = [scope for scope in scopes if scope in log.unverified]
     if revision_id is not None and unverified:
@@ -356,12 +368,11 @@ def state_at(
     return {scope: log.states.get(scope, []) for scope in scopes}
 
 
-def _replay(log: _Log, through: int | None = None, *, start: int = 0) -> None:
+def _replay(log: _Log, through: int | None = None) -> None:
     """Reconstruct in file order, requiring fresh evidence after a missing revision."""
     numbers = None
-    previous = log.revisions[start - 1].id if start else 0
-    for position in range(start, len(log.revisions)):
-        revision = log.revisions[position]
+    previous = 0
+    for revision in log.revisions:
         # A damaged line locates the gap in append order even if numbering
         # restarted below a previous high-water mark.
         lower = previous if revision.skipped_before else log.highest_id
@@ -406,18 +417,6 @@ def _advance(log: _Log, revision: MemoryRevision) -> None:
 
 def _state_hash(entries: Sequence[str]) -> str:
     return hashlib.sha256("\n".join(entries).encode("utf-8")).hexdigest()[:16]
-
-
-def _signature(path: Path) -> tuple[int, int, int, int] | None:
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        from core.memory.memory import MemoryError
-
-        raise MemoryError(f"failed to read Memory history {path}: {exc}") from exc
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
 def _modified_at(file: Path) -> str:
