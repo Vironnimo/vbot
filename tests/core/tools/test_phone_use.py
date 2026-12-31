@@ -89,6 +89,7 @@ async def test_phone_actions_preserve_exact_target_and_payload(
         {"action": "input", "ref": _REF, "text": "x", "send_after": True},
         {"action": "scroll", "ref": _REF},
         {"action": "scroll", "ref": _REF, "direction": "up", "distance": 5},
+        {"action": "scroll", "ref": _REF, "direction": "down", "amount": 3},
     ],
 )
 async def test_ambiguous_actions_never_reach_android(

@@ -59,9 +59,9 @@ def check_fields(arguments: JsonObject) -> None:
     for key in arguments:
         if re.fullmatch(
             r"x|y|xy|coords?|coordinates?|point|bounds|position|selector|locator|xpath|"
-            r"activity|window|button|label|node|index|count|times|modifiers?|"
+            r"activity|window|button|label|node|index|count|times|modifiers?|speed|pixels?|pages?|steps?|"
             r"(?:intent|gesture|tap|click|long|double|hold|repeat|duration|press|scroll|swipe|distance|"
-            r"drag|clear|type|edit|cursor|selection|paste|enter|submit|send).*",
+            r"amount|drag|clear|type|edit|cursor|selection|paste|enter|submit|send).*",
             spelling(key),
         ):
             raise ToolContractError(

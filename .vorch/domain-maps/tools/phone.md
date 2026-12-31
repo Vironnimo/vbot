@@ -13,7 +13,7 @@ Both result modes check the native page shape before exposing it. Contact number
 
 ## Device actions
 
-`_phone_actions.py` validates one battery reading or a foreground approximate location (age <= 60 seconds). Clock and map requests use the receiving app on the phone. A handoff confirms either delivery of the intent or a pending local decision, never completion. Refuse extra scheduling or destination constraints the receiving intent cannot honor. For expiry and revocation see `android/server-link.md`.
+`_phone_actions.py` validates one battery reading or a foreground approximate location (age <= 60 seconds). Clock and map requests use the receiving app on the phone. A handoff confirms either delivery of the intent or a pending local decision, never completion. Refuse extra scheduling, destination or display constraints the receiving intent cannot honor. For expiry and revocation see `android/server-link.md`.
 
 `_phone_use.py` operates only on the app shared from the private APK. Inspection gives the package, foreground availability and up to 100 visible elements with their available actions, label and separate editable value. Label/value limits are 512 UTF-16 units each. An open needs the package, an element action needs the exact one-use reference. No coordinate fallback, cross-app controls or screenshots. Android validates the target and current grant. Acknowledgements confirm dispatch only. Stale, malformed or uncertain replies never trigger automatic replay.
 
