@@ -255,56 +255,53 @@ def test_unregister_is_refused_while_open_and_releases_after_the_owner_is_releas
     assert reinstalled.database_id != database.database_id
 
 
-def test_an_open_during_unregister_waits_and_then_creates_a_new_database(
+@pytest.mark.asyncio
+async def test_an_open_during_unregister_waits_and_then_creates_a_new_database(
     databases, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     owner = _identity()
-    database = asyncio.run(databases.open(owner, "notes", SCHEMA))
+    database = await databases.open(owner, "notes", SCHEMA)
     _insert(database, "old")
-    asyncio.run(databases.release(owner))
-    entered, proceed = threading.Event(), threading.Event()
+    await databases.release(owner)
+    loop = asyncio.get_running_loop()
+    entered, waiting = asyncio.Event(), asyncio.Event()
+    proceed = threading.Event()
     real_unregister = databases_module.unregister_database
     attempts = 0
 
     def slow_unregister(data_dir: Path, name: str) -> Any:
         nonlocal attempts
         attempts += 1
-        if entered.is_set():
+        if attempts > 1:
             raise DatabaseUnavailableError("the data-store operation lock is busy")
-        entered.set()
+        loop.call_soon_threadsafe(entered.set)
         assert proceed.wait(5)
         return real_unregister(data_dir, name)
 
+    # A pending task alone cannot tell us whether the worker has reached the wait.
+    real_wait = databases._changed.wait
+
+    def observe_wait(timeout=None):
+        loop.call_soon_threadsafe(waiting.set)
+        return real_wait(timeout)
+
     monkeypatch.setattr(databases_module, "unregister_database", slow_unregister)
-    results: dict[str, Any] = {}
+    async with asyncio.TaskGroup() as tasks:
+        unregistering = tasks.create_task(databases.unregister(database.name))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            with pytest.raises(DatabaseUnavailableError):
+                await databases.unregister(database.name)
+            assert attempts == 1
+            monkeypatch.setattr(databases._changed, "wait", observe_wait)
+            opening = tasks.create_task(databases.open(_identity(epoch="epoch-2"), "notes", SCHEMA))
+            await asyncio.wait_for(waiting.wait(), 2)
+            assert not opening.done()
+        finally:
+            proceed.set()
 
-    def unregister() -> None:
-        results["released"] = asyncio.run(databases.unregister("ext.notes_ext.notes"))
-
-    def reopen() -> None:
-        results["reopened"] = asyncio.run(
-            databases.open(_identity(epoch="epoch-2"), "notes", SCHEMA)
-        )
-
-    unregistering = threading.Thread(target=unregister)
-    unregistering.start()
-    opening = threading.Thread(target=reopen)
-    try:
-        assert entered.wait(5)
-        with pytest.raises(DatabaseUnavailableError):
-            asyncio.run(databases.unregister("ext.notes_ext.notes"))
-        assert attempts == 1
-        opening.start()
-        opening.join(0.3)
-        assert opening.is_alive()
-    finally:
-        proceed.set()
-        unregistering.join(5)
-        if opening.ident is not None:
-            opening.join(5)
-
-    assert results["released"].quarantine is not None
-    assert _bodies(results["reopened"]) == []
+    assert unregistering.result().quarantine is not None
+    assert _bodies(opening.result()) == []
 
 
 def test_migrations_and_additive_schema_changes_apply_on_reopen(databases) -> None:
