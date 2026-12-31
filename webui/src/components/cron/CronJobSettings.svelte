@@ -194,7 +194,7 @@
           {/if}
         </div>
         <Button
-          disabled={Boolean(editor.mutatingJobId)}
+          disabled={editor.isMutating()}
           onClick={() => editor.acknowledgeAlert(editor.selectedJob)}
         >
           {t('cron.alert.acknowledge')}
@@ -236,7 +236,7 @@
           {/if}
         </div>
         <Button
-          disabled={Boolean(editor.mutatingJobId)}
+          disabled={editor.isMutating()}
           onClick={() => editor.retryDelivery(editor.selectedJob)}
         >
           {editor.selectedJob.delivery_progress.uncertain
@@ -245,7 +245,7 @@
         </Button>
         {#if editor.selectedJob.delivery_progress.platform_blocked}
           <Button
-            disabled={Boolean(editor.mutatingJobId)}
+            disabled={editor.isMutating()}
             onClick={() => onRepairDelivery(editor.selectedJob)}
           >
             {t('cron.delivery.chooseTarget')}
@@ -383,7 +383,7 @@
               })}
               data-testid={`cron-delete-${editor.selectedJob.id}`}
               disabled={editor.submittingForm ||
-                editor.mutatingJobId === editor.selectedJob.id}
+                editor.isMutating(editor.selectedJob.id)}
               onClick={() => editor.deleteJob(editor.selectedJob)}
             >
               {t('common.delete')}

@@ -455,7 +455,7 @@
   // Enable or Disable (not for a completed or missed job) | Delete...
   function jobMenu(job) {
     const busy =
-      editor.mutatingJobId === job.id ||
+      editor.isMutating(job.id) ||
       (job.id === editor.selectedJobId && editor.submittingForm);
     const items = [];
     if (!isTerminalJob(job))
@@ -478,7 +478,7 @@
             })
           : t('calendar.convert'),
         group: 'job',
-        disabled: busy || Boolean(editor.mutatingJobId),
+        disabled: busy || editor.isMutating(),
         onSelect: () => editor.convertToReminder(job),
       });
     items.push({
@@ -738,8 +738,7 @@
                   {#if editor.selectedJob.can_convert_to_reminder}
                     <Button
                       variant="secondary"
-                      disabled={editor.submittingForm ||
-                        Boolean(editor.mutatingJobId)}
+                      disabled={editor.submittingForm || editor.isMutating()}
                       onClick={() =>
                         editor.convertToReminder(editor.selectedJob)}
                     >
@@ -766,7 +765,7 @@
                               id: editor.selectedJob.id,
                             })}
                         disabled={editor.submittingForm ||
-                          editor.mutatingJobId === editor.selectedJob.id}
+                          editor.isMutating(editor.selectedJob.id)}
                         data-testid={`cron-toggle-${editor.selectedJob.id}`}
                         onChange={() => editor.toggleJob(editor.selectedJob)}
                       />
