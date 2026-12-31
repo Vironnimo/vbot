@@ -12,12 +12,12 @@ The Runtime owns one service instance for shared caching and the hourly collecto
 
 The frozen serializable projection is:
 
-- `UsageWindow`: label, `used_percent` clamped to 0-100, ISO-8601 UTC `reset_at` or null, optional window duration, optional used/remaining/total unit counts and unit name (`USD` for money), optional unlimited marker and optional `role` for primary and secondary windows.
+- `UsageWindow`: label, `used_percent` clamped to 0-100 (null only for explicitly unlimited windows without a measured percentage), ISO-8601 UTC `reset_at` or null, optional window duration, optional used/remaining/total unit counts and unit name (`USD` for money), optional unlimited marker and optional `role` for primary and secondary windows.
 - `UsageCredits`: `enabled`, optional `balance`, and optional `unit` (`USD` when the Provider states a currency; null for a Provider's own credit unit, such as OpenAI's).
 - `ProviderUsageSnapshot`: base Connection id, exact Account id, display name, optional plan, optional structured credits, windows, and optional error.
 - `UsageReport`: generation timestamp and Provider snapshots.
 
-`report(connections=None)` collects every usable Account of each supported, usable Connection in resolver order. The optional filters accept a base Connection id for all its Accounts or a full `provider:connection:account` for one. Overlapping filters select a target once. The hourly collector uses the same unfiltered selection. A snapshot needs windows, enabled credits or an error. A balance alone counts as an available measurement in both the Overview and Limits.
+`report(connections=None)` collects every usable Account of each supported, usable Connection in resolver order. The optional filters accept a base Connection id for all its Accounts or a full `provider:connection:account` for one. Overlapping filters select a target once. The hourly collector uses the same unfiltered selection. A snapshot needs windows, enabled credits, a known balance or an error. A reported zero balance counts even if credits are disabled. The CLI and Limits show each independently known unit count in its reported role.
 
 The CLI passes repeated `provider usage --connection` filters as one `connections` list. Live and historical output identify named Accounts by their full address. Both show credits (USD with cents) even without a limit window, plus per-Account errors, used and remaining percentages, reset timestamps and window units when available.
 
@@ -40,6 +40,8 @@ Meaningful reports are stored in the canonical `<data-dir>/provider-usage.db` (k
 Schema (Generation 1, `core/providers/usage_history.py`): `usage_samples` (AUTOINCREMENT `sample_key`, `sampled_at`, indexed by `usage_samples_by_time` for the range read and the MAX read), `usage_snapshots` (one row per Provider snapshot, keyed by sample and report ordinal, with flattened plan/credits/error; `credits_unit` was added as a nullable column on 2026-10-08, so older rows read `unit: null`) and `usage_windows` (keyed by sample, snapshot ordinal and window ordinal). Children cascade from their sample. Every stored timestamp (`sampled_at`, `reset_at`) is canonical UTC `YYYY-MM-DDTHH:MM:SS.ffffffZ` (`core/utils/timestamps.py`); offsets are normalized on write and a naive timestamp is rejected, as are naive `since`/`until` bounds (the RPC edge reads a naive input as UTC before it reaches the store). A sample is validated completely before one write transaction (exact keys, finite numbers, `used_percent` clamped to 0-100), so an invalid report stores nothing. Reads reassemble the same public `{sampled_at, providers}` projection in report order.
 
 The nullable `usage_windows.role` preserves the OpenAI field even if both windows share a label and duration or only one is present. A NULL role stays absent from the public window and the normalized login evidence. Never infer it from the window ordinal.
+
+Generation 1 requires a numeric percentage in `usage_windows`. Explicitly unlimited windows without a measured percentage use `usage_unmetered_windows` with the same snapshot and window ordinals. Older readers omit those windows and still see every numeric measurement.
 
 All store I/O runs on the database's worker pool, off the Event Loop. The sampler's `DatabaseError` and invalid-sample failures log a warning and skip that attempt. `provider.usage_history` accepts an inclusive optional `{since?, until?}` ISO-8601 window and returns samples oldest first. The RPC uses `parse_schedule_datetime` and rejects malformed offsets and bounds outside the representable UTC range with `invalid_request`.
 
@@ -73,7 +75,7 @@ The hourly sampler isolates each automatic attempt. An unexpected collection fai
 - `openrouter:api-key`: account credits balance (USD) plus an optional API-key spending-cap window; a failed `/key` probe degrades to a credits-only snapshot. Verified endpoint details in `providers/openrouter.md`.
 - `opencode-go:api-key`: OpenCode Go 5-hour, weekly and monthly percentages with reset times from the [Go usage endpoint](https://opencode.ai/docs/console/go/#usage); details in `providers/opencode-go.md`. OpenCode Zen exposes no usage to an API key.
 
-OpenAI, Ollama Cloud and OpenCode Go are live-verified as documented in their maps. Ollama Cloud replaced its earlier undocumented endpoint without notice on 2026-10-07. The Ollama Cloud and OpenCode Go parsers remain strict and fail open. Copilot and MiniMax parsing is intentionally fail-open against inferred upstream shapes; a mismatch must remain an error snapshot, not break the report. OpenRouter's `/credits` shape is live-verified; the spending-cap window path is unit-tested only (the probe key had no cap set).
+OpenAI, Ollama Cloud and OpenCode Go are live-verified as documented in their maps. Ollama Cloud and OpenCode Go skip unusable windows independently and return an error snapshot only when no measurement survives, including Ollama's separate purchased balance. Copilot and MiniMax parsing is intentionally fail-open against inferred upstream shapes. OpenRouter's `/credits` shape is live-verified. The spending-cap window path is unit-tested only (the probe key had no cap set).
 
 ## Source and tests
 

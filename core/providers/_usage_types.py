@@ -80,7 +80,7 @@ class UsageWindow:
     """One provider usage window (e.g. the rolling 5h or weekly limit)."""
 
     label: str
-    used_percent: float
+    used_percent: float | None  # Only an explicitly unlimited window may omit usage.
     reset_at: str | None = None
     window_seconds: int | None = None
     used_units: float | None = None

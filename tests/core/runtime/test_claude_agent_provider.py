@@ -650,7 +650,7 @@ async def test_usage_reports_ask_claude_code_for_missing_or_stale_windows(
         clock=lambda: wall, monotonic=lambda: now
     )
 
-    async def report() -> list[float]:
+    async def report() -> list[float | None]:
         _observed_at, windows = owner.current_claude_usage()
         if owner._claude_usage_probe is not None:
             await owner._claude_usage_probe

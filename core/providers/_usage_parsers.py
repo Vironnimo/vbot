@@ -143,8 +143,10 @@ def _copilot_window(raw: Any, label: str, reset_at: str | None) -> UsageWindow |
         remaining = total = None
     used = total - remaining if total is not None and remaining is not None else None
     if percent_remaining is not None and 0 <= percent_remaining <= 100:
-        percent = 100.0 - percent_remaining
-    elif used is not None and total and not unlimited:
+        percent: float | None = 100.0 - percent_remaining
+    elif unlimited:
+        percent = None
+    elif used is not None and total:
         percent = used / total * 100.0
     else:
         return None
@@ -181,34 +183,34 @@ def _parse_ollama_balance(
     of the current plans; the shape, not a plan name, selects the branch.
     """
 
-    included = body.get("included") if isinstance(body, Mapping) else None
-    if not isinstance(included, Mapping):
+    if not isinstance(body, Mapping):
         raise UsageFetchError("Unsupported response shape")
+    credits = _ollama_purchased_credits(body)
+    included = body.get("included")
+    if not isinstance(included, Mapping):
+        included = {}
 
     windows: list[UsageWindow] = []
     for key, label, window_seconds in (
         ("session", "5h", _FIVE_HOUR_SECONDS),
         ("weekly", "Week", _WEEK_SECONDS),
     ):
-        raw = included.get(key)
-        if raw is None:
-            continue
-        window = _ollama_limit_window(raw, label, window_seconds)
-        if window is None:
-            raise UsageFetchError("Unsupported response shape")
-        windows.append(window)
+        window = _ollama_limit_window(included.get(key), label, window_seconds)
+        if window is not None:
+            windows.append(window)
     if not windows:
         window = _ollama_credit_window(included)
-        if window is None:
+        if window is not None:
+            windows.append(window)
+        elif credits is None:
             raise UsageFetchError("Unsupported response shape")
-        windows.append(window)
 
     return ProviderUsageSnapshot(
         connection=connection_id,
         account=account,
         display_name=display_name,
         windows=windows,
-        credits=_ollama_purchased_credits(body),
+        credits=credits,
     )
 
 
@@ -277,13 +279,9 @@ def _parse_opencode_go_usage(
         ("weekly", "Week", _WEEK_SECONDS),
         ("monthly", "Month", None),
     ):
-        raw = usage.get(key)
-        if raw is None:
-            continue
-        window = _opencode_go_window(raw, label, window_seconds)
-        if window is None:
-            raise UsageFetchError("Unsupported response shape")
-        windows.append(window)
+        window = _opencode_go_window(usage.get(key), label, window_seconds)
+        if window is not None:
+            windows.append(window)
 
     if not windows:
         raise UsageFetchError("Unsupported response shape")

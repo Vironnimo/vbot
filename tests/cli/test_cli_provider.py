@@ -310,6 +310,22 @@ def test_provider_status_shows_the_provider_connections(
             ],
             id="credits-and-units",
         ),
+        pytest.param(
+            (),
+            {},
+            {
+                "connection": "ollama-cloud:api-key",
+                "display_name": "Ollama Cloud",
+                "credits": {"enabled": False, "balance": 0, "unit": "USD"},
+                "windows": [],
+            },
+            [
+                "- Ollama Cloud (ollama-cloud:api-key)  plan: -",
+                "  credits: 0.00 USD",
+                "  windows: none",
+            ],
+            id="depleted-purchased-credits",
+        ),
     ],
 )
 def test_provider_usage_prints_the_live_usage_snapshot(
@@ -448,6 +464,11 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                             "credits": {"enabled": True, "balance": 14.25, "unit": "USD"},
                             "windows": [],
                         },
+                        {
+                            "connection": "ollama-cloud:api-key",
+                            "credits": {"enabled": True, "balance": 0.004, "unit": "USD"},
+                            "windows": [],
+                        },
                         {"connection": "broken:api-key", "error": "timeout"},
                         {
                             "connection": "github-copilot:oauth",
@@ -476,6 +497,11 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                             "credits": {"enabled": True, "balance": 11.5, "unit": "USD"},
                             "windows": [],
                         },
+                        {
+                            "connection": "ollama-cloud:api-key",
+                            "credits": {"enabled": False, "balance": 0, "unit": "USD"},
+                            "windows": [],
+                        },
                     ],
                 },
             ],
@@ -484,6 +510,7 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                 "  openai:subscription:work: credits: 0.25 credits",
                 "  openai:subscription:work: - 5h: used=42% remaining=58% reset_at=-",
                 "  openrouter:api-key: credits: 14.25 USD",
+                "  ollama-cloud:api-key: credits: <0.01 USD",
                 "  broken:api-key: error: timeout",
                 "  github-copilot:oauth: - Chat: unlimited reset_at=-",
                 "  github-copilot:oauth: - Chat: used=50% remaining=50% reset_at=- "
@@ -491,6 +518,7 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                 "- 2026-08-01T11:00:00+00:00",
                 "  openai:subscription:work: - 5h (secondary): used=42% remaining=58% reset_at=-",
                 "  openrouter:api-key: credits: 11.50 USD",
+                "  ollama-cloud:api-key: credits: 0.00 USD",
             ],
             id="samples",
         ),

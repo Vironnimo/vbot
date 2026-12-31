@@ -9,6 +9,7 @@ from email.utils import format_datetime
 from functools import wraps
 from typing import Any, override
 
+import httpx
 import pytest
 
 from core.providers._claude_agent_usage import ClaudeAgentUsage
@@ -475,6 +476,19 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
             FakeResponse(
                 payload={
                     "quota_snapshots": {
+                        "chat": {"unlimited": True, "percent_remaining": -1},
+                        "premium_interactions": {"unlimited": False},
+                    }
+                }
+            ),
+            {"windows": [UsageWindow(label="Chat", used_percent=None, unlimited=True)]},
+            id="copilot-unlimited-without-usage",
+        ),
+        pytest.param(
+            "github-copilot",
+            FakeResponse(
+                payload={
+                    "quota_snapshots": {
                         "premium_interactions": {"entitlement": 300, "remaining": 225},
                         "chat": {"entitlement": 100, "remaining": 110, "percent_remaining": 75},
                     }
@@ -546,6 +560,26 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
             _UNSUPPORTED_SHAPE,
             id="ollama-non-numeric-remaining",
         ),
+        pytest.param(
+            "ollama-cloud",
+            FakeResponse(
+                payload={
+                    "included": {"session": {"remaining_percent": 0}, "weekly": {}},
+                    "purchased": {"balance_usd": 4.25},
+                }
+            ),
+            {
+                "windows": [UsageWindow(label="5h", used_percent=100, window_seconds=18000)],
+                "credits": UsageCredits(enabled=True, balance=4.25, unit="USD"),
+            },
+            id="ollama-missing-weekly-percentage",
+        ),
+        pytest.param(
+            "ollama-cloud",
+            FakeResponse(payload={"included": {}, "purchased": {"balance_usd": 0}}),
+            {"windows": [], "credits": UsageCredits(enabled=False, balance=0, unit="USD")},
+            id="ollama-depleted-balance-only",
+        ),
         # Documented monthly-credit plans; not live-verified.
         pytest.param(
             "ollama-cloud",
@@ -595,7 +629,9 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
                             "status": "rate-limited",
                             "percent": 99.5,
                             "resetsAt": "2026-10-08T13:30:41.000Z",
-                        }
+                        },
+                        "weekly": {"percent": 10},
+                        "monthly": {"resetsAt": "2026-10-30T17:56:11.000Z"},
                     }
                 }
             ),
@@ -951,18 +987,21 @@ async def test_report_caches_each_snapshot_until_its_ttl(
     assert len(transport.calls) == 2
 
 
+@pytest.mark.parametrize("failure", [TimeoutError(), OSError(), httpx.ReadError("read")])
 @pytest.mark.asyncio
-async def test_openrouter_keeps_the_balance_when_the_optional_key_probe_times_out() -> None:
-    class KeyTimeout(FakeTransport):
+async def test_openrouter_keeps_the_balance_when_the_optional_key_probe_fails(
+    failure: Exception,
+) -> None:
+    class KeyFailure(FakeTransport):
         @override
         async def get(
             self, url: str, *, headers: Any, timeout: float, params: Any = None
         ) -> FakeResponse:
             if url.endswith("/key"):
-                raise TimeoutError
+                raise failure
             return await super().get(url, headers=headers, timeout=timeout, params=params)
 
-    [snapshot] = (await _report(KeyTimeout(USAGE_RESPONSES), "openrouter")).providers
+    [snapshot] = (await _report(KeyFailure(USAGE_RESPONSES), "openrouter")).providers
     assert snapshot.credits == _OPENROUTER_CREDITS and not snapshot.windows and not snapshot.error
 
 

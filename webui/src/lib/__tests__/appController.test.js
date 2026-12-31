@@ -156,6 +156,16 @@ describe('App controller', () => {
         sequence === 7 ? [snapshot, other] : [other],
       );
     }
+    const depleted = {
+      ...snapshot,
+      credits: { enabled: false, balance: 0, unit: 'USD' },
+    };
+    await controller.handleServerEvent({
+      type: 'provider_usage_observed',
+      sequence: 10,
+      payload: depleted,
+    });
+    expect(state.providerObservations).toEqual([other, depleted]);
   });
 
   it('projects server events into run state and scoped invalidations', async () => {
