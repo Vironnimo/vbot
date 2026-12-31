@@ -23,7 +23,10 @@ _LOGGER = get_logger("providers.claude_agent")
 _LEASE = ".vbot-lease"
 _WORKSPACE = re.compile(r"vbot-[0-9a-f]{32}")
 _SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
-_RESULT = re.compile(r"[a-zA-Z0-9_-]{1,64}\.(?:json|txt)")
+_RESULT = re.compile(
+    r"[a-zA-Z0-9_-]{1,64}\.(?:json|txt)"
+    r"|mcp-vbot-blob-[0-9]{13}-[a-zA-Z0-9]{6}\.(?:jpg|png|webp)"
+)
 
 
 def _directory(path: Path) -> os.stat_result:
@@ -102,7 +105,7 @@ def _unlink_regular(path: Path) -> None:
 
 
 def _remove_results(session: Path) -> None:
-    # Claude Code spills very large MCP Results beside the transcript. A fork
+    # Claude Code stores MCP images and large Results beside the transcript. A fork
     # can still refer to the original path, so keep it until the cache closes.
     if not is_dir_strict(session, follow_symlinks=False):
         return
