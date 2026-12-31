@@ -10,7 +10,7 @@ from uuid import UUID
 
 import pytest
 
-from core.providers._claude_agent_checkpoint import checkpoint
+from core.providers._claude_agent_checkpoint import checkpoint, input_checkpoint
 
 SESSION = str(UUID(int=101))
 STEER = str(UUID(int=102))
@@ -63,6 +63,8 @@ def test_retry_selects_the_request_after_results_and_steering(tmp_path: Path) ->
     retry = partial(checkpoint, path, session_id=SESSION, assistant_uuid=_id(3))
     assert retry(result_ids=results) == _id(6)
     assert retry(result_ids=results, prompt_uuid=STEER) is None
+    before = partial(input_checkpoint, path, session_id=SESSION, prompt_uuid=None)
+    assert before(assistant_uuid=_id(3), result_ids=()) == _id(1)
     assert checkpoint(path, session_id=SESSION, result_ids=results) is None
     # The next handoff reused the ids but stopped before its API request.
     _write(
@@ -75,6 +77,8 @@ def test_retry_selects_the_request_after_results_and_steering(tmp_path: Path) ->
         ],
     )
     assert checkpoint(path, session_id=SESSION, assistant_uuid=_id(8), result_ids=results) is None
+    assert before(assistant_uuid=_id(8), result_ids=results) == _id(6)
+    assert before(assistant_uuid=_id(8), result_ids=("a",)) is None
     rows.extend(
         [
             _entry(7, "attachment", {"type": "queued_command", "source_uuid": STEER}),
@@ -85,6 +89,8 @@ def test_retry_selects_the_request_after_results_and_steering(tmp_path: Path) ->
     )
     _write(path, rows)
     assert retry(result_ids=results, prompt_uuid=STEER) == _id(7)
+    assert before(assistant_uuid=_id(8), result_ids=results, prompt_uuid=STEER) == _id(7)
+    assert before(assistant_uuid=_id(8), result_ids=results) is None
     assert retry(result_ids=("a",), prompt_uuid=STEER) is None
     assert retry(result_ids=results) is None
     assert checkpoint(path, session_id=SESSION, prompt_uuid=_id(0)) is None
@@ -144,3 +150,9 @@ def test_uncertain_native_history_falls_back_to_canonical_restore(
         with path.open("ab") as stream:
             stream.write(b'{"type":')
     assert checkpoint(path, session_id=SESSION, assistant_uuid=_id(1)) is None
+    assert (
+        input_checkpoint(
+            path, session_id=SESSION, assistant_uuid=_id(1), prompt_uuid=None, result_ids=()
+        )
+        is None
+    )

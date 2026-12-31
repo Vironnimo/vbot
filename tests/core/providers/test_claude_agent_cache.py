@@ -15,6 +15,7 @@ from tests.directory_links import link_directory
 
 _FIRST = "5d897394-6a9f-4eff-9230-ae48727e98b7"
 _FORK = "e62095dd-5caf-4b0c-8f17-261f4b0e2057"
+_IMAGE = "mcp-vbot-blob-1798752000000-aB7cD9"
 
 
 @pytest.fixture
@@ -40,6 +41,9 @@ def test_native_fork_keeps_one_transcript_until_release(roots: tuple[Path, Path]
         result = project / _FIRST / "tool-results" / "toolu_probe1.json"
         result.parent.mkdir(parents=True)
         result.write_bytes(b"large result")
+        images = [result.with_name(f"{_IMAGE}.{ext}") for ext in ("jpg", "png", "webp")]
+        for image in images:
+            image.write_bytes(b"pixels")
         folders = (directory, cache.cwd, project)
         if sys.platform == "win32":
             from tests.windows_acl import windows_dacl
@@ -70,6 +74,7 @@ def test_native_fork_keeps_one_transcript_until_release(roots: tuple[Path, Path]
         assert not first.exists()
         assert cache.transcript(_FORK) == fork
         assert result.read_bytes() == b"large result"
+        assert all(image.read_bytes() == b"pixels" for image in images)
     finally:
         cache.close()
     cache.close()
@@ -84,8 +89,12 @@ def test_only_orphaned_native_projects_are_reclaimed(roots: tuple[Path, Path]) -
     project = projects / project_key_for_directory(cache.cwd)
     transcript = project / f"{_FIRST}.jsonl"
     transcript.write_bytes(b"active")
+    image = project / _FIRST / "tool-results" / f"{_IMAGE}.png"
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"pixels")
     NativeCache.sweep(directory)
     assert cache.transcript(_FIRST) == transcript
+    assert image.read_bytes() == b"pixels"
     # Simulate a crash by releasing just the OS lock, leaving both directories.
     cache._lease.close()
     copy = directory / ("vbot-" + "0" * 32)
@@ -95,9 +104,17 @@ def test_only_orphaned_native_projects_are_reclaimed(roots: tuple[Path, Path]) -
     (foreign / ".vbot-lease").write_bytes((project / ".vbot-lease").read_bytes())
     unrelated = foreign / transcript.name
     unrelated.write_bytes(b"unrelated")
+    foreign_image = foreign / image.relative_to(project)
+    foreign_image.parent.mkdir(parents=True)
+    foreign_image.write_bytes(b"foreign")
     NativeCache.sweep(directory)
     assert not cache.cwd.exists() and not project.exists()
     assert unrelated.read_bytes() == b"unrelated"
+    assert foreign_image.read_bytes() == b"foreign"
+    # A recognizable image alone cannot prove ownership after a lost lease.
+    (foreign / ".vbot-lease").unlink()
+    NativeCache.sweep(directory)
+    assert foreign_image.read_bytes() == b"foreign"
 
 
 def test_cache_preserves_links_and_unrelated_files(roots: tuple[Path, Path]) -> None:
@@ -118,6 +135,18 @@ def test_cache_preserves_links_and_unrelated_files(roots: tuple[Path, Path]) -> 
         link_directory(project / _FIRST / "tool-results", directory)
         external = directory / "toolu_probe1.json"
         external.write_bytes(b"outside")
+        results = project / _FORK / "tool-results"
+        results.mkdir(parents=True)
+        linked_image = results / f"{_IMAGE}.jpg"
+        linked_image.hardlink_to(original)
+        unrelated_images = [
+            results / "mcp-other-blob-1798752000000-aB7cD9.png",
+            results / "mcp-vbot-blob-179875200000-aB7cD9.png",
+            results / "mcp-vbot-blob-1798752000000-aB7c_9.png",
+            results / f"{_IMAGE}.jpeg",
+        ]
+        for image in unrelated_images:
+            image.write_bytes(b"foreign")
         assert cache.transcript(_FIRST) is None
         assert cache.transcript(_FORK) is None
     finally:
@@ -125,6 +154,8 @@ def test_cache_preserves_links_and_unrelated_files(roots: tuple[Path, Path]) -> 
     assert hardlink.samefile(original) and linked.samefile(directory)
     assert external.read_bytes() == b"outside"
     assert unrelated.read_bytes() == b"notes"
+    assert linked_image.samefile(original)
+    assert all(image.read_bytes() == b"foreign" for image in unrelated_images)
 
 
 def test_cache_falls_back_on_unsafe_or_ambiguous_paths(

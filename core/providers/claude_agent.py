@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 __all__ = ["ClaudeAgentAdapter", "ClaudeAgentSessions"]
 
 CONVERSATION_KEY = "_claude_agent_conversation"
+_COMPACTION_SOURCE = "_claude_agent_compaction_source"
 
 
 class ClaudeAgentAdapter(NativeAgentAdapter):
@@ -77,10 +78,12 @@ class ClaudeAgentAdapter(NativeAgentAdapter):
         request_kind: Literal["chat", "compaction", "utility"] = "chat",
     ) -> JsonObject:
         del prompt_cache_affinity_id
-        if request_kind != "chat":
+        if request_kind == "utility":
             return {}
+        # A summary can read a verified prefix but must never advance Chat.
+        key = _COMPACTION_SOURCE if request_kind == "compaction" else CONVERSATION_KEY
         return {
-            CONVERSATION_KEY: Conversation(
+            key: Conversation(
                 project_id, agent_id, session_id, session_generation_id, self._connection_id
             )
         }
@@ -100,6 +103,11 @@ class ClaudeAgentAdapter(NativeAgentAdapter):
     ) -> AsyncGenerator[dict]:
         self._refuse_unadmitted_model(model_id)
         conversation = kwargs.pop(CONVERSATION_KEY, None)
+        source = kwargs.pop(_COMPACTION_SOURCE, None)
+        if source is not None and (
+            conversation is not None or not isinstance(source, Conversation)
+        ):
+            raise ProviderError("Invalid Claude Agent compaction context", retryable=False)
         if conversation is not None and not isinstance(conversation, Conversation):
             raise ProviderError("Invalid Claude Agent conversation context", retryable=False)
         if conversation is not None:
@@ -123,6 +131,7 @@ class ClaudeAgentAdapter(NativeAgentAdapter):
         async with aclosing(
             self._sessions.stream(
                 conversation=conversation,
+                compaction_source=source,
                 messages=messages,
                 system=system_prompt(messages),
                 model=model_id,

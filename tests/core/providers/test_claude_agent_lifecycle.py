@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -38,11 +39,29 @@ from tests.directory_links import link_directory
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["retry", "direct", "edit", "missing", "changed", "rejected", "parked", "expire"]
+    ("case", "restart"),
+    [
+        ("retry", "mode=resume reason=interrupted"),
+        ("direct", "mode=resume reason=interrupted"),
+        ("edit", "mode=reconstruction reason=history_changed"),
+        ("controls", "mode=reconstruction reason=controls_changed"),
+        ("missing", "mode=reconstruction reason=resume_unavailable"),
+        ("changed", "mode=reconstruction reason=resume_unavailable"),
+        ("rejected", "mode=reconstruction reason=resume_rejected"),
+        ("parked", "mode=resume reason=parked"),
+        ("summary", "mode=summary_fork reason=matching_prefix"),
+        ("summary_rejected", "mode=reconstruction reason=resume_rejected"),
+        ("expire", None),
+    ],
 )
 async def test_native_cache_only_resumes_the_confirmed_vbot_history(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    case: str,
+    restart: str | None,
 ) -> None:
+    caplog.set_level(logging.INFO, logger="vbot.providers.claude_agent")
     config = tmp_path / "config"
     config.mkdir()
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
@@ -61,7 +80,7 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
 
         async def connect(self) -> None:
             starts.append(self.options)
-            if case == "rejected" and len(starts) == 2:
+            if case in ("rejected", "summary_rejected") and len(starts) == 2:
                 raise sdk.ResultError("Invalid checkpoint", exit_code=1)
 
         async def get_server_info(self) -> dict:
@@ -131,8 +150,15 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
                         attachment={"type": "queued_command", "source_uuid": incoming["uuid"]},
                     )
                 rows.append(request)
-                append("user", str(uuid4()), message={"role": "user", "content": "interrupted"})
-                await self.queue.put({"type": "stream_event", "event": {"type": "ping"}})
+                if case.startswith("summary"):
+                    uid = str(uuid4())
+                    tail = {"role": "assistant", "content": [{"type": "text", "text": "tail"}]}
+                    append("assistant", uid, message=tail)
+                    await self.queue.put({"type": "assistant", "uuid": uid, "message": tail})
+                    await self.queue.put({"type": "result", "subtype": "success"})
+                else:
+                    append("user", str(uuid4()), message={"role": "user", "content": "interrupted"})
+                    await self.queue.put({"type": "stream_event", "event": {"type": "ping"}})
             (project / f"{session_id}.jsonl").write_text(
                 "".join(
                     json.dumps(dict(row, sessionId=session_id, isSidechain=False)) + "\n"
@@ -144,7 +170,7 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
     monkeypatch.setattr(sdk, "ClaudeSDKClient", Client)
     sessions = ClaudeAgentSessions(temporary_files=TemporaryFileManager(tmp_path))
     client = adapter(sessions)
-    context = client.request_context_kwargs(agent_id="a", session_id="s")
+    context = client.request_context_kwargs(project_id="p", agent_id="a", session_id="s")
     kwargs = dict(context, tools=TOOLS)
     image = {"type": "media", "media_type": "image/jpeg", "base64": "aW1hZ2U="}
     history = [MESSAGES[0], {"role": "user", "content": [image]}]
@@ -192,6 +218,42 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
                 },
                 {"role": "user", "content": "steer"},
             ]
+        if case.startswith("summary"):
+            await collect(client, history, **kwargs)
+            summary = client.request_context_kwargs(
+                project_id="p", agent_id="a", session_id="s", request_kind="compaction"
+            )
+            request = [*history, {"role": "user", "content": "summarize"}]
+            await collect(client, request, tools=TOOLS, **summary)
+            assert starts[1].resume == starts[0].session_id and starts[1].fork_session
+            assert starts[1].resume_session_at == steer
+            assert "no-session-persistence" in starts[1].extra_args
+            assert restart and restart in caplog.text and "kind=compaction" in caplog.text
+            assert len(prompts) == 3  # Rejected startup must never double-send.
+            if case == "summary":
+                assert prompts[-1] == [{"type": "text", "text": "summarize"}]
+            else:
+                assert len(starts) == 3 and starts[-1].resume != starts[0].session_id
+                assert [b["text"] for b in prompts[-1]] == ["steer", "summarize"]
+
+            # A different Secret projection or changed settings forbid borrowing.
+            await collect(client, request, tools=TOOLS, max_tokens=2048, **summary)
+            assert starts[-1].resume != starts[0].session_id
+            masked = [*request[:3], {**request[3], "content": "masked"}, *request[4:]]
+            await collect(client, masked, tools=TOOLS, **summary)
+            assert starts[-1].resume != starts[0].session_id
+            count = len(starts)
+            await collect(
+                client,
+                [
+                    *history,
+                    {"role": "assistant", "content": "tail"},
+                    {"role": "user", "content": "next"},
+                ],
+                **kwargs,
+            )
+            assert len(starts) == count  # The original process still owns Chat.
+            return
         if case != "parked":
             stream = client.stream(history, model_id="opus", **kwargs)
             with request_body_recovery("opus", None, upload=check):
@@ -206,6 +268,8 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
         [file] = (config / "projects").glob("*/*.jsonl")
         if case == "edit":
             history[-1] = {"role": "user", "content": "edited"}
+        if case == "controls":
+            kwargs["max_tokens"] = 2048
         if case == "missing":
             file.unlink()
         if case == "changed":
@@ -215,8 +279,19 @@ async def test_native_cache_only_resumes_the_confirmed_vbot_history(
         # Only an exact retry of the interrupted MCP handoff bypasses preflight.
         expected_sizes = (8,) if case == "direct" else (8, 12)
         assert uploads == ([] if case == "retry" else [(sum(expected_sizes), expected_sizes)])
+        # Count only successful starts, never live continuations or refused launches.
+        initial, resumed = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "vbot.providers.claude_agent" and record.levelno == logging.INFO
+        ]
+        assert "project=p agent=a session=s model=opus" in initial
+        assert "mode=cold reason=no_session images=1 image_base64_bytes=8" in initial
+        assert restart is not None and restart in resumed
+        assert f"images={len(expected_sizes)} image_base64_bytes={sum(expected_sizes)}" in resumed
+        assert image["base64"] not in caplog.text and starts[0].session_id not in caplog.text
         assert len(prompts) == (2 if case == "parked" else 3)
-        if case in ("edit", "missing", "changed"):
+        if case in ("edit", "controls", "missing", "changed"):
             assert starts[1].resume != starts[0].session_id and not file.exists()
         else:
             assert starts[1].resume == starts[0].session_id and starts[1].fork_session
@@ -338,6 +413,7 @@ async def test_native_request_files_avoid_argv_limits_and_obey_private_lifetimes
             },
         ],
         [],
+        (),
     )
 
     class Client:
