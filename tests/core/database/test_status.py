@@ -55,9 +55,15 @@ def test_a_data_directory_is_healthy_once_a_verified_snapshot_exists(data_dir: P
     assert [item["snapshot_id"] for item in status["snapshots"]] == [snapshot.name]
 
 
-def test_owner_health_is_reported_for_open_and_closed_databases(data_dir: Path) -> None:
+@pytest.mark.parametrize("restored", [False, True])
+def test_owner_health_is_reported_for_open_and_closed_databases(
+    data_dir: Path, restored: bool
+) -> None:
     snapshot_with_notes(data_dir, "saved")
     spec = notes_spec(data_dir, health=_degraded)
+    if restored:
+        spec.path.unlink()
+        open_database(spec).close()
 
     closed = data_store_status(data_dir, specs=(spec,))
     database = open_database(spec)
@@ -67,6 +73,7 @@ def test_owner_health_is_reported_for_open_and_closed_databases(data_dir: Path) 
         database.close()
 
     for status in (closed, opened):
+        assert bool(status["incidents"]) == restored
         assert status["state"] == "degraded"
         assert status["reason"] == "notes: search index is rebuilding"
         assert status["databases"]["notes"]["details"] == {"indexed": 3}
