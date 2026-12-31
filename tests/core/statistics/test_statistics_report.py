@@ -250,7 +250,83 @@ async def test_activity_counts_local_days_streaks_habits_and_records(
     assert updated["streaks"] == activity["streaks"]
 
 
+def test_activity_streak_skips_dates_that_never_occurred(
+    manager: ChatSessionManager, statistics: StatisticsFactory
+) -> None:
+    zone = ZoneInfo("Pacific/Apia")
+    session = manager.create("main")
+    now = datetime(2011, 12, 31, 12, tzinfo=zone).astimezone(UTC)
+    service = statistics(clock=lambda: now)
+
+    def start(day: int) -> None:
+        instant = datetime(2011, 12, day, 10, tzinfo=zone).astimezone(UTC)
+        _admit(manager, session.address, str(day), at=instant)
+        seed_history(session, [_summary(str(day), start=instant)])
+
+    def streaks() -> tuple[int, int]:
+        activity = service.report(timezone=zone.key, sections=["activity"])["activity"]
+        return activity["streaks"]["current"], activity["streaks"]["longest"]
+
+    start(28)
+    start(29)
+    assert streaks() == (2, 2)
+    start(31)
+    assert streaks() == (3, 3)
+    now += timedelta(days=2)
+    assert streaks() == (0, 3)
+
+
 # -- Windows and time ---------------------------------------------------------
+
+
+def test_runs_and_errors_straddling_local_midnight_in_one_utc_hour(
+    manager: ChatSessionManager, statistics: StatisticsFactory
+) -> None:
+    zone = ZoneInfo("Asia/Kathmandu")
+    midnight = datetime(2026, 6, 2, tzinfo=zone).astimezone(UTC)
+    session = manager.create("main")
+    for run_id, seconds in [("before", -1), ("after", 1)]:
+        start = midnight + timedelta(seconds=seconds)
+        _admit(manager, session.address, run_id, at=start)
+        seed_history(
+            session,
+            [
+                ChatMessage.error("timeout", "slow", timestamp=start),
+                _summary(run_id, start=start, status="failed"),
+            ],
+        )
+    now = midnight + timedelta(seconds=10)
+    service = statistics(clock=lambda: now)
+    report = service.report(timezone=zone.key, sections=["activity", "runs", "usage", "overview"])
+    activity, runs = report["activity"], report["runs"]
+    errors = runs["errors"]
+    assert activity["totals"]["active_days"] == 2
+    for series in (
+        activity["days"],
+        runs["daily"],
+        report["usage"]["series"],
+        report["overview"]["series"],
+    ):
+        assert [(row["date"], row["runs"]) for row in series] == [
+            ("2026-06-01", 1),
+            ("2026-06-02", 1),
+        ]
+    assert [row["count"] for row in errors["daily"]] == [1, 1]
+    assert [row["count"] for row in errors["by_hour"]] == activity["by_hour"] == [1, *[0] * 22, 1]
+    short = service.report(since=midnight, timezone=zone.key, sections=["runs"])
+    assert short["runs"]["errors"]["daily"] == [
+        {"hour_start": "2026-06-01T18:00:00.000000Z", "count": 2}
+    ]
+    assert short["runs"]["errors"]["by_hour"] == errors["by_hour"]
+
+    # Include a local day with no errors even if only its first minutes are in scope.
+    now += timedelta(days=2)
+    for until in (None, now):
+        recent = service.report(since=midnight, until=until, timezone=zone.key, sections=["runs"])[
+            "runs"
+        ]
+        assert recent["daily"][-1]["date"] == "2026-06-04"
+        assert recent["errors"]["daily"][-1] == {"date": "2026-06-04", "count": 0}
 
 
 @pytest.mark.asyncio
@@ -652,19 +728,29 @@ async def _cancelled_cost(
 async def _top_runs_share(
     manager: ChatSessionManager, ledger: UsageRecorder, at: bool
 ) -> dict[str, Any]:
-    address = _runs(manager, [(f"r{i}", "completed", 100, 1) for i in range(10)])
+    address = _runs(manager, [(f"r{i}", "completed", 100, 1) for i in range(11)])
     for i in range(10):
         cost = (1.35 if at else 1.34) if i == 0 else 0.1
         await _call(ledger, {"reported_cost_usd": cost}, address=address, run_id=f"r{i}")
-    return {"share": 0.6, "runs": 1}
+    # A partial Run contributes its known amount. A fully unpriced Run
+    # belongs to the report but stays out of the ranked population.
+    for run_id in ("r0", "r10"):
+        await _call(ledger, {"input_tokens": 1}, address=address, run_id=run_id)
+    return {"share": 0.6, "runs": 1, "priced_runs": 10, "total_runs": 11}
 
 
 async def _failed_attempt_burst(
     manager: ChatSessionManager, ledger: UsageRecorder, at: bool
 ) -> dict[str, Any]:
-    for _ in range(20 if at else 19):
-        await _call(ledger, None, status="failed")
-    return {"hour_start": "2026-06-01T12:00:00.000000Z", "failed": 20, "model": "chat/m"}
+    for i in range(20 if at else 19):
+        await _call(ledger, None, model="chat/m" if i < 13 else "other/m", status="failed")
+    return {
+        "hour_start": "2026-06-01T12:00:00.000000Z",
+        "failed": 20,
+        "model": "chat/m",
+        "model_failed": 13,
+        "top_models": 1,
+    }
 
 
 async def _runaway_runs(
@@ -732,6 +818,11 @@ async def test_insights_appear_from_their_threshold_on(
     assert emitted["id"] == insight
     assert emitted["severity"] == ("info" if insight == "top_runs_share" else "warn")
     assert emitted["values"] == pytest.approx(values)
+    if insight == "failed_attempt_burst":
+        for _ in range(6):
+            await _call(ledger, None, model="other/m", status="failed")
+        [tied] = service.report(sections=["overview"])["overview"]["insights"]
+        assert tied["values"] == {**values, "failed": 26, "model": None, "top_models": 2}
 
 
 # -- Tools ----------------------------------------------------------------------

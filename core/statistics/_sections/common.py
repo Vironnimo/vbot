@@ -20,7 +20,7 @@ from core.sessions import SessionAddress
 from core.statistics._extensions import ExtensionSliceKey, extension_actor_key
 from core.statistics._measurements import _nearest_rank_index
 from core.statistics._period_aggregates import period_aggregate
-from core.statistics._projection import MICROSECONDS_PER_HOUR, hour_sql
+from core.statistics._projection import MICROSECONDS_PER_HOUR
 from core.statistics._rollups import USAGE_MEASURES
 from core.statistics._sections.window import (
     LocalCalendar,
@@ -499,7 +499,7 @@ class RunFact(NamedTuple):
     session_key: int
     origin: str
     status: str
-    start_hour: int
+    start_bucket: int
     duration_ms: int | None
     first_visible_ms: int | None
     cost_nusd: int
@@ -527,7 +527,8 @@ def load_runs(context: ReportContext, window: ReportWindow | None = None) -> lis
         RunFact(*row)
         for row in context.query(
             f"""
-            SELECT r.session_key, r.origin, r.status, {hour_sql("r.start_instant")},
+            SELECT r.session_key, r.origin, r.status,
+                {context.buckets.instant_sql("r.start_instant")},
                 r.duration_ms, r.first_visible_ms, r.reported_nusd + r.estimated_nusd, r.calls,
                 r.unpriced_calls, r.iterations, r.model_steps, r.tool_calls, r.tool_ms,
                 r.changed_files, r.lines_added, r.lines_removed
@@ -558,6 +559,18 @@ def grouped_totals(context: ReportContext, key_sql: str, joins: str = "") -> dic
             f"WHERE {context.hour_condition('a')} GROUP BY key"
         )
     }
+
+
+def series_totals(context: ReportContext) -> dict[int, Totals]:
+    """Fold UTC-hour Usage aggregates into the same buckets as exact Run starts."""
+    result: dict[int, Totals] = {}
+    for hour, totals in grouped_totals(context, "a.hour").items():
+        bucket = context.buckets.from_hour(hour)
+        if bucket in result:
+            result[bucket].merge(totals)
+        else:
+            result[bucket] = totals
+    return result
 
 
 RUN_STATUSES = ("completed", "failed", "cancelled", "interrupted", "running")

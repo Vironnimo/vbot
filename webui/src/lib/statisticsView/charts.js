@@ -178,6 +178,7 @@ const TREND_METRICS = Object.freeze({
     total: (row) => row.cost_usd,
   }),
   tokens: Object.freeze({
+    integer: true,
     segments: Object.freeze([
       ['input', (row) => row.input_tokens],
       ['output', (row) => row.output_tokens],

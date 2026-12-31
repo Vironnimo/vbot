@@ -317,12 +317,20 @@ describe('statisticsView charts', () => {
       { id: 'input', value: 10 },
       { id: 'output', value: 1 },
     ]);
-    expect(chart.scaleMax).toBe(50);
+    expect(chart.scaleMax).toBe(40);
     expect(trendColumns([], 'cost').scaleMax).toBe(0);
     const nanoCost = trendColumns([{ cost_usd: 2e-9 }], 'cost');
     expect(nanoCost.scaleMax).toBeGreaterThanOrEqual(2e-9);
     expect(formatChartTick(nanoCost.scaleMax, 'cost', 'en')).toMatch(/[1-9]/);
     // Count axes keep whole ticks: an integer maximum and midpoint.
+    for (const tokens of [1, 3, 11]) {
+      const { scaleMax } = trendColumns(
+        [{ date: '2026-09-01', input_tokens: 0, output_tokens: tokens }],
+        'tokens',
+      );
+      expect(scaleMax).toBeGreaterThanOrEqual(tokens);
+      expect(scaleMax % 2).toBe(0);
+    }
     const runs = trendColumns(
       [{ date: '2026-09-01', runs: 13, failed_runs: 2 }],
       'runs',
@@ -719,7 +727,23 @@ describe('statisticsView insights', () => {
           severity: 'info',
           values: { failed: 5, hour_start: null },
         },
-        { id: 'top_runs_share', values: { runs: 3, share: 0.5 } },
+        {
+          id: 'top_runs_share',
+          values: { runs: 3, share: 0.5, priced_runs: 30, total_runs: 42 },
+        },
+        {
+          id: 'failed_attempt_burst',
+          values: {
+            failed: 20,
+            model: 'stub/1',
+            model_failed: 13,
+            top_models: 1,
+          },
+        },
+        {
+          id: 'failed_attempt_burst',
+          values: { failed: 20, model: null, model_failed: 10, top_models: 2 },
+        },
         { id: 'from_a_newer_server', severity: 'warn', values: {} },
       ],
       'en',
@@ -728,13 +752,21 @@ describe('statisticsView insights', () => {
       ['uncached_value', 'warn', 'usage'],
       ['failed_attempt_burst', 'info', 'diagnostics'],
       ['top_runs_share', 'info', 'runs'],
+      ['failed_attempt_burst', 'info', 'diagnostics'],
+      ['failed_attempt_burst', 'info', 'diagnostics'],
     ]);
     expect(lines[0].text).toBe(
       '25.0% of the estimated value ($2.00) comes from calls without cache data, most of them to local/qwen, so it may be overstated.',
     );
-    expect(lines[2].text).toBe(
-      'The 3 most expensive Runs account for 50.0% of the cost.',
-    );
+    expect(lines[2].text.match(/[\d.]+/g)?.slice(0, 4)).toEqual([
+      '50.0',
+      '3',
+      '30',
+      '42',
+    ]);
+    expect(lines[3].text).toContain('stub/1');
+    expect(lines[3].text).toContain('13');
+    expect(lines[4].text).toContain('10');
     expect(insightLines(null)).toEqual([]);
   });
 });

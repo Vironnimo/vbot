@@ -7,6 +7,7 @@ window with its calendar zone, and the listed Sessions.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable, Iterable
 
 from core.statistics._sections import (
@@ -21,7 +22,7 @@ from core.statistics._sections import (
 )
 from core.statistics._sections.common import JsonObject, LiveSession, ReportContext
 from core.statistics._sections.usage import UsageDetail
-from core.statistics._sections.window import ReportWindow, zone_for
+from core.statistics._sections.window import ReportWindow, StatisticsWindowBoundsError, zone_for
 
 _BUILDERS: dict[str, Callable[[ReportContext], JsonObject]] = {
     "overview": overview.build,
@@ -46,13 +47,34 @@ def build_sections(
 ) -> JsonObject:
     """Build the named sections, in ``SECTION_NAMES`` order."""
     wanted = set(names)
-    return {
-        name: usage.build(context, detail=usage_detail, sparse_series=sparse_usage_series)
-        if name == "usage"
-        else build(context)
-        for name, build in _BUILDERS.items()
-        if name in wanted
-    }
+    connection = context.connection
+    bounds_error: StatisticsWindowBoundsError | None = None
+
+    def wall_hour(instant: int) -> int:
+        nonlocal bounds_error
+        try:
+            return context.calendar.wall_hour(instant)
+        except StatisticsWindowBoundsError as error:
+            # SQLite otherwise hides an unrepresentable local date behind
+            # a generic callback failure, suggesting a damaged projection.
+            bounds_error = error
+            raise
+
+    connection.create_function("stats_wall_hour", 1, wall_hour, deterministic=True)
+    try:
+        return {
+            name: usage.build(context, detail=usage_detail, sparse_series=sparse_usage_series)
+            if name == "usage"
+            else build(context)
+            for name, build in _BUILDERS.items()
+            if name in wanted
+        }
+    except sqlite3.OperationalError as error:
+        if bounds_error is not None:
+            raise bounds_error from error
+        raise
+    finally:
+        connection.create_function("stats_wall_hour", 1, None)
 
 
 __all__ = [

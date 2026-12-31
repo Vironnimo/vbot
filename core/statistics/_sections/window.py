@@ -4,9 +4,8 @@ A window is half-open: ``since`` (floored to the hour) is inside it and
 ``until`` (ceiled to the next hour) is not. A measurement period preserves its
 exact start instead. Aggregates keyed by UTC hour and
 facts keyed by instant select with the same bounds, so every section of one
-report covers exactly the same time. Calendar days are local to an IANA zone;
-hours fold into the local date of their start, so a zone with a half-hour
-offset gets its day boundaries at the containing UTC hour. A window of at
+report covers exactly the same time. Run starts and errors use exact local
+dates. Hourly Usage aggregates fold into the local date of their start. A window of at
 most ``HOUR_BUCKET_SPAN`` has hour buckets in its series, a longer or
 all-time window local days.
 """
@@ -16,18 +15,14 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
-from itertools import chain
 from zoneinfo import ZoneInfoNotFoundError
 
-from core.statistics._projection import MICROSECONDS_PER_HOUR, datetime_instant
+from core.statistics._projection import MICROSECONDS_PER_HOUR, datetime_instant, hour_sql
 from core.utils.timestamps import format_canonical_timestamp, named_timezone
 
 JsonObject = dict[str, object]
 
 _HOUR = timedelta(hours=1)
-# UTC offsets fit strictly within +/- 24 hours. An offset change can move
-# a bucket outside the endpoint dates only within this distance of an edge.
-_LOCAL_DATE_EDGE_HOURS = 48
 # The longest window whose series have one point per hour instead of per day.
 HOUR_BUCKET_SPAN = timedelta(hours=48)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -182,42 +177,28 @@ class ReportWindow:
             "bucket": self.bucket,
         }
 
-    def series_hours(self, first_active: int | None, last_active: int | None) -> range | None:
-        """The inclusive hour range a series covers; ``None`` for an empty series.
-
-        An open start begins at the first active hour; an open end runs to the
-        current hour, or a later active hour.
-        """
-        low, high = self.hours
-        now_hour = datetime_instant(self.now) // MICROSECONDS_PER_HOUR
-        first = low if self.since is not None else first_active
-        if self.until is not None:
-            last = high - 1
-        else:
-            last = max(now_hour, last_active) if last_active is not None else now_hour
-        if first is None or last < first:
-            return None
-        return range(first, last + 1)
-
 
 class LocalCalendar:
-    """Map hour numbers to local dates and hours of one zone, with a per-hour cache."""
+    """Convert instants to wall hours, keeping the local date and hour together."""
 
     def __init__(self, zone: tzinfo) -> None:
         self._zone = zone
-        self._hours: dict[int, tuple[str, int]] = {}
+        self._days: dict[int, int] = {}
 
-    def local(self, hour: int) -> tuple[str, int]:
-        """Return the local ISO date and local hour of day at the start of ``hour``."""
-        cached = self._hours.get(hour)
+    def wall_hour(self, instant: int) -> int:
+        """SQL grouping key. Both occurrences of a repeated hour count together."""
+        if self._zone is UTC:
+            return _EPOCH.toordinal() * 24 + instant // MICROSECONDS_PER_HOUR
+        local = _in_zone(_EPOCH + timedelta(microseconds=instant), self._zone)
+        return local.toordinal() * 24 + local.hour
+
+    def day(self, hour: int) -> int:
+        """Local date ordinal at the start of a UTC hour, for Usage aggregates."""
+        cached = self._days.get(hour)
         if cached is None:
-            moment = _in_zone(hour_start(hour), self._zone)
-            cached = (moment.date().isoformat(), moment.hour)
-            self._hours[hour] = cached
+            cached = _in_zone(hour_start(hour), self._zone).toordinal()
+            self._days[hour] = cached
         return cached
-
-    def date(self, hour: int) -> str:
-        return self.local(hour)[0]
 
 
 class SeriesBuckets:
@@ -232,50 +213,50 @@ class SeriesBuckets:
         self._window = window
         self._calendar = calendar
         self._hourly = window.bucket == "hour"
-        self._hour_keys: dict[int, str] = {}
+        self._keys: dict[int, str] = {}
         self.field = "hour_start" if self._hourly else "date"
 
+    def instant_sql(self, column: str) -> str:
+        """UTC hour number for a short series, local date ordinal otherwise."""
+        return hour_sql(column) if self._hourly else f"(stats_wall_hour({column}) / 24)"
+
+    def from_hour(self, hour: int) -> int:
+        return hour if self._hourly else self._calendar.day(hour)
+
     def keys(self, active: Collection[int]) -> list[str]:
-        """Every bucket key of the series around the ``active`` hour numbers, in order."""
-        hours = self._hours(active)
-        if hours is None:
-            return []
-        if self._hourly:
-            return [self.key(hour) for hour in hours]
-        first, count = self._day_span(hours, active)
-        return [(first + timedelta(days=offset)).isoformat() for offset in range(count)]
+        """Every bucket key around the active buckets, in order."""
+        return [self.key(bucket) for bucket in self._range(active)]
 
     def span(self, active: Collection[int]) -> tuple[str, int] | None:
         """A series' first key and bucket count without enumerating its gaps."""
-        hours = self._hours(active)
-        if hours is None:
-            return None
+        buckets = self._range(active)
+        return (self.key(buckets.start), len(buckets)) if buckets else None
+
+    def _from_instant(self, instant: int) -> int:
         if self._hourly:
-            return self.key(hours[0]), len(hours)
-        first, count = self._day_span(hours, active)
-        return first.isoformat(), count
+            return instant // MICROSECONDS_PER_HOUR
+        return self._calendar.wall_hour(instant) // 24
 
-    def _hours(self, active: Collection[int]) -> range | None:
-        return self._window.series_hours(min(active, default=None), max(active, default=None))
-
-    def _day_span(self, hours: range, active: Collection[int]) -> tuple[date, int]:
-        first = self._calendar.date(hours[0])
-        last = self._calendar.date(hours[-1])
+    def _range(self, active: Collection[int]) -> range:
+        window = self._window
+        low, high = window.instants
+        # Midnight may lie inside the final UTC hour, even in an empty series.
+        last = high - 1 if window.until is not None else datetime_instant(window.now)
+        if not active and (last < low or window.since is None):
+            return range(0)
+        first_bucket = self._from_instant(low) if window.since is not None else min(active)
+        last_bucket = self._from_instant(last)
         # A zone can briefly return to the previous date after midnight.
         # Include every date with activity, even when it lies past an edge.
-        for hour in chain(hours[:_LOCAL_DATE_EDGE_HOURS], hours[-_LOCAL_DATE_EDGE_HOURS:]):
-            if hour in active:
-                day = self._calendar.date(hour)
-                first = min(first, day)
-                last = max(last, day)
-        start = date.fromisoformat(first)
-        return start, (date.fromisoformat(last) - start).days + 1
+        if active:
+            first_bucket = min(first_bucket, min(active))
+            last_bucket = max(last_bucket, max(active))
+        return range(first_bucket, last_bucket + 1)
 
-    def key(self, hour: int) -> str:
-        """The key of the bucket holding hour number ``hour``."""
-        if not self._hourly:
-            return self._calendar.date(hour)
-        key = self._hour_keys.get(hour)
+    def key(self, bucket: int) -> str:
+        """Render a UTC hour number or local date ordinal."""
+        key = self._keys.get(bucket)
         if key is None:
-            key = self._hour_keys[hour] = hour_timestamp(hour)
+            key = hour_timestamp(bucket) if self._hourly else date.fromordinal(bucket).isoformat()
+            self._keys[bucket] = key
         return key

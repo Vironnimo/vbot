@@ -13,7 +13,6 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 
 from core.statistics._measurements import UNKNOWN_MODEL_KEY, _provider_of
-from core.statistics._projection import hour_sql
 from core.statistics._rollups import ORIGINS
 from core.statistics._sections.common import (
     RUN_COST_ORDER,
@@ -161,9 +160,9 @@ def _duration_buckets(runs: Sequence[RunFact], origins: list[str]) -> list[JsonO
 def _daily(context: ReportContext, runs: Sequence[RunFact]) -> list[JsonObject]:
     """Outcomes per series bucket (local day, or hour of a short window)."""
     buckets = context.buckets
-    points = {key: Counter[str]() for key in buckets.keys({run.start_hour for run in runs})}
+    points = {key: Counter[str]() for key in buckets.keys({run.start_bucket for run in runs})}
     for run in runs:
-        points[buckets.key(run.start_hour)][run.status] += 1
+        points[buckets.key(run.start_bucket)][run.status] += 1
     return [
         {
             buckets.field: key,
@@ -185,17 +184,19 @@ def _errors(context: ReportContext) -> JsonObject:
     by_provider: Counter[str] = Counter()
     by_agent: Counter[str] = Counter()
     by_hour: Counter[int] = Counter()
-    hourly: Counter[int] = Counter()
-    for hour, kind, actor, model, count in context.query(
+    buckets = context.buckets
+    counts: Counter[int] = Counter()
+    for bucket, hour, kind, actor, model, count in context.query(
         f"""
-        SELECT {hour_sql("e.instant")} AS hour, e.kind, s.actor, (
+        SELECT {buckets.instant_sql("e.instant")} AS bucket,
+            stats_wall_hour(e.instant) % 24 AS hour, e.kind, s.actor, (
                 SELECT c.model_key FROM stat_calls c
                 WHERE c.session_key = e.session_key AND c.seq < e.seq AND c.kind = 0
                 ORDER BY c.seq DESC LIMIT 1
             ) AS model, COUNT(*)
         FROM stat_errors e JOIN {context.sessions_table} s ON s.session_key = e.session_key
         WHERE {context.instant_condition("e.instant")}
-        GROUP BY hour, e.kind, s.actor, model
+        GROUP BY bucket, hour, e.kind, s.actor, model
         """
     ):
         model_key = model or UNKNOWN_MODEL_KEY
@@ -203,18 +204,17 @@ def _errors(context: ReportContext) -> JsonObject:
         by_model[model_key] += count
         by_provider[_provider_of(model_key)] += count
         by_agent[actor] += count
-        hourly[hour] += count
-        by_hour[context.calendar.local(hour)[1]] += count
-    buckets = context.buckets
-    daily = dict.fromkeys(buckets.keys(hourly), 0)
-    for hour, count in hourly.items():
-        daily[buckets.key(hour)] += count
+        counts[bucket] += count
+        by_hour[hour] += count
+    daily = dict.fromkeys(buckets.keys(counts), 0)
+    for bucket, count in counts.items():
+        daily[buckets.key(bucket)] += count
     failed = context.scalar(
         f"SELECT COALESCE(SUM({failed_calls_sql()}), 0) FROM {context.aggregate('agg_usage')} a "
         f"WHERE {context.hour_condition('a')}"
     )
     return {
-        "total": sum(hourly.values()),
+        "total": counts.total(),
         "failed_attempts": int(failed),
         "by_kind": count_entries(by_kind),
         "by_provider": count_entries(by_provider),
