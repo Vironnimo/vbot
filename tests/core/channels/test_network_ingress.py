@@ -243,25 +243,39 @@ async def test_receipt_read_retries_before_admission_and_never_guesses(
     tmp_path: Path, platform: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h = make_adapter(tmp_path, platform)
-    state = h.adapter._received
-    check = state.has_received
-    faults: list[Exception] = []
+    database = channel_state(tmp_path, f"test-{platform}").database
+    check = database.read_async
+    now = 0.0
+    faults: list[tuple[float, Exception]] = []
+    budgets: list[float] = []
 
-    async def read(*args: str) -> bool:
-        if faults:
-            raise faults.pop(0)
-        return bool(await check(*args))
+    async def read(*args: Any, **kwargs: Any) -> Any:
+        nonlocal now
+        if "patience_s" in kwargs:
+            budgets.append(kwargs["patience_s"])
+            if faults:
+                elapsed, fault = faults.pop(0)
+                now += elapsed
+                raise fault
+        return await check(*args, **kwargs)
 
-    monkeypatch.setattr(state, "has_received", read)
+    monkeypatch.setattr("core.channels._network_adapter.monotonic", lambda: now)
+    monkeypatch.setattr(database, "read_async", read)
     try:
         message = event(platform)
-        faults.extend([OSError("temporary"), sqlite3.OperationalError("still unavailable")])
+        faults.append((20.0, DatabaseUnavailableError("contention exhausted")))
         with pytest.raises(ChannelError) as error:
             await h.adapter.handle_event(message)
+        assert error.value.retryable and budgets == [20.0]
+        budgets.clear()
+        faults.extend([(12.0, OSError("temporary")), (0.0, sqlite3.OperationalError("busy"))])
+        with pytest.raises(ChannelError) as error:
+            await h.adapter.handle_event(message)
+        assert budgets == [20.0, 8.0]
         assert error.value.retryable and not faults
         h.reserve_waiting_work.assert_not_called()
         for failure in (sqlite3.OperationalError("busy"), OSError("temporary")):
-            faults.append(failure)
+            faults.append((0.0, failure))
             await h.adapter.handle_event(message)
             await h.drain()
             assert not faults

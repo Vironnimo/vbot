@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
+from time import monotonic
 from typing import Any, override
 
 import httpx
@@ -46,6 +47,8 @@ from core.utils.workers import settle_before_cancelling
 _LOGGER = get_logger("channels")
 # Readable per-message size for Slack, Mattermost and WhatsApp (below each wire limit).
 _MESSAGE_CHUNK_LIMIT = 3500
+# Keep the normal database read allowance across all checks for one event.
+_RECEIPT_READ_PATIENCE_S = 20.0
 
 
 class NetworkChannelAdapter(ChannelAdapter):
@@ -177,19 +180,27 @@ class NetworkChannelAdapter(ChannelAdapter):
             # Both replay checks share one extra read, independent of the write retry.
             receipt = f"{facts.chat_id}:{facts.message_id}"
             retry_read = True
+            read_budget = _RECEIPT_READ_PATIENCE_S
 
             async def received() -> bool:
-                nonlocal retry_read
+                nonlocal retry_read, read_budget
                 while True:
+                    started = monotonic()
                     try:
-                        return await self._received.has_received(self._config.id, receipt)
+                        return await self._received.has_received(
+                            self._config.id, receipt, patience_s=read_budget
+                        )
                     except DatabaseUnavailableError, OSError, sqlite3.DatabaseError:
-                        if not retry_read:
-                            raise ChannelError(
-                                "Local Channel receipts could not be read", retryable=True
-                            ) from None
-                        retry_read = False
-                        _LOGGER.debug("Retrying inbound receipt read (channel=%s)", self._config.id)
+                        pass
+                    finally:
+                        # Time spent admitting work has its own contention budget.
+                        read_budget = max(0.0, read_budget - (monotonic() - started))
+                    if not retry_read or not read_budget:
+                        raise ChannelError(
+                            "Local Channel receipts could not be read", retryable=True
+                        )
+                    retry_read = False
+                    _LOGGER.debug("Retrying inbound receipt read (channel=%s)", self._config.id)
 
             if facts.message_id is None or await received():
                 return

@@ -440,7 +440,9 @@ class ChannelStateStore(_GroupAccess, _ConversationState, _ReplyState):
 
     # -- Inbound receipts -----------------------------------------------------------
 
-    async def has_received(self, channel_id: str, message_ref: str, *aliases: str) -> bool:
+    async def has_received(
+        self, channel_id: str, message_ref: str, *aliases: str, patience_s: float | None = None
+    ) -> bool:
         """Return whether an inbound message was already handed to the conversation."""
         normalized_id = _normalize_channel_id(channel_id)
 
@@ -453,7 +455,9 @@ class ChannelStateStore(_GroupAccess, _ConversationState, _ReplyState):
             ).fetchone()
             return row is not None
 
-        return await self._database.read_async(read)
+        if patience_s is None:
+            return await self._database.read_async(read)
+        return await self._database.read_async(read, patience_s=patience_s)
 
     def receipt_claim(self, channel_id: str, message_ref: str) -> InboundClaim:
         """Record this receipt inside the transaction admitting its work."""
