@@ -294,6 +294,8 @@ class SubAgentActivity:
                 if first_event:
                     first_event = False
                     if event.sequence > 1:
+                        # A complete answer cannot recover earlier Tool activity.
+                        self._write(_MISSING_ACTIVITY_NOTE, kept=True)
                         # The replay window may start inside an Assistant message.
                         # Keep its suffix only as a fallback until finalization.
                         replay_tail = []

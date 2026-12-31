@@ -134,6 +134,7 @@ async def test_activity_streams_assistant_and_safe_tool_summary_without_duplicat
     text = await _written(activity)
 
     assert text.rstrip().endswith("completed (`child-run`)")
+    assert MISSING_NOTE not in text
     assert text.count("Hello world") == 1
     assert "`read` started — notes.md" in text
     assert "`read` completed" in text
@@ -145,16 +146,19 @@ async def test_activity_streams_assistant_and_safe_tool_summary_without_duplicat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("finalized", [True, False])
+@pytest.mark.parametrize("outcome", ["completed", "cancelled", "settled-before-subscription"])
 async def test_late_watcher_uses_the_complete_message_instead_of_a_replayed_suffix(
-    tmp_path: Path, finalized: bool
+    tmp_path: Path, outcome: str
 ) -> None:
     activity = await _create(tmp_path)
     run = _child_run(event_retention_limit=3)
+    run.emit(TOOL_CALL_STARTED_EVENT, {"tool_call": {"id": "call", "name": "read"}})
     for part in ("First ", "then ", "the ", "rest"):
         run.emit(ASSISTANT_OUTPUT_DELTA_EVENT, {"content_delta": part})
     activity.follow(run)
-    await _turns()
+    if outcome != "settled-before-subscription":
+        await _turns()
+    finalized = outcome != "cancelled"
     if finalized:
         message = ChatMessage.assistant(model="test", content="First then the rest")
         run.emit(ASSISTANT_OUTPUT_EVENT, {"message": message.to_dict()})
@@ -165,6 +169,8 @@ async def test_late_watcher_uses_the_complete_message_instead_of_a_replayed_suff
     text = await _written(activity)
     assert text.count("then the rest") == 1
     assert ("First then the rest" in text) is finalized
+    assert text.count(MISSING_NOTE) == 1
+    assert text.index(MISSING_NOTE) < text.index("then the rest")
 
 
 @pytest.mark.asyncio
