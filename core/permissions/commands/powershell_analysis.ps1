@@ -660,7 +660,18 @@ function Test-ReadOnlyEnumeration($Statement, [switch]$LiteralStrings) {
             $binding = [System.Management.Automation.Language.StaticParameterBinder]::BindCommand($n, $true)
             return -not ($binding.BoundParameters['Process'].Value -is [System.Management.Automation.Language.ScriptBlockExpressionAst])
         }
-        if ($n.GetCommandName() -eq 'git' -and $n.CommandElements[1].Value -eq 'log') { return $false }
+        if ($n.GetCommandName() -in 'git', 'git.exe' -and -not $functions.Contains($n.GetCommandName())) {
+            # Only prove that the inspection cannot change the captured array.
+            # The git handler still checks every directory and expanded operand.
+            $words = $n.CommandElements
+            $i = 1
+            while ($words[$i].Extent.Text -ceq '-C' -and
+                $words[$i + 1] -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                $i += 2
+            }
+            return $words[$i] -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+                $words[$i].Value -cnotin 'log', 'diff'
+        }
         $n.GetCommandName() -notin 'Get-Content', 'Get-ChildItem', 'Measure-Object', 'Test-Path', 'Select-String', 'Select-Object', 'Out-String', 'Write-Output', 'Write-Host', 'echo', 'rg'
     }, $true)
     return -not $unknown
