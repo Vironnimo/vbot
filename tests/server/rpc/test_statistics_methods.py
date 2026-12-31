@@ -343,9 +343,12 @@ async def test_sparse_usage_series_keeps_cost_and_runs_across_time_windows(
             "timezone": "Asia/Kolkata",
         }
         daily = await report(dates, sparse=True)
-        _assert_same_usage_series(daily, await report(dates), "date")
+        dense = await report(dates)
+        _assert_same_usage_series(daily, dense, "date")
+        # The rounded upper bound is 19:00 UTC, already 00:30 on the 28th in Kolkata.
+        assert dense["usage"]["series"][-1]["date"] == "2026-10-28"
         assert daily["usage"]["series_range"]["first"] == "2026-10-23"
-        assert daily["usage"]["series_range"]["count"] == 5
+        assert daily["usage"]["series_range"]["count"] == 6
         assert [row["date"] for row in daily["usage"]["series"]] == ["2026-10-25"]
 
         now += timedelta(days=7)
