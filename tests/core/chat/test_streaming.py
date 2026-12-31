@@ -186,11 +186,21 @@ def test_batches_adjacent_visible_deltas_at_bounded_cadence() -> None:
 
     first = batcher.add(_output("Hel"), now=10.0)
     second = batcher.add(_output("lo"), now=10.01)
-    due = batcher.add(_output("!"), now=10.04)
+    batcher.add(_output("!"), now=10.02)
+    batcher.add(
+        StreamingVisibleDelta(
+            ASSISTANT_OUTPUT_DELTA_EVENT, {"content_delta": "An", "starts_message": True}
+        ),
+        now=10.03,
+    )
+    due = batcher.add(_output("swer"), now=10.04)
 
     assert [delta.payload for delta in first] == [{"content_delta": "Hel"}]
     assert second == []
-    assert [delta.payload for delta in due] == [{"content_delta": "lo!"}]
+    assert [delta.payload for delta in due] == [
+        {"content_delta": "lo!"},
+        {"content_delta": "Answer", "starts_message": True},
+    ]
     assert batcher.flush() == []
 
 

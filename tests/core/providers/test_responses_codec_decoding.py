@@ -189,14 +189,41 @@ def test_commentary_stays_in_replay_and_only_a_final_answer_is_deliverable(
         if expected is None:
             items.reverse()
     response = {"status": "completed", "output": items}
-    lines = [
-        sse_event("response.output_text.delta", {"output_index": i, "delta": item["content"]})
-        for i, item in enumerate(items)
-    ]
+    lines = []
+    for i, item in enumerate(items):
+        lines.append(
+            sse_event(
+                "response.output_item.added",
+                {
+                    "output_index": i,
+                    "item": {**item, "content": []},
+                },
+            )
+        )
+        lines.append(
+            sse_event("response.output_text.delta", {"output_index": i, "delta": item["content"]})
+        )
     state = ResponsesStreamState()
     accumulator = StreamingAccumulator()
+    starts = []
     for delta in decode_responses_sse([*lines, _completed(response)], state):
-        accumulator.add_delta(delta)
+        for visible in accumulator.add_delta(delta):
+            if visible.payload.get("starts_message"):
+                starts.append(visible.payload["content_delta"])
+    assert starts == ([expected] if expected else [])
+    if expected:
+        # The final snapshot alone can supply both the rest of the draft and the answer.
+        backfill = decode_responses_sse(
+            [
+                sse_event("response.output_text.delta", {"output_index": 0, "delta": "Dr"}),
+                _completed(response),
+            ]
+        )
+        assert [
+            (delta["text"], delta.get("starts_message", False))
+            for delta in backfill
+            if delta["type"] == "content_delta"
+        ] == [("Dr", False), ("aft", False), (expected, True)]
     for normalized in (
         normalize_responses_response(response),
         state.normalized_response(),
@@ -205,6 +232,7 @@ def test_commentary_stays_in_replay_and_only_a_final_answer_is_deliverable(
         turn = assistant_turn_from_response("openai/gpt-4.1", normalized)
         assert turn.phase == ("final_answer" if expected else "commentary")
         assert final_answer_text(turn) == expected
+        assert turn.display_fields().get("commentary") == (["Draft"] if expected else None)
         assert turn.reasoning_meta == {"response_output": items}
 
 

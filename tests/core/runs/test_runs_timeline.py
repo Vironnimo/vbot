@@ -258,6 +258,38 @@ def test_canonical_message_replaces_only_its_transient_text_sections(
     assert len({item["id"] for item in retained}) == len(retained)
 
 
+def test_commentary_and_answer_keep_their_own_rows_through_settlement() -> None:
+    run = Run(run_id="run", agent_id="agent", session_id="session")
+    timeline = run.timeline
+    assert timeline is not None
+    run.emit("assistant_output_delta", {"content_delta": "Checking."})
+    comment_id = block(timeline)["items"][0]["id"]
+    run.emit("assistant_output_delta", {"content_delta": "Found", "starts_message": True})
+    run.emit("reasoning_delta", {"reasoning_delta": "Plan"})
+    run.emit("assistant_output_delta", {"content_delta": " it."})
+    streamed = block(timeline)["items"]
+    assert [row["content"] for row in streamed] == ["Plan", "Checking.", "Found it."]
+    assert streamed[1]["id"] == comment_id
+    message = {
+        "id": "final",
+        "reasoning": "Plan",
+        "commentary": ["Checking."],
+        "content": "Found it.",
+        "phase": "final_answer",
+    }
+    run.emit("reasoning", {"message": message})
+    run.emit("assistant_output", {"message": message})
+    settled = block(timeline)["items"]
+    assert [(row["id"], row["content"]) for row in settled] == [
+        (row["id"], row["content"]) for row in streamed
+    ]
+    assert not any(row["streaming"] for row in settled)
+    _, comment, answer = settled
+    assert comment["finalAnswer"] is False and "messages" not in comment
+    assert answer["finalAnswer"] is True and answer["messageId"] == "final"
+    assert "commentary" not in answer["messages"][0]
+
+
 def test_reasoning_and_outputs_remain_separate_across_tool_steps() -> None:
     timeline = RunTimeline("run")
     for step in (1, 2):

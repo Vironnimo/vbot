@@ -103,7 +103,7 @@ def _emit_message_event(
     run.emit(
         event_type,
         {
-            "message": _visible_message_payload(message),
+            "message": message.display_fields(),
             "message_sequence": delivery or run.last_sequence + 1,
         },
         allow_after_cancel=allow_after_cancel,
@@ -194,14 +194,6 @@ def emit_display_records(run: Run, messages: Sequence[ChatMessage]) -> None:
                 },
                 allow_after_cancel=True,
             )
-
-
-def _visible_message_payload(message: ChatMessage) -> JsonObject:
-    data = message.to_dict()
-    data.pop("reasoning_meta", None)
-    data.pop("subagent_reply_target", None)
-    data.pop("reasoning_scope", None)
-    return data
 
 
 def _emit_tool_context_event(run: Run, event_type: str, payload: JsonObject) -> None:

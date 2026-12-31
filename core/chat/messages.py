@@ -674,6 +674,19 @@ class ChatMessage:
         _add_if_not_none(message, "input_origin", self.input_origin)
         return message
 
+    def display_fields(self) -> JsonObject:
+        """Share visible text between live events and History, outside Model input."""
+        data = self.to_dict()
+        data.pop("reasoning_meta", None)
+        data.pop("subagent_reply_target", None)
+        data.pop("reasoning_scope", None)
+        if self.phase == "final_answer" and not self.interrupted and not self.tool_calls:
+            from core.providers.reasoning import assistant_commentary
+
+            if comments := assistant_commentary(self.reasoning_meta):
+                data["commentary"] = comments
+        return data
+
     def to_dict(self) -> JsonObject:
         """Return a validated, canonical JSON-serializable message dictionary."""
         self.validate()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections import defaultdict
 from typing import Any
@@ -91,8 +92,6 @@ def _retain_samples(
     omitted: dict[int, JsonObject],
 ) -> None:
     """A reconnect to a settled Run reports its own latest speed and latency."""
-    import json
-
     from core.chat import output_measurements
 
     keys = [
@@ -119,7 +118,8 @@ def _retain_samples(
 def _structure(
     connection: sqlite3.Connection, rows: list[sqlite3.Row], run_id: str
 ) -> tuple[list[JsonObject], int | None]:
-    """Read identities and presence, never Tool bodies or Reasoning."""
+    """Read row shapes, including any commentary attached to an answer."""
+    from core.providers.reasoning import assistant_commentary
     from core.runs import SILENT_ANSWER, is_silent_answer
 
     keys = _store_values._key_list([row["entry_key"] for row in rows])
@@ -137,6 +137,8 @@ def _structure(
                        THEN CASE WHEN instr(t.content, ?) THEN t.content ELSE '…' END
                        END AS answer,
                   a.usage_present,
+                  CASE WHEN a.phase = 'final_answer' AND NOT a.interrupted AND NOT a.has_tool_calls
+                       THEN session_text(b.meta_json, b.meta_json_zstd) END AS answer_meta,
                   (octet_length(b.reasoning) > 0 OR b.reasoning_zstd IS NOT NULL) AS reasoning,
                   c.call_id, c.name, f.from_model, f.to_model,
                   CASE WHEN f.entry_key IS NOT NULL THEN 'model_fallback'
@@ -176,6 +178,14 @@ def _structure(
         if entry["programmatic"]:
             record.update(programmatic=True, parent_tool_call_id=entry["parent_tool_call_id"])
         if role == "assistant":
+            if row["answer_meta"]:
+                # Count the same children before and after loading the window.
+                # Even a hidden Silent answer consumes its ordinal.
+                comments = assistant_commentary(json.loads(row["answer_meta"]))
+                if comments:
+                    record["commentary"] = [
+                        SILENT_ANSWER if is_silent_answer(text) else "…" for text in comments
+                    ]
             if row["reasoning"]:
                 record["reasoning"] = "…"
             if text := row["answer"]:

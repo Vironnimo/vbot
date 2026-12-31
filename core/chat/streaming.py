@@ -426,10 +426,10 @@ class StreamingAccumulator:
         )
         self._content_parts.append(text)
         self._check_repetition("content", self._content_guard, self._content_parts, text)
-        return StreamingVisibleDelta(
-            event_type=ASSISTANT_OUTPUT_DELTA_EVENT,
-            payload={"content_delta": text},
-        )
+        payload: JsonObject = {"content_delta": text}
+        if delta.get("starts_message") is True:
+            payload["starts_message"] = True
+        return StreamingVisibleDelta(event_type=ASSISTANT_OUTPUT_DELTA_EVENT, payload=payload)
 
     def _add_reasoning_delta(self, delta: JsonObject) -> StreamingVisibleDelta | None:
         text = _optional_delta_string(delta, "text")

@@ -214,6 +214,35 @@ def _prefer_richer_reasoning_item(
     return merged
 
 
+def assistant_commentary(reasoning_meta: Mapping[str, Any] | None) -> list[str]:
+    """Recover only visible Assistant messages superseded by a completed answer."""
+    if not reasoning_meta or not reasoning_meta.get("response_output"):
+        return []
+
+    from core.providers._responses_output import _assistant_projection, _message_output_text_parts
+    from core.providers._responses_values import _response_output_from_meta
+    from core.providers.adapter import TERMINAL_OUTCOME_STOP
+
+    items = _response_output_from_meta(reasoning_meta)
+    _, answer = _assistant_projection(items, TERMINAL_OUTCOME_STOP)
+    if answer is None:
+        return []
+    comments = []
+    for item in items:
+        if (
+            item.get("type") == "message"
+            and item.get("role", "assistant") == "assistant"
+            and item.get("phase") == "commentary"
+        ):
+            # This item was excluded before inline Reasoning was split from
+            # the answer. Never expose its thinking blocks or replay fields.
+            text = "".join(_message_output_text_parts(item.get("content")))
+            visible, _ = split_inline_reasoning(text, None)
+            if visible and visible.strip():
+                comments.append(visible)
+    return comments
+
+
 def hidden_reasoning_meta_count(reasoning_meta: Mapping[str, Any] | None) -> int:
     """Count opaque or summarized reasoning entries in Provider continuity metadata."""
 
