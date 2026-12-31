@@ -283,6 +283,11 @@ function isLineCount(value) {
 function splitPath(path) {
   const separator = path.includes('\\') && !path.includes('/') ? '\\' : '/';
   const segments = path.startsWith('/') ? path.split('/') : path.split(/[\\/]/);
+  // Keep a network host together with its prefix. Two empty ancestor
+  // segments would both be keyed by the separator in a mixed-root tree.
+  if (segments.length > 3 && !segments[0] && !segments[1] && segments[2]) {
+    segments.splice(0, 3, path.slice(0, 2) + segments[2]);
+  }
   return { segments, separator };
 }
 
