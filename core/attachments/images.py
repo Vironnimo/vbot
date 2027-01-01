@@ -29,8 +29,10 @@ from core.attachments._image_encoder import (
 from core.attachments._inline_images import (
     _MIN_INLINE_PNG_BYTES,
     InlineCache,
+    KeyedLocks,
     _is_inline_png,
     encode_inline,
+    inline_digest,
     inline_dimensions,
 )
 from core.attachments._inline_images import (
@@ -509,6 +511,8 @@ class ImageConverter:
     Validation caches retain only metadata. Converted-output caches
     are byte-bounded and include destination formats and limits in the key.
     Inspection, decoding, encoding and cache work runs in bounded workers.
+    Workers convert different images at the same time. Only work on the same
+    image waits, then reuses the first result.
     """
 
     def __init__(self) -> None:
@@ -517,7 +521,8 @@ class ImageConverter:
         self._cache_bytes = 0
         self._validated: OrderedDict[tuple[bytes, str], _ImageInfo] = OrderedDict()
         self._inline_png_misses: OrderedDict[bytes, None] = OrderedDict()
-        self._inline = InlineCache(self._lock, _CACHE_BYTES)
+        self._converting = KeyedLocks()
+        self._inline = InlineCache()
 
     async def convert(
         self,
@@ -536,21 +541,22 @@ class ImageConverter:
         """Blocking conversion for callers already running in a bounded worker.
 
         Provider payload builders use this entrypoint after counting every image
-        in the final request. The lock also protects caches shared with convert().
+        in the final request.
         """
-        with self._lock:
+        digest = hashlib.sha256(data).digest()
+        with self._converting.holding(digest):
             try:
-                return self._prepare(data, media_type, target)
+                return self._prepare(data, digest, media_type, target)
             except ImportError as exc:
                 raise ImageConversionError("decoder_unavailable") from exc
 
     def _prepare(
         self,
         data: bytes,
+        digest: bytes,
         media_type: str,
         target: ImageTarget,
     ) -> PreparedImage:
-        digest = hashlib.sha256(data).digest()
         info, decoded = self._validate(data, media_type, digest)
         native = PreparedImage(data, media_type, info.size, info.size)
         if (
@@ -641,8 +647,8 @@ class ImageConverter:
         """Try a smaller lossless wire copy of an already prepared Base64 PNG.
 
         Call from a request-body worker after applying the destination's size
-        limits and only where both PNG and WebP are supported. Key the lookup by
-        the inline text so repeated requests avoid decoding the PNG again.
+        limits and only where both PNG and WebP are supported. Repeated requests
+        reuse the result without decoding the PNG again.
         """
         if not _is_inline_png(encoded, start):
             return None
@@ -653,14 +659,14 @@ class ImageConverter:
                 return None
             return encode_inline(prepared, url=bool(start))
 
-        result = self._inline.prepare(encoded, ("webp", start), compact)
+        result = self._inline.prepare(inline_digest(encoded), ("webp", start), compact)
         assert result is None or isinstance(result, str)
         return result
 
     def compact_read_image(
         self, encoded: ReadImageData, *, start: int = 0, repack_png: bool = False
     ) -> EncodedImage | None:
-        """Compare Q95 against the smaller lossless wire copy, without caching the input."""
+        """Compare Q95 against the smaller lossless wire copy."""
 
         def compact() -> EncodedImage | None:
             source = encoded[start:]
@@ -675,7 +681,6 @@ class ImageConverter:
                 return EncodedImage(png, "image/png", None, False, False) if png else None
             return EncodedImage._from_prepared(prepared, url=bool(start))
 
-        # Full input keys would evict all 32 MiB on each large history replay.
         result = self._inline.prepare(encoded.payload_digest, ("read", start, repack_png), compact)
         assert result is None or isinstance(result, EncodedImage)
         return result
@@ -692,20 +697,22 @@ class ImageConverter:
             return None
         digest = hashlib.sha256(encoded_bytes).digest()
         key = (digest, "inline_png", "image/png")
-        with self._lock:
+        with self._converting.holding(digest):
             if (cached := self._cached_result(key, str)) is not None:
                 return cached
-            if digest in self._inline_png_misses:
-                self._inline_png_misses.move_to_end(digest)
-                return None
+            with self._lock:
+                if digest in self._inline_png_misses:
+                    self._inline_png_misses.move_to_end(digest)
+                    return None
             result = _encode_smaller_png(encoded_bytes)
-            if result is None:
+            if result is not None:
+                self._remember(key, result)
+                return result
+            with self._lock:
                 self._inline_png_misses[digest] = None
                 if len(self._inline_png_misses) > _VALIDATION_CACHE_SIZE:
                     self._inline_png_misses.popitem(last=False)
-            else:
-                self._remember(key, result)
-            return result
+            return None
 
     def prepare_inline(
         self,
@@ -722,28 +729,29 @@ class ImageConverter:
             data = encoded[start:]
             if only_oversized and target.fits_inline_dimensions(data):
                 return None
-            try:
-                image = self._prepare(base64.b64decode(data, validate=True), media_type, target)
-            except ImportError as exc:
-                raise ImageConversionError("decoder_unavailable") from exc
+            image = self.prepare(base64.b64decode(data, validate=True), media_type, target)
             return EncodedImage._from_prepared(image, url=bool(start))
 
-        result = self._inline.prepare(encoded, (media_type, target, start, only_oversized), prepare)
+        policy = (media_type, target, start, only_oversized)
+        result = self._inline.prepare(inline_digest(encoded), policy, prepare)
         assert result is None or isinstance(result, EncodedImage)
         return result
 
     def _cached_result[T: (PreparedImage, str)](
         self, key: tuple[Any, ...], result_type: type[T]
     ) -> T | None:
-        result = self._cache.get(key)
-        if isinstance(result, result_type):
-            self._cache.move_to_end(key)
-            return result
+        with self._lock:
+            result = self._cache.get(key)
+            if isinstance(result, result_type):
+                self._cache.move_to_end(key)
+                return result
         return None
 
     def _remember(self, key: tuple[Any, ...], result: PreparedImage | str) -> None:
         size = len(result if isinstance(result, str) else result.data)
-        if size <= _CACHE_BYTES:
+        if size > _CACHE_BYTES:
+            return
+        with self._lock:
             while self._cache_bytes + size > _CACHE_BYTES:
                 _, evicted = self._cache.popitem(last=False)
                 self._cache_bytes -= len(evicted if isinstance(evicted, str) else evicted.data)
@@ -757,9 +765,11 @@ class ImageConverter:
         from PIL import Image
 
         key = (digest, media_type)
-        if key in self._validated:
-            self._validated.move_to_end(key)
-            info = self._validated[key]
+        with self._lock:
+            if (known := self._validated.get(key)) is not None:
+                self._validated.move_to_end(key)
+        if known is not None:
+            info = known
             if info.pixels > _PIXEL_LIMIT:
                 raise ImageConversionError("image_too_large", pixels=info.pixels)
             return info, None
@@ -784,9 +794,10 @@ class ImageConverter:
             raise ImageConversionError("image_too_large") from exc
         except _DECODE_ERRORS as exc:
             raise ImageConversionError("invalid_image") from exc
-        self._validated[key] = info
-        while len(self._validated) > _VALIDATION_CACHE_SIZE:
-            self._validated.popitem(last=False)
+        with self._lock:
+            self._validated[key] = info
+            while len(self._validated) > _VALIDATION_CACHE_SIZE:
+                self._validated.popitem(last=False)
         # Pillow's file context closes the stream, leaving loaded pixels usable.
         # Other codecs and multi-frame sources keep their existing handling.
         return info, image if frames == 1 and media_type in _FORMATS else None
