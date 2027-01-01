@@ -479,22 +479,38 @@ async def test_model_probe_returns_raw_response_preview_and_a_redacted_trace(
 
 @respx.mock
 @pytest.mark.asyncio
-async def test_model_probe_keeps_google_id_and_name_without_claiming_a_failed_save(
+@pytest.mark.parametrize(
+    ("adapter", "entries", "expected"),
+    [
+        (
+            "google",
+            [{"name": "models/gemini-example", "displayName": "Example"}],
+            [{"id": "gemini-example", "name": "Example"}],
+        ),
+        (
+            "ollama",
+            [{"model": "a", "name": "other"}, {"name": "b"}, {"model": "c"}],
+            [{"id": tag, "name": tag} for tag in ("a", "b", "c")],
+        ),
+        (
+            "ollama_cloud",
+            [{}, *[{"model": f"tag-{index}"} for index in range(11)]],
+            [{"id": f"tag-{index}", "name": f"tag-{index}"} for index in range(10)],
+        ),
+    ],
+)
+async def test_model_probe_keeps_catalog_identity_without_claiming_a_failed_save(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    adapter: str,
+    entries: list[dict[str, str]],
+    expected: list[dict[str, str]],
 ) -> None:
     state = _make_debug_state(tmp_path)
-    provider = _make_probe_provider("google", "https://google.test/v1", adapter="google")
+    provider = _make_probe_provider("probe", "https://probe.test/v1", adapter=adapter)
     _add_probe_provider(monkeypatch, state, provider, {"OPENROUTER_API_KEY": "test"})
-    respx.get("https://google.test/v1/models").mock(
-        return_value=httpx.Response(
-            200,
-            json={
-                "models": [
-                    {"name": "models/gemini-example", "displayName": "Example"},
-                ]
-            },
-        )
+    respx.get("https://probe.test/v1/models").mock(
+        return_value=httpx.Response(200, json={"models": entries})
     )
 
     async def fail_save(*args: object) -> None:
@@ -502,12 +518,10 @@ async def test_model_probe_keeps_google_id_and_name_without_claiming_a_failed_sa
 
     monkeypatch.setattr(DebugTraceStore, "save_trace_async", fail_save)
     result = await rpc_result(
-        state, "debug.model_probe", provider_id="google", connection_id="google:api-key"
+        state, "debug.model_probe", provider_id="probe", connection_id="probe:api-key"
     )
-    assert result["model_preview"] == {
-        "model_count": 1,
-        "models": [{"id": "gemini-example", "name": "Example"}],
-    }
+    assert json.loads(result["raw_response"]) == {"models": entries}
+    assert result["model_preview"] == {"model_count": len(entries), "models": expected}
     assert result["trace_id"] is None
     assert not resource_changes(state)
 
