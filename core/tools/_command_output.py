@@ -293,8 +293,12 @@ class CommandOutput:
     async def aclose(self) -> None:
         """Release the cleaner and drain the log before giving up its lease."""
         self._close_cleaner()
-        if self._log is not None:
-            await self._log.aclose()
+        if (log := self._log) is not None:
+            await log.aclose()
+            # A retained transcript needs only the log's loss information.
+            # A successful log would keep its completed write and close Tasks.
+            if log.loss is None:
+                self._log = None
 
     def close(self) -> None:
         """Blocking fallback without an Event Loop."""

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
 import subprocess
 import sys
 import time
+import weakref
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 import psutil  # type: ignore[import-untyped]
 import pytest
@@ -141,17 +144,36 @@ async def test_a_command_gets_no_input_and_no_terminal(
 @windows_only
 @pytest.mark.asyncio
 async def test_a_stop_kills_every_process_the_job_contains(
-    real_manager: tuple[CommandManager, FakeSink], tmp_path: Path
+    real_manager: tuple[CommandManager, FakeSink], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     manager, _sink = real_manager
+    loop = asyncio.get_running_loop()
+    connect = loop.connect_read_pipe
+    pipes: list[weakref.ReferenceType[asyncio.ReadTransport]] = []
+
+    async def watch_pipe(*args: Any, **kwargs: Any) -> Any:
+        transport, protocol = await connect(*args, **kwargs)
+        pipes.append(weakref.ref(transport))
+        return transport, protocol
+
+    monkeypatch.setattr(loop, "connect_read_pipe", watch_pipe)
     command_id, root = await _launch_real(manager, tmp_path, _PYTHON, "-c", _CHAIN)
     pids = [root, *map(int, await _printed(manager, command_id, 2))]
     processes = [psutil.Process(pid) for pid in pids]
 
-    report = await manager.stop(command_id, "user")
+    # The retained report must not keep Windows pipe buffers, even until GC.
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        report = await manager.stop(command_id, "user")
+        await _assert_processes_exited(processes)
+        assert pipes and all(pipe() is None for pipe in pipes)
+    finally:
+        if enabled:
+            gc.enable()
 
     assert (report.status, report.finished) == ("stopped", True)
-    await _assert_processes_exited(processes)
+    assert manager.report(command_id).transcript == report.transcript
 
 
 @windows_only
