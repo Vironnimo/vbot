@@ -1315,7 +1315,7 @@ async def test_a_retired_app_pin_is_replaced_and_only_available_apps_are_announc
             assert _offered(request) == {"read", "call_tool", "load_tools"}
             assert "The app mcp_sample is now available" in _reminders(request)
         else:
-            assert _offered(request) == {"read", "call_tool"}
+            assert _offered(request) == {"read"}
             assert "mcp_sample" not in _reminders(request)
         assert "mcp_sample" not in request["messages"][0]["content"]
 
@@ -1379,11 +1379,12 @@ async def test_enabling_an_app_after_start_adds_the_loader_and_keeps_the_prompt(
     await loop.send("coder", "Continue", session_id="session-one")
 
     requests = runtime.adapter.requests
-    assert _offered(requests[0]) == {"read", "call_tool"}
+    assert _offered(requests[0]) == {"read"}
     assert all(_offered(r) == {"read", "load_tools", "call_tool"} for r in requests[1:])
     for request in requests[1:]:
         assert request["messages"][0]["content"] == requests[0]["messages"][0]["content"]
     assert _announced(runtime) == [
+        ("added", "call_tool"),
         ("added", "load_tools"),
         ("on_demand", "mcp_sample"),
         ("removed", "mcp_sample"),

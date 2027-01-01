@@ -130,13 +130,11 @@ async def test_goal_command_grants_update_goal_in_its_first_run(
         goal = await goals.goal(session.address)
         assert goal is not None and goal["status"] == "complete"
         first = {t["name"] for t in adapter.requests[0]["kwargs"]["tools"]}
-        assert "update_goal" in first
-        if proxy:
-            assert "call_tool" in first
-            assert all(
-                request["kwargs"]["tools"] == adapter.requests[0]["kwargs"]["tools"]
-                for request in adapter.requests
-            )
+        assert first == {"update_goal"}
+        assert all(
+            request["kwargs"]["tools"] == adapter.requests[0]["kwargs"]["tools"]
+            for request in adapter.requests
+        )
         notes = [m for m in session.load() if m.goal_event and m.goal_event.event == "set"]
         assert len(notes) == 1 and '"Ship \\u003cit\\u003e"' in str(notes[0].content)
         events = await runtime.timelines.events(run)
@@ -193,9 +191,10 @@ async def test_goal_command_grants_update_goal_in_an_existing_proxy_epoch(
         await outcome.runs[0].run.wait()
         goal = await goals.goal(session.address)
         assert goal is not None and goal["status"] == "complete"
-        fixed = adapter.requests[0]["kwargs"]["tools"]
-        assert {definition["name"] for definition in fixed} == {"call_tool"}
-        assert all(request["kwargs"]["tools"] == fixed for request in adapter.requests)
+        assert not adapter.requests[0]["kwargs"].get("tools")
+        added = adapter.requests[1]["kwargs"]["tools"]
+        assert {definition["name"] for definition in added} == {"call_tool"}
+        assert all(request["kwargs"]["tools"] == added for request in adapter.requests[1:])
         assert "update_goal" in str(adapter.requests[1]["messages"])
     finally:
         await goals.aclose()

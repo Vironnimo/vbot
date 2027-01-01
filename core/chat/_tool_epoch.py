@@ -370,8 +370,19 @@ class ToolEpochPin:
         """
 
         left_out = catalog.on_demand.keys() - set(keep) | catalog.tool_groups
+        # Pin call_tool up front only when on-demand Tools or apps exist.
+        # Otherwise a fully listed Agent starts without it and plan() adds it
+        # dynamically if an unlisted Tool or app becomes available later.
+        need_proxy = bool(
+            catalog.on_demand
+            or catalog.tool_groups
+            or LOAD_TOOLS_TOOL_NAME in catalog.offered_by_name
+        )
         offered = [
-            definition for definition in catalog.offered if definition["name"] not in left_out
+            definition
+            for definition in catalog.offered
+            if definition["name"] not in left_out
+            and (need_proxy or definition["name"] != CALL_TOOL_NAME)
         ]
         names = {str(definition["name"]) for definition in offered}
         return cls(
