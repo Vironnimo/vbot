@@ -33,6 +33,12 @@ from typing import Any, Self
 
 from core.performance._allocation_session import AllocationSession
 from core.performance._errors import PerformanceError, RecordingActiveError, RecordingInactiveError
+from core.performance._evidence import (
+    EVIDENCE_DIRECTORY,
+    EvidenceCollector,
+    list_evidence,
+    read_evidence,
+)
 from core.performance._heap import HeapCensus, census_result, take_census
 from core.performance._history import (
     HISTORY_DIRECTORY,
@@ -490,7 +496,7 @@ class PerformanceService:
         from core.utils.workers import BoundedWorkerPool
 
         self._workers = BoundedWorkerPool(name="performance", max_workers=2)
-        self._memory = MemoryMonitor(self._workers, self._monitor.run_counts, _SINK.memory)
+        self._memory = MemoryMonitor(self._workers, self._monitor.run_counts, self._publish_memory)
         self._stall_lock = threading.Lock()
         self._stalls: deque[dict[str, Any]] = deque(maxlen=RETAINED_STALLS)
         self._last_stall_warning: float | None = None
@@ -504,6 +510,10 @@ class PerformanceService:
         self._census_lock = asyncio.Lock()
         self._allocations = AllocationSession(self._workers, self._census_lock, self.memory)
         self._last_census: HeapCensus | None = None
+        self._evidence_dir = recordings_dir / EVIDENCE_DIRECTORY
+        self._evidence = EvidenceCollector(
+            self._evidence_dir, self._workers, self._census_lock, self._evidence_context
+        )
         self._window_lock = threading.Lock()
         self._window: WindowStart | None = None
         self._pending_window: dict[str, Any] | None = None
@@ -519,6 +529,7 @@ class PerformanceService:
     def start(self) -> None:
         """Start the monitor, watchdog and history windows on the running Event Loop."""
         self._monitor.start()
+        self._evidence.start()
         if self._history_interval_s is None or self._history_task is not None:
             return
         with self._window_lock:
@@ -533,6 +544,7 @@ class PerformanceService:
         self._discard_recording()
         self._monitor.stop()
         self._cancel_task(self._memory.close())
+        self._cancel_task(self._evidence.close())
         self._cancel_task(self._history_task)
         self._history_task = None
         try:
@@ -554,6 +566,9 @@ class PerformanceService:
         await self._allocations.aclose()
         await self._monitor.aclose()
         await self._memory.aclose()
+        diagnosis = self._evidence.close()
+        if diagnosis is not None:
+            await cancel_and_wait(diagnosis)
         task, self._history_task = self._history_task, None
         if task is not None:
             await cancel_and_wait(task)
@@ -611,6 +626,15 @@ class PerformanceService:
             census = await self._workers.run(take_census)
             previous, self._last_census = self._last_census, census
         return await self._workers.run(census_result, census, previous, top=top)
+
+    async def evidence(self, evidence_id: str | None = None) -> dict[str, Any]:
+        """Return the diagnoses the service saved by itself, newest first, or one in full."""
+        if evidence_id is None:
+            return {"evidence": await self._workers.run(list_evidence, self._evidence_dir)}
+        record = await self._workers.run(read_evidence, self._evidence_dir, evidence_id)
+        if record is None:
+            raise ValueError("No saved performance diagnosis has this evidence_id")
+        return record
 
     async def history(
         self,
@@ -812,6 +836,19 @@ class PerformanceService:
         )
         self._pending_window = None
 
+    def _publish_memory(self, values: dict[str, float], phase: str | None, started: float) -> None:
+        _SINK.memory(values, phase, started)
+        self._evidence.observe_memory(values)
+
+    def _evidence_context(self) -> dict[str, Any]:
+        return {
+            "process_started_at": _SINK.started_at.isoformat(),
+            "build": self._build,
+            "gauges": _SINK.metrics.gauges(),
+            # What the window so far spent its time on.
+            "sources": _SINK.sources.current(),
+        }
+
     def _snapshot(self) -> dict[str, Any]:
         with self._stall_lock:
             stalls = list(self._stalls)
@@ -957,6 +994,7 @@ class PerformanceService:
         recording = _SINK.recording
         if recording is not None:
             recording.add_stall(record, stall.started_perf, RUNTIME_TRACK)
+        self._evidence.observe_stall(record, stall.started_perf)
         if stall.duration_ms >= _STALL_WARNING_MS:
             self._warn_stall(stall)
 
