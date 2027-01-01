@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from core.tools._shell_arguments import _ShellCall
@@ -39,6 +40,64 @@ _LOGGER = get_logger("tools.shell")
 # to the background: most commands end within it, and each moved one costs a
 # delivery message.
 _STEERING_GRACE_SECONDS = 2.0
+
+
+@dataclass(slots=True)
+class _BackgroundMove:
+    """One foreground command's offer to the Run.
+
+    Register a bound method so the offer and its timer need no mutually
+    referring callbacks that keep the ToolContext alive after the call.
+    """
+
+    commands: CommandManager
+    command_id: str
+    context: ToolContext
+    allow_steer: bool
+    moved: asyncio.Future[tuple[CommandReport, ToolBackgroundReason]]
+    grace: asyncio.Task[None] | None = None
+
+    def request(self, reason: ToolBackgroundReason) -> bool:
+        if reason == "steering" and not self.allow_steer:
+            return False
+        report = self.commands.report(self.command_id)
+        if report.background or report.ended:
+            return False
+        remaining = _STEERING_GRACE_SECONDS - report.elapsed_seconds
+        if reason == "steering" and remaining > 0:
+            if self.grace is None:
+                self.grace = asyncio.ensure_future(self._end_grace(remaining))
+            return False
+        # Transfer ownership and arm delivery before acknowledging the move.
+        self.moved.set_result((self.commands.to_background(self.command_id, deliver=True), reason))
+        return True
+
+    async def _end_grace(self, seconds: float) -> None:
+        try:
+            try:
+                outcome = await self.commands.wait(self.command_id, seconds=seconds)
+            finally:
+                self.grace = None
+            if outcome != "ended" and not self.moved.done():
+                # The Run moves the command now if the Steer is still pending.
+                self.context.register_background_wait(self.request)
+        except CommandNotFoundError:
+            return
+        except Exception:
+            # Losing an automatic handoff must leave the foreground wait intact.
+            _LOGGER.warning(
+                "Could not release command %s for steering", self.command_id, exc_info=True
+            )
+
+    async def cancel_waits(self, waiting: asyncio.Task[CommandWaitOutcome]) -> None:
+        # A late Steer cannot start another timer while the wait settles.
+        # A Task cancelled before its first step never runs its finally block.
+        self.allow_steer = False
+        waits = [waiting] if self.grace is None else [waiting, self.grace]
+        self.grace = None
+        for wait in waits:
+            wait.cancel()
+        await asyncio.gather(*waits, return_exceptions=True)
 
 
 class ShellHandoff:
@@ -80,36 +139,15 @@ class ShellHandoff:
             return await background_result(
                 self._commands, call, report, names, context, reason="background"
             )
-        moved: asyncio.Future[tuple[CommandReport, ToolBackgroundReason]] = (
-            asyncio.get_running_loop().create_future()
-        )
-        grace: asyncio.Task[None] | None = None
-
-        async def end_grace(seconds: float) -> None:
-            nonlocal grace
-            outcome = await self._commands.wait(command_id, seconds=seconds)
-            grace = None
-            if outcome != "ended" and not moved.done():
-                # The Run moves the command now if the Steer is still pending.
-                context.register_background_wait(move_to_background)
-
-        def move_to_background(reason: ToolBackgroundReason) -> bool:
-            nonlocal grace
+        move = _BackgroundMove(
+            self._commands,
+            command_id,
+            context,
             # A script can depend on the result. A restricted CLI invocation
             # can still need the active Run for approval after launch.
-            if reason == "steering" and (context.programmatic or cli_grant is not None):
-                return False
-            report = self._commands.report(command_id)
-            if report.background or report.ended:
-                return False
-            remaining = _STEERING_GRACE_SECONDS - report.elapsed_seconds
-            if reason == "steering" and remaining > 0:
-                if grace is None:
-                    grace = asyncio.ensure_future(end_grace(remaining))
-                return False
-            # Transfer ownership and arm delivery before acknowledging the move.
-            moved.set_result((self._commands.to_background(command_id, deliver=True), reason))
-            return True
+            allow_steer=not context.programmatic and cli_grant is None,
+            moved=asyncio.get_running_loop().create_future(),
+        )
 
         def cancel() -> asyncio.Task[Any] | None:
             if self._commands.report(command_id).background:
@@ -117,7 +155,7 @@ class ShellHandoff:
             reason: StopReason = "run_cancelled" if context.is_cancelled() else "user"
             return self._keep(self._stop(command_id, reason))
 
-        context.register_background_wait(move_to_background)
+        context.register_background_wait(move.request)
         context.on_cancel(cancel)
 
         async def wait_for_command() -> CommandWaitOutcome:
@@ -135,24 +173,25 @@ class ShellHandoff:
         waiting = asyncio.ensure_future(wait_for_command())
         try:
             try:
-                await asyncio.wait((waiting, moved), return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait((waiting, move.moved), return_when=asyncio.FIRST_COMPLETED)
             finally:
-                waits = [waiting] if grace is None else [waiting, grace]
-                for wait in waits:
-                    wait.cancel()
-                await asyncio.gather(*waits, return_exceptions=True)
+                await move.cancel_waits(waiting)
         except asyncio.CancelledError:
             report = self._commands.report(command_id)
             if not report.background and not report.ended:
                 self._keep(self._stop(command_id, "run_cancelled"))
             raise
 
-        if moved.done():
-            report, move_reason = moved.result()
+        if move.moved.done():
+            report, move_reason = move.moved.result()
             return await background_result(
                 self._commands, call, report, names, context, reason=move_reason
             )
-        idle = waiting.result() == "idle"
+        try:
+            idle = waiting.result() == "idle"
+        finally:
+            # A failed Task otherwise retains this frame through its own traceback.
+            del waiting
         report = self._commands.report(command_id)
         if report.ended and not report.still_running:
             waited = await waited_hint(self._commands, self._subagents, context, report)
