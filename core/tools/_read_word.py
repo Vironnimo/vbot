@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from xml.etree.ElementTree import Element
 
 _TRANSITIONAL = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -66,35 +66,39 @@ class _Struck(str):
     """Adjacent runs can be fragments of the same struck word."""
 
 
-def _render(pieces: list[str | _Fraction]) -> str:
+def _render(pieces: list[str | _Fraction], offsets: list[int] | None = None) -> str:
     """Keep a fraction distinct from adjacent operands without splitting text runs."""
     result = []
     for index, piece in enumerate(pieces):
         if isinstance(piece, _Struck):
+            text = re.sub(r"\r\n?|\n", "]\n[struck out: ", piece)
             if not index or not isinstance(pieces[index - 1], _Struck):
-                result.append("[struck out: ")
-            result.append(re.sub(r"\r\n?|\n", "]\n[struck out: ", piece))
+                text = "[struck out: " + text
             if index + 1 == len(pieces) or not isinstance(pieces[index + 1], _Struck):
-                result.append("]")
-            continue
-        if isinstance(piece, str):
-            result.append(piece)
-            continue
-        before = pieces[index - 1] if index else ""
-        after = pieces[index + 1] if index + 1 < len(pieces) else ""
-        left = (
-            isinstance(before, _Fraction)
-            or before[-1:].isalnum()
-            or before.endswith((")", "]", "}"))
-        )
-        right = (
-            isinstance(after, _Fraction) or after[:1].isalnum() or after.startswith(("(", "[", "{"))
-        )
-        if left:
-            result.append(" ")
-        result.append(f"({piece.text})" if left or right else piece.text)
-        if right and isinstance(after, str):
-            result.append(" ")
+                text += "]"
+        elif isinstance(piece, str):
+            text = piece
+        else:
+            before = pieces[index - 1] if index else ""
+            after = pieces[index + 1] if index + 1 < len(pieces) else ""
+            left = (
+                isinstance(before, _Fraction)
+                or before[-1:].isalnum()
+                or before.endswith((")", "]", "}"))
+            )
+            right = (
+                isinstance(after, _Fraction)
+                or after[:1].isalnum()
+                or after.startswith(("(", "[", "{"))
+            )
+            text = f"({piece.text})" if left or right else piece.text
+            if left:
+                text = " " + text
+            if right and isinstance(after, str):
+                text += " "
+        result.append(text)
+        if offsets is not None:
+            offsets.append(offsets[-1] + len(text))
     return "".join(result)
 
 
@@ -304,19 +308,94 @@ def page_references(body: Element, settings: Element | None) -> Iterator[PageRef
             yield PageReference(kind, variant, index, node, conditional)
 
 
+@dataclass
+class _NoteAnchors:
+    """Pair range markers by id across paragraphs. A reference alone is a point."""
+
+    starts: dict[str, tuple[int, str, int]] = field(default_factory=dict)
+    ranges: dict[str, str] = field(default_factory=dict)
+
+    def references(
+        self,
+        w: str,
+        number: int,
+        text: str,
+        marks: list[tuple[Element, int]],
+        offsets: list[int],
+    ) -> Iterator[tuple[str, str, str]]:
+        for node, position in marks:
+            key = node.get(w + "id", "")
+            offset = offsets[position]
+            if node.tag == w + "commentRangeStart":
+                self.starts[key] = (number, text, offset)
+            elif node.tag == w + "commentRangeEnd":
+                start = self.starts.pop(key, None)
+                if start is not None:
+                    first, source, left = start
+                    right = offset if first == number else len(source)
+                    # Bound quoted context even for many overlapping ranges.
+                    quote = source[left : min(right, left + 120)]
+                    if first != number or right - left > 120:
+                        quote += "..."
+                    span = (
+                        f"paragraph {first}" if first == number else f"paragraphs {first}-{number}"
+                    )
+                    self.ranges[key] = f"on {json.dumps(quote, ensure_ascii=False)} ({span})"
+            else:
+                comment = node.tag == w + "commentReference"
+                where = self.ranges.pop(key, "") if comment else ""
+                if not where:
+                    quote = text[max(0, offset - 120) : offset]
+                    where = f"at paragraph {number}"
+                    if quote:
+                        where += " after " + json.dumps(quote, ensure_ascii=False)
+                yield "comment" if comment else "footnote", key, where
+
+
 def paragraphs(
     stories: list[tuple[str, Element]],
     numbering: Element | None,
     styles: Element | None,
     links: dict[Element, str],
+    note_parts: dict[str, Element],
 ) -> Iterator[tuple[str, str, bool]]:
     """Parse shared definitions once; headers cannot advance the body's lists."""
     w = _STRICT if stories[0][1].tag.startswith(_STRICT) else _TRANSITIONAL
     lists = _lists(numbering, w) if numbering is not None else {}
     style_numbers = _style_numbers(styles, w) if styles is not None else {}
+    notes: dict[tuple[str, str], Element | None] = {}
+    for kind, root in note_parts.items():
+        if root.tag != w + kind + "s":
+            continue
+        for entry in root.iterfind(w + kind):
+            key = entry.get(w + "id")
+            if key and entry.get(w + "type", "normal") == "normal":
+                # Ambiguous ids cannot establish an attribution.
+                notes[kind, key] = None if (kind, key) in notes else entry
+
     for prefix, story in stories:
-        for text, partial in _paragraphs(story, w, lists, style_numbers, links):
+        for text, partial, refs in _paragraphs(story, w, lists, style_numbers, links):
+            if not prefix and "[" in text:
+                # Literal examples in the body cannot stand in for a review or footnote.
+                text = re.sub(r"(?m)(^|\r)(?=\\*\[(?:Word comment|Footnote) )", r"\1\\", text)
             yield prefix, text, partial
+            for kind, key, where in refs:
+                label = "Word comment" if kind == "comment" else "Footnote"
+                # A note belongs to one reference. Repeated ids cannot expand it again.
+                note = notes.pop((kind, key), None)
+                if note is None:
+                    yield prefix, f"[{label} omitted]", True
+                    continue
+                if author := note.get(w + "author"):
+                    where += ", author: " + json.dumps(author, ensure_ascii=False)
+                heading = f"{prefix}[{label} {where}] "
+                shown = False
+                for line, incomplete, nested in _paragraphs(note, w, lists, style_numbers, links):
+                    if line.strip():
+                        yield heading, line, incomplete or next(nested, None) is not None
+                        shown = True
+                if not shown:
+                    yield prefix, f"[{label} omitted]", True
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,7 +410,7 @@ def _paragraphs(
     lists: dict[str, _DecimalList],
     style_numbers: dict[str, Element],
     links: dict[Element, str],
-) -> Iterator[tuple[str, bool]]:
+) -> Iterator[tuple[str, bool, Iterator[tuple[str, str, str]]]]:
     """Yield each paragraph once, flagging omissions for the search result."""
     counters: dict[str, int] = {}
     skip = {w + "p", w + "pPr", w + "rPr", w + "del", w + "moveFrom"}
@@ -342,8 +421,19 @@ def _paragraphs(
         w + "br": "\n",
         w + "cr": "\n",
     }
-    for paragraph in _current_paragraphs(root, w):
+    anchors = _NoteAnchors()
+    markers = {
+        w + kind
+        for kind in (
+            "commentRangeStart",
+            "commentRangeEnd",
+            "commentReference",
+            "footnoteReference",
+        )
+    }
+    for index, paragraph in enumerate(_current_paragraphs(root, w), 1):
         pieces: list[str | _Fraction] = []
+        marks: list[tuple[Element, int]] = []
         readings: list[str] = []
         partial = False
         props = paragraph.find(w + "pPr")
@@ -380,7 +470,9 @@ def _paragraphs(
                 pieces.append("]")
                 continue
             node, struck = item
-            if node.tag == w + "hyperlink":
+            if node.tag in markers:
+                marks.append((node, len(pieces)))
+            elif node.tag == w + "hyperlink":
                 target = links.get(node)
                 if target is None:
                     anchor = node.get(w + "anchor")
@@ -409,6 +501,8 @@ def _paragraphs(
                         start, count, control = field
                         del pieces[start + 1 :]
                         del readings[count:]
+                        while marks and marks[-1][1] > start:
+                            marks.pop()
                         selected = _selection(control, w)
                         if selected is None:
                             partial = True
@@ -462,4 +556,7 @@ def _paragraphs(
             elif node.tag not in skip:
                 pending.extend((child, struck) for child in reversed(node))
         partial |= any(field is not None for field in fields)
-        yield _render(pieces) + "".join(readings), partial
+        offsets = [0] if marks else None
+        text = _render(pieces, offsets)
+        refs = anchors.references(w, index, text, marks, offsets) if offsets else iter(())
+        yield text + "".join(readings), partial, refs

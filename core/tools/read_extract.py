@@ -256,7 +256,7 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     import pypdf.filters as pypdf_filters
     from pypdf import PdfReader
 
-    from core.tools._read_pdf import page_labels
+    from core.tools._read_pdf import bookmarks, page_labels
 
     # pypdf's Flate decoder normally materializes a whole stream at once. Replace
     # it only while this synchronous extraction runs, guarded process-wide because
@@ -274,6 +274,8 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
             # Many widgets can reference the same inherited field value.
             output = _ExtractionBudget()
             labels = page_labels(reader, output)
+            outline, incomplete_outline = bookmarks(reader, output)
+            has_layers = "/OCProperties" in reader.root_object
             page_texts = []
             has_text_layer = False
             cropped = _Unreadable()
@@ -303,6 +305,16 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
     if labels is None:
         warning.append("PDF page labels could not be read. Use the physical page numbers.")
         labels = {}
+    if incomplete_outline:
+        warning.append(
+            "Some PDF bookmarks or their destinations could not be read. "
+            "Check the bookmarks in the PDF."
+        )
+    if has_layers:
+        warning.append(
+            "Extracted text can include PDF layers hidden by default. "
+            "Check the default view for visible instructions."
+        )
     if uncertain_links.count:
         warning.append(
             f"Check links in the PDF ({uncertain_links.summary()}). "
@@ -319,12 +331,14 @@ def _extract_pdf(data: bytes, budget: _ExtractionBudget) -> ExtractedDocument:
             "Their displayed text can differ from or be missing in this extraction."
         )
     body = ""
-    if any(page_texts) or labels:
+    if any(page_texts) or labels or outline:
         if not has_text_layer:
             warning.append("No page text could be extracted. Check the displayed PDF.")
         body = "\n\n".join(
             f"# Page {i}{labels.get(i, '')}\n{text}" for i, text in enumerate(page_texts, 1)
         )
+        if outline:
+            body = f"{body}\n\n{outline}" if body else outline
     return ExtractedDocument(body, " ".join(warning))
 
 
@@ -347,9 +361,13 @@ def _pdf_page_text(page: PageObject, index: int, output: _ExtractionBudget) -> _
     uncertain = False
     unresolved = False
     parts = []
-    links = LinkText()
+    links = LinkText(page)
     annotations = page.annotations or ()
-    text = (page.extract_text(visitor_text=links.visit if annotations else None) or "").strip()
+    text = page.extract_text(
+        visitor_text=links.visit if annotations else None,
+        visitor_operand_before=links.before if annotations else None,
+        visitor_operand_after=links.after if annotations else None,
+    ).strip()
     if text:
         output.consume(len(text.encode("utf-8")))
         parts.append(text)
@@ -423,7 +441,14 @@ def _pdf_page_text(page: PageObject, index: int, output: _ExtractionBudget) -> _
         name = _pdf_field_name(annotation, output)
         output.consume(len(value.encode("utf-8")) + (3 if name else 1))
         parts.append(f"{name}: {value}" if name else value)
-    return _PageContent("\n".join(parts), bool(text), uncertain, unresolved)
+    body = "\n".join(parts)
+    # A filtered read can show a printed example without its page header.
+    if "[PDF bookmark" in body:
+        body, escaped = re.subn(
+            r"(?m)(?:^|(?<=\r))(?=\\*\[PDF bookmark(?:, page |\]))", r"\\", body
+        )
+        output.consume(escaped)
+    return _PageContent(body, bool(text), uncertain, unresolved)
 
 
 def _pdf_field_name(widget: DictionaryObject, output: _ExtractionBudget) -> str:
@@ -515,6 +540,26 @@ def _notebook_result(bundle: dict[str, object]) -> str:
     return ""
 
 
+def _notebook_metadata(metadata: object) -> str:
+    """Report declarations only. The file cannot establish which kernel ran."""
+    if not isinstance(metadata, dict):
+        return ""
+    info = metadata.get("language_info")
+    kernel = metadata.get("kernelspec")
+    fields = {}
+    if isinstance(info, dict):
+        fields["language"] = info.get("name")
+    if isinstance(kernel, dict):
+        fields["kernel"] = kernel.get("name")
+        if kernel.get("language") != fields.get("language"):
+            fields["kernel language"] = kernel.get("language")
+    return ", ".join(
+        f"{name}={json.dumps(value, ensure_ascii=False)}"
+        for name, value in fields.items()
+        if isinstance(value, str) and value.strip()
+    )
+
+
 def _extract_ipynb(data: bytes) -> ExtractedDocument:
     """Render a notebook as ``# Cell N [type]`` blocks joined by blank lines."""
     try:
@@ -535,11 +580,15 @@ def _extract_ipynb(data: bytes) -> ExtractedDocument:
     missing = _Unreadable()
     output_budget = _ExtractionBudget()
 
+    if metadata := _notebook_metadata(document.get("metadata")):
+        header = replace_lone_surrogates("# Notebook metadata: " + metadata)
+        output_budget.consume(len(header.encode("utf-8")))
+        blocks.append(header)
+
     def add_block(heading: str, text: str) -> None:
-        # Reserve our two heading prefixes even for examples that already
-        # escape one. Keep the source lines (including their offsets) intact.
+        # Reserve our heading prefixes even for examples that already escape one.
         text = text.replace("\r\n", "\n").replace("\r", "\n")
-        text = re.sub(r"(?m)^(?=\\*# (?:Cell |Output of cell ))", r"\\", text)
+        text = re.sub(r"(?m)^(?=\\*# (?:Cell |Output of cell |Notebook metadata:))", r"\\", text)
         block = replace_lone_surrogates(f"{heading}\n{text}")
         output_budget.consume(len(block.encode("utf-8")) + (2 if blocks else 0))
         blocks.append(block)
@@ -558,18 +607,23 @@ def _extract_ipynb(data: bytes) -> ExtractedDocument:
         for output in outputs:
             if not isinstance(output, dict):
                 continue
-            if output.get("output_type") == "stream":
+            kind = output.get("output_type")
+            if kind == "stream":
+                if output.get("name") in ("stdout", "stderr"):
+                    kind = output["name"]
                 text = _notebook_text(output.get("text"))
-            elif output.get("output_type") == "error":
+            elif kind == "error":
                 text = _notebook_error(output)
             elif isinstance(bundle := output.get("data"), dict):
+                if kind not in ("display_data", "execute_result"):
+                    kind = "unknown"
                 text = _notebook_result(bundle)
                 if not text and bundle.keys() - {"text/plain", "text/markdown"}:
                     missing.add(f"cell {index}")
             else:
                 continue
             if text:
-                add_block(f"# Output of cell {index}", text)
+                add_block(f"# Output of cell {index} [{kind}]", text)
 
     warning = ""
     if missing.count:
@@ -654,6 +708,9 @@ def _office_targets(
                 # Conflicting relationships do not prove which URL is bound.
                 targets[kind, key] = "" if (kind, key) in targets else target or ""
             continue
+        if kind in {"comments", "footnotes"} and (kind, key) in targets:
+            targets[kind, key] = ""
+            continue
         if (
             target
             and ":" not in target
@@ -661,7 +718,7 @@ def _office_targets(
             and rel.get("TargetMode", "Internal") == "Internal"
         ):
             targets[kind, key] = posixpath.normpath(posixpath.join("/", folder, target)).lstrip("/")
-        elif kind in {"comments", "sharedStrings"}:
+        elif kind in {"comments", "footnotes", "sharedStrings"}:
             # A broken reference must never select a conventional fallback part.
             targets[kind, key] = ""
     return targets
@@ -679,28 +736,70 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
     has_page_parts = any(
         body.find(f".//{{*}}{kind}Reference") is not None for kind in ("header", "footer")
     )
-    needs_targets = has_page_parts or any(
-        body.find(f".//{{*}}{name}") is not None for name in ("pStyle", "numPr", "hyperlink")
+    notes = [
+        kind
+        for kind in ("comment", "footnote")
+        if body.find(f".//{{*}}{kind}Reference") is not None
+    ]
+    styled_body = body.find(".//{*}pStyle") is not None
+    needs_targets = (
+        has_page_parts
+        or bool(notes)
+        or styled_body
+        or any(body.find(f".//{{*}}{name}") is not None for name in ("numPr", "hyperlink"))
     )
-    targets = _office_targets(archive, main_part, budget) if needs_targets else {}
+    warnings: set[str] = set()
+    layout_warning = "Check list numbering and page layout in the original Word document."
+
+    def relationships(member: str) -> dict[tuple[str, str], str] | None:
+        try:
+            return _office_targets(archive, member, budget)
+        except ExtractionLimitExceededError:
+            raise
+        except ExtractionError:
+            # Each unresolved link or note marks its own omission. A missing style
+            # relationship can also hide numbering without leaving an inline marker.
+            if member == main_part and styled_body:
+                warnings.add(layout_warning)
+            return {}
+
+    targets = relationships(main_part) if needs_targets else {}
+    conventional = targets is None
     if targets is None:
         folder = posixpath.dirname(main_part)
         targets = {
-            ("numbering", ""): posixpath.join(folder, "numbering.xml"),
-            ("styles", ""): posixpath.join(folder, "styles.xml"),
+            (name, ""): posixpath.join(folder, name + ".xml")
+            for name in ("numbering", "styles", "comments", "footnotes")
         }
 
-    def part(kind: str) -> ElementTree.Element | None:
+    def optional_part(member: str, *, layout: bool = False) -> ElementTree.Element | None:
+        try:
+            raw = _zip_member(archive, member, budget)
+            if layout and raw is None and not conventional:
+                warnings.add(layout_warning)
+            return _parse_xml(raw) if raw is not None else None
+        except ExtractionLimitExceededError:
+            raise
+        except ExtractionError:
+            if layout:
+                warnings.add(layout_warning)
+            return None
+
+    def layout_part(kind: str) -> ElementTree.Element | None:
         member = targets.get((kind, ""))
-        raw = _zip_member(archive, member, budget) if member else None
-        return _parse_xml(raw) if raw is not None else None
+        return optional_part(member, layout=True) if member else None
 
     stories = [("", body)]
     story_members = {body: main_part}
-    warnings: set[str] = set()
+    note_parts = {}
+    for kind in notes:
+        member = targets.get((kind + "s", ""))
+        if member and (story := optional_part(member)) is not None:
+            note_parts[kind] = story
+            story_members[story] = member
     if has_page_parts:
         seen: set[str] = set()
-        for ref in page_references(body, part("settings")):
+        for ref in page_references(body, layout_part("settings")):
             key = _relationship_id(ref.node.attrib)
             member = targets.get((ref.kind, key)) if key and ref.variant != "unknown" else None
             if member and member in seen:
@@ -708,12 +807,7 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
             story = None
             if member:
                 seen.add(member)
-                raw = _zip_member(archive, member, budget)
-                if raw is not None:
-                    try:
-                        story = _parse_xml(raw)
-                    except ExtractionError:
-                        story = None
+                story = optional_part(member)
             expected = "hdr" if ref.kind == "header" else "ftr"
             if story is None or _local_name(story.tag) != expected:
                 warnings.add(
@@ -728,12 +822,12 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
             if member:
                 story_members[story] = member
 
-    styled = any(story.find(".//{*}pStyle") is not None for _, story in stories)
-    numbered = any(story.find(".//{*}numPr") is not None for _, story in stories)
-    styles = part("styles") if styled else None
+    styled = any(story.find(".//{*}pStyle") is not None for story in story_members)
+    numbered = any(story.find(".//{*}numPr") is not None for story in story_members)
+    styles = layout_part("styles") if styled else None
     if styles is not None and styles.find(".//{*}numPr") is not None:
         numbered = True
-    numbering = part("numbering") if numbered else None
+    numbering = layout_part("numbering") if numbered else None
 
     lines: list[str] = []
     output = _ExtractionBudget()
@@ -744,13 +838,13 @@ def _word_document(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDocu
     for story, member in story_members.items():
         if story.find(".//{*}hyperlink") is None:
             continue
-        rels = targets if story is body else _office_targets(archive, member, budget) or {}
+        rels = targets if story is body else relationships(member) or {}
         for link in story.iterfind(".//{*}hyperlink"):
             if key := _relationship_id(link.attrib):
                 target = rels.get(("hyperlink", key), "")
                 expanded_links.consume(len(target.encode()))
                 links[link] = target
-    for prefix, line, partial in paragraphs(stories, numbering, styles, links):
+    for prefix, line, partial in paragraphs(stories, numbering, styles, links, note_parts):
         if partial:
             warnings.add("Check the marked omissions in the original Word document.")
         if prefix and not line.strip():

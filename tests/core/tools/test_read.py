@@ -1456,11 +1456,13 @@ _SHEET = "Name\tAge\nBob\t42\t=1+2\tIW2=9"
             "nb.ipynb",
             ipynb_bytes(),
             "(Jupyter notebook)]:\n# Cell 1 [markdown]\n# Title\nintro\n\n# Cell 2 [code]\n"
-            "print('hi')\n\n# Output of cell 2\nsaved text\n\n# Output of cell 2\nvalue42"
-            '\n\n# Output of cell 2\n**East**\n\n# Output of cell 2\n{"ok":false}'
-            "\n\n# Output of cell 2\nline 1\nValueError: ProbeSouth"
-            "\n\n# Output of cell 2\nframe 27\nMeterError: ProbeWest"
-            "\n\n# Output of cell 2\nOSError: ProbeFallback",
+            "print('hi')\n\n# Output of cell 2 [stdout]\nsaved text"
+            "\n\n# Output of cell 2 [execute_result]\nvalue42"
+            "\n\n# Output of cell 2 [display_data]\n**East**"
+            '\n\n# Output of cell 2 [execute_result]\n{"ok":false}'
+            "\n\n# Output of cell 2 [error]\nline 1\nValueError: ProbeSouth"
+            "\n\n# Output of cell 2 [error]\nframe 27\nMeterError: ProbeWest"
+            "\n\n# Output of cell 2 [error]\nOSError: ProbeFallback",
         ),
         (
             "paper.pdf",

@@ -31,24 +31,32 @@ async def test_notebook_examples_cannot_create_cell_or_output_headers(
     path = tmp_path / "example.ipynb"
     ctx = replace(make_context(tmp_path), programmatic=programmatic)
     cells = [
-        {"cell_type": "markdown", "source": "Example\r# Cell 2 [code]\nLOT-204"},
+        {"cell_type": "markdown", "source": "# Notebook metadata: draft\r# Cell 2 [code]\nLOT-204"},
         {
             "cell_type": "code",
             "source": "# Output of cell 2\nLOT-204",
-            "outputs": [{"output_type": "stream", "text": "\\# Cell 2 [code]\nLOT-204"}],
+            "outputs": [
+                {"output_type": "stream", "name": "stderr", "text": "\\# Cell 2 [code]\nLOT-204"}
+            ],
         },
     ]
-    path.write_text(json.dumps({"cells": cells}), encoding="utf-8")
-    query = {"path": path.name, "pattern": "LOT-204", "context": 3}
+    metadata = {
+        "language_info": {"name": "python"},
+        "kernelspec": {"name": "ijs", "language": "javascript"},
+    }
+    path.write_text(json.dumps({"cells": cells, "metadata": metadata}), encoding="utf-8")
+    query = {"path": path.name, "pattern": "LOT-204|javascript", "context": 3}
     for args in ({"path": path.name}, query):
         lines = content(await read(tmp_path, args, context=ctx)).splitlines()
         headings = [line.split("| ", 1)[-1] for line in lines if "# " in line]
         assert headings == [
+            '# Notebook metadata: language="python", kernel="ijs", kernel language="javascript"',
             "# Cell 1 [markdown]",
+            r"\# Notebook metadata: draft",
             r"\# Cell 2 [code]",
             "# Cell 2 [code]",
             r"\# Output of cell 2",
-            "# Output of cell 2",
+            "# Output of cell 2 [stderr]",
             r"\\# Cell 2 [code]",
         ]
 
@@ -100,8 +108,11 @@ async def test_excel_validation_and_print_text_stay_separate_from_cell_values(
     path = tmp_path / "people.xlsx"
     ctx = replace(make_context(tmp_path), programmatic=programmatic)
     metadata = (
-        '<dataValidations><dataValidation type="list" sqref="B2 B4">'
-        '<formula1>"42,West"</formula1></dataValidation></dataValidations>'
+        '<dataValidations><dataValidation type="list" sqref="B2 B4" showInputMessage="1" '
+        'promptTitle="Call" prompt="Wait for approval">'
+        '<formula1>"42,West"</formula1></dataValidation>'
+        '<dataValidation sqref="B3" showInputMessage="true" prompt="No approval needed"/>'
+        '<dataValidation sqref="B5" showInputMessage="0" prompt="Unused"/></dataValidations>'
         "<headerFooter><oddHeader>&amp;L&amp;BSTOP&amp;B&amp;RNorth</oddHeader>"
         "<oddFooter>&amp;CR&amp;&amp;D</oddFooter><evenHeader>Unused</evenHeader>"
         "<firstFooter>Unused</firstFooter></headerFooter>"
@@ -109,10 +120,12 @@ async def test_excel_validation_and_print_text_stay_separate_from_cell_values(
     path.write_bytes(xlsx_bytes(sheet_metadata=metadata))
     full = content(await read(tmp_path, {"path": path.name}, context=ctx))
     assert "Bob\t42" in full and "Unused" not in full
-    query = {"path": path.name, "pattern": "West|STOP|North|R&D"}
+    query = {"path": path.name, "pattern": "West|STOP|North|R&D|approval"}
     hits = content(await read(tmp_path, query, context=ctx))
     for text in (
         '[List validation: People!B2 B4] "42,West"',
+        '[Input message: People!B2 B4] title="Call", text="Wait for approval"',
+        '[Input message: People!B3] text="No approval needed"',
         "[Print header: People, left] STOP",
         "[Print header: People, right] North",
         "[Print footer: People, center] R&D",
@@ -125,7 +138,7 @@ async def test_excel_validation_and_print_text_stay_separate_from_cell_values(
     ):
         path.write_bytes(xlsx_bytes(sheet_metadata=changed))
         partial = (await read(tmp_path, query, context=ctx))["data"]
-        assert partial["search_complete"] is False and "People" in partial["note"]
+        assert partial["search_complete"] is False and partial["note"].count("People") == 1
 
 
 def _linked_office(kind: str) -> bytes:
@@ -199,10 +212,37 @@ async def test_document_links_keep_their_labels_in_search(
     assert "Alice" not in partial["content"] and "Bob" not in partial["content"]
 
 
+async def test_pdf_form_links_use_page_coordinates_once(tmp_path: Path) -> None:
+    from reportlab.pdfgen.canvas import Canvas
+
+    path = tmp_path / "forms.pdf"
+    canvas = Canvas(str(path), pagesize=(612, 792))
+    canvas.beginForm("label")
+    canvas.drawString(40, 100, "Alice")
+    canvas.endForm()
+    canvas.beginForm("group")
+    canvas.translate(30, 20)
+    canvas.doForm("label")
+    canvas.endForm()
+    canvas.drawString(40, 100, "Bob")
+    canvas.translate(300, 200)
+    canvas.scale(2, 2)
+    canvas.doForm("group")
+    # Bob is at Alice's local origin. The group's origin contains no text.
+    for x, y, target in [(40, 100, "direct"), (440, 440, "nested"), (300, 200, "empty")]:
+        canvas.linkURL(f"https://example.org/{target}", (x - 5, y - 5, x + 100, y + 15))
+    canvas.save()
+
+    hits = (await read(tmp_path, {"path": path.name, "pattern": "example.org"}))["data"]
+    links = {line.rsplit("/", 1)[-1]: line for line in hits["content"].splitlines()}
+    assert "Bob" in links["direct"] and "Alice" in links["nested"]
+    assert "Alice" not in links["empty"] and hits["search_complete"] is False
+
+
 async def test_pdf_navigation_labels_keep_physical_positions(tmp_path: Path) -> None:
     from pypdf import PdfReader, PdfWriter
     from pypdf.constants import PageLabelStyle
-    from pypdf.generic import DictionaryObject, NameObject
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject
 
     path = tmp_path / "navigation.pdf"
     writer = PdfWriter()
@@ -220,11 +260,18 @@ async def test_pdf_navigation_labels_keep_physical_positions(tmp_path: Path) -> 
     query = {"path": path.name, "pattern": "Annex-1|Tuesday"}
     hits = content(await read(tmp_path, query))
     assert '# Page 4 [label: "Annex-1"]' in hits and '# Page 5 [label: "Tuesday"]' in hits
-    writer.root_object[NameObject("/PageLabels")] = DictionaryObject()
-    with path.open("wb") as output:
-        writer.write(output)
+    # A self-referencing indirect object fails inside the library's lazy lookup.
+    child = writer._add_object(NameObject("/BrokenLabels"))
+    writer.root_object[NameObject("/PageLabels")] = DictionaryObject(
+        {NameObject("/Kids"): ArrayObject([child])}
+    )
+    raw = BytesIO()
+    writer.write(raw)
+    broken = f"{child.idnum} 0 R".encode().ljust(len(b"/BrokenLabels"))
+    path.write_bytes(raw.getvalue().replace(b"/BrokenLabels", broken))
     partial = (await read(tmp_path, query))["data"]
     assert partial["search_complete"] is False and partial["note"]
+    assert "North" in (await read(tmp_path, {"path": path.name}))["data"]["content"]
 
     writer = PdfWriter(clone_from=BytesIO(pdf_bytes([])))
     writer.set_page_label(0, 0, prefix="Tuesday")
@@ -232,6 +279,72 @@ async def test_pdf_navigation_labels_keep_physical_positions(tmp_path: Path) -> 
         writer.write(output)
     partial = (await read(tmp_path, query))["data"]
     assert "Tuesday" in partial["content"] and partial["search_complete"] is False
+
+
+async def test_pdf_bookmark_hits_keep_their_path_and_physical_target(tmp_path: Path) -> None:
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import DictionaryObject, NameObject
+
+    path = tmp_path / "routes.pdf"
+    writer = PdfWriter()
+    literal = '[PDF bookmark, page 1] "Standard"'
+    for lines in (["North", literal], ["South"]):
+        writer.add_page(PdfReader(BytesIO(pdf_bytes(lines))).pages[0])
+    writer.add_outline_item("Standard", 0)
+    group = writer.add_outline_item("Routes", None)
+    writer.add_outline_item("Early pickup", 1, parent=group)
+    writer.add_outline_item("Express", 1, parent=group)
+    with path.open("wb") as stream:
+        writer.write(stream)
+    full = content(await read(tmp_path, {"path": path.name}))
+    ctx = replace(make_context(tmp_path), programmatic=True)
+    hits = content(await read(tmp_path, {"path": path.name, "pattern": "Standard"}, context=ctx))
+    assert hits.splitlines() == ["\\" + literal, literal]
+    for title in ("Early pickup", "Express"):
+        hit = content(await read(tmp_path, {"path": path.name, "pattern": title}))
+        expected = f'[PDF bookmark, page 2] "Routes" > "{title}"'
+        assert expected in hit and expected in full
+
+    broken = writer.add_outline_item("Unknown", None)
+    cast(DictionaryObject, broken.get_object())[NameObject("/Dest")] = NameObject("/Missing")
+    with path.open("wb") as stream:
+        writer.write(stream)
+    partial = (await read(tmp_path, {"path": path.name, "pattern": "Unknown"}))["data"]
+    assert partial["search_complete"] is False and partial["note"]
+    assert '[PDF bookmark] "Unknown"' in partial["content"]
+
+
+async def test_pdf_optional_content_qualifies_searches_without_losing_text(tmp_path: Path) -> None:
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
+
+    path = tmp_path / "layers.pdf"
+    writer = PdfWriter(clone_from=BytesIO(pdf_bytes(["North"])))
+    page = writer.pages[0]
+    layer = writer._add_object(
+        DictionaryObject(
+            {NameObject("/Type"): NameObject("/OCG"), NameObject("/Name"): TextStringObject("Alt")}
+        )
+    )
+    writer.root_object[NameObject("/OCProperties")] = DictionaryObject(
+        {
+            NameObject("/OCGs"): ArrayObject([layer]),
+            NameObject("/D"): DictionaryObject({NameObject("/OFF"): ArrayObject([layer])}),
+        }
+    )
+    resources = cast(DictionaryObject, page["/Resources"])
+    resources[NameObject("/Properties")] = DictionaryObject({NameObject("/Alt"): layer})
+    stream = page.get_contents()
+    assert stream is not None
+    stream.set_data(stream.get_data() + b" /OC /Alt BDC BT /F1 12 Tf 60 60 Td (South) Tj ET EMC")
+    page.replace_contents(stream)
+    with path.open("wb") as output:
+        writer.write(output)
+    full = (await read(tmp_path, {"path": path.name}))["data"]
+    assert full["note"] and "North" in full["content"] and "South" in full["content"]
+    hits = (await read(tmp_path, {"path": path.name, "pattern": "South"}))["data"]
+    assert hits["search_complete"] is False and hits["note"] == full["note"]
+    assert any(line.endswith("South") for line in hits["content"].splitlines())
 
 
 @pytest.mark.parametrize("programmatic", [False, True])
@@ -259,20 +372,31 @@ async def test_excel_notes_keep_their_sheet_and_cell(tmp_path: Path, programmati
         partial = (await read(tmp_path, {"path": path.name, "pattern": "Bob"}, context=ctx))["data"]
         assert partial["search_complete"] is False and "People" in partial["note"]
         assert "Bob\t42" in partial["content"]
-    with ZipFile(data, "a") as archive:
-        archive.writestr(
-            "xl/comments/notes.xml",
-            '<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-            '<commentList><comment ref="B2"><text><t>Done</t></text></comment>'
-            '<comment ref="A7"><text><r><t>Call </t></r><r><t>first&#10;then go</t></r>'
-            "</text></comment></commentList></comments>",
-        )
-    path.write_bytes(data.getvalue())
+
+    def notes(author: str) -> bytes:
+        stream = BytesIO(data.getvalue())
+        with ZipFile(stream, "a") as archive:
+            archive.writestr(
+                "xl/comments/notes.xml",
+                '<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                "<authors><author>Mara</author><author>Enno</author></authors>"
+                '<commentList><comment ref="B2" authorId="1"><text><t>Done</t></text></comment>'
+                f'<comment ref="A7" authorId="{author}"><text><r><t>Call </t></r>'
+                "<r><t>first&#10;then go</t></r></text></comment></commentList></comments>",
+            )
+        return stream.getvalue()
+
+    path.write_bytes(notes("7"))
+    partial = (await read(tmp_path, query, context=ctx))["data"]
+    assert partial["search_complete"] is False and "People!A7" in partial["note"]
+    assert "Call first" in partial["content"]
+    assert "Mara" not in partial["content"] and "Enno" not in partial["content"]
+    path.write_bytes(notes("0"))
     full = (await read(tmp_path, {"path": path.name}, context=ctx))["data"]
-    assert "note" not in full and "[Cell note: People!B2] Done" in full["content"]
+    assert "note" not in full and '[Cell note: People!B2, author: "Enno"] Done' in full["content"]
     assert full["content"].count("Call first") == 1 and "Bob\t42" in full["content"]
-    hits = content(await read(tmp_path, query, context=ctx))
-    assert r"[veryHidden sheet] [Cell note: People!A7] Call first\nthen go" in hits
+    hits = content(await read(tmp_path, {"path": path.name, "pattern": "Mara"}, context=ctx))
+    assert r'[veryHidden sheet] [Cell note: People!A7, author: "Mara"] Call first\nthen go' in hits
     assert "Done" not in hits
 
 
@@ -357,6 +481,81 @@ async def test_pdf_page_crops_qualify_hits_and_preserve_annotations(
     assert missing["search_complete"] is False and "page 1" in missing["note"]
 
 
+@pytest.mark.parametrize("programmatic", [False, True])
+async def test_word_notes_keep_their_anchors_and_ignore_unreferenced_text(
+    tmp_path: Path, programmatic: bool
+) -> None:
+    path = tmp_path / "review.docx"
+    ctx = replace(make_context(tmp_path), programmatic=programmatic)
+    word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    base = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    package = "http://schemas.openxmlformats.org/package/2006/relationships"
+    body = "".join(
+        f'<w:p><w:r><w:t>Gate </w:t></w:r><w:commentRangeStart w:id="{key}"/>'
+        f'<w:r><w:t>{gate}</w:t></w:r><w:commentRangeEnd w:id="{key}"/>'
+        f'<w:r><w:commentReference w:id="{key}"/></w:r></w:p>'
+        for key, gate in (("2", "West"), ("1", "North"))
+    )
+    body += '<w:p><w:r><w:t>Entry</w:t><w:footnoteReference w:id="1"/></w:r></w:p>'
+    body += (
+        "<w:p><w:r><w:t>[Word comment omitted]</w:t><w:br/>"
+        "<w:t>[Footnote omitted]</w:t></w:r></w:p>"
+    )
+    data = BytesIO(docx_bytes(body))
+    with ZipFile(data, "a") as archive:
+        archive.writestr(
+            "word/_rels/document.xml.rels",
+            f'<Relationships xmlns="{package}">'
+            f'<Relationship Id="a" Type="{base}/comments" Target="review.xml"/>'
+            f'<Relationship Id="s" Type="{base}/styles" Target="styles.xml"/>'
+            f'<Relationship Id="b" Type="{base}/footnotes" Target="notes.xml"/></Relationships>',
+        )
+        archive.writestr(
+            "word/notes.xml",
+            f'<w:footnotes xmlns:w="{word}"><w:footnote w:id="1">'
+            "<w:p><w:r><w:t>Bring ID</w:t></w:r></w:p></w:footnote></w:footnotes>",
+        )
+    path.write_bytes(data.getvalue())
+    query = {"path": path.name, "pattern": "Call"}
+    partial = (await read(tmp_path, query, context=ctx))["data"]
+    assert partial["search_complete"] is False and partial["note"]
+    with ZipFile(data, "a") as archive:
+        archive.writestr(
+            "word/review.xml",
+            f'<w:comments xmlns:w="{word}">'
+            '<w:comment w:id="1" w:author="Mara"><w:p><w:pPr><w:pStyle w:val="Review"/></w:pPr>'
+            "<w:r><w:t>Call first</w:t></w:r></w:p>"
+            "<w:p><w:r><w:t>Ask for Bob</w:t></w:r></w:p></w:comment>"
+            '<w:comment w:id="2" w:author="Enno">'
+            "<w:p><w:r><w:t>Proceed</w:t></w:r></w:p></w:comment>"
+            '<w:comment w:id="3"><w:p><w:r><w:t>Unused</w:t></w:r></w:p></w:comment></w:comments>',
+        )
+    damaged = BytesIO(data.getvalue())
+    with ZipFile(damaged, "a") as archive:
+        archive.writestr("word/styles.xml", "<broken")
+    path.write_bytes(damaged.getvalue())
+    partial = (await read(tmp_path, query, context=ctx))["data"]
+    assert partial["search_complete"] is False and "Call first" in partial["content"]
+    with ZipFile(data, "a") as archive:
+        archive.writestr(
+            "word/styles.xml",
+            f'<w:styles xmlns:w="{word}"><w:style w:styleId="Review"/></w:styles>',
+        )
+    path.write_bytes(data.getvalue())
+    full = content(await read(tmp_path, {"path": path.name}, context=ctx))
+    assert "Unused" not in full and "Gate West" in full and "Gate North" in full
+    assert r"\[Word comment omitted]" in full and r"\[Footnote omitted]" in full
+    query["pattern"] = "Call|Ask|Proceed|Bring"
+    hits = content(await read(tmp_path, query, context=ctx))
+    for line in (
+        '[Word comment on "West" (paragraph 1), author: "Enno"] Proceed',
+        '[Word comment on "North" (paragraph 2), author: "Mara"] Call first',
+        '[Word comment on "North" (paragraph 2), author: "Mara"] Ask for Bob',
+        '[Footnote at paragraph 3 after "Entry"] Bring ID',
+    ):
+        assert line in hits and line in full
+
+
 def _section_docx(*, first: bool, even: bool, broken: bool = False) -> bytes:
     """The second section links to the previous section's first-page header."""
     word = "http://purl.oclc.org/ooxml/wordprocessingml/main"
@@ -391,10 +590,14 @@ def _section_docx(*, first: bool, even: bool, broken: bool = False) -> bytes:
         ):
             rels.append(f'<Relationship Type="{base}/{kind}" Id="{key}" Target="../{key}.xml"/>')
             tag = "hdr" if kind == "header" else "ftr"
+            run = f"<w:r><w:t>{text}</w:t></w:r>"
+            if key == "a" and broken:
+                run = f'<w:hyperlink xmlns:r="{base}" r:id="L">{run}</w:hyperlink>'
+                archive.writestr("_rels/a.xml.rels", "<broken")
             if key != "c" or not broken:
                 archive.writestr(
                     f"{key}.xml",
-                    f'<w:{tag} xmlns:w="{word}"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:{tag}>',
+                    f'<w:{tag} xmlns:w="{word}"><w:p>{run}</w:p></w:{tag}>',
                 )
         archive.writestr(
             "text/_rels/main.xml.rels",
@@ -421,8 +624,11 @@ async def test_word_headers_follow_section_settings_and_inheritance(
         assert ("[Section 2 first header] Draft" in hits["content"]) == enabled
 
     path.write_bytes(_section_docx(first=False, even=False, broken=True))
-    partial = (await read(tmp_path, {"path": path.name, "pattern": "Body"}, context=ctx))["data"]
+    partial = (await read(tmp_path, {"path": path.name, "pattern": "Body|Minutes"}, context=ctx))[
+        "data"
+    ]
     assert partial["search_complete"] is False and "Body" in partial["content"]
+    assert "Minutes" in partial["content"]
 
 
 @pytest.mark.parametrize("programmatic", [False, True])
