@@ -697,6 +697,7 @@ OPERATION = {
     "p99_ms": 46.1,
     "max_ms": 16_028.1,
     "approximate": False,
+    "sourced_ms": 9_000.0,
     "sources": [
         {"source": "core.sessions.load", "count": 9, "sum_ms": 9_000.0, "max_ms": 1.0},
     ],
@@ -757,7 +758,7 @@ def test_report_ranks_findings_in_units_and_points_to_the_worst_moment(
     assert "Operations by total time (5 of 7):" in lines
     operation = next(line for line in lines if line.startswith("- sqlite.sessions.read"))
     assert "4.0 h total" in operation and "mean 1.8 ms (before 1.0 ms)" in operation
-    assert "  mostly core.sessions.load 9.0 s" in lines
+    assert "  from (known for 9.0 s of it) core.sessions.load 9.0 s" in lines
     command = (
         "performance evidence stall-20260929T100000Z"
         if evidence

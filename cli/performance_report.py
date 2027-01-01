@@ -64,11 +64,11 @@ def performance_report(instance: ServerInstance, hours: int, compare: str | None
 
 def _report_lines(report: Mapping[str, Any], limit: int, instance: ServerInstance) -> list[str]:
     period, baseline = _mapping(report.get("period")), _mapping(report.get("baseline"))
-    hours = report.get("hours")
+    span = "1 hour" if report.get("hours") == 1 else f"{report.get('hours')} hours"
     if not period.get("measured_hours") and not period.get("stalls"):
-        return [f"No performance measurements stored for the last {hours} hours."]
+        return [f"No performance measurements stored for the last {span}."]
     lines = [
-        f"Performance report for the last {hours} hours: {_coverage(period)}.",
+        f"Performance report for the last {span}: {_coverage(period)}.",
     ]
     if baseline:
         name = report.get("compare")
@@ -212,6 +212,8 @@ def _coverage(period: Mapping[str, Any]) -> str:
 
 def _overview(period: Mapping[str, Any], baseline: Mapping[str, Any]) -> list[str]:
     def stalls(values: Mapping[str, Any]) -> str:
+        if not values.get("stalls"):
+            return "none"
         measured = values.get("measured_hours") or 0
         rate = (values.get("stalls") or 0) / measured if measured else 0
         return (
@@ -226,7 +228,9 @@ def _overview(period: Mapping[str, Any], baseline: Mapping[str, Any]) -> list[st
 def _build(row: Mapping[str, Any]) -> str:
     revision = str(row.get("revision") or "")[:9]
     name = " ".join(filter(None, (str(row.get("version") or ""), revision)))
-    return f"{inline_text(name or 'unknown')} ({_number(row.get('hours'))} hours)"
+    hours = row.get("hours") or 0
+    shown = _number(hours) if hours >= 0.1 else "under 0.1"
+    return f"{inline_text(name or 'unknown')} ({shown} hours)"
 
 
 def _change(row: Mapping[str, Any]) -> str:
@@ -272,7 +276,9 @@ def _operation(row: Mapping[str, Any]) -> str:
     )
     sources = [entry for entry in _sequence(row.get("sources")) if isinstance(entry, dict)]
     if sources:
-        text += "\n  mostly " + "; ".join(
+        named, total = row.get("sourced_ms") or 0, row.get("sum_ms") or 0
+        known = f" (known for {_duration(named)} of it)" if named < total * 0.9 else ""
+        text += f"\n  from{known} " + "; ".join(
             f"{inline_text(entry.get('source'))} {_duration(entry.get('sum_ms'))}"
             for entry in sources[:_SOURCES]
         )

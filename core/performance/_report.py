@@ -241,6 +241,8 @@ class Period:
             "mean_ms": _mean(data),
             "approximate": name in self._approximate,
             "sources": self.sources(name)[:_ROW_SOURCES],
+            # Less than the sum when older windows or clients named no source.
+            "sourced_ms": round(sum(total[1] for total in self._sources.get(name, {}).values()), 3),
             "before": None
             if before is None or not before.count
             else {"count": before.count, "mean_ms": _mean(before), **_p99(before)},
