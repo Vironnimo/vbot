@@ -27,7 +27,7 @@ import os
 import queue
 import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from importlib import import_module
 from typing import Any, Protocol
 
@@ -81,6 +81,7 @@ class InterpreterHost:
         self._modules = tuple(modules)
         self._name = name
         self._limit = workers
+        self._reserved = 0
         self._created_inline = inline
         # Runs its objects inline: created so, or no subinterpreter could start.
         self._inline = inline
@@ -118,6 +119,21 @@ class InterpreterHost:
         key = next(self._keys)
         worker.submit_nowait(_hosted_objects.create, key, factory, arguments, options)
         return _WorkerObject(worker, key, self._name)
+
+    @contextlib.contextmanager
+    def reserve(self) -> Iterator[None]:
+        """Limit worker growth to the number of overlapping reservations.
+
+        Use around preparation and the entire lifetime of each hosted object.
+        Workers stay ready after release.
+        """
+        with self._lock:
+            self._reserved += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._reserved -= 1
 
     def prepare(self) -> None:
         """Start one more worker unless the limit is reached.
@@ -196,7 +212,8 @@ class InterpreterHost:
         while True:
             if self._inline or self._closed:
                 return False
-            if len(self._workers) + self._starting < self._limit:
+            limit = min(self._limit, self._reserved or self._limit)
+            if len(self._workers) + self._starting < limit:
                 return True
             if self._workers or not self._starting:
                 return False

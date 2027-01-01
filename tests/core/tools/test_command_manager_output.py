@@ -38,6 +38,32 @@ from tests.core.tools.command_manager_helpers import (
 
 
 @pytest.mark.asyncio
+async def test_only_overlapping_cleaners_start_more_output_workers() -> None:
+    host = command_output_module.command_output_host(workers=2)
+
+    def wait_for_starts() -> bool:
+        # close() joins ready workers only. Let it reclaim every interpreter.
+        with host._changed:
+            return host._changed.wait_for(lambda: not host._starting, timeout=5)
+
+    try:
+        first = await command_output_module.CommandOutput.open(host, None, asyncio.to_thread)
+        await first.end()
+        second = await command_output_module.CommandOutput.open(host, None, asyncio.to_thread)
+        await first.aclose()
+        # Count starts, including any still running in the background.
+        assert host._started == 1
+        third = await command_output_module.CommandOutput.open(host, None, asyncio.to_thread)
+        assert host._started == 2
+        second.close()
+        third.close()
+    finally:
+        ready = await asyncio.to_thread(wait_for_starts)
+        await asyncio.to_thread(host.close)
+        assert ready
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("chunks", "lines"),
     [

@@ -181,7 +181,9 @@ class CommandOutput:
     decoded but not cleaned.
     """
 
-    def __init__(self, cleaner: HostedObject, log: CommandLog | None) -> None:
+    def __init__(
+        self, cleaner: HostedObject, log: CommandLog | None, resources: contextlib.ExitStack
+    ) -> None:
         self._cleaner = cleaner
         self._log = log
         self._lines = OutputLines(head_chars=COMMAND_HEAD_CHARS, tail_chars=COMMAND_TAIL_CHARS)
@@ -194,15 +196,24 @@ class CommandOutput:
         self._raw_hash = hashlib.sha256() if log is not None else None
         self._eof = False
         self._ended = False
-        self._closed = False
+        self._resources: contextlib.ExitStack | None = resources
 
     @classmethod
-    def open(cls, host: InterpreterHost, log: CommandLog | None) -> CommandOutput:
+    async def open(
+        cls,
+        host: InterpreterHost,
+        log: CommandLog | None,
+        run_blocking: Callable[..., Awaitable[Any]],
+    ) -> CommandOutput:
         """Clean on *host* and take ownership of *log* if opening succeeds."""
-        cleaner = host.open(
-            OutputCleaner, head_chars=COMMAND_HEAD_CHARS, tail_chars=COMMAND_TAIL_CHARS
-        )
-        return cls(cleaner, log)
+        with contextlib.ExitStack() as resources:
+            resources.enter_context(host.reserve())
+            await run_blocking(host.prepare)
+            cleaner = host.open(
+                OutputCleaner, head_chars=COMMAND_HEAD_CHARS, tail_chars=COMMAND_TAIL_CHARS
+            )
+            resources.callback(cleaner.close)
+            return cls(cleaner, log, resources.pop_all())
 
     # Feeding
 
@@ -222,6 +233,7 @@ class CommandOutput:
         try:
             update = await self._cleaner.call("feed", data)
         except Exception:
+            self._close_cleaner()
             self._uncleaned = _Uncleaned(self._lines, self._decoder_state)
             self._uncleaned.feed(data)
             raise
@@ -248,6 +260,9 @@ class CommandOutput:
                 self._uncleaned = _Uncleaned(self._lines, self._decoder_state)
                 self._uncleaned.end()
                 raise
+            finally:
+                # Child processes can outlive the output pipe.
+                self._close_cleaner()
             self._lines.apply(update)
             self._decoder_state = update.decoder_state
             self._eof = True
@@ -307,10 +322,9 @@ class CommandOutput:
             self._log.close()
 
     def _close_cleaner(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        self._cleaner.close()
+        resources, self._resources = self._resources, None
+        if resources is not None:
+            resources.close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,8 +387,7 @@ async def _clean_range(
     run_blocking: Callable[..., Awaitable[Any]],
 ) -> CommandTranscript:
     """The transcript of *length* bytes of *path* from *start* on."""
-    await run_blocking(host.prepare)
-    output = CommandOutput.open(host, None)
+    output = await CommandOutput.open(host, None, run_blocking)
     async with contextlib.AsyncExitStack() as resources:
         resources.callback(output.close)
 
