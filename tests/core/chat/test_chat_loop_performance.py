@@ -114,6 +114,8 @@ async def test_run_phases_are_measured_on_the_session_track(
         assert {name: row["count"] for name, row in sources[metric].items()} == {
             "openai/gpt-5.2": 2
         }
+    # Output that arrives unannounced says nothing about the Model's start.
+    assert "provider.hidden_work" not in metrics
     # A Tool name the Model invented never becomes a metric.
     assert not any(name.startswith("tool.invented") for name in metrics)
 
@@ -137,7 +139,7 @@ class DispatchingAdapter(StubAdapter):
         time.sleep(0.03)  # The phases above are over when the first output arrives.
         async for delta in super().stream(messages, model_id=model_id, **kwargs):
             if delta["type"] == "content_delta":
-                time.sleep(0.03)  # Until now the Model only announced its output.
+                time.sleep(0.03)  # Until now the Model worked without readable output.
             elif delta["type"] == "finish":
                 provider_times_reported({"total_ms": 70.0, "generating_ms": 40.0})
             yield delta
@@ -185,14 +187,20 @@ async def test_a_slow_first_output_is_kept_with_its_phases_and_debug_traces(
     )
     assert (slow["answered"], slow["attempts"], slow["trace_ids"]) == (True, 2, ["trace-one"])
     assert (slow["transport"], slow["input_tokens"]) == ("http", 50)
-    phases = [slow[name] for name in ("prepare_ms", "retry_ms", "send_ms", "reply_ms", "output_ms")]
+    phases = [
+        slow[name]
+        for name in ("prepare_ms", "retry_ms", "send_ms", "reply_ms", "start_ms", "output_ms")
+    ]
     assert sum(phases) == pytest.approx(slow["waited_ms"], abs=1)
     # The failed attempt belongs to the retries; the last one is split by its transport.
     assert phases[1] >= 30 and phases[2] >= 10
     assert phases[3] == pytest.approx(10, abs=0.2)
+    assert phases[4] >= 5 and phases[5] >= 30
     assert (slow["provider_total_ms"], slow["provider_generating_ms"]) == (70.0, 40.0)
-    # The measured wait lasts until readable output, not until the first sign of the Model.
+    # The measured wait lasts until readable output and knows the hidden work in it.
     first_output = window["metrics"]["provider.first_output"]
     assert first_output["count"] == 1 and first_output["min_ms"] >= 60
+    hidden = window["sources"]["provider.hidden_work"]["openai/gpt-5.2"]
+    assert hidden["count"] == 1 and hidden["sum_ms"] == pytest.approx(phases[5], abs=0.2)
     assert [context.run_id for context in adapter.kept] == [slow["run_id"]]
     assert "private" not in json.dumps(slow)

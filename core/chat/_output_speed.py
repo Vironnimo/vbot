@@ -129,6 +129,7 @@ class OutputTimer:
         self._packet_at: float | None = None
         self._sent: float | None = None
         self._first_sent: float | None = None
+        self._started: float | None = None
         self._first: float | None = None
         self._last: float | None = None
         self._first_tool: float | None = None
@@ -143,6 +144,7 @@ class OutputTimer:
         self._sent = self._clock()
         if self._first_sent is None:
             self._first_sent = self._sent
+        self._started = None
         self._first = self._last = self._first_tool = self._finished = None
         self._content_ends = array("Q")
         self._content_times = array("d")
@@ -160,6 +162,22 @@ class OutputTimer:
     def first_output_at(self) -> float | None:
         """When the first output arrived; without streaming, when the response did."""
         return self._finished if self._first is None else self._first
+
+    @property
+    def model_started_at(self) -> float | None:
+        """When the Model showed that it works; ``None`` unless that came before its output."""
+        if self._started is None or (self._first is not None and self._started >= self._first):
+            return None
+        return self._started
+
+    def model_active(self) -> None:
+        """Mark a sign of the Model's work, such as Reasoning that begins or stays hidden."""
+        if self._started is None and self._sent is not None:
+            self._started = self._packet_at if self._packet_at is not None else self._clock()
+
+    def model_restarts(self) -> None:
+        """Forget that sign: a native Provider repeats the request by itself."""
+        self._started = None
 
     def packet_received(self) -> None:
         self._packet_at = self._clock()

@@ -121,6 +121,7 @@ class RequestTimeline:
         self._keep_first_sent()
         first_output = timer.first_output_at
         ended = perf_counter() if first_output is None else first_output
+        started = timer.model_started_at
         waited_ms = (ended - self._started) * 1000.0
         if first_output is not None and timer.sent_at is not None:
             # The same wait as ``first_token_ms`` in the answer's Usage.
@@ -133,6 +134,16 @@ class RequestTimeline:
                 args=self._args,
                 source=self._model,
             )
+            if started is not None:
+                record_span(
+                    "provider.hidden_work",
+                    started,
+                    ended=first_output,
+                    track=self._track,
+                    name="hidden work",
+                    args=self._args,
+                    source=self._model,
+                )
 
         def describe() -> dict[str, Any]:
             return {
@@ -143,7 +154,7 @@ class RequestTimeline:
                 **self._args,
                 "cancelled": self._run.cancel_requested,
                 "attempts": max(self._attempts, self._dispatches),
-                **self._phases(timer.sent_at, ended),
+                **self._phases(timer.sent_at, started, ended),
                 **self._payload,
                 **{f"provider_{name}": ms for name, ms in self._provider_times.items()},
                 **tokens,
@@ -158,7 +169,9 @@ class RequestTimeline:
         if self._first_sent is None and self._timer is not None:
             self._first_sent = self._timer.first_sent_at
 
-    def _phases(self, sent: float | None, ended: float) -> dict[str, float | None]:
+    def _phases(
+        self, sent: float | None, started: float | None, ended: float
+    ) -> dict[str, float | None]:
         """Split the wait at its known moments; an unobserved phase is ``None``.
 
         The time after an unobserved moment belongs to the next known phase,
@@ -171,6 +184,7 @@ class RequestTimeline:
             ("retry_ms", sent),
             ("send_ms", self._uploaded),
             ("reply_ms", self._replied),
+            ("start_ms", started),
             ("output_ms", ended),
         ):
             if moment is None:

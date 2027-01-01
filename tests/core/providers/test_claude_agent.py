@@ -679,7 +679,9 @@ def test_signed_reasoning_streams_as_replayable_reasoning_meta() -> None:
     signed = {"type": "thinking", "thinking": "Plan", "signature": "c2ln"}
     redacted = {"type": "redacted_thinking", "data": "b3A="}
     assert metas(streamed) == [[signed], [signed, redacted]]
-    assert not any(part["type"] in {"content_delta", "model_progress"} for part in streamed)
+    assert not any(part["type"] == "content_delta" for part in streamed)
+    # Only blocks that begin without readable text announce the Model's work.
+    assert sum(part["type"] == "model_progress" for part in streamed) == 2
     assert [part["text"] for part in streamed if part["type"] == "reasoning_delta"] == [
         "Pl",
         "an",

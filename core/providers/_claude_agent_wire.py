@@ -561,6 +561,8 @@ class StreamState:
                 if block.get("type") in {"thinking", "redacted_thinking"}:
                     # The SDK drops redacted blocks from AssistantMessages; keep them here.
                     self._open_reasoning[event.get("index")] = copy.deepcopy(dict(block))
+                    if not block.get("thinking"):
+                        parts.append({"type": "model_progress"})
         if message_kind == "assistant":
             if message.get("error"):
                 self.error_code = message["error"]

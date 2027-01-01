@@ -209,7 +209,7 @@ class AnthropicMessagesStreamDecoder:
         self.content_blocks_by_index[index] = block_state
         if block_type == TEXT_BLOCK_TYPE:
             return self._normalize_text_delta(content_block, block_state)
-        return []
+        return [{"type": "model_progress"}] if reasoning_block else []
 
     def _normalize_content_block_delta(self, event: dict[str, Any]) -> list[dict[str, Any]]:
         index = self._stream_index(event)

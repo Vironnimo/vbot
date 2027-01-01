@@ -29,6 +29,7 @@ _SLOW_PHASES = {
     "retry_ms": "earlier attempts",
     "send_ms": "sending",
     "reply_ms": "until the Provider's first reply",
+    "start_ms": "from then until the Model started",
     "output_ms": "from then to the first output",
 }
 _KEY_GAUGES = (

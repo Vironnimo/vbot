@@ -1564,32 +1564,61 @@ async def test_gateway_413_measures_the_uploaded_body_and_only_preflights_recove
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("repaired", [False, True])
-async def test_heartbeats_keep_wire_recovery_open_and_cannot_confirm_a_repaired_shape(repaired):
-    path = paths.CHAT.streaming(paths.chat_sse)
+@pytest.mark.parametrize(
+    ("sign", "repaired"),
+    [("heartbeat", False), ("heartbeat", True), ("model_progress", True)],
+)
+async def test_early_signs_keep_wire_recovery_open_and_cannot_confirm_a_repaired_shape(
+    sign, repaired
+):
+    thinking = {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {"type": "thinking", "thinking": ""},
+    }
+    if sign == "heartbeat":
+        path, field, options = paths.CHAT.streaming(paths.chat_sse), "stream_options", {}
+        wire, preamble = compatible, ": ping\n\n"
+        success = path.success
+    else:
+        path, field, options = paths.MESSAGES, "temperature", {"temperature": 0.5}
+        wire, preamble = anthropic, anthropic.sse(thinking, stop=False)
+
+        def success():
+            thought = {"type": "thinking_delta", "thinking": "Plan"}
+            return anthropic.sse_response(
+                anthropic.sse(
+                    thinking,
+                    {"type": "content_block_delta", "index": 0, "delta": thought},
+                    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+                )
+            )
+
     adapter = path.adapter()
-    rejection = _error("Unsupported parameter: 'stream_options'")
+    rejection = _error(f"Unsupported parameter: '{field}'")
 
     def preamble_error(body):
-        return httpx.Response(200, text=": ping\n\n" + compatible.sse(body))
+        return httpx.Response(200, text=preamble + wire.sse({"type": "error", **body}))
 
     with respx.mock:
         route = respx.post(path.url).mock(
             side_effect=[
                 preamble_error(rejection),
-                path.success() if repaired else preamble_error(_error("some other error")),
-                path.success(),
+                success() if repaired else preamble_error(_error("some other error")),
+                success(),
             ]
         )
-        stream = adapter.stream(paths.HELLO, model_id=path.model_id)
-        assert (await anext(stream))["type"] == "heartbeat"
+        stream = adapter.stream(paths.HELLO, model_id=path.model_id, **options)
+        assert (await anext(stream))["type"] == sign
         if repaired:
             assert any(delta["type"] == "finish" for delta in [event async for event in stream])
         else:
             with pytest.raises(ProviderError, match="some other error"):
                 _ = [event async for event in stream]
-        await paths.request(adapter, path, {})
-        assert [("stream_options" in json.loads(call.request.content)) for call in route.calls] == [
+        _ = [
+            event async for event in adapter.stream(paths.HELLO, model_id=path.model_id, **options)
+        ]
+        assert [(field in json.loads(call.request.content)) for call in route.calls] == [
             True,
             False,
             not repaired,

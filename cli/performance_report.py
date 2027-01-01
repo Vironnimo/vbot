@@ -116,7 +116,7 @@ def _report_lines(report: Mapping[str, Any], limit: int, instance: ServerInstanc
     section("Further operations by longest call", report.get("slowest"), _operation)
     section("Waits for a free worker or writer, by total time", report.get("queues"), _queue)
     section("What the WebUI measured", report.get("waits"), _operation)
-    section("Time to the first readable output, by total time", report.get("models"), _source)
+    section("Time to the first readable output, by total time", report.get("models"), _model)
     section("CPU time by thread", report.get("cpu"), _cpu)
     peak = _mapping(memory.get("peak"))
     if peak:
@@ -321,10 +321,16 @@ def _queue(row: Mapping[str, Any]) -> str:
     return f"{text}, up to {_whole(longest)} waiting" if longest else text
 
 
-def _source(row: Mapping[str, Any]) -> str:
+def _model(row: Mapping[str, Any]) -> str:
+    hidden = row.get("hidden_mean_ms")
     return (
         f"- {inline_text(row.get('source'))}: {_whole(row.get('count'))} answers, "
-        f"mean {_duration(row.get('mean_ms'))}, longest {_duration(row.get('max_ms'))}"
+        f"longest {_duration(row.get('max_ms'))}, mean {_duration(row.get('mean_ms'))}, "
+        + (
+            "start of the Model unknown"
+            if hidden is None
+            else f"{_duration(hidden)} of it after the Model started"
+        )
     )
 
 

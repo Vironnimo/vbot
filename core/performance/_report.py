@@ -45,8 +45,10 @@ _WAITS = (
 # Stored frames name their file relative to the source tree that ran.
 _SOURCE_FOLDERS = ("core/", "server/", "cli/", "resources/")
 _FIRST_OUTPUT = "provider.first_output"
+# The part of that wait in which the Model already worked, where its Provider shows it.
+_HIDDEN_WORK = "provider.hidden_work"
 _THREAD_CPU = "process.cpu"
-SLOW_REQUEST_PHASES = ("prepare_ms", "retry_ms", "send_ms", "reply_ms", "output_ms")
+SLOW_REQUEST_PHASES = ("prepare_ms", "retry_ms", "send_ms", "reply_ms", "start_ms", "output_ms")
 _MEMORY_GROUPS = ("server", "embedding", "mcp", "shell", "other")
 
 CAUSE_STARTUP = "startup"
@@ -167,7 +169,9 @@ class Period:
         )
         for request in requests:
             for name in SLOW_REQUEST_PHASES:
-                self._slow_phases[name] = self._slow_phases.get(name, 0.0) + (request[name] or 0.0)
+                self._slow_phases[name] = self._slow_phases.get(name, 0.0) + (
+                    request.get(name) or 0.0
+                )
         self._slowest_requests.extend(requests)
         self._slowest_requests.sort(key=lambda request: -request["waited_ms"])
         del self._slowest_requests[MAX_REPORT_ROWS:]
@@ -292,6 +296,19 @@ class Period:
             rows, key=lambda row: (row["source"] == OTHER_SOURCE, -row["sum_ms"], row["source"])
         )
 
+    def models(self) -> list[dict[str, Any]]:
+        """Each Model's wait for its first output and, when known, its hidden work in it."""
+        hidden = {row["source"]: row["sum_ms"] for row in self.sources(_HIDDEN_WORK)}
+        return [
+            {
+                **row,
+                "hidden_mean_ms": round(hidden[row["source"]] / row["count"], 3)
+                if row["source"] in hidden
+                else None,
+            }
+            for row in self.sources(_FIRST_OUTPUT)
+        ]
+
     def stalls(self) -> list[dict[str, Any]]:
         ordered = sorted(self._stalls.items(), key=lambda item: -item[1].total_ms)
         return [
@@ -393,7 +410,7 @@ def build_report(period: Period, baseline: Period | None) -> dict[str, Any]:
         "queues": period.queues(baseline),
         "waits": waits,
         "first_output": first_output,
-        "models": period.sources(_FIRST_OUTPUT)[:MAX_REPORT_ROWS],
+        "models": period.models()[:MAX_REPORT_ROWS],
         "cpu": period.sources(_THREAD_CPU)[:MAX_REPORT_ROWS],
     }
 
