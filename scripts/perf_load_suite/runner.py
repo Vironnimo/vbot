@@ -36,6 +36,7 @@ from typing import Any
 
 import psutil  # type: ignore[import-untyped]
 
+from core.performance import MAX_ALLOCATION_SECONDS
 from scripts.perf_load_suite.config import LoadConfig
 from scripts.perf_load_suite.directive import PerfDirective
 from scripts.perf_load_suite.driver import (
@@ -47,6 +48,12 @@ from scripts.perf_load_suite.driver import (
     seed_workload,
 )
 from scripts.perf_load_suite.fixture import write_fixture_project
+from scripts.perf_load_suite.memory import (
+    MemoryUnsupportedError,
+    change_mb,
+    idle_memory,
+    recorded_memory,
+)
 from scripts.perf_load_suite.metrics import analyze_level, analyze_swarm_level
 from scripts.perf_load_suite.profiling import PySpyRecorder
 from scripts.perf_load_suite.recording import (
@@ -212,6 +219,7 @@ def run_level(
         data_dir=data_dir,
         log_dir=level_dir,
         provider_api_base_url=fake.api_base_url,
+        memory_allocations=config.memory_allocations,
         compaction_trigger_tokens=(
             UI_HISTORY_COMPACTION_TOKENS if config.ui_history_turns is not None else None
         ),
@@ -358,6 +366,93 @@ def run_sessions_level(context: LevelContext, level: dict[str, Any]) -> None:
             f"{runs_summary['tool_calls']}/{expected_calls} Tool results, "
             f"{runs_summary['tool_errors']} Tool errors"
         )
+    if config.memory_allocations:
+        profile_memory_cycles(context, level, workload, directive_for)
+    elif config.memory_cycles:
+        repeat_memory_cycles(context, level, workload, directive_for)
+
+
+def profile_memory_cycles(
+    context: LevelContext,
+    level: dict[str, Any],
+    workload: Workload,
+    directive_for: Callable[[SessionTarget, int], PerfDirective],
+) -> None:
+    """Trace only the extra work on the already warmed, single-interpreter server."""
+    if not (level.get("memory") or {}).get("after"):
+        raise LevelError("--memory-allocations needs a complete idle reading after load")
+    rpc = context.server.rpc
+    limit = MAX_ALLOCATION_SECONDS
+    rpc.call("performance.allocations_start", {"max_seconds": limit})
+    deadline = time.monotonic() + limit
+    # If a cycle fails, the disposable server's shutdown discards the trace.
+    baseline = idle_memory(rpc, level["notes"], label="after starting tracemalloc")
+    if time.monotonic() >= deadline:
+        raise _allocation_timeout()
+    if baseline is None:
+        raise LevelError("no complete idle measurement after starting tracemalloc")
+    level["memory"]["traced_baseline"] = baseline
+    repeat_memory_cycles(context, level, workload, directive_for, deadline=deadline)
+    result = rpc.call("performance.allocations_stop")
+    exact = result.get("exact")
+    if not exact:
+        raise LevelError("the disposable server did not return an exact allocation profile")
+    if result["stopped_reason"] != "requested" or exact["expired"]:
+        raise _allocation_timeout()
+    level["memory"]["allocations"] = exact
+
+
+def _allocation_timeout() -> LevelError:
+    return LevelError(
+        f"allocation tracing exceeded {MAX_ALLOCATION_SECONDS} seconds. Reduce --memory-cycles "
+        "or --turns, or set --rate 0 --think-ms 0"
+    )
+
+
+def repeat_memory_cycles(
+    context: LevelContext,
+    level: dict[str, Any],
+    workload: Workload,
+    directive_for: Callable[[SessionTarget, int], PerfDirective],
+    *,
+    deadline: float | None = None,
+) -> None:
+    """Repeat the same scripted work after the timed pass, without its Recording."""
+    config, agents, server = context.config, context.agents, context.server
+    memory = level.get("memory") or {}
+    baseline = memory.get("traced_baseline") or memory.get("after")
+    if baseline is None:
+        raise LevelError("--memory-cycles needs a complete idle measurement after load")
+    previous = baseline
+    runs = agents * config.turns
+    for cycle in range(1, config.memory_cycles + 1):
+        label = f"memory cycle {cycle}/{config.memory_cycles}"
+        context.log(f"[{agents} agent(s)] {label}: {runs} Runs")
+        context.fake.reset()
+        drive_setup_turns(
+            config,
+            server,
+            workload.sessions,
+            directive_for,
+            turns=config.turns,
+            label=label,
+            allocation_deadline=deadline,
+        )
+        after = idle_memory(server.rpc, level["notes"], label=f"after {label}")
+        if deadline is not None and time.monotonic() >= deadline:
+            raise _allocation_timeout()
+        if after is None:
+            raise LevelError(f"no complete idle measurement after {label}")
+        memory["cycles"].append(
+            {
+                "cycle": cycle,
+                "runs": runs,
+                "after": after,
+                "change_mb": change_mb(previous, after),
+            }
+        )
+        previous = after
+    memory["warm_growth_mb"] = change_mb(baseline, previous)
 
 
 def run_swarm_level(context: LevelContext, level: dict[str, Any]) -> None:
@@ -586,6 +681,7 @@ def drive_setup_turns(
     *,
     turns: int,
     label: str,
+    allocation_deadline: float | None = None,
 ) -> None:
     """Run unmeasured turns; fail the level unless each completed with its Tool results."""
     runs = asyncio.run(
@@ -595,8 +691,13 @@ def drive_setup_turns(
             directive_for,
             turns=turns,
             timeout_seconds=config.run_timeout_seconds,
+            deadline=allocation_deadline,
         )
     )
+    # A turn already in flight can finish after the cutoff. Its partial
+    # workload is neither a valid profile nor a failed Tool call.
+    if allocation_deadline is not None and time.monotonic() >= allocation_deadline:
+        raise _allocation_timeout()
     failed = [
         run
         for run in runs
@@ -672,6 +773,15 @@ def measure_load[T](
     if duration is not None and heap_start is None:
         measured["notes"].append("the server has no performance.heap; heap census skipped")
 
+    try:
+        before = idle_memory(server.rpc, measured["notes"], label="before load")
+    except MemoryUnsupportedError as exc:
+        before = None
+        sample_memory = False
+        measured["notes"].append(f"{exc}; private RAM skipped")
+    else:
+        # A missing baseline need not cost us the peak or later idle readings.
+        sample_memory = True
     active_probe: UiProbe | None = None
     if probe is not None:
         try:
@@ -704,6 +814,9 @@ def measure_load[T](
                 ),
             )
         )
+        if sample_memory:
+            # Sample even when the entire load fits between two periodic readings.
+            stops.append(("memory", lambda: server.rpc.call("performance.memory", {})))
         pids = {"server": server.pid, "harness": os.getpid()}
         if fake.pid is not None:
             pids["provider"] = fake.pid
@@ -760,6 +873,11 @@ def measure_load[T](
     if phase_error is not None:
         raise phase_error
 
+    if sample_memory:
+        measured["memory"] = recorded_memory(server.rpc, before, stop_result, measured["notes"])
+        if "memory" in failures:
+            measured["memory"]["end_sample_failed"] = True
+            measured["notes"].append(f"end-of-load RAM sampling failed: {failures['memory']}")
     digest = digest_recording(stop_result)
     if digest.get("stopped_reason") == "max_seconds":
         measured["notes"].append(

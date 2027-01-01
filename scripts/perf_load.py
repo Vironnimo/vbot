@@ -24,6 +24,8 @@ Examples::
     python scripts/perf_load.py --agents 1,10,20,30 --profile
     python scripts/perf_load.py --scenario swarm --agents 3 --turns 2 --ui
     python scripts/perf_load.py --agents 10 --duration 30 --ui
+    python scripts/perf_load.py --agents 5 --turns 4 --memory-cycles 5
+    python scripts/perf_load.py --agents 3 --turns 1 --memory-cycles 2 --memory-allocations
     python scripts/perf_load.py --agents 3 --duration 2 --ui-profile
     python scripts/perf_load.py --agents 1 --turns 15 --ui-history-turns 300
     python scripts/perf_load.py --compare perf-results/load-<old>/result.json
@@ -195,6 +197,20 @@ def build_run_parser() -> argparse.ArgumentParser:
     scripted.add_argument("--calls", type=int, default=1, help="parallel Tool calls per round")
     measure = parser.add_argument_group("measurement")
     measure.add_argument(
+        "--memory-cycles",
+        type=_non_negative_int,
+        default=0,
+        metavar="N",
+        help="repeat the scripted turns N more times on the warmed server, without "
+        "a Recording, to measure growth in idle private RAM (fixed-turn Sessions only)",
+    )
+    measure.add_argument(
+        "--memory-allocations",
+        action="store_true",
+        help="trace retained Python allocations by file and line during --memory-cycles "
+        "(300 s total, inline Shell and Terminal output, unsuitable for timing comparisons)",
+    )
+    measure.add_argument(
         "--run-timeout",
         type=float,
         default=300.0,
@@ -298,6 +314,8 @@ def config_from_args(args: argparse.Namespace) -> LoadConfig:
         history_tokens=args.history_tokens,
         run_timeout_seconds=args.run_timeout,
         recording_max_seconds=args.recording_max_seconds,
+        memory_cycles=args.memory_cycles,
+        memory_allocations=args.memory_allocations,
         snapshot_interval_seconds=args.snapshot_interval,
         profile=args.profile or args.profile_gil,
         profile_gil=args.profile_gil,

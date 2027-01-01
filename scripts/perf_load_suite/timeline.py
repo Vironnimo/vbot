@@ -34,6 +34,8 @@ _GAUGES: dict[str, str] = {
 }
 TREND_KEYS: tuple[str, ...] = (
     "rss_mb",
+    "tree_uss_mb",
+    "server_uss_mb",
     "asyncio_tasks",
     "python_threads",
     "gc_gen2_count",
@@ -55,6 +57,9 @@ def snapshot_row(snapshot: Mapping[str, Any], elapsed_seconds: float) -> dict[st
     counters = snapshot.get("counters")
     row: dict[str, Any] = {"t_s": round(elapsed_seconds, 1)}
     row.update({key: gauges.get(name) for key, name in _GAUGES.items()})
+    if gauges.get("memory.complete") == 1:
+        row["tree_uss_mb"] = gauges.get("memory.total.uss_mb")
+        row["server_uss_mb"] = gauges.get("memory.server.uss_mb")
     row.update(
         {
             "gc_gen2_count": gen2.get("count"),

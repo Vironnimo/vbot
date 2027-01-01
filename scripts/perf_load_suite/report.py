@@ -11,9 +11,16 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from scripts.perf_load_suite.memory import GROUPS
+
 RESULT_KIND = "vbot-perf-load"
 RESULT_SCHEMA = 1
 DEFAULT_SCENARIO = "sessions"
+_PROFILE_NOTICE = (
+    "Python allocation profile. Shell and Terminal output are processed inline. "
+    "The repeated cycles include tracemalloc overhead. Measure timings and RAM "
+    "separately without --memory-allocations."
+)
 TOP_REPORTED_RPC_METHODS = 12
 TOP_REPORTED_COUNTERS = 25
 SCROLL_PAGE_GROUPS = 5
@@ -87,6 +94,22 @@ TABLE_ROWS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Server CPU avg / max %", ("server_process.cpu_avg", "server_process.cpu_max")),
     ("Server tree CPU avg / max %", ("server_process.tree_cpu_avg", "server_process.tree_cpu_max")),
     ("Server RSS max MB", ("server_process.rss_max_mb",)),
+    (
+        "Tree USS before / peak / idle MiB",
+        ("memory.before.uss_mb.total", "memory.peak_mb.total", "memory.after.uss_mb.total"),
+    ),
+    (
+        "Server USS before / peak / idle MiB",
+        ("memory.before.uss_mb.server", "memory.peak_mb.server", "memory.after.uss_mb.server"),
+    ),
+    (
+        "USS idle change tree / server MiB",
+        ("memory.change_mb.total", "memory.change_mb.server"),
+    ),
+    (
+        "USS warm growth tree / server MiB",
+        ("memory.warm_growth_mb.total", "memory.warm_growth_mb.server"),
+    ),
     (
         "Event loop lag p50 / p99 / max ms",
         (
@@ -201,6 +224,11 @@ COMPARE_KEYS: tuple[str, ...] = (
     "server_process.cpu_avg",
     "server_process.cpu_max",
     "server_process.rss_max_mb",
+    *(
+        f"memory.{metric}.{group}"
+        for group in GROUPS
+        for metric in ("before.uss_mb", "peak_mb", "after.uss_mb", "change_mb", "warm_growth_mb")
+    ),
     "server.event_loop_lag_ms.p50",
     "server.event_loop_lag_ms.p99",
     "server.event_loop_lag_ms.max",
@@ -310,7 +338,7 @@ def render_console(result: Mapping[str, Any]) -> str:
     widths = [
         max(len(row[index]) for row in rows if index < len(row)) for index in range(len(header))
     ]
-    lines = []
+    lines = [_PROFILE_NOTICE, ""] if get_path(result, "config.memory_allocations") else []
     for position, row in enumerate(rows):
         lines.append(
             "  ".join(
@@ -372,6 +400,8 @@ def render_markdown(result: Mapping[str, Any]) -> str:
         "Provider time (think + tokens / rate).",
         "",
     ]
+    if config.get("memory_allocations"):
+        lines.extend([f"**{_PROFILE_NOTICE}**", ""])
     if scenario == "swarm":
         lines.extend(
             [
@@ -424,6 +454,7 @@ def _level_details(level: Mapping[str, Any]) -> list[str]:
     if level.get("status") != "ok":
         lines.extend([f"**Failed:** {level.get('error')}", ""])
     lines.extend(f"- Note: {note}" for note in level.get("notes") or [])
+    lines.extend(_memory_details(level))
     by_tool = get_path(level, "client.step_overhead_by_tool_ms") or {}
     if by_tool:
         lines.extend(["", "Step overhead by Tool round (ms):", ""])
@@ -537,6 +568,95 @@ def _level_details(level: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _memory_details(level: Mapping[str, Any]) -> list[str]:
+    memory = level.get("memory")
+    if not memory:
+        return []
+    lines = [
+        "",
+        "Private resident RAM (USS, MiB) of the server and its descendants. "
+        f"Sampled peaks include Recording overhead ({memory['samples']} readings, "
+        f"{memory['incomplete']} incomplete). Each peak can occur at a different time. "
+        "Idle readings require zero active and queued Runs.",
+        "",
+    ]
+    columns = ("before.uss_mb", "peak_mb", "after.uss_mb", "change_mb", "after.processes")
+    rows = [
+        [group, *(format_value(get_path(memory, f"{column}.{group}")) for column in columns)]
+        for group in GROUPS
+    ]
+    lines.extend(
+        _markdown_table(["Group", "Before", "Peak", "Idle", "Idle change", "Idle processes"], rows)
+    )
+    cycles = memory["cycles"]
+    if cycles:
+        traced = memory.get("traced_baseline")
+        baseline = (
+            f"with tracemalloc active ({traced['uss_mb']['total']} MiB)"
+            if traced
+            else "at the end of the recorded pass"
+        )
+        lines.extend(
+            [
+                "",
+                "Additional cycles on the same warmed Sessions, without Recording. "
+                "History grows with each cycle. Changes are relative to the previous idle "
+                f"reading, starting {baseline}.",
+                "",
+            ]
+        )
+        rows = [
+            [
+                str(cycle["cycle"]),
+                str(cycle["runs"]),
+                format_value(cycle["after"]["uss_mb"]["total"]),
+                *(format_value(cycle["change_mb"][group]) for group in GROUPS),
+            ]
+            for cycle in cycles
+        ]
+        lines.extend(
+            _markdown_table(
+                ["Cycle", "Runs", "Idle MiB", *(f"Change {group}" for group in GROUPS)], rows
+            )
+        )
+    if profile := memory.get("allocations"):
+        lines.extend(
+            [
+                "",
+                "Python allocations made during the extra cycles and still allocated at stop "
+                f"({profile['bytes']:,} bytes in {profile['blocks']:,} blocks). "
+                f"After a full collection, {profile['after_gc_bytes']:,} bytes in "
+                f"{profile['after_gc_blocks']:,} blocks. "
+                f"Peak traced bytes {profile['peak_bytes']:,}. "
+                f"Tracer bookkeeping at stop {profile['tracer_bytes']:,} bytes. "
+                "Top locations omit unknown paths. Totals include them.",
+                "",
+            ]
+        )
+        lines.extend(
+            _markdown_table(
+                [
+                    "Allocation site",
+                    "Live bytes",
+                    "Live blocks",
+                    "Bytes after GC",
+                    "Blocks after GC",
+                ],
+                [
+                    [
+                        f"`{row['file']}:{row['line']}`",
+                        str(row["bytes"]),
+                        str(row["blocks"]),
+                        str(row["after_gc_bytes"]),
+                        str(row["after_gc_blocks"]),
+                    ]
+                    for row in profile["sites"]
+                ],
+            )
+        )
+    return lines
+
+
 def _swarm_details(level: Mapping[str, Any]) -> list[str]:
     by_name = get_path(level, "swarm.tool_calls_by_name") or {}
     if not by_name:
@@ -612,6 +732,8 @@ def _counter_details(level: Mapping[str, Any]) -> list[str]:
 _TIMELINE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("t s", "t_s"),
     ("RSS MB", "rss_mb"),
+    ("Tree USS MiB", "tree_uss_mb"),
+    ("Server USS MiB", "server_uss_mb"),
     ("Tasks", "asyncio_tasks"),
     ("Threads", "python_threads"),
     ("Runs", "runs_active"),
@@ -676,8 +798,38 @@ def _heap_details(level: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _memory_workload(result: Mapping[str, Any]) -> dict[str, Any]:
+    # Compare the workload at the shared level. The rendered example directive
+    # references the first level, and the extra cycles follow the timed pass.
+    ignore = {
+        "levels",
+        "sample_directive",
+        "memory_cycles",
+        "memory_allocations",
+        "output_root",
+        "keep",
+    }
+    return {k: v for k, v in (result.get("config") or {}).items() if k not in ignore}
+
+
+def _complete_peak(level: Mapping[str, Any]) -> bool:
+    # A truncated trace still updates the summary's maxima. An early stop
+    # or failed sample can hide a larger peak.
+    return (
+        get_path(level, "server.stopped_reason") == "requested"
+        and get_path(level, "memory.incomplete") == 0
+        and not get_path(level, "memory.end_sample_failed")
+        and get_path(level, "memory.peak_mb.total") is not None
+    )
+
+
 def compare_results(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
     """Per level and metric: old, new, absolute and relative change."""
+    if any(get_path(result, "config.memory_allocations") for result in (old, new)):
+        return (
+            "Python allocation profiles use inline Shell and Terminal processing and tracemalloc. "
+            "Compare timings and RAM from ordinary runs without --memory-allocations."
+        )
     old_levels = {level.get("agents"): level for level in old.get("levels") or []}
     new_levels = {level.get("agents"): level for level in new.get("levels") or []}
     shared = sorted(key for key in old_levels.keys() & new_levels.keys() if isinstance(key, int))
@@ -693,15 +845,54 @@ def compare_results(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
     if not shared:
         lines.append("No concurrency level appears in both results.")
         return "\n".join(lines)
+    same_load = _memory_workload(old) == _memory_workload(new)
+    cycles_match = get_path(old, "config.memory_cycles") == get_path(new, "config.memory_cycles")
     for agents in shared:
+        left, right = old_levels[agents], new_levels[agents]
+        has_memory = left.get("memory") and right.get("memory")
+        compare_memory = (
+            same_load
+            and left.get("status") == right.get("status") == "ok"
+            and get_path(left, "profile.status") == get_path(right, "profile.status")
+            and get_path(left, "ui.status") == get_path(right, "ui.status")
+        )
+        if has_memory and not compare_memory:
+            lines.append(
+                f"{agents} agent(s): skipping USS comparison for different or failed loads"
+            )
+        compare_peaks = _complete_peak(left) and _complete_peak(right)
+        if has_memory and compare_memory:
+            if not compare_peaks:
+                lines.append(
+                    f"{agents} agent(s): skipping USS peaks because samples were incomplete "
+                    "or a Recording stopped early"
+                )
+            if not cycles_match:
+                lines.append(f"{agents} agent(s): skipping warm growth for different cycle counts")
+            if get_path(old, "config.duration_minutes") is not None:
+                old_runs = get_path(left, "client.runs.total")
+                new_runs = get_path(right, "client.runs.total")
+                if old_runs != new_runs:
+                    lines.append(
+                        f"{agents} agent(s): the timed loads ran {old_runs} vs {new_runs} Runs. "
+                        "Differences in Session History can affect retained RAM."
+                    )
         rows = [["Metric", "old", "new", "delta", "change"]]
         for key in COMPARE_KEYS:
-            before = get_path(old_levels[agents], key)
-            after = get_path(new_levels[agents], key)
+            before = get_path(left, key)
+            after = get_path(right, key)
             if not isinstance(before, int | float) or not isinstance(after, int | float):
                 continue
+            if key.startswith("memory."):
+                if not compare_memory or (not before and not after):
+                    continue
+                if key.startswith("memory.peak_mb.") and not compare_peaks:
+                    continue
+                if key.startswith("memory.warm_growth_mb.") and not cycles_match:
+                    continue
             delta = after - before
-            percent = f"{delta / before * 100:+.1f}%" if before else "-"
+            signed = key.startswith(("memory.change_mb.", "memory.warm_growth_mb."))
+            percent = f"{delta / before * 100:+.1f}%" if before and not signed else "-"
             worse = delta < 0 if key in HIGHER_IS_BETTER else delta > 0
             flag = " (worse)" if worse and delta != 0 else ""
             rows.append(
