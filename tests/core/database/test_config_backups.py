@@ -249,6 +249,66 @@ def test_unreadable_manifests_keep_their_objects_and_leave_purging_incomplete(
         assert manifest.read_bytes() == content
 
 
+@pytest.mark.parametrize("state", ["upgrade", "reserved", "rollback"])
+def test_capture_order_survives_an_unreadable_latest_manifest_and_clock_correction(
+    data_dir: Path, state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = config_backup_root(data_dir)
+    order = root / "capture-order.json"
+    _write(data_dir, NOTE, "first")
+    first = _backup(data_dir)
+    initial = order.read_bytes()
+    _write(data_dir, NOTE, "second")
+    second = _backup(data_dir, now=NOW + timedelta(hours=1))
+    if state == "upgrade":
+        order.unlink()
+    elif state == "rollback":
+        order.write_bytes(initial)
+
+    hidden = root / "backups" / f"{second}.json"
+    original = hidden.read_bytes()
+    hidden.write_bytes(b"{")
+    # Returning to the first version still needs a new capture after the second.
+    _write(data_dir, NOTE, "first")
+    latest = _backup(data_dir, now=NOW - timedelta(hours=1))
+    assert capture_config_backup(data_dir, reason="still unreadable", now=NOW) is None
+    hidden.write_bytes(original)
+    assert [item.backup_id for item in list_config_backups(data_dir)] == [latest, second, first]
+    assert data_store_status(data_dir)["config_backups"]["latest"]["backup_id"] == latest
+    assert restore_config_backup(data_dir, latest, check_only=True).unchanged == (NOTE,)
+    assert capture_config_backup(data_dir, reason="retry", now=NOW) is None
+
+    # A previous version can still publish a newer manifest after rollback
+    # without advancing the reservation. Its time remains authoritative too.
+    previous = order.read_bytes()
+    _write(data_dir, NOTE, "older writer")
+    older_writer = _backup(data_dir, now=NOW + timedelta(hours=2))
+    order.write_bytes(previous)
+    assert capture_config_backup(data_dir, reason="retry", now=NOW) is None
+    assert list_config_backups(data_dir)[0].backup_id == older_writer
+
+    # A transient missing-file error after listing must not let collection
+    # remove the older writer's still-referenced object.
+    read = Path.read_bytes
+    with monkeypatch.context() as failed:
+
+        def disappear(path: Path) -> bytes:
+            if path.name == f"{older_writer}.json":
+                raise FileNotFoundError
+            return read(path)
+
+        failed.setattr(Path, "read_bytes", disappear)
+        _write(data_dir, NOTE, "first")
+        newest = _backup(data_dir, now=NOW)
+    assert restore_config_backup(data_dir, older_writer, check_only=True).restored == (NOTE,)
+
+    order.write_bytes(b"{")
+    _write(data_dir, NOTE, "third")
+    with pytest.raises(DatabaseUnavailableError):
+        capture_config_backup(data_dir, reason="cannot allocate", now=NOW)
+    assert list_config_backups(data_dir)[0].backup_id == newest
+
+
 def _replace_with_dangling_link(path: Path) -> None:
     path.unlink()
     target = path.parent / "removed"
@@ -625,17 +685,24 @@ def test_a_restore_never_writes_two_missing_files_to_one_destination(data_dir: P
     assert _read(data_dir, upper) == "two"
 
 
-def test_a_restore_verifies_every_copy_before_it_changes_anything(data_dir: Path) -> None:
+@pytest.mark.parametrize("same", [False, True], ids=["changed", "unchanged"])
+def test_a_restore_verifies_every_copy_before_it_changes_anything(
+    data_dir: Path, same: bool
+) -> None:
     _write(data_dir, "settings.json", _settings("Europe/Berlin"))
     _write(data_dir, NOTE, "KEY=one\n")
     backup_id = _backup(data_dir)
     _write(data_dir, "settings.json", _settings("UTC"))
-    _write(data_dir, NOTE, "KEY=two\n")
+    if not same:
+        _write(data_dir, NOTE, "KEY=two\n")
     note_object = read_config_backup(data_dir, backup_id).files[NOTE].sha256
-    (config_backup_root(data_dir) / "objects" / note_object[:2] / note_object).write_bytes(b"x")
+    (config_backup_root(data_dir) / "objects" / note_object[:2] / note_object).write_bytes(
+        b"KEY=bad\n"
+    )
 
-    with pytest.raises(DatabaseCorruptError, match="altered"):
-        restore_config_backup(data_dir, backup_id)
+    for check_only in (True, False):
+        with pytest.raises(DatabaseCorruptError):
+            restore_config_backup(data_dir, backup_id, check_only=check_only)
 
     assert _read(data_dir, "settings.json") == _settings("UTC")
     assert len(list_config_backups(data_dir)) == 1

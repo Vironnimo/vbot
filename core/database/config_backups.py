@@ -15,6 +15,7 @@ Layout under ``<data-dir>/config-backups/``:
 - ``backups/<backup-id>.json``: one manifest per backup naming every file with
   its hash, size and permission bits, and marking JSON documents that did not
   parse as ``damaged``;
+- ``capture-order.json``: the last ordering time reserved before publication;
 - ``reservations/<token>.json``: a backup a restore is about to restore, kept
   from retention until the restore released it or the reservation expired.
 
@@ -106,6 +107,7 @@ CONFIG_BACKUP_RESERVATION_TIME = timedelta(hours=1)
 _BACKUPS_DIRECTORY = "backups"
 _OBJECTS_DIRECTORY = "objects"
 _RESERVATIONS_DIRECTORY = "reservations"
+_CAPTURE_ORDER = "capture-order.json"
 _BACKUP_ID_PATTERN = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{8}$")
 _HEX64_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _RESERVATION_NAME_PATTERN = re.compile(r"^[0-9a-f]{32}\.json$")
@@ -390,6 +392,9 @@ def scan_config_backups(data_dir: Path) -> tuple[list[ConfigBackup], list[str]]:
             )
             backups.append(backup)
         except FileNotFoundError:
+            # An unlocked listing can race retention. A capture under the
+            # operation lock must still protect every listed manifest's objects.
+            unreadable.append(backup_id)
             continue
         except (OSError, DatabaseCorruptError) as exc:
             unreadable.append(backup_id)
@@ -507,6 +512,70 @@ def capture_config_backup(
         lock.release()
 
 
+def _read_capture_order(root: Path) -> dict[str, Any]:
+    """An unreadable reservation can hide a capture later than every readable manifest."""
+    try:
+        record = json.loads(_read_backup_file(root / _CAPTURE_ORDER).decode("utf-8"))
+        if (
+            not isinstance(record, dict)
+            or type(record.get("format_version")) is not int
+            or record["format_version"] != 1
+            or not is_canonical_timestamp(record.get("ordered_at"))
+            or not isinstance(unreadable := record.get("unreadable", []), list)
+            or not all(
+                isinstance(name, str) and _BACKUP_ID_PATTERN.fullmatch(name) for name in unreadable
+            )
+        ):
+            raise ValueError("invalid configuration backup order")
+        return record
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError, DatabaseCorruptError) as exc:
+        raise DatabaseUnavailableError(
+            f"cannot establish configuration backup order because {_CAPTURE_ORDER} "
+            "is invalid or unreadable"
+        ) from exc
+
+
+def _reserve_capture_order(
+    root: Path,
+    record: dict[str, Any],
+    latest: ConfigBackup | None,
+    unreadable: list[str],
+    created_at: str,
+) -> str | None:
+    # Older writers only advanced the manifest time. They can still run
+    # after a rollback, so consider both sources on every capture.
+    last = max(record.get("ordered_at", ""), latest._order_time() if latest else "")
+    for backup_id in unreadable:
+        # Before the first reservation an unreadable manifest may be the
+        # only evidence of a later clock. Its ID has whole-second precision.
+        try:
+            second = datetime.strptime(backup_id[:16], "%Y%m%dT%H%M%SZ")
+        except ValueError:
+            continue  # A malformed date cannot supply an ordering time.
+        last = max(last, format_canonical_timestamp(second.replace(tzinfo=UTC, microsecond=999999)))
+    order = created_at
+    if last:
+        try:
+            # Each unreadable manifest may have advanced the last known
+            # ordering time one tick even if its creation time was earlier.
+            following = (
+                parse_canonical_timestamp(last) + (len(unreadable) + 1) * datetime.resolution
+            )
+            order = max(order, format_canonical_timestamp(following))
+        except OverflowError as exc:
+            raise DatabaseUnavailableError("configuration backup time is out of range") from exc
+    payload = {**record, "format_version": 1, "ordered_at": order, "unreadable": unreadable}
+    atomic_write_text(
+        root / _CAPTURE_ORDER,
+        json.dumps(payload, indent=2) + "\n",
+        mode=0o600,
+        write_through=True,
+    )
+    return order if order != created_at else None
+
+
 def _capture_config_backup_locked(
     data_dir: Path,
     *,
@@ -532,7 +601,19 @@ def _capture_config_backup_locked(
     }
     root = config_backup_root(data_dir)
     backups, unreadable = scan_config_backups(data_dir)
-    unchanged = bool(backups and backups[0].files == files)
+    record = _read_capture_order(root)
+    known_unreadable = set(record.get("unreadable", ()))
+    if not known_unreadable.issuperset(unreadable):
+        # A newer capture by an older version may not have advanced the
+        # reservation. Retry a partial scan before deciding to reuse a copy.
+        backups, unreadable = scan_config_backups(data_dir)
+    latest = backups[0] if backups else None
+    unchanged = (
+        latest is not None
+        and latest.files == files
+        and known_unreadable.issuperset(unreadable)
+        and latest._order_time() >= record.get("ordered_at", "")
+    )
     directories: set[Path] = set()
     # Repair altered objects even when nothing changed since the newest backup.
     for path, (content, _mode) in sorted(contents.items()):
@@ -553,20 +634,11 @@ def _capture_config_backup_locked(
         # A previous capture may have published its manifest before retention failed.
         _prune(root, backups, unreadable=len(unreadable), now=moment, keep=keep)
         return backups[0], False
-    # Retention and deduplication follow capture order even after a clock
-    # correction. The actual capture time still determines the calendar buckets.
-    ordered_at = None
     created_at = format_canonical_timestamp(moment)
-    if backups and created_at <= backups[0]._order_time():
-        last = parse_canonical_timestamp(backups[0]._order_time())
-        try:
-            ordered_at = format_canonical_timestamp(last + datetime.resolution)
-        except OverflowError as exc:
-            raise DatabaseUnavailableError("configuration backup time is out of range") from exc
     backup = ConfigBackup(
         backup_id=f"{moment.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}",
         created_at=created_at,
-        ordered_at=ordered_at,
+        ordered_at=_reserve_capture_order(root, record, latest, unreadable, created_at),
         reason=reason,
         vbot_version=detect_vbot_version(),
         files=files,
