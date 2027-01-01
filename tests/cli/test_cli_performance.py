@@ -24,6 +24,15 @@ METRIC = {
 }
 RPC_CHAT_ROW = "- rpc.chat.send count=4 p50_ms=10.5 p90_ms=38.1 p99_ms=40.0 max_ms=40.0 sum_ms=80.0"
 SQLITE_ROW = "- sqlite.write count=4 p50_ms=10.5 p90_ms=38.1 p99_ms=3.0 max_ms=40.0 sum_ms=900.0"
+RAM = {
+    "memory.server.uss_mb": 201.5,
+    "memory.embedding.uss_mb": 412.0,
+    "memory.mcp.uss_mb": 90.0,
+    "memory.shell.uss_mb": 91.5,
+    "memory.other.uss_mb": 0.0,
+    "memory.total.uss_mb": 795.0,
+    "memory.complete": 1,
+}
 
 
 def test_status_shows_slowest_metrics_gauges_stalls_and_recording(
@@ -38,7 +47,7 @@ def test_status_shows_slowest_metrics_gauges_stalls_and_recording(
                 "rpc.chat.send": METRIC,
                 "sqlite.write": {**METRIC, "p99_ms": 3.0, "sum_ms": 900.0},
             },
-            "gauges": {"process.rss_mb": 210.4, "runs.active": 1, "worker_pool.x.active": 0},
+            "gauges": {**RAM, "process.rss_mb": 210.4, "runs.active": 1, "worker_pool.x.active": 0},
             "counters": {"events.resource_changed": 40, "events.sse": 900},
             "stalls": [
                 {
@@ -85,6 +94,8 @@ def test_status_shows_slowest_metrics_gauges_stalls_and_recording(
         "recording: id=perf_abc label=baseline elapsed_seconds=12.5 max_seconds=300 "
         "events=1234 truncated=no",
         "gauges: process.rss_mb=210.4 runs.active=1",
+        "private RAM (USS, MiB) complete=yes total=795.0 server=201.5 embedding=412.0 "
+        "mcp=90.0 shell=91.5 other=0.0",
         "top metrics by p99:",
         RPC_CHAT_ROW,
         SQLITE_ROW,
@@ -107,6 +118,70 @@ def test_status_shows_slowest_metrics_gauges_stalls_and_recording(
         "  thread performance_0 cpu_ms=187.5/200.0",
         "    core/z.py:3 census",
     ]
+
+
+def test_memory_distinguishes_unreadable_processes_from_zero_usage(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    partial = {
+        "taken_at": "2026-09-24T10:00:00+00:00",
+        "gauges": {
+            "memory.complete": 0,
+            "memory.total.processes": 2,
+            "memory.server.uss_mb": 201.5,
+            "memory.mcp.processes": 1,
+            "memory.other.uss_mb": 0,
+            "memory.other.processes": 0,
+            "runs.active": 3,
+            "runs.queued": 1,
+        },
+    }
+    rpc.reply("performance.memory", partial).reply("performance.memory", partial)
+    code, out, _ = run_cli("perf", "memory")
+    assert code == 0 and rpc.calls == [("performance.memory", {})]
+    assert "runs.active=3 runs.queued=1" in out and "complete=no" in out
+    assert "total uss_mb=- processes=2" in out
+    assert "mcp uss_mb=- processes=1" in out and "other uss_mb=0 processes=0" in out
+    code, out, _ = run_cli("performance", "memory", "--json")
+    assert code == 0 and json.loads(out)["result"] == partial
+
+
+def test_allocation_sampling_targets_the_same_server_and_preserves_reports(
+    rpc: FakeRpc, run_cli: RunCli, instance: ServerInstance
+) -> None:
+    status = {"state": "active", "max_seconds": 13}
+    report = {
+        "stopped_reason": "max_seconds",
+        "rss_before_bytes": 1048576,
+        "rss_after_bytes": 2097152,
+        "rss_peak_bytes": 3145728,
+        "before": {"gauges": RAM},
+        "after": {"gauges": {**RAM, "memory.total.uss_mb": 805}},
+        "locations": [
+            {
+                "file": "core/test.py",
+                "line": 123,
+                "function": "probe\x1b",
+                "samples": 4,
+                "observed_growth_bytes": 512,
+            },
+        ],
+        "containers": [{"name": "list", "bytes": 1024, "change_bytes": 256}],
+        "growth": [{"name": "test.Tracked", "count": 120, "change": 95}],
+    }
+    rpc.reply("performance.allocations_start", status)
+    rpc.reply("performance.allocations_stop", report).reply("performance.allocations_stop", report)
+    code, out, _ = run_cli("perf", "allocations", "start", "--max-seconds", "13")
+    assert code == 0 and rpc.calls == [("performance.allocations_start", {"max_seconds": 13})]
+    assert f"vbot performance allocations stop --host {instance.host} --port {instance.port}" in out
+    code, out, _ = run_cli("perf", "allocations", "stop")
+    assert code == 0 and rpc.calls[-1] == ("performance.allocations_stop", {})
+    assert "total=795.0" in out and "total=805" in out
+    assert "sampled_peak=3145728" in out
+    assert "core/test.py:123" in out and "observed_growth_bytes=512" in out and "\x1b" not in out
+    assert "change_bytes=256" in out and "test.Tracked count=120 change=+95" in out
+    code, out, _ = run_cli("perf", "allocations", "stop", "--json")
+    assert code == 0 and json.loads(out)["result"] == report
 
 
 def test_status_reports_an_idle_server_without_samples(
@@ -377,9 +452,22 @@ STARTED_LINE = f"server started {PROCESS_STARTED.isoformat(sep=' ', timespec='se
     [
         pytest.param(
             (),
-            ["process.rss_mb", "process.cpu_percent", "runs.active", "event_loop.lag", "gc.gen2"],
             [
-                f"- {WINDOW_SPAN} rss_mb_max=812.5 cpu_percent_max=95.0 runs_active_max=5 "
+                "process.rss_mb",
+                "process.cpu_percent",
+                "runs.active",
+                "event_loop.lag",
+                "gc.gen2",
+                "memory.total.uss_mb",
+                "memory.idle.uss_mb",
+                "memory.active.uss_mb",
+                "memory.samples",
+                "memory.incomplete",
+            ],
+            [
+                f"- {WINDOW_SPAN} rss_mb_max=812.5 uss_mb_last=795.0 uss_mb_max=900.0 "
+                "idle_uss_mb_last=760.0 active_uss_mb_max=900.0 ram_samples=60 incomplete=2 "
+                "cpu_percent_max=95.0 runs_active_max=5 "
                 "lag_p99_ms=41.0 gc_gen2=12x max_ms=350.0 stalls=37"
             ],
             id="health",
@@ -411,7 +499,18 @@ def test_history_prints_window_health_or_metric_series(
             "retention_days": 14,
             "complete": True,
             "windows": [
-                {**HISTORY_WINDOW, "stalls": HISTORY_WINDOW["stalls"] * 20, "stalls_dropped": 17}
+                {
+                    **HISTORY_WINDOW,
+                    "stalls": HISTORY_WINDOW["stalls"] * 20,
+                    "stalls_dropped": 17,
+                    "gauges": {**HISTORY_WINDOW["gauges"], **RAM, "memory.idle.uss_mb": 760.0},
+                    "gauges_max": {
+                        **HISTORY_WINDOW["gauges_max"],
+                        "memory.active.uss_mb": 900.0,
+                        "memory.total.uss_mb": 900.0,
+                    },
+                    "counters": {"events.sse": 90, "memory.samples": 60, "memory.incomplete": 2},
+                }
             ],
         },
     )

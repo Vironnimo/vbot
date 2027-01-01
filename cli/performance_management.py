@@ -22,6 +22,7 @@ _SUMMARY_METRICS = 5
 _RECENT_STALLS = 5
 _STALL_FRAMES = 3
 _STALL_THREADS = 2
+_MEMORY_GROUPS = ("total", "server", "embedding", "mcp", "shell", "other")
 _KEY_GAUGES = (
     "event_loop.utilization",
     "process.cpu_percent",
@@ -38,6 +39,11 @@ _HISTORY_NAMES = (
     "runs.active",
     "event_loop.lag",
     "gc.gen2",
+    "memory.total.uss_mb",
+    "memory.idle.uss_mb",
+    "memory.active.uss_mb",
+    "memory.samples",
+    "memory.incomplete",
 )
 
 
@@ -63,7 +69,9 @@ def performance_status(instance: ServerInstance) -> CommandResult:
         f"uptime_seconds={_value_text(payload.data.get('uptime_seconds'))}",
         _recording_line(payload.data.get("recording")),
         *_recording_writes(payload.data, instance),
+        *_allocation_status(payload.data.get("allocations"), instance),
         _gauge_line(gauges),
+        *_memory_lines(gauges),
         *_metric_section("top metrics by p99", metrics, "p99_ms", _TOP_METRICS),
         *_metric_section("top metrics by total time", metrics, "sum_ms", _TOP_METRICS),
         *_counter_section(_mapping(payload.data.get("counters"))),
@@ -117,6 +125,7 @@ def performance_record_stop(instance: ServerInstance) -> CommandResult:
         f"stalls={len(stalls)}",
         f"trace: {_string_or_default(data.get('trace_path'), '-')}",
         f"open the trace file at {PERFETTO_URL}",
+        *_memory_peaks(summary),
         *_metric_section("top metrics by p99", metrics, "p99_ms", _SUMMARY_METRICS),
     ]
     return CommandResult(ok=True, message="\n".join(lines), instance=instance, data=data)
@@ -147,6 +156,142 @@ def performance_recordings(instance: ServerInstance, limit: int) -> CommandResul
         ),
         key="recordings",
     )
+
+
+def performance_memory(instance: ServerInstance) -> CommandResult:
+    """Read a fresh private RAM sample including local subprocesses."""
+    payload = _rpc_call(instance, "performance.memory", {})
+    if not payload.ok:
+        return payload.to_command_result()
+    data = payload.data
+    gauges = _mapping(data.get("gauges"))
+    lines = [
+        f"taken_at={inline_text(data.get('taken_at'))} "
+        f"runs.active={inline_text(gauges.get('runs.active'))} "
+        f"runs.queued={inline_text(gauges.get('runs.queued'))}",
+        *_memory_lines(gauges, with_counts=True),
+    ]
+    return CommandResult(ok=True, message="\n".join(lines), instance=instance, data=data)
+
+
+def _memory_lines(gauges: Mapping[str, Any], *, with_counts: bool = False) -> list[str]:
+    if not with_counts and "memory.complete" not in gauges:
+        return []
+    complete = gauges.get("memory.complete")
+    coverage = _bool_text(None if complete is None else complete == 1)
+    title = f"private RAM (USS, MiB) complete={coverage}"
+    if with_counts:
+        return [
+            title,
+            *(
+                f"- {group} uss_mb={inline_text(gauges.get(f'memory.{group}.uss_mb'))} "
+                f"processes={inline_text(gauges.get(f'memory.{group}.processes'))}"
+                for group in _MEMORY_GROUPS
+            ),
+        ]
+    return [f"{title} {_memory_groups(gauges)}"]
+
+
+def _memory_groups(gauges: Mapping[str, Any]) -> str:
+    return " ".join(
+        f"{group}={inline_text(gauges.get(f'memory.{group}.uss_mb'))}" for group in _MEMORY_GROUPS
+    )
+
+
+def _memory_peaks(summary: Mapping[str, Any]) -> list[str]:
+    peaks = _mapping(summary.get("gauges_max"))
+    counters = _mapping(summary.get("counters"))
+    if "memory.samples" not in counters and "memory.total.uss_mb" not in peaks:
+        return []
+    return [
+        f"independent private RAM peaks (USS, MiB) {_memory_groups(peaks)} "
+        f"active={inline_text(peaks.get('memory.active.uss_mb'))} "
+        f"idle={inline_text(peaks.get('memory.idle.uss_mb'))} "
+        f"samples={inline_text(counters.get('memory.samples'))} "
+        f"incomplete={inline_text(counters.get('memory.incomplete', 0))}"
+    ]
+
+
+def performance_allocations_start(instance: ServerInstance, max_seconds: int) -> CommandResult:
+    """Start a bounded allocation sample on the target server."""
+    payload = _rpc_call(instance, "performance.allocations_start", {"max_seconds": max_seconds})
+    if not payload.ok:
+        return payload.to_command_result()
+    lines = _allocation_status(payload.data, instance)
+    return CommandResult(ok=True, message="\n".join(lines), instance=instance, data=payload.data)
+
+
+def _allocation_status(status: object, instance: ServerInstance) -> list[str]:
+    if not isinstance(status, dict):
+        return []
+    command = format_command(
+        ("vbot", "performance", "allocations", "stop", *target_options(instance))
+    )
+    if status.get("state") == "ready":
+        guidance = f"Retrieve the automatic report once with {command}"
+    elif status.get("state") == "finishing":
+        guidance = f"Sampling is finishing. Read the report with {command}"
+    else:
+        guidance = f"After reproducing the growth, stop sampling and read the report with {command}"
+    return [
+        f"Python allocation sampling {inline_text(status.get('state'))} "
+        f"started_at={inline_text(status.get('started_at'))} "
+        f"elapsed_seconds={inline_text(status.get('elapsed_seconds'))} "
+        f"max_seconds={inline_text(status.get('max_seconds'))}",
+        guidance,
+    ]
+
+
+def performance_allocations_stop(instance: ServerInstance) -> CommandResult:
+    """Finish the sample and show growth indicators alongside process memory."""
+    payload = _rpc_call(instance, "performance.allocations_stop", {})
+    if not payload.ok:
+        return payload.to_command_result()
+    data = payload.data
+    lines = [
+        f"Python allocation sampling stopped reason={inline_text(data.get('stopped_reason'))} "
+        f"started_at={inline_text(data.get('started_at'))} "
+        f"elapsed_seconds={inline_text(data.get('elapsed_seconds'))}",
+    ]
+    for phase in ("before", "after"):
+        gauges = _mapping(_mapping(data.get(phase)).get("gauges"))
+        lines.extend(f"{phase} {line}" for line in _memory_lines(gauges))
+    lines.extend(
+        (
+            f"server RSS (bytes) before={inline_text(data.get('rss_before_bytes'))} "
+            f"after={inline_text(data.get('rss_after_bytes'))} "
+            f"sampled_peak={inline_text(data.get('rss_peak_bytes'))}",
+            f"tracked objects before={inline_text(data.get('tracked_before'))} "
+            f"after={inline_text(data.get('tracked_after'))}",
+            f"samples={inline_text(data.get('samples'))} "
+            f"growth_samples={inline_text(data.get('growth_samples'))} "
+            f"truncated={_bool_text(data.get('truncated'))}",
+        )
+    )
+    locations = _sequence(data.get("locations"))
+    if locations:
+        lines.append(
+            "Code active during RSS growth. Samples can overlap. Bytes per line are unknown."
+        )
+    else:
+        lines.append("No Python locations captured during RSS growth.")
+    for row in locations:
+        if isinstance(row, dict):
+            lines.append(
+                f"- {inline_text(row.get('file'))}:{inline_text(row.get('line'))} "
+                f"{inline_text(row.get('function'))} samples={inline_text(row.get('samples'))} "
+                f"observed_growth_bytes={inline_text(row.get('observed_growth_bytes'))}"
+            )
+    containers = _sequence(data.get("containers"))
+    lines.append("Tracked containers (shallow sizes)" if containers else "No tracked containers.")
+    for row in containers:
+        if isinstance(row, dict):
+            lines.append(
+                f"- {inline_text(row.get('name'))} bytes={inline_text(row.get('bytes'))} "
+                f"change_bytes={inline_text(row.get('change_bytes'))}"
+            )
+    lines.extend(_census_section("growth by tracked type", _sequence(data.get("growth"))))
+    return CommandResult(ok=True, message="\n".join(lines), instance=instance, data=data)
 
 
 def performance_heap(instance: ServerInstance, top: int) -> CommandResult:
@@ -322,6 +467,18 @@ def _format_history(
 
 def _window_health(window: Mapping[str, Any]) -> str:
     gauges_max = _mapping(window.get("gauges_max"))
+    gauges = _mapping(window.get("gauges"))
+    counters = _mapping(window.get("counters"))
+    memory = ""
+    if "memory.samples" in counters or "memory.total.uss_mb" in gauges_max:
+        memory = (
+            f"uss_mb_last={inline_text(gauges.get('memory.total.uss_mb'))} "
+            f"uss_mb_max={inline_text(gauges_max.get('memory.total.uss_mb'))} "
+            f"idle_uss_mb_last={inline_text(gauges.get('memory.idle.uss_mb'))} "
+            f"active_uss_mb_max={inline_text(gauges_max.get('memory.active.uss_mb'))} "
+            f"ram_samples={inline_text(counters.get('memory.samples'))} "
+            f"incomplete={inline_text(counters.get('memory.incomplete', 0))} "
+        )
     metrics = _mapping(window.get("metrics"))
     lag = _mapping(metrics.get("event_loop.lag"))
     gen2 = _mapping(metrics.get("gc.gen2"))
@@ -332,6 +489,7 @@ def _window_health(window: Mapping[str, Any]) -> str:
     return (
         f"- {_window_span(window)} "
         f"rss_mb_max={_value_text(gauges_max.get('process.rss_mb'))} "
+        f"{memory}"
         f"cpu_percent_max={_value_text(gauges_max.get('process.cpu_percent'))} "
         f"runs_active_max={_value_text(gauges_max.get('runs.active'))} "
         f"lag_p99_ms={_value_text(lag.get('p99_ms'))} "
@@ -371,6 +529,8 @@ def _window_details(window: Mapping[str, Any]) -> list[str]:
     return [
         f"window {_window_span(window)} reason={_string_or_default(window.get('reason'), '-')}",
         _gauge_line(gauges_max, "gauges max"),
+        *_memory_lines(_mapping(window.get("gauges"))),
+        *_memory_peaks(window),
         *_metric_section("top metrics by p99", metrics, "p99_ms", _TOP_METRICS),
         *_metric_section("top metrics by total time", metrics, "sum_ms", _TOP_METRICS),
         *_counter_section(_mapping(window.get("counters"))),
@@ -452,8 +612,8 @@ def _census_section(title: str, rows: Sequence[object]) -> list[str]:
         change = row.get("change")
         change_text = "" if not isinstance(change, int) else f" change={change:+d}"
         lines.append(
-            f"- {_string_or_default(row.get('name'), '?')} "
-            f"count={_value_text(row.get('count'))}{change_text}"
+            f"- {inline_text(_string_or_default(row.get('name'), '?'))} "
+            f"count={inline_text(row.get('count'))}{change_text}"
         )
     return lines
 

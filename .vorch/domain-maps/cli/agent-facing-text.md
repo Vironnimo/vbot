@@ -100,6 +100,9 @@ Session preferences and message search:
 | `Repeat the read and check that the CLI and server versions match.` | A mismatched response format needs another read with compatible versions. |
 | `The server did not report whether performance history is complete.` | A remote server can omit the completeness flag, leaving an empty response inconclusive. |
 | `Incomplete performance history` and affected UTC days | A failed read must not imply that no measurements exist. |
+| `performance memory` help and diagnostics.md private RAM and History guidance | High total RAM can belong to local children. Distinguishing busy and idle samples prevents treating a loaded server's peak as retained RAM. |
+| Allocation help, diagnostics.md reproduction steps and active, finishing and ready instructions | A capture has a limited lifetime. Stopping too soon misses the load and an unread automatic result must be retrieved before the next capture. |
+| Allocation location caveat in help, diagnostics.md and the report, and empty-location message | A sample can overlap several threads and miss short bursts. An Agent must not assign an RSS increase to an individual line or infer no growth from an empty list. |
 | `The server could not read all files or skipped damaged records.` | The server reports both causes as gaps. A permissions check cannot recover a torn record. |
 | `clock moved back from` | A point window after a clock correction still holds measurements collected since the indicated opening. |
 | `--hours must be between ...` and Performance history time selection help | Prevents a time overflow, future-only reads and dropping an explicitly selected metric at a point in time. |

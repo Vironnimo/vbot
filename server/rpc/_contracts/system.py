@@ -5,6 +5,7 @@ exclusions are a deliberate contract, not a wildcard fallback for new methods.
 """
 
 from core.performance import (
+    MAX_ALLOCATION_SECONDS,
     MAX_HEAP_TOP,
     MAX_HISTORY_NAMES,
     MAX_HISTORY_WINDOWS,
@@ -433,6 +434,27 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         ),
         (),
         "Read bounded retained performance summaries.",
+    ),
+    service(
+        "performance.memory",
+        "query",
+        params(),
+        (),
+        "Measure private RAM by server process group.",
+    ),
+    service(
+        "performance.allocations_start",
+        "execute",
+        params({"max_seconds": integer(1, MAX_ALLOCATION_SECONDS)}),
+        (),
+        "Sample server RAM growth and Python code activity for a bounded interval.",
+    ),
+    service(
+        "performance.allocations_stop",
+        "execute",
+        params(),
+        (),
+        "Finish sampling memory growth or read the result after automatic stop.",
     ),
     service(
         "performance.heap",
