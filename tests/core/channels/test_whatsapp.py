@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -160,15 +161,23 @@ async def test_self_chat_keeps_embedded_quotes_separate_from_the_command(
     bridge = FakeBridge()
     listener = await start_bridge(h.adapter, bridge, monkeypatch)
     try:
-        for i, quote in enumerate((None, "Monday", "Friday")):
+        location = {"latitude": 0, "longitude": -2.5, "name": "Cafe", "address": "West, 6"}
+        document = {"filename": "plan.pdf", "caption": "Final"}
+        secret = {"filename": "plan.pdf", "caption": "Key\nghp_" + ("AbCdEf0123456789" * 3)[:36]}
+        for i, quote in enumerate((None, "Monday", "Friday", location, document, secret)):
             await h.adapter.handle_event(
                 {"account": bridge.account, "id": str(i), "text": "This", "quote": quote}
             )
             await h.drain(h.adapter.reply_target)
+        await h.adapter.handle_event({"account": bridge.account, "id": "pin", "location": location})
+        await h.drain(h.adapter.reply_target)
         bodies = [call.args[1] for call in h.trigger.await_args_list]
-        assert bodies[0] == "This"
+        assert bodies[0] == bodies[5] == "This"
         assert '"Monday"' in bodies[1] and '"Friday"' in bodies[2]
-        assert all(body.startswith("This") for body in bodies)
+        assert all(body.startswith("This") for body in bodies[:-1])
+        assert json.loads(bodies[3].split("[quoted-message] ")[1]) == location
+        assert json.loads(bodies[4].split("[quoted-message] ")[1]) == document
+        assert json.loads(bodies[6].removeprefix("[location] ")) == location
     finally:
         await stop_bridge(h.adapter, listener)
 

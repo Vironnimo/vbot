@@ -23,6 +23,31 @@ test('only media evicts pending media and a reply retains its embedded text', ()
   assert.equal(cache.size, 256);
   assert.equal(incomingMessage(message, { extendedTextMessage: { text: 'This', contextInfo: { stanzaId: 'B' } } }, cache).quote, undefined);
 });
+test('static pins and quoted document names survive without fetching the original', () => {
+  const cache = new Map();
+  const pin = { locationMessage: { degreesLatitude: 0, degreesLongitude: -2.5, name: 'Cafe', address: 'West, 6' } };
+  const location = { latitude: 0, longitude: -2.5, name: 'Cafe', address: 'West, 6' };
+  assert.deepEqual(incomingMessage(message, pin, cache).location, location);
+  assert.equal(incomingMessage(message, { locationMessage: { degreesLatitude: 0 } }, cache), null);
+  assert.equal(incomingMessage(message, { locationMessage: { ...pin.locationMessage, isLive: true } }, cache), null);
+  for (const [quotedMessage, expected] of [
+    [pin, location],
+    [{ documentMessage: { fileName: 'A.txt' } }, { filename: 'A.txt' }],
+    [{ documentMessage: { fileName: 'B.txt', caption: 'Final' } }, { filename: 'B.txt', caption: 'Final' }],
+  ]) {
+    const contextInfo = { quotedMessage };
+    for (const body of [
+      { extendedTextMessage: { text: 'This', contextInfo } },
+      { imageMessage: { caption: 'This', contextInfo } },
+      { documentMessage: { caption: 'This', contextInfo } },
+    ]) {
+      const event = incomingMessage(message, body, cache);
+      assert.equal(event.text, 'This');
+      assert.deepEqual(event.quote, expected);
+      assert.equal(event.files.length, body.extendedTextMessage ? 0 : 1);
+    }
+  }
+});
 test('accepts phone and LID self-chat identities', () => {
   assert.equal(acceptsSelfMessage(message, user, new Set(), 100), true);
   assert.equal(acceptsSelfMessage({ ...message, key: { ...message.key, remoteJid: '987@lid' } }, user, new Set(), 100), true);
