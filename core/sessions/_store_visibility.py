@@ -165,6 +165,7 @@ _COMPLETION_ACTIVITY_COLUMNS = f"""
     -- Follow-up Runs in one work span share one Chat result. A Run without
     -- a recorded span stands alone. Read acknowledgements remain per Run.
     (SELECT COUNT(DISTINCT COALESCE(
+        NULLIF(json_extract(r.timing_extra_json, '$.work_span_id'), ''),
         NULLIF(json_extract(r.timing_extra_json, '$.work_started_at'), ''), n.run_key))
      FROM run_notifications AS n JOIN runs AS r ON r.run_key = n.run_key
      WHERE {_CHAT_NOTIFICATION_WHERE}) AS notification_count,

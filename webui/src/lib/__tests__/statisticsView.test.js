@@ -355,6 +355,27 @@ describe('statisticsView charts', () => {
     expect(formatSeriesDate('2026-09-01', 'month', 'en')).toBe('Sep 2026');
   });
 
+  it('fills idle days across an omitted local date without shifting later Runs', () => {
+    expect(
+      expandUsageSeries(
+        {
+          series: [{ date: '2011-12-31', runs: 2 }],
+          series_range: {
+            first: '2011-12-29',
+            count: 3,
+            skipped_dates: ['2011-12-30'],
+            empty: { runs: 0 },
+          },
+        },
+        'day',
+      ),
+    ).toEqual([
+      { date: '2011-12-29', runs: 0 },
+      { date: '2011-12-31', runs: 2 },
+      { date: '2012-01-01', runs: 0 },
+    ]);
+  });
+
   it('keeps an hour series by the hour, labelled in the Settings time zone', () => {
     const hours = expandUsageSeries(
       {

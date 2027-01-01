@@ -55,7 +55,7 @@ Use `core/extensions/interactions.py` for neutral buttons and taps. The engine a
 
 ## Agent-facing text
 
-This domain owns interaction Run notes (`_format_interaction_note` in `_conversation_content.py`) and group Tool-access refusals (`_conversation_access.py`). Before you change, add or delete a sentence of them, read `channels/agent-facing-text.md`: it records why each sentence exists. Update its row for every sentence you change and add one for every sentence you add.
+Channels owns interaction Run notes (`_format_interaction_note` in `_conversation_content.py`), group Tool-access refusals (`_conversation_access.py`), missing attachment notices and adapter text for structured or quoted messages (Discord, WhatsApp, Telegram and email). Before editing these texts, read `channels/agent-facing-text.md` and update the reason for each sentence you change, add or remove.
 
 ## References
 

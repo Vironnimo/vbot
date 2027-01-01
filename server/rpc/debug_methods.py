@@ -167,8 +167,15 @@ def _build_model_preview(raw_body: str, status_code: int, adapter: str) -> JsonO
 
     preview: list[dict[str, str]] = []
     max_preview = 10
-    for raw_model in models[:max_preview]:
-        if isinstance(raw_model, dict):
+    for raw_model in models:
+        if len(preview) == max_preview:
+            break
+        if adapter in {"ollama", "ollama_cloud"}:
+            from core.providers.ollama import catalog_model_id
+
+            if isinstance(raw_model, dict) and (tag := catalog_model_id(raw_model)):
+                preview.append({"id": tag, "name": tag})
+        elif isinstance(raw_model, dict):
             model_id = raw_model.get("id", "")
             model_name = raw_model.get("name", "")
             if adapter == "google" and isinstance(model_name, str) and model_name:

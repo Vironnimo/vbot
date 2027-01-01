@@ -169,6 +169,38 @@ def test_completed_text_parts_precede_later_deltas_even_when_their_text_repeats(
     ]
 
 
+@pytest.mark.parametrize("separate_messages", [False, True])
+def test_complete_answer_restores_missing_earlier_parts_in_order(separate_messages: bool) -> None:
+    parts = [{"type": "output_text", "text": text} for text in ("Start. ", "Middle. ", "End.")]
+    messages: list[dict[str, Any]] = [
+        {"type": "message", "id": f"msg_{i}", "status": "completed", "content": content}
+        for i, content in enumerate([[part] for part in parts] if separate_messages else [parts])
+    ]
+    lines = [
+        sse_event(
+            "response.output_text.delta",
+            {"output_index": i, "content_index": j, "delta": part["text"]},
+        )
+        for i, message in enumerate(messages)
+        for j, part in enumerate(message["content"])
+        if part["text"] != ("Middle. " if separate_messages else "Start. ")
+    ]
+    response = {"status": "completed", "output": messages, "usage": {"output_tokens": 9}}
+    lines.append(_completed(response))
+    state = ResponsesStreamState()
+    accumulator = StreamingAccumulator()
+    for delta in decode_responses_sse(lines, state):
+        accumulator.add_delta(delta)
+    buffered = normalize_responses_response(response)
+    for result in (
+        state.normalized_response(),
+        accumulator.finalize_assistant_fields().to_response_dict(),
+    ):
+        assert result["content"] == buffered["content"] == "Start. Middle. End."
+        assert result["usage"] == buffered["usage"]
+        assert result["reasoning_meta"] == buffered["reasoning_meta"]
+
+
 @pytest.mark.parametrize(
     ("final", "expected"),
     [
@@ -245,23 +277,40 @@ def test_refusal_blocks_are_not_reasoning() -> None:
     assert normalize_responses_response(response)["reasoning"] is None
 
 
-def test_failed_response_emits_usage_before_the_original_error() -> None:
+@pytest.mark.parametrize(("prefix", "wrapped"), [("", False), ("Gate", True), ("Gate North", True)])
+def test_failed_response_emits_partial_text_and_usage_before_the_original_error(
+    prefix: str,
+    wrapped: bool,
+) -> None:
     state = ResponsesStreamState()
-    event = sse_event(
-        "response.failed",
-        {
-            "response": {
-                "status": "failed",
-                "error": {"code": "server_error", "message": "failed"},
-                "usage": {"input_tokens": 1000, "output_tokens": 250},
-            }
-        },
-    )
-    deltas = iter_responses_sse_deltas_with_state([event], state)
-    assert next(deltas) == {"type": "usage", "input_tokens": 1000, "output_tokens": 250}
+    message = {
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": "Gate North",
+    }
+    response = {
+        "status": "failed",
+        "error": {"code": "server_error", "message": "failed"},
+        "output": [
+            message,
+            {**message, "status": "in_progress", "content": "draft"},
+            _function_call("ignored", "write", "{}", status="completed"),
+        ],
+        "usage": {"input_tokens": 1000, "output_tokens": 250},
+    }
+    data = {"status": 503, "response": response} if wrapped else {**response, "status_code": 503}
+    event = sse_event("response.failed", {**data, "headers": {"retry-after": "9"}})
+    lines = [sse_event("response.output_text.delta", {"delta": prefix})] if prefix else []
+    deltas = []
     with pytest.raises(ProviderError) as caught:
-        next(deltas)
+        for delta in iter_responses_sse_deltas_with_state([*lines, event], state):
+            deltas.append(delta)
+    assert all(delta["type"] == "content_delta" for delta in deltas[:-1])
+    assert "".join(delta["text"] for delta in deltas[:-1]) == "Gate North"
+    assert deltas[-1] == {"type": "usage", "input_tokens": 1000, "output_tokens": 250}
     assert caught.value.retryable
+    assert (caught.value.status_code, caught.value.retry_after) == (503, 9)
     assert state.usage == {"input_tokens": 1000, "output_tokens": 250}
 
 

@@ -49,7 +49,7 @@ class _PendingNotice:
     target: _Target
     generation: str | None
     approval_id: str = ""
-    work_started_at: str | None = None
+    work_span: str | None = None
     terminal_sequence: int | None = None
 
 
@@ -235,7 +235,9 @@ class LiveRunFeed:
             run_id,
             target,
             self._generation(),
-            work_started_at=timing.get("work_started_at") if isinstance(timing, dict) else None,
+            work_span=(timing.get("work_span_id") or timing.get("work_started_at"))
+            if isinstance(timing, dict)
+            else None,
             terminal_sequence=sequence if isinstance(sequence, int) else None,
         )
         if kind in ("failed", "interrupted"):
@@ -266,7 +268,8 @@ class LiveRunFeed:
         if not isinstance(finished, dict):
             del self._outcomes[target]
             return
-        if pending.work_started_at and pending.work_started_at != finished.get("started_at"):
+        span = finished.get("work_span_id") or finished.get("started_at")
+        if pending.work_span and pending.work_span != span:
             return
         del self._outcomes[target]
         if pending.kind == "completed" and self._matches(pending):

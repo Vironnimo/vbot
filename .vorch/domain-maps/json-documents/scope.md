@@ -19,7 +19,7 @@ The Secret Store is copied but protected from whole-set restores (`DOCUMENTS_KEP
 
 The following files stay outside the shared document registry:
 
-- SQLite databases and the kernel's own marker, maintenance guard, snapshot manifests, health records, retention claims and incidents use `database.md`. Canonical databases are separate snapshot members.
+- SQLite databases and the kernel's own marker, maintenance guard, snapshot and configuration backup manifests and ordering records, health records, retention claims and incidents use `database.md`. Canonical databases are separate snapshot members.
 - The refreshed Model DB catalog under `artifacts/models/` has its own `manifest.json` and bundled fallback (`models.md`). Skill installation receipts and `verified.json` markers for local speech and embedding environments and Models belong to the installers.
 - Archive payloads under `archive/` are outside data snapshots (`archive.md` -> Payload layout and data snapshots). Skills owns archived packages in `skill-archive/` and JSON Lines history next to each writable home (`skill-history.jsonl`). Memory owns `memory-history.jsonl` (for example `agents/<id>/memory-history.jsonl`).
 - Skill restore and revert intents (`skill-restore.json`, `skill-revert.json` and `skill-revert-progress.json`) travel with the Skill archive. Unreadable intents block dependent writes (`skills/history.md`). A pending `memory-revert.json` beside an Agent's or Project's Memory history follows its owner's archive. Its file witnesses fence recovery after a Memory file replacement (`memory/history.md`). Neither kind of operation record enters configuration backups or data snapshots.

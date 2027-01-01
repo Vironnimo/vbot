@@ -553,14 +553,17 @@ def test_attached_mime_document_keeps_its_body_and_parts_together(subtype: str) 
     body.set_content("/new\nSouth gate")
     plan.attach(body)
     extra = EmailMessage()
-    extra.set_content(b"image", maintype="image", subtype="png")
+    extra.set_content(b"image-bytes", maintype="image", subtype="png", cte="binary")
     plan.attach(extra)
     message.attach(plan)
     message.add_attachment(
         b"next", maintype="application", subtype="octet-stream", filename="B.bin"
     )
 
-    mail = parse_mail(message.as_bytes(), fallback_message_id="unused")
+    # The SMTP generator itself would normalize lone CR and LF in this image.
+    data = b"I\x00\nM\rG\r\n"
+    raw = message.as_bytes(policy=policy.SMTP).replace(b"image-bytes", data)
+    mail = parse_mail(raw, fallback_message_id="unused")
     assert mail.command_text == mail.text == "See attached plan"
     document, other = mail.attachments
     assert (other.filename, other.data) == ("B.bin", b"next")
@@ -570,7 +573,7 @@ def test_attached_mime_document_keeps_its_body_and_parts_together(subtype: str) 
     assert restored.get_content_type() == f"multipart/{subtype}"
     text, image = restored.iter_parts()
     assert text.get_content().splitlines() == ["/new", "South gate"]
-    assert image.get_payload(decode=True) == b"image"
+    assert image.get_payload(decode=True) == data
 
 
 @pytest.mark.asyncio
@@ -583,11 +586,18 @@ async def test_html_form_values_reach_conversation_and_triggers_as_data(harness:
         html = (
             '<input readonly value="/new">'
             f'<p>Boxes: <input type="number" readonly value="{number}"></p>'
-            f'<p>Order: <input type="text" value="AT-{number}"></p>'
+            '<p>Weight: <input type="number" readonly value="1,200"></p>'
+            '<p>Limit: <input type="number" max="1" value=".25e+2"></p>'
+            f'<p>Order: <input list="orders" type="text" value="AT-{number}"></p>'
+            '<datalist id="orders"><option>secret<option>secret</datalist>'
+            '<p><label><input type="radio" name="way" checked disabled>Truck</label> '
+            '<label><input type="radio" name="way">Train</label></p>'
             f"<p>Gates: <select disabled multiple><option hidden>Choose{options}</select></p>"
             "<p>Teams: <select><optgroup hidden><option>secret<optgroup>"
             "<option selected>Red<option>Blue</select></p>"
-            "<p>Auto: <select><optgroup disabled><option>A</optgroup><option>B</select></p>"
+            '<p>Auto: <select id="auto"><label hidden for="auto">secret</label>'
+            '<label for="pickup"><span hidden>secret</span></label>'
+            "<optgroup disabled><option>A</optgroup><option>B</select></p>"
             "<p>None: <select><optgroup disabled><option>A<option>B</select></p>"
             "<p>Fixed: <select><optgroup disabled><option selected>A</optgroup>"
             "<option>B</select></p>"
@@ -624,9 +634,27 @@ async def test_html_form_values_reach_conversation_and_triggers_as_data(harness:
         assert "Gate: [ ] Other" in trigger.text
         assert "Monday ([ ] 09:00; [ ] 10:00); Tuesday ([x] 09:00; [ ] 10:00)" in trigger.text
         assert f"Boxes: {number}" in trigger.text and f"Order: AT-{number}" in trigger.text
+        assert "1,200" not in trigger.text and "Weight: [invalid number]" in trigger.text
+        assert "Limit: .25e+2" in trigger.text
+        assert "[x] Truck" in trigger.text and "[ ] Train" in trigger.text
         for label in ("North", "South", "West"):
             marker = "[x]" if label in (selected, "West") else "[ ]"
             assert f"{marker} {label}" in trigger.text and trigger.text.count(label) == 1
+
+
+def test_radio_selection_respects_form_owners_and_hidden_controls() -> None:
+    html = (
+        '<form id="a"><label for="old">Old</label>'
+        '<input type="radio" name="route" id="old" checked></form>'
+        '<form><label><input type="radio" name="route" checked>Local</label></form>'
+        '<p><label><input type="radio" name="route" form="a" checked>New</label></p>'
+        '<p><label><input type="radio" name="empty">Empty</label></p>'
+        '<p><label><input type="radio" name="route" checked>Outside</label></p>'
+        '<label hidden><input type="radio" name="route" checked>Hidden</label>'
+    )
+    text = parse_mail(make_mail(html=html), fallback_message_id="unused").text
+    assert "Old: [ ]" in text and "[x] New" in text and "[x] Local" in text
+    assert "[ ] Empty" in text and "[ ] Outside" in text and "Hidden" not in text
 
 
 def test_mixed_mail_follows_the_root_through_signed_and_related_wrappers() -> None:
@@ -945,8 +973,14 @@ async def test_forwarded_mail_reaches_the_attachment_store_without_losing_its_co
         + payload
     )
     assert isinstance(original, EmailMessage)
-    report = b"%PDF-1.7"
-    original.add_attachment(report, maintype="application", subtype="pdf", filename="report.pdf")
+    report = b"%PDF-1.7\n1 0 obj"
+    original.add_attachment(
+        report,
+        maintype="application",
+        subtype="pdf",
+        filename="report.pdf",
+        cte="binary" if subtype == "rfc822" else "base64",
+    )
     media_type = f"message/{subtype}"
     if subtype == "global":
         original.replace_header("Subject", "Grüße")
@@ -1258,6 +1292,7 @@ async def test_interrupted_mail_commands_receive_only_one_refusal(
 ) -> None:
     examples = [
         "/ne<select><option>North</option></select>w",
+        "/ne<datalist><option>North</datalist>w",
         "/ne<label hidden>unseen</label>w",
         "/rename A<select><option>North</option></select>B",
         "/rename <input value='North'>",
@@ -1398,19 +1433,38 @@ async def test_imap_generation_change_between_status_and_selection_cannot_admit_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("header", "parent"),
+    ("header", "parent", "headers", "ancestors"),
     [
-        (None, None),
-        ("<plan@example.com>", "<plan@example.com>"),
-        ("(a (<fake@example.com>)) <plan@example.com>\r\n (client)", "<plan@example.com>"),
-        ("<plan@example.com> <other@example.com>", None),
+        (None, None, b"", ()),
+        (None, None, b"References: <a@example.com>\r\n", ("<a@example.com>",)),
+        ("<plan@example.com>", "<plan@example.com>", b"", ()),
+        ("<plan@example.com> <other@example.com>", None, b"", ()),
+        (
+            "(a (<fake@example.com>)) <plan@example.com>\r\n (client)",
+            "<plan@example.com>",
+            b"References: <a@example.com> (old (<fake@example.com>)) <b@example.com>\r\n"
+            b"In-Reply-To: <ignored@example.com>\r\n",
+            ("<a@example.com>", "<b@example.com>"),
+        ),
+        (
+            "<plan@example.com>",
+            "<plan@example.com>",
+            b"In-Reply-To: (<fake@example.com>) <a@example.com>\r\n",
+            ("<a@example.com>",),
+        ),
+        (None, None, b"In-Reply-To: <a@example.com> <b@example.com>\r\n", ()),
+        (None, None, b"In-Reply-To: <a@[\r\n", ()),
     ],
 )
-@pytest.mark.parametrize("ancestors", [(), ("<a@example.com>", "<b@example.com>")])
 async def test_reply_headers_use_only_real_message_ids(
-    harness: Harness, header: str | None, parent: str | None, ancestors: tuple[str, ...]
+    harness: Harness,
+    header: str | None,
+    parent: str | None,
+    headers: bytes,
+    ancestors: tuple[str, ...],
 ) -> None:
-    raw = make_mail(headers={"References": " ".join(ancestors)} if ancestors else {})
+    # Construct thread headers on the wire. EmailMessage repairs malformed ids.
+    raw = headers + make_mail()
     if header:
         raw = raw.replace(b"<m1@example.com>", header.encode())
     else:

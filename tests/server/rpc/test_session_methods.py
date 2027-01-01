@@ -178,6 +178,16 @@ def _assert_store_untouched(sessions: FakeSessions) -> None:
                 "agent_id": "builder",
                 "session_id": "s1",
                 "agent_overrides": {"thinking_effort": "low"},
+                "expected_thinking_effort": "extreme",
+            },
+            "expected_thinking_effort",
+        ),
+        (
+            "session.set_agent_overrides",
+            {
+                "agent_id": "builder",
+                "session_id": "s1",
+                "agent_overrides": {"thinking_effort": "low"},
                 "expected_model": "openai/gpt-mini",
                 "remember": True,
             },
@@ -1220,6 +1230,7 @@ async def test_session_agent_overrides_change_only_the_fields_named(tmp_path: Pa
         "session.set_agent_overrides",
         **session,
         expected_model=state.runtime.agents.get("coder").model,
+        expected_thinking_effort="medium",
         agent_overrides={"thinking_effort": "minimal"},
     )
     assert inherited["agent_overrides"] == {"thinking_effort": "minimal"}
@@ -1258,15 +1269,16 @@ async def test_session_agent_overrides_change_only_the_fields_named(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("replace_session", [False, True])
-async def test_session_effort_checks_model_and_generation_inside_the_metadata_write(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_session: bool
+@pytest.mark.parametrize("changed", ["model", "thinking_effort", "generation"])
+async def test_session_setting_preconditions_hold_inside_the_metadata_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
 ) -> None:
     state = make_state(tmp_path, StubAdapter())
     sessions = state.runtime.chat_sessions
     session = {"agent_id": "coder", "session_id": "session-one"}
     original = "openai/gpt-mini::local:first"
-    replacement = original if replace_session else "openai/gpt-mini::local:second"
+    replacement = "openai/gpt-mini::local:second" if changed == "model" else original
+    current_effort = "high" if changed == "model" else "medium"
     await rpc_result(
         state,
         "session.create",
@@ -1280,7 +1292,7 @@ async def test_session_effort_checks_model_and_generation_inside_the_metadata_wr
     def change_before_write(
         address: SessionAddress, mutation: Callable[[Any], None], **kwargs: Any
     ) -> Any:
-        if replace_session:
+        if changed == "generation":
             sessions.delete(address)
             sessions.create(
                 "coder",
@@ -1288,7 +1300,12 @@ async def test_session_effort_checks_model_and_generation_inside_the_metadata_wr
                 metadata={"agent_overrides": {"model": original, "thinking_effort": "medium"}},
             )
         else:
-            mutate(address, lambda meta: meta["agent_overrides"].update(model=replacement))
+            mutate(
+                address,
+                lambda meta: meta["agent_overrides"].update(
+                    model=replacement, thinking_effort=current_effort
+                ),
+            )
         return mutate(address, mutation, **kwargs)
 
     monkeypatch.setattr(sessions, "mutate_metadata", change_before_write)
@@ -1297,13 +1314,16 @@ async def test_session_effort_checks_model_and_generation_inside_the_metadata_wr
         "session.set_agent_overrides",
         **session,
         expected_model=original,
+        expected_thinking_effort="high",
         expected_generation_id=generation,
         agent_overrides={"thinking_effort": "minimal"},
     )
-    assert refused["code"] == ("session_not_found" if replace_session else "settings_conflict")
+    assert refused["code"] == (
+        "session_not_found" if changed == "generation" else "settings_conflict"
+    )
     stored = sessions.metadata_value(address, "agent_overrides")
     assert stored["model"] == replacement
-    assert stored["thinking_effort"] == ("medium" if replace_session else "high")
+    assert stored["thinking_effort"] == current_effort
 
 
 @pytest.mark.asyncio

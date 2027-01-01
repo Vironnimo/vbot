@@ -1415,7 +1415,7 @@ export default Object.freeze({
     'Agent Secrets are still granted to the ID {id}, kept for another archived Agent.',
   'archive.problem.projectIdTaken': 'A Project with the ID {id} exists.',
   'archive.problem.sessionTaken':
-    'Session IDs in use or reserved for cleanup ({ids}).',
+    'Session addresses in use or reserved for cleanup ({addresses}).',
   'archive.problem.scopeUnavailable':
     'Could not verify Agent {agent} in the Team of Project {project}. Check the Project and retry.',
   'archive.problem.projectCwdClaimed':

@@ -18,7 +18,7 @@ from core.automation.cron import (
     cron_run_overrides,
     job_permission_rules,
 )
-from core.automation.reminders import convertible_reminder
+from core.automation.reminders import convertible_reminder, reminder_revision
 from core.projects import format_agent_address
 from core.sessions import AGENT_DEFAULT_PROJECT
 from core.utils.timestamps import format_canonical_timestamp
@@ -810,8 +810,13 @@ def _cron_job_response(cron_service: Any, job: Any) -> JsonObject:
         "next_fire_at": next_fire,
         "can_convert_to_reminder": reminder is not None,
         **(
+            {"reminder_revision": reminder_revision(job.id, reminder)}
+            if reminder is not None
+            else {}
+        ),
+        **(
             {"reminder_fixed_timezone": reminder["timezone"]}
-            if reminder is not None and "timezone" in reminder
+            if reminder is not None and "rrule" in reminder
             else {}
         ),
         "created_at": job.created_at,

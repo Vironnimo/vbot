@@ -159,7 +159,13 @@ describe('DateField', () => {
     }
     expect(onkeydown).not.toHaveBeenCalled();
 
-    press(input, 'Escape');
+    expect(press(input, 'Enter').defaultPrevented).toBe(true);
+    expect(panel()).toBeNull();
+    expect(onkeydown).not.toHaveBeenCalled();
+    expect(press(input, 'Enter').defaultPrevented).toBe(false);
+    expect(onkeydown).toHaveBeenCalledOnce();
+    input.click();
+    expect(press(input, 'Escape').defaultPrevented).toBe(true);
     expect(panel()).toBeNull();
     press(input, 'ArrowDown');
     await settle();

@@ -585,6 +585,10 @@ async def test_only_the_newest_recordings_are_retained(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service = _service(tmp_path, retained_recordings=2)
+    ids = []
+    for _ in range(2):
+        ids.append(service.start_recording()["recording_id"])
+        await service.stop_recording()
 
     def fail_write(*args: Any, **kwargs: Any) -> None:
         raise OSError("storage unavailable")
@@ -598,14 +602,13 @@ async def test_only_the_newest_recordings_are_retained(
             assert (await service.snapshot())["recording_writes"] == [
                 {"recording_id": failed, "state": "failed"}
             ]
-    ids = []
-    for _ in range(3):
+    # An abandoned trace has a separate slot, even on the first recovery save.
+    assert len(list((tmp_path / "performance").glob("*.trace.json"))) == 3
+    for _ in range(2):
         ids.append(service.start_recording()["recording_id"])
         await service.stop_recording()
-
-    recordings = await service.list_recordings()
-
-    assert [entry["recording_id"] for entry in recordings] == [ids[2], ids[1]]
+        recordings = await service.list_recordings()
+        assert [entry["recording_id"] for entry in recordings] == [ids[-1], ids[-2]]
     assert not any(ids[0] in path.name for path in (tmp_path / "performance").iterdir())
     assert len(await service.list_recordings(limit=1)) == 1
     assert "recording_writes" not in await service.snapshot()

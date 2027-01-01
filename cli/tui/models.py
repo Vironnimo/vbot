@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from cli.tui.app import ConversationApp
 
 
-_MODEL_CHANGED = "The Model changed. Open F4 again to choose a thinking effort for it."
+_SETTINGS_CHANGED = "The Session settings changed. Open F4 again to review your choice."
 
 
 def _current(app: ConversationApp, view: Conversation, key: tuple) -> bool:
@@ -49,11 +49,6 @@ def effective_value(app: ConversationApp, view: Conversation, field: str) -> Any
 def model_reference(app: ConversationApp, view: Conversation) -> str | None:
     value = effective_value(app, view, "model")
     return value if isinstance(value, str) and value else None
-
-
-def _current_effort_label(app: ConversationApp, view: Conversation) -> str:
-    value = effective_value(app, view, "thinking_effort")
-    return value if isinstance(value, str) and value else "not set"
 
 
 def model_choices(models: Any, *, current: str | None = None) -> list[tuple[str, str]]:
@@ -156,18 +151,24 @@ async def menu(app: ConversationApp) -> None:
     key = view.key
     generation = view.expected_generation_id
     current_model = model_reference(app, view)
+    current_effort = effective_value(app, view, "thinking_effort")
+    if not isinstance(current_effort, str) or not current_effort:
+        current_effort = None
 
-    def model_unchanged() -> bool:
-        if model_reference(app, view) == current_model:
+    def unchanged() -> bool:
+        if model_reference(app, view) == current_model and (
+            operation != "thinking_effort"
+            or effective_value(app, view, "thinking_effort") == current_effort
+        ):
             return True
-        app._notice(_MODEL_CHANGED, error=True)
+        app._notice(_SETTINGS_CHANGED, error=True)
         return False
 
     model_label = current_model or "not configured"
     operation = await app.push_screen_wait(
         Picker(
             f"Session settings · Model {model_label} · "
-            f"preferred effort {_current_effort_label(app, view)}",
+            f"preferred effort {current_effort or 'not set'}",
             [
                 ("Choose Model", "model"),
                 ("Choose thinking effort", "thinking_effort"),
@@ -191,17 +192,17 @@ async def menu(app: ConversationApp) -> None:
             )
         )
         return
+    if operation is None or not unchanged():
+        return
     if operation == "model":
         response = await app.client.rpc("model.list", {"task": "chat"})
-        if not _current(app, view, key):
+        if not _current(app, view, key) or not unchanged():
             return
         choices = model_choices(response.get("models"), current=current_model)
         if not choices:
             app._notice("No usable chat Models are available.", error=True)
             return
     elif operation == "thinking_effort":
-        if not model_unchanged():
-            return
         choices, unavailable = [], ""
         if current_model:
             try:
@@ -211,16 +212,11 @@ async def menu(app: ConversationApp) -> None:
                     return
                 app._notice(f"Could not read Model reasoning capabilities: {exc}", error=True)
             else:
-                if not _current(app, view, key) or not model_unchanged():
+                if not _current(app, view, key) or not unchanged():
                     return
                 model = response.get("model")
                 if isinstance(model, dict):
-                    current_effort = effective_value(app, view, "thinking_effort")
-                    choices, unavailable = _reasoning_choices(
-                        model,
-                        current_model,
-                        current_effort if isinstance(current_effort, str) else None,
-                    )
+                    choices, unavailable = _reasoning_choices(model, current_model, current_effort)
                 else:
                     unavailable = "Could not read Model reasoning capabilities."
         else:
@@ -236,7 +232,7 @@ async def menu(app: ConversationApp) -> None:
     value = await app.push_screen_wait(Picker(f"Choose {operation.replace('_', ' ')}", choices))
     if value is None or not _current(app, view, key):
         return
-    if operation == "thinking_effort" and not model_unchanged():
+    if not unchanged():
         return
     changes: JsonObject = {operation: value}
     if view.session:
@@ -245,9 +241,14 @@ async def menu(app: ConversationApp) -> None:
             app._notice("Reopen the Session before changing its settings.", error=True)
             return
         view.refresh_revision += 1
-        params = {**view.params(), "agent_overrides": changes, "expected_generation_id": generation}
+        params = {
+            **view.params(),
+            "agent_overrides": changes,
+            "expected_generation_id": generation,
+            "expected_model": current_model,
+        }
         if operation == "thinking_effort":
-            params["expected_model"] = current_model
+            params["expected_thinking_effort"] = current_effort
         try:
             result = await app.client.rpc("session.set_agent_overrides", params)
         except ClientError as exc:
@@ -255,11 +256,11 @@ async def menu(app: ConversationApp) -> None:
                 if _current(app, view, key):
                     app.navigation.schedule_refresh()
                 raise
-            if operation != "thinking_effort" or exc.code != "settings_conflict":
+            if exc.code != "settings_conflict":
                 raise
             if _current(app, view, key):
                 app.navigation.schedule_refresh()
-                app._notice(_MODEL_CHANGED, error=True)
+                app._notice(_SETTINGS_CHANGED, error=True)
             return
         if view.key != key or not view.available or view.expected_generation_id != generation:
             return

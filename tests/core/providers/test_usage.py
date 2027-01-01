@@ -316,16 +316,22 @@ async def test_minimax_readings_follow_the_model_across_reordered_and_equal_repo
         ([first, second, third], 40.0),
         ([third, second, first, first], 40.0),
         ([first, second, {**third, "remaining": 80}], 20.0),
+        ([third, first, {**third, "remaining": 10}, second, third], None),
     ):
         response = FakeResponse(payload={"model_remains": rows})
         [snapshot] = (
             await _report(FakeTransport({"/token_plan/remains": response}), "minimax")
         ).providers
-        assert [(window.label, window.used_percent) for window in snapshot.windows] == [
+        expected = [
             ("MiniMax-M2 (5h)", 20.0),
             ("MiniMax-M2.7 (5h)", 20.0),
-            ("MiniMax-M3 (5h)", third_percent),
         ]
+        if third_percent is None:
+            assert snapshot.warning and "MiniMax-M3" in snapshot.warning
+        else:
+            expected.append(("MiniMax-M3 (5h)", third_percent))
+            assert snapshot.warning is None
+        assert [(window.label, window.used_percent) for window in snapshot.windows] == expected
 
 
 def _openrouter_key(**changes: Any) -> dict[str, FakeResponse]:
@@ -483,6 +489,36 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
             ),
             {"windows": [UsageWindow(label="Chat", used_percent=None, unlimited=True)]},
             id="copilot-unlimited-without-usage",
+        ),
+        pytest.param(
+            "github-copilot",
+            FakeResponse(
+                payload={
+                    "quota_snapshots": {
+                        "premium_interactions": {
+                            "entitlement": 300,
+                            "remaining": 0,
+                            "percent_remaining": 100,
+                        },
+                        "chat": {"entitlement": 3, "remaining": 2, "percent_remaining": 66},
+                    }
+                }
+            ),
+            {
+                "windows": [
+                    UsageWindow(
+                        label="Chat",
+                        used_percent=34,
+                        used_units=1,
+                        remaining_units=2,
+                        total_units=3,
+                        unit="interactions",
+                    ),
+                ],
+                "error": None,
+                "has_warning": True,
+            },
+            id="copilot-conflict-does-not-hide-a-rounded-window",
         ),
         pytest.param(
             "github-copilot",
@@ -730,6 +766,20 @@ _UNSUPPORTED_SHAPE = {"windows": [], "error": "Unsupported response shape"}
         pytest.param(
             "openrouter",
             {
+                "/credits": FakeResponse(payload={"data": {"total_usage": None}}),
+                "/key": FakeResponse(payload=OPENROUTER_KEY_BODY),
+            },
+            {
+                "windows": [_OPENROUTER_CAP_WINDOW],
+                "credits": None,
+                "error": None,
+                "has_warning": True,
+            },
+            id="openrouter-unknown-balance-keeps-key-budget",
+        ),
+        pytest.param(
+            "openrouter",
+            {
                 "/credits": FakeResponse(status_code=500),
                 "/key": FakeResponse(payload=OPENROUTER_KEY_BODY),
             },
@@ -762,7 +812,9 @@ async def test_report_projects_upstream_body_variants(
         assert report.providers == []
         return
     [snapshot] = report.providers
-    assert {field: getattr(snapshot, field) for field in expected} == expected
+    fields = expected.copy()
+    assert bool(snapshot.warning) is fields.pop("has_warning", False)
+    assert {field: getattr(snapshot, field) for field in fields} == fields
 
 
 def test_clamp_percent_bounds_and_rejects_non_numbers() -> None:

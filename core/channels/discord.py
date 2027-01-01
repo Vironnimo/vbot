@@ -381,6 +381,14 @@ class DiscordChannelAdapter(ChannelAdapter):
                 return
 
             content = _message_content(message)
+            if (
+                conversation.kind == "group"
+                and (fields := _metadata_text(message))
+                and await self._engine.reject_group_keys(
+                    conversation, (), [(conversation, field) for field in fields]
+                )
+            ):
+                return
             rendered = _rendered_content(message)
             attachments = _message_attachments(message)
             if rendered is None and not attachments:
@@ -459,13 +467,8 @@ class DiscordChannelAdapter(ChannelAdapter):
         author_id = _message_author_id(original)
         if author_id is None or _is_guild_message(original):
             return None
-        # Check the raw poll fields. Escaping a newline to JSON can hide
-        # the word boundary before a key, or a Command at the start.
         author = _user_display_name(original.author)
-        fields = [_message_content(original), author]
-        if (poll := getattr(original, "poll", None)) is not None:
-            fields.append(poll.question)
-            fields.extend(answer.text for answer in poll.answers)
+        fields = [_message_content(original), author, *_metadata_text(original)]
         if any(self._engine.is_sensitive_input_text(field) for field in fields if field):
             return None
         text = _rendered_content(original)
@@ -803,18 +806,57 @@ def _message_content(message: Any) -> str | None:
     return content
 
 
-def _rendered_content(message: Any) -> str | None:
-    """Poll data accompanies the message but cannot act as a Command or wake word."""
-    content = _message_content(message)
-    poll = getattr(message, "poll", None)
-    if poll is None:
-        return content
-    answers = [
-        " ".join(str(part) for part in (getattr(answer, "emoji", None), answer.text) if part)
-        for answer in poll.answers
+def _sticker_names(message: Any) -> list[str]:
+    return [
+        name
+        for sticker in getattr(message, "stickers", None) or ()
+        if isinstance(name := getattr(sticker, "name", None), str) and name.strip()
     ]
-    data = json.dumps({"question": poll.question, "answers": answers}, ensure_ascii=False)
-    return f"{content}\n[poll] {data}" if content else f"[poll] {data}"
+
+
+def _metadata_text(message: Any) -> list[str]:
+    """Check raw values before JSON escaping can hide a key or a Command."""
+    fields = _sticker_names(message)
+    if (poll := getattr(message, "poll", None)) is not None:
+        fields.append(poll.question)
+        fields.extend(answer.text for answer in poll.answers if answer.text)
+    return fields
+
+
+def _poll_data(poll: Any) -> dict[str, object]:
+    answers = poll.answers
+    counts = [getattr(answer, "vote_count", None) for answer in answers]
+    finalized = poll.is_finalized() if hasattr(poll, "is_finalized") else None
+    # discord.py also reports zeros for a poll with no results attached.
+    has_results = finalized or any(counts)
+    options: list[dict[str, object]] = []
+    for answer, count in zip(answers, counts, strict=True):
+        text = " ".join(str(part) for part in (getattr(answer, "emoji", None), answer.text) if part)
+        option: dict[str, object] = {"text": text}
+        if has_results and type(count) is int and count >= 0:
+            option["votes"] = count
+        options.append(option)
+    return {
+        "question": poll.question,
+        "answers": options,
+        "finalized": finalized,
+        "multiple": getattr(poll, "multiple", None),
+    }
+
+
+def _rendered_content(message: Any) -> str | None:
+    """Structured content accompanies text but cannot act as a Command or wake word."""
+    from core.chat.wire_shaping import quote_external_value
+
+    parts = []
+    if content := _message_content(message):
+        parts.append(content)
+    poll = getattr(message, "poll", None)
+    if poll is not None:
+        parts.append(f"[poll] {quote_external_value(_poll_data(poll))}")
+    if stickers := _sticker_names(message):
+        parts.append(f"[stickers] {quote_external_value(stickers)}")
+    return "\n".join(parts) or None
 
 
 def _message_attachments(message: Any) -> tuple[Any, ...]:
@@ -875,7 +917,7 @@ def _group_context(message: Any) -> tuple[str | None, list[str]]:
 
     content = _rendered_content(message)
     cards: list[dict[str, object]] = []
-    raw: list[str] = []
+    raw = _metadata_text(message)
     for embed in getattr(message, "embeds", None) or ():
         if getattr(embed, "type", None) != "rich":
             continue

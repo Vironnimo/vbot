@@ -654,12 +654,19 @@ it.each([
     ['Main'],
     () => 'test-projects-unavailable',
   ],
+  [
+    'the Agent list is incomplete',
+    { projects: [] },
+    ['Main'],
+    () => t('calendar.jobs.targetsPartial'),
+    false,
+  ],
 ])(
   'keeps Identity and healthy Project targets when %s',
-  async (_label, projectList, targets, message) => {
+  async (_label, projectList, targets, message, complete = true) => {
     rpcMock.mockImplementation(async (method) => {
       if (method === 'agent.list')
-        return { agents: [{ id: 'main', name: 'Main' }] };
+        return { agents: [{ id: 'main', name: 'Main' }], complete };
       if (method === 'project.list') {
         if (projectList instanceof Error) throw projectList;
         return projectList;

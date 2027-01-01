@@ -13,9 +13,13 @@ from core.providers._responses_deltas import (
     _output_text_delta,
     _reasoning_delta,
 )
-from core.providers._responses_errors import classify_responses_error
+from core.providers._responses_errors import _responses_error_payload, classify_responses_error
 from core.providers._responses_output import _extract_responses_usage, _message_output_text_parts
-from core.providers._responses_snapshots import _completed_event_deltas, _output_item_event_deltas
+from core.providers._responses_snapshots import (
+    _completed_event_deltas,
+    _failed_output_deltas,
+    _output_item_event_deltas,
+)
 from core.providers._responses_values import (
     REASONING_SUMMARY_DELTA_EVENTS,
     RESPONSES_DONE_MARKER,
@@ -97,27 +101,26 @@ def _responses_line_deltas(
                 "Responses provider sent non-object JSON in stream",
                 retryable=False,
             )
-        usage = responses_error_usage_delta(event_name, event_data, state)
-        if usage is not None:
-            yield usage
+        yield from responses_error_deltas(event_name, event_data, state)
         yield from normalize_responses_stream_event(event_name, event_data, state)
 
 
-def responses_error_usage_delta(
+def responses_error_deltas(
     event_name: str, event_data: Mapping[str, Any], state: ResponsesStreamState
-) -> dict[str, Any] | None:
-    """Emit usage from a failure before the original error propagates."""
+) -> list[dict[str, Any]]:
+    """Emit confirmed partial text and Usage before the original error propagates."""
     if responses_event_type(event_name, event_data) not in RESPONSES_ERROR_EVENTS:
-        return None
-    response = event_data.get("response")
-    if not isinstance(response, Mapping):
-        return None
+        return []
+    response = _responses_error_payload(event_data)
+    state.completed_response = {**response, "status": "failed"}
+    deltas = _failed_output_deltas(response, state)
+    if state.tool_calls:
+        defer_tool_calls(deltas)
     usage = _extract_responses_usage(response.get("usage"), state.usage_extras)
-    if usage is None:
-        return None
-    state.usage = dict(usage)
-    state.completed_response = dict(response)
-    return FailureUsageDelta(type="usage", **usage)
+    if usage is not None:
+        state.usage = dict(usage)
+        deltas.append(FailureUsageDelta(type="usage", **usage))
+    return deltas
 
 
 def normalize_responses_stream_event(

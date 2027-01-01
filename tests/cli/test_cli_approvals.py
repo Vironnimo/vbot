@@ -203,3 +203,23 @@ def test_session_permission_decisions_keep_their_address_and_operator(
         code, out, _ = run_cli(*args)
         assert code == 2 and json.loads(out)["error"]["code"] == "user_decision_required"
     assert rpc.calls == [(method, {"agent_id": "a@p", "session_id": "s", **fields})]
+
+
+@pytest.mark.parametrize("default", [False, True])
+def test_session_permissions_distinguish_approval_choice_from_default(
+    rpc: FakeRpc, run_cli: RunCli, default: bool
+) -> None:
+    settings = {"session_grants": [], "restricted": True, "refuse_approvals_default": default}
+    for choice in (None, default, not default):
+        rpc.reply("permissions.session", {**settings, "session_refuse_approvals": choice})
+    rpc.reply("permissions.session", settings)
+
+    def show() -> str:
+        code, out, _ = run_cli("session", "permissions", "show", "coder", "s")
+        assert code == 0
+        return out
+
+    inherited, explicit, opposite, missing = (show() for _ in range(4))
+    assert len({inherited, explicit, opposite, missing}) == 4
+    assert inherited.replace("inherited", "explicit") == explicit
+    assert ("refuse" in inherited) == default

@@ -17,6 +17,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -80,14 +81,15 @@ def write_recovery_report(
     moment = (now or datetime.now(UTC)).astimezone()
     data_dir = instance.data_dir
     install = _installation(data_dir)
-    attempt = _collect(lambda: _last_start(data_dir, install, trigger))
+    startup = _collect(lambda: _startup_output(data_dir, install))
+    attempt = _collect(lambda: _last_start(data_dir, startup, trigger))
     store = _collect(lambda: _data_store(instance))
     configuration = _collect(lambda: _configuration(data_dir))
     sections = [
         _preamble(moment, trigger, instance, install),
         _context(instance, install),
         _attempt_section(attempt),
-        *_output_sections(data_dir, install),
+        *_output_sections(data_dir, install, startup),
         _store_section(store),
         _configuration_section(configuration),
         _recent_section(attempt),
@@ -146,12 +148,18 @@ class _Installation:
 
 
 @dataclass(frozen=True)
+class _LogTail:
+    text: str
+    modified_ns: int
+
+
+@dataclass(frozen=True)
 class _Attempt:
     summary: str
-    cause: str | None
     entries: tuple[dict[str, Any], ...]
     recent: tuple[dict[str, Any], ...]
     sources: tuple[Path, ...]
+    gap: str | None
 
 
 @dataclass(frozen=True)
@@ -221,18 +229,18 @@ def _daily_logs(data_dir: Path) -> list[Path]:
     return [logs / name for name in names[:2]]
 
 
-def _read_entries(path: Path) -> list[dict[str, Any]]:
+def _read_entries(path: Path) -> tuple[list[dict[str, Any]], int]:
     from core.utils.log_viewer import parse_log_entries
 
     with path.open("rb") as handle:
-        size = os.fstat(handle.fileno()).st_size
-        start = max(0, size - _LOG_TAIL_BYTES)
+        stat = os.fstat(handle.fileno())
+        start = max(0, stat.st_size - _LOG_TAIL_BYTES)
         handle.seek(start)
-        data = handle.read()
+        data = handle.read(stat.st_size - start)
     if start:
         # Drop the line the cut started in; parsing begins at the next whole line.
         data = data[data.find(b"\n") + 1 :] if b"\n" in data else b""
-    return parse_log_entries(data.decode("utf-8", errors="replace"))
+    return parse_log_entries(data.decode("utf-8", errors="replace")), stat.st_mtime_ns
 
 
 def _lifecycle(entry: dict[str, Any]) -> str | None:
@@ -246,38 +254,62 @@ def _lifecycle(entry: dict[str, Any]) -> str | None:
     return None
 
 
-def _last_start(data_dir: Path, install: _Installation | None, trigger: Trigger) -> _Attempt:
-    sources = _daily_logs(data_dir)
-    entries = [entry for path in reversed(sources) for entry in _read_entries(path)]
+def _last_start(data_dir: Path, startup: _LogTail | str | None, trigger: Trigger) -> _Attempt:
+    sources: list[Path] = []
+    entries: list[dict[str, Any]] = []
+    last_write: int | None = None
+    gap = None
+    # Keep the contiguous readable tail. A marker before an unreadable day
+    # cannot establish the outcome of the newest attempt.
+    for path in _daily_logs(data_dir):
+        daily = _collect(partial(_read_entries, path))
+        if isinstance(daily, str):
+            gap = f"Could not read {path}: {daily}"
+            break
+        rows, modified = daily
+        last_write = modified if last_write is None else max(last_write, modified)
+        entries[:0] = rows
+        sources.append(path)
     marks = [(index, kind) for index, entry in enumerate(entries) if (kind := _lifecycle(entry))]
-    output = _startup_output(data_dir, install) or ""
-    refusal = next(
-        (
-            line.removeprefix(_REFUSAL)
-            for line in reversed(output.splitlines())
-            if line.startswith(_REFUSAL)
-        ),
-        None,
-    )
+    # Startup output is appended across launches. Only its final line can
+    # date an otherwise unlogged refusal by the file's modification time.
+    refusal = None
+    tied = False
+    if isinstance(startup, _LogTail) and (sources or not gap):
+        last_line = startup.text.rstrip().splitlines()[-1]
+        if last_line.startswith(_REFUSAL) and (
+            last_write is None or startup.modified_ns >= last_write
+        ):
+            refusal = last_line.removeprefix(_REFUSAL)
+            tied = startup.modified_ns == last_write
     last_index, last_kind = marks[-1] if marks else (-1, None)
-    if last_kind == "failed":
+    begin = len(entries)
+    window: list[dict[str, Any]] = []
+    if refusal:
+        summary = (
+            f"unknown (the log and this startup refusal have the same file time: {refusal})"
+            if tied
+            else f"failed before the server wrote a log line: {refusal}"
+        )
+    elif gap and not marks:
+        summary = "unknown (incomplete server logs)"
+    elif last_kind == "failed":
         begin = marks[-2][0] + 1 if len(marks) > 1 else 0
         window = entries[begin:]
-        cause = _cause(window) or refusal
+        cause = _cause(window)
         at = entries[last_index]["timestamp"]
         summary = f"failed at {at}: {cause}" if cause else f"failed at {at}; the log names no cause"
     elif trigger != "manual":
         # The failed process wrote no stop line: it ended before its logging started.
         begin = last_index + 1
         window = entries[begin:]
-        cause = refusal or _cause(window)
+        cause = _cause(window)
         summary = (
             f"failed before the server wrote a log line: {cause}"
             if cause
             else "failed before the server wrote a log line; see the server startup output"
         )
     else:
-        begin, window, cause = len(entries), [], None
         started = next(
             (entries[index] for index, kind in reversed(marks) if kind == "started"), None
         )
@@ -293,7 +325,7 @@ def _last_start(data_dir: Path, install: _Installation | None, trigger: Trigger)
         for entry in entries[:begin]
         if entry["level"] in {"warn", "warning", "error", "critical"}
     ][-_RECENT_ENTRIES:]
-    return _Attempt(summary, cause, tuple(window), tuple(recent), tuple(sources))
+    return _Attempt(summary, tuple(window), tuple(recent), tuple(sources), gap)
 
 
 def _cause(entries: list[dict[str, Any]]) -> str | None:
@@ -307,7 +339,7 @@ def _cause(entries: list[dict[str, Any]]) -> str | None:
     return str(errors[-1]["message"]) if errors else None
 
 
-def _startup_output(data_dir: Path, install: _Installation | None) -> str | None:
+def _startup_output(data_dir: Path, install: _Installation | None) -> _LogTail | None:
     """The newest output of the packaged server launch, which logging does not capture."""
 
     if install is None or install.data_dir != data_dir.resolve():
@@ -318,25 +350,26 @@ def _startup_output(data_dir: Path, install: _Installation | None) -> str | None
 def _crash_output(data_dir: Path) -> str | None:
     """What the crash log holds after the newest process start, without the start line."""
 
-    text = _tail(data_dir / "logs" / "server-crash.log")
-    if text is None:
+    tail = _tail(data_dir / "logs" / "server-crash.log")
+    if tail is None:
         return None
+    text = tail.text
     marker = text.rfind("Server process started (")
     if marker >= 0:
         text = text[text.find("\n", marker) + 1 :] if "\n" in text[marker:] else ""
     return text if text.strip() else None
 
 
-def _tail(path: Path) -> str | None:
+def _tail(path: Path) -> _LogTail | None:
     try:
         with path.open("rb") as handle:
-            size = os.fstat(handle.fileno()).st_size
-            handle.seek(max(0, size - _OUTPUT_BUDGET))
-            data = handle.read()
+            stat = os.fstat(handle.fileno())
+            handle.seek(max(0, stat.st_size - _OUTPUT_BUDGET))
+            data = handle.read(min(stat.st_size, _OUTPUT_BUDGET))
     except FileNotFoundError:
         return None
     text = data.decode("utf-8", errors="replace")
-    return text if text.strip() else None
+    return _LogTail(text, stat.st_mtime_ns) if text.strip() else None
 
 
 def _data_store(instance: ServerInstance) -> _Store:
@@ -519,6 +552,8 @@ def _attempt_section(attempt: _Attempt | str) -> str:
     if isinstance(attempt, str):
         return f"## Last server start\n\nThe logs could not be read: {attempt}"
     lines = ["## Last server start", "", f"Result: {attempt.summary}"]
+    if attempt.gap:
+        lines.append(attempt.gap)
     if attempt.entries:
         sources = ", ".join(str(path) for path in attempt.sources)
         lines += [
@@ -534,15 +569,17 @@ def _attempt_section(attempt: _Attempt | str) -> str:
     return "\n".join(lines)
 
 
-def _output_sections(data_dir: Path, install: _Installation | None) -> list[str]:
+def _output_sections(
+    data_dir: Path, install: _Installation | None, startup: _LogTail | str | None
+) -> list[str]:
     sections = []
-    startup = _collect(lambda: _startup_output(data_dir, install))
     if startup is not None and install is not None:
         path = install.root / "logs" / "server-startup.log"
+        text = startup.text if isinstance(startup, _LogTail) else startup
         sections.append(
             "## Server startup output\n\n"
             f"The newest output of {path}, where the server process writes what it prints "
-            "before its logging starts:\n\n" + _block(str(startup))
+            "before its logging starts:\n\n" + _block(text)
         )
     crash = _collect(lambda: _crash_output(data_dir))
     if crash is not None:

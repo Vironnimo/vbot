@@ -18,7 +18,7 @@ from cli.server_management import CommandResult, ServerInstance
 def _public_usage(row: object) -> dict[str, Any]:
     if not isinstance(row, Mapping):
         return {}
-    result = public_fields(row, "connection", "account", "display_name", "plan", "error")
+    result = public_fields(row, "connection", "account", "display_name", "plan", "error", "warning")
     if isinstance(windows := row.get("windows"), list):
         result["windows"] = [
             public_fields(
@@ -194,12 +194,14 @@ def _format_usage_history(data: Mapping[str, Any]) -> str:
                 lines.append("  - invalid provider entry")
                 continue
             connection = _usage_target(provider)
+            if warning := _string_or_default(provider.get("warning"), ""):
+                lines.append(f"  {connection}: warning: {inline_text(warning)}")
             credits = _format_usage_credits(provider.get("credits"))
             if credits is not None:
                 lines.append(f"  {connection}: {credits.strip()}")
             error = provider.get("error")
             if isinstance(error, str) and error:
-                lines.append(f"  {connection}: error: {error}")
+                lines.append(f"  {connection}: error: {inline_text(error)}")
                 continue
             windows = provider.get("windows")
             if not isinstance(windows, list) or not windows:
@@ -234,12 +236,14 @@ def _format_usage_report(generated_at: object, providers: Sequence[object]) -> s
         display_name = _string_or_default(provider.get("display_name"), connection)
         plan = _string_or_default(provider.get("plan"), "-")
         lines.append(f"- {display_name} ({connection})  plan: {plan}")
+        if warning := _string_or_default(provider.get("warning"), ""):
+            lines.append(f"  warning: {inline_text(warning)}")
         credits_line = _format_usage_credits(provider.get("credits"))
         if credits_line is not None:
             lines.append(credits_line)
         error = provider.get("error")
         if isinstance(error, str) and error:
-            lines.append(f"  error: {error}")
+            lines.append(f"  error: {inline_text(error)}")
         windows = provider.get("windows")
         if not isinstance(windows, list) or not windows:
             if not error:

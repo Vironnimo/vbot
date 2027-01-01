@@ -63,6 +63,7 @@ CREATE TABLE usage_snapshots (
   credits_balance REAL,
   error           TEXT,
   credits_unit    TEXT,
+  warning         TEXT,
   PRIMARY KEY (sample_key, ordinal),
   CHECK (credits_enabled IS NOT NULL OR credits_balance IS NULL)
 ) STRICT, WITHOUT ROWID;
@@ -157,7 +158,7 @@ class UsageHistorySample:
 
     ``sampled_at`` is canonical UTC text. Each Provider entry is the public
     snapshot projection: ``connection``, ``account``, ``display_name``,
-    ``plan``, ``windows``, ``credits`` and ``error``.
+    ``plan``, ``windows``, ``credits``, ``error`` and an optional ``warning``.
     """
 
     sampled_at: str
@@ -294,7 +295,7 @@ class ProviderUsageHistoryStore:
             ).fetchall()
             snapshot_rows = connection.execute(
                 "SELECT n.sample_key, n.ordinal, n.connection, n.account, n.display_name, "
-                "n.plan, n.credits_enabled, n.credits_balance, n.error, n.credits_unit "
+                "n.plan, n.credits_enabled, n.credits_balance, n.error, n.credits_unit, n.warning "
                 "FROM usage_snapshots AS n JOIN usage_samples AS s ON s.sample_key = n.sample_key"
                 f"{where} ORDER BY n.sample_key, n.ordinal",
                 parameters,
@@ -343,6 +344,7 @@ def _insert_sample(connection: sqlite3.Connection, sample: UsageHistorySample) -
                 None if credits is None else credits["balance"],
                 snapshot["error"],
                 None if credits is None else credits["unit"],
+                snapshot.get("warning"),
             )
         )
         for ordinal, window in enumerate(snapshot["windows"]):
@@ -365,8 +367,8 @@ def _insert_sample(connection: sqlite3.Connection, sample: UsageHistorySample) -
                 window_rows.append((*row, window["used_percent"], window["unlimited"]))
     connection.executemany(
         "INSERT INTO usage_snapshots(sample_key, ordinal, connection, account, display_name, "
-        "plan, credits_enabled, credits_balance, error, credits_unit) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "plan, credits_enabled, credits_balance, error, credits_unit, warning) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         snapshot_rows,
     )
     connection.executemany(
@@ -456,6 +458,7 @@ def _assemble_samples(
             credits_balance,
             error,
             credits_unit,
+            warning,
         ) = row
         snapshots.setdefault(sample_key, []).append(
             {
@@ -472,6 +475,7 @@ def _assemble_samples(
                     "unit": credits_unit,
                 },
                 "error": error,
+                **({"warning": warning} if warning is not None else {}),
             }
         )
     return [
@@ -488,7 +492,8 @@ def _assemble_samples(
 def _snapshot_from_dict(raw: Any) -> JsonObject:
     if not isinstance(raw, dict):
         raise UsageHistoryError("provider snapshot must be an object")
-    _require_exact_keys(raw, _SNAPSHOT_KEYS, "provider snapshot")
+    keys = _SNAPSHOT_KEYS | {"warning"} if "warning" in raw else _SNAPSHOT_KEYS
+    _require_exact_keys(raw, keys, "provider snapshot")
     windows_raw = raw["windows"]
     if not isinstance(windows_raw, list):
         raise UsageHistoryError("provider windows must be a list")
@@ -500,6 +505,7 @@ def _snapshot_from_dict(raw: Any) -> JsonObject:
         "windows": [_window_from_dict(item) for item in windows_raw],
         "credits": _credits_from_dict(raw["credits"]),
         "error": _optional_string(raw["error"], "error"),
+        **({"warning": _required_string(raw["warning"], "warning")} if "warning" in raw else {}),
     }
 
 

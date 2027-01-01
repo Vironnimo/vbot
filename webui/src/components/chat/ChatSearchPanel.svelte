@@ -15,13 +15,17 @@
     search.hits.findIndex((hit) => hit.sequence === search.selected?.sequence),
   );
   const count = $derived(search.hits.length);
-  const countText = $derived(
-    !search.complete
-      ? t('chat.search.firstMatches', { count })
-      : count === 1
-        ? t('chat.search.oneMatch')
-        : t('chat.search.matches', { count }),
-  );
+  const countText = $derived.by(() => {
+    if (!search.complete) {
+      if (!count) return t('chat.search.incomplete');
+      return count === 1
+        ? t('chat.search.firstMatch')
+        : t('chat.search.firstMatches', { count });
+    }
+    return count === 1
+      ? t('chat.search.oneMatch')
+      : t('chat.search.matches', { count });
+  });
 
   export function fieldFocused() {
     return !!input && document.activeElement === input;
@@ -56,7 +60,8 @@
     if (isImeComposing(event)) return;
     if (event.key === 'Enter') {
       event.preventDefault();
-      void search.refresh(true);
+      if (search.canContinue) void search.loadMore();
+      else void search.refresh(true);
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       move(event.key === 'ArrowDown' ? 1 : -1);
@@ -164,6 +169,15 @@
         </li>
       {/each}
     </ul>
+    {#if search.canContinue}
+      <div class="more">
+        <Button
+          variant="tertiary"
+          loading={search.searching}
+          onClick={search.loadMore}>{t('chat.search.older')}</Button
+        >
+      </div>
+    {/if}
   {/if}
 </aside>
 
@@ -189,8 +203,12 @@
   }
   input,
   .results,
+  .more,
   .status {
     grid-column: 1/-1;
+  }
+  .more {
+    justify-self: center;
   }
   input {
     width: 100%;

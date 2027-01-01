@@ -69,7 +69,7 @@ if TYPE_CHECKING:
     import asyncio
 
     from core.automation.cron import CronService
-    from core.calendar import CalendarEvent, CalendarService, EventOccurrence
+    from core.calendar import CalendarEvent, CalendarProjection, CalendarService, EventOccurrence
     from core.calendar.service import PrepareJobChange
 
 CALENDAR_TOOL_NAME = "calendar"
@@ -286,6 +286,7 @@ class _CalendarTool(_CalendarRead):
 
     async def run(self, context: ToolContext, arguments: JsonObject) -> JsonObject:
         action = arguments["action"]
+        catalog: CalendarProjection = self._calendar
         try:
             await self._calendar.load()
             if (
@@ -349,8 +350,9 @@ class _CalendarTool(_CalendarRead):
             if action in _REFERENCE_ACTIONS and "id" not in arguments:
                 raise CalendarCallRefusedError(_missing_id(action, arguments))
             if action in READ_ACTIONS:
+                catalog = self._calendar.projection()
                 reader = _CalendarRead(
-                    self._calendar.projection(),
+                    catalog,
                     self._jobs,
                     self._now,
                     jobs_incomplete=self._cron is not None and self._cron.catalog_incomplete,
@@ -367,8 +369,7 @@ class _CalendarTool(_CalendarRead):
         except CalendarCallRefusedError as error:
             return tool_failure("invalid_arguments", str(error))
         except CalendarEventNotFoundError:
-            event_ids = {event.id for event in self._calendar.list_events()}
-            return tool_failure("event_not_found", _not_found(arguments.get("id"), event_ids))
+            return _not_found(arguments.get("id"), catalog)
         except CalendarValidationError as error:
             return tool_failure("invalid_arguments", _validation_message(arguments, error))
         except CalendarPendingRecoveryError as error:
@@ -783,17 +784,23 @@ def _missing_id(action: str, arguments: JsonObject) -> str:
     )
 
 
-def _not_found(item_id: Any, event_ids: set[str]) -> str:
-    """Refuse an unknown id, naming the list call that shows the valid ones."""
+def _not_found(item_id: Any, catalog: CalendarProjection) -> JsonObject:
+    """Only a readable series can rule out an occurrence in a partial catalog."""
     parsed = parse_occurrence_id(item_id) if isinstance(item_id, str) else None
-    if parsed is None:
-        text = f'no event has id "{item_id}"'
+    if parsed and any(event.id == parsed[0] for event in catalog.list_events()):
+        listing = render_call({"action": "get", "id": parsed[0]})
+        detail = f'no occurrence has id "{item_id}"; {listing} shows the series.'
+    elif catalog.catalog_incomplete:
+        return tool_failure(
+            "calendar_storage_error",
+            f"{REFUSAL_PREFIX}some calendar entries could not be read, so vBot cannot verify "
+            f'id "{item_id}". Ask the user to check calendar storage on the server, then '
+            "retry this lookup.",
+        )
     else:
-        text = f'no occurrence has id "{item_id}"'
-        if parsed[0] in event_ids:
-            listing = render_call({"action": "get", "id": parsed[0]})
-            return f"{REFUSAL_PREFIX}{text}; {listing} shows the series."
-    return f'{REFUSAL_PREFIX}{text}; {{"action":"search"}} shows events and their ids.'
+        kind = "occurrence" if parsed else "event"
+        detail = f'no {kind} has id "{item_id}"; {{"action":"search"}} shows events and their ids.'
+    return tool_failure("event_not_found", REFUSAL_PREFIX + detail)
 
 
 def _validation_message(arguments: JsonObject, error: CalendarValidationError) -> str:

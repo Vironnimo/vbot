@@ -126,7 +126,14 @@ __all__ = [
     "OllamaCloudAdapter",
     "REMOTE_METADATA_FIELD",
     "SHOW_ENDPOINT",
+    "catalog_model_id",
 ]
+
+
+def catalog_model_id(raw: Mapping[str, Any]) -> str | None:
+    """Read a local or Cloud tags entry's identity without /api/show enrichment."""
+    value = raw.get("model") or raw.get("name")
+    return value if isinstance(value, str) and value else None
 
 
 def _native_reply_error(error: Any) -> ProviderError:
@@ -246,8 +253,8 @@ class OllamaAdapter(ProviderAdapter):
         """
 
         del defaults
-        model_id = raw.get("model") or raw.get("name")
-        if not isinstance(model_id, str) or not model_id:
+        model_id = catalog_model_id(raw)
+        if model_id is None:
             raise ProviderError("Ollama /api/tags entry has no model id", retryable=False)
 
         details = raw.get("details")

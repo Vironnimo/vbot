@@ -53,6 +53,8 @@ def expiry_from_duration(raw: str) -> datetime:
 
 def time_argument(raw: str) -> datetime:
     """An ISO 8601 time; without an offset, in this computer's time zone."""
+    from core.utils.timestamps import parse_schedule_datetime
+
     text = raw.strip()
     try:
         day = date.fromisoformat(text)
@@ -63,7 +65,7 @@ def time_argument(raw: str) -> datetime:
             f"{text} has no time of day. Use {day}T00:00 for its start or {day}T23:59 for its end."
         )
     try:
-        parsed = datetime.fromisoformat(text)
+        parsed = parse_schedule_datetime(text)
     except ValueError:
         raise argparse.ArgumentTypeError(
             f"{raw!r} is no ISO 8601 time; use for example 2026-11-01T18:00 or "

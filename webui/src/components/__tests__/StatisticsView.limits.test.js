@@ -47,6 +47,7 @@ describe('StatisticsView', () => {
         connection: 'github-copilot:oauth',
         account: 'work',
         display_name: 'Copilot Work',
+        warning: 'Partial reading',
         windows: [{ label: 'Chat', unlimited: true, used_percent: null }],
       },
     );
@@ -91,6 +92,7 @@ describe('StatisticsView', () => {
       t('statistics.limits.unlimited'),
     );
     expect(percentIn(copilotRow, 3)).toBeUndefined();
+    expect(copilotRow.textContent).toContain('Partial reading');
     expect(openaiRow.cells[2].querySelector('.fill--warn')).not.toBeNull();
     expect(openaiRow.cells[2].textContent).toMatch(/Resets in /);
     const balance = strip.querySelector('.balances li');
@@ -112,6 +114,9 @@ describe('StatisticsView', () => {
     ].find((row) => row.textContent.includes(t('statistics.limits.unlimited')));
     expect(unlimited.querySelector('.stats-limit-window__track')).toBeNull();
     expect(unlimited.querySelector('.stats-limit-window__used')).toBeNull();
+    expect(unlimited.closest('.stats-limit-card').textContent).toContain(
+      'Partial reading',
+    );
     // The error snapshot renders its message cleanly rather than crashing.
     expect(document.body.textContent).toContain('GitHub Copilot');
     expect(document.body.textContent).toContain('HTTP 401');

@@ -14,7 +14,7 @@ The frozen serializable projection is:
 
 - `UsageWindow`: label, `used_percent` clamped to 0-100 (null only for explicitly unlimited windows without a measured percentage), ISO-8601 UTC `reset_at` or null, optional window duration, optional used/remaining/total unit counts and unit name (`USD` for money), optional unlimited marker and optional `role` for primary and secondary windows.
 - `UsageCredits`: `enabled`, optional `balance`, and optional `unit` (`USD` when the Provider states a currency; null for a Provider's own credit unit, such as OpenAI's).
-- `ProviderUsageSnapshot`: base Connection id, exact Account id, display name, optional plan, optional structured credits, windows, and optional error.
+- `ProviderUsageSnapshot`: base Connection id, exact Account id, display name, optional plan, optional structured credits, windows, optional error and optional `warning` for an incomplete but usable measurement. A warning preserves the normal cache and passive observation behavior. CLI, Chat and Insights show it alongside the known values. Limits history lists partial observations with the unavailable ones in Details.
 - `UsageReport`: generation timestamp and Provider snapshots.
 
 `report(connections=None)` collects every usable Account of each supported, usable Connection in resolver order. The optional filters accept a base Connection id for all its Accounts or a full `provider:connection:account` for one. Overlapping filters select a target once. The hourly collector uses the same unfiltered selection. A snapshot needs windows, enabled credits, a known balance or an error. A reported zero balance counts even if credits are disabled. The CLI and Limits show each independently known unit count in its reported role.
@@ -40,6 +40,8 @@ Meaningful reports are stored in the canonical `<data-dir>/provider-usage.db` (k
 Schema (Generation 1, `core/providers/usage_history.py`): `usage_samples` (AUTOINCREMENT `sample_key`, `sampled_at`, indexed by `usage_samples_by_time` for the range read and the MAX read), `usage_snapshots` (one row per Provider snapshot, keyed by sample and report ordinal, with flattened plan/credits/error; `credits_unit` was added as a nullable column on 2026-10-08, so older rows read `unit: null`) and `usage_windows` (keyed by sample, snapshot ordinal and window ordinal). Children cascade from their sample. Every stored timestamp (`sampled_at`, `reset_at`) is canonical UTC `YYYY-MM-DDTHH:MM:SS.ffffffZ` (`core/utils/timestamps.py`); offsets are normalized on write and a naive timestamp is rejected, as are naive `since`/`until` bounds (the RPC edge reads a naive input as UTC before it reaches the store). A sample is validated completely before one write transaction (exact keys, finite numbers, `used_percent` clamped to 0-100), so an invalid report stores nothing. Reads reassemble the same public `{sampled_at, providers}` projection in report order.
 
 The nullable `usage_windows.role` preserves the OpenAI field even if both windows share a label and duration or only one is present. A NULL role stays absent from the public window and the normalized login evidence. Never infer it from the window ordinal.
+
+The nullable `usage_snapshots.warning` preserves a partial measurement's diagnostic. A NULL warning stays absent from the public projection and login evidence.
 
 Generation 1 requires a numeric percentage in `usage_windows`. Explicitly unlimited windows without a measured percentage use `usage_unmetered_windows` with the same snapshot and window ordinals. Older readers omit those windows and still see every numeric measurement.
 
@@ -72,7 +74,7 @@ The hourly sampler isolates each automatic attempt. An unexpected collection fai
 - `github-copilot:oauth`: Copilot entitlement/usage using stored GitHub OAuth extra; details in `providers/github-copilot.md`.
 - `ollama-cloud:api-key`: Ollama Cloud session/weekly limits or monthly included credits with exact reset times, plus purchased USD credits, from the documented `/api/balance`; details in `providers/ollama.md`.
 - `minimax:api-key`: MiniMax token-plan remains projection; details in `providers/minimax.md`.
-- `openrouter:api-key`: account credits balance (USD) plus an optional API-key spending-cap window; a failed `/key` probe degrades to a credits-only snapshot. Verified endpoint details in `providers/openrouter.md`.
+- `openrouter:api-key`: account credits balance (USD) and optional API-key spending-cap window. Endpoint failure and partial measurement handling in `providers/openrouter.md`.
 - `opencode-go:api-key`: OpenCode Go 5-hour, weekly and monthly percentages with reset times from the [Go usage endpoint](https://opencode.ai/docs/console/go/#usage); details in `providers/opencode-go.md`. OpenCode Zen exposes no usage to an API key.
 
 OpenAI, Ollama Cloud and OpenCode Go are live-verified as documented in their maps. Ollama Cloud and OpenCode Go skip unusable windows independently and return an error snapshot only when no measurement survives, including Ollama's separate purchased balance. Copilot and MiniMax parsing is intentionally fail-open against inferred upstream shapes. OpenRouter's `/credits` shape is live-verified. The spending-cap window path is unit-tested only (the probe key had no cap set).

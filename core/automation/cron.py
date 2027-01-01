@@ -539,7 +539,7 @@ class CronService(_CronCatalog):
         actor: str = _DEFAULT_ACTOR,
         owner: str | None = None,
         allowed_ssh_directory: SshDirectory | Literal["operator"] | None = None,
-        expected_before_conversion: CronJob | None = None,
+        expected_before_conversion: tuple[CronJob, str] | None = None,
         expected_triggers: Mapping[str, CronWatch | CronEmailTrigger | None] | None = None,
         **fields: Any,
     ) -> CronJob:

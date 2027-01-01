@@ -42,7 +42,7 @@ async def edit(
     job_id: str,
     fields: dict[str, Any],
     *,
-    expected_before_conversion: CronJob | None = None,
+    expected_before_conversion: tuple[CronJob, str] | None = None,
     expected_triggers: Mapping[str, CronWatch | CronEmailTrigger | None] | None = None,
     rename: bool = False,
     actor: str = _DEFAULT_ACTOR,
@@ -146,9 +146,11 @@ async def edit(
                 if actor == "rpc" and (target_changed or "operator_approval" in changed_fields):
                     candidate.operator_approval = candidate.approval_scope()
             if expected_before_conversion is not None:
-                if job != expected_before_conversion or not service.ready_for_reminder_conversion(
-                    job
-                ):
+                from core.automation.reminders import checked_reminder
+
+                original, revision = expected_before_conversion
+                checked_reminder(service, job, revision)
+                if job != original:
                     raise CronJobValidationError(
                         "The job changed during conversion. Reopen it and try again."
                     )

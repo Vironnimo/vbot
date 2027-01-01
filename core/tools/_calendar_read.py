@@ -124,27 +124,56 @@ class _CalendarRead:
 
     def _get(self, arguments: JsonObject) -> JsonObject:
         page, _, _ = self._page(arguments)
+        # The id alone pins the view on later pages. Validate any explicit request here.
+        single_events = arguments.get("single_events")
+        page.arguments.pop("single_events", None)
         item_id = page.arguments.get("id")
         if not item_id:
             raise CalendarCallRefusedError(
                 refusal("get needs id from list or search.", page.arguments, id=STAND_INS["id"])
             )
         parsed = parse_occurrence_id(item_id)
+        query = canonical_casefold(page.arguments.get("query", ""))
         if parsed is not None:
             event = self._calendar.get_event(parsed[0])
-            fields = self._occurrence_fields(self._calendar.get_occurrence(item_id), event)
+            item = self._calendar.get_occurrence(item_id)
+            if single_events is False:
+                raise CalendarCallRefusedError(
+                    "calendar was not run: this id selects one occurrence and cannot use "
+                    "singleEvents=false. Use get with the series id for the whole series."
+                )
+            fields = self._occurrence_fields(item, event) if _matches(item, query) else None
         else:
             event = self._calendar.get_event(item_id)
-            fields = self._event_result(event)
-            if event.exdates:
+            if single_events is True and event.recurring:
+                raise CalendarCallRefusedError(
+                    "calendar was not run: this id selects a series and cannot use "
+                    "singleEvents=true without a window. Use list with this id, time_min and "
+                    "time_max for individual occurrences."
+                )
+            fields = self._search_fields(event, query) if query else self._event_result(event)
+            if fields and event.exdates:
                 fields["removed_occurrences"] = ", ".join(
                     occurrence_id(event.id, key) for key in sorted(event.exdates)
                 )
-            if event.overrides:
+            if fields and event.overrides:
                 fields["changed_occurrences"] = ", ".join(
                     occurrence_id(event.id, key) for key in sorted(event.overrides)
                 )
-        return self._catalog_result(page, iter([((item_id,), _fields_text(fields))]), {})
+        records = [((item_id,), _fields_text(fields))] if fields else []
+        counts = {("occurrences" if parsed else "events"): 0} if query else {}
+        return self._catalog_result(page, iter(records), counts)
+
+    def _search_fields(self, event: CalendarEvent, query: str) -> JsonObject | None:
+        matches = [key for key, value in sorted(event.overrides.items()) if _matches(value, query)]
+        if not _matches(event, query) and not matches:
+            return None
+        fields = self._event_result(event)
+        if matches:
+            fields["matching_occurrences"] = ", ".join(
+                occurrence_id(event.id, key) for key in matches
+            )
+        return fields
 
     def _search(self, arguments: JsonObject) -> JsonObject:
         page, _, _ = self._page(arguments)
@@ -155,17 +184,8 @@ class _CalendarRead:
                 position = (event.created_at, event.id)
                 if page.position and position < page.position:
                     continue
-                matches = [
-                    key for key, value in sorted(event.overrides.items()) if _matches(value, query)
-                ]
-                if not _matches(event, query) and not matches:
-                    continue
-                fields = self._event_result(event)
-                if matches:
-                    fields["matching_occurrences"] = ", ".join(
-                        occurrence_id(event.id, key) for key in matches
-                    )
-                yield position, "\n\n" + _fields_text(fields)
+                if fields := self._search_fields(event, query):
+                    yield position, "\n\n" + _fields_text(fields)
 
         return self._catalog_result(page, records(), {"events": 0})
 

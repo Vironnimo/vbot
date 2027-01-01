@@ -35,7 +35,7 @@ files, and shutdown cancels playback and joins file cleanup through `aclose`.
 
 OpenRouter and Google transcription label `audio/wav`, `audio/x-wav` and `audio/wave` as WAV independently of the filename.
 
-On the OpenAI-compatible multipart route, `auto` requests detection only in `language`. The vocabulary prompt is free text. Use the response media type independently of the requested format, ignoring case and parameters. Plain text, SRT and WebVTT carry the transcript directly. JSON, missing and generic binary media types require a structured transcription result. Unsupported types such as HTML or CSV leave the outcome unknown without replay. Preserve literal markup in legitimate transcripts.
+On the OpenAI-compatible multipart route, `auto` requests detection only in `language`. The vocabulary prompt is free text. Identify the response media type independently of the requested format, ignoring case and parameters. Decode plain text, SRT and WebVTT strictly with the response charset or UTF-8 if absent. JSON, missing and generic binary media types require a structured transcription result. Undecodable text and unsupported types such as HTML or CSV leave the outcome unknown without replay. Preserve literal markup and encoded replacement characters in legitimate transcripts.
 
 `SpeechSynthesisResult` contains audio bytes, media type, response format, and optional generation id.
 
@@ -604,7 +604,7 @@ Callers of `SpeechService` should see expected speech errors as `SpeechError` su
 - `SpeechBusyError` when all four transcription admission slots are occupied; retry after an active request finishes.
 - `SpeechUnsupportedTargetError` for configured local targets with no execution adapter.
 - `SpeechExecutionError` for provider/network/runtime request failures.
-- `SpeechOutcomeUnknownError` for TTS requests that may have completed but cannot be safely replayed; the `generate_speech` Tool returns `provider_outcome_unknown`, `retryable: false`, plus the operation key in its message.
+- `SpeechOutcomeUnknownError` for STT or TTS requests that may have completed but cannot be safely replayed. The `generate_speech` Tool returns `provider_outcome_unknown`, `retryable: false`, plus the operation key in its message.
 - After synthesis succeeds, a filesystem failure in `synthesize_artifact` raises the shared `OutputWriteError` with the audio directory and an English cause. This distinguishes a failed recording save from a failed synthesis.
 
 Missing STT bindings and Provider request failures are logged through `vbot.speech` without credentials. Provider/network failures during client preparation or execution become `SpeechExecutionError` for both STT and TTS, with the unknown-outcome subtype preserved. Rejected source audio remains `SpeechInputError`. The server maps invalid audio to HTTP 400, exceeded input limits to 413, full STT admission to 429, `SpeechArtifactNotFoundError` to 404, `SpeechConfigurationError` to 409, `SpeechUnsupportedTargetError` to 422, and `SpeechExecutionError` to 502.

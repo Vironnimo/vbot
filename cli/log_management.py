@@ -56,18 +56,24 @@ def log_read(
         options += (f"--query={query}",)
     if json_output:
         options += ("--json",)
-    base = ("vbot", "log", "read", *target_options(instance), *options, "--page-size", str(limit))
+    base = ("vbot", "log", "read", *target_options(instance), *options)
+    count_option = "--page-size" if paged and limit else "--limit"
+    count = limit
 
     def continuation(offset: int) -> str:
         operand = ("--", file_name) if file_name.startswith("-") else (file_name,)
         anchor = ("--cursor", cursor) if cursor else ()
-        return format_command((*base, "--before", str(offset), *anchor, *operand))
+        return format_command(
+            (*base, count_option, str(count), "--before", str(offset), *anchor, *operand)
+        )
 
     def next_line(offset: int) -> str:
         command = continuation(offset)
         if len(command) > 5_000 or inline_text(command) != command:
             anchor = f" --cursor {inline_text(cursor)}" if cursor else ""
-            return f"Continue the same log read with --before {offset}{anchor}."
+            return (
+                f"Continue the same log read with {count_option} {count} --before {offset}{anchor}."
+            )
         return "Next: " + command
 
     needle = query.casefold() if query else ""
@@ -79,6 +85,7 @@ def log_read(
         budget -= 96  # Allow for the cursor returned by the newest read.
     page_end = before
     following: int | None = None
+    interrupted: CommandResult | None = None
     matched = 0
     fragmented = False
     # A manually entered offset has no originating page. Anchor it to the file
@@ -99,18 +106,25 @@ def log_read(
             params["cursor"] = cursor
         payload = _rpc_call(instance, "log.read", params)
         if not payload.ok:
-            return payload.to_command_result()
+            error = payload.to_command_result()
+            # No verified progress on the first page. A rejected anchor can
+            # mean the file changed and must never be used to combine reads.
+            if before == page_end or (error.failure and error.failure.code == "invalid_request"):
+                return error
+            interrupted = error
+            following = before
+            count = limit - len(selected) if limit else 0
+            break
         if before is None:
             cursor = payload.data.get("cursor")
         entries = payload.data.get("entries")
         if not isinstance(entries, list):
             return CommandResult(False, "RPC result missing log entries", instance)
         resolved_file = _string_or_default(payload.data.get("file"), file_name)
-        if paged and resolved_file != file_name:
+        if resolved_file != file_name:
             return CommandResult(
                 False, "The server returned a page from a different log file.", instance
             )
-        file_name = resolved_file
         next_before = payload.data.get("next_before")
         if next_before is not None and (
             type(next_before) is not int
@@ -164,13 +178,14 @@ def log_read(
 
     selected.reverse()
     next_command = continuation(following) if following is not None else None
-    total = f"{matched}+" if next_before is not None else str(matched)
-    lines = [
-        f"log: {inline_text(file_name)}",
-        f"Showing {len(selected)} matching entries, in file order."
-        if paged
-        else f"showing {len(selected)} of {total} matching entries; --limit 0 reads all",
-    ]
+    lines = [f"log: {inline_text(file_name)}"]
+    if interrupted:
+        lines.extend([interrupted.message, "Incomplete log read."])
+    if paged or interrupted:
+        lines.append(f"Showing {len(selected)} matching entries, in file order.")
+    else:
+        total = f"{matched}+" if next_before is not None else str(matched)
+        lines.append(f"showing {len(selected)} of {total} matching entries; --limit 0 reads all")
     warning = (
         "Oversized log entries were split. Filters can miss matches. "
         "Read with --all and no filters to inspect all fragments."
@@ -179,18 +194,20 @@ def log_read(
         lines.append(warning)
     if rendered:
         lines.extend(reversed(rendered))
-    elif not fragmented:
+    elif not fragmented and not interrupted:
         lines.append("no entries")
     if following is not None:
         lines.append(next_line(following))
     return CommandResult(
-        ok=True,
-        message="\n".join(lines),
+        ok=interrupted is None,
+        message=interrupted.message if interrupted and json_output else "\n".join(lines),
         instance=instance,
+        failure=interrupted.failure if interrupted else None,
         attention=(warning,) if fragmented else (),
         data={
             "file": file_name,
             "entries": selected,
+            **({"incomplete": True} if interrupted else {}),
             **({"fragmented": True} if fragmented else {}),
             "next_before": following,
             "cursor": cursor if following is not None else None,

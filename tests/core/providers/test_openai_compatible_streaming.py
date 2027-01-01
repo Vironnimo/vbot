@@ -876,7 +876,7 @@ async def test_repaired_stream_accounts_for_usage_before_the_first_output(
 ) -> None:
     rejected = sse_response(
         sse(
-            {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 1}},
+            {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 0}},
             {
                 "error": {
                     "type": "invalid_request_error",
@@ -918,11 +918,11 @@ async def test_repaired_stream_accounts_for_usage_before_the_first_output(
                 assert result["usage"] == reported[-1]
     assert route.call_count == 2
     assert reported[-1] == (
-        {"input_tokens": 10, "output_tokens": 1, "last_request_usage": {}}
+        {"input_tokens": 10, "output_tokens": 0, "last_request_usage": {}}
         if disconnects
         else {
             "input_tokens": 30,
-            "output_tokens": 3,
+            "output_tokens": 2,
             "last_request_usage": {"input_tokens": 20, "output_tokens": 2},
         }
     )

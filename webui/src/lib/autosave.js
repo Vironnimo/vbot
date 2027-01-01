@@ -169,29 +169,24 @@ export function createAutosaveParticipant({
     return operation;
   }
 
+  function hasPending() {
+    return (
+      (activeSave !== null || interrupted !== null || hasChanges()) &&
+      !coveredByReleasedSave()
+    );
+  }
+
   async function flush() {
     cancelPending();
 
     for (let pass = 0; pass < MAX_STABLE_SAVE_PASSES; pass += 1) {
-      if (coveredByReleasedSave()) {
-        return true;
-      }
-      if (activeSave) {
-        if (!(await activeSave)) return false;
-        // A queued edit may already have started its own save. Join it
-        // instead of scheduling a transition retry behind it.
-        continue;
-      }
-
-      if (!interrupted && !hasChanges()) {
-        return true;
-      }
-      if (!(await runSave('transition'))) {
-        return false;
-      }
+      if (!hasPending()) return true;
+      // A queued edit may already have started its own save. Join it
+      // instead of scheduling a transition retry behind it.
+      if (!(await (activeSave ?? runSave('transition')))) return false;
     }
 
-    return false;
+    return !hasPending();
   }
 
   return {
@@ -204,9 +199,7 @@ export function createAutosaveParticipant({
     // Reactive when the caller's `hasChanges` reads reactive draft state;
     // in-flight writes are not tracked here (see hasPending).
     hasChanges,
-    hasPending: () =>
-      (activeSave !== null || interrupted !== null || hasChanges()) &&
-      !coveredByReleasedSave(),
+    hasPending,
     // Stop holding transitions for the write running now; edits made after
     // it started still wait for it, because writes stay serialized.
     release: () => {
@@ -309,7 +302,7 @@ export function createAutosaveCoordinator(onServerReady) {
       }
     }
 
-    return false;
+    return !hasPending();
   }
 
   // The user left while saves were still running: they finish in the

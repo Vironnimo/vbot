@@ -740,6 +740,7 @@ describe('model selection value', () => {
       connection: 'openai:subscription',
       account: id,
     }));
+    observations.push({ connection: 'openai:api-key', account: 'default' });
     const inputs = {
       providers: [{ id: 'openai', name: 'OpenAI', connections }],
       observations,
@@ -761,6 +762,46 @@ describe('model selection value', () => {
       name: 'OpenAI',
       observation: undefined,
     });
+    const restricted = {
+      ...inputs,
+      models: [
+        {
+          ...catalogModel('openai/gpt', 'openai'),
+          available_accounts: { subscription: ['work'] },
+        },
+      ],
+    };
+    expect(
+      modelProviderLimits('openai/gpt::api-key:default', restricted)
+        .observation,
+    ).toBeUndefined();
+    expect(
+      modelProviderLimits('openai/gpt::subscription:other', restricted)
+        .observation,
+    ).toBeUndefined();
+    expect(
+      modelProviderLimits('openai/gpt::api-key', {
+        ...restricted,
+        resolved: true,
+      }).observation,
+    ).toBe(observations[3]);
+    const pin = 'openai/gpt::subscription';
+    const video = {
+      ...inputs.models[0],
+      capabilities: { task_types: ['video'] },
+    };
+    for (const models of [[], [video]]) {
+      expect(
+        modelProviderLimits(pin, { ...inputs, models }).observation,
+      ).toBeUndefined();
+      expect(
+        modelProviderLimits(pin, { ...inputs, models, resolved: true })
+          .observation,
+      ).toBe(observations[2]);
+    }
+    expect(
+      modelProviderLimits(pin, { ...inputs, models: undefined }).observation,
+    ).toBe(observations[0]);
   });
 
   it('keeps the account part inside the connection suffix', () => {

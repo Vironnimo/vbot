@@ -76,6 +76,7 @@ from core.providers._responses_wire import (
     responses_returned_reasoning,
     stream_responses_sse,
 )
+from core.providers._wire_attempt_usage import reports_generation
 from core.providers._wire_learning import (
     RepairedResponse,
     buffered_usage,
@@ -247,8 +248,7 @@ class OpenRouterAdapter(OpenAICompatibleAdapter):
         if error := _openrouter_error(response):
             # The Responses decoder accepts Chat token aliases on gateway wires.
             usage = _extract_responses_usage(response.get("usage"), _openrouter_usage_extras)
-            if usage and (usage.get("output_tokens") or usage.get("reasoning_tokens")):
-                # Generation started even if the gateway omitted its partial text.
+            if reports_generation(usage):
                 error = ProviderPartialResponseError(str(error))
             error.failure_usage = usage
             raise error

@@ -164,6 +164,7 @@ async def test_samples_reassemble_the_public_snapshot_projection(
     store: ProviderUsageHistoryStore,
 ) -> None:
     complete = _snapshot(
+        warning="Partial reading",
         windows=[
             _window(label="5h", unlimited=False, used_units=3, total_units=10, unit="requests"),
             _window(
@@ -177,7 +178,7 @@ async def test_samples_reassemble_the_public_snapshot_projection(
                 remaining_units=7.5,
                 unlimited=True,
             ),
-        ]
+        ],
     )
     credits_only = _snapshot(
         connection="openrouter:api-key",
@@ -266,6 +267,7 @@ async def test_append_normalizes_timestamps_and_clamps_percentages(
             _snapshot(credits={"enabled": 1, "balance": None, "unit": None}),
         ),
         ("2026-07-01T01:00:00+00:00", _snapshot(account="")),
+        ("2026-07-01T01:00:00+00:00", _snapshot(warning=1)),
         ("2026-07-01T01:00:00+00:00", {**_snapshot(), "raw": {}}),
         ("2026-07-01T01:00:00", _snapshot()),
     ],

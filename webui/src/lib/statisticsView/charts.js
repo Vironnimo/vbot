@@ -73,7 +73,7 @@ function dateKeyOf(utcMidnight) {
   return new Date(utcMidnight).toISOString().slice(0, 10);
 }
 
-/** Restore the server's contiguous series from its first key and length. */
+/** Restore the server's series, including idle days but skipping absent dates. */
 export function expandUsageSeries(section, bucket) {
   const rows = section.series ?? [];
   const range = section.series_range;
@@ -87,12 +87,14 @@ export function expandUsageSeries(section, bucket) {
     hourly ? `${range.first.slice(0, 19)}Z` : range.first,
   );
   const result = [];
+  const skipped = range.skipped_dates ?? [];
   let next = 0;
-  for (let index = 0; index < range.count; index += 1) {
+  for (let index = 0; index < range.count + skipped.length; index += 1) {
     const time = first + index * step;
     const key = hourly
       ? `${new Date(time).toISOString().slice(0, 19)}.000000Z`
       : dateKeyOf(time);
+    if (skipped.includes(key)) continue;
     const row = rows[next];
     if (row?.[field] === key) {
       result.push(row);

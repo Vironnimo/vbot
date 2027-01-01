@@ -51,6 +51,10 @@ export default Object.freeze({
   'external.browse': 'Find history',
   'external.found': '{count} items found',
   'external.next': 'Next page',
+  'external.resultsChanged':
+    'The Session list changed. Select Find history to search again.',
+  'external.previewChanged':
+    'The Session changed. Select Retry to preview it from the beginning.',
   'external.fullHistory':
     'The import preserves all {count} history entries. This is a paged preview. Referenced attachment files are not copied; old Tools and processes are not resumed.',
   'external.project': 'Working Project',
@@ -603,7 +607,10 @@ export default Object.freeze({
   'chat.search.title': 'Search conversation',
   'chat.search.matches': '{count} matches',
   'chat.search.oneMatch': '1 match',
-  'chat.search.firstMatches': 'First {count} matches',
+  'chat.search.incomplete': 'Older messages have not been searched yet.',
+  'chat.search.firstMatch': '1 match so far',
+  'chat.search.firstMatches': '{count} matches so far',
+  'chat.search.older': 'Search older messages',
   'chat.search.searching': 'Searching…',
   'chat.search.loading': 'Loading message…',
   'chat.search.unavailable': 'This message is no longer available.',

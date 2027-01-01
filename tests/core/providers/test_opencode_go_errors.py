@@ -13,6 +13,7 @@ import httpx
 import pytest
 import respx
 
+from core.chat.streaming import StreamingAccumulator
 from core.providers.errors import (
     NetworkError,
     ProviderAuthError,
@@ -216,31 +217,60 @@ async def test_responses_error_event_preserves_http_recovery(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "mode", ["limit", "partial", "generated", "rate_limit_exceeded", "invalid_request_error"]
+    ("mode", "streaming"),
+    [
+        ("limit", False),
+        ("limit", True),
+        ("partial", False),
+        ("generated", False),
+        ("generated", True),
+        ("reasoning", True),
+        ("rate_limit_exceeded", False),
+        ("invalid_request_error", False),
+    ],
 )
-async def test_buffered_failed_responses_preserve_usage_and_repair_only_empty_rejections(
+async def test_failed_responses_preserve_usage_and_repair_only_empty_rejections(
     mode: str,
+    streaming: bool,
 ) -> None:
     adapter = go_adapter()
-    limit = mode in {"limit", "partial", "generated"}
+    limit = mode in {"limit", "partial", "generated", "reasoning"}
     error = {
         "code": "invalid_request_error" if limit else mode,
         "message": "supports at most 4000 completion tokens" if limit else "test rejection",
     }
-    usage = {"input_tokens": 2, "output_tokens": int(mode == "generated")}
+    usage: dict[str, Any] = {"input_tokens": 2, "output_tokens": int(mode == "generated")}
+    if mode == "reasoning":
+        usage = {"input_tokens": 2, "output_tokens_details": {"reasoning_tokens": 2}}
     output = [{"type": "output_text", "text": "private partial text"}] if mode == "partial" else []
     failed = {"status": "failed", "output": output, "error": error, "usage": usage}
+    event = failed if mode == "reasoning" else {"response": failed}
+    accumulator = StreamingAccumulator()
+
+    async def request() -> dict[str, Any]:
+        if streaming:
+            async for delta in adapter.stream(
+                HELLO, model_id=RESPONSES_MODEL, max_output_tokens=8000
+            ):
+                accumulator.add_delta(delta)
+            return accumulator.finalize_assistant_fields().to_response_dict()
+        response = await adapter.send(HELLO, model_id=RESPONSES_MODEL, max_output_tokens=8000)
+        return adapter.normalize_response(response, model_id=RESPONSES_MODEL)
+
     with respx.mock, caller_owns_retries():
         route = respx.post(RESPONSES_URL).mock(
             side_effect=[
-                httpx.Response(200, json=failed),
-                success_response("responses", streaming=False),
+                httpx.Response(
+                    200,
+                    text=f"event: response.failed\ndata: {json.dumps(event)}\n\n",
+                )
+                if streaming
+                else httpx.Response(200, json=failed),
+                success_response("responses", streaming=streaming),
             ]
         )
-        request = adapter.send(HELLO, model_id=RESPONSES_MODEL, max_output_tokens=8000)
         if mode == "limit":
-            response = await request
-            normalized = adapter.normalize_response(response, model_id=RESPONSES_MODEL)
+            normalized = await request()
             assert normalized["content"] == "Done"
             assert normalized["usage"] == {
                 "input_tokens": 13,
@@ -252,7 +282,7 @@ async def test_buffered_failed_responses_preserve_usage_and_repair_only_empty_re
             ] == [8000, 4000]
         else:
             with pytest.raises(ProviderError) as caught:
-                await request
+                await request()
             assert type(caught.value) is (
                 ProviderPartialResponseError
                 if limit
@@ -260,7 +290,12 @@ async def test_buffered_failed_responses_preserve_usage_and_repair_only_empty_re
                 if mode == "rate_limit_exceeded"
                 else ProviderError
             )
-            assert caught.value.failure_usage == usage
+            if streaming:
+                assert accumulator.usage == (
+                    {"input_tokens": 2, "reasoning_tokens": 2} if mode == "reasoning" else usage
+                )
+            else:
+                assert caught.value.failure_usage == usage
             assert error["message"] in str(caught.value) and "private partial text" not in str(
                 caught.value
             )

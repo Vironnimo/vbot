@@ -243,6 +243,8 @@ def session_activity_payload(
         "work_started_at": _timestamp(activity.work_started_at),
         "waiting_for": waiting_for_payload(activity.waiting_for),
     }
+    if activity.work_span_id is not None:
+        payload["work_span_id"] = activity.work_span_id
     if not activity.contributes_to_agent_activity:
         payload["contributes_to_agent_activity"] = False
     if finished is not None:
@@ -251,6 +253,8 @@ def session_activity_payload(
             "finished_at": format_canonical_timestamp(finished.finished_at),
             "duration_ms": finished.duration_ms,
         }
+        if finished.work_span_id is not None:
+            payload["finished_work"]["work_span_id"] = finished.work_span_id
     return payload
 
 

@@ -59,6 +59,9 @@
         .join(' · ')}
     </div>
   {/if}
+  {#if snapshot.warning}
+    <div class="provider-meta">{snapshot.warning}</div>
+  {/if}
 {/snippet}
 
 {#snippet periodCell(row, column)}

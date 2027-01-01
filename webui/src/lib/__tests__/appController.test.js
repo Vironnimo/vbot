@@ -415,6 +415,7 @@ describe('App controller', () => {
     expect(state.sessionActivity).toBeNull();
     await hello([
       row('alpha', null, 'one', 'working', {
+        work_span_id: 'span_a',
         contributes_to_agent_activity: false,
       }),
       row('builder', 'web', 'two', 'waiting', {
@@ -426,6 +427,7 @@ describe('App controller', () => {
         agentAddress: 'alpha',
         sessionId: 'one',
         state: 'working',
+        workSpanId: 'span_a',
         workStartedAt: '2026-10-21T10:00:00+00:00',
         waitingFor: { subagents: 0, commands: 0, results: 0 },
         contributesToAgentActivity: false,
@@ -434,6 +436,7 @@ describe('App controller', () => {
         agentAddress: 'builder@web',
         sessionId: 'two',
         state: 'waiting',
+        workSpanId: null,
         workStartedAt: '2026-10-21T10:00:00+00:00',
         waitingFor: { subagents: 2, commands: 1, results: 0 },
         contributesToAgentActivity: true,

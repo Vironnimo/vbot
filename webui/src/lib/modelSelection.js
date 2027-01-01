@@ -530,12 +530,19 @@ export function modelProviderLimits(
   const provider = providers.find((entry) => entry.id === providerId);
   const { localId, accountId } = splitConnectionSuffix(connectionLocalId);
   const connections = provider?.connections ?? [];
-  const catalogModel = models?.find((entry) => entry.id === model);
+  const catalogModel = models?.find(
+    (entry) => entry.id === model && isChatModel(entry),
+  );
+  // A loaded catalog can rule out the selection even when the Connection
+  // remains usable for other Models. A Run's resolved route is authoritative.
+  if (!resolved && models && !catalogModel)
+    return { name: provider?.name ?? providerId, observation: undefined };
   const usable = connections.filter((entry) => entry.usable);
+  const allowed = connectionsAllowedForModel(catalogModel, usable);
   const connection = localId
-    ? connections.find((entry) => entry.id === `${providerId}:${localId}`)
+    ? allowed.find((entry) => entry.id === `${providerId}:${localId}`)
     : catalogModel || usable.length === 1
-      ? connectionsAllowedForModel(catalogModel, usable)[0]
+      ? allowed[0]
       : null;
   // A running reference omits the default Account. An unqualified selection
   // instead uses the first usable Account in the Connection's catalog order.
@@ -543,9 +550,7 @@ export function modelProviderLimits(
   const account = resolved
     ? accountId || DEFAULT_ACCOUNT_ID
     : accounts.find((entry) => !accountId || entry.id === accountId)?.id;
-  const connectionId = resolved
-    ? `${providerId}:${localId}`
-    : connection?.usable && connection.id;
+  const connectionId = resolved ? `${providerId}:${localId}` : connection?.id;
   const observation = observations.find(
     (entry) => entry.connection === connectionId && entry.account === account,
   );

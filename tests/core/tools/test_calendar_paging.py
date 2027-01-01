@@ -213,17 +213,29 @@ def test_unreadable_jobs_leave_entries_visible_but_reminders_unknown(
     assert "warning" not in recovered["data"] and path.read_bytes() == before
 
 
-def test_partial_catalog_lists_valid_events_but_cannot_confirm_free_time(tmp_path, monkeypatch):
+def test_partial_catalog_can_only_confirm_readable_events(tmp_path, monkeypatch):
     monkeypatch.setattr("core.tools.calendar.datetime", clock_at(datetime(2030, 1, 1, tzinfo=UTC)))
     service = calendar_tool(tmp_path).service
-    busy = service.create_event(title="Busy", start="2030-01-02T10:00")
-    other = service.create_event(title="Other", start="2030-01-02T12:00")
+    busy = service.create_event(title="Busy", start="2030-01-02T10:00", rrule="FREQ=DAILY;COUNT=2")
+    other = service.create_event(
+        title="Other", start="2030-01-02T12:00", rrule="FREQ=DAILY;COUNT=2"
+    )
     path = tmp_path / "calendar" / "events.json"
     original = path.read_bytes()
     payload = json.loads(original)
     next(row for row in payload["events"] if row["id"] == busy.id)["title"] = None
     path.write_bytes(json.dumps(payload).encode())
+    damaged = path.read_bytes()
     tool = calendar_tool(tmp_path)
+    occurrence = occurrence_id(busy.id, "2030-01-03T10:00")
+    for target in (busy.id, occurrence, "evt_unknown"):
+        for read in ({"action": "get"}, {"action": "list", "time_min": "2030-01-01"}):
+            result, _ = tool.call({**read, "id": target})
+            assert result["error"]["code"] == "calendar_storage_error"
+            assert not result["error"].get("retryable")
+    tool.succeeded({"action": "get", "id": occurrence_id(other.id, "2030-01-03T12:00")})
+    missing, _ = tool.call({"action": "get", "id": occurrence_id(other.id, "2030-01-04T12:00")})
+    assert missing["error"]["code"] == "event_not_found"
     for action in ("list", "search"):
         response, _ = tool.call({"action": action})
         data = response["data"]
@@ -236,12 +248,16 @@ def test_partial_catalog_lists_valid_events_but_cannot_confirm_free_time(tmp_pat
     }
     result, _ = tool.call(free)
     assert result["error"]["code"] == "calendar_storage_error" and result["data"] is None
+    assert path.read_bytes() == damaged
     path.write_bytes(original)
     restored = calendar_tool(tmp_path)
+    restored.succeeded({"action": "get", "id": occurrence})
+    missing, _ = restored.call({"action": "get", "id": "evt_unknown"})
+    assert missing["error"]["code"] == "event_not_found"
     result, _ = restored.call(free)
     assert result["data"]["complete"] and result["data"]["free"] == 0
     result, _ = restored.call({"action": "list"})
-    assert result["data"]["complete"] and result["data"]["occurrences"] == 2
+    assert result["data"]["complete"] and result["data"]["occurrences"] == 4
 
 
 def test_free_time_pages_cover_a_large_period_without_losing_gaps(tool, monkeypatch):

@@ -136,6 +136,7 @@ class ProviderUsageSnapshot:
     windows: list[UsageWindow] = field(default_factory=list)
     credits: UsageCredits | None = None
     error: str | None = None
+    warning: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return the JSON-serializable form of this snapshot."""
@@ -148,6 +149,7 @@ class ProviderUsageSnapshot:
             "windows": [window.to_dict() for window in self.windows],
             "credits": self.credits.to_dict() if self.credits is not None else None,
             "error": self.error,
+            **({"warning": self.warning} if self.warning else {}),
         }
 
 

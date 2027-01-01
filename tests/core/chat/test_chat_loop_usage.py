@@ -201,22 +201,46 @@ async def test_warm_run_refreshes_lineage_and_preserves_own_audit_usage(
 
 
 @pytest.mark.asyncio
-async def test_history_cache_evicts_payloads_over_its_byte_budget(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("retained_for", ["request", "usage", "window"])
+async def test_history_cache_counts_only_still_needed_payloads_against_its_byte_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, retained_for: str
 ) -> None:
     monkeypatch.setattr(_run_execution, "_HISTORY_CACHE_BYTES", 32_000)
     response = {"content": "Done", "tool_calls": None, "usage": MEASURED}
-    runtime = _runtime(tmp_path, StubAdapter([response, response]))
+    runtime = _runtime(
+        tmp_path,
+        StubAdapter([response, response]),
+        models=StubModels({("openai", "gpt-4.1"): 100_000}),
+    )
     loop = build_chat_loop(runtime)
     session = runtime.chat_sessions.create("coder", session_id=SESSION.session_id)
-    session.append(ChatMessage.user("Large history " * 4_000))
+    large = "Large history " * 4_000
+    if retained_for == "request":
+        session.append(ChatMessage.user(large))
+    else:
+        # Each old measurement needs a large Message until a newer Assistant
+        # reports it. Usage can already be current while the window is stale.
+        usage: JsonObject = dict(MEASURED)
+        if retained_for == "window":
+            usage["context_usage"] = {"context_window": 20_000}
+        session.append_many(
+            [
+                ChatMessage.assistant(model="model", content=large, usage=usage),
+                ChatMessage.assistant(model="model", content="Unmeasured"),
+                ChatMessage.compaction_checkpoint(
+                    summary="Earlier", projection=[], compacted_token_count=5
+                ),
+            ]
+        )
+        if retained_for == "window":
+            session.append(ChatMessage.assistant(model="model", content="New", usage=MEASURED))
     store = runtime.chat_sessions._store
     reads = Mock(wraps=store.run_history)
     monkeypatch.setattr(store, "run_history", reads)
 
     await loop.send("coder", "First Run", session_id=session.id)
     await loop.send("coder", "Second Run", session_id=session.id)
-    assert reads.call_count == 2
+    assert reads.call_count == (2 if retained_for == "request" else 1)
 
 
 @pytest.mark.asyncio
@@ -351,7 +375,7 @@ async def test_wire_repair_times_the_answering_stream_and_excludes_its_entire_fi
             now[0] += 40
             return sse_response(
                 sse(
-                    {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 1000}},
+                    {"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 0}},
                     {
                         "error": {
                             "type": "invalid_request_error",
@@ -395,7 +419,9 @@ async def test_wire_repair_times_the_answering_stream_and_excludes_its_entire_fi
         await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
     assert route.call_count == 2
     usage = _saved_answer(runtime).usage
-    assert usage["output_tokens"] == 1100
+    assert usage["input_tokens"] == 1020
+    assert usage["last_request_usage"]["input_tokens"] == 20
+    assert usage["output_tokens"] == 100
     assert usage["last_request_usage"]["output_tokens"] == 100
     speed = usage["speed"]
     assert speed["first_token_ms"] == 2000

@@ -125,9 +125,13 @@ async def test_cost_survives_both_endpoint_families(responses, streaming, cost, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("responses", [False, True])
+@pytest.mark.parametrize(
+    "mode", ["responses", "chat", "chat-stream", "native-network-error", "after-reasoning"]
+)
 @respx.mock
-async def test_buffered_generation_cost_stops_replay_even_without_text(responses):
+async def test_generation_cost_stops_replay_even_without_text(mode):
+    responses = mode == "responses"
+    streaming = mode in {"chat-stream", "native-network-error", "after-reasoning"}
     usage = {
         ("input_tokens" if responses else "prompt_tokens"): 14,
         ("output_tokens" if responses else "completion_tokens"): 2,
@@ -135,14 +139,31 @@ async def test_buffered_generation_cost_stops_replay_even_without_text(responses
         "is_byok": True,
         "cost_details": {"upstream_inference_cost": UPSTREAM_COST},
     }
-    route = respx.post(RESPONSES_URL if responses else CHAT_URL).mock(
-        return_value=httpx.Response(200, json={"error": {"code": 502}, "usage": usage})
+    reply = (
+        {
+            "choices": [
+                {"finish_reason": "stop", "native_finish_reason": "network_error", "delta": {}}
+            ],
+            "usage": usage,
+        }
+        if mode in {"native-network-error", "after-reasoning"}
+        else {"error": {"code": 502}, "usage": usage}
     )
+    prefix = (
+        [{"choices": [{"delta": {"reasoning": "Thinking"}}]}] if mode == "after-reasoning" else []
+    )
+    route = respx.post(RESPONSES_URL if responses else CHAT_URL).mock(
+        return_value=chat_sse(*prefix, reply) if streaming else httpx.Response(200, json=reply)
+    )
+    model = RESPONSES_MODEL if responses else "anthropic/claude-haiku"
+    accumulator = StreamingAccumulator()
     with pytest.raises(ProviderPartialResponseError) as caught:
-        await openrouter_adapter().send(
-            HELLO, model_id=RESPONSES_MODEL if responses else "anthropic/claude-haiku"
-        )
-    assert caught.value.failure_usage == {
+        if streaming:
+            async for delta in openrouter_adapter().stream(HELLO, model_id=model):
+                accumulator.add_delta(delta)
+        else:
+            await openrouter_adapter().send(HELLO, model_id=model)
+    assert (accumulator.usage if streaming else caught.value.failure_usage) == {
         "input_tokens": 14,
         "output_tokens": 2,
         "reported_cost_usd": pytest.approx(0.0000084 + UPSTREAM_COST),

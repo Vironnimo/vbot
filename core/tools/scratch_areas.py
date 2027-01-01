@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import chain
 from pathlib import Path
 from threading import Event, Lock, RLock
 from weakref import WeakValueDictionary
@@ -488,7 +489,7 @@ class ScratchAreas:
             # A restored Session must never adopt files whose archive removal
             # Windows delayed because a process still had one of them open.
             if self._pending_retirement(area):
-                trash = self._retire_archived(area)
+                trash = self._retire_archived(area, root_id)
                 area_name = self._area_name(root_id, create=True)
                 assert area_name is not None
                 area = self.root / area_name
@@ -570,8 +571,9 @@ class ScratchAreas:
             return self._clock()
         return status.st_mtime
 
-    def _retire(self, area: Path, *, activity_epoch: int | None = None) -> Path | None:
-        root_id = self._root_for_area(area.name)
+    def _retire(
+        self, area: Path, root_id: str, *, activity_epoch: int | None = None
+    ) -> Path | None:
         if activity_epoch is not None and self._admitted_since(root_id, activity_epoch):
             self._touch(area)
             return None
@@ -617,14 +619,13 @@ class ScratchAreas:
         _repair_regular_file(marker, within=self.state_root)
         return True
 
-    def _retire_archived(self, area: Path) -> Path | None:
+    def _retire_archived(self, area: Path, root_id: str) -> Path | None:
         # This marker survives a failed rename as well as a process restart. It
         # is outside the area because an open descendant can block its rename.
         # Clear it before allowing any replacement area to be created.
-        root_id = self._root_for_area(area.name)
         marker = self._state_directory(area.name) / ".retire"
         _repair_regular_file(marker, within=self.state_root)
-        trash = self._retire(area)
+        trash = self._retire(area, root_id)
         _remove_disposable(self.state_root / area.name, within=self.state_root)
         self._forget_area(area.name, root_id)
         return trash
@@ -638,7 +639,7 @@ class ScratchAreas:
                     area_name = self._area_name(root_id)
                     if area_name is None:
                         continue
-                    trash = self._retire_archived(self.root / area_name)
+                    trash = self._retire_archived(self.root / area_name, root_id)
                 if trash is not None:
                     self._discard(trash)
                     _LOGGER.debug("Scratch area removed (root=%s reason=archive)", root_id)
@@ -676,10 +677,12 @@ class ScratchAreas:
             return 0
         removed = 0
         visited: set[str] = set()
+        deferred: list[str] = []
         cutoff = self._clock() - SCRATCH_RETENTION.total_seconds()
-        for name in names:
+        for index, name in enumerate(chain(names, deferred)):
             if stopping is not None and stopping.is_set():
                 break
+            retry = index >= len(names)
             try:
                 candidate = self.root / name
                 if _TRASH.fullmatch(name):
@@ -687,14 +690,22 @@ class ScratchAreas:
                     removed += 1
                     continue
                 area_name = name.removeprefix(_RETIRE_PREFIX)
-                if not is_safe_id(area_name) or area_name in visited:
+                if not is_safe_id(area_name) or (not retry and area_name in visited):
                     continue
                 visited.add(area_name)
                 candidate = self.root / area_name
-                root_id = self._root_for_area(area_name)
+                try:
+                    root_id = self._root_for_area(area_name)
+                except BlockingIOError as error:
+                    # Let the cold inventory progress while other areas are swept.
+                    # Retry only the lookup, never a partially completed removal.
+                    if retry or error.errno != errno.EAGAIN:
+                        raise
+                    deferred.append(name)
+                    continue
                 with self._area_lock(root_id):
                     if self._pending_retirement(candidate):
-                        trash = self._retire_archived(candidate)
+                        trash = self._retire_archived(candidate, root_id)
                     else:
                         status = stat_or_none(candidate, follow_symlinks=False)
                         if status is None:
@@ -707,7 +718,7 @@ class ScratchAreas:
                             continue
                         if self._last_activity(candidate) >= cutoff:
                             continue
-                        trash = self._retire(candidate, activity_epoch=activity_epoch)
+                        trash = self._retire(candidate, root_id, activity_epoch=activity_epoch)
                 if trash is not None:
                     self._discard(trash)
                     removed += 1

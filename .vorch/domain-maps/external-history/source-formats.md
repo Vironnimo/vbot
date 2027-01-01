@@ -14,7 +14,7 @@ Import by directory requires a complete scan. A preview can show the only readab
 
 OpenClaw discovery recognizes `sessions` and `transcripts` folders only within the selected `agents` tree. Ancestors of that tree never qualify a file as a transcript. Skip `plugins` subtrees inside an Agent even when a cache contains a folder named `sessions`.
 
-`external.show` identifies the whole preview (summary and ordered entries before filtering or slicing) with a content revision. `external show --all` requires matching revisions for all pages, including continuations between entries. Single-page reads do not require revision support. Import identity remains independent of this preview token.
+`external.list` identifies the ordered, filtered set of Session summaries before paging with a content revision. `external.show` identifies the whole preview (summary and ordered entries before filtering or slicing). The WebUI and CLI `--all` require matching revisions for all pages of the respective read, including continuations inside entries. Single-page reads do not require revision support. Import identity remains independent of these tokens.
 
 Claude Code projects whose directory name ends in `-vbot-` plus 32 lowercase hexadecimal digits and which contain a regular `.vbot-lease` file belong to the Claude Agent Provider's temporary Session cache. Claude Code discovery skips these directories for both Sessions and Memory. Explicit paths into these projects are also excluded.
 
@@ -27,6 +27,8 @@ Unrecognized schemas, malformed transcripts, Hermes cross-Session compression li
 Source-format evidence: [Claude Sessions](https://code.claude.com/docs/en/sessions), [Codex app server](https://learn.chatgpt.com/docs/app-server), [OpenCode source](https://github.com/anomalyco/opencode), [Hermes source](https://github.com/NousResearch/hermes-agent), [OpenClaw source](https://github.com/openclaw/openclaw). These are evolving external formats, not vBot's persisted-format compatibility contract.
 
 Readers convert numeric epoch values and offset-aware ISO timestamps to UTC. Missing or invalid timestamps, including booleans and overflowing offset fields, use the source fallback time. Raw records keep the original values.
+
+SQLite listings and single-Session summaries use the same Session metadata for `updated_at`, falling back to the database file's modification time. The last Message can have a different timestamp.
 
 In JSON transcript headers, a missing, null or empty working directory means unknown. Preserve literal directory strings (including `None`); do not reinterpret the provenance of earlier imports. A Claude Code row with no directory information leaves the last known directory intact.
 

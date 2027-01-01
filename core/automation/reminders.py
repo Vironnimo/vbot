@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -17,6 +19,7 @@ from core.automation._cron_jobs import (
 )
 from core.calendar import CalendarValidationError
 from core.calendar.recurrence import is_event_year
+from core.storage.errors import SettingsConflictError
 from core.utils.timestamps import named_timezone
 
 if TYPE_CHECKING:
@@ -189,8 +192,13 @@ def convertible_reminder(
     start = datetime.fromisoformat(next_fire)
     if start.microsecond:
         return None
-    fields: dict[str, Any] = {"title": job.name, "kind": "reminder", "start": next_fire}
     zone = "UTC" if job.schedule_type == "interval" else cron.system_timezone_name()
+    fields: dict[str, Any] = {
+        "title": job.name,
+        "kind": "reminder",
+        "start": next_fire,
+        "timezone": zone,
+    }
     try:
         local = start.astimezone(named_timezone(zone))
     except OverflowError:
@@ -202,7 +210,6 @@ def convertible_reminder(
         if rule is None:
             return None
         fields["rrule"] = rule
-        fields["timezone"] = zone
     # Calendar keeps distinct nominal occurrences even at an identical
     # instant; Cron advances past that instant after just one fire.
     if job.schedule_type == "cron" and _colliding_ticks(job.cron_expression or "", local):
@@ -212,8 +219,34 @@ def convertible_reminder(
     return fields
 
 
+def reminder_revision(job_id: str, fields: dict[str, Any]) -> str:
+    """Identify the offered Calendar schedule independently of unrelated job edits."""
+    schedule = (job_id, fields["start"], fields.get("rrule"), fields["timezone"])
+    return hashlib.sha256(json.dumps(schedule).encode()).hexdigest()
+
+
+def checked_reminder(
+    cron: CronService, job: CronJob, expected_revision: str | None
+) -> dict[str, Any]:
+    """Check the offer before staging the event and again at Cron publication."""
+    fields = convertible_reminder(cron, job, cron.next_fire_at(job))
+    if expected_revision is not None and (
+        fields is None or reminder_revision(job.id, fields) != expected_revision
+    ):
+        raise SettingsConflictError(("automation.schedule",))
+    if fields is None:
+        raise CronJobValidationError("This job cannot be converted to an exact calendar reminder.")
+    return fields
+
+
 async def convert_to_reminder(
-    calendar: CalendarService, cron: CronService, job_id: str, *, actor: str, operator: bool
+    calendar: CalendarService,
+    cron: CronService,
+    job_id: str,
+    *,
+    actor: str,
+    operator: bool,
+    expected_revision: str | None = None,
 ) -> tuple[CalendarEvent, CronJob]:
     """Keep the job's id, instruction, delivery and history; replace only its trigger."""
     await cron.load_projection(allow_degraded=False)
@@ -222,10 +255,7 @@ async def convert_to_reminder(
         event = calendar.get_event(original.event_id)
         if event.kind == "reminder":
             return event, original
-    first = cron.next_fire_at(original)
-    fields = convertible_reminder(cron, original, first)
-    if fields is None:
-        raise CronJobValidationError("This job cannot be converted to an exact calendar reminder.")
+    fields = checked_reminder(cron, original, expected_revision)
 
     async def bind(event: CalendarEvent) -> CronJob | CronDurabilityError:
         try:
@@ -235,7 +265,7 @@ async def convert_to_reminder(
                 event_id=event.id,
                 event_edge="start",
                 event_offset_minutes=0,
-                expected_before_conversion=original,
+                expected_before_conversion=(original, reminder_revision(job_id, fields)),
                 actor=actor,
                 allowed_ssh_directory="operator" if operator else None,
             )

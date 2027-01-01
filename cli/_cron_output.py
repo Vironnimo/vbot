@@ -128,6 +128,7 @@ def _format_job_row(job: object) -> str:
         *_format_execution(job),
         f" delivery={_format_delivery(job.get('delivery'))}",
         f" watch={_format_watch(job.get('watch'))}",
+        *([f" last_check_error={job['last_check_error']}"] if job.get("last_check_error") else []),
         f" last_outcome={last_outcome}",
         f" last_error={job.get('last_error') or '-'}",
         *_format_alert(job.get("unread_alert")),

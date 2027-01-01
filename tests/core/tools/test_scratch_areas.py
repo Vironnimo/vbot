@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import re
 import shutil
@@ -515,6 +516,37 @@ async def test_restart_recovers_a_legacy_area_despite_another_unreadable_owner(
     with pytest.raises(ScratchUnavailableError):
         await tree.owner().folder_for(first)
     assert (before.state_root / f".area-{tree.generations[first]}").read_text() == broken.area.name
+
+
+@pytest.mark.asyncio
+async def test_sweep_revisits_pending_owners_once_before_leaving_them_for_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = Tree(tmp_path)
+    original = tree.owner()
+    slow, stalled, busy = [
+        await original.folder_for(tree.session(name)) for name in ("slow", "stalled", "busy")
+    ]
+    tree.busy.add(SessionAddress(None, "worker", "busy"))
+    tree.now += SCRATCH_RETENTION.total_seconds() + 1
+    restarted = tree.owner()
+    read = restarted._legacy.read
+    attempts: dict[str, int] = {}
+
+    def cold_read(name: str) -> str | None:
+        attempts[name] = attempts.get(name, 0) + 1
+        if attempts[name] == 1 or name == stalled.area.name:
+            raise BlockingIOError(errno.EAGAIN, "pending")
+        return read(name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(restarted._legacy, "read", cold_read)
+        assert await restarted.sweep() == 1
+    assert not slow.area.exists()
+    assert attempts == {folder.area.name: 2 for folder in (slow, stalled, busy)}
+    assert stalled.own.is_dir() and busy.own.is_dir()
+    assert await restarted.sweep() == 1
+    assert not stalled.area.exists() and busy.own.is_dir()
 
 
 @pytest.mark.asyncio

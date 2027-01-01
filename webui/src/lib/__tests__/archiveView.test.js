@@ -178,9 +178,19 @@ describe('archive view rules', () => {
     expect(
       restoreProblemText({
         code: 'session_address_taken',
-        addresses: [{ session_id: 'dock' }, { session_id: 'review' }],
+        addresses: [
+          { agent_id: 'east', session_id: 'dock' },
+          { agent_id: 'east', project_id: 'shop', session_id: 'dock' },
+          { agent_id: 'west', project_id: 'shop', session_id: 'dock' },
+          { agent_id: 'west', project_id: 'shop', session_id: 'dock' },
+          { session_id: 'review' },
+        ],
       }),
-    ).toBe(t('archive.problem.sessionTaken', { ids: 'dock, review' }));
+    ).toBe(
+      t('archive.problem.sessionTaken', {
+        addresses: 'east/dock, east@shop/dock, west@shop/dock, review',
+      }),
+    );
     expect(
       restoreProblemText({
         code: 'scope_unavailable',

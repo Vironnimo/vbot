@@ -59,7 +59,12 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
         },
     )
     session.append_many(
-        [result], tool_results={"patch": ToolResultFacts("failed", False, error_code="test_error")}
+        [result],
+        tool_results={
+            "patch": ToolResultFacts(
+                "failed", False, error_code="test_error", error_retryable=False, error_attempts=0
+            )
+        },
     )
     background = ChatMessage.tool(
         tool_call_id="background",
@@ -96,8 +101,12 @@ def test_inspection_keeps_tool_outcomes_and_exact_text_without_large_payloads(ma
     assert page["latest_answer"]["text"] == "The change failed"
     tool = next(entry for entry in page["entries"] if entry.get("tool"))
     assert tool["status"] == "failed" and tool["error"] == "write\x00refused\ufffd"
+    assert tool["error_retryable"] is False and tool["error_attempts"] == 0
     background_entry = next(entry for entry in page["entries"] if entry.get("tool") == "shell")
     assert background_entry["status"] == "completed"
+    assert (
+        background_entry["error_retryable"] is None and background_entry["error_attempts"] is None
+    )
     assert background_entry["result_status"] == "running"
     assert background_entry["command_id"] == "cmd-still-running"
     assert background_entry["exit_code"] is None

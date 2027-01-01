@@ -48,14 +48,15 @@ vbot prompt create <slug> [--content <text> | --file <path>] [--position <index>
 vbot prompt remove <user:block-id>
 vbot prompt layout set --layout-json <json-array>
 vbot prompt layout reset
-vbot prompt preview <agent>
+vbot prompt preview <agent> [--include-tools] [--include-blocks]
 ```
 
-- Every command accepts `--scope default|agent:<id>` (default: `default`). An Agent scope exists only for a known Identity Agent with custom System Prompt enabled; it does not target a Project Agent.
+- Every command accepts `--scope default|agent:<id>` and uses `default` unless you select another scope or run `preview`. An Agent scope requires an Identity Agent with custom System Prompt enabled.
 - Read `prompt show <block-id> --scope <scope>` before replacing a block; it includes its complete effective content and metadata. `list` shows one row per block: id, owner, kind, enabled, editable, source, modified, plus the available scopes. `update`/`reset` target a block by id (e.g. `core:tools`) and work only on editable blocks.
 - `create` creates `user:<slug>` and optionally inserts it at a 0-based layout position. `remove` deletes only a custom `user:` block. `layout set` takes the complete ordered `[ {"id": "...", "enabled": true} ]` array as one shell argument; `layout reset` restores the bundled order and enabled states without resetting text overrides.
 - Pass multiline content with `--file`.
-- `preview` renders one Agent's complete System Prompt with text-token and Tool-definition token metadata; its Agent positional accepts `agent@project` unless an Identity Agent scope is explicitly selected.
+- `preview` renders the effective System Prompt for `agent` or `agent@project` with text and Tool token estimates. Use `--scope default` for the defaults. An Agent scope must match the bare Identity Agent id.
+- Use `--include-tools` for callable Tool definitions and `--include-blocks` for block owners, text and inclusion. Only blocks with `included: true` contribute to the prompt.
 
 ## Extensions
 

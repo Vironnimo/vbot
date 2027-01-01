@@ -23,7 +23,7 @@ from core.providers._responses_stream import (
     ResponsesStreamState,
     iter_responses_sse_deltas_with_state,
     normalize_responses_stream_event,
-    responses_error_usage_delta,
+    responses_error_deltas,
     stream_responses_sse,
 )
 from core.providers._responses_values import (
@@ -77,7 +77,7 @@ __all__ = [
     "iter_responses_sse_deltas_with_state",
     "normalize_responses_response",
     "normalize_responses_stream_event",
-    "responses_error_usage_delta",
+    "responses_error_deltas",
     "responses_returned_reasoning",
     "stream_responses_sse",
 ]

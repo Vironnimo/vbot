@@ -596,13 +596,13 @@ class StubAgentResolver:
         address: SessionAddress,
         changes: Mapping[str, Any],
         *,
-        expected_model: str | None = None,
+        expected: Mapping[str, str | None] | None = None,
         expected_generation_id: str | None = None,
     ) -> AgentOverrides:
         return await self._overrides.update_session_overrides_async(
             address,
             changes,
-            expected_model=expected_model,
+            expected=expected,
             expected_generation_id=expected_generation_id,
         )
 

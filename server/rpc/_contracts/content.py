@@ -553,7 +553,15 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "automation.convert_to_reminder",
         "execute",
-        _ID_PARAMS,
+        params(
+            {
+                "id": _ID,
+                "expected_reminder_revision": nonempty(
+                    "The reminder_revision of the displayed Automation schedule."
+                ),
+            },
+            ("id",),
+        ),
         ("calendar", "cron"),
         "Convert a time-based Automation into a personal reminder while keeping its job.",
     ),
@@ -818,6 +826,9 @@ _JOB_PERMISSIONS = {
     "permission_rules": "A Cron job's Permission Rules are the user's configuration.",
 }
 RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
+    "memory.import": {
+        "entries_text": "The WebUI sends its Markdown draft for the server to split into facts."
+    },
     "calendar.create": dict.fromkeys(
         ("kind", "reminder_minutes", "target"), "Creates Agent jobs for personal notifications."
     ),

@@ -121,9 +121,11 @@ async def execute_run(
         reader = manager._work_span_reader
         if reader is not None:
             try:
-                work_started_at = reader(address)
-                if work_started_at is not None:
+                span = reader(address)
+                if span is not None:
+                    work_started_at, work_span_id = span
                     timing["work_started_at"] = format_canonical_timestamp(work_started_at)
+                    timing["work_span_id"] = work_span_id
             except Exception, asyncio.CancelledError:
                 _LOGGER.warning("Work span unavailable for Run %s", run.id, exc_info=True)
             except BaseException as exc:

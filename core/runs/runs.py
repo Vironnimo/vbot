@@ -86,7 +86,9 @@ class ChatRunManager(_RunQueue):
         self._run_event_retention_limit = run_event_retention_limit
         self._persistence = persistence
         self._unadmitted_input_withdrawer = unadmitted_input_withdrawer or input_withdrawer
-        self._work_span_reader: Callable[[SessionAddress], datetime | None] | None = None
+        self._work_span_reader: Callable[[SessionAddress], tuple[datetime, str] | None] | None = (
+            None
+        )
 
     def approvals_snapshot(self) -> JsonObject:
         """Return the process-live operator requests and their revision."""
@@ -144,12 +146,14 @@ class ChatRunManager(_RunQueue):
         """
         return _subscribe(self._run_finished_callbacks, callback)
 
-    def bind_work_span(self, reader: Callable[[SessionAddress], datetime | None] | None) -> None:
-        """Record each finishing Run's work span start in its terminal timing.
+    def bind_work_span(
+        self, reader: Callable[[SessionAddress], tuple[datetime, str] | None] | None
+    ) -> None:
+        """Record each finishing Run's work span start and id in its terminal timing.
 
         Session activity owns the work span and binds its reader once it exists
-        (``None`` unbinds). The reader returns when the Session's current work
-        span began, or ``None`` when none is known; the Run then records none.
+        (``None`` unbinds). The reader returns (start, id) for the Session's
+        current work span or ``None`` when none is known.
         Accessors show the Runs of one work span as one piece of work.
         """
         self._work_span_reader = reader

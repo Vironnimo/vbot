@@ -180,8 +180,9 @@ export function createAgentTargetCatalogLoader({
         failedProjects,
         projectError:
           projectResult.status === 'rejected' ? projectResult.reason : null,
-        agentError:
-          agentResult.status === 'rejected' ? agentResult.reason : null,
+        agentsIncomplete:
+          agentResult.status === 'rejected' ||
+          agentResult.value?.complete === false,
       };
     },
     dispose() {

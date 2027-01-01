@@ -99,9 +99,17 @@ describe('ContextUsageRing', () => {
     );
     expect(section.textContent).toContain('30%');
     expect(section.textContent).toContain('$0.00');
+    props.providerLimits = {
+      name: route.name,
+      observation: { ...snapshot, credits: null, warning: 'Partial reading' },
+    };
+    flushSync();
+    expect(section.textContent).toContain('Partial reading');
+    expect(section.textContent).not.toContain('$0.00');
     vi.advanceTimersByTime(1000);
     flushSync();
     expect(section.textContent).not.toContain('30%');
+    expect(section.textContent).not.toContain('Partial reading');
     props.providerLimits = { name: route.name };
     flushSync();
     expect(section.textContent.trim()).toBe('OpenRouter');

@@ -8,6 +8,11 @@ from core.models.pricing import billing_details, nonnegative_amount
 from core.usage import request_token_count, set_request_token_sum
 
 
+def reports_generation(usage: dict[str, Any] | None) -> bool:
+    """A measured output or Reasoning count rules out replay even without text."""
+    return bool(usage and (usage.get("output_tokens") or usage.get("reasoning_tokens")))
+
+
 class FailureUsageDelta(dict[str, Any]):
     """Usage immediately followed by an in-band error, before learning decides to retry."""
 

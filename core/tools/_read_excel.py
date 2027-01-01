@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -66,6 +67,7 @@ def extract_workbook(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDo
     missing = _Unreadable()
     invalid = _Unreadable()
     missing_notes = _Unreadable()
+    missing_authors = _Unreadable()
     missing_names = _Unreadable()
     missing_links = _Unreadable()
     expanded_links = _ExtractionBudget()
@@ -105,7 +107,7 @@ def extract_workbook(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDo
             f" [{sheet.hidden}]" if sheet.hidden else ""
         )
         output.consume(len(header.encode("utf-8")) + (3 if rendered_sheets else 1))
-        notes = _cell_notes(archive, sheet, targets, budget, output, missing_notes)
+        notes = _cell_notes(archive, sheet, targets, budget, output, missing_notes, missing_authors)
         extra = [f"{header}\n{body}{notes}"]
         # Links to ranges or empty cells have no single row value to annotate.
         for ref, target in links.items():
@@ -136,6 +138,8 @@ def extract_workbook(archive: ZipFile, budget: _ExtractionBudget) -> ExtractedDo
         problems.append(f"invalid text references left blank at {invalid.summary()}")
     if missing_notes.count:
         problems.append(f"unreadable cell notes on {missing_notes.summary()}")
+    if missing_authors.count:
+        problems.append(f"unreadable note authors at {missing_authors.summary()}")
     if missing_names.count:
         problems.append(f"unreadable defined names {missing_names.summary()}")
     if missing_links.count:
@@ -178,6 +182,7 @@ def _cell_notes(
     budget: _ExtractionBudget,
     output: _ExtractionBudget,
     missing: _Unreadable,
+    missing_authors: _Unreadable,
 ) -> str:
     """Read classic Excel notes independently of values and sparse worksheet rows."""
     try:
@@ -198,6 +203,7 @@ def _cell_notes(
     if comments is None:
         missing.add(sheet.name)
         return ""
+    authors = [node.text or "" for node in root.iterfind("{*}authors/{*}author")]
     notes = []
     for note in comments.findall("{*}comment"):
         address = note.get("ref")
@@ -206,7 +212,15 @@ def _cell_notes(
             missing.add(sheet.name)
             continue
         value = _sheet_field(_spreadsheet_text(text))
-        label = sheet.label("Cell note", "!" + _sheet_field(address))
+        location = "!" + _sheet_field(address)
+        if authors or "authorId" in note.attrib:
+            author = _indexed_text(note.get("authorId", ""), authors)
+            if author and author.strip():
+                location += ", author: " + json.dumps(author, ensure_ascii=False)
+            else:
+                location += ", author unavailable"
+                missing_authors.add(sheet.name + "!" + address)
+        label = sheet.label("Cell note", location)
         line = f"\n{label} {value}"
         output.consume(len(line.encode("utf-8")))
         notes.append(line)
@@ -240,6 +254,17 @@ def _validation_rules(
 ) -> Iterator[str]:
     for rule in root.iterfind("{*}dataValidations/{*}dataValidation"):
         address = _sheet_field(rule.get("sqref", ""))
+        # An input message can be the entire rule, without a value restriction.
+        if rule.get("showInputMessage") in ("true", "1"):
+            message = ", ".join(
+                f"{field}={json.dumps(value, ensure_ascii=False)}"
+                for field, key in (("title", "promptTitle"), ("text", "prompt"))
+                if (value := rule.get(key))
+            )
+            if message and address.strip():
+                yield f"{sheet.label('Input message', '!' + address)} {message}"
+            elif message:
+                partial.add(sheet.name)
         kind = rule.get("type", "none")
         if kind == "none":
             continue
@@ -271,12 +296,13 @@ def _print_text(
         variants["first"] = "first "
     if even:
         variants["even"] = "even "
+    uncertain = False
     for key, variant in variants.items():
         for part in ("Header", "Footer"):
             text = settings.findtext("{*}" + key + part)
             if not text:
                 continue
-            uncertain = first or even
+            uncertain |= first or even
             positions = {"L": "left", "C": "center", "R": "right"}
             sections: dict[str, list[str]] = {key: [] for key in positions}
             position = "C"
@@ -300,8 +326,6 @@ def _print_text(
                     uncertain = True
                     sections[position].append(m[0])
             sections[position].append(text[start:])
-            if uncertain:
-                partial.add(sheet.name)
             for key_name, chunks in sections.items():
                 value = "".join(chunks)
                 if value.strip():
@@ -309,6 +333,8 @@ def _print_text(
                         f"Print {variant}{part.lower()}", ", " + positions[key_name]
                     )
                     yield f"{label} {_sheet_field(value)}"
+    if uncertain:
+        partial.add(sheet.name)
 
 
 def _indexed_text(value: str, table: list[str]) -> str | None:
@@ -462,6 +488,7 @@ def _render_row_cells(
                 "[Print ",
                 "[List validation: ",
                 "[Validation: ",
+                "[Input message: ",
                 "[Cell link: ",
             )
         ):

@@ -205,7 +205,8 @@
       const result = await listAgents();
       if (request < agentsShown) return;
       targetAgents = result?.agents ?? [];
-      agentError = '';
+      agentError =
+        result?.complete === false ? t('calendar.jobs.targetsPartial') : '';
     } catch (failure) {
       if (request < agentsShown) return;
       agentError = failure.message ?? String(failure);

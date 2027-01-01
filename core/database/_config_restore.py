@@ -197,7 +197,7 @@ def _restore_config_backup_locked(
         ):
             problem = _KEPT_BY_FULL_RESTORE
         content = None
-        if problem is None and not same:
+        if problem is None:
             content = _verified_object(root, backup_id, item)
             # The decoder limits when this backup was captured may have been higher.
             if _is_damaged(path, content):
@@ -206,9 +206,10 @@ def _restore_config_backup_locked(
             if explicit:
                 raise ValueError(f"{path} cannot be restored: {problem}")
             skipped[path] = problem
-        elif content is None:
+        elif same:
             unchanged.append(path)
         else:
+            assert content is not None
             restored[path] = (content, item)
     plan = ConfigRestore(
         backup_id=backup_id,

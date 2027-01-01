@@ -22,7 +22,7 @@ from typing import Any, BinaryIO
 
 from core.performance._metrics import HistogramData, MetricRegistry, parse_finite_float
 from core.utils.atomic import atomic_write_stream, atomic_write_text
-from core.utils.file_status import exists_strict
+from core.utils.file_status import exists_strict, is_file_strict
 from core.utils.ids import is_safe_id, new_id
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates
@@ -342,7 +342,9 @@ def new_recording_id(directory: Path, *, reserved: Collection[str] = ()) -> str:
     return new_id(RECORDING_ID_PREFIX, claim=claim)
 
 
-def write_recording(recording: Recording, directory: Path, *, keep: int) -> dict[str, Any]:
+def write_recording(
+    recording: Recording, directory: Path, *, keep: int, retry: str | None = None
+) -> dict[str, Any]:
     """Write the trace and summary of a closed recording, prune, and return its result."""
     if recording.stopped_perf is None or recording.stopped_reason is None:
         raise RuntimeError("Recording must be closed before it is written")
@@ -351,7 +353,6 @@ def write_recording(recording: Recording, directory: Path, *, keep: int) -> dict
     trace_path = directory / f"{recording.recording_id}{TRACE_SUFFIX}"
     summary_path = directory / f"{recording.recording_id}{SUMMARY_SUFFIX}"
     directory.mkdir(parents=True, exist_ok=True)
-    atomic_write_stream(trace_path, lambda handle: _write_trace(handle, recording.events()))
     document = {
         "recording_id": recording.recording_id,
         "label": recording.label,
@@ -364,11 +365,18 @@ def write_recording(recording: Recording, directory: Path, *, keep: int) -> dict
         "summary": summary,
     }
     # The summary is written last: its presence marks a complete recording.
-    atomic_write_text(
-        summary_path,
-        json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False, default=str) + "\n",
-    )
-    prune_recordings(directory, keep=keep, published=recording.recording_id)
+    try:
+        atomic_write_stream(trace_path, lambda handle: _write_trace(handle, recording.events()))
+        atomic_write_text(
+            summary_path,
+            json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False, default=str) + "\n",
+        )
+    except OSError:
+        # Either atomic write can fail after replacing its target. Repeated failures
+        # must not accumulate large abandoned traces or evict complete pairs.
+        prune_recordings(directory, keep=None, retry=recording.recording_id)
+        raise
+    prune_recordings(directory, keep=keep, published=recording.recording_id, retry=retry)
     result = {name: document[name] for name in _SUMMARY_FIELDS}
     result["trace_path"] = _public_path(trace_path)
     result["summary"] = summary
@@ -383,20 +391,30 @@ def list_recordings(directory: Path, *, limit: int) -> list[dict[str, Any]]:
             break
         if entry is not None:
             trace_path = directory / f"{recording_id}{TRACE_SUFFIX}"
-            if trace_path.is_file():
-                entry["trace_path"] = _public_path(trace_path)
-                entries.append(entry)
+            entry["trace_path"] = _public_path(trace_path)
+            entries.append(entry)
     return entries
 
 
-def prune_recordings(directory: Path, *, keep: int, published: str | None = None) -> None:
-    """Keep the published pair and fill the remaining slots newest first."""
+def prune_recordings(
+    directory: Path, *, keep: int | None, published: str | None = None, retry: str | None = None
+) -> None:
+    """Retain complete pairs and at most one incomplete publication separately."""
     entries = _newest_first(directory)
-    if published is not None:
-        # A clock correction or tied timestamps can otherwise prune the path
-        # we are about to return from stop.
-        entries.sort(key=lambda entry: entry[0] != published)
-    for recording_id, paths, _entry in entries[keep:]:
+    # Protect the newly published pair and retryable trace across clock
+    # corrections. A failed publication only cleans up incomplete entries.
+    entries.sort(key=lambda item: item[0] != (published if item[2] is not None else retry))
+    spare_incomplete = True
+    for recording_id, paths, entry in entries:
+        if entry is None:
+            if spare_incomplete:
+                spare_incomplete = False
+                continue
+        elif keep is None:
+            continue
+        elif keep > 0:
+            keep -= 1
+            continue
         for path in paths:
             try:
                 path.unlink(missing_ok=True)
@@ -412,9 +430,8 @@ def _newest_first(directory: Path) -> list[tuple[str, list[Path], dict[str, Any]
 
     A complete recording is placed by its summary's ``started_at``, so listing and
     pruning agree and file times with a coarse resolution never decide the order.
-    Files without a readable summary (a trace still being written, or one left by
-    a crash) have no entry and are placed by their newest modification time, so a
-    concurrent write is never taken for the oldest recording.
+    Incomplete pairs have no entry and are ranked by newest modification
+    time. An I/O failure leaves the affected files out of pruning altogether.
     """
     groups: dict[str, list[Path]] = {}
     try:
@@ -428,19 +445,25 @@ def _newest_first(directory: Path) -> list[tuple[str, list[Path], dict[str, Any]
     ranked: list[tuple[int, str, list[Path], dict[str, Any] | None]] = []
     for recording_id, paths in groups.items():
         summary_path = directory / f"{recording_id}{SUMMARY_SUFFIX}"
-        read = (
-            _read_summary(summary_path, recording_id)
-            if summary_path in paths and is_safe_id(recording_id)
-            else None
-        )
-        if read is None:
-            # Some file times predate the platform's datetime.fromtimestamp range.
-            modified_ns = max(_mtime_ns(path) for path in paths)
-            ranked.append((modified_ns, recording_id, paths, None))
-        else:
-            started_at, entry = read
-            started_us = (started_at - _EPOCH) // timedelta(microseconds=1)
-            ranked.append((started_us * 1000, recording_id, paths, entry))
+        trace_path = directory / f"{recording_id}{TRACE_SUFFIX}"
+        try:
+            read = (
+                _read_summary(summary_path, recording_id)
+                if summary_path in paths and is_safe_id(recording_id)
+                else None
+            )
+            if read is not None and not is_file_strict(trace_path, follow_symlinks=False):
+                read = None
+            if read is None:
+                # Some file times predate the platform's datetime.fromtimestamp range.
+                modified_ns = max(_mtime_ns(path) for path in paths)
+                ranked.append((modified_ns, recording_id, paths, None))
+            else:
+                started_at, entry = read
+                started_us = (started_at - _EPOCH) // timedelta(microseconds=1)
+                ranked.append((started_us * 1000, recording_id, paths, entry))
+        except OSError:
+            _LOGGER.warning("Skipped unavailable recording files (recording=%s)", recording_id)
     ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return [(recording_id, paths, entry) for _, recording_id, paths, entry in ranked]
 
@@ -487,7 +510,7 @@ def _read_summary(path: Path, recording_id: str) -> tuple[datetime, dict[str, An
         ):
             started_at = parse_timestamp(document["started_at"])
             return started_at, {name: document[name] for name in _SUMMARY_FIELDS}
-    except OSError, ValueError, RecursionError:
+    except ValueError, RecursionError:
         pass
     _LOGGER.warning(
         "Skipped an unreadable performance recording summary (recording=%s)", recording_id
@@ -505,10 +528,7 @@ def _recording_id_for(name: str) -> str | None:
 
 
 def _mtime_ns(path: Path) -> int:
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return 0
+    return path.lstat().st_mtime_ns
 
 
 def _public_path(path: Path) -> str:

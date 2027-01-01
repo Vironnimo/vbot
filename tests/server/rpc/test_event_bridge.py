@@ -738,8 +738,10 @@ async def test_session_activity_changes_follow_the_terminal_events_of_their_sess
 
     address = SessionAddress("vbot", "agent-1", "session-1")
     started = datetime(2026, 10, 21, 9, 0, 0, 250_000, tzinfo=UTC)
-    waiting = SessionActivityState("waiting", started, WaitingFor(subagents=2, commands=1))
-    finished = FinishedWork(started, started + timedelta(seconds=90), 90_000)
+    waiting = SessionActivityState(
+        "waiting", started, WaitingFor(subagents=2, commands=1), work_span_id="span_a"
+    )
+    finished = FinishedWork(started, started + timedelta(seconds=90), 90_000, "span_a")
     publish_session_activity_changed(state, address, waiting)
     publish_session_activity_changed(state, address, IDLE, finished)
     excluded = SessionActivityState("working", started, contributes_to_agent_activity=False)
@@ -787,6 +789,7 @@ async def test_session_activity_changes_follow_the_terminal_events_of_their_sess
             "agent_id": "agent-1",
             "session_id": "session-1",
             "state": "waiting",
+            "work_span_id": "span_a",
             "work_started_at": "2026-10-21T09:00:00.250000Z",
             "waiting_for": {"subagents": 2, "commands": 1, "results": 0},
         },
@@ -798,6 +801,7 @@ async def test_session_activity_changes_follow_the_terminal_events_of_their_sess
             "work_started_at": None,
             "waiting_for": {"subagents": 0, "commands": 0, "results": 0},
             "finished_work": {
+                "work_span_id": "span_a",
                 "started_at": "2026-10-21T09:00:00.250000Z",
                 "finished_at": "2026-10-21T09:01:30.250000Z",
                 "duration_ms": 90_000,

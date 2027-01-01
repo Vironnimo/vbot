@@ -487,7 +487,7 @@ export default Object.freeze({
   'statistics.limits.toolCalls': '{count} Tool calls',
   'statistics.limits.traceAria':
     '{provider} {window} usage history, latest {usage} used.',
-  'statistics.limits.unavailableSamples': 'Unavailable',
+  'statistics.limits.unavailableSamples': 'Incomplete or unavailable',
   'statistics.limits.vbotActivity': 'vBot activity',
   'statistics.limits.waitingForComparison': 'Waiting for comparable snapshots',
   'statistics.limits.waitingForComparisonDescription':

@@ -44,6 +44,7 @@ def _data_url(image: ImageInput) -> str:
 @pytest.mark.asyncio
 @respx.mock
 async def test_video_client_submits_polls_and_downloads_same_origin_content() -> None:
+    clip = sample_mp4(broken_first_track=True)
     create = respx.post("https://openrouter.ai/api/v1/videos").mock(
         return_value=httpx.Response(
             202,
@@ -63,7 +64,7 @@ async def test_video_client_submits_polls_and_downloads_same_origin_content() ->
     content = respx.get("https://openrouter.ai/api/v1/videos/job-1/content?index=0").mock(
         return_value=httpx.Response(
             200,
-            content=MP4,
+            content=clip,
             headers={"content-type": "application/octet-stream"},
         )
     )
@@ -99,7 +100,7 @@ async def test_video_client_submits_polls_and_downloads_same_origin_content() ->
     }
     # The advertised polling URL is ignored in favor of the same-origin job path.
     assert create.call_count == poll.call_count == content.call_count == 1
-    assert (result.data, result.media_type, result.job_id) == (MP4, "video/mp4", "job-1")
+    assert (result.data, result.media_type, result.job_id) == (clip, "video/mp4", "job-1")
     # Reconnecting to the same accepted job performs GETs only.
     recovered = await client.collect_existing("job-1", "https://openrouter.ai/api/v1")
     assert recovered is not None and recovered.data == result.data

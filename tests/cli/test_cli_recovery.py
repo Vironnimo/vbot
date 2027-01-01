@@ -152,6 +152,10 @@ def test_invalid_choices_retain_the_allowed_tokens(tokens, choices, capsys):
         (["memory", "list", "p", "--project", "--scope", "project"], "project"),
         (["memory", "add", "p", "--project", "--scope", "agent", "--content", "x"], None),
         (["memory", "show", "p", "2", "--project"], None),
+        (["memory", "history", "a", "--scope", "user", "--before", "4"], "user"),
+        (["memory", "history", "a", "--scope", "agent", "--before-position", "5"], "agent"),
+        (["memory", "history", "a"], None),
+        (["memory", "history", "p", "--project"], None),
     ],
 )
 def test_inspection_keeps_content_scope(tmp_path, tokens, scope):
@@ -162,6 +166,9 @@ def test_inspection_keeps_content_scope(tmp_path, tokens, scope):
     if args.area == "memory":
         assert followup.project == args.project
         assert followup.agent == args.agent
+        if args.command == "history":
+            assert followup.command == "history"
+            assert followup.before is None and followup.before_position is None
 
 
 def test_install_own_scope_recovery_does_not_copy_install_only_shorthand(tmp_path):

@@ -24,13 +24,22 @@ afterEach(async () => {
 it('configures native composer controls before Chat has ever mounted and refines mounted labels', async () => {
   init('en');
   localStorage.clear();
+  const surface = 'chat.composer.actions';
+  const order = [
+    'ext:missing',
+    'core:composer.microphone',
+    'core:composer.attachment',
+    'core:composer.stop',
+    'ext:offline',
+    'core:composer.send',
+  ];
   let registry;
   component = mount(ContributionContextHost, {
     target: document.body,
     props: {
       component: ContributionPreferences,
       source: {
-        settings: { appearance: { ui_layout: {} } },
+        settings: { appearance: { ui_layout: { [surface]: { order } } } },
         writeSettings: async (params) => ({ appearance: params.appearance }),
       },
       onRegistry: (value) => {
@@ -61,12 +70,14 @@ it('configures native composer controls before Chat has ever mounted and refines
       bubbles: true,
     }),
   );
-  await Promise.resolve();
+  await registry.participant.flush();
   flushSync();
-  expect(registry.layout('chat.composer.actions').order).toEqual([
+  expect(registry.layout(surface).order).toEqual([
+    'ext:missing',
     'core:composer.microphone',
     'core:composer.attachment',
     'core:composer.send',
+    'ext:offline',
     'core:composer.stop',
   ]);
   const unregister = registry.register('chat.composer.actions', [
@@ -76,6 +87,17 @@ it('configures native composer controls before Chat has ever mounted and refines
   expect(rows()).toHaveLength(4);
   expect(rows()[2].textContent).toContain('Queue this message');
   unregister();
+  flushSync();
+  rows()[2].dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      altKey: true,
+      bubbles: true,
+    }),
+  );
+  await registry.participant.flush();
+  flushSync();
+  expect(registry.layout(surface).order).toEqual(order);
 });
 
 it('reloads a stale layout after a failed refresh without saving it', async () => {

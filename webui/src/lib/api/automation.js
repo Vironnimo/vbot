@@ -104,13 +104,22 @@ export function updateCronJob(params = {}, options = {}) {
   return rpc('automation.update', params, options);
 }
 
-export function convertCronToReminder(id, options = {}) {
+export function convertCronToReminder(id, revision, options = {}) {
   requireNonEmptyString(
     id,
     'Cron job id must be a non-empty string',
     'automation.convert_to_reminder',
   );
-  return rpc('automation.convert_to_reminder', { id }, options);
+  requireNonEmptyString(
+    revision,
+    'A reminder revision is required',
+    'automation.convert_to_reminder',
+  );
+  return rpc(
+    'automation.convert_to_reminder',
+    { id, expected_reminder_revision: revision },
+    options,
+  );
 }
 
 export function deleteCronJob(id, options = {}) {

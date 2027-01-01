@@ -1080,6 +1080,7 @@ def test_get_reads_exact_identity_and_full_details(tool: CalendarTool, kind: str
     target = series if kind == "event" else changed
     result, text = tool.call({"action": "get", "id": target})
     assert result["ok"], text
+    assert tool.call({"action": "get", "id": target, "title": "Old title"})[0] == result
     assert result["data"]["complete"] is True
     content = result["data"]["content"]
     assert content.startswith(f"id: {target}\n")
@@ -1110,6 +1111,16 @@ def test_search_is_global_and_preserves_literal_query_text(tool: CalendarTool) -
         {"action": "list", "query": "TBD", "time_min": "2030-01-01", "time_max": "2031-01-01"}
     )
     assert bounded["data"]["occurrences"] == 0
+    target = occurrence_id(future.id, "2051-01-01")
+    for action in ("list", "search"):
+        by_id = {"action": action, "id": target}
+        for query in ("Future", "Absent"):
+            no_match, _ = tool.call({**by_id, "query": query})
+            assert no_match["data"]["occurrences"] == 0 and "content" not in no_match["data"]
+        matched, _ = tool.call({**by_id, "query": "tbd"})
+        assert matched["data"]["occurrences"] == 1 and target in matched["data"]["content"]
+    by_series, _ = tool.call({"action": "search", "id": future.id, "query": "TBD"})
+    assert by_series["data"]["events"] == 1 and target in by_series["data"]["content"]
 
 
 @pytest.mark.parametrize("bound_names", [("start", "end"), ("time_min", "time_max")])

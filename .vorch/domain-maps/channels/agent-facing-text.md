@@ -1,6 +1,6 @@
 # Channels Agent-facing text
 
-Why each sentence of the Agent-facing text the Channels domain owns exists: the Run note of a Run-button tap or checklist submission (`_format_interaction_note` in `_conversation_content.py`) and the group Tool-access refusal (`_conversation_access.py`). Rules for this file: `.vorch/workflows/domain-map-workflow.md` -> Agent-facing text.
+Reasons for interaction Run notes, group Tool-access refusals and the labels and notices in inbound Channel content. Rules for this file: `.vorch/workflows/domain-map-workflow.md` -> Agent-facing text.
 
 The Run note of a reserved Run-button tap (`_format_interaction_note` in `_conversation_content.py`) reaches the Agent as the internal prompt of that Run. Button labels/data and checklist labels/ids are JSON-quoted with escaped angle brackets; quotes, line breaks and tags stay inside the data record. Group taps retain the ingress sender's attributed role. Coverage: `tests/core/channels/test_engine_interactions.py`.
 
@@ -24,11 +24,20 @@ The Run note of a reserved Run-button tap (`_format_interaction_note` in `_conve
 | `Allowed by group access: <Tool names>.` | Names the visible registered Tools within both the admitted and live group ceilings so the Agent can choose permitted work. The app name covers its deferred actions without listing hidden registry names. Agent permissions still apply. |
 | `No Tools are allowed by group access.` | Makes an empty intersection explicit instead of suggesting a different Tool call when the request has no permitted task Tools. |
 
-## Discord direct replies
+## Discord content
 
 | Text | Reason |
 |---|---|
 | `[quoted-message]` with a JSON record | Identifies which earlier message a DM reply selects and who wrote it, separating the quoted text from the current request. |
+| `[poll]` with a JSON record | Keeps each available vote count beside its option and marks whether the result is final and multiple selections are allowed. A changing tally need not be the final outcome. |
+| `[stickers]` with a JSON list | Preserves the order and names on messages where stickers alone can convey the choice. |
+
+## WhatsApp content
+
+| Text | Reason |
+|---|---|
+| `[location]` with a JSON record | Preserves the supplied coordinates, name and address without looking up or tracking the location. |
+| `[quoted-message]` with a JSON string or record | Separates the selected text, document or pin from the user's current instruction. A filename can identify the selected document even without a caption. |
 
 ## Inbound attachments
 
@@ -43,7 +52,16 @@ The Run note of a reserved Run-button tap (`_format_interaction_note` in `_conve
 | `[name](tg://user?id=...)` | Associates the mentioned Telegram account with its exact visible name even when several people have the same name. |
 | `[Telegram forward]` with a JSON record | Distinguishes the supplied origin and quoted content from the forwarding sender's own words and authority. |
 | `[Telegram URL buttons]` with JSON label and URL pairs, or `url_buttons` inside a forward | Associates each caption with its link even if the same targets appear in a different order. A label that looks like a Command stays quoted data. |
+| `[Telegram link preview settings]` with a JSON record, or `link_preview_options` inside a forward | A sender can select one of several links or disable previews. The settings describe the choice without claiming a card was displayed. |
+| `[location shared]` with a JSON record for venues | A comma in the venue title or address would otherwise obscure which text belongs to the address. |
 | `[Telegram media]` with a JSON record | Carries the title and performer separately from the sender and filename, or the chosen video position separately from the full clip. |
+
+## HTML mail
+
+| Text | Reason |
+|---|---|
+| `[invalid number]` | A malformed number field has no usable value. Copying its raw text can invent an order quantity. |
+| `[x]` and `[ ]` for radio buttons | The option labels alone leave the Agent unable to distinguish the selected option or tell when none was marked. |
 
 ## Header-only mail
 

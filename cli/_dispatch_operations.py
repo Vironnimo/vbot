@@ -128,7 +128,7 @@ def dispatch_prompt_command(
     list_prompts_fn: Callable[[ServerInstance, str], CommandResult],
     update_prompt_fn: Callable[[ServerInstance, str, str, str], CommandResult],
     reset_prompt_fn: Callable[[ServerInstance, str, str], CommandResult],
-    preview_prompt_fn: Callable[[ServerInstance, str, str | None], CommandResult],
+    preview_prompt_fn: Callable[[ServerInstance, str, str | None, bool, bool], CommandResult],
 ) -> CommandResult:
     """Dispatch one parsed prompt command against the server RPC client."""
 
@@ -167,7 +167,9 @@ def dispatch_prompt_command(
     if args.command == "reset-layout":
         return prompt_reset_layout(instance, args.scope)
     if args.command == "preview":
-        return preview_prompt_fn(instance, args.agent, args.scope)
+        return preview_prompt_fn(
+            instance, args.agent, args.scope, args.include_tools, args.include_blocks
+        )
     raise ValueError(f"Unsupported prompt command: {args.command}")
 
 
@@ -229,7 +231,8 @@ def dispatch_log_command(
                 before=args.before,
                 cursor=args.cursor,
                 json_output=json_requested(args),
-                paged=paged,
+                # A resumed --limit still returns the requested matches in full.
+                paged=paged and args.limit is None,
             )
         return read_log_fn(instance, args.file)
     raise ValueError(f"Unsupported log command: {args.command}")

@@ -4,6 +4,7 @@
 // (`components/archive/ArchiveEntriesPanel.svelte`) owns requests and state;
 // these helpers own only how server data reads.
 import { activeLocaleTag, t } from './i18n.js';
+import { formatAgentAddress } from './agentAddress.js';
 import { formatDateTimeInApplicationZone } from './dateTimePrefs.svelte.js';
 
 export const ARCHIVE_PAGE_SIZE = 50;
@@ -318,11 +319,17 @@ export function archiveDeletionText(entry, retentionDays, userFolders = []) {
     : t('archive.row.neverDeletedFolders');
 }
 
-function takenSessionIds(problem) {
-  const ids = (Array.isArray(problem?.addresses) ? problem.addresses : [])
-    .map((address) => text(address?.session_id))
-    .filter(Boolean);
-  return [...new Set(ids)].join(', ');
+function takenSessionAddresses(problem) {
+  const targets = new Set();
+  for (const address of Array.isArray(problem.addresses)
+    ? problem.addresses
+    : []) {
+    const session = text(address?.session_id);
+    if (!session) continue;
+    const agent = formatAgentAddress(address.agent_id, address.project_id);
+    targets.add(agent ? `${agent}/${session}` : session);
+  }
+  return [...targets].join(', ');
 }
 
 // Why another operation holds an entry ({state, path, message}): an
@@ -371,7 +378,7 @@ export function restoreProblemText(problem, { warning = false } = {}) {
       });
     case 'session_address_taken':
       return t('archive.problem.sessionTaken', {
-        ids: takenSessionIds(problem),
+        addresses: takenSessionAddresses(problem),
       });
     case 'invalid_target_id':
       return t('archive.problem.invalidTargetId');

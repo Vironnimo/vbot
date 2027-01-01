@@ -12,22 +12,25 @@ import { trimmedString } from './values.js';
 // Runs that background results woke, and the waiting between them) show as
 // one piece of work: one footer, on the span's last Run, and one header for
 // each stretch of the span's Runs that follow each other directly in the
-// timeline. A Run records its span start as `timing.work_started_at`; the
-// latest Run of a Session that is still working or waiting takes it from
-// Session activity (`workStartedAt`). Compare the exact UTC span markers, as
-// clock corrections can make separate spans overlap. For older Runs without
-// a marker, fall back to comparing their end with the span start. Returns, by Run
+// timeline. Terminal timing and live Session activity carry the work span id.
+// Clock corrections can give different spans identical start times. For older
+// Runs without ids compare exact UTC markers or, when missing, compare the
+// previous end with the span start. Returns, by Run
 // item id, `{ footerRuns, headerRuns }`: the Runs whose footer the Run shows
 // (the whole span for its last Run, else empty), and the Runs whose header
 // it shows (itself and the span's Runs right after it, else empty when a Run
 // of its span directly precedes it, whose header covers it).
-export const runSpanGroups = (timelineItems, { workStartedAt = null } = {}) => {
+export const runSpanGroups = (
+  timelineItems,
+  { workStartedAt = null, workSpanId = null } = {},
+) => {
   const items = timelineItems ?? [];
   const runs = items.filter((item) => item?.type === 'assistant_run');
   const spanOf = new Map();
   const footers = new Map();
   let group = [];
   let spanStart = null;
+  let spanId = null;
   const flush = () => {
     group.reverse();
     group.forEach((run, index) => {
@@ -39,8 +42,12 @@ export const runSpanGroups = (timelineItems, { workStartedAt = null } = {}) => {
   for (let index = runs.length - 1; index >= 0; index -= 1) {
     const run = runs[index];
     const marker = run.timing?.work_started_at;
+    const current = marker == null && index === runs.length - 1;
+    const id = run.timing?.work_span_id ?? (current ? workSpanId : null);
     if (group.length > 0) {
-      if (marker != null) {
+      if (id !== null || spanId !== null) {
+        if (id !== spanId) flush();
+      } else if (marker != null) {
         if (marker !== spanStart) flush();
       } else {
         const startMs = timestampToMs(spanStart);
@@ -49,7 +56,8 @@ export const runSpanGroups = (timelineItems, { workStartedAt = null } = {}) => {
       }
     }
     if (group.length === 0) {
-      spanStart = marker ?? (index === runs.length - 1 ? workStartedAt : null);
+      spanStart = marker ?? (current ? workStartedAt : null);
+      spanId = id;
     }
     group.push(run);
   }
@@ -81,13 +89,14 @@ export const runSpanGroups = (timelineItems, { workStartedAt = null } = {}) => {
 };
 
 // Streaming normally replaces just the final Run. Its content and counts
-// change the footer and header Runs; only its span start can change which
+// change the footer and header Runs; only its span markers can change which
 // Runs share them. Keep all other entries in that case.
 export function createRunSpanLookup() {
   let previousItems = [];
   let previousStart;
+  let previousSpanId;
   let groups = new Map();
-  return (items, workStartedAt) => {
+  return (items, workStartedAt, workSpanId) => {
     const tail = items.at(-1);
     const previous = previousItems.at(-1);
     if (
@@ -95,7 +104,9 @@ export function createRunSpanLookup() {
       previous?.type === 'assistant_run' &&
       tail.id === previous.id &&
       tail.timing?.work_started_at === previous.timing?.work_started_at &&
+      tail.timing?.work_span_id === previous.timing?.work_span_id &&
       workStartedAt === previousStart &&
+      workSpanId === previousSpanId &&
       items.length === previousItems.length &&
       items.every(
         (item, index) =>
@@ -118,9 +129,10 @@ export function createRunSpanLookup() {
       }
       return (id) => replaced.get(id) ?? groups.get(id);
     }
-    groups = runSpanGroups(items, { workStartedAt });
+    groups = runSpanGroups(items, { workStartedAt, workSpanId });
     previousItems = items;
     previousStart = workStartedAt;
+    previousSpanId = workSpanId;
     return (id) => groups.get(id);
   };
 }

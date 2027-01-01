@@ -208,6 +208,7 @@ def _entry(
         call = connection.execute(
             "WITH payload AS MATERIALIZED ("
             "SELECT c.call_key, c.name, c.status, c.result_ok, c.error_code, c.duration_ms, "
+            "c.error_retryable, c.error_attempts, "
             "session_text(t.content, t.content_zstd) AS content, "
             "session_text(p.arguments_json, p.arguments_json_zstd, '{}') AS arguments_json, "
             "session_text(p.display_json, p.display_json_zstd) AS display_json "
@@ -217,6 +218,7 @@ def _entry(
             "COALESCE(result_ok, CASE json_type(result, '$.ok') "
             "WHEN 'true' THEN 1 WHEN 'false' THEN 0 END) AS result_ok, "
             "session_slice(error_code, 0, 201) AS error_code, duration_ms, "
+            "error_retryable, error_attempts, "
             f"{_json_text('display_json', '$.summary', 401)} AS summary, "
             f"substr(arguments_json, {offset + 1}, {width + 1}) AS arguments, "
             f"{_json_text('result', '$.error.message', 601)} AS error, "
@@ -224,7 +226,7 @@ def _entry(
             f"{_json_text('result', '$.data.status', 101)} AS result_status, "
             f"{_json_text('result', '$.data.command_id', 201)} AS command_id "
             "FROM (SELECT call_key, name, status, result_ok, error_code, duration_ms, "
-            "arguments_json, display_json, "
+            "error_retryable, error_attempts, arguments_json, display_json, "
             "CASE WHEN json_valid(content) THEN content END AS result FROM payload)",
             (key,),
         ).fetchone()
@@ -239,6 +241,10 @@ def _entry(
                 else call["status"],
                 ok=call["result_ok"],
                 error_code=call["error_code"],
+                error_retryable=None
+                if call["error_retryable"] is None
+                else bool(call["error_retryable"]),
+                error_attempts=call["error_attempts"],
                 error=call["error"],
                 exit_code=call["exit_code"],
                 result_status=call["result_status"],

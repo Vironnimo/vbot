@@ -77,6 +77,14 @@ def _unsupported_schema(source: str) -> ExternalHistoryError:
     )
 
 
+def _session_updated_at(row: dict[str, Any], fallback: str) -> str:
+    # Session metadata can change after the last displayed Message.
+    for field in ("time_updated", "ended_at", "updated_at", "started_at", "time_created"):
+        if updated := timestamp(row.get(field), ""):
+            return updated
+    return fallback
+
+
 def list_database(source: str, path: Path, problems: list[str]) -> list[dict[str, Any]]:
     with opened(path) as db:
         table = _table(source, tables(db))
@@ -106,16 +114,13 @@ def list_database(source: str, path: Path, problems: list[str]) -> list[dict[str
                 problems.append(f"{path.as_posix()}: skipped a Session with unreadable metadata.")
                 continue
             count = row.get("message_count")
-            updated = row.get(
-                "time_updated", row.get("ended_at") or row.get("started_at", row.get("updated_at"))
-            )
             result[identity] = {
                 "source": source,
                 "id": identity,
                 "path": path.as_posix(),
                 "title": str(row.get("title") or row.get("display_name") or identity),
                 "cwd": str(row.get("directory") or ""),
-                "updated_at": timestamp(updated, fallback),
+                "updated_at": _session_updated_at(row, fallback),
                 "entry_count": count if isinstance(count, int) and count >= 0 else None,
                 "warnings": [],
             }
@@ -160,9 +165,10 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
                 f"to select an existing id."
             )
         info = dict(found)
+        file_time = timestamp(path.stat().st_mtime, "1970-01-01T00:00:00.000000Z")
         fallback = timestamp(
             info.get("started_at", info.get("time_created")),
-            timestamp(path.stat().st_mtime, "1970-01-01T00:00:00.000000Z"),
+            file_time,
         )
         result = ExternalSession(
             source,
@@ -257,7 +263,7 @@ def read_database(source: str, path: Path, session_id: str) -> ExternalSession:
             raise ExternalHistoryError(
                 "The selected source has no readable conversation entries. Nothing was imported."
             )
-        result.updated_at = result.entries[-1].timestamp
+        result.updated_at = _session_updated_at(info, file_time)
         return result
 
 

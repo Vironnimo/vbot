@@ -351,20 +351,30 @@ class WhatsAppChannelAdapter(NetworkChannelAdapter):
         )
 
     async def handle_event(self, event: dict[str, Any]) -> None:
+        from core.chat.wire_shaping import quote_external_value
+
         if (
             self._connected
             and event.get("account") == self._account
             and isinstance(event.get("id"), str)
         ):
-            quote = event.get("quote")
             rendered = None
-            if (
-                isinstance(quote, str)
-                and quote.strip()
-                and not self._engine.is_sensitive_input_text(quote)
-            ):
-                original = json.dumps(quote, ensure_ascii=False)
-                rendered = f"{event.get('text') or ''}\n[quoted-message] {original}"
+            if location := event.get("location"):
+                card = f"[location] {quote_external_value(location)}"
+                if event.get("text"):
+                    rendered = f"{event['text']}\n{card}"
+                else:
+                    event = {**event, "text": card}
+            quote = event.get("quote")
+            # Check the original caption, name and address before JSON escaping
+            # can hide a secret Command or a key at a line boundary.
+            if isinstance(quote, dict) or (isinstance(quote, str) and quote.strip()):
+                fields = quote.values() if isinstance(quote, dict) else (quote,)
+                if not any(
+                    self._engine.is_sensitive_input_text(v) for v in fields if isinstance(v, str)
+                ):
+                    current = rendered or event.get("text") or ""
+                    rendered = f"{current}\n[quoted-message] {quote_external_value(quote)}"
             await self.receive(
                 self.self_facts(event["id"]), event, allowed_chat_id="self", rendered_text=rendered
             )

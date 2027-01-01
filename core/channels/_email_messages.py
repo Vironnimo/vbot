@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import math
 import re
 from collections import Counter
 from collections.abc import Iterable
@@ -399,8 +400,13 @@ def _header_message_id(header: object) -> str | None:
 
 
 def _references(message: Message) -> tuple[str, ...]:
-    text = " ".join(str(message.get(key, "")) for key in ("References",))
-    return tuple(re.findall(r"<[^<>\s]+>", text))
+    if "References" in message:
+        clauses = _header_clauses(str(message["References"]))
+        return tuple(_MESSAGE_ID.findall(" ".join(clauses)))
+    # RFC 5322 3.6.4: only a single parent can stand in for missing References.
+    parents = message.get_all("In-Reply-To", [])
+    parent = _header_message_id(parents[0]) if len(parents) == 1 else None
+    return (parent,) if parent else ()
 
 
 def _header_text(value: object) -> str:
@@ -640,6 +646,36 @@ def _hidden_field(field: Tag) -> bool:
     return False
 
 
+def _resolve_radios(soup: Tag) -> None:
+    """The last checked radio wins within its form, even if hidden or disabled."""
+    from bs4 import Tag
+
+    checked = soup.select('input[type="radio" i][checked][name]')
+    if not checked:
+        return
+    # An explicit form attribute addresses the first matching id, and
+    # overrides ancestry even when it does not resolve to a form.
+    targets: dict[str, Tag] = {}
+    for target in soup.find_all(id=True):
+        if isinstance(target, Tag):
+            targets.setdefault(str(target["id"]), target)
+    groups: dict[tuple[int, str], Tag] = {}
+    for radio in checked:
+        name = str(radio["name"])
+        if not name:
+            continue
+        if radio.has_attr("form"):
+            form = targets.get(str(radio["form"]))
+            if form is not None and form.name != "form":
+                form = None
+        else:
+            form = radio.find_parent("form")
+        key = id(form), name
+        if key in groups:
+            del groups[key]["checked"]
+        groups[key] = radio
+
+
 def _form_value(field: Tag) -> str | None:
     """None for a hidden control, empty text for a visible one without a readable value."""
     from core.utils.html_markdown import select_text
@@ -650,10 +686,15 @@ def _form_value(field: Tag) -> str | None:
         kind = str(field.get("type", "text")).lower()
         if kind == "hidden":
             return None
-        if kind == "checkbox":
+        if kind in ("checkbox", "radio"):
             return "[x] " if field.has_attr("checked") else "[ ] "
         if kind in ("text", "number"):
-            return str(field.get("value", ""))
+            value = str(field.get("value", ""))
+            if kind == "number" and value:
+                syntax = r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+                if not re.fullmatch(syntax, value) or not math.isfinite(float(value)):
+                    return "[invalid number]"
+            return value
         return ""
     return select_text(field, _hidden_field)
 
@@ -668,7 +709,9 @@ def _external_labels(soup: Tag) -> dict[str, list[Tag]]:
     ids = Counter(str(tag["id"]) for tag in soup.find_all(id=True) if isinstance(tag, Tag))
     result: dict[str, list[Tag]] = {}
     for label in labels:
-        if not isinstance(label, Tag):
+        # Contents of a select are only visible through its options. Moving
+        # nested markup out of the control would expose hidden captions.
+        if not isinstance(label, Tag) or label.find_parent("select"):
             continue
         target = str(label["for"])
         if not target or ids[target] != 1 or not label.get_text(strip=True):
@@ -734,9 +777,10 @@ def _html_text(html: str) -> _BodyText:
     from core.utils.html_markdown import ListSoup, StructuredMarkdown
 
     soup = ListSoup(html, "html.parser")
-    for tag in soup.find_all(["script", "style", "template"]):
+    for tag in soup.find_all(["script", "style", "template", "datalist"]):
         if tag.parent is not None:
             tag.clear()
+    _resolve_radios(soup)
     # A hidden label can contain Command text. Reuse the gap check for
     # Commands that would only exist after removing it or a hidden child.
     for tag in soup.select("label, label [hidden], label [style]"):
@@ -763,7 +807,7 @@ def _html_text(html: str) -> _BodyText:
             return self.gap
 
         convert_select = convert_img = convert_input
-        convert_template = convert_script = convert_style = convert_input
+        convert_template = convert_script = convert_style = convert_datalist = convert_input
 
         def convert_abbr(self, el: Tag, text: str, parent_tags: set[str]) -> str:
             meaning = _header_text(el.get("title"))
@@ -998,7 +1042,9 @@ def _attached_message_bytes(message: Message) -> bytes:
         if part.is_multipart():
             continue
         raw = part.get_payload()
-        if not isinstance(raw, str) or raw.isascii():
+        # SMTP serialization normalizes even ASCII-only binary data to CRLF.
+        binary = getattr(part.get("Content-Transfer-Encoding"), "cte", "") == "binary"
+        if not isinstance(raw, str) or (raw.isascii() and not binary):
             continue
         payload = part.get_payload(decode=True)
         if isinstance(payload, bytes):

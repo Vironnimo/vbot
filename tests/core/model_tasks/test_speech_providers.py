@@ -333,6 +333,9 @@ async def test_multipart_transcription_sends_every_field_as_a_string(
         ("text/plain", "<html>Maintenance</html>", "<html>Maintenance</html>"),
         ("application/json", '{"text":"<html>Maintenance</html>"}', "<html>Maintenance</html>"),
         ("Text/VTT; charset=utf-8", "WEBVTT\n", "WEBVTT\n"),
+        ("text/plain; charset=utf-8", b"Hi \xe2\x82", None),
+        ("text/vtt; charset=utf-16le", b"H\x00i", None),
+        ("application/x-subrip; charset=utf-16le", "Hi \ufffd".encode("utf-16le"), "Hi \ufffd"),
         (
             "application/x-subrip",
             "1\n00:00:00,000 --> 00:00:01,000\nHi",
@@ -343,10 +346,10 @@ async def test_multipart_transcription_sends_every_field_as_a_string(
 @pytest.mark.asyncio
 @respx.mock
 async def test_multipart_transcription_requires_a_transcript_response_type(
-    content_type: str, body: str, transcript: str | None
+    content_type: str, body: str | bytes, transcript: str | None
 ) -> None:
     route = respx.post(f"{OPENAI_BASE}/audio/transcriptions").respond(
-        200, text=body, headers={"content-type": content_type}
+        200, content=body, headers={"content-type": content_type}
     )
     observer = AsyncMock()
     observer.start.return_value = "test-call"
@@ -359,7 +362,7 @@ async def test_multipart_transcription_requires_a_transcript_response_type(
     if transcript is None:
         with pytest.raises(ProviderOutcomeUnknownError) as caught:
             await request
-        assert body not in str(caught.value)
+        assert str(body) not in str(caught.value)
         assert observer.finish.await_args.kwargs["status"] == "failed"
     else:
         assert (await request).text == transcript

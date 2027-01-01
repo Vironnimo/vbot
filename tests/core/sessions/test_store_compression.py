@@ -21,6 +21,7 @@ from core.sessions import (
     ToolResultFacts,
     ToolResultPayload,
     _store_codec,
+    _store_history,
 )
 from core.sessions import _store_compression as compression
 from core.sessions._store_attachments import snapshot_references
@@ -128,6 +129,7 @@ async def test_compressed_payloads_keep_history_and_materialized_forks_exact(
 @pytest.mark.asyncio
 async def test_run_history_keeps_only_context_and_prefix_facts_across_forks(
     manager: ChatSessionManager,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = manager.create("coder")
     original = ChatMessage.user("Original")
@@ -187,6 +189,13 @@ async def test_run_history_keeps_only_context_and_prefix_facts_across_forks(
     session.apply_edit(original.id, [ChatMessage.user("Replaced")])
     tail = ChatMessage.note("after fork")
     fork.append(tail)
+
+    def decode_project(text: str | None, frame: bytes | None) -> str | None:
+        # The Session read scope must end before decompressing omitted Tool Results.
+        assert compression._SQL_READ.get() is None
+        return decode_payload(text, frame)
+
+    monkeypatch.setattr(_store_history, "decode_payload", decode_project)
     history = await fork.load_run_history_async()
     assert history.messages == [window, carrier, result, newer, latest, tail]
     assert history.prefix == RunHistoryPrefix(

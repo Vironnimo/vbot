@@ -72,7 +72,8 @@ async def test_notification_policy_filters_attention_without_marking_results_rea
 
 
 @pytest.mark.asyncio
-async def test_chat_counts_unread_work_spans_and_acknowledges_individual_runs(manager):
+@pytest.mark.parametrize("has_ids", [True, False])
+async def test_chat_counts_unread_work_spans_and_acknowledges_individual_runs(manager, has_ids):
     session = manager.create("coder")
     for index in range(5):
         run = Run(
@@ -89,6 +90,9 @@ async def test_chat_counts_unread_work_spans_and_acknowledges_individual_runs(ma
             "duration_ms": 1000,
             "work_started_at": "2026-09-19T10:00:00Z" if index < 4 else start,
         }
+        if has_ids:
+            timing["work_span_id"] = "span_a" if index < 4 else "span_b"
+            timing["work_started_at"] = "2026-09-19T10:00:00Z"
         result = await manager.finish_run(
             run, "completed", {"timing": timing}, completion_reason=None
         )

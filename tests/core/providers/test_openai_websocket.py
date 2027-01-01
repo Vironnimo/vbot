@@ -671,19 +671,25 @@ def _error_frame(status: int, **error: Any) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("event_type", "code", "retryable"),
+    ("event_type", "code", "retryable", "wrapped"),
     [
-        ("response.failed", "insufficient_quota", False),
-        ("response.failed", "websocket_connection_limit_reached", True),
-        ("error", "websocket_connection_limit_reached", True),
+        ("response.failed", "insufficient_quota", False, True),
+        ("response.failed", "websocket_connection_limit_reached", True, True),
+        ("error", "websocket_connection_limit_reached", True, True),
+        ("error", "websocket_connection_limit_reached", True, False),
     ],
 )
 async def test_failed_websocket_response_reports_usage_before_error(
-    event_type: str, code: str, retryable: bool
+    event_type: str, code: str, retryable: bool, wrapped: bool
 ) -> None:
     event = _failed(code)
     event["type"] = event_type
+    event["response"]["output"] = [
+        {"type": "message", "role": "assistant", "status": "completed", "content": "Partial"}
+    ]
     event["response"]["usage"] = {"input_tokens": 1000, "output_tokens": 250}
+    if not wrapped:
+        event = {"type": event_type, **event["response"]}
     connector = FakeCodexWebSocketConnector([FakeCodexWebSocket([[event]])])
     adapter = codex_adapter(responses_websocket_connect=connector)
     deltas = []
@@ -694,7 +700,10 @@ async def test_failed_websocket_response_reports_usage_before_error(
             deltas.append(delta)
     assert caught.value.retryable is retryable
     assert len(connector.calls) == 1
-    assert deltas == [{"type": "usage", "input_tokens": 1000, "output_tokens": 250}]
+    assert deltas == [
+        {"type": "content_delta", "text": "Partial", "streamed": False},
+        {"type": "usage", "input_tokens": 1000, "output_tokens": 250},
+    ]
     await adapter.aclose()
 
 
@@ -860,7 +869,7 @@ async def test_a_rejection_event_before_the_first_delta_is_learned_on_a_fresh_so
             "response": {
                 "status": "failed",
                 "error": error,
-                "usage": {"input_tokens": 10, "output_tokens": 1},
+                "usage": {"input_tokens": 10, "output_tokens": 0},
             },
         }
         if with_usage
@@ -887,7 +896,7 @@ async def test_a_rejection_event_before_the_first_delta_is_learned_on_a_fresh_so
         expected: dict[str, Any] = (
             {
                 "input_tokens": 12,
-                "output_tokens": 4,
+                "output_tokens": 3,
                 "last_request_usage": {"input_tokens": 2, "output_tokens": 3},
             }
             if with_usage and iteration == 0
@@ -920,7 +929,7 @@ async def test_failed_learning_attempts_keep_the_combined_usage_on_error(
                 "code": "invalid_request_error",
                 "message": "Invalid value for 'reasoning.effort': 'max'",
             },
-            "usage": {"input_tokens": 10, "output_tokens": 1},
+            "usage": {"input_tokens": 10, "output_tokens": 0},
         },
     }
     failure = _failed("insufficient_quota")
@@ -945,11 +954,11 @@ async def test_failed_learning_attempts_keep_the_combined_usage_on_error(
     assert reported == (
         {
             "input_tokens": 30,
-            "output_tokens": 3,
+            "output_tokens": 2,
             "last_request_usage": {"input_tokens": 20, "output_tokens": 2},
         }
         if last_reports
-        else {"input_tokens": 10, "output_tokens": 1, "last_request_usage": {}}
+        else {"input_tokens": 10, "output_tokens": 0, "last_request_usage": {}}
     )
     await adapter.aclose()
 

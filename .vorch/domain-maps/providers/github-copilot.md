@@ -75,8 +75,13 @@ The Copilot usage fetcher in `core/providers/usage.py` (see `providers/usage.md`
   `copilot_plan` -> plan, `quota_reset_date` -> each window's reset. Missing/unknown
   snapshots yield empty windows (dropped). Without a usable percentage, finite
   windows can derive usage from `0 <= remaining <= entitlement` and a positive
-  entitlement. A contradictory pair is omitted, not turned into negative usage;
-  an independently usable percentage still stands.
+  entitlement. If remaining exceeds entitlement, the parser omits both counts
+  and keeps an independently usable percentage. For a finite window with
+  complete valid counts, vBot allows one percentage point for rounding or
+  truncation. A larger discrepancy puts both readings in a diagnostic and
+  excludes that window from charts. Other windows remain available. Without
+  any valid windows the diagnostic becomes the snapshot error. Explicitly
+  unlimited windows need no percentage and skip the comparison.
 
 ## Constraints & Gotchas
 

@@ -34,21 +34,39 @@ export function acceptsSelfMessage(message, user, sent, since) {
     Number(message.messageTimestamp || 0) >= since;
 }
 
+function staticLocation(pin) {
+  if (!pin || pin.isLive || !Object.hasOwn(pin, 'degreesLatitude') || !Object.hasOwn(pin, 'degreesLongitude')) return;
+  const { degreesLatitude: latitude, degreesLongitude: longitude, name, address } = pin;
+  if (!Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+      !Number.isFinite(longitude) || Math.abs(longitude) > 180) return;
+  return { latitude, longitude, ...(name && { name }), ...(address && { address }) };
+}
+
+function quotedContent(original) {
+  if (!original) return;
+  const document = original.documentMessage || original.documentWithCaptionMessage?.message?.documentMessage;
+  if (document?.fileName) {
+    return { filename: document.fileName, ...(document.caption && { caption: document.caption }) };
+  }
+  return original.conversation || original.extendedTextMessage?.text ||
+    original.imageMessage?.caption || original.videoMessage?.caption || document?.caption ||
+    staticLocation(original.locationMessage);
+}
+
 // The media cache holds only messages needed by a later download request.
 export function incomingMessage(raw, body, messages) {
   const id = raw.key.id;
   const text = body.conversation || body.extendedTextMessage?.text || '';
   const media = body.imageMessage || body.audioMessage || body.videoMessage || body.documentMessage;
-  if (!text && !media) return null;
+  const location = staticLocation(body.locationMessage);
+  if (!text && !media && !location) return null;
   if (media) {
     messages.set(id, raw);
     while (messages.size > 256) messages.delete(messages.keys().next().value);
   }
-  const original = (body.extendedTextMessage || media)?.contextInfo?.quotedMessage;
-  const quote = original?.conversation || original?.extendedTextMessage?.text ||
-    original?.imageMessage?.caption || original?.videoMessage?.caption || original?.documentMessage?.caption;
+  const original = (body.extendedTextMessage || media || body.locationMessage)?.contextInfo?.quotedMessage;
   return {
-    id, text: text || media?.caption || '', quote,
+    id, text: text || media?.caption || '', location, quote: quotedContent(original),
     files: media ? [{ id, name: media.fileName || 'whatsapp-media', size: Number(media.fileLength || 0), mimetype: media.mimetype }] : [],
   };
 }

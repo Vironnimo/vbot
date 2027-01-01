@@ -30,6 +30,7 @@ from core.providers._responses_values import (
     _response_output_items,
     _serialize_tool_arguments,
 )
+from core.providers.adapter import TERMINAL_OUTCOME_STOP
 from core.providers.reasoning import merge_reasoning_meta
 
 
@@ -254,6 +255,19 @@ def _completed_event_deltas(
         if not completed_output_items or candidate_text == emitted:
             output_items = candidate
             content = candidate_text
+    # A missing earlier part cannot be appended to later text. Only a
+    # successful terminal snapshot covering every streamed part can replace
+    # the provisional text at finish.
+    correction = (
+        content
+        if content
+        and completed_output_items
+        and not content.startswith(emitted)
+        and len(content) >= len(emitted)
+        and _responses_finish_reason(response, state) == TERMINAL_OUTCOME_STOP
+        and _covers_streamed_text(completed_output_items, state)
+        else None
+    )
     before_completion = state.output_items_by_index
     if completed_output_items:
         state.output_items_by_index = {
@@ -262,7 +276,10 @@ def _completed_event_deltas(
     deltas.extend(_snapshot_reasoning_deltas(state, before_completion=before_completion))
     # With empty terminal output, retained items can cover just a prefix
     # followed by delta-only text. A repeated prefix is already accounted for.
-    if (
+    if correction is not None:
+        state.emitted_output_text.seek(0)
+        state.emitted_output_text.write(correction)
+    elif (
         content
         and not emitted.startswith(content)
         and (content_backfill := _text_backfill_delta(content, emitted))
@@ -295,8 +312,58 @@ def _completed_event_deltas(
         finish["phase"] = phase
     if answer is not None:
         finish["final_answer"] = answer
+    elif correction is not None:
+        finish["final_answer"] = correction
     deltas.append(finish)
     return deltas
+
+
+def _covers_streamed_text(items: list[Mapping[str, Any]], state: ResponsesStreamState) -> bool:
+    """Prove that each emitted section belongs to this complete, ordered answer."""
+    if state.text_before_item:
+        return False
+    for item in items:
+        if item.get("type") == "message" and (
+            item.get("status", "completed") != "completed"
+            or item.get("role", "assistant") != "assistant"
+            or item.get("phase") == "commentary"
+        ):
+            return False
+    for (index, part), section in state.output_sections.items():
+        if index is None or index >= len(items):
+            return False
+        item = items[index]
+        prior_id = state.output_items_by_index.get(index, {}).get("id")
+        if item.get("type") != "message" or (prior_id and prior_id != item.get("id")):
+            return False
+        content = item.get("content")
+        if isinstance(content, list):
+            content = content[part : part + 1]
+        elif part:
+            return False
+        if not "".join(_message_output_text_parts(content)).startswith(section.getvalue()):
+            return False
+    return True
+
+
+def _failed_output_deltas(
+    response: Mapping[str, Any], state: ResponsesStreamState
+) -> list[dict[str, Any]]:
+    """Extend a partial answer only with confirmed text, never Tool Calls or a finish."""
+    items = [
+        item
+        for item in _response_output_items(response.get("output"))
+        if item.get("type") == "message"
+        and item.get("role", "assistant") == "assistant"
+        and item.get("status") == "completed"
+    ]
+    text = "".join(_extract_output_text_parts(items))
+    emitted = state.emitted_output_text.getvalue()
+    if not text.startswith(emitted) or len(text) == len(emitted):
+        return []
+    suffix = text[len(emitted) :]
+    state.emitted_output_text.write(suffix)
+    return _missing_output_deltas(items, text, suffix)
 
 
 def _missing_output_deltas(
