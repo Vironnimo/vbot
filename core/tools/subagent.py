@@ -127,7 +127,7 @@ SUBAGENT_TOOL_PARAMETERS: JsonObject = {
             "items": {"type": "string"},
             "description": (
                 'For run, names of your Secrets to pass, such as ["GITHUB"]. A Sub-Agent has '
-                "only the Secrets you pass."
+                "only the Secrets you pass. Omit unless it needs a Secret."
             ),
         },
     },

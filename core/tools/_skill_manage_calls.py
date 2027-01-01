@@ -95,9 +95,8 @@ SKILL_MANAGE_TOOL_PARAMETERS: JsonObject = {
         "absorbed_into": {
             "type": "string",
             "description": (
-                "For delete after merging two of your own Skills, name the Skill that now "
-                "holds the instructions. vBot tries to move shares and automation triggers "
-                "from the deleted Skill to this one."
+                "For delete after merging two of your own Skills, name the surviving Skill; "
+                "vBot tries to move shares and automation triggers to it. Omit otherwise."
             ),
         },
     },
