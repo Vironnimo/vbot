@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import os
 import re
 from collections.abc import Callable
 from copy import copy
@@ -47,7 +48,11 @@ from core.utils.workers import BoundedWorkerPool
 JsonObject = dict[str, Any]
 
 _LOGGER = get_logger("chat.block_resolver")
-_IMAGE_WORKERS = BoundedWorkerPool(name="chat-images", max_workers=1)
+# One image can take a second of codec time, which releases the GIL. Concurrent
+# Sessions must not queue behind each other's images, nor take every CPU core.
+_IMAGE_WORKERS = BoundedWorkerPool(
+    name="chat-images", max_workers=min(4, max(2, (os.cpu_count() or 2) // 2))
+)
 
 _VISION_UNAVAILABLE_REASON = (
     "this model has no vision capability, so the image itself cannot be shown"

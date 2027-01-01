@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -160,7 +161,7 @@ def title_source_floor(state: sqlite3.Row) -> int:
     return int(state["fork_point_seq"]) if is_side_chat(state) else 0
 
 
-def _working_project_from_state(state: sqlite3.Row) -> str | None:
+def _working_project_from_state(state: sqlite3.Row | Mapping[str, Any]) -> str | None:
     """Return the Project one Session row works in: its address Project, else its own."""
     if state["project_id"]:
         return str(state["project_id"])

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from core.chat.errors import ChatSessionError
+from core.database import read_rows_at_once
 from core.runs import RunExecutionOwner
 from core.sessions import (
     _store_archive,
@@ -317,6 +318,14 @@ _OWNER_LABELS = """
     json_extract(b.config_json, '$.name') AS participant_name,
     json_extract(b.config_json, '$.model') AS participant_model
 """
+_OWNER_LABEL_NAMES = (
+    "owner_name",
+    "group_id",
+    "participant_id",
+    "group_title",
+    "participant_name",
+    "participant_model",
+)
 _GROUP_TITLE_JOIN = """
     LEFT JOIN temporary_group_titles AS g ON g.owner_name = b.owner_name AND g.group_id = b.group_id
 """
@@ -341,17 +350,32 @@ def statistics_sessions(
             )
         """
         parameters = (json.dumps([_store_values._scope(address) for address in addresses]),)
+    columns = [
+        "project_id",
+        "agent_id",
+        "session_id",
+        "generation_id",
+        "history_revision",
+        "title",
+        "created_at",
+        "is_subagent",
+        *_OWNER_LABEL_NAMES,
+    ]
     skill_columns = ""
     if include_skills:
+        columns += ["seen_skills", "working_project_id", "run_kinds"]
+        # CAST keeps the JSON arrays text inside the one-step read.
         skill_columns = (
-            f", {_store_queries._SUMMARY_METADATA_COLUMNS['seen_skills']} AS seen_skills, "
+            f", CAST({_store_queries._SUMMARY_METADATA_COLUMNS['seen_skills']} AS TEXT) AS seen_skills, "
             "CASE WHEN s.working_project_id IS NOT NULL AND NOT EXISTS ("
             "SELECT 1 FROM session_working_project_archives a WHERE a.session_key = s.session_key"
             ") THEN s.working_project_id END AS working_project_id, "
-            "(SELECT json_group_array(k.run_kind) FROM session_run_kinds AS k "
-            "WHERE k.session_key = s.session_key) AS run_kinds"
+            "CAST((SELECT json_group_array(k.run_kind) FROM session_run_kinds AS k "
+            "WHERE k.session_key = s.session_key) AS TEXT) AS run_kinds"
         )
-    rows = connection.execute(
+    rows = read_rows_at_once(
+        connection,
+        columns,
         "SELECT s.project_id, s.agent_id, s.session_id, s.generation_id, s.history_revision, "
         f"s.title, s.created_at, s.is_subagent, {_OWNER_LABELS}{skill_columns} "
         "FROM sessions AS s LEFT JOIN temporary_session_bindings AS b ON b.session_key = s.session_key "
@@ -359,7 +383,7 @@ def statistics_sessions(
         "ORDER BY b.owner_name, b.group_id, CASE WHEN b.owner_name IS NULL THEN s.last_activity_at END DESC, "
         "CASE WHEN b.owner_name IS NOT NULL THEN s.session_key END, s.session_id",
         parameters,
-    ).fetchall()
+    )
 
     def decode() -> tuple[list[JsonObject], list[OwnedSessionSummary]]:
         ordinary: list[JsonObject] = []
@@ -422,7 +446,9 @@ def owned_session_summaries(
     ]
 
 
-def _owned_session_summary(row: sqlite3.Row, summary: JsonObject) -> OwnedSessionSummary:
+def _owned_session_summary(
+    row: sqlite3.Row | Mapping[str, Any], summary: JsonObject
+) -> OwnedSessionSummary:
     participant_name, model = row["participant_name"], row["participant_model"]
     group_title = row["group_title"]
     return OwnedSessionSummary(

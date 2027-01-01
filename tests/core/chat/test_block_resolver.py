@@ -9,15 +9,18 @@ import io
 import threading
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageColor
 
-from core.attachments import AttachmentStore, _prepared_images
+import core.attachments.images as image_module
+from core.attachments import AttachmentRecord, AttachmentStore, _prepared_images
 from core.attachments.images import ImageConverter, ImageResolution, PixelExactImageData
+from core.chat._request_media import RequestMedia
 from core.chat.block_resolver import AttachmentResolveError, ContentBlockResolver
 from core.chat.file_mentions import file_mention_request_text
+from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.storage.layout import DataDirectoryLayout
 from core.tools.read import render_text_file
 from tests.core.chat.block_resolver_test_support import (
@@ -34,9 +37,9 @@ from tests.core.chat.block_resolver_test_support import (
 )
 
 
-def _png_bytes() -> bytes:
+def _png_bytes(color: str = "blue") -> bytes:
     stream = io.BytesIO()
-    Image.new("RGB", (12, 8), "blue").save(stream, format="PNG")
+    Image.new("RGB", (12, 8), color).save(stream, format="PNG")
     return stream.getvalue()
 
 
@@ -577,63 +580,109 @@ async def test_attachment_reads_run_off_the_event_loop(
 
 
 @pytest.mark.asyncio
-async def test_image_preparation_keeps_other_attachment_reads_available(
+async def test_a_slow_image_delays_only_requests_for_the_same_image(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = AttachmentStore(tmp_path)
     picture = store.store("picture.png", PNG_BYTES)
+    copy = store.store("copy.png", PNG_BYTES)
+    other = store.store("other.png", _png_bytes("red"))
     report = store.store("report.pdf", PDF_BYTES)
     resolver = ContentBlockResolver(store)
-    loop = asyncio.get_running_loop()
-    fitting = asyncio.Event()
-    second_delivery = asyncio.Event()
+    encoding = threading.Event()
+    copy_delivered = threading.Event()
     release = threading.Event()
-    prepare = ImageConverter.prepare
+    repack = image_module.recompress_png
     deliver = store.get_for_session
+    repacked: list[bytes] = []
 
-    def held_prepare(self: ImageConverter, *args: Any, **kwargs: Any) -> Any:
-        loop.call_soon_threadsafe(fitting.set)
-        assert release.wait(5)
-        return prepare(self, *args, **kwargs)
+    def held_repack(data: bytes, **kwargs: Any) -> bytes:
+        repacked.append(data)
+        if data == PNG_BYTES:
+            encoding.set()
+            assert release.wait(5)
+        return repack(data, **kwargs)
 
     def observed_delivery(attachment_id: str, generation_id: str) -> Any:
         record = deliver(attachment_id, generation_id)
-        if generation_id == "second-generation":
-            loop.call_soon_threadsafe(second_delivery.set)
+        if attachment_id == copy.id:
+            copy_delivered.set()
         return record
 
-    monkeypatch.setattr(ImageConverter, "prepare", held_prepare)
+    monkeypatch.setattr(image_module, "recompress_png", held_repack)
     monkeypatch.setattr(store, "get_for_session", observed_delivery)
-    image_messages = [attachment_message(picture)]
-    images = []
-    try:
-        for generation in (GENERATION, "second-generation"):
-            images.append(
-                asyncio.create_task(
-                    resolver.resolve_messages(
-                        image_messages,
-                        generation_id=generation,
-                        input_modalities=TEXT_IMAGE,
-                        wire_media_types=IMAGE_WIRE,
-                    )
-                )
-            )
-            event = fitting if generation == GENERATION else second_delivery
-            await asyncio.wait_for(event.wait(), 1)
-        [resolved] = await asyncio.wait_for(
-            resolver.resolve_messages(
-                [attachment_message(report, block_type="file")],
-                generation_id="pdf-generation",
-                input_modalities=TEXT_IMAGE_PDF,
-                wire_media_types=IMAGE_PDF_WIRE,
-            ),
-            1,
+
+    async def native(record: AttachmentRecord, block_type: str = "media") -> bytes:
+        [resolved] = await resolver.resolve_messages(
+            [attachment_message(record, block_type=block_type)],
+            generation_id=f"generation-{record.id}",
+            input_modalities=TEXT_IMAGE_PDF,
+            wire_media_types=IMAGE_PDF_WIRE,
         )
-        assert base64.b64decode(resolved["content"][0]["base64"]) == PDF_BYTES
-        assert not any(task.done() for task in images)
-    finally:
-        release.set()
-        await asyncio.gather(*images)
+        return base64.b64decode(resolved["content"][0]["base64"])
+
+    async with asyncio.TaskGroup() as group:
+        slow = group.create_task(native(picture))
+        try:
+            assert await asyncio.to_thread(encoding.wait, 5)
+            async with asyncio.timeout(5):
+                with Image.open(io.BytesIO(await native(other))) as image:
+                    assert image.getpixel((0, 0)) == (255, 0, 0)
+                assert await native(report, "file") == PDF_BYTES
+            same = group.create_task(native(copy))
+            assert await asyncio.to_thread(copy_delivered.wait, 5)
+            assert not slow.done() and not same.done()
+        finally:
+            release.set()
+    assert slow.result() == same.result()
+    assert repacked.count(PNG_BYTES) == 1
+
+
+@pytest.mark.asyncio
+async def test_tool_results_of_one_batch_prepare_their_images_together(
+    tmp_path: Path, deny_access, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AttachmentStore(tmp_path)
+    records = [store.store(f"{color}.png", _png_bytes(color)) for color in ("red", "blue")]
+    media = RequestMedia(ContentBlockResolver(store), cast(Any, None))
+    repack = image_module.recompress_png
+    # Preparing one image after the other would leave the first one waiting.
+    both = threading.Barrier(2, timeout=5)
+
+    def paired_repack(data: bytes, **kwargs: Any) -> bytes:
+        both.wait()
+        return repack(data, **kwargs)
+
+    monkeypatch.setattr(image_module, "recompress_png", paired_repack)
+
+    async def attach() -> list[dict[str, Any]]:
+        results = [{"id": record.filename, "role": "tool"} for record in records]
+        await media.attach_tool_result_content(
+            results,
+            [
+                {
+                    "tool_message_id": record.filename,
+                    "attachment_id": record.id,
+                    "filename": record.filename,
+                    "media_type": record.media_type,
+                }
+                for record in records
+            ],
+            TEXT_IMAGE,
+            IMAGE_WIRE,
+            delivery_id=GENERATION,
+        )
+        return results
+
+    for result in await attach():
+        image, note = result[TOOL_RESULT_CONTENT_BLOCKS_FIELD]
+        assert result["id"] in note["text"]
+        with Image.open(io.BytesIO(base64.b64decode(image["base64"]))) as pixels:
+            assert pixels.getpixel((0, 0)) == ImageColor.getrgb(Path(result["id"]).stem)
+
+    deny_access(Path(records[1].file_path))
+    with pytest.raises(AttachmentResolveError):
+        await attach()
 
 
 def _bmp_tool_image(path: str, encoded: str) -> dict[str, str]:

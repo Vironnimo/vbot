@@ -10,8 +10,7 @@ first message in the Session ends forwarding.
 from __future__ import annotations
 
 import asyncio
-import sqlite3
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from itertools import pairwise
@@ -1554,7 +1553,7 @@ async def test_background_tasks_lists_and_checks_the_whole_tree(
     with monkeypatch.context() as patch:
         snapshot = _store_links._subagent_link_snapshot
 
-        def unreadable_parent(row: sqlite3.Row) -> SubagentLinkSnapshot:
+        def unreadable_parent(row: Mapping[str, Any]) -> SubagentLinkSnapshot:
             if row["session_id"] == outer_session.session_id:
                 raise DatabaseUnavailableError("unavailable metadata")
             return snapshot(row)
@@ -1676,14 +1675,10 @@ async def test_cancel_stops_the_whole_tree_before_waiting_for_cleanup(
         if outer_session in parents:
             old_links = {
                 target: SubagentLinkSnapshot(
-                    metadata={
-                        SUBAGENT_PARENT_META_KEY: {
-                            "id": f"sub_{target.session_id}",
-                            "agent_id": outer_session.agent_id,
-                            "session_id": outer_session.session_id,
-                            "project_id": outer_session.project_id,
-                        },
-                    },
+                    subagent_id=f"sub_{target.session_id}",
+                    parent=outer_session,
+                    title="",
+                    reply_target="parent",
                     parent_generation_id=None,
                 )
                 for target in old_sessions
@@ -2193,7 +2188,7 @@ async def test_work_snapshot_refuses_unreadable_tree_instead_of_reporting_idle(
     child_session = harness.subagent_session(child["id"])
     original = _store_links._subagent_link_snapshot
 
-    def read_metadata(row: sqlite3.Row) -> SubagentLinkSnapshot:
+    def read_metadata(row: Mapping[str, Any]) -> SubagentLinkSnapshot:
         if row["session_id"] == child_session.session_id:
             raise DatabaseUnavailableError("injected busy read")
         return original(row)
@@ -2421,7 +2416,7 @@ async def test_limits_refuse_another_subagent(
         # that still fits. The projected Parent addresses remain readable.
         snapshot = _store_links._subagent_link_snapshot
 
-        def unavailable_child(row: sqlite3.Row) -> SubagentLinkSnapshot:
+        def unavailable_child(row: Mapping[str, Any]) -> SubagentLinkSnapshot:
             if row["session_id"] == first["session_id"]:
                 raise DatabaseUnavailableError("unavailable metadata")
             return snapshot(row)

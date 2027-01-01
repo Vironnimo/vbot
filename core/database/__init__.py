@@ -21,6 +21,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from core.database._bulk_read import read_rows_at_once
     from core.database._config_restore import (
         ConfigRestore,
         reserve_config_backup,
@@ -207,6 +208,7 @@ _EXPORT_MODULES = {
     "read_incident": "core.database.recovery",
     "read_maintenance": "core.database.marker",
     "read_marker": "core.database.marker",
+    "read_rows_at_once": "core.database._bulk_read",
     "read_snapshot_health": "core.database.snapshots",
     "read_verified_manifest": "core.database.snapshots",
     "remove_interrupted_staging": "core.database.snapshots",
@@ -313,6 +315,7 @@ __all__ = [
     "read_incident",
     "read_maintenance",
     "read_marker",
+    "read_rows_at_once",
     "read_snapshot_health",
     "read_verified_manifest",
     "remove_interrupted_staging",

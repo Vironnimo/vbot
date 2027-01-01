@@ -27,6 +27,7 @@ from core.database import (
     has_live_connection,
     is_wal_reset_vulnerable,
     open_database,
+    read_rows_at_once,
     required_journal_mode,
     write_bootstrap_marker,
 )
@@ -344,6 +345,23 @@ def test_kernel_errors_are_never_domain_errors() -> None:
     # Owners may add domain context, but the kind stays a storage failure.
     assert issubclass(SessionStoreCorruptError, DatabaseCorruptError)
     assert not issubclass(SessionStoreCorruptError, ChatSessionError)
+
+
+def test_a_one_step_read_returns_what_the_rows_hold_in_query_order() -> None:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.execute("CREATE TABLE item (position INTEGER, body TEXT, size REAL)")
+        rows = [
+            (2, 'a "quoted"\n\x00 \U0001f600', 0.1 + 0.2),
+            (1, "[1]", None),
+            (2**53 + 1, "", 1.0),
+        ]
+        connection.executemany("INSERT INTO item VALUES (?, ?, ?)", rows)
+        query = "SELECT position, body, size FROM item WHERE position > ? ORDER BY position DESC"
+        columns = ("position", "body", "size")
+        read = read_rows_at_once(connection, columns, query, (0,))
+        assert [tuple(row.values()) for row in read] == sorted(rows, reverse=True)
+        assert [tuple(row) for row in read] == [columns] * 3
+        assert read_rows_at_once(connection, columns, query, (2**60,)) == []
 
 
 def test_readers_are_bounded_permits_with_bounded_page_caches(wal_database: Database) -> None:

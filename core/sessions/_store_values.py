@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from core.chat.errors import ChatSessionError
@@ -205,7 +205,7 @@ def _scope(address: SessionAddress) -> tuple[str, str, str]:
     return (address.project_id or "", address.agent_id, address.session_id)
 
 
-def _address(row: sqlite3.Row) -> SessionAddress:
+def _address(row: sqlite3.Row | Mapping[str, Any]) -> SessionAddress:
     from core.sessions._types import SessionAddress
 
     return SessionAddress(

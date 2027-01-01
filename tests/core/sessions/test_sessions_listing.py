@@ -905,7 +905,8 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
     original_metadata = manager.get_metadata(first)
     original_link = manager.subagent_link_metadata(first)
     assert original_link is not None
-    assert original_link.metadata == original_metadata
+    assert (original_link.subagent_id, original_link.parent) == ("sa_a", parent)
+    assert (original_link.title, original_link.reply_target) == ("", "parent")
     assert original_link.parent_generation_id == manager.get(parent).generation_id
 
     archived_parent = asyncio.run(manager.archive(parent))
@@ -931,7 +932,7 @@ def test_subagent_links_find_live_children_of_a_parent_and_a_session_by_its_id(m
     }
     restored_metadata = manager.subagent_link_metadata(first)
     assert restored_metadata is not None
-    assert restored_metadata.metadata[SUBAGENT_PARENT_META_KEY]["session_id"] == "restored"
+    assert restored_metadata.parent == restored_parent
     assert restored_metadata.parent_generation_id == original_link.parent_generation_id
     assert manager.subagent_child_links([restored_parent], strict=True)[restored_parent][first] == (
         restored_metadata

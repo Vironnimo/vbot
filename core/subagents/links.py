@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 
 from core.sessions import (
     SUBAGENT_PARENT_META_KEY,
-    SUBAGENT_REPLY_TARGET_META_KEY,
     SUBAGENT_SESSION_META_KEY,
     SessionAddress,
 )
@@ -27,7 +26,6 @@ if TYPE_CHECKING:
 
 # General ancestry lookups have a separate bound from the configured depth.
 _MAX_CHAIN_LENGTH = 64
-_TITLE_KEYS = ("title", "auto_title")
 
 
 @dataclass(frozen=True)
@@ -260,32 +258,15 @@ def _link_metadata(
 def _link_from_snapshot(
     address: SessionAddress, snapshot: SubagentLinkSnapshot
 ) -> SubAgentLink | None:
-    metadata = snapshot.metadata
-    raw = metadata.get(SUBAGENT_PARENT_META_KEY)
-    if not isinstance(raw, dict):
-        return None
-    subagent_id, agent_id, session_id = raw.get("id"), raw.get("agent_id"), raw.get("session_id")
-    project_id = raw.get("project_id")
-    if not (
-        isinstance(subagent_id, str)
-        and subagent_id
-        and isinstance(agent_id, str)
-        and agent_id
-        and isinstance(session_id, str)
-        and session_id
-    ):
-        return None
-    if project_id is not None and not isinstance(project_id, str):
+    parent = snapshot.parent
+    if not (snapshot.subagent_id and parent.agent_id and parent.session_id):
         return None
     return SubAgentLink(
-        id=subagent_id,
+        id=snapshot.subagent_id,
         session=address,
-        parent=SessionAddress(project_id=project_id, agent_id=agent_id, session_id=session_id),
-        title=next(
-            (value for key in _TITLE_KEYS if isinstance(value := metadata.get(key), str) and value),
-            "",
-        ),
-        reply_target="user" if metadata.get(SUBAGENT_REPLY_TARGET_META_KEY) == "user" else "parent",
+        parent=parent,
+        title=snapshot.title,
+        reply_target=snapshot.reply_target,
         parent_generation_id=snapshot.parent_generation_id,
         generation_id=snapshot.generation_id,
         last_run_status=snapshot.last_run_status,

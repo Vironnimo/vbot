@@ -173,6 +173,27 @@ _COMPLETION_ACTIVITY_COLUMNS = f"""
 """
 
 
+# Names the result columns of _COMPLETION_ACTIVITY_COLUMNS.
+COMPLETION_ACTIVITY_NAMES = (
+    "latest_completion_run_id",
+    "notification_run_id",
+    "notification_run_status",
+    "notification_run_at",
+    "local_unread_run_id",
+    "local_unread_run_status",
+    "local_unread_run_at",
+    "marker_status",
+    "marker_completed_at",
+    "notification_policy",
+    "is_personal_chat",
+    "has_chat_results",
+    "has_schedule_runs",
+    "notification_generation_id",
+    "notification_revision",
+    "notification_count",
+    "local_unread_count",
+)
+
 _SESSION_LIST_BACKGROUND_KINDS = (
     "cron",
     "reflection",
