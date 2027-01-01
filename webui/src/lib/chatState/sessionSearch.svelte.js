@@ -63,6 +63,7 @@ export function createSessionSearch({ operations, history, errorMessage }) {
   let query = $state('');
   let hits = $state.raw([]);
   let complete = $state(true);
+  let nextCursor = $state.raw(null);
   let selected = $state.raw(null);
   let target = $state.raw(null);
   let searching = $state(false);
@@ -87,37 +88,48 @@ export function createSessionSearch({ operations, history, errorMessage }) {
     target = null;
   }
 
+  function clearResults() {
+    hits = [];
+    complete = true;
+    nextCursor = null;
+    searching = false;
+    error = '';
+    clearJump();
+  }
+
   function close() {
     clearTimeout(timer);
     request++;
     session = null;
     generation = '';
     query = '';
-    hits = [];
-    complete = true;
-    searching = false;
-    error = '';
-    clearJump();
+    clearResults();
   }
 
-  function schedule(immediate = false) {
+  function schedule(immediate = false, cursor = null) {
     clearTimeout(timer);
     const version = ++request;
     const term = query.trim();
     if (!isOpenFor(session) || !term) return;
     generation ||= session.historyGeneration ?? '';
     searching = true;
+    error = '';
     async function read() {
       try {
         const result = await operations.searchChat({
           agent_id: session.agentId,
           session_id: session.sessionId,
           query: term,
+          limit: 200,
+          ...(cursor ? { cursor } : {}),
         });
         if (request !== version || !isOpenFor(session)) return;
-        hits = result.hits;
+        hits = cursor ? [...hits, ...result.hits] : result.hits;
         complete = result.complete;
+        // A bounded scan can continue even when it has found no hits yet.
+        nextCursor = complete ? null : result.next_cursor;
         if (
+          !cursor &&
           selected &&
           !hits.some(
             (hit) =>
@@ -128,7 +140,13 @@ export function createSessionSearch({ operations, history, errorMessage }) {
           clearJump();
         error = '';
       } catch (cause) {
-        if (version === request) error = errorMessage(cause);
+        if (version !== request || !isOpenFor(session)) return;
+        // History edits and replacements invalidate the entire page chain.
+        if (cursor && cause?.code === 'invalid_request') {
+          clearResults();
+          return schedule(true);
+        }
+        error = errorMessage(cause);
       } finally {
         if (version === request) searching = false;
       }
@@ -205,6 +223,9 @@ export function createSessionSearch({ operations, history, errorMessage }) {
     get complete() {
       return complete;
     },
+    get canContinue() {
+      return Boolean(nextCursor);
+    },
     get selected() {
       return selected;
     },
@@ -229,14 +250,13 @@ export function createSessionSearch({ operations, history, errorMessage }) {
     setQuery(value) {
       if (value === query) return;
       query = value;
-      hits = [];
-      complete = true;
-      searching = false;
-      error = '';
-      clearJump();
+      clearResults();
       schedule();
     },
     refresh: schedule,
+    loadMore() {
+      if (!searching && nextCursor) return schedule(true, nextCursor);
+    },
     select,
     close,
   };
