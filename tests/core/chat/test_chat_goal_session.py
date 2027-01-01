@@ -81,19 +81,16 @@ async def test_update_goal_is_offered_while_the_session_goal_is_open(
     assert (UPDATE_GOAL_TOOL_NAME in offered_tools) is offered
 
 
-@pytest.mark.parametrize("proxy", [False, True], ids=["direct", "proxy"])
 async def test_goal_command_grants_update_goal_in_its_first_run(
-    tmp_path: Path, proxy: bool
+    tmp_path: Path,
 ) -> None:
     responses = [
         {
             "tool_calls": [
                 {
                     "id": "complete",
-                    "name": "call_tool" if proxy else "update_goal",
-                    "arguments": {"name": "update_goal", "arguments": {"status": "complete"}}
-                    if proxy
-                    else {"status": "complete"},
+                    "name": "update_goal",
+                    "arguments": {"status": "complete"},
                 }
             ]
         },
@@ -144,7 +141,7 @@ async def test_goal_command_grants_update_goal_in_its_first_run(
         await goals.aclose()
 
 
-async def test_goal_command_grants_update_goal_in_an_existing_proxy_epoch(
+async def test_goal_command_adds_call_tool_and_update_goal_in_an_existing_epoch(
     tmp_path: Path,
 ) -> None:
     adapter = StubAdapter(

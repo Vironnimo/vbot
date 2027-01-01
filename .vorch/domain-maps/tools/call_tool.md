@@ -10,14 +10,17 @@ child dispatch and persistence (`chat/request-building.md`, `tools/registry-disp
 ## Contract
 
 - Internal, catalog-hidden and never on demand. Every Agent whose Tool access
-  is not exact pins `call_tool` from the first request of each epoch, including
-  when no normal Tool is selected yet or nothing is on demand, so a Tool enabled
-  later needs no change to `tools[]`. Enabling On-demand pins `load_tools` too,
-  even when all Tools are already loaded (`chat/request-building.md` -> Tool catalog per prompt epoch). Tool access
-  `none` offers neither. An offered app needs both transports even with
-  On-demand off or exact selection. Exact access still requires explicit
-  action grants. The Agent's loading choice and always-loaded selection
-  decide which ordinary target definitions are listed directly.
+  is not exact and not `none` can use `call_tool`. An epoch pins `call_tool`
+  (and `load_tools`) from its first request when On-demand loading is on or an
+  app is offered, even when all Tools are already loaded
+  (`chat/request-building.md` -> Tool catalog per prompt epoch). When neither
+  applies, the initial pin and previews omit `call_tool`, and
+  `ToolEpochView.plan` adds it dynamically if an unlisted Tool or app becomes
+  available later in the epoch. Tool access `none` offers neither. An offered
+  app needs both transports even with On-demand off or exact selection. Exact
+  access still requires explicit action grants. The Agent's loading choice and
+  always-loaded selection decide which ordinary target definitions are listed
+  directly.
 - A Model call whose arguments contained an unpaired Unicode surrogate is refused before forwarding, so replacement characters from Session history cannot enter the target call.
 - `name` and object `arguments` identify one target call. Only `name` is
   required: `arguments` may be omitted, and `null` or `""` count as omitted.
@@ -48,11 +51,12 @@ child dispatch and persistence (`chat/request-building.md`, `tools/registry-disp
 - The Run timeline shows one row per reached target, marked `proxied`; the parent row remains only for a call that reached no target (`chat/timeline.md`).
 - A load routed through the proxy records definitions only with the visible
   successful outer Result. Ordinary Python loads remain unannounced to the Model.
-- An epoch whose pin lacks `call_tool` (a Session older than the proxy as the
-  only transport) gets it, and `load_tools` where needed, through Tool-change
-  notes once a Tool exists that the pin does not list; a fully listed epoch keeps
-  its `tools[]` until then (`chat/request-building.md` -> Fixed proxy transport).
-  Target additions never expand a proxy epoch's `tools[]`.
+- An epoch whose pin lacks `call_tool` (a fully listed epoch with On-demand off
+  and no apps, or a Session older than the proxy) gets it, and `load_tools`
+  where needed, through Tool-change notes once a Tool exists that the pin does
+  not list; a fully listed epoch keeps its `tools[]` until then
+  (`chat/request-building.md` -> Fixed proxy transport). Target additions never
+  expand a proxy epoch's `tools[]`.
 
 ## Agent-facing text
 

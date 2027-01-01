@@ -237,28 +237,32 @@ Reply-surface reminders are rendered by `ReplySurface.reminder_text` in `core/ch
 
 ### Fixed proxy transport
 
-Every Agent whose Tool access is not exact (`ToolAccess.exact`) gets the
-internal transport Tools, except under Tool access `none`: `call_tool` is pinned
-from each epoch's first request, also when nothing is on demand, so a Tool
-enabled later needs no new proxy. With On-demand enabled, `load_tools` is
-also pinned from the first request (user decision 2026-12-17). An offered
-app adds both transports even if ordinary On-demand loading is off.
-The Agent calls every Tool its Tool
-list does not show through `call_tool`; no route relies on native unlisted calls,
-which failed on many Models (Sessions to 2026-12-08: 11 of 150 native-route Runs
-with loads looped on reloads, none of 22 proxy Runs). The epoch sends its
-original definitions on every route, fallbacks included, and carries new target
-definitions in loader Results or Tool-change notes. App chats with exact Tool
-access and no groups list their Tools directly and keep native `added` notes.
+Every Agent whose Tool access is not exact (`ToolAccess.exact`) and not `none`
+can use the internal transport Tools. When On-demand loading is on (user
+decision 2026-12-17) or an app is offered, both `call_tool` and `load_tools`
+are pinned from each epoch's first request, even when On-demand loading is off
+for an offered app or all targets are already loaded. When On-demand loading is
+off and no app is offered, the initial pin and previews omit `call_tool` so a
+fully listed Tool set does not advertise an unused proxy; if an unlisted Tool
+or app becomes available later in the epoch, `ToolEpochView.plan` adds
+`call_tool` (and `load_tools` where needed) before announcing the target.
+The Agent calls every Tool its Tool list does not show through `call_tool`; no
+route relies on native unlisted calls, which failed on many Models (Sessions to
+2026-12-08: 11 of 150 native-route Runs with loads looped on reloads, none of
+22 proxy Runs). Once pinned, the epoch sends its original definitions on every
+route, fallbacks included, and carries new target definitions in loader Results
+or Tool-change notes. App chats with exact Tool access and no groups list their
+Tools directly and keep native `added` notes.
 
-With On-demand enabled or an app available, `ToolEpochView.plan` adds any missing transports
-to an older epoch before other announcements. With On-demand off, an older
-epoch without `call_tool` gets it once a Tool is available outside the pin.
-The transport Tools then follow the pin in `tools[]` (`listed` on their
-`added` notes). Prompt preview reads the same live catalog and counts the
-transport Tools as listed. `ChatLoop.preview_prompt_inputs` returns the route's
-`ToolListing` and direct inputs together, so preview callers use the same
-snapshot for callable definitions, on-demand entries and app names.
+With On-demand enabled or an app available, `ToolEpochView.plan` adds any
+missing transports to an epoch before other announcements. With On-demand off,
+an epoch whose pin lacks `call_tool` gets it once a Tool is available outside
+the pin. The transport Tools then follow the pin in `tools[]` (`listed` on
+their `added` notes). Prompt preview uses the same initial-offered filter as
+`ToolEpochPin.start`, so previews match the first request's Tool list.
+`ChatLoop.preview_prompt_inputs` returns the route's `ToolListing` and direct
+inputs together, so preview callers use the same snapshot for callable
+definitions, on-demand entries and app names.
 
 Tool-change notes add the optional Boolean `proxy` only for a target invoked
 through the proxy; existing notes remain readable. Added and changed unlisted

@@ -14,6 +14,7 @@ from core.chat._tool_epoch import (
     ToolChange,
     ToolEpochView,
     definition_source,
+    initial_offered_tools,
 )
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.errors import ChatError
@@ -470,7 +471,10 @@ class RequestToolCatalog:
                 wire_media_types=frozenset(),
                 model_family=_model_family(self._dependencies, agent),
             )
-            return ToolListing(catalog.offered, catalog.on_demand, catalog.tool_groups), ""
+            return (
+                ToolListing(initial_offered_tools(catalog), catalog.on_demand, catalog.tool_groups),
+                "",
+            )
         try:
             catalog = await self._live_tool_catalog(
                 agent,
@@ -481,7 +485,7 @@ class RequestToolCatalog:
                 model_family=target.model_family,
             )
             return ToolListing(
-                catalog.offered, catalog.on_demand, catalog.tool_groups
+                initial_offered_tools(catalog), catalog.on_demand, catalog.tool_groups
             ), target.direct_inputs
         finally:
             await _close_adapter(target.adapter)

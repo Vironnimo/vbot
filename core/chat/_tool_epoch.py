@@ -335,6 +335,21 @@ class LiveToolCatalog:
         return {str(definition["name"]): definition for definition in self.offered}
 
 
+def initial_offered_tools(catalog: LiveToolCatalog) -> tuple[JsonObject, ...]:
+    """Return the offered Tools for a fresh epoch pin or preview.
+
+    Omit ``call_tool`` when no On-demand Tools, apps or ``load_tools`` exist;
+    ``ToolEpochView.plan`` still adds it if an unlisted Tool or app arrives
+    later in the epoch.
+    """
+    need_proxy = bool(
+        catalog.on_demand or catalog.tool_groups or LOAD_TOOLS_TOOL_NAME in catalog.offered_by_name
+    )
+    if need_proxy:
+        return catalog.offered
+    return tuple(tool for tool in catalog.offered if tool["name"] != CALL_TOOL_NAME)
+
+
 @dataclass(frozen=True)
 class ToolEpochPin:
     """The Provider Tool definitions one prompt epoch sends on every request.
@@ -365,24 +380,17 @@ class ToolEpochPin:
 
         The On-demand Tools stay out of the Tool list, except those in *keep*
         (the Tools the Agent called in the epoch a Compaction ended).
-        Pin both transport Tools whenever offered, even if Compaction kept
-        every target. A later addition then needs no change to the Tool list.
+        Transport Tools are pinned up front when On-demand Tools, apps or
+        ``load_tools`` exist, even if Compaction kept every target; otherwise
+        ``call_tool`` stays out of the initial pin until an unlisted Tool or
+        app arrives.
         """
 
         left_out = catalog.on_demand.keys() - set(keep) | catalog.tool_groups
-        # Pin call_tool up front only when on-demand Tools or apps exist.
-        # Otherwise a fully listed Agent starts without it and plan() adds it
-        # dynamically if an unlisted Tool or app becomes available later.
-        need_proxy = bool(
-            catalog.on_demand
-            or catalog.tool_groups
-            or LOAD_TOOLS_TOOL_NAME in catalog.offered_by_name
-        )
         offered = [
             definition
-            for definition in catalog.offered
+            for definition in initial_offered_tools(catalog)
             if definition["name"] not in left_out
-            and (need_proxy or definition["name"] != CALL_TOOL_NAME)
         ]
         names = {str(definition["name"]) for definition in offered}
         return cls(

@@ -1372,8 +1372,12 @@ async def test_enabling_an_app_after_start_adds_the_loader_and_keeps_the_prompt(
             },
         ],
     )
+    preview_before = await loop.preview_tool_definitions(runtime.agents.get("coder"))
+    assert {tool["name"] for tool in preview_before} == {"read"}
     await loop.send("coder", "Start", session_id="session-one")
     enabled = True
+    preview_enabled = await loop.preview_tool_definitions(runtime.agents.get("coder"))
+    assert {tool["name"] for tool in preview_enabled} == {"read", "call_tool", "load_tools"}
     await loop.send("coder", "Orbit", session_id="session-one")
     enabled = False
     await loop.send("coder", "Continue", session_id="session-one")
