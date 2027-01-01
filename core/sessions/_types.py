@@ -691,9 +691,15 @@ class SubagentAnswerHandoff:
 
 @dataclass(frozen=True)
 class SubagentLinkSnapshot:
-    """Parent-link metadata, Session generations and latest turn outcome from one snapshot."""
+    """A Parent link, its Session generations and latest turn outcome from one snapshot.
 
-    metadata: JsonObject
+    An incomplete link has an empty ``subagent_id`` or Parent address part.
+    """
+
+    subagent_id: str
+    parent: SessionAddress
+    title: str
+    reply_target: str
     parent_generation_id: str | None
     generation_id: str | None = None
     last_run_status: str | None = None

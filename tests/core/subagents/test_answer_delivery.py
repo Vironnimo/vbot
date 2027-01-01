@@ -585,10 +585,7 @@ async def test_restart_delivers_a_committed_answer_once_without_restarting_its_r
             assert manager.steer_queued("coder", "child", item.item_id, project_id=None)
             adapter.release.set()
             await asyncio.wait_for(adapter.second_entered.wait(), 3)
-            assert (
-                sessions.subagent_link_metadata(child.address).metadata["subagent_reply_target"]
-                == steer_to
-            )
+            assert sessions.subagent_link_metadata(child.address).reply_target == steer_to
             await manager.cancel(run.id, reason="shutdown")
             await run.wait_settled()
             snapshot = sessions.claim_auto_resume_candidates(enabled=True, max_age_seconds=1800)

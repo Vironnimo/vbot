@@ -1676,14 +1676,10 @@ async def test_cancel_stops_the_whole_tree_before_waiting_for_cleanup(
         if outer_session in parents:
             old_links = {
                 target: SubagentLinkSnapshot(
-                    metadata={
-                        SUBAGENT_PARENT_META_KEY: {
-                            "id": f"sub_{target.session_id}",
-                            "agent_id": outer_session.agent_id,
-                            "session_id": outer_session.session_id,
-                            "project_id": outer_session.project_id,
-                        },
-                    },
+                    subagent_id=f"sub_{target.session_id}",
+                    parent=outer_session,
+                    title="",
+                    reply_target="parent",
                     parent_generation_id=None,
                 )
                 for target in old_sessions
