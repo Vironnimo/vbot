@@ -50,12 +50,15 @@
     const ids = entries.map((entry) => entry.id);
     const [id] = ids.splice(from, 1);
     ids.splice(to, 0, id);
-    registry.save(surface, {
-      order: [
-        ...ids,
-        ...(layout.order ?? []).filter((old) => !ids.includes(old)),
-      ],
-    });
+    // Refill only editable positions. An absent Extension keeps its slot,
+    // and controls without a saved position follow the stored layout.
+    const editable = new Set(ids);
+    let next = 0;
+    const order = [...new Set(layout.order ?? [])].map((saved) =>
+      editable.has(saved) ? ids[next++] : saved,
+    );
+    order.push(...ids.slice(next));
+    registry.save(surface, { order });
   }
   function replacementOptions(entry) {
     return [
