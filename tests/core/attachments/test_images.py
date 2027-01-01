@@ -13,7 +13,12 @@ import pytest
 from PIL import Image, ImageCms, ImageDraw, PngImagePlugin
 
 import core.attachments.images as image_module
-from core.attachments import AttachmentStore, canonical_extension_for_media_type, sniff_media_type
+from core.attachments import (
+    AttachmentStore,
+    _inline_images,
+    canonical_extension_for_media_type,
+    sniff_media_type,
+)
 from core.attachments.images import (
     ImageConversionError,
     ImageConverter,
@@ -368,7 +373,15 @@ def test_inline_png_repacking_caches_trivial_savings_as_a_miss():
         assert converter.repack_inline_png(encoded) is None
 
 
-def test_inline_png_cache_reuses_base64_within_its_byte_budget(monkeypatch):
+@pytest.mark.parametrize(
+    ("convert", "budget"),
+    [
+        (ImageConverter.repack_inline_png, (image_module, "_CACHE_BYTES")),
+        (ImageConverter.compact_png_for_webp, (_inline_images, "_INLINE_CACHE_BYTES")),
+    ],
+    ids=["png", "webp"],
+)
+def test_inline_cache_counts_only_results_against_its_byte_budget(monkeypatch, convert, budget):
     def png(color: str) -> str:
         with io.BytesIO() as data:
             Image.new("RGB", (96, 48), color).save(data, "PNG", compress_level=0)
@@ -376,18 +389,20 @@ def test_inline_png_cache_reuses_base64_within_its_byte_budget(monkeypatch):
 
     red, green = png("red"), png("green")
     sizing = ImageConverter()
-    first, second = sizing.repack_inline_png(red), sizing.repack_inline_png(green)
+    first, second = convert(sizing, red), convert(sizing, green)
     assert first is not None and second is not None
-    # One base64 result fits, but retaining both would exceed this budget.
-    monkeypatch.setattr(image_module, "_CACHE_BYTES", len(first) + len(second) - 1)
+    # One result fits, but neither both of them nor a single input would.
+    limit = len(first) + len(second) - 1
+    assert limit < len(red)
+    monkeypatch.setattr(*budget, limit)
     converter = ImageConverter()
 
-    assert converter.repack_inline_png(red) == first
+    assert convert(converter, red) == first
     with patch.object(base64, "b64encode", side_effect=AssertionError("unexpected encode")):
-        assert converter.repack_inline_png(red) == first
-    assert converter.repack_inline_png(green) == second
+        assert convert(converter, red) == first
+    assert convert(converter, green) == second
     with patch.object(base64, "b64encode", wraps=base64.b64encode) as encode:
-        assert converter.repack_inline_png(red) == first
+        assert convert(converter, red) == first
     encode.assert_called_once()
 
 

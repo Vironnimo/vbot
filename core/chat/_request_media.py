@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
+from collections.abc import Coroutine, Iterable
 from dataclasses import replace
 from itertools import groupby
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from core.attachments.images import ImageConverter, ImageResolution
 from core.chat._request_history import (
@@ -158,8 +160,8 @@ class RequestMedia:
                 server_files=inputs.ssh_directory is None,
             )
 
-        for position, media in read_media_outputs.items():
-            await self.attach_tool_result_content(
+        await _run_together(
+            self.attach_tool_result_content(
                 [request_messages[position]],
                 media,
                 input_modalities,
@@ -169,6 +171,8 @@ class RequestMedia:
                 image_resolution=inputs.image_resolution,
                 server_files=inputs.ssh_directory is None,
             )
+            for position, media in read_media_outputs.items()
+        )
         image_budget = inputs.image_budget or RequestImageBudget()
         image_budget.can_read_files = can_read_files
         restore_budget = not image_budget.restored_for(inputs.reasoning_scope_model)
@@ -286,7 +290,7 @@ class RequestMedia:
             if isinstance(tool_message_id, str):
                 by_tool_message_id.setdefault(tool_message_id, []).append(media_output)
 
-        for tool_message in tool_messages:
+        async def attach(tool_message: JsonObject) -> None:
             tool_message_id = tool_message.get("id")
             matching = (
                 by_tool_message_id.get(tool_message_id, [])
@@ -294,7 +298,7 @@ class RequestMedia:
                 else []
             )
             if not matching:
-                continue
+                return
             content: list[JsonObject] = []
             # Keep the Tool's order. In the usual all-stored case this is
             # one resolver call with one message for the whole Result.
@@ -340,6 +344,18 @@ class RequestMedia:
                 content.extend(resolved[0]["content"])
             if content:
                 tool_message[TOOL_RESULT_CONTENT_BLOCKS_FIELD] = content
+
+        await _run_together(attach(tool_message) for tool_message in tool_messages)
+
+
+async def _run_together(jobs: Iterable[Coroutine[Any, Any, None]]) -> None:
+    """Prepare the images of independent Tool Results at once and raise the first failure."""
+    try:
+        async with asyncio.TaskGroup() as group:
+            for job in jobs:
+                group.create_task(job)
+    except BaseExceptionGroup as failures:
+        raise failures.exceptions[0] from None
 
 
 def _stored_media_reference(media: JsonObject) -> JsonObject:

@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import threading
 from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Hashable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .images import PreparedImage
 
+# Every Model request looks up all its images again. With room for fewer results
+# than the active Sessions send, each request would encode its images anew.
+_INLINE_CACHE_BYTES = 64 * 1024 * 1024
 _INLINE_CACHE_SIZE = 512
 _HEADER_BYTES = 256 * 1024
 _MIN_INLINE_PNG_BYTES = 4 * 1024
@@ -40,40 +45,75 @@ def encode_inline(image: PreparedImage, *, url: bool) -> str:
     return f"data:{image.media_type};base64," + data if url else data
 
 
-class InlineCache:
-    """Serialize inline preparation with ordinary conversions on the same converter."""
+@dataclass
+class _KeyedLock:
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    users: int = 0
 
-    def __init__(self, lock: threading.Lock, max_bytes: int) -> None:
-        self._lock = lock
-        self._max_bytes = max_bytes
-        self._inline_cache: OrderedDict[tuple[str, tuple[Any, ...]], EncodedImage | str | None] = (
+
+class KeyedLocks:
+    """Serialize work on equal keys only, so an image is converted once at a time."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: dict[Hashable, _KeyedLock] = {}
+
+    @contextmanager
+    def holding(self, key: Hashable) -> Iterator[None]:
+        with self._guard:
+            entry = self._locks.setdefault(key, _KeyedLock())
+            entry.users += 1
+        try:
+            with entry.lock:
+                yield
+        finally:
+            with self._guard:
+                entry.users -= 1
+                if not entry.users:
+                    del self._locks[key]
+
+
+class InlineCache:
+    """Keep inline results by input digest, never the much larger inputs."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._preparing = KeyedLocks()
+        self._results: OrderedDict[tuple[str, tuple[Any, ...]], EncodedImage | str | None] = (
             OrderedDict()
         )
-        self._inline_bytes = 0
+        self._bytes = 0
 
     def prepare(
         self,
-        encoded: str,
+        digest: str,
         policy: tuple[Any, ...],
         prepare: Callable[[], EncodedImage | str | None],
     ) -> EncodedImage | str | None:
-        key = (encoded, policy)
-        with self._lock:
-            if key in self._inline_cache:
-                self._inline_cache.move_to_end(key)
-                return self._inline_cache[key]
+        key = (digest, policy)
+        with self._preparing.holding(key):
+            with self._lock:
+                if key in self._results:
+                    self._results.move_to_end(key)
+                    return self._results[key]
+            # Encode outside the cache lock. Other images must not wait for this one.
             result = prepare()
-            size = _inline_size(encoded, result)
-            if size <= self._max_bytes:
-                while (
-                    self._inline_bytes + size > self._max_bytes
-                    or len(self._inline_cache) >= _INLINE_CACHE_SIZE
-                ):
-                    (old_encoded, _), old_result = self._inline_cache.popitem(last=False)
-                    self._inline_bytes -= _inline_size(old_encoded, old_result)
-                self._inline_cache[key] = result
-                self._inline_bytes += size
+            size = _result_size(result)
+            if size <= _INLINE_CACHE_BYTES:
+                with self._lock:
+                    while (
+                        self._bytes + size > _INLINE_CACHE_BYTES
+                        or len(self._results) >= _INLINE_CACHE_SIZE
+                    ):
+                        _, evicted = self._results.popitem(last=False)
+                        self._bytes -= _result_size(evicted)
+                    self._results[key] = result
+                    self._bytes += size
             return result
+
+
+def inline_digest(encoded: str) -> str:
+    return hashlib.sha256(encoded.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _is_inline_png(encoded: str, start: int) -> bool:
@@ -82,11 +122,8 @@ def _is_inline_png(encoded: str, start: int) -> bool:
     )
 
 
-def _inline_size(encoded: str, result: EncodedImage | str | None) -> int:
-    # Non-ASCII cannot be valid base64 but still counts against a cache entry.
-    return len(encoded) * (1 if encoded.isascii() else 4) + len(
-        (result.data if isinstance(result, EncodedImage) else result) or ""
-    )
+def _result_size(result: EncodedImage | str | None) -> int:
+    return len((result.data if isinstance(result, EncodedImage) else result) or "")
 
 
 def inline_dimensions(
