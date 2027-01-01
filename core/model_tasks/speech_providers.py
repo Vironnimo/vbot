@@ -551,7 +551,11 @@ class ProviderSpeechClient(ProviderTaskClient):
         def _parse(response: httpx.Response) -> SpeechTranscriptionResult:
             content_type = _speech_media_type(response)
             if content_type in _TRANSCRIPT_TEXT_TYPES:
-                return SpeechTranscriptionResult(text=response.text)
+                try:
+                    text = response.content.decode(response.charset_encoding or "utf-8")
+                except LookupError, ValueError:
+                    raise ValueError("vBot could not decode the complete transcript") from None
+                return SpeechTranscriptionResult(text=text)
             if content_type in {
                 "",
                 "application/json",
