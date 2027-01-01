@@ -36,8 +36,8 @@ if sys.platform == "win32":
     # How Agents cut a command's output themselves.
     _TRIMMING = "Select-Object -First or -Last, or with head and tail, which PowerShell lacks"
     _RG_FILTER = (
-        " PowerShell does not expand wildcards like src/*.py for programs: "
-        "pass rg -g '*.py' pattern src instead."
+        " Filter filenames with rg -g '*.py' pattern src "
+        "(PowerShell does not expand wildcards for programs)."
     )
 else:
     _OPENING = (

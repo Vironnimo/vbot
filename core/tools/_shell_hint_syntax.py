@@ -764,9 +764,50 @@ def program_path_errors(output: str) -> frozenset[tuple[str, str]]:
 
 
 _SUPPRESSED_RG = re.compile(r"(?<![\w>&])[2*]>[ \t]*+\$null\b|--no-messages\b", re.IGNORECASE)
-_RG_PATTERN_BEFORE = re.compile(
-    r"""(?:\s+(?:-e|--regexp)(?:=|\s)|\s+['"]|\s+[^\s'"-][^\s]*\s+)""",
-    re.IGNORECASE,
+_PS_TOKEN = re.compile(r"'(?:''|[^'])*'|\"(?:`\"|[^\"])*\"|\S+")
+_RG_PATTERN_OPTS = frozenset({"-e", "--regexp", "-f", "--file"})
+_RG_VALUE_OPTS = frozenset(
+    {
+        "-A",
+        "-B",
+        "-C",
+        "-E",
+        "-g",
+        "-j",
+        "-m",
+        "-M",
+        "-r",
+        "-t",
+        "-T",
+        "--after-context",
+        "--before-context",
+        "--color",
+        "--colors",
+        "--context",
+        "--context-separator",
+        "--encoding",
+        "--engine",
+        "--field-context-separator",
+        "--field-match-separator",
+        "--glob",
+        "--iglob",
+        "--ignore-file",
+        "--max-columns",
+        "--max-count",
+        "--max-depth",
+        "--max-filesize",
+        "--path-separator",
+        "--pre",
+        "--pre-glob",
+        "--replace",
+        "--sort",
+        "--sortr",
+        "--threads",
+        "--type",
+        "--type-add",
+        "--type-clear",
+        "--type-not",
+    }
 )
 
 
@@ -774,9 +815,38 @@ def _rg_has_pattern_before(command: str, starts: Sequence[int], pos: int) -> boo
     idx = bisect.bisect_right(starts, pos) - 1
     if idx < 0:
         return False
-    prefix = command[starts[idx] : pos]
-    after_cmd = re.sub(r"^\s*(?:&\s+)?[^\s;|]+", "", prefix, count=1)
-    return _RG_PATTERN_BEFORE.search(after_cmd) is not None
+    tokens = _PS_TOKEN.findall(command[starts[idx] : pos])
+    if tokens and tokens[0] == "&":
+        tokens = tokens[1:]
+    if not tokens:
+        return False
+    has_pattern = False
+    end_of_opts = False
+    skip_next = False
+    for token in tokens[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if not end_of_opts:
+            if token == "--":
+                end_of_opts = True
+                continue
+            if token in _RG_PATTERN_OPTS:
+                has_pattern = True
+                skip_next = True
+                continue
+            if token.startswith(("--regexp=", "--file=")) or (
+                len(token) > 2 and token[:2] in ("-e", "-f")
+            ):
+                has_pattern = True
+                continue
+            if token in _RG_VALUE_OPTS:
+                skip_next = True
+                continue
+            if token.startswith("-"):
+                continue
+        has_pattern = True
+    return has_pattern and not skip_next
 
 
 def _hint_native_glob(

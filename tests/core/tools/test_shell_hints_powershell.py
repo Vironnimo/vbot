@@ -985,8 +985,18 @@ def test_typographic_quotes_that_end_a_powershell_string_are_named(
             (),
             "PowerShell passes `Source/Overvolt/Birch*.cpp` to programs as written",
         ),
-        # First positional argument is the regex pattern, not a path glob.
+        # First positional argument is the regex pattern, even after value options.
         ("rg foo/*.bar src 2>$null", 2, "", (), None),
+        ("rg -C 3 foo/*.bar src 2>$null", 2, "", (), None),
+        ("rg -g '*.cpp' foo/*.bar src 2>$null", 2, "", (), None),
+        ("rg -g src/*.cpp 'pattern' src 2>$null", 2, "", (), None),
+        (
+            "rg -e 'pattern' -C 3 Source/Overvolt/*.cpp 2>$null",
+            2,
+            "",
+            (),
+            "PowerShell passes `Source/Overvolt/*.cpp` to programs as written",
+        ),
         # Quoted -g filter or exit 1 (no match) is not an unexpanded positional path.
         ("rg -n 'pattern' -g '*.cpp' src 2>$null", 2, "", (), None),
         (
