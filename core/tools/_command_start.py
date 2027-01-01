@@ -116,11 +116,9 @@ class CommandStart:
             if temporary_files is not None:
                 lease, log_fd = await launch_io(open_log, temporary_files, self.owner)
                 log = CommandLog(lease, log_fd, launch_io)
-            # Starts an output worker for this command when one more may run.
-            await launch_io(output_host.prepare)
             try:
                 # Keep the command's I/O worker between chunks until the log closes.
-                output = CommandOutput.open(output_host, log)
+                output = await CommandOutput.open(output_host, log, launch_io)
             except RuntimeError as error:
                 raise CommandNotStartedError("vBot is shutting down") from error
             try:

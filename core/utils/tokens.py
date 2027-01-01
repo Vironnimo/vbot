@@ -20,10 +20,7 @@ from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from json.encoder import encode_basestring
 from threading import Lock, RLock, Thread
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    import tiktoken
+from typing import Any, Protocol, cast
 
 _LOGGER = logging.getLogger("vbot.utils.tokens")
 
@@ -145,7 +142,12 @@ def _count_text(text: str, key: bytes, *, byte_fallback: bool = False) -> int:
         if byte_fallback:
             return len(text.encode("utf-8", errors="surrogatepass"))
         return math.ceil(len(text) / FALLBACK_CHARS_PER_TOKEN)
-    count = len(encoding.encode_ordinary(text))
+    try:
+        count = len(encoding.encode_ordinary(text))
+    except UnicodeEncodeError:
+        # Match tiktoken.Encoding for surrogate pairs and unpaired code units.
+        repaired = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        count = len(encoding.encode_ordinary(repaired))
     with _CACHE_LOCK:
         _COUNT_CACHE[key] = count
         _COUNT_CACHE.move_to_end(key)
@@ -178,7 +180,7 @@ def estimation_encoding_ready() -> bool:
 def prewarm_estimation_encoding() -> None:
     """Load the estimation encoding on a daemon thread, at Runtime start.
 
-    Loading parses o200k_base: 200-270 ms and about 66 MB. Warming at startup
+    Loading parses o200k_base in about 200-270 ms. Warming at startup
     keeps the first Run's request count, and any count on the Event Loop, from
     paying it. Counts use the character estimate while it loads: tiktoken may
     download missing data without a network timeout, which must never block a
@@ -202,7 +204,11 @@ def prewarm_estimation_encoding() -> None:
         raise
 
 
-def _load_estimation_encoding() -> tiktoken.Encoding | None:
+class _EstimationEncoding(Protocol):
+    def encode_ordinary(self, text: str, /) -> list[int]: ...
+
+
+def _load_estimation_encoding() -> _EstimationEncoding | None:
     """One instance per process, shared across Agents and Sessions.
 
     Never wait for a cold load. It can include an unbounded download performed
@@ -214,12 +220,32 @@ def _load_estimation_encoding() -> tiktoken.Encoding | None:
     return None
 
 
-@lru_cache(maxsize=1)
-def _estimation_encoding() -> tiktoken.Encoding | None:
+def _build_estimation_encoding(name: str) -> _EstimationEncoding:
+    """Keep only the ordinary encoder, without changing tiktoken's global registry."""
     import tiktoken
 
     try:
-        return tiktoken.get_encoding(TOKEN_ESTIMATE_ENCODING)
+        from tiktoken_ext.openai_public import ENCODING_CONSTRUCTORS  # type: ignore[import-untyped]
+    except ImportError:
+        return tiktoken.get_encoding(name)
+    constructor = ENCODING_CONSTRUCTORS.get(name)
+    if constructor is None:
+        return tiktoken.get_encoding(name)
+
+    # get_encoding caches the entire Encoding, including a second, Python
+    # copy of 200k ranks (~24 MiB). Build a private instance instead. If a
+    # future tiktoken hides the native encoder, keep the public wrapper.
+    encoding = tiktoken.Encoding(**constructor())
+    native = getattr(encoding, "_core_bpe", None)
+    if callable(getattr(native, "encode_ordinary", None)):
+        return cast(_EstimationEncoding, native)
+    return encoding
+
+
+@lru_cache(maxsize=1)
+def _estimation_encoding() -> _EstimationEncoding | None:
+    try:
+        return _build_estimation_encoding(TOKEN_ESTIMATE_ENCODING)
     except (OSError, ValueError) as exc:
         _LOGGER.warning(
             "Token estimation encoding unavailable; using character fallback (encoding=%s): %s",
