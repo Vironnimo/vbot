@@ -353,15 +353,24 @@ async def test_an_oversized_attachment_does_not_drop_the_caption_or_sibling(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("caption", ["", "Compare"])
+@pytest.mark.parametrize(
+    ("caption", "counts", "finalized", "multiple"),
+    [("", (7, 0), True, False), ("Compare", (2, 7), False, True), ("", (0, 0), False, False)],
+)
 async def test_native_poll_reaches_the_run_with_or_without_text(
-    tmp_path: Path, caption: str
+    tmp_path: Path, caption: str, counts: tuple[int, int], finalized: bool, multiple: bool
 ) -> None:
     channel = FakeChannel(100, guild=None)
     h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
     message = make_message(channel, message_id=197, author_id=50, content=caption)
     message.poll = SimpleNamespace(
-        question="When?", answers=[SimpleNamespace(text="Monday"), SimpleNamespace(text="Friday")]
+        question="When?",
+        answers=[
+            SimpleNamespace(text="Monday", vote_count=counts[0]),
+            SimpleNamespace(text="Friday", vote_count=counts[1]),
+        ],
+        is_finalized=lambda: finalized,
+        multiple=multiple,
     )
     try:
         await h.receive(message)
@@ -370,7 +379,43 @@ async def test_native_poll_reaches_the_run_with_or_without_text(
         assert h.trigger.await_args is not None
         body = h.trigger.await_args.args[1]
         assert body.startswith(caption)
-        assert all(word in body for word in ("When?", "Monday", "Friday"))
+        data = json.loads(body.split("[poll] ")[1])
+        assert data["question"] == "When?"
+        assert data["finalized"] == finalized and data["multiple"] == multiple
+        assert [item["text"] for item in data["answers"]] == ["Monday", "Friday"]
+        expected = counts if any(counts) else (None, None)
+        assert tuple(item.get("votes") for item in data["answers"]) == expected
+    finally:
+        await h.adapter.stop()
+
+
+@pytest.mark.asyncio
+async def test_stickers_reach_the_run_and_its_local_reply_in_order(tmp_path: Path) -> None:
+    channel = FakeChannel(100, guild=None, recipient_id=50)
+    h = make_adapter(tmp_path, target=channel, allowed_chat_ids=[100])
+    original = make_message(channel, message_id=190, author_id=50, content=None)
+    original.stickers = [SimpleNamespace(name="Approved"), SimpleNamespace(name="Cancelled")]
+    try:
+        await h.receive(original)
+        await h.drain()
+        assert h.trigger.await_args is not None
+        body = h.trigger.await_args.args[1]
+        assert json.loads(body.removeprefix("[stickers] ")) == ["Approved", "Cancelled"]
+        await h.receive(
+            make_message(
+                channel,
+                message_id=191,
+                author_id=50,
+                content="Which?",
+                reference=SimpleNamespace(message_id=190, cached_message=original),
+            )
+        )
+        await h.drain()
+        assert h.trigger.await_args is not None
+        assert (
+            json.loads(h.trigger.await_args.args[1].split("[quoted-message] ")[1])["text"] == body
+        )
+        channel.fetch_message.assert_not_awaited()
     finally:
         await h.adapter.stop()
 
@@ -422,6 +467,8 @@ async def test_direct_reply_quotes_only_the_supplied_local_text(tmp_path: Path) 
         poll.poll = SimpleNamespace(
             question="When?", answers=[SimpleNamespace(text=f"Plan\n{key_value}")]
         )
+        sticker = make_message(channel, message_id=195, author_id=50, content=None)
+        sticker.stickers = [SimpleNamespace(name=f"Plan\n{key_value}")]
         for index, ref in enumerate(
             (
                 SimpleNamespace(message_id=190),
@@ -430,6 +477,7 @@ async def test_direct_reply_quotes_only_the_supplied_local_text(tmp_path: Path) 
                 SimpleNamespace(channel_id=100, message_id=192, resolved=secret),
                 SimpleNamespace(channel_id=100, message_id=193, cached_message=foreign),
                 SimpleNamespace(channel_id=100, message_id=194, resolved=poll),
+                SimpleNamespace(channel_id=100, message_id=195, resolved=sticker),
             )
         ):
             await h.receive(
@@ -439,7 +487,7 @@ async def test_direct_reply_quotes_only_the_supplied_local_text(tmp_path: Path) 
             )
             await h.drain()
             assert h.trigger.await_args is not None and h.trigger.await_args.args[1] == "This one"
-        assert h.trigger.await_count == 8
+        assert h.trigger.await_count == 9
         channel.fetch_message.assert_not_awaited()
     finally:
         await h.adapter.stop()
