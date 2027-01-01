@@ -350,9 +350,9 @@ async def test_repaired_stream_reports_total_and_last_attempt_usage(
 ) -> None:
     failed_usage = {
         "input_tokens": 100,
-        "output_tokens": 10,
+        "output_tokens": 0,
         "input_tokens_details": {"cached_tokens": 10},
-        "output_tokens_details": {"reasoning_tokens": 2},
+        "output_tokens_details": {"reasoning_tokens": 0},
         "cost_in_usd_ticks": 10_000_000_000,
     }
     final_usage = {
@@ -391,9 +391,9 @@ async def test_repaired_stream_reports_total_and_last_attempt_usage(
         {
             "type": "usage",
             "input_tokens": 100,
-            "output_tokens": 10,
+            "output_tokens": 0,
             "cache_read_tokens": 10,
-            "reasoning_tokens": 2,
+            "reasoning_tokens": 0,
             "reported_cost_usd": 1.0,
             "last_request_usage": {},
         }
@@ -403,9 +403,9 @@ async def test_repaired_stream_reports_total_and_last_attempt_usage(
             {
                 "type": "usage",
                 "input_tokens": 300,
-                "output_tokens": 30,
+                "output_tokens": 20,
                 "cache_read_tokens": 30,
-                "reasoning_tokens": 6,
+                "reasoning_tokens": 4,
                 "reported_cost_usd": 3.0,
                 "last_request_usage": {
                     "input_tokens": 200,
@@ -497,7 +497,7 @@ async def test_repaired_stream_without_final_usage_keeps_last_request_unknown(
         "response": {
             "status": "failed",
             "error": {"code": "invalid_request_error", "message": "Unsupported parameter: 'top_p'"},
-            "usage": {"input_tokens": 100, "output_tokens": 10},
+            "usage": {"input_tokens": 100, "output_tokens": 0},
         },
     }
     respx.post(XAI_RESPONSES_URL).mock(
@@ -514,7 +514,7 @@ async def test_repaired_stream_without_final_usage_keeps_last_request_unknown(
         top_p=0.8,
         on_usage=reported.update,
     )
-    assert result["usage"] == {"input_tokens": 100, "output_tokens": 10, "last_request_usage": {}}
+    assert result["usage"] == {"input_tokens": 100, "output_tokens": 0, "last_request_usage": {}}
     assert reported == result["usage"]
 
 

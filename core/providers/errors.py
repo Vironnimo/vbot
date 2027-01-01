@@ -270,7 +270,7 @@ class ProviderInBandError(ProviderError):
 
 
 class ProviderPartialResponseError(ProviderError):
-    """A buffered response failed after generation started. Do not repair or replay it."""
+    """Generation started but there is no usable answer. Do not repair or replay it."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message, retryable=False)

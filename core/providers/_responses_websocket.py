@@ -72,7 +72,7 @@ from core.providers._responses_socket_pool import (
 from core.providers._responses_wire import (
     ResponsesStreamState,
     normalize_responses_stream_event,
-    responses_error_usage_delta,
+    responses_error_deltas,
 )
 from core.providers.errors import NetworkError, ProviderError
 from core.providers.http import _REQUEST_BODY_WORKERS, ImageUploadCheck, parse_sse_json_data
@@ -201,8 +201,14 @@ def _handshake_status(error: BaseException) -> int | None:
 
 
 def _socket_rejection_code(event: Mapping[str, Any]) -> str | None:
-    # A wrapped response is a Model failure and can include billable Usage.
-    if event.get("type") != "error" or isinstance(event.get("response"), Mapping):
+    # Model failures can carry output or billable Usage directly on the
+    # error frame as well as under response. Neither is a socket refusal.
+    if (
+        event.get("type") != "error"
+        or isinstance(event.get("response"), Mapping)
+        or event.get("output")
+        or event.get("usage")
+    ):
         return None
     error = event.get("error")
     if isinstance(error, Mapping):
@@ -577,9 +583,8 @@ class ResponsesWebSocket:
                     # The turn has started. A failed response can carry Usage,
                     # even when its error code also describes socket rejection.
                     restart_allowed = False
-                usage = responses_error_usage_delta(event_name, event_data, state)
-                if usage is not None:
-                    yield usage
+                for delta in responses_error_deltas(event_name, event_data, state):
+                    yield delta
                 raw_item = event_data.get("item")
                 final_item = (
                     copy.deepcopy(raw_item)

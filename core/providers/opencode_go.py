@@ -46,7 +46,7 @@ from core.providers._responses_wire import (
     responses_returned_reasoning,
     stream_responses_sse,
 )
-from core.providers._wire_attempt_usage import RepairedResponse, buffered_usage
+from core.providers._wire_attempt_usage import RepairedResponse, buffered_usage, reports_generation
 from core.providers._wire_learning import (
     execute_learning_from_rejections,
     stream_learning_from_rejections,
@@ -661,9 +661,7 @@ class OpenCodeGoAdapter(OpenCodeSessionRouting, OpenAICompatibleAdapter):
             except ProviderError as classified:
                 # Gateway-specific statuses and request-size errors raise directly.
                 failure = classified
-            if response.get("output") or (
-                usage and (usage.get("output_tokens") or usage.get("reasoning_tokens"))
-            ):
+            if response.get("output") or reports_generation(usage):
                 failure = ProviderPartialResponseError(str(failure))
             failure.failure_usage = usage
             raise failure

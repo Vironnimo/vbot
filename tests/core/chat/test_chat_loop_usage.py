@@ -375,7 +375,7 @@ async def test_wire_repair_times_the_answering_stream_and_excludes_its_entire_fi
             now[0] += 40
             return sse_response(
                 sse(
-                    {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 1000}},
+                    {"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 0}},
                     {
                         "error": {
                             "type": "invalid_request_error",
@@ -419,7 +419,9 @@ async def test_wire_repair_times_the_answering_stream_and_excludes_its_entire_fi
         await build_chat_loop(runtime).send("coder", "Hi", session_id="session-one")
     assert route.call_count == 2
     usage = _saved_answer(runtime).usage
-    assert usage["output_tokens"] == 1100
+    assert usage["input_tokens"] == 1020
+    assert usage["last_request_usage"]["input_tokens"] == 20
+    assert usage["output_tokens"] == 100
     assert usage["last_request_usage"]["output_tokens"] == 100
     speed = usage["speed"]
     assert speed["first_token_ms"] == 2000

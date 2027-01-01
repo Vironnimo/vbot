@@ -56,6 +56,7 @@ from core.providers._wire_attempt_usage import (
     _failed_attempt_usage,
     _include_failed_attempt_usage,
     buffered_usage,
+    reports_generation,
 )
 from core.providers._wire_compatibility import (
     THINKING_PREFIX_MISMATCH,
@@ -364,7 +365,7 @@ async def stream_learning_from_rejections(
 ) -> AsyncGenerator[dict[str, Any]]:
     """Forward transport liveness while negotiating a request until Model output.
 
-    Heartbeats and cumulative Usage pass through immediately. An attributable
+    Heartbeats and input Usage leave negotiation open. An attributable
     rejection before Model output can rebuild the request. A successful rebuild
     commits its route facts on semantic output or a valid finish. Any later
     failure propagates without replay. Failed attempts retain separate billing.
@@ -378,6 +379,8 @@ async def stream_learning_from_rejections(
         repaired = False
         while True:
             last_usage: dict[str, Any] = {}
+            generated = False
+            answer_text = False
             accepted = False
             successful_finish = False
             returned_reasoning = False
@@ -399,6 +402,10 @@ async def stream_learning_from_rejections(
                                 "output_truncated",
                                 "length",
                             )
+                        if kind == "content_delta" and not answer_text:
+                            answer_text = bool((delta.get("text") or "").strip())
+                        if kind == "usage":
+                            generated |= reports_generation(delta)
                         if kind == "usage" and not accepted:
                             last_usage.update(
                                 {
@@ -412,7 +419,7 @@ async def stream_learning_from_rejections(
                                     if key in delta
                                 }
                             )
-                            if isinstance(delta, FailureUsageDelta):
+                            if isinstance(delta, FailureUsageDelta) and not generated:
                                 continue
                         if not accepted and kind not in {"heartbeat", "usage"}:
                             # A Tool fragment is already irreversible, even before it is complete.
@@ -442,8 +449,16 @@ async def stream_learning_from_rejections(
                 if successful_finish:
                     request.confirm_encoding_rejection()
                 return
-            except ProviderError as error:
-                if accepted:
+            except (ProviderError, NetworkError) as error:
+                # Reasoning and unfinished Tool Calls alone don't prevent Chat
+                # from replaying the stream. A measured generation does.
+                if generated and not answer_text and not successful_finish:
+                    failure = ProviderPartialResponseError(str(error))
+                    if isinstance(error, ProviderError):
+                        failure.status_code = error.status_code
+                        failure.retry_after = error.retry_after
+                    raise failure from error
+                if accepted or isinstance(error, NetworkError):
                     raise
                 if last_usage:
                     failure_usage.append(last_usage)
