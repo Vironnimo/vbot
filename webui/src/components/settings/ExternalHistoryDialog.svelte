@@ -116,6 +116,13 @@
     error = '';
     rejectedPreviews.clear();
   }
+  function sameRevision(previous, next) {
+    return (
+      typeof previous.revision === 'string' &&
+      previous.revision.length > 0 &&
+      previous.revision === next.revision
+    );
+  }
   function browse(offset = 0, charOffset = 0) {
     return perform(async () => {
       const params = {
@@ -135,6 +142,11 @@
               { signal: request.signal },
             );
       if (!disposed) {
+        if (mode === 'sessions' && offset && !sameRevision(page, response)) {
+          reset();
+          error = t('external.resultsChanged');
+          return;
+        }
         page = response;
         selected = null;
         preview = null;
@@ -169,6 +181,8 @@
   }
   function readPreview(offset = 0, charOffset = 0) {
     return perform(async () => {
+      const previous = preview;
+      preview = null;
       const response = await readExternalSession(
         {
           source,
@@ -180,7 +194,12 @@
         },
         { signal: request.signal },
       );
-      if (!disposed) preview = response;
+      if (disposed) return;
+      if (previous && !sameRevision(previous, response)) {
+        error = t('external.previewChanged');
+        return;
+      }
+      preview = response;
     });
   }
   function submit() {
@@ -205,10 +224,7 @@
           ...(effectiveScope === 'project'
             ? { project_id: destinationProject }
             : { agent_id: agentAddress }),
-          entries: facts
-            .split(/\n\s*\n|\n(?=\s*[-*] )|\n§\n/)
-            .map((value) => value.trim().replace(/^[-*] /, ''))
-            .filter(Boolean),
+          entries_text: facts,
         });
         if (!disposed) result = response;
       }
@@ -312,7 +328,7 @@
       <Button onClick={() => browse()} loading={busy && !saving}
         >{t('external.browse')}</Button
       >
-      {#if error}<Banner variant="error">{error}</Banner>{/if}
+      {#if error}<Banner variant="error" role="alert">{error}</Banner>{/if}
       {#if rejectedPreviews.has(selected)}
         <Banner variant="error">{rejectedPreviews.get(selected)}</Banner>
       {/if}

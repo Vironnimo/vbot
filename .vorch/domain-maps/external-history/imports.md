@@ -22,4 +22,6 @@ Under the Session write lock, `core/chat/_run_execution.py` checks the current v
 
 Every Memory preview page carries the SHA-256 digest of the complete original bytes, even when the displayed text has normalized line endings. The WebUI sends it as `expected_digest`. The CLI accepts `--expected-digest`. Direct imports can omit it.
 
+The server splits an implicit source selection and the WebUI's edited Markdown draft (RPC-only `entries_text`) into facts at blank lines, bullets and section separators outside CommonMark code fences, including fences nested in lists. An explicit `entries` list already sets the fact boundaries and cannot accompany a draft.
+
 `ExternalHistory.read_memory_document` decodes and hashes the original bytes once per read. `server/rpc/memory_methods.py` checks a supplied digest against that `ExternalMemory` document and passes the same document to Memory for retention. On `external_memory_changed` the WebUI requires a fresh preview and selection. See `memory/accessor-rpcs.md` -> Imported facts for write order and failure behavior.

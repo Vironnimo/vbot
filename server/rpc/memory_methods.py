@@ -135,6 +135,11 @@ async def _import_memory(state: Any, params: JsonObject) -> JsonObject:
     scope = _memory_scope(params, owner)
     source = _required_string(params, "source")
     path = _required_string(params, "path")
+    if "entries_text" in params and "entries" in params:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST,
+            "Pass either entries or entries_text. Nothing was imported.",
+        )
     expected_digest = params.get("expected_digest")
     if "expected_digest" in params and (
         not isinstance(expected_digest, str) or not re.fullmatch("[0-9a-f]{64}", expected_digest)
@@ -148,7 +153,9 @@ async def _import_memory(state: Any, params: JsonObject) -> JsonObject:
                 "The source Memory changed after preview. Read it again and review the facts.",
             )
         entries = params.get("entries")
-        if entries is None:
+        if "entries_text" in params:
+            entries = memory_entries(_required_string(params, "entries_text"))
+        elif entries is None:
             entries = memory_entries(document.content)
         if (
             not isinstance(entries, list)

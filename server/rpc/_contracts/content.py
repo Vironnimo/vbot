@@ -818,6 +818,9 @@ _JOB_PERMISSIONS = {
     "permission_rules": "A Cron job's Permission Rules are the user's configuration.",
 }
 RPC_ONLY_FIELDS: dict[str, dict[str, str]] = {
+    "memory.import": {
+        "entries_text": "The WebUI sends its Markdown draft for the server to split into facts."
+    },
     "calendar.create": dict.fromkeys(
         ("kind", "reminder_minutes", "target"), "Creates Agent jobs for personal notifications."
     ),

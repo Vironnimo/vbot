@@ -108,12 +108,38 @@ def test_external_all_reassembles_entry_fragments(
     assert [(p["offset"], p["char_offset"]) for _, p in rpc.calls] == [(0, 0), (0, 3), (1, 0)]
 
 
-def test_external_all_rejects_a_reordered_list(rpc: FakeRpc, run_cli: RunCli):
+@pytest.mark.parametrize(
+    ("revisions", "second_id", "ok"),
+    [
+        (("a", "a"), "s2", True),
+        (("a", "a"), "s1", False),
+        (("a", "b"), "s2", False),
+        ((None, None), "s2", False),
+    ],
+    ids=["stable", "reordered", "changed", "missing-revision"],
+)
+def test_external_all_requires_a_consistent_session_list(
+    rpc: FakeRpc,
+    run_cli: RunCli,
+    revisions: tuple[str | None, str | None],
+    second_id: str,
+    ok: bool,
+):
     row = {"id": "s1", "path": "database"}
-    rpc.reply("external.list", {"items": [row], "total": 2, "next_offset": 1})
-    rpc.reply("external.list", {"items": [row], "total": 2, "next_offset": None})
+    second = {**row, "id": second_id}
+    rpc.reply(
+        "external.list", {"revision": revisions[0], "items": [row], "total": 2, "next_offset": 1}
+    )
+    rpc.reply(
+        "external.list",
+        {"revision": revisions[1], "items": [second], "total": 2, "next_offset": None},
+    )
     code, out, _ = run_cli("external", "list", "codex", "--limit", "1", "--all", "--json")
-    assert code == 1 and "source changed" in json.loads(out)["error"]["message"]
+    data = json.loads(out)
+    if ok:
+        assert code == 0 and data["items"] == [row, second]
+    else:
+        assert code == 1 and data["ok"] is False and "items" not in data
 
 
 def test_catalog_pages_end_at_complete_records(rpc: FakeRpc, run_cli: RunCli):

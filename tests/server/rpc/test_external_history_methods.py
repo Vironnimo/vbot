@@ -292,6 +292,38 @@ async def test_memory_import_preserves_original_deduplicates_and_refuses_over_bu
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("fence", "newline"), [("```", "\n"), ("~~~", "\r\n")])
+async def test_memory_import_preserves_operators_inside_fenced_facts(
+    tmp_path: Path, fence: str, newline: str
+) -> None:
+    state = make_state(tmp_path, StubAdapter())
+    path = tmp_path / "source.md"
+    params = {"source": "hermes", "path": str(path), "agent_id": "coder", "scope": "agent"}
+    ids = set()
+    for operator in ("-", "*"):
+        block = [fence, "10", "", operator + " 2", fence]
+        nested = ["    " + line for line in block]
+        text = newline.join([*block, "- script:", *nested, "- first", "* second"])
+        path.write_bytes(text.encode())
+        imported = await rpc_result(state, "memory.import", **params)
+        entries = imported["entries"]
+        assert [entry["content"] for entry in entries] == [
+            f"{fence} 10 {operator} 2 {fence}",
+            f"script: {fence} 10 {operator} 2 {fence}",
+            "first",
+            "second",
+        ]
+        ids.add(entries[0]["id"])
+    assert len(ids) == 2
+    edited = await rpc_result(state, "memory.import", **params, entries_text=text.replace("2", "3"))
+    assert edited["entries"][0]["content"] == f"{fence} 10 * 3 {fence}"
+    failure = await rpc_error(
+        state, "memory.import", **params, entries=["other"], entries_text=text
+    )
+    assert failure["code"] == "invalid_request"
+
+
+@pytest.mark.asyncio
 async def test_memory_import_preserves_facts_when_the_source_copy_cannot_be_saved(
     tmp_path: Path,
 ) -> None:

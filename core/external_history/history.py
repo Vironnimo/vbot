@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import stat
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
@@ -280,6 +281,15 @@ def _memory_files(source: str, root: Path, problems: list[str]) -> list[Path]:
     return sorted(set(files))
 
 
+def _revision(records: Iterable[dict[str, Any]]) -> str:
+    # Each page reopens the source. Bind the complete ordered result without
+    # serializing an entire catalog or transcript at once.
+    digest = hashlib.sha256()
+    for record in records:
+        digest.update(json.dumps(record, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+    return digest.hexdigest()
+
+
 def _content_page(
     rows: list[dict[str, Any]], offset: int, limit: int, char_offset: int
 ) -> dict[str, Any]:
@@ -358,6 +368,7 @@ class ExternalHistory:
         return {
             "source": source,
             "path": root.as_posix(),
+            "revision": _revision(rows),
             "total": len(rows),
             "items": rows[offset : offset + limit],
             "next_offset": offset + limit if len(rows) > offset + limit else None,
@@ -426,18 +437,14 @@ class ExternalHistory:
             for i, e in enumerate(session.entries)
         ]
         summary = session.summary()
-        # Each page reopens the source. Bind the entire preview, including derived
-        # timestamps and labels, without serializing the full transcript at once.
-        revision = hashlib.sha256()
-        for record in chain((summary,), entries):
-            revision.update(json.dumps(record, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+        revision = _revision(chain((summary,), entries))
         if query:
             entries = [
                 entry for entry in entries if query.casefold() in entry["content"].casefold()
             ]
         return {
             **summary,
-            "revision": revision.hexdigest(),
+            "revision": revision,
             **_content_page(entries, offset, limit, char_offset),
         }
 
@@ -531,14 +538,36 @@ def _normalize_memory_text(content: str) -> str:
 
 
 def memory_entries(content: str) -> list[str]:
-    """Offer paragraphs for review; preserve their wording instead of summarizing."""
-    entries = []
-    for paragraph in re.split(
-        r"\n\s*\n|\n(?=\s*[-*] )|\n§\n", _normalize_memory_text(content).strip()
-    ):
-        value = paragraph.strip()
-        if value.startswith(("- ", "* ")):
-            value = value[2:]
-        if value:
+    """Split source paragraphs and bullets only outside Markdown code fences."""
+    content = _normalize_memory_text(content)
+    fences: dict[int, int] = {}
+    if "```" in content or "~~~" in content:
+        from markdown_it import MarkdownIt
+
+        # Indentation is relative to the containing list or quote. Keep the
+        # original lines and use only the parser's block boundaries.
+        for token in MarkdownIt("commonmark").disable("inline").parse(content):
+            if token.type == "fence" and token.map:
+                fences[token.map[0]] = token.map[1]
+
+    entries: list[str] = []
+    paragraph: list[str] = []
+    fence_end = 0
+
+    def finish() -> None:
+        if value := "\n".join(paragraph).strip():
             entries.append(value)
+        paragraph.clear()
+
+    for index, line in enumerate(content.split("\n")):
+        if index >= fence_end:
+            fence_end = fences.get(index, 0)
+            if not line.strip() or line == "§":
+                finish()
+                continue
+            if line.lstrip().startswith(("- ", "* ")):
+                finish()
+                line = line.lstrip()[2:]
+        paragraph.append(line)
+    finish()
     return entries

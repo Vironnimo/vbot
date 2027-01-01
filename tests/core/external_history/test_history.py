@@ -239,6 +239,7 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
                 "INSERT INTO sessions VALUES ('bad-title', NULL, CAST(? AS TEXT))", (b"\xff",)
             )
             db.execute("ALTER TABLE sessions ADD COLUMN message_count INTEGER")
+            db.execute("ALTER TABLE sessions ADD COLUMN ended_at INTEGER DEFAULT 259200")
             db.execute("UPDATE sessions SET message_count = ? WHERE id = 's'", (b"unknown",))
             db.execute("INSERT INTO messages VALUES (1, 's', 'user', 'hello', ?)", (b"\xff\x00",))
             db.executemany(
@@ -253,6 +254,7 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
                 ],
             )
             db.execute('ALTER TABLE messages ADD COLUMN "source""extra" TEXT DEFAULT \'kept\'')
+            db.execute("ALTER TABLE messages ADD COLUMN timestamp INTEGER DEFAULT 86400")
             db.execute(
                 "ALTER TABLE messages ADD COLUMN derived TEXT "
                 "GENERATED ALWAYS AS (content || '!') VIRTUAL"
@@ -308,11 +310,14 @@ def test_sqlite_sources_read_a_snapshot_without_writing(
     page = reader.list(source, path=str(path))
     assert [row["id"] for row in page["items"]] == ["s"]
     session = reader.read(source, "s", path=str(path))
+    assert session.updated_at == page["items"][0]["updated_at"]
     entry = session.entries[0]
     assert entry.content == "hello"
     if source != "hermes":
         assert len(session.entries) == 1
     if source == "hermes":
+        assert session.updated_at == "1970-01-04T00:00:00.000000Z"
+        assert session.entries[-1].timestamp == "1970-01-02T00:00:00.000000Z"
         assert page["warnings"] and page["items"][0]["entry_count"] is None
         json.dumps(page, allow_nan=False).encode("utf-8")
         assert entry.raw['source"extra'] == "kept"
@@ -404,6 +409,35 @@ def test_opencode_positions_must_identify_one_order(
     ordered = reader.read("opencode", "s", path=str(path), for_import=True)
     assert [entry.raw["message"]["id"] for entry in ordered.entries] == ["b", "a"]
     assert [part["ordinal"] for part in ordered.entries[0].raw["parts"]] == [2, 7]
+
+
+def test_list_revision_binds_all_matching_summaries_before_paging(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    reader = ExternalHistory()
+
+    def page(offset: int = 0) -> dict[str, Any]:
+        return reader.list("hermes", path=str(path), query="gate", limit=1, offset=offset)
+
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(
+            "CREATE TABLE sessions (id TEXT, title TEXT, time_updated INTEGER);"
+            "INSERT INTO sessions VALUES ('a', 'Gate A', 3), ('b', 'Gate B', 2), ('c', 'Yard', 1);"
+        )
+        first = page()
+        assert page(1)["revision"] == first["revision"]
+        with db:
+            db.execute("UPDATE sessions SET title = 'Office' WHERE id = 'c'")
+        assert page()["revision"] == first["revision"]
+        with db:
+            db.execute("UPDATE sessions SET title = 'Gate D' WHERE id = 'b'")
+        edited = page()
+        assert edited["items"] == first["items"] and edited["revision"] != first["revision"]
+        with db:
+            db.execute("UPDATE sessions SET title = 'Office' WHERE id = 'b'")
+            db.execute("UPDATE sessions SET title = 'Gate D' WHERE id = 'c'")
+        replaced = page()
+        assert replaced["total"] == edited["total"] == 2
+        assert replaced["items"] == edited["items"] and replaced["revision"] != edited["revision"]
 
 
 @pytest.mark.parametrize("session_type", ["INTEGER", ""])

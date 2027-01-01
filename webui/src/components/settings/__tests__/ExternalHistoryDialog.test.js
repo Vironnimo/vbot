@@ -163,6 +163,76 @@ it('clears a foreign Session preview and retries only the current selection', as
   expect(api.importExternalSession).not.toHaveBeenCalled();
 });
 
+it.each([
+  { offset: 12, char_offset: 0 },
+  { offset: 0, char_offset: 5996 },
+])(
+  'restarts a changed Session preview at the first page after $offset/$char_offset',
+  async (cursor) => {
+    const page = (revision, content) => ({
+      revision,
+      items: [{ ordinal: 0, role: 'user', content }],
+    });
+    const next = {
+      next_offset: cursor.offset,
+      next_char_offset: cursor.char_offset,
+    };
+    api.readExternalSession
+      .mockResolvedValueOnce({ ...page('a', 'North'), ...next })
+      .mockResolvedValueOnce(page('b', 'West end'))
+      .mockResolvedValueOnce({ ...page('b', 'West'), ...next })
+      .mockResolvedValueOnce(page('b', 'West end'));
+    await openDialog();
+    await click('Previous work');
+    await click(t('external.next'));
+    expect(api.readExternalSession).toHaveBeenLastCalledWith(
+      expect.objectContaining(cursor),
+      expect.anything(),
+    );
+    expect(document.querySelector('[role="alert"]')).toBeTruthy();
+    expect(document.querySelector('.external-history pre')).toBeNull();
+    expect(button(t('external.continue')).disabled).toBe(true);
+    await click(t('common.retry'));
+    expect(api.readExternalSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 0, char_offset: 0 }),
+      expect.anything(),
+    );
+    expect(document.querySelector('.external-history pre').textContent).toBe(
+      'West',
+    );
+    await click(t('external.next'));
+    expect(document.querySelector('.external-history pre').textContent).toBe(
+      'West end',
+    );
+    expect(button(t('external.continue')).disabled).toBe(false);
+  },
+);
+
+it('discards the selection if the matching Session list changes between pages', async () => {
+  const page = (revision, title, next_offset) => ({
+    revision,
+    items: [{ id: title, path: '/source', title }],
+    total: 2,
+    next_offset,
+  });
+  api.listExternalSessions
+    .mockResolvedValueOnce(page('first', 'A', 1))
+    .mockResolvedValueOnce(page('second', 'D', null))
+    .mockResolvedValueOnce(page('second', 'C', 1))
+    .mockResolvedValueOnce(page('second', 'D', null));
+  await openDialog();
+  await click('A');
+  await click(t('external.next'));
+  expect(document.querySelector('[role="alert"]')).toBeTruthy();
+  expect(button('A')).toBeUndefined();
+  expect(button('D')).toBeUndefined();
+  expect(button(t('external.continue')).disabled).toBe(true);
+  await click(t('external.browse'));
+  expect(button('C')).toBeTruthy();
+  await click(t('external.next'));
+  expect(button('D')).toBeTruthy();
+});
+
 function editFacts(value) {
   const field = document.querySelector('textarea');
   field.value = value;
@@ -210,7 +280,7 @@ it('keeps one reviewed Memory draft across fragments, not across documents', asy
     expect.objectContaining({
       path: file.path,
       expected_digest: file.digest,
-      entries: ['North', 'South'],
+      entries_text: 'North\n\nSouth',
     }),
   );
   await click('B');
@@ -260,7 +330,7 @@ it('binds reviewed Unicode Memory facts to the selected preview and requires a r
     scope: 'agent',
     expected_digest: 'a'.repeat(64),
     agent_id: 'coder',
-    entries: ['Review 🧪'],
+    entries_text: 'Review 🧪',
   });
   const importButton = [...document.querySelectorAll('button')].find(
     (button) => button.textContent.trim() === t('external.importMemory'),
@@ -293,7 +363,7 @@ it('binds reviewed Unicode Memory facts to the selected preview and requires a r
   expect(api.importExternalMemory).toHaveBeenLastCalledWith(
     expect.objectContaining({
       expected_digest: 'b'.repeat(64),
-      entries: ['New facts.'],
+      entries_text: 'New facts.',
     }),
   );
   for (const [picker, option, scope, project] of [
@@ -320,7 +390,7 @@ it('binds reviewed Unicode Memory facts to the selected preview and requires a r
       expect.objectContaining({
         scope,
         ...(project ? { project_id: project } : { agent_id: 'coder' }),
-        entries: ['New facts.'],
+        entries_text: 'New facts.',
       }),
     );
   }
