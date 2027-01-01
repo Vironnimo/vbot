@@ -339,7 +339,9 @@ def test_pruning_keeps_the_newest_recordings_by_start_and_spares_unfinished_writ
         os.utime(trace, ns=(mtime, mtime))
     (tmp_path / "notes.txt").write_text("keep", encoding="utf-8")
 
-    prune_recordings(tmp_path, keep=3)
+    # A retryable write whose summary was already published (directory
+    # flush failure) ranks like any other complete pair.
+    prune_recordings(tmp_path, keep=3, retry="perf_000000000000")
 
     assert sorted(path.name for path in tmp_path.iterdir()) == [
         "notes.txt",

@@ -353,7 +353,6 @@ def write_recording(
     trace_path = directory / f"{recording.recording_id}{TRACE_SUFFIX}"
     summary_path = directory / f"{recording.recording_id}{SUMMARY_SUFFIX}"
     directory.mkdir(parents=True, exist_ok=True)
-    atomic_write_stream(trace_path, lambda handle: _write_trace(handle, recording.events()))
     document = {
         "recording_id": recording.recording_id,
         "label": recording.label,
@@ -367,12 +366,13 @@ def write_recording(
     }
     # The summary is written last: its presence marks a complete recording.
     try:
+        atomic_write_stream(trace_path, lambda handle: _write_trace(handle, recording.events()))
         atomic_write_text(
             summary_path,
             json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False, default=str) + "\n",
         )
     except OSError:
-        # This trace becomes the sole retry candidate. Repeated failures
+        # Either atomic write can fail after replacing its target. Repeated failures
         # must not accumulate large abandoned traces or evict complete pairs.
         prune_recordings(directory, keep=None, retry=recording.recording_id)
         raise
@@ -403,7 +403,7 @@ def prune_recordings(
     entries = _newest_first(directory)
     # Protect the newly published pair and retryable trace across clock
     # corrections. A failed publication only cleans up incomplete entries.
-    entries.sort(key=lambda item: (item[0] != published, item[0] != retry))
+    entries.sort(key=lambda item: item[0] != (published if item[2] is not None else retry))
     spare_incomplete = True
     for recording_id, paths, entry in entries:
         if entry is None:
