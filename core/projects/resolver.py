@@ -685,14 +685,14 @@ class AgentResolver:
         address: SessionAddress,
         changes: Mapping[str, Any],
         *,
-        expected_model: str | None = None,
+        expected: Mapping[str, str | None] | None = None,
         expected_generation_id: str | None = None,
     ) -> AgentOverrides:
         """Event-Loop-safe :meth:`update_session_overrides` on the Session database's pool."""
         return await self._session_resolution.update_session_overrides_async(
             address,
             changes,
-            expected_model=expected_model,
+            expected=expected,
             expected_generation_id=expected_generation_id,
         )
 

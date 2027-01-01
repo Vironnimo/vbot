@@ -20,6 +20,7 @@ from core.projects import (
 from core.runs import RunAdmissionBlockedError
 from core.sessions import SessionAddress
 from core.sessions.errors import SessionNotFoundError
+from core.settings import validate_thinking_effort
 from core.subagents.links import descendants
 from core.tools.update_plan import PLAN_META_KEY
 from core.utils.errors import StorageError
@@ -112,18 +113,29 @@ async def _set_session_agent_overrides(state: Any, params: JsonObject) -> JsonOb
             "params.agent_overrides must name at least one of: " + ", ".join(AGENT_OVERRIDE_FIELDS),
         )
     remember = _optional_bool(params, "remember", default=False)
-    expected_model = (
-        _required_string(params, "expected_model") if "expected_model" in params else None
-    )
+    expected = {
+        name: _optional_string(params, f"expected_{name}")
+        for name in ("model", "thinking_effort")
+        if f"expected_{name}" in params
+    }
+    if "thinking_effort" in expected:
+        try:
+            validate_thinking_effort(
+                expected["thinking_effort"],
+                label="params.expected_thinking_effort",
+                allow_none=True,
+            )
+        except ValueError as exc:
+            raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
     expected_generation_id = (
         _required_string(params, "expected_generation_id")
         if "expected_generation_id" in params
         else None
     )
-    if remember and expected_model is not None:
+    if remember and expected:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST,
-            "expected_model requires a Session-only change.",
+            "expected_model and expected_thinking_effort require a Session-only change.",
         )
     await require_user_managed_session(state, address)
     try:
@@ -138,7 +150,7 @@ async def _set_session_agent_overrides(state: Any, params: JsonObject) -> JsonOb
             overrides = await state.runtime.agent_resolver.update_session_overrides_async(
                 address,
                 changes,
-                expected_model=expected_model,
+                expected=expected,
                 expected_generation_id=expected_generation_id,
             )
         effective = await state.runtime.chat_sessions.run_async(

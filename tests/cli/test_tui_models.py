@@ -208,6 +208,15 @@ class ModelServer(Server):
                 }
             }
         if method == "session.set_agent_overrides":
+            assert params["expected_model"] == self.session_overrides.get(
+                "model", self.effective_model
+            )
+            if "thinking_effort" in params["agent_overrides"]:
+                assert params["expected_thinking_effort"] == self.session_overrides.get(
+                    "thinking_effort", self.effective_effort
+                )
+            else:
+                assert "expected_thinking_effort" not in params
             self.override_updates.append(params["agent_overrides"])
             updated = dict(self.session_overrides)
             for field, value in params["agent_overrides"].items():
@@ -272,7 +281,8 @@ async def test_connection_without_effort_control_offers_no_levels(connection: st
 
 
 @pytest.mark.asyncio
-async def test_model_picker_marks_the_effective_model() -> None:
+@pytest.mark.parametrize("session_id", [None, "session-one"])
+async def test_model_picker_marks_the_effective_model(session_id: str | None) -> None:
     server = ModelServer()
     server.models.extend(
         [
@@ -280,7 +290,7 @@ async def test_model_picker_marks_the_effective_model() -> None:
             {"summary": "not a model"},
         ]
     )
-    app = ConversationApp(server, agent_id="main")
+    app = ConversationApp(server, agent_id="main", session_id=session_id)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         await pilot.press("f4")
@@ -302,6 +312,8 @@ async def test_model_picker_marks_the_effective_model() -> None:
         await pilot.pause()
         assert app.conversation is not None
         assert app.conversation.overrides == {"model": server.effective_model}
+        if session_id:
+            assert server.override_updates == [{"model": server.effective_model}]
 
 
 @pytest.mark.asyncio
@@ -383,8 +395,7 @@ async def test_session_effort_uses_captured_model_and_keeps_the_confirmed_choice
         nonlocal refresh
         if method == "session.set_agent_overrides":
             assert app.conversation is not None
-            assert params and params["expected_model"] == captured_model
-            assert params["expected_generation_id"] == "one"
+            assert params and params["expected_generation_id"] == "one"
             refresh = asyncio.create_task(app.navigation.refresh(app.conversation))
             await read_started.wait()
         response = await rpc(method, params)

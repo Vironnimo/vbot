@@ -291,9 +291,10 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
                     "minProperties": 1,
                 },
                 "remember": boolean(),
-                "expected_model": nonempty(
-                    "Exact Model binding for a Session-only settings change."
+                "expected_model": nullable(
+                    nonempty("Exact Session Model binding. Null requires an unconfigured Model.")
                 ),
+                "expected_thinking_effort": nullable(_THINKING),
                 "expected_generation_id": nonempty("Session generation the user opened."),
             },
             (*_ADDRESS_REQUIRED, "agent_overrides"),

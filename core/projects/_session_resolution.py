@@ -648,9 +648,9 @@ class SessionResolution:
         address: SessionAddress,
         changes: Mapping[str, Any],
         *,
-        expected_model: str | None = None,
+        expected: Mapping[str, str | None] | None = None,
         expected_generation_id: str | None = None,
-        inherited_model: str | None = None,
+        inherited: RuntimeAgent | None = None,
     ) -> AgentOverrides:
         """Replace or clear some of one Session's Agent overrides; return the result.
 
@@ -662,9 +662,9 @@ class SessionResolution:
         return self._write_overrides(
             address,
             self._validated_patch(changes),
-            expected_model=expected_model,
+            expected=expected,
             expected_generation_id=expected_generation_id,
-            inherited_model=inherited_model,
+            inherited=inherited,
         )
 
     def _validated_patch(self, changes: Mapping[str, Any]) -> dict[str, Any]:
@@ -685,9 +685,9 @@ class SessionResolution:
         patch: Mapping[str, Any],
         *,
         capture_from: RuntimeAgent | None = None,
-        expected_model: str | None = None,
+        expected: Mapping[str, str | None] | None = None,
         expected_generation_id: str | None = None,
-        inherited_model: str | None = None,
+        inherited: RuntimeAgent | None = None,
     ) -> AgentOverrides:
         if self._owner._sessions is None:
             raise AgentResolutionError("Session Agent overrides are unavailable")
@@ -695,11 +695,14 @@ class SessionResolution:
         def mutate(metadata: Any) -> None:
             stored = metadata.get(AGENT_OVERRIDES_META_KEY)
             merged = dict(stored) if isinstance(stored, dict) else {}
-            if (
-                expected_model is not None
-                and (merged.get("model") or inherited_model) != expected_model
-            ):
-                raise SettingsConflictError(("session.model",))
+            if expected:
+                conflicts = tuple(
+                    f"session.{field}"
+                    for field, value in expected.items()
+                    if (merged.get(field) or getattr(inherited, field, None) or None) != value
+                )
+                if conflicts:
+                    raise SettingsConflictError(conflicts)
             # The retired Provider default flag of older versions.
             merged.pop("thinking_effort_default", None)
             for name, value in patch.items():
@@ -726,28 +729,32 @@ class SessionResolution:
         address: SessionAddress,
         changes: Mapping[str, Any],
         *,
-        expected_model: str | None = None,
+        expected: Mapping[str, str | None] | None = None,
         expected_generation_id: str | None = None,
     ) -> AgentOverrides:
         """Event-Loop-safe :meth:`update_session_overrides` on the Session database's pool."""
         if self._owner._sessions is None:
             raise AgentResolutionError("Session Agent overrides are unavailable")
-        # Resolve an uncaptured Session's default outside the metadata transaction.
-        # The caller holds the Agent mutation guard. Compare the actual stored pin
-        # inside the write, even when it changed after this read.
-        inherited_model = None
-        if expected_model is not None and not (await self.session_overrides_async(address)).model:
-            agent = await self._owner.resolve_agent_async(
-                address.project_id, address.agent_id, require_model=False
-            )
-            inherited_model = agent.model
+        # Resolve defaults outside the metadata transaction under the caller's
+        # Agent mutation guard. Compare the actual stored values inside the write.
+        inherited = None
+        if expected:
+            if expected.keys() - {"model", "thinking_effort"}:
+                raise ValueError("Only the Session Model and thinking effort can be checked")
+            stored = await self.session_overrides_async(address)
+            if any(
+                value is None or not getattr(stored, field) for field, value in expected.items()
+            ):
+                inherited = await self._owner.resolve_agent_async(
+                    address.project_id, address.agent_id, require_model=False
+                )
         result: AgentOverrides = await self._owner._sessions.run_async(
             self.update_session_overrides,
             address,
             changes,
-            expected_model=expected_model,
+            expected=expected,
             expected_generation_id=expected_generation_id,
-            inherited_model=inherited_model,
+            inherited=inherited,
         )
         return result
 
