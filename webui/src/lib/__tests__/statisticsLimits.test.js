@@ -345,6 +345,14 @@ describe('statisticsLimits usage history tooltips', () => {
       timestamp: index * 1000,
     }));
     expect(usageHistorySlots(dense, 96)).toHaveLength(96);
+    const duplicate = [point(1, 10), point(1, 10), point(1, 20)];
+    const keys = usageHistorySlots(duplicate).map((slot) => slot.key);
+    expect(new Set(keys).size).toBe(3);
+    expect(
+      usageHistorySlots([point(0, 5), ...duplicate])
+        .slice(1)
+        .map((slot) => slot.key),
+    ).toEqual(keys);
 
     const change = usageHistoryPointTooltip(points, 1, 'en', now);
     expect(change.title).toMatch(/1:00 AM · 12 hours ago$/);

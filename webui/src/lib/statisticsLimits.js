@@ -521,7 +521,18 @@ export function usageHistorySlots(
   }
   const coordinates = usageHistoryPointCoordinates(safePoints, width, height);
   const indices = sampledIndices(safePoints.length, Math.max(2, maxSlots));
+  const occurrences = new Map();
   return indices.map((index, position) => {
+    // Ambiguous windows can have several readings at the same instant,
+    // including exact duplicates. An index in the rolling range is unstable.
+    const point = safePoints[index];
+    const reading = JSON.stringify([
+      point.sampledAt,
+      point.usedPercent,
+      point.resetAt,
+    ]);
+    const occurrence = occurrences.get(reading) ?? 0;
+    occurrences.set(reading, occurrence + 1);
     const x = coordinates[index].x;
     const start =
       position === 0 ? 0 : (coordinates[indices[position - 1]].x + x) / 2;
@@ -531,6 +542,7 @@ export function usageHistorySlots(
         : (coordinates[indices[position + 1]].x + x) / 2;
     const span = Math.max(0, end - start);
     return {
+      key: `${reading}:${occurrence}`,
       index,
       left: (start / width) * 100,
       width: (span / width) * 100,

@@ -1,6 +1,6 @@
 <script>
   import './limitHistory.css';
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
 
   import Badge from '../ui/Badge.svelte';
   import Banner from '../ui/Banner.svelte';
@@ -66,7 +66,8 @@
   let showFailures = $state(false);
   // Per trace, the snapshot slot that takes the Tab stop (the latest by
   // default); arrow keys move between the snapshots of one trace.
-  let activeSlots = $state({});
+  const activeSlots = $state({});
+  let root;
   let pageVisible = $state(true);
   let destroyed = false;
   let historyGeneration = 0;
@@ -148,7 +149,23 @@
       if (destroyed || generation !== historyGeneration) {
         return;
       }
+      const focusedTrace = document.activeElement?.closest(
+        '.limit-trace__slots',
+      );
       historyReport = result;
+      // If a focused reading left the chart, restore focus to this trace's
+      // new Tab stop only when the update itself dropped keyboard focus.
+      if (focusedTrace && root.contains(focusedTrace)) {
+        void tick().then(() => {
+          if (
+            focusedTrace.isConnected &&
+            document.activeElement === document.body
+          )
+            focusedTrace
+              .querySelector('[tabindex="0"]')
+              ?.focus({ preventScroll: true });
+        });
+      }
       if (!historySummary.failures.length) showFailures = false;
       if (samples.length) deletedSamples = null;
       if (
@@ -295,12 +312,7 @@
         : 'neutral';
   }
 
-  function slotTabIndex(seriesKey, position, count) {
-    const active = Math.min(activeSlots[seriesKey] ?? count - 1, count - 1);
-    return position === active ? 0 : -1;
-  }
-
-  function moveSlotFocus(event, seriesKey, position, count) {
+  function moveSlotFocus(event, position, count) {
     const target =
       event.key === 'ArrowRight' || event.key === 'ArrowUp'
         ? position + 1
@@ -316,12 +328,15 @@
     }
     event.preventDefault();
     const next = Math.max(0, Math.min(count - 1, target));
-    activeSlots[seriesKey] = next;
     event.currentTarget.parentElement?.children[next]?.focus();
   }
 </script>
 
-<section class="limit-history" aria-labelledby="limit-history-title">
+<section
+  bind:this={root}
+  class="limit-history"
+  aria-labelledby="limit-history-title"
+>
   <div class="limit-history__head">
     <div>
       <h3 id="limit-history-title">
@@ -481,6 +496,9 @@
             CHART_WIDTH,
             CHART_HEIGHT,
           )}
+          {@const activeKey =
+            slots.find((slot) => slot.key === activeSlots[series.key])?.key ??
+            slots.at(-1)?.key}
           <article class="limit-trace">
             <header>
               <div>
@@ -532,7 +550,7 @@
                   window: series.label,
                 })}
               >
-                {#each slots as slot, position (slot.index)}
+                {#each slots as slot, position (slot.key)}
                   {@const point = series.points[slot.index]}
                   <button
                     type="button"
@@ -541,14 +559,14 @@
                     style:width={`${slot.width}%`}
                     style:--at={`${slot.at}%`}
                     style:--y={`${slot.y}%`}
-                    tabindex={slotTabIndex(series.key, position, slots.length)}
+                    tabindex={slot.key === activeKey ? 0 : -1}
                     aria-label={t('statistics.limits.pointAria', {
                       time: formatDateTime(point.sampledAt, locale),
                       percent: Math.round(point.usedPercent),
                     })}
-                    onfocus={() => (activeSlots[series.key] = position)}
+                    onfocus={() => (activeSlots[series.key] = slot.key)}
                     onkeydown={(event) =>
-                      moveSlotFocus(event, series.key, position, slots.length)}
+                      moveSlotFocus(event, position, slots.length)}
                     use:tooltip={() => ({
                       ...usageHistoryPointTooltip(
                         series.points,

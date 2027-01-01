@@ -116,6 +116,7 @@ describe('LimitHistory', () => {
   });
 
   it('renders the hourly trace and the vBot Runs overlapping its interval', async () => {
+    vi.useFakeTimers();
     rpcMock.mockImplementation(
       routeHistory([
         {
@@ -184,6 +185,33 @@ describe('LimitHistory', () => {
     flushSync();
     expect(document.activeElement).toBe(slots()[0]);
     expect(slots().map((slot) => slot.tabIndex)).toEqual([0, -1]);
+
+    const history = historyReport();
+    history.samples.push({
+      ...history.samples[1],
+      sampled_at: '2026-07-25T12:00:00Z',
+    });
+    rpcMock.mockImplementation(async (method) =>
+      method === 'provider.usage_history'
+        ? { ...history }
+        : runActivityReport(),
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    slots()[0].dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+    );
+    flushSync();
+    const focused = document.activeElement;
+    const label = focused.getAttribute('aria-label');
+    history.samples = history.samples.slice(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(document.activeElement).toBe(focused);
+    expect(focused.getAttribute('aria-label')).toBe(label);
+    expect(slots().map((slot) => slot.tabIndex)).toEqual([0, -1]);
+    history.samples = history.samples.slice(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(document.activeElement).toBe(slots()[0]);
+    expect(slots()[0].tabIndex).toBe(0);
   });
 
   it('exposes unavailable measurements even if no window was recorded', async () => {
