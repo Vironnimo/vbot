@@ -78,6 +78,7 @@ _CREDENTIAL_HEADER_WORDS = (
 )
 _MAX_KEPT_HEADERS = 8
 _HEADER_VALUE_MAX_CHARS = 200
+_EMPTY_BODY = object()
 
 
 def new_secret() -> str:
@@ -94,15 +95,15 @@ class WebhookRequest:
     received_at: str
     """When vBot accepted it, UTC."""
     headers: dict[str, str]
-    body: Any = None
-    """The body: a JSON value, or text; ``None`` when it was empty."""
+    body: Any = _EMPTY_BODY
+    """A JSON value (including null) or text. Only an empty request omits the body."""
     cut: bool = False
     """Whether the body was cut after ``WEBHOOK_BODY_MAX_CHARS`` (it is text then)."""
 
     @property
     def size(self) -> int:
         """The characters it takes in its Run's note, near enough for the waiting cap."""
-        body = 0 if self.body is None else len(_pretty(self.body))
+        body = 0 if self.body is _EMPTY_BODY else len(_pretty(self.body))
         return body + sum(len(name) + len(value) for name, value in self.headers.items())
 
     def to_dict(self) -> dict[str, Any]:
@@ -111,7 +112,7 @@ class WebhookRequest:
             "received_at": self.received_at,
             "headers": dict(self.headers),
         }
-        if self.body is not None:
+        if self.body is not _EMPTY_BODY:
             data["body"] = copy.deepcopy(self.body)
         if self.cut:
             data["cut"] = True
@@ -134,7 +135,7 @@ class WebhookRequest:
         cut = data.get("cut", False)
         if not isinstance(cut, bool):
             raise ValueError("cut must be a boolean")
-        return cls(seq, received_at, dict(headers), data.get("body"), cut)
+        return cls(seq, received_at, dict(headers), data.get("body", _EMPTY_BODY), cut)
 
 
 #: What webhook jobs keep of the requests waiting for their Runs.
@@ -274,10 +275,10 @@ def render_body(content_type: str, body: bytes) -> tuple[Any, bool]:
     object of its fields. Text uses its declared charset, defaulting to UTF-8.
     JSON and forms always use UTF-8. Invalid encodings raise ValueError. A body whose
     pretty-printed form is longer than ``WEBHOOK_BODY_MAX_CHARS`` becomes that
-    text, cut. An empty body is None.
+    text, cut. An empty body is distinct from a JSON null.
     """
     if not body:
-        return None, False
+        return _EMPTY_BODY, False
     media_type = content_type.split(";", 1)[0].strip().casefold()
     is_json = media_type.endswith(("/json", "+json"))
     if media_type.startswith("text/") and not is_json:
@@ -334,7 +335,7 @@ def webhook_note(batch: WebhookBatch, timezone: tzinfo) -> str:
         record: dict[str, Any] = {"received_at": received}
         if request.headers:
             record["headers"] = request.headers
-        if request.body is not None:
+        if request.body is not _EMPTY_BODY:
             record["body"] = request.body
         records.append(_escaped(_pretty(record)))
     return " ".join(sentences) + "\n" + "\n".join(records)
@@ -351,7 +352,7 @@ def _kept_header(name: str) -> bool:
 def _form_value(text: str) -> Any:
     fields = parse_qsl(text, keep_blank_values=True, errors="strict")
     if len(fields) == 1 and fields[0][0] == "payload":
-        return _json_value(fields[0][1], fields[0][1])
+        return _json_value(fields[0][1], dict(fields))
     value: dict[str, Any] = {}
     for name, item in fields:
         current = value.get(name)

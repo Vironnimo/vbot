@@ -669,10 +669,37 @@ async def test_webhook_text_keeps_its_charset_through_admission_and_restart(tmp_
 
 @pytest.mark.asyncio
 async def test_bodies_reach_the_run_rendered_and_cut(tmp_path: Path) -> None:
-    service, trigger_service = make_service(tmp_path, tz="UTC")
+    service, _ = make_service(tmp_path, tz="UTC")
     service.set_webhook_secrets(secret_store(tmp_path))
     job_id, secret = await _webhook_job(service)
+    form = "application/x-www-form-urlencoded"
+    for content_type, body in [
+        (form, b"payload=%7B%22zen%22%3A%22Keep+it+logically+awesome.%22%7D"),
+        (form, b"payload=ready"),
+        (form, b"payload=%22ready%22"),
+        (form, b"payload="),
+        (form, b"payload=null"),
+        ("application/json", b"null"),
+        ("application/json", b""),
+    ]:
+        headers = _bearer(secret, **{"content-type": content_type})
+        assert await service.receive_webhook(job_id, headers, body) == "accepted"
+    await service.aclose()
+
+    service, trigger_service = make_service(tmp_path, tz="UTC")
+    service.set_webhook_secrets(secret_store(tmp_path))
     scripted_runs(trigger_service, *[(RunStatus.COMPLETED, "[SILENT]")] * 8)
+    await service._execution._trigger_job_run(service.get_job(job_id), inbox=True)
+    records = _records(_webhook_note(trigger_service))
+    assert [record["body"] for record in records[:-1]] == [
+        {"zen": "Keep it logically awesome."},
+        {"payload": "ready"},
+        "ready",
+        {"payload": ""},
+        None,
+        None,
+    ]
+    assert "body" not in records[-1]
 
     async def run_with(content_type: str, body: bytes) -> list[Any]:
         headers = _bearer(secret, **{"content-type": content_type})
@@ -680,10 +707,6 @@ async def test_bodies_reach_the_run_rendered_and_cut(tmp_path: Path) -> None:
         await service._execution._trigger_job_run(service.get_job(job_id), inbox=True)
         return _records(_webhook_note(trigger_service))
 
-    form = b"payload=%7B%22zen%22%3A%22Keep+it+logically+awesome.%22%7D"
-    assert (await run_with("application/x-www-form-urlencoded", form))[0]["body"] == {
-        "zen": "Keep it logically awesome."
-    }
     assert (await run_with("text/plain", b"line one\nline two"))[0]["body"] == (
         "line one\nline two"
     )
