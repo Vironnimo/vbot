@@ -561,7 +561,7 @@ def test_a_failed_program_in_a_pipeline_names_what_and_and_skipped(
     ("command", "exit_code", "output", "failed", "expected"),
     [
         (
-            "rg -n baseURL lib/*.js 2>$null | Select-Object -First 20",
+            "rg -n baseURL missing_dir 2>$null | Select-Object -First 20",
             2,
             "",
             ("rg.exe exited with code 2",),

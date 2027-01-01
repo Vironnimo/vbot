@@ -763,7 +763,28 @@ def program_path_errors(output: str) -> frozenset[tuple[str, str]]:
     )
 
 
-def _hint_native_glob(failure: _Failure, *, failed_programs: Sequence[str] = ()) -> str | None:
+_SUPPRESSED_RG = re.compile(r"(?<![\w>&])[2*]>[ \t]*+\$null\b|--no-messages\b", re.IGNORECASE)
+_RG_PATTERN_BEFORE = re.compile(
+    r"""(?:\s+(?:-e|--regexp)(?:=|\s)|\s+['"]|\s+[^\s'"-][^\s]*\s+)""",
+    re.IGNORECASE,
+)
+
+
+def _rg_has_pattern_before(command: str, starts: Sequence[int], pos: int) -> bool:
+    idx = bisect.bisect_right(starts, pos) - 1
+    if idx < 0:
+        return False
+    prefix = command[starts[idx] : pos]
+    after_cmd = re.sub(r"^\s*(?:&\s+)?[^\s;|]+", "", prefix, count=1)
+    return _RG_PATTERN_BEFORE.search(after_cmd) is not None
+
+
+def _hint_native_glob(
+    failure: _Failure,
+    *,
+    exit_code: int | None = None,
+    failed_programs: Sequence[str] = (),
+) -> str | None:
     """Name the wildcard PowerShell passed to a program unexpanded.
 
     Bash expands ``minidb/*.py`` before the program starts; PowerShell expands
@@ -773,7 +794,9 @@ def _hint_native_glob(failure: _Failure, *, failed_programs: Sequence[str] = ())
     Quoted text was meant for the program as written, such as the regular
     expression ``"Melting point : .*"``, and git matches pathspecs itself. A word
     without a path mark, such as ``test*``, counts only when the program's own
-    ``(os error N)`` line names it.
+    ``(os error N)`` line names it. When ``2>$null`` or ``--no-messages`` hid
+    ``rg``'s error line after exit code 2, an unquoted ``dir/*.ext`` path
+    argument still identifies the unexpanded wildcard.
     """
     command, output = failure.command, failure.output
     if not _common._POWERSHELL or "ParserError" in output or "did not match any file" in output:
@@ -782,15 +805,19 @@ def _hint_native_glob(failure: _Failure, *, failed_programs: Sequence[str] = ())
     # own path diagnostic and be an argument to that program. Another stage
     # can print arbitrary paths, including lines read from a log or source file.
     path_errors = failure.path_errors
+    suppressed_rg = bool(
+        _SUPPRESSED_RG.search(command)
+        and ("2" in _exit_codes(failed_programs, "rg") if failed_programs else exit_code == 2)
+    )
     if failed_programs:
         path_errors = frozenset(
             error for error in path_errors if _exit_codes(failed_programs, error[0])
         )
-        if not path_errors:
+        if not path_errors and not suppressed_rg:
             return None
     code = _powershell_code(command)
     starts = _run_starts(code.flat)
-    words: dict[str, str | None] = {}
+    words: dict[str, tuple[str | None, bool]] = {}
     # Strings, here-strings and comments are blanked: no word comes from inside them.
     for match in _COMMAND_WORD.finditer(code.text):
         word = match[0]
@@ -799,14 +826,27 @@ def _hint_native_glob(failure: _Failure, *, failed_programs: Sequence[str] = ())
             if program is not None and _EXPANDING_COMMAND.fullmatch(program):
                 continue
             own_error = (program, word) in path_errors
-            if not own_error and (failed_programs or not any(mark in word for mark in "/\\.")):
+            rg_suppressed_path = bool(
+                suppressed_rg
+                and program == "rg"
+                and ("/" in word or "\\" in word)
+                and _rg_glob_hint(word)
+                and _rg_has_pattern_before(command, starts, match.start())
+            )
+            if (
+                not own_error
+                and not rg_suppressed_path
+                and (failed_programs or not any(mark in word for mark in "/\\."))
+            ):
                 continue
-            words[word] = program
+            words[word] = (program, rg_suppressed_path)
             if len(words) == _NATIVE_GLOB_WORDS:
                 break
-    for word, program in words.items():
-        if (program, word) in path_errors or re.search(
-            rf"(?:^|[\s'\"`]){re.escape(word)}(?=[\s'\"`:,]|$)", output, re.M
+    for word, (program, rg_suppressed_path) in words.items():
+        if (
+            rg_suppressed_path
+            or (program, word) in path_errors
+            or re.search(rf"(?:^|[\s'\"`]){re.escape(word)}(?=[\s'\"`:,]|$)", output, re.M)
         ):
             # A nested (Get-ChildItem ...).FullName can be refused as a computed path.
             example = _rg_glob_hint(word) if program == "rg" else ""

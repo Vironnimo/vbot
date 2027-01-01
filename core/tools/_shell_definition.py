@@ -35,7 +35,10 @@ if sys.platform == "win32":
     _DETACHED_START = "Start-Process or a trailing &"
     # How Agents cut a command's output themselves.
     _TRIMMING = "Select-Object -First or -Last, or with head and tail, which PowerShell lacks"
-    _RG_FILTER = " For a filename filter, use rg -g '*.py' pattern src."
+    _RG_FILTER = (
+        " PowerShell does not expand wildcards like src/*.py for programs: "
+        "pass rg -g '*.py' pattern src instead."
+    )
 else:
     _OPENING = (
         "Run a bash command in a new process and return its output and exit code. Use bash syntax."

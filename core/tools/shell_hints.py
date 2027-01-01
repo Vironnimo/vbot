@@ -227,11 +227,25 @@ def _failure_hint(
         )
         for hint_for in _OUTPUT_HINTS:
             try:
-                hint = hint_for(failure)
+                hint = (
+                    hint_for(failure, exit_code=exit_code)
+                    if hint_for is _hint_native_glob
+                    else hint_for(failure)
+                )
             except Exception:
                 continue
             if hint:
                 return hint
+    elif exit_code == 2:
+        try:
+            hint = _hint_native_glob(
+                _Failure(command, "", workdir, offers, permissions=permissions),
+                exit_code=exit_code,
+            )
+        except Exception:
+            hint = None
+        if hint:
+            return hint
     if exit_code == 124 and _TIMEOUT_PROGRAM.search(command):
         return _TIMEOUT_PROGRAM_HINT
     return _EXIT_CODE_HINTS.get(exit_code)

@@ -966,3 +966,52 @@ def test_typographic_quotes_that_end_a_powershell_string_are_named(
     # Bash takes typographic quotes as text.
     monkeypatch.setattr(shell_hint_common, "_POWERSHELL", False)
     assert annotate_failure(command, 0, output) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "exit_code", "output", "failed", "expected"),
+    [
+        (
+            "rg -n 'pattern' Source/Overvolt/*.cpp 2>$null; Write-Output done",
+            0,
+            "done",
+            ("rg.exe exited with code 2",),
+            "PowerShell passes `Source/Overvolt/*.cpp` to programs as written",
+        ),
+        (
+            "rg -n 'pattern' Source/Overvolt/Birch*.cpp --no-messages",
+            2,
+            "",
+            (),
+            "PowerShell passes `Source/Overvolt/Birch*.cpp` to programs as written",
+        ),
+        # First positional argument is the regex pattern, not a path glob.
+        ("rg foo/*.bar src 2>$null", 2, "", (), None),
+        # Quoted -g filter or exit 1 (no match) is not an unexpanded positional path.
+        ("rg -n 'pattern' -g '*.cpp' src 2>$null", 2, "", (), None),
+        (
+            "rg -n 'pattern' Source/Overvolt/*.cpp 2>$null; Write-Output done",
+            0,
+            "done",
+            ("rg.exe exited with code 1",),
+            None,
+        ),
+    ],
+)
+def test_suppressed_rg_exit_two_still_names_unexpanded_path_wildcard(
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    exit_code: int,
+    output: str,
+    failed: tuple[str, ...],
+    expected: str | None,
+) -> None:
+    monkeypatch.setattr(shell_hint_common, "_POWERSHELL", True)
+
+    hint = annotate_failure(command, exit_code, output, failed_programs=failed)
+
+    if expected is None:
+        assert hint is None or "without expanding the wildcard" not in hint
+    else:
+        assert hint is not None and expected in hint
+        assert "--max-depth 1 -g" in hint
