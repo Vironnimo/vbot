@@ -37,7 +37,7 @@ if sys.platform == "win32":
     _TRIMMING = "Select-Object -First or -Last, or with head and tail, which PowerShell lacks"
     _RG_FILTER = (
         " Filter filenames with rg -g '*.py' pattern src "
-        "(PowerShell does not expand wildcards for programs)."
+        "(PowerShell does not expand {a,b} braces, or wildcards for programs)."
     )
 else:
     _OPENING = (
