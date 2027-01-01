@@ -189,6 +189,7 @@ async def consume_stream_response(
                     # The native Provider is already retrying this request.
                     can_restart = False
                     provider_retry_pending = True
+                    accumulator.add_delta(delta)
                     delta_emitter.flush()
                     run.emit(
                         PROVIDER_REQUEST_STATUS_EVENT,

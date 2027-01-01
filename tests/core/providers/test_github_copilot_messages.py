@@ -637,6 +637,7 @@ _TOOL_USE_START = {
             [
                 {"type": "usage", "input_tokens": 7},
                 {"type": "content_delta", "text": "Hello"},
+                {"type": "model_progress"},
                 {"type": "reasoning_delta", "text": "Plan"},
                 {
                     "type": "reasoning_meta",
@@ -685,6 +686,7 @@ _TOOL_USE_START = {
                 {**_END_TURN, "usage": {"output_tokens": 2}},
             ],
             [
+                {"type": "model_progress"},
                 {"type": "reasoning_delta", "text": "Need docs lookup."},
                 {
                     "type": "reasoning_meta",
@@ -735,6 +737,7 @@ _TOOL_USE_START = {
                 _END_TURN,
             ],
             [
+                {"type": "model_progress"},
                 {
                     "type": "reasoning_meta",
                     "reasoning_meta": {

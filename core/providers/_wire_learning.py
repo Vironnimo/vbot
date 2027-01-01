@@ -421,7 +421,8 @@ async def stream_learning_from_rejections(
                             )
                             if isinstance(delta, FailureUsageDelta) and not generated:
                                 continue
-                        if not accepted and kind not in {"heartbeat", "usage"}:
+                        # Reasoning that only begins leaves the request open to a rejection.
+                        if not accepted and kind not in {"heartbeat", "usage", "model_progress"}:
                             # A Tool fragment is already irreversible, even before it is complete.
                             accepted = True
                             if (

@@ -167,9 +167,11 @@ async def test_thinking_streams_visibly_and_accumulates_opaque_reasoning_blocks(
     )
 
     assert await stream_chunks(body) == [
+        {"type": "model_progress"},
         {"type": "reasoning_delta", "text": "Need"},
         {"type": "reasoning_delta", "text": " weather."},
         {"type": "reasoning_meta", "reasoning_meta": {"content_blocks": [thinking]}},
+        {"type": "model_progress"},
         {"type": "reasoning_meta", "reasoning_meta": {"content_blocks": [thinking, redacted]}},
     ]
 

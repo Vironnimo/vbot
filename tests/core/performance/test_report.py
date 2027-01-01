@@ -115,7 +115,14 @@ async def test_report_ranks_what_stands_out(tmp_path: Path, store: _Store) -> No
             "sqlite.sessions.read": {
                 "other": {"count": 9, "sum_ms": 9500.0, "max_ms": 9000.0},
                 "core.a.read": {"count": 2, "sum_ms": 9002.0, "max_ms": 9000.0},
-            }
+            },
+            "provider.first_output": {
+                "openai/a": {"count": 4, "sum_ms": 20_000.0, "max_ms": 9000.0},
+                "other/b": {"count": 1, "sum_ms": 3000.0, "max_ms": 3000.0},
+            },
+            "provider.hidden_work": {
+                "openai/a": {"count": 2, "sum_ms": 12_000.0, "max_ms": 8000.0}
+            },
         },
         gauges={"memory.server.uss_mb": 1300.0},
         gauges_max={
@@ -151,6 +158,10 @@ async def test_report_ranks_what_stands_out(tmp_path: Path, store: _Store) -> No
     ]
     assert [(row["name"], row["longest_queue"]) for row in report["queues"]] == [
         ("worker_pool.images.wait", 7.0)
+    ]
+    assert [(row["source"], row["mean_ms"], row["hidden_mean_ms"]) for row in report["models"]] == [
+        ("openai/a", 5000.0, 3000.0),
+        ("other/b", 3000.0, None),
     ]
     slow = report["slow_requests"]
     assert (period["slow_requests"], slow["count"]) == (3, 3)

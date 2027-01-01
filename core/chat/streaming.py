@@ -337,6 +337,7 @@ class StreamingAccumulator:
                     self._finish_reason = TERMINAL_OUTCOME_UNKNOWN
                 visible_delta = self._add_tool_call_delta(delta)
             case "model_progress":
+                self._output_timer.model_active()
                 # The stall guards already saw progress. Keep any open Call pending.
                 return []
             case "tool_call_done":
@@ -345,12 +346,16 @@ class StreamingAccumulator:
                     self._open_tool_slot = None
                 return []
             case "reasoning_meta":
+                self._output_timer.model_active()
                 self._add_reasoning_meta(delta)
                 return []
             case "usage":
                 self._add_usage(delta)
                 return []
-            case "usage_limit_warning" | "provider_retry":
+            case "provider_retry":
+                self._output_timer.model_restarts()
+                return []
+            case "usage_limit_warning":
                 # Only Chat has an interactive Run to present this progress.
                 return []
             case "finish":

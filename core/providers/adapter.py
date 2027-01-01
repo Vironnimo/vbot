@@ -244,7 +244,7 @@ class ProviderAdapter(ABC):
       ``build_tool_call_rejection()``. Emit it before advancing to another
       call, text, reasoning, per-call completion or finish, since Chat may dispatch the call then.
     - ``{"type": "model_progress"}`` for incremental generation that carries
-      no usable output yet, such as hidden thinking or buffered Tool input.
+      no usable output yet, such as beginning or hidden thinking or buffered Tool input.
       This resets both stall windows without declaring a Call or updating Usage.
     - ``{"type": "tool_call_done", "id": "..."}`` or the same ``slot`` as the
       fragments. Emit after the final fragments when the wire confirms that
