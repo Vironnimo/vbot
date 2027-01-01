@@ -34,7 +34,7 @@ async def test_public_memory_readings_record_only_observed_phases_and_fresh_peak
         if size is None:
             return {"memory.complete": 0}
         reading = size
-        if reading == 400:
+        if reading in (400, 350):
             loop.call_soon_threadsafe(started.set)
             assert release.wait(2)
         return {"memory.complete": 1, "memory.total.uss_mb": reading}
@@ -60,11 +60,19 @@ async def test_public_memory_readings_record_only_observed_phases_and_fresh_peak
         size = None
         assert (await service.memory())["gauges"]["memory.complete"] == 0
         assert "memory.total.uss_mb" not in (await service.snapshot())["gauges"]
+        # A read crossing a History boundary still belongs to the Recording.
+        size = 350
+        started.clear()
+        release.clear()
+        pending = asyncio.create_task(service.memory())
+        await started.wait()
+        await service._write_window("interval")  # noqa: SLF001 - advance the boundary.
+        release.set()
+        await pending
         summary = (await service.stop_recording())["summary"]
-        assert summary["gauges_max"]["memory.total.uss_mb"] == 300
+        assert summary["gauges_max"]["memory.total.uss_mb"] == 350
         assert "memory.idle.uss_mb" not in summary["gauges_max"]
         assert summary["counters"]["memory.incomplete"] == 1
-        await service._write_window("interval")  # noqa: SLF001 - advance the boundary.
         queued, size = 0, 125
         await service.memory()
     finally:

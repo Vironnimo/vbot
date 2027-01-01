@@ -150,11 +150,10 @@ class _Sink:
         self.drop()
 
     def memory(self, values: dict[str, float], phase: str | None, started: float) -> None:
-        """Publish the entire sample on one side of a window or Recording boundary."""
+        """A read can span a History boundary while wholly inside a Recording."""
         with self.lock:
-            if started < self.window_started:
-                return
-            accepted = self.metrics.replace_sample(values, phase)
+            in_window = started >= self.window_started
+            accepted = not in_window or self.metrics.replace_sample(values, phase)
             recording = self.recording
             if recording is not None and started < recording.started_perf:
                 recording = None
@@ -167,7 +166,7 @@ class _Sink:
                 if not values["memory.complete"]:
                     counters.append("memory.incomplete")
                 for counter in counters:
-                    if not self.metrics.add(counter, 1):
+                    if in_window and not self.metrics.add(counter, 1):
                         accepted = False
                     elif recording is not None:
                         recording.count(counter, 1, None, now, category="memory", args=None)
