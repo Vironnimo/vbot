@@ -102,6 +102,7 @@ Session preferences and message search:
 | `Incomplete performance history` and affected UTC days | A failed read must not imply that no measurements exist. |
 | `performance report` help and output, and `Start with report` in diagnostics.md | Without a ranking an Agent reads single windows and misses what costs the most over a day. Values carry units and the earlier mean, because totals differ with the measured time. |
 | `Unusually slow Model requests` with its phases, and the phase names of each row | A slow answer has several possible causes. The phases separate vBot's own preparation and retries from the time the Provider took, which an Agent otherwise attributes to vBot. |
+| `the Provider reports ... for the whole answer, ... of it generating` | Without it, a long wait for the first output looks like a queue at the Provider, although the Model was often already producing hidden Reasoning or Tool arguments. The figures cover the whole answer, so they can exceed the wait. |
 | `no vBot code seen` in a stall row | The busy thread ran library code or was idle again when sampled. An Agent must not take the place for missing output. |
 | `Omit to compare with the equally long period before.` and the refusal naming the stored builds | The caller cannot know which builds have measurements. |
 | `No saved diagnoses. The server saves one when ...` and the unknown-id refusal with the newest ids | An empty list must not read as switched-off, and the ids correct the call at once. |
