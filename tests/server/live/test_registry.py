@@ -1041,8 +1041,25 @@ async def test_hands_runs_finishing_during_the_call_to_it_with_their_outcome(
     assert not live.rpc.calls
     assert not call.notices
     # An independently bridged earlier Run cannot replace the final answer.
-    finish_run(live.bus, "r1", settled=False, terminal_sequence=8)
-    finish_run(live.bus, "late-intermediate", terminal_sequence=4)
+    timing = {"work_started_at": STARTED_AT.isoformat(), "work_span_id": "span_current"}
+    finish_run(live.bus, "r1", settled=False, terminal_sequence=8, timing=timing)
+    finish_run(live.bus, "late-intermediate", terminal_sequence=4, settled=False, timing=timing)
+    # Only the matching idle report releases the answer, even if a clock
+    # correction gave the previous span the same start.
+    for span_id in ("span_previous", "span_current"):
+        live.bus.publish(
+            "session_activity_changed",
+            {
+                "agent_id": "joel",
+                "project_id": "vbot",
+                "session_id": "s1",
+                "state": "idle",
+                "finished_work": {"started_at": STARTED_AT.isoformat(), "work_span_id": span_id},
+            },
+        )
+        if span_id == "span_previous":
+            await drain()
+            assert not live.rpc.calls
     finish_run(live.bus, "r2", event_type="run_failed", project_id=None, settled=False)
     finish_run(live.bus, "r3", event_type="run_interrupted", settled=False)
     await settle(lambda: len(call.notices) == 3)

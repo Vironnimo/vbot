@@ -78,6 +78,7 @@
     // waiting (Session activity), else null; its latest Run's footer counts
     // from there.
     sessionWorkStartedAt = null,
+    sessionWorkSpanId = null,
     onNavigateToSubAgent = () => {},
     forkSource = null,
     onNavigateToParentSession = () => {},
@@ -139,7 +140,7 @@
   );
   const spanLookup = createRunSpanLookup();
   const runSpanFor = $derived(
-    spanLookup(sourceTimelineItems, sessionWorkStartedAt),
+    spanLookup(sourceTimelineItems, sessionWorkStartedAt, sessionWorkSpanId),
   );
 
   let nowMs = $state(Date.now());

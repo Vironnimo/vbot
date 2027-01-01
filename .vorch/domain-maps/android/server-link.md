@@ -22,7 +22,7 @@ Stopping background access with the notification's Stop action disables it. A pr
 
 ## Notifications
 
-`transport/NoticeFeed` tracks replay and Session activity in memory. With work span information, hold a reply until the Session is idle. A later cancellation supersedes that reply even when the operator's stop is itself silent (`sessions/runs.md`). Check terminal ordering so a late stop cannot erase a newer reply.
+`transport/NoticeFeed` tracks replay and Session activity in memory. Match replies to idle by `work_span_id`, using the span start only for servers without ids. A later cancellation supersedes that reply even when the operator's stop is itself silent (`sessions/runs.md`). Check terminal ordering so a late stop cannot erase a newer reply.
 
 `LinkService` and `Alerts` share `NotificationActions` for the active server selection. Switching servers invalidates pending Stop actions and Session destinations. Each Session address (Agent including Project, Session id) reuses one opaque Android notification tag and action until opened. Beyond 64 destinations withdraw the least recently updated alert with its destination.
 

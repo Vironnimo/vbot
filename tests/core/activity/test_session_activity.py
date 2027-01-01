@@ -51,10 +51,11 @@ class _Clock:
     """Wall clock, monotonic time and the settle sleep, all under the test's control."""
 
     seconds: float = 0.0
+    wall_offset: float = 0.0
     sleepers: list[asyncio.Future[None]] = field(default_factory=list)
 
     def now(self) -> datetime:
-        return START + timedelta(seconds=self.seconds)
+        return START + timedelta(seconds=self.seconds + self.wall_offset)
 
     def monotonic(self) -> float:
         return self.seconds
@@ -277,13 +278,17 @@ async def test_a_session_waits_for_its_commands_and_results_and_ends_one_span(
     world: _World,
 ) -> None:
     run = await world.start(PARENT)
-    assert world.activity.state(PARENT) == SessionActivityState("working", START)
+    span_id = world.activity.state(PARENT).work_span_id
+    assert span_id
+    assert world.activity.state(PARENT) == SessionActivityState(
+        "working", START, work_span_id=span_id
+    )
     world.commands.set("cmd", PARENT, 1)
     world.clock.seconds = 30
     await world.finish(run)
 
     # The command will wake the Session: waiting, in the same span.
-    waiting = SessionActivityState("waiting", START, WaitingFor(commands=1))
+    waiting = SessionActivityState("waiting", START, WaitingFor(commands=1), work_span_id=span_id)
     assert world.activity.state(PARENT) == waiting
     assert world.activity.snapshot() == [(PARENT, waiting)]
     assert await world.activity.pending_wakes(PARENT) == WaitingFor(commands=1)
@@ -309,7 +314,10 @@ async def test_a_session_waits_for_its_commands_and_results_and_ends_one_span(
     assert world.states(PARENT) == ["working", "waiting", "waiting", "idle"]
     # The span ends when the Session became idle, not when that was confirmed.
     assert world.changes[-1][2] == FinishedWork(
-        started_at=START, finished_at=START + timedelta(seconds=45), duration_ms=45_000
+        started_at=START,
+        finished_at=START + timedelta(seconds=45),
+        duration_ms=45_000,
+        work_span_id=span_id,
     )
     assert all(work is None for _address, _state, work in world.changes[:-1])
 
@@ -330,8 +338,9 @@ async def test_a_run_that_finishes_before_the_first_recompute_still_records_its_
     await run.wait()
     events = [event async for event in run.subscribe()]
     assert events[-1].payload["timing"]["work_started_at"] == format_canonical_timestamp(START)
+    span_id = events[-1].payload["timing"]["work_span_id"]
     assert world.activity.state(PARENT) == SessionActivityState(
-        "working", START, contributes_to_agent_activity=contributes
+        "working", START, contributes_to_agent_activity=contributes, work_span_id=span_id
     )
     await _turns()
 
@@ -347,7 +356,10 @@ async def test_a_run_that_finishes_before_the_first_recompute_still_records_its_
 
     assert world.states(PARENT) == ["working", "idle"]
     assert world.changes[-1][2] == FinishedWork(
-        started_at=START, finished_at=START + timedelta(seconds=3.4), duration_ms=3400
+        started_at=START,
+        finished_at=START + timedelta(seconds=3.4),
+        duration_ms=3400,
+        work_span_id=span_id,
     )
 
 
@@ -359,6 +371,7 @@ async def test_a_run_inside_the_settle_period_continues_the_span(
         world.subagents.link(CHILD, PARENT, "user")
         await world.start(CHILD)
     first = await world.start(PARENT)
+    span_id = world.activity.state(PARENT).work_span_id
     world.clock.seconds = 10
     await world.finish(first)
     # Idle, but not yet confirmed: nothing is published.
@@ -385,7 +398,7 @@ async def test_a_run_inside_the_settle_period_continues_the_span(
     release.set()
     await world.clock.settle()
     assert world.activity.state(PARENT) == SessionActivityState(
-        "working", START, contributes_to_agent_activity=False
+        "working", START, contributes_to_agent_activity=False, work_span_id=span_id
     )
     assert all(work is None for address, _state, work in world.changes if address == PARENT)
     world.clock.seconds = 20
@@ -393,11 +406,22 @@ async def test_a_run_inside_the_settle_period_continues_the_span(
     await world.clock.settle()
 
     assert world.states(PARENT) == ["working", "working", "idle"]
-    assert world.changes[-1][2] == FinishedWork(START, START + timedelta(seconds=20), 20_000)
+    assert world.changes[-1][2] == FinishedWork(
+        START, START + timedelta(seconds=20), 20_000, span_id
+    )
     # Both Runs record the span they belong to with their terminal timing.
     assert [_work_started_at(run) for run in (first, second)] == [
         format_canonical_timestamp(START)
     ] * 2
+    assert {run.events[-1].payload["timing"]["work_span_id"] for run in (first, second)} == {
+        span_id
+    }
+    # A new span after idle remains distinct even if the clock repeats the start.
+    world.clock.wall_offset = -world.clock.seconds
+    third = await world.start(PARENT)
+    await world.finish(third)
+    assert _work_started_at(third) == _work_started_at(first)
+    assert third.events[-1].payload["timing"]["work_span_id"] != span_id
 
 
 def _work_started_at(run: Run) -> object:
@@ -422,7 +446,11 @@ async def test_a_reused_address_starts_a_fresh_span_and_follows_its_new_parent(
     second = await world.start(CHILD, generation_id=expected_generation, publish=not immediate)
     if immediate:
         await world.finish(second)
-    assert world.activity.state(CHILD) == SessionActivityState("working", new_start)
+    span_id = world.activity.state(CHILD).work_span_id
+    assert span_id != first.events[-1].payload["timing"]["work_span_id"]
+    assert world.activity.state(CHILD) == SessionActivityState(
+        "working", new_start, work_span_id=span_id
+    )
     assert world.activity.state(DIRECT).waiting_for == WaitingFor(subagents=1)
     assert world.states(CHILD) == ["working", "working"]
     await world.clock.settle()
@@ -437,6 +465,7 @@ async def test_queued_input_contributes_until_it_leaves_the_queue(
     world: _World, removal: str
 ) -> None:
     run = await world.start(PARENT, contributes=False)
+    span_id = world.activity.state(PARENT).work_span_id
 
     async def execute(_run: Run) -> None:
         raise AssertionError("The queued input must leave the Queue before starting")
@@ -469,7 +498,7 @@ async def test_queued_input_contributes_until_it_leaves_the_queue(
         item.future.cancel()
     await _turns()
     assert world.activity.state(PARENT) == SessionActivityState(
-        "working", START, contributes_to_agent_activity=False
+        "working", START, contributes_to_agent_activity=False, work_span_id=span_id
     )
 
 
@@ -545,6 +574,7 @@ async def test_a_waiting_subagent_moves_with_its_active_children(world: _World) 
     world.subagents.link(GRANDCHILD, CHILD, "parent")
     work = await world.start(GRANDCHILD)
     assert world.activity.state(PARENT).waiting_for == WaitingFor(subagents=1)
+    span_id = world.activity.state(CHILD).work_span_id
 
     world.clock.seconds = 120
     world.subagents.move(CHILD, moved)
@@ -552,7 +582,7 @@ async def test_a_waiting_subagent_moves_with_its_active_children(world: _World) 
     await world.clock.settle()
     assert world.activity.state(CHILD) == IDLE
     assert world.activity.state(moved) == SessionActivityState(
-        "waiting", START, WaitingFor(subagents=1)
+        "waiting", START, WaitingFor(subagents=1), work_span_id=span_id
     )
     assert all(finished is None for _, _, finished in world.changes)
     assert world.states(PARENT) == ["waiting"]
@@ -570,6 +600,7 @@ async def test_a_waiting_subagent_moves_with_its_active_children(world: _World) 
 async def test_move_during_idle_confirmation_preserves_the_original_finish(world: _World) -> None:
     moved = SessionAddress(None, "new-owner", CHILD.session_id)
     run = await world.start(CHILD)
+    span_id = world.activity.state(CHILD).work_span_id
     world.clock.seconds = 10
     await world.finish(run)
     world.clock.seconds = 11
@@ -577,7 +608,7 @@ async def test_move_during_idle_confirmation_preserves_the_original_finish(world
     await _turns()
     await world.clock.settle()
     assert [(address, work) for address, _, work in world.changes if work] == [
-        (moved, FinishedWork(START, START + timedelta(seconds=10), 10_000))
+        (moved, FinishedWork(START, START + timedelta(seconds=10), 10_000, span_id))
     ]
 
 
@@ -611,6 +642,7 @@ async def test_slow_child_discovery_does_not_end_the_parents_span(
     world: _World, monkeypatch: pytest.MonkeyPatch, redirect_grandchild: bool
 ) -> None:
     parent_run = await world.start(PARENT)
+    span_id = world.activity.state(PARENT).work_span_id
     world.subagents.link(CHILD, PARENT, "parent")
     if redirect_grandchild:
         world.subagents.link(GRANDCHILD, CHILD, "parent")
@@ -630,7 +662,7 @@ async def test_slow_child_discovery_does_not_end_the_parents_span(
     await world.finish(parent_run)
     await world.clock.settle()
     assert world.activity.state(PARENT) == SessionActivityState(
-        "waiting", START, WaitingFor(subagents=1)
+        "waiting", START, WaitingFor(subagents=1), work_span_id=span_id
     )
 
     if redirect_grandchild:

@@ -24,10 +24,10 @@ The Run manager applies the producer's Agent activity policy. Sessions persists 
 ## Interfaces
 
 - `state(address)` reads the last published `SessionActivityState` (default `IDLE`). `snapshot()` returns all published non-idle Sessions. Both are safe from any thread.
-- `work_started_at` gives the current span start in UTC (`None` while idle). `waiting_for` counts Sub-Agents, commands and results, all zero outside `waiting`. `contributes_to_agent_activity` is false only while `working` with every active and queued Run excluded. A waiting Session always counts.
+- `work_span_id` identifies a span across Runs and Session moves. `work_started_at` gives its UTC start. Both are `None` while idle. Clock corrections can repeat a start across an idle boundary. `waiting_for` counts Sub-Agents, commands and results, all zero outside `waiting`. `contributes_to_agent_activity` is false only while `working` with every active and queued Run excluded. A waiting Session always counts.
 - `await pending_wakes(address)` returns current `WaitingFor` counts independent of the Session's own Run and display settling. It includes unpublished descendant work and answers still owed to the Parent. An unavailable read raises. Session Goals (see GLOSSARY) and Chat's plan follow-up use this query before continuing (`automation/goals.md`, `core/chat/_plan_followup.py`).
-- `add_changed_callback` returns an unsubscribe function. Each published change calls `callback(address, state, finished)` on the Event Loop. Only confirmed completion supplies `FinishedWork` with `started_at`, `finished_at` and `duration_ms`. Callback failures, including synchronous cancellation, are logged and isolated from other callbacks and Parent updates.
-- `ChatRunManager.bind_work_span` supplies the manager with a reader for the current span start (including during idle confirmation) or `None`. Each finishing Run records the known start as `timing.work_started_at` (`runs/lifecycle.md` -> Terminal payloads).
+- `add_changed_callback` returns an unsubscribe function. Each published change calls `callback(address, state, finished)` on the Event Loop. Only confirmed completion supplies `FinishedWork` with `work_span_id`, `started_at`, `finished_at` and `duration_ms`. Callback failures, including synchronous cancellation, are logged and isolated from other callbacks and Parent updates.
+- `ChatRunManager.bind_work_span` supplies the manager with a reader for the current span start and id (including during idle confirmation) or `None`. Each finishing Run records both in `timing` (`runs/lifecycle.md` -> Terminal payloads).
 - The server owns event ordering after Run terminal events, the hello snapshot and list projections (`server/events-and-reconnect.md` -> Session activity).
 
 ## Conventions
@@ -39,7 +39,7 @@ The Run manager applies the producer's Agent activity policy. Sessions persists 
 
 ## Constraints & Gotchas
 
-- Spans are process-local. A restart begins with an empty activity projection. A Run keeps its recorded span start, but recovered input and continuations count through fresh activity. Accessors replace live state from the new hello.
+- Spans are process-local. A restart begins with an empty activity projection. A Run keeps its recorded span id and start, but recovered input and continuations count through fresh activity. Accessors replace live state from the new hello.
 - Runtime builds Session activity in the synchronous stretch of bootstrap after scheduling Cron, Channels and command recovery and before their tasks can run. Subscribe before accepted inputs are restored and before yielding to producers (`runtime/lifecycle-steps.md`).
 - Runtime calls `SessionActivity.aclose()` before cancelling Runs or withdrawing readiness. This unsubscribes sources, unbinds the reader and cancels recomputes and settle periods. Shutdown publishes no completion. Synchronous `stop()` skips async cleanup. Marks outside a running Event Loop schedule no recompute.
 - `activity_status` is the background job list. `session.activity_list` lists completed Sessions. `has_active_run` on a list row stays a pure active-Run flag for Live voice. A Run event's attention flag covers that Run alone.

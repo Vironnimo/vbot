@@ -48,13 +48,14 @@ class NoticeFeedTest {
             .put("finished_work", JSONObject().put("started_at", "1"))
         assertEquals(listOf(Notice("reply", "amy@p", "s")), event(3, "session_activity_changed", idle))
         assertTrue(event(4, "run_failed", row.put("run_id", "three").put("notification_allowed", false)).isEmpty())
-        work.put("work_started_at", "2")
+        // A new span can reuse the exact same wall-clock start after a correction.
+        work.put("work_span_id", "span_b")
         assertTrue(event(5, "run_completed", row.put("run_id", "four").put("notification_allowed", true)).isEmpty())
         event(6, "resource_changed", JSONObject("""{"kind":"sessions","scope":{"read_run_id":"four"}}"""))
-        idle.getJSONObject("finished_work").put("started_at", "2")
+        idle.getJSONObject("finished_work").put("work_span_id", "span_b")
         assertTrue(event(7, "session_activity_changed", idle).isEmpty())
 
-        work.put("work_started_at", "3")
+        work.put("work_span_id", "span_c")
         row.put("terminal_sequence", 10)
         assertTrue(event(8, "run_completed", row.put("run_id", "five")).isEmpty())
         val stop = row.put("run_id", "six").put("terminal_sequence", 20)

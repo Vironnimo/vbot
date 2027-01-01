@@ -943,6 +943,7 @@
             commandStatuses={activity.commandStatuses}
             sessionWaiting={displayedActivity?.state === SESSION_WAITING}
             sessionWorkStartedAt={displayedActivity?.workStartedAt ?? null}
+            sessionWorkSpanId={displayedActivity?.workSpanId ?? null}
             onLoadOlder={actions.loadOlderHistory}
             onLoadRunHistory={(gap) =>
               chatController.loadRunHistory(session, gap)}

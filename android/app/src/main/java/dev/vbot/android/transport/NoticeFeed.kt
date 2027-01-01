@@ -7,10 +7,13 @@ import java.util.UUID
 /** An alert carries just a destination. Run text and approval details stay inside the UI. */
 data class Notice(val kind: String, val agent: String, val session: String)
 
-private data class Work(val agent: String, val session: String, val start: String)
+private data class Work(val agent: String, val session: String, val span: String)
 private data class Reply(val run: String, val notice: Notice)
 
 private fun JSONObject.text(key: String) = (opt(key) as? String).orEmpty().trim()
+
+private fun JSONObject.span(start: String = "work_started_at") =
+    text("work_span_id").ifEmpty { text(start) }
 
 private fun JSONObject.notice(kind: String): Notice? {
     val agent = text("agent_id")
@@ -68,8 +71,8 @@ internal class NoticeFeed {
             "session_activity_changed" -> {
                 if (row.opt("state") == "idle") {
                     val route = row.notice("reply") ?: return emptyList()
-                    val start = row.optJSONObject("finished_work")?.text("started_at").orEmpty()
-                    val work = Work(route.agent, route.session, start)
+                    val span = row.optJSONObject("finished_work")?.span("started_at").orEmpty()
+                    val work = Work(route.agent, route.session, span)
                     finished.remember(work, Unit)
                     return listOfNotNull(waiting.remove(work)?.notice)
                 }
@@ -105,7 +108,7 @@ internal class NoticeFeed {
             if (rows != null) for (i in 0 until rows.length()) {
                 val row = rows.optJSONObject(i) ?: continue
                 val route = row.notice("reply") ?: continue
-                busy.add(Work(route.agent, route.session, row.text("work_started_at")))
+                busy.add(Work(route.agent, route.session, row.span()))
             }
             for (work in waiting.keys - busy) waiting.remove(work)?.let { alerts.add(it.notice) }
         }
@@ -148,9 +151,9 @@ internal class NoticeFeed {
             else -> "reply"
         }) ?: return null
         runs.remember(id, Unit)
-        val start = row.optJSONObject("timing")?.text("work_started_at").orEmpty()
-        if (reportsActivity && start.isNotEmpty()) {
-            val work = Work(target.agent, target.session, start)
+        val span = row.optJSONObject("timing")?.span().orEmpty()
+        if (reportsActivity && span.isNotEmpty()) {
+            val work = Work(target.agent, target.session, span)
             // The server bridges Runs independently. A late stop must not erase a newer reply.
             val terminal = row.optLong("terminal_sequence", -1)
             if (terminal >= 0) {

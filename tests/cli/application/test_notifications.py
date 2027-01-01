@@ -486,6 +486,37 @@ def test_run_toast_respects_its_setting_and_the_read_acknowledgement(
         ),
         pytest.param(
             [
+                _hello(_activity_row(work_span_id="span_z")),
+                _run_event(timing={"work_started_at": _SPAN, "work_span_id": "span_z"}),
+                _run_event(
+                    run_id="run_2", timing={"work_started_at": _SPAN, "work_span_id": "span_a"}
+                ),
+                _activity(
+                    "idle",
+                    finished_work={
+                        "started_at": _SPAN,
+                        "work_span_id": "span_z",
+                        "duration_ms": 10000,
+                    },
+                ),
+                _activity("working", work_span_id="span_a"),
+                _activity(
+                    "idle",
+                    finished_work={
+                        "started_at": _SPAN,
+                        "work_span_id": "span_a",
+                        "duration_ms": 3000,
+                    },
+                ),
+            ],
+            [
+                ("run:run_1", "Fix login\nFinished after 10s"),
+                ("run:run_2", "Fix login\nFinished after 3.0s"),
+            ],
+            id="separate-spans-with-identical-starts",
+        ),
+        pytest.param(
+            [
                 _WORKING,
                 _run_event(run_id="run_2", terminal_sequence=8),
                 _IDLE,

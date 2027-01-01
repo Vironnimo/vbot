@@ -8,6 +8,7 @@ import {
   backgroundTaskTimeLabel,
   changeStatsLabel,
   changeStatsParts,
+  createRunSpanLookup,
   changedFilesCard,
   formatTime,
   isReflectionRunKind,
@@ -171,6 +172,22 @@ describe('runFooterParts', () => {
     expect(runSpanGroups([rolledBack, first]).get('first').footerRuns).toEqual([
       rolledBack,
       first,
+    ]);
+
+    // An exact clock rollback repeats the wall time, even across an idle
+    // boundary. Live and persisted ids distinguish those spans.
+    const stored = [rolledBack, first, second].map((item, index) => ({
+      ...item,
+      timing: { ...item.timing, work_span_id: index ? 'new' : 'old' },
+    }));
+    const recorded = runSpanGroups(stored);
+    expect(recorded.get('before').footerRuns).toEqual([stored[0]]);
+    expect(recorded.get('second').footerRuns).toEqual(stored.slice(1));
+    const lookup = createRunSpanLookup();
+    const live = [stored[0], latest];
+    expect(lookup(live, spanStart, 'old')('latest').footerRuns).toEqual(live);
+    expect(lookup(live, spanStart, 'new')('latest').footerRuns).toEqual([
+      latest,
     ]);
 
     const options = {

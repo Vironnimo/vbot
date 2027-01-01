@@ -186,7 +186,7 @@ class Notifier:
         self._extension_latest: OrderedDict[str, object] = OrderedDict()
         self._extension_sequence = 0
         # Session activity, touched only on the monitor's thread: the Sessions the
-        # server reports as not idle (with their span start) and the held toasts.
+        # server reports as not idle (with their span identity) and the held toasts.
         self._busy: dict[SessionKey, str] = {}
         self._reports_activity = False
         self._span_notices: OrderedDict[tuple[SessionKey, str], _SpanNotices] = OrderedDict()
@@ -316,7 +316,7 @@ class Notifier:
                 return
         session = _session_key(payload)
         timing = payload.get("timing")
-        recorded = _text(timing.get("work_started_at")) if isinstance(timing, dict) else ""
+        recorded = _span_key(timing)
         busy = self._busy.get(session)
         span = recorded if self._reports_activity and recorded else busy
         notices = self._notices_for(session, span) if span else None
@@ -331,12 +331,12 @@ class Notifier:
                 if notices is not None and notices.finished:
                     self._deliver(run_id, kind, event_type, payload, notices.duration_ms)
                     return
-                if busy is None or not span or busy <= span:
-                    # A fast Run can finish before its working event arrives.
-                    self._held.setdefault(session, {})[span] = _HeldRun(
-                        run_id, kind, event_type, payload
-                    )
-                    return
+                # A fast Run can finish even before the previous idle event.
+                # Neither wall time nor opaque ids can order these spans.
+                self._held.setdefault(session, {})[span] = _HeldRun(
+                    run_id, kind, event_type, payload
+                )
+                return
             else:
                 # Cancellation supersedes an earlier success even though it has no toast.
                 self._pop_held(session, span)
@@ -460,7 +460,7 @@ class Notifier:
         self._busy = {}
         for row in rows if isinstance(rows, list) else []:
             if isinstance(row, dict) and row.get("state") in _BUSY_STATES:
-                self._busy[_session_key(row)] = _text(row.get("work_started_at"))
+                self._busy[_session_key(row)] = _span_key(row)
         for key, span in previous.items():
             if span and self._busy.get(key) != span:
                 self._notices_for(key, span).finished = True
@@ -570,21 +570,22 @@ class Notifier:
             duration = (
                 _milliseconds(finished.get("duration_ms")) if isinstance(finished, dict) else None
             )
-            span = _text(finished.get("started_at")) if isinstance(finished, dict) else ""
+            span = _span_key(finished, start="started_at")
             if span:
                 notices = self._notices_for(session, span)
                 notices.finished = True
                 notices.duration_ms = duration
             for held_span in list(self._held.get(session, {})):
-                if not span or held_span <= span:
-                    self._release(
-                        session, held_span, duration if not span or held_span == span else None
-                    )
+                if not span or held_span == span:
+                    self._release(session, held_span, duration)
             return
-        self._busy[session] = _text(payload.get("work_started_at"))
-        for held_span in list(self._held.get(session, {})):
-            if held_span < self._busy[session]:
-                self._release(session, held_span, None)
+        # Activity changes for a Session are ordered. A new span supersedes
+        # the previous busy one even if its idle report was lost.
+        previous = self._busy.get(session)
+        self._busy[session] = _span_key(payload)
+        if previous is not None and previous != self._busy[session]:
+            self._notices_for(session, previous).finished = True
+            self._release(session, previous, None)
 
     def _notices_for(self, session: SessionKey, span: str) -> _SpanNotices:
         key = (session, span)
@@ -792,6 +793,12 @@ def _session_key(payload: dict[str, Any]) -> SessionKey:
         _text(payload.get("agent_id")),
         _text(payload.get("session_id")),
     )
+
+
+def _span_key(row: object, *, start: str = "work_started_at") -> str:
+    if not isinstance(row, dict):
+        return ""
+    return _text(row.get("work_span_id")) or _text(row.get(start))
 
 
 def _text(value: object) -> str:

@@ -12,7 +12,7 @@ import { asOptionalText, isPlainObject } from './values.js';
 // Session state (`<agent address>::<session id>`), so `activity[sessionKey]`
 // finds a held Session's entry. `connection_ready.session_activity` replaces
 // it, each `session_activity_changed` updates one entry, and `idle` removes
-// it. An entry is `{ agentAddress, sessionId, state, workStartedAt,
+// it. An entry is `{ agentAddress, sessionId, state, workSpanId, workStartedAt,
 // waitingFor: { subagents, commands, results }, contributesToAgentActivity }`.
 
 export const SESSION_WORKING = 'working';
@@ -60,6 +60,8 @@ function parseActivityRow(row) {
       agentAddress,
       sessionId,
       state,
+      workSpanId:
+        state === SESSION_IDLE ? null : asOptionalText(row.work_span_id),
       workStartedAt:
         state === SESSION_IDLE ? null : asOptionalText(row.work_started_at),
       waitingFor: normalizeWaitingFor(

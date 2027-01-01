@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Final, Literal, Protocol
 from core.database import DatabaseUnavailableError
 from core.sessions import SessionAddress
 from core.tools.command_manager import CommandNotFoundError
+from core.utils.ids import new_id
 from core.utils.log_conditions import LoggedConditions
 from core.utils.logging import get_logger
 from core.utils.retry import sleep_for_retry
@@ -86,6 +87,7 @@ class SessionActivityState:
     # False only while working when every active and queued Run is excluded
     # from Agent activity; waiting always counts.
     contributes_to_agent_activity: bool = True
+    work_span_id: str | None = None
 
 
 IDLE: Final = SessionActivityState("idle")
@@ -98,6 +100,7 @@ class FinishedWork:
     started_at: datetime
     finished_at: datetime
     duration_ms: int
+    work_span_id: str | None = None
 
 
 SessionActivityCallback = Callable[
@@ -118,7 +121,7 @@ class RunSource(Protocol):
     def add_run_finished_callback(self, callback: Callable[[Run], None]) -> Callable[[], None]: ...
 
     def bind_work_span(
-        self, reader: Callable[[SessionAddress], datetime | None] | None
+        self, reader: Callable[[SessionAddress], tuple[datetime, str] | None] | None
     ) -> None: ...
 
     def add_queue_changed_callback(
@@ -204,6 +207,14 @@ class _Computed:
     contributes: bool = True
 
 
+@dataclass(frozen=True, slots=True)
+class _WorkSpan:
+    started_at: datetime
+    monotonic_start: float
+    # Two spans can have the same wall time after a clock correction.
+    id: str = field(default_factory=lambda: new_id("span"))
+
+
 @dataclass(slots=True)
 class _Entry:
     """What this process follows of one Session while it is not settled idle."""
@@ -217,7 +228,7 @@ class _Entry:
     read_retry: asyncio.Task[None] | None = None
     retry_attempt: int = 0
     # Start of the current span: wall clock and monotonic; None while idle.
-    span: tuple[datetime, float] | None = None
+    span: _WorkSpan | None = None
     # A Run can finish before the first asynchronous recompute sees it.
     unpublished_run_contributes: bool | None = None
     # When the Session became idle, while that is not yet confirmed.
@@ -277,7 +288,7 @@ class SessionActivity:
         ]
         # Each finishing Run records the span it belongs to, so Accessors can
         # show the Runs of one span as one piece of work, also after a reload.
-        runs.bind_work_span(self._work_started_at)
+        runs.bind_work_span(self._work_span)
         self._unsubscribers.append(lambda: runs.bind_work_span(None))
 
     def state(self, address: SessionAddress) -> SessionActivityState:
@@ -367,11 +378,13 @@ class SessionActivity:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._entries.clear()
 
-    def _work_started_at(self, address: SessionAddress) -> datetime | None:
+    def _work_span(self, address: SessionAddress) -> tuple[datetime, str] | None:
         # Read by the Run manager on the Event Loop as a Run finishes; a span
         # in its settle period still counts, since leaving idle continues it.
         entry = self._entries.get(address)
-        return None if entry is None or entry.span is None else entry.span[0]
+        if entry is None or entry.span is None:
+            return None
+        return entry.span.started_at, entry.span.id
 
     # Events
 
@@ -401,7 +414,7 @@ class SessionActivity:
         # Its end must start a fresh idle confirmation for this span.
         self._end_settle(entry)
         if entry.span is None:
-            entry.span = (self._clock(), self._monotonic())
+            entry.span = _WorkSpan(self._clock(), self._monotonic())
             entry.unpublished_run_contributes = run.contributes_to_agent_activity
         elif entry.unpublished_run_contributes is not None:
             entry.unpublished_run_contributes |= run.contributes_to_agent_activity
@@ -741,7 +754,10 @@ class SessionActivity:
                 self._publish(
                     address,
                     SessionActivityState(
-                        "working", entry.span[0], contributes_to_agent_activity=observed_run
+                        "working",
+                        entry.span.started_at,
+                        contributes_to_agent_activity=observed_run,
+                        work_span_id=entry.span.id,
                     ),
                     None,
                 )
@@ -752,12 +768,12 @@ class SessionActivity:
                 return observed_run is not None
             if not entry.settled or entry.span is None:
                 return False
-            started_at, started = entry.span
             finished_at, finished = entry.idle_since
             work = FinishedWork(
-                started_at=started_at,
+                work_span_id=entry.span.id,
+                started_at=entry.span.started_at,
                 finished_at=finished_at,
-                duration_ms=max(0, round((finished - started) * 1000)),
+                duration_ms=max(0, round((finished - entry.span.monotonic_start) * 1000)),
             )
             entry.span = None
             self._end_settle(entry)
@@ -766,10 +782,11 @@ class SessionActivity:
         self._end_settle(entry)
         entry.unpublished_run_contributes = None
         if entry.span is None:
-            entry.span = (self._clock(), self._monotonic())
+            entry.span = _WorkSpan(self._clock(), self._monotonic())
         state = SessionActivityState(
             computed.state,
-            work_started_at=entry.span[0],
+            work_started_at=entry.span.started_at,
+            work_span_id=entry.span.id,
             waiting_for=computed.waiting_for,
             contributes_to_agent_activity=computed.contributes,
         )
