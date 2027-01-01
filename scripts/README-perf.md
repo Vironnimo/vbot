@@ -30,6 +30,9 @@ What is measured:
 - **Process:** `process.cpu_percent`, `process.rss_mb`, `process.python_threads`, `asyncio.tasks`, `runs.active`, `runs.queued`.
 
 ```bash
+vbot performance report                      # what stands out in the last 24 hours, compared with the day before
+vbot performance report --compare 0.4.66     # compared with every stored window of that version
+vbot performance evidence                    # diagnoses saved on RAM jumps and long stalls
 vbot performance status                      # slowest operations since start, gauges, recent stalls
 vbot performance memory                      # fresh private RAM by group and process counts
 vbot performance allocations start --max-seconds 60

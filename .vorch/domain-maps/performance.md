@@ -8,7 +8,7 @@ For manual measurements outside the server, test suites and CI, read `scripts/RE
 
 `core/performance/` owns process-wide duration histograms, gauges and counters. Each domain chooses its own measurement points. Instrumentation must never decide behavior. The process-wide sink is the exception to constructor injection documented in `.vorch/PROJECT.md` -> Conventions.
 
-The Runtime's `PerformanceService` owns the Event Loop monitor, stall watchdog, History Windows, Recordings, their files and retention, process-tree RAM samples, bounded allocation captures and Heap Censuses. Inspect them through `performance.*` RPCs (`server/rpc/performance_methods.py`) and `vbot performance` (alias `perf`, `cli/performance_management.py`). The WebUI reports its own `webui.*` measurements to the same sink via `performance.client_report` (`webui/src/lib/clientMetrics.js`). It has no performance view.
+The Runtime's `PerformanceService` owns the Event Loop monitor, stall watchdog, History Windows, Recordings, their files and retention, process-tree RAM samples, bounded allocation captures, Heap Censuses, saved Diagnoses and the report that ranks findings over stored windows. Inspect them through `performance.*` RPCs (`server/rpc/performance_methods.py`) and `vbot performance` (alias `perf`, `cli/performance_management.py`, `performance_report.py`). The WebUI reports its own `webui.*` measurements to the same sink via `performance.client_report` (`webui/src/lib/clientMetrics.js`). It has no performance view.
 
 ## Terms
 
@@ -27,6 +27,12 @@ A fixed interval of server measurements retained automatically across restarts (
 ### Heap Census
 An on-demand count of objects tracked by the cyclic garbage collector, grouped by generation, type and module (`performance/diagnosis.md` -> Heap Census cost). It measures object counts, not bytes.
 
+### Source
+The code-defined or configured name behind part of a metric's time, such as the function that read a database or the Model that answered (`performance/metric-catalog.md` -> Sources). Not a metric of its own: it has count, sum and maximum, but no percentiles.
+
+### Diagnosis
+What the server saves by itself when its RAM jumps or the Event Loop stalls for long (`performance/diagnosis.md` -> Saved Diagnoses). Files, RPC and code call it `evidence`.
+
 ### Stall
 An Event Loop tick overdue by more than the stall threshold, captured with stack samples and timing context (`performance/diagnosis.md` -> Stall capture). Event Loop lag measures the delay of every tick.
 
@@ -37,6 +43,7 @@ Use the module-level functions in `core.performance` from any thread. Measure at
 - `measure` times a block across awaits, including failures. It records a histogram observation and, with a Track during a Recording, a span named after the metric unless overridden. Use `annotate` to add span arguments and `discard` to drop both the observation and the span.
 - `record_span` takes `time.perf_counter()` timestamps. Use `min_span_ms` to leave frequent short waits in the histogram only. A span needs a Track and must start and be reported within one Recording. The process histogram still includes durations spanning Recordings.
 - `record_duration` accepts milliseconds. `merge_histogram` incorporates external bucketed measurements without spans. `set_gauge` records a latest value. Use `count` for occurrences, which also create instant events with a Track during recording. Use `session_track` for Session addresses.
+- `measure(..., source=...)`, `record_span(..., source=...)` and `record_source` also book the time under a Source. Use one when a metric combines callers that an operator would have to tell apart. The name rules for metrics apply.
 - Use `record_process(pid, role)` at local child launch to associate an embedding, MCP or Shell process with its descendants. Supply only the PID and a fixed role. Attribution is best effort and never controls the process. See `performance/diagnosis.md` for scope and costs.
 - Keep RPC field names stable for both the CLI and the external load-test harness. See `performance/rpc-and-files.md` for payloads, errors and files.
 

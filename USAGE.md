@@ -1576,7 +1576,7 @@ Installed commands use `vbot`. From a development checkout, `python cli/main.py`
 | Automations | `automation list`, `automation show`, `automation create`, `automation update`, `automation delete`, `automation enable`, `automation disable`, `automation secret` |
 | Statistics | `statistics overview`, `statistics usage`, `statistics runs`, `statistics compactions`, `statistics errors`, `statistics tools`, `statistics skills` |
 | Configuration | `config list`, `config describe`, `config effective`, `config raw`, `config get`, `config set`, `config unset`, `config patch`, `doctor settings`, `doctor config` |
-| Diagnostics | `log list`, `log read`, `debug status`, `debug traces`, `debug trace`, `debug clear`, `debug probe`, `performance status`, `performance record start`, `performance record stop`, `performance recordings` (alias `perf`) |
+| Diagnostics | `log list`, `log read`, `debug status`, `debug traces`, `debug trace`, `debug clear`, `debug probe`, `performance report`, `performance evidence`, `performance status`, `performance record start`, `performance record stop`, `performance recordings` (alias `perf`) |
 
 `config set <path> --stdin` reads an exact JSON value without shell-quoting loss. `log read` prints the latest 100 entries by default; `--limit 0` prints all, and `--level` filters first. Provider credential writes and Extension activation can save successfully while a later refresh/load check fails; the nonzero exit and output preserve both outcomes.
 
@@ -1589,9 +1589,12 @@ vbot model refresh openai
 vbot statistics usage --since 2026-07-01
 vbot log read 2026-07-18.log --level error --limit 100
 vbot debug probe openrouter --connection openrouter:api-key
+vbot performance report --hours 48
 vbot performance record start --label slow-chat --max-seconds 120
 vbot performance record stop
 ```
+
+`performance report` ranks what stands out in the last 24 hours (slow operations, Event Loop stalls by cause, request storms, queues, RAM growth) and compares it with the period before, or with an earlier vBot version (`--compare <version>`). The server saves a diagnosis by itself when its RAM jumps or it stalls for long; `performance evidence` shows them.
 
 `performance status` shows the slowest operations since server start, key process and Event Loop gauges, and recent Event Loop stalls with their top stack frames. A Recording captures a timeline of RPC calls, Runs, Tool calls, database transactions and worker pools until `record stop` or its `--max-seconds` limit (default 300, at most 3600); stop prints the trace file path to open at https://ui.perfetto.dev. Only one Recording runs at a time. Traces hold timings, ids and code locations, never message content.
 

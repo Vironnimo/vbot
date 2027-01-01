@@ -100,6 +100,10 @@ Session preferences and message search:
 | `Repeat the read and check that the CLI and server versions match.` | A mismatched response format needs another read with compatible versions. |
 | `The server did not report whether performance history is complete.` | A remote server can omit the completeness flag, leaving an empty response inconclusive. |
 | `Incomplete performance history` and affected UTC days | A failed read must not imply that no measurements exist. |
+| `performance report` help and output, and `Start with report` in diagnostics.md | Without a ranking an Agent reads single windows and misses what costs the most over a day. Values carry units and the earlier mean, because totals differ with the measured time. |
+| `no vBot code seen` in a stall row | The busy thread ran library code or was idle again when sampled. An Agent must not take the place for missing output. |
+| `Omit to compare with the equally long period before.` and the refusal naming the stored builds | The caller cannot know which builds have measurements. |
+| `No saved diagnoses. The server saves one when ...` and the unknown-id refusal with the newest ids | An empty list must not read as switched-off, and the ids correct the call at once. |
 | `performance memory` help and diagnostics.md private RAM and History guidance | High total RAM can belong to local children. Distinguishing busy and idle samples prevents treating a loaded server's peak as retained RAM. |
 | Allocation help, diagnostics.md reproduction steps and active, finishing and ready instructions | A capture has a limited lifetime. Stopping too soon misses the load and an unread automatic result must be retrieved before the next capture. |
 | Allocation location caveat in help, diagnostics.md and the report, and empty-location message | A sample can overlap several threads and miss short bursts. An Agent must not assign an RSS increase to an individual line or infer no growth from an empty list. |
