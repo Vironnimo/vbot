@@ -4,8 +4,10 @@
 // The server already times every RPC it serves and counts the events it
 // publishes. The browser adds what only it can see: how long RPCs take
 // including its own connection queue, which invalidation started a wave of
-// RPCs, main-thread Long Tasks, and how often the Extension host invalidated
-// an open page. Names and buckets follow the server's report contract
+// RPCs, main-thread Long Tasks and slow frames with what filled them, how
+// long the user waited for a Session or an answer to appear, and how often
+// the Extension host invalidated an open page. Waits and frames that overlap
+// a hidden page are left out: the browser throttles it and nobody waited. Names and buckets follow the server's report contract
 // (performance.md); the server skips names it does not know. Until
 // `startClientMetrics` runs, every note is a no-op.
 
@@ -26,6 +28,14 @@ const BUCKET_COUNT = Math.ceil(
 
 const LONG_TASK_ENTRY = 'longtask';
 const LONG_ANIMATION_FRAME_ENTRY = 'long-animation-frame';
+const SCRIPT_CAUSES = {
+  'event-listener': 'event_listener',
+  'user-callback': 'callback',
+  'resolve-promise': 'promise',
+  'reject-promise': 'promise',
+  'classic-script': 'script_load',
+  'module-script': 'script_load',
+};
 
 let active = null;
 
@@ -45,16 +55,31 @@ export function startClientMetrics({
   intervalMs = REPORT_INTERVAL_MS,
   now = () => globalThis.performance.now(),
   Observer = globalThis.PerformanceObserver,
+  page = globalThis.document,
 } = {}) {
   active?.stop();
   const collector = {
     now,
     histograms: new Map(),
     counters: new Map(),
+    sources: new Map(),
     lastInvalidation: null,
+    // The latest stretch without a visible page; `visibleAt` is Infinity
+    // while it lasts.
+    hiddenAt: Infinity,
+    visibleAt: -Infinity,
+    awaitedAnswer: null,
     reporting: null,
     stop: null,
   };
+  const noteVisibility = () => {
+    if (page.visibilityState === 'hidden') {
+      collector.hiddenAt = now();
+      collector.visibleAt = Infinity;
+    } else if (collector.visibleAt === Infinity) collector.visibleAt = now();
+  };
+  if (page?.visibilityState === 'hidden') noteVisibility();
+  page?.addEventListener('visibilitychange', noteVisibility);
   const observers = [
     observeEntries(Observer, LONG_TASK_ENTRY, 'webui.long_task', collector),
     observeEntries(
@@ -62,12 +87,14 @@ export function startClientMetrics({
       LONG_ANIMATION_FRAME_ENTRY,
       'webui.long_animation_frame',
       collector,
+      frameCauses,
     ),
   ].filter(Boolean);
   const timer = setInterval(() => flush(collector, report), intervalMs);
   collector.stop = () => {
     clearInterval(timer);
     collector.reporting?.abort();
+    page?.removeEventListener('visibilitychange', noteVisibility);
     for (const observer of observers) observer.disconnect();
     if (active === collector) active = null;
   };
@@ -106,11 +133,94 @@ export function noteExtensionPageInvalidation(reason) {
   addCount(collector, `webui.extension_page.invalidations.${reason}`);
 }
 
-function observeEntries(Observer, entryType, metric, collector) {
+// Note that the user opened a Session, before the view renders it. Call the
+// returned function once its History is in place; the wait ends with the next
+// painted frame. `source` says where the History comes from: `kept` in the
+// page or `loaded` from the server.
+export function trackSessionOpen(source) {
+  const collector = active;
+  if (!collector) return noop;
+  const startedAt = collector.now();
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    addWait(collector, 'webui.session_open', startedAt, source);
+  };
+}
+
+// Note that the user sent a message. Call the returned function with the Run
+// it started; a queued message starts none and is not measured. Only the
+// latest sent message is waited for.
+export function trackAnswer() {
+  const collector = active;
+  if (!collector) return noop;
+  const startedAt = collector.now();
+  return (runId) => {
+    collector.awaitedAnswer = { runId, startedAt };
+  };
+}
+
+export function isAnswerAwaited(runId) {
+  return active?.awaitedAnswer?.runId === runId;
+}
+
+// Note the first visible part of the awaited Run: `reasoning`, `tool_call` or
+// `assistant_output`. Without one, the Run ended or left the view unanswered.
+export function noteAnswer(runId, source = '') {
+  if (!isAnswerAwaited(runId)) return;
+  const collector = active;
+  const { startedAt } = collector.awaitedAnswer;
+  collector.awaitedAnswer = null;
+  if (source) addWait(collector, 'webui.first_answer', startedAt, source);
+}
+
+function addWait(collector, metric, startedAt, source) {
+  globalThis.requestAnimationFrame?.(() => {
+    // The frame is painted after its callbacks, before the next task.
+    setTimeout(() => {
+      const endedAt = collector.now();
+      if (active !== collector || hiddenDuring(collector, startedAt, endedAt))
+        return;
+      addDuration(collector, metric, endedAt - startedAt);
+      addSource(collector, metric, source, endedAt - startedAt);
+    });
+  });
+}
+
+function hiddenDuring(collector, from, to) {
+  return from < collector.visibleAt && to > collector.hiddenAt;
+}
+
+// Split a slow frame into script time by what started it, style and layout
+// work, and the rest: painting, garbage collection, and pages of other
+// origins, whose scripts the browser does not name.
+function frameCauses({ startTime, duration, styleAndLayoutStart, scripts }) {
+  const causes = {
+    layout: styleAndLayoutStart
+      ? startTime + duration - styleAndLayoutStart
+      : 0,
+  };
+  for (const script of scripts ?? []) {
+    const forcedLayout = script.forcedStyleAndLayoutDuration ?? 0;
+    const cause = SCRIPT_CAUSES[script.invokerType] ?? 'callback';
+    causes.layout += forcedLayout;
+    causes[cause] = (causes[cause] ?? 0) + script.duration - forcedLayout;
+  }
+  const known = Object.values(causes).reduce((sum, ms) => sum + ms, 0);
+  return { ...causes, other: duration - known };
+}
+
+function observeEntries(Observer, entryType, metric, collector, causesOf) {
   if (!Observer?.supportedEntryTypes?.includes(entryType)) return null;
   const observer = new Observer((list) => {
     for (const entry of list.getEntries()) {
-      addDuration(collector, metric, entry.duration);
+      const { startTime, duration } = entry;
+      if (hiddenDuring(collector, startTime, startTime + duration)) continue;
+      addDuration(collector, metric, duration);
+      for (const [cause, ms] of Object.entries(causesOf?.(entry) ?? {})) {
+        if (ms >= 1) addSource(collector, metric, cause, ms);
+      }
     }
   });
   observer.observe({ type: entryType });
@@ -145,6 +255,15 @@ function addDuration(collector, name, ms) {
   histogram.buckets[index] = (histogram.buckets[index] ?? 0) + 1;
 }
 
+function addSource(collector, metric, source, ms) {
+  const sources = collector.sources.get(metric) ?? {};
+  collector.sources.set(metric, sources);
+  const total = (sources[source] ??= { count: 0, sum_ms: 0, max_ms: 0 });
+  total.count += 1;
+  total.sum_ms += ms;
+  total.max_ms = Math.max(total.max_ms, ms);
+}
+
 async function flush(collector, report) {
   collector.reporting?.abort();
   if (collector.histograms.size === 0 && collector.counters.size === 0) return;
@@ -162,9 +281,13 @@ async function flush(collector, report) {
       ]),
     ),
     counters: Object.fromEntries(collector.counters),
+    ...(collector.sources.size
+      ? { sources: Object.fromEntries(collector.sources) }
+      : {}),
   };
   collector.histograms = new Map();
   collector.counters = new Map();
+  collector.sources = new Map();
   const request = new AbortController();
   collector.reporting = request;
   try {

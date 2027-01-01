@@ -30,7 +30,7 @@ from core.performance import (
     measure,
 )
 from core.performance._metrics import bucket_index
-from core.performance.performance import reset_for_tests
+from core.performance.performance import _SINK, reset_for_tests
 from server.rpc import performance_methods
 from server.rpc.errors import (
     RPC_ERROR_INVALID_REQUEST,
@@ -287,7 +287,7 @@ async def test_client_reports_merge_known_webui_names_into_the_sink_and_recordin
             "webui.invalidation_rpcs.extensions.no.such_method": 1,
         },
     )
-    await _result(
+    second = await _result(
         service,
         "performance.client_report",
         histograms={
@@ -299,6 +299,12 @@ async def test_client_reports_merge_known_webui_names_into_the_sink_and_recordin
             },
         },
         counters={"webui.invalidations.extensions": 1},
+        sources={
+            "webui.long_animation_frame": {
+                "layout": {"count": 10, "sum_ms": 400.5, "max_ms": 45},
+                "someones_function": {"count": 1, "sum_ms": 1, "max_ms": 1},
+            }
+        },
     )
     snapshot = await _result(service, "performance.snapshot")
     stopped = await _result(service, "performance.recording_stop")
@@ -310,6 +316,13 @@ async def test_client_reports_merge_known_webui_names_into_the_sink_and_recordin
             "webui.invalidations.unknown_kind",
             "webui.other",
         ],
+    }
+    assert second == {
+        "accepted": 4,
+        "skipped": ["webui.long_animation_frame.someones_function"],
+    }
+    assert _SINK.sources.current()["webui.long_animation_frame"] == {
+        "layout": {"count": 10, "sum_ms": 400.5, "max_ms": 45.0}
     }
     rpc = snapshot["metrics"]["webui.rpc"]
     assert (rpc["count"], rpc["sum_ms"], rpc["min_ms"], rpc["max_ms"]) == (3, 60.0, 5.0, 40.0)
@@ -458,6 +471,11 @@ async def test_recording_start_while_active_and_stop_while_idle_are_rejected(
             {"histograms": {"webui.rpc": {**_client_histogram(1, 5, 100), "sum_ms": 150}}},
         ),
         ("performance.client_report", {"histograms": {"webui.rpc": {"count": 1}}}),
+        ("performance.client_report", {"sources": {"webui.session_open": 1}}),
+        (
+            "performance.client_report",
+            {"sources": {"webui.session_open": {"kept": {"count": 1, "sum_ms": -1, "max_ms": 1}}}},
+        ),
     ],
 )
 async def test_invalid_requests_are_rejected(

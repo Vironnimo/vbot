@@ -5,6 +5,7 @@ import {
   RPC_ERROR_RESPONSE,
 } from '../apiErrors.js';
 import { holdsSecretArgument, isBareSecretCommand } from '../agentSecrets.js';
+import { trackAnswer } from '../clientMetrics.js';
 import { containsPotentialApiKey } from '../secretDetection.js';
 import { t } from '../i18n.js';
 
@@ -101,6 +102,7 @@ export function createChatSubmissions(send, storage = browserStorage()) {
       record = { ...input, persisted };
       pending = [...pending.slice(-(MAX_PENDING_INPUTS - 1)), record];
     }
+    const answerFrom = trackAnswer();
     const prepared = {
       ...JSON.parse(record.request),
       input_id: record.inputId,
@@ -132,6 +134,9 @@ export function createChatSubmissions(send, storage = browserStorage()) {
           );
         }
         forget(record);
+        // A receipt (`accepted`) repeats an earlier send's Run.
+        if (response.run_id && response.accepted !== true)
+          answerFrom(response.run_id);
         return response;
       } catch (error) {
         const uncertain = uncertainAcknowledgment(error);

@@ -21,6 +21,7 @@
   import { listConnections, listModels } from '$lib/api.js';
   import { provideSpeechOrigin } from '$lib/speechAudio.svelte.js';
   import { parseAgentAddress } from '$lib/agentAddress.js';
+  import { trackSessionOpen } from '$lib/clientMetrics.js';
   import { isChatAgent } from '$lib/agentPlacement.js';
   import { SESSION_WAITING } from '$lib/sessionActivity.js';
   import { createChatViewActivity } from './chat/view/activity.svelte.js';
@@ -678,6 +679,18 @@
   });
 
   const session = $derived(target.activeSessionState);
+  // Measured from before the view renders the Session: for a long History
+  // kept in the page, rendering is the whole wait.
+  const openedKey = $derived(active && session?.sessionId ? session.key : '');
+  $effect.pre(() => {
+    if (!openedKey) return;
+    const shown = untrack(() =>
+      trackSessionOpen(session.historyLoaded ? 'kept' : 'loaded'),
+    );
+    $effect(() => {
+      if (session?.historyLoaded) shown();
+    });
+  });
   // Use this Chat area's displayed Session, including overrides. The App's
   // selection can name the other half of a split or a different Agent.
   const liveAction = $derived.by(() => {

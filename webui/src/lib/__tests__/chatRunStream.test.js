@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ensureSessionState,
   agentActivityStatus,
   loadHistory,
 } from '../chatState.js';
+import { createChatSubmissions } from '../chatState/submissions.js';
 import { visibleTimelineItemsForRender } from '../chatTimeline.js';
+import { startClientMetrics } from '../clientMetrics.js';
 import {
   DISPLAYED_AGENT_ID,
   DISPLAYED_SESSION_ID,
@@ -60,6 +62,40 @@ describe('server conversation projection transport', () => {
     expect(visibleTimelineItemsForRender(session)[1].outputs[0].content).toBe(
       'Hello!',
     );
+  });
+
+  it('measures a sent message until the first visible part of its Run', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('requestAnimationFrame', (paint) => setTimeout(paint, 16));
+    let clock = 0;
+    const report = vi.fn(async () => {});
+    const stop = startClientMetrics({ report, now: () => clock });
+    try {
+      const h = setup();
+      const submit = createChatSubmissions(
+        async ({ content }) =>
+          content === 'later' ? { queued: true } : activeRun('run-one'),
+        null,
+      );
+      await submit('chat', { content: 'Hi' });
+      await submit('chat', { content: 'later' });
+      h.stream.applyConnectionSnapshot({ active_runs: [activeRun('run-one')] });
+      clock = 300;
+      h.sse(timelineSnapshot('run-one', 10, { content: '' }));
+      clock = 900;
+      h.sse(timelinePatch('run-one', 10), timelinePatch('run-one', 11));
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(report.mock.calls[0][0].sources).toEqual({
+        'webui.first_answer': {
+          assistant_output: { count: 1, sum_ms: 900, max_ms: 900 },
+        },
+      });
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 
   it('restores usage, controls and Iterations from a snapshot beyond retained raw events', () => {
