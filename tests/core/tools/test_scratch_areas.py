@@ -543,7 +543,7 @@ async def test_sweep_revisits_pending_owners_once_before_leaving_them_for_later(
         patch.setattr(restarted._legacy, "read", cold_read)
         assert await restarted.sweep() == 1
     assert not slow.area.exists()
-    assert attempts[stalled.area.name] == 2
+    assert attempts == {folder.area.name: 2 for folder in (slow, stalled, busy)}
     assert stalled.own.is_dir() and busy.own.is_dir()
     assert await restarted.sweep() == 1
     assert not stalled.area.exists() and busy.own.is_dir()
