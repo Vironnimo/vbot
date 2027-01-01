@@ -11,6 +11,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from core.utils.atomic import atomic_write_text, read_replaced_text
 from scripts.perf_load_suite.memory import GROUPS
 
 RESULT_KIND = "vbot-perf-load"
@@ -918,7 +919,7 @@ def compare_results(old: Mapping[str, Any], new: Mapping[str, Any]) -> str:
 
 def load_result(path: Path) -> dict[str, Any]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(read_replaced_text(path))
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(data, dict) or data.get("kind") != RESULT_KIND:
@@ -938,6 +939,4 @@ def write_result(run_dir: Path, result: Mapping[str, Any]) -> None:
         ("result.json", json.dumps(result, indent=2, sort_keys=False) + "\n"),
         ("report.md", render_markdown(result)),
     ):
-        temporary = run_dir / f".{name}.tmp"
-        temporary.write_text(content, encoding="utf-8")
-        temporary.replace(run_dir / name)
+        atomic_write_text(run_dir / name, content)
