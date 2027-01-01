@@ -26,17 +26,27 @@ from .telegram_test_support import TelegramBotStub
 pytestmark = pytest.mark.asyncio
 
 
-@pytest.mark.parametrize("timeout", [False, True])
-async def test_album_commits_uploads_before_sending_its_keyboard(timeout: bool) -> None:
+@pytest.mark.parametrize(
+    "failure",
+    [None, "timeout", "duplicate_album", "duplicate_keyboard", "wrong_chat", "wrong_topic"],
+)
+async def test_album_commits_uploads_before_sending_its_keyboard(failure: str | None) -> None:
     bot = TelegramBotStub()
     bot.send_message.return_value = SimpleNamespace(
-        message_id=214, is_topic_message=True, message_thread_id=42
+        message_id=211 if failure == "duplicate_keyboard" else 214,
+        is_topic_message=True,
+        message_thread_id=42,
     )
-    bot.send_media_group.return_value = tuple(
-        SimpleNamespace(message_id=id_, is_topic_message=True, message_thread_id=42)
-        for id_ in (211, 212)
+    bot.send_media_group.return_value = (
+        SimpleNamespace(message_id=212, chat_id=-123, is_topic_message=True, message_thread_id=42),
+        SimpleNamespace(
+            message_id=212 if failure == "duplicate_album" else 211,
+            chat=telegram.Chat(id=-777 if failure == "wrong_chat" else -123, type="supergroup"),
+            is_topic_message=True,
+            message_thread_id=99 if failure == "wrong_topic" else 42,
+        ),
     )
-    if timeout:
+    if failure == "timeout":
         bot.send_document.side_effect = TimedOut()
     else:
         bot.send_document.return_value = SimpleNamespace(
@@ -67,18 +77,23 @@ async def test_album_commits_uploads_before_sending_its_keyboard(timeout: bool) 
     )
 
     assert (receipt.chat_id, receipt.topic_id) == (-123, 42)
-    parts = [(211, 212)] if timeout else [(211, 212), (213,), (214,)]
+    album_failed = failure in ("duplicate_album", "wrong_chat", "wrong_topic")
+    parts: list[tuple[int, ...]] = [(212,)] if album_failed else [(212, 211)]
+    if failure in (None, "duplicate_keyboard"):
+        parts.append((213,))
+    if failure is None:
+        parts.append((214,))
     assert receipt.message_ids == tuple(item for part in parts for item in part)
     assert [call.args[0] for call in on_confirmed.await_args_list] == [
         TelegramReceipt(chat_id=-123, topic_id=42, message_ids=ids) for ids in parts
     ]
     bot.send_media_group.assert_awaited_once()
-    bot.send_document.assert_awaited_once()
-    if timeout:
+    assert bot.send_document.await_count == int(not album_failed)
+    if failure:
         assert receipt.error is not None and receipt.error.possibly_delivered
-        assert receipt.buttons_unsent
+        assert receipt.buttons_unsent == (failure != "duplicate_keyboard")
         assert not receipt.error.retryable
-        bot.send_message.assert_not_awaited()
+        assert bot.send_message.await_count == int(failure == "duplicate_keyboard")
         return
     assert receipt.error is None
     assert not receipt.buttons_unsent
@@ -184,7 +199,7 @@ async def test_single_upload_uses_the_requested_media_delivery(
 ) -> None:
     bot = TelegramBotStub()
     method = getattr(bot, method_name)
-    method.return_value = SimpleNamespace(message_id=55)
+    method.return_value = SimpleNamespace(message_id=55, is_topic_message=True, message_thread_id=1)
     transport = TelegramTransport("telegram", lambda: bot, None)
 
     receipt = await transport.perform(
@@ -269,6 +284,38 @@ async def test_topic_mutations_target_only_the_requested_topic(
     )
     method.assert_awaited_once_with(chat_id=-123, **wire_parameters)
     assert receipt.topic_id == topic_id
+
+
+@pytest.mark.parametrize("result", [False, None, 1, "ok"])
+async def test_only_true_confirms_a_boolean_change(result: object) -> None:
+    bot = TelegramBotStub()
+    bot.pin_chat_message.return_value = result
+    transport = TelegramTransport("telegram", lambda: bot, None)
+    on_confirmed = AsyncMock()
+    with pytest.raises(ChannelError) as raised:
+        await transport.perform(
+            TelegramAction(action="pin", chat_id=-123, message_id=49),
+            on_confirmed=on_confirmed,
+        )
+    assert raised.value.possibly_delivered is (result is not False)
+    assert not raised.value.retryable
+    bot.pin_chat_message.assert_awaited_once()
+    on_confirmed.assert_not_awaited()
+
+
+async def test_edit_confirmation_names_the_message_in_the_requested_chat() -> None:
+    bot = TelegramBotStub()
+    bot.edit_message_text.return_value = SimpleNamespace(message_id=49, chat_id=-777)
+    transport = TelegramTransport("telegram", lambda: bot, None)
+    on_confirmed = AsyncMock()
+    with pytest.raises(ChannelError) as raised:
+        await transport.perform(
+            TelegramAction(action="edit", chat_id=-123, message_id=49, text="Revised"),
+            on_confirmed=on_confirmed,
+        )
+    assert raised.value.possibly_delivered and not raised.value.retryable
+    bot.edit_message_text.assert_awaited_once()
+    on_confirmed.assert_not_awaited()
 
 
 async def test_create_topic_reports_telegram_assigned_topic_id() -> None:

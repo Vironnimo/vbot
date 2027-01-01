@@ -58,7 +58,6 @@ from ._telegram_messages import (
     _parse_message_id,
     _parse_platform_target,
     _parse_start_command,
-    _render_poll,
     _render_structured_message,
     split_telegram_message,
 )
@@ -603,7 +602,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         if message is None:
             return
 
-        text = _render_structured_message(message)
+        text = _render_structured_message(message, for_gating=True)
         if text is None:
             return
 
@@ -612,9 +611,7 @@ class TelegramChannelAdapter(ChannelAdapter):
         await self._engine.handle_inbound_text(
             conversation,
             text,
-            rendered_text=_message_content(
-                message, _render_poll(getattr(message, "poll", None)) or text
-            ),
+            rendered_text=_message_content(message, _render_structured_message(message)),
             raw_message=message,
             inbox_claim=claim,
         )

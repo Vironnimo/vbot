@@ -303,6 +303,8 @@ class TelegramBotStub(SimpleNamespace):
         if not callable(method):
             raise AttributeError(name)
         mock = create_autospec(MethodType(method, self))
+        if name == "edit_message_reply_markup":
+            mock.return_value = True
         setattr(self, name, mock)
         return mock
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from itertools import batched, groupby
 from pathlib import PurePath
@@ -443,20 +443,49 @@ def _single_request(bot: Any, action: TelegramAction) -> _Request:
             raise ChannelConfigError("Unsupported Telegram action")
 
 
-def _confirmed_message_receipt(chat_id: int, result: Any, expected: int) -> TelegramReceipt:
+def _matches_chat(message: Any, chat_id: int) -> bool:
+    """Compare the destination, never the sender or a forwarded message's origin."""
+    for reported in (
+        getattr(message, "chat_id", None),
+        getattr(getattr(message, "chat", None), "id", None),
+    ):
+        if reported is not None and (type(reported) is not int or reported != chat_id):
+            return False
+    return True
+
+
+def _confirmed_message_receipt(
+    action: TelegramAction, result: Any, expected: int, confirmed: Collection[int]
+) -> TelegramReceipt:
     messages = (result,) if expected == 1 else result
     if not isinstance(messages, (tuple, list)):
         messages = ()
     ids: list[int] = []
-    topic_id: int | None = None
+    chat_id = action.chat_id
+    topic_id = _parse_thread_id(chat_id, action.topic_id)
+    topic_known = action.topic_id is not None
     for message in messages:
         message_id = getattr(message, "message_id", None)
         if type(message_id) is not int or message_id <= 0:
             continue
-        if not ids and getattr(message, "is_topic_message", False):
-            thread_id = getattr(message, "message_thread_id", None)
-            if type(thread_id) is int and thread_id > 0:
-                topic_id = thread_id
+        if message_id in confirmed or message_id in ids or not _matches_chat(message, chat_id):
+            continue
+        # Ordinary replies can also carry a message_thread_id. Only a forum
+        # topic identifies a route, and General has no thread on the wire.
+        is_topic = getattr(message, "is_topic_message", None)
+        thread_id = getattr(message, "message_thread_id", None)
+        if is_topic is True and thread_id is not None:
+            if type(thread_id) is not int or thread_id <= 0:
+                continue
+            reported = _parse_thread_id(chat_id, thread_id)
+            if topic_known and reported != topic_id:
+                continue
+            topic_id = reported
+            topic_known = True
+        elif is_topic is False:
+            if topic_id is not None:
+                continue
+            topic_known = True
         ids.append(message_id)
     error = None
     if len(ids) != expected or len(messages) != expected:
@@ -465,18 +494,30 @@ def _confirmed_message_receipt(chat_id: int, result: Any, expected: int) -> Tele
 
 
 def _confirmed_receipt(
-    action: TelegramAction, result: Any, payload: dict[str, Any]
+    action: TelegramAction, result: Any, payload: dict[str, Any], confirmed: Collection[int]
 ) -> TelegramReceipt:
     if action.action in ("send", "forward", "poll"):
         expected = len(payload["media"]) if "media" in payload else 1
-        return _confirmed_message_receipt(action.chat_id, result, expected)
+        return _confirmed_message_receipt(action, result, expected, confirmed)
     if action.action == "create_topic":
         topic_id = getattr(result, "message_thread_id", None)
         if type(topic_id) is not int or topic_id <= 0:
             raise ChannelError("Telegram did not confirm the topic ID", possibly_delivered=True)
         return TelegramReceipt(chat_id=action.chat_id, topic_id=topic_id)
-    if result is False:
-        raise ChannelError("Telegram did not confirm the requested change")
+    if result is not True:
+        # An edit can also return the edited Message. A malformed receipt
+        # leaves the effect unknown, unlike an explicit negative answer.
+        edited_id = getattr(result, "message_id", None)
+        if (
+            action.action != "edit"
+            or type(edited_id) is not int
+            or edited_id != action.message_id
+            or not _matches_chat(result, action.chat_id)
+        ):
+            raise ChannelError(
+                "Telegram did not confirm the requested change",
+                possibly_delivered=result is not False,
+            )
     return TelegramReceipt(chat_id=action.chat_id, topic_id=action.topic_id)
 
 
@@ -493,7 +534,7 @@ async def perform_telegram_action(
     requests = (
         _send_requests(bot, action) if action.action == "send" else [_single_request(bot, action)]
     )
-    confirmed: list[int] = []
+    confirmed: dict[int, None] = {}
     actual_topic_id = action.topic_id
     failure: ChannelError | None = None
     buttons_unsent = bool(action.buttons)
@@ -520,10 +561,10 @@ async def perform_telegram_action(
                 raise
             if payload.get("reply_markup") is not None:
                 buttons_unsent = False
-            part = _confirmed_receipt(action, result, payload)
+            part = _confirmed_receipt(action, result, payload, confirmed)
             if part.error is not None and not part.message_ids:
                 raise part.error
-            confirmed.extend(part.message_ids)
+            confirmed.update(dict.fromkeys(part.message_ids))
             actual_topic_id = part.topic_id
             if on_confirmed is not None:
                 try:

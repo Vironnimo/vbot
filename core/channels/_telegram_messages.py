@@ -154,16 +154,20 @@ def _is_word_character(value: str) -> bool:
     return regex.fullmatch(r"\w", value) is not None
 
 
-def _render_structured_message(message: Any) -> str | None:
+def _render_structured_message(message: Any, *, for_gating: bool = False) -> str | None:
     """Render a location/contact/poll payload as bracketed text for the model.
 
     These message types carry structured data instead of downloadable media; a compact
     text rendering keeps their content usable in the conversation without a separate
     content-block type.
     """
-    venue = getattr(message, "venue", None)
-    if venue is not None:
-        return _render_venue(venue)
+    if getattr(message, "venue", None) is not None:
+        details = _location_details(message)
+        if for_gating:
+            return _venue_gating_text(details)
+        from core.chat.wire_shaping import quote_external_value
+
+        return f"[location shared] {quote_external_value(details)}" if details else None
     location = getattr(message, "location", None)
     if location is not None:
         return _render_location(location)
@@ -172,7 +176,7 @@ def _render_structured_message(message: Any) -> str | None:
         return _render_contact(contact)
     poll = getattr(message, "poll", None)
     if poll is not None:
-        return _render_poll(poll, results=False)
+        return _render_poll(poll, results=not for_gating)
     return None
 
 
@@ -204,32 +208,23 @@ def _render_location(location: Any) -> str | None:
     return f"[location shared] {coordinates}"
 
 
-def _render_venue(venue: Any) -> str | None:
-    details = ", ".join(
-        value.strip()
-        for value in (getattr(venue, "title", None), getattr(venue, "address", None))
-        if isinstance(value, str) and value.strip()
-    )
-    coordinates = _location_coordinates(getattr(venue, "location", None))
-    if details and coordinates:
-        return f"[location shared] {details} ({coordinates})"
-    if details:
-        return f"[location shared] {details}"
-    if coordinates:
-        return f"[location shared] {coordinates}"
-    return None
+def _venue_gating_text(details: dict[str, str]) -> str | None:
+    """Keep wake-word checks on the unquoted text without JSON field names."""
+    label = ", ".join(details[key].strip() for key in ("title", "address") if key in details)
+    coordinates = details.get("coordinates")
+    text = f"{label} ({coordinates})" if label and coordinates else label or coordinates
+    return f"[location shared] {text}" if text else None
 
 
-def _quoted_location(message: Any) -> dict[str, str]:
-    """Only the map embedded in this reply. Never look up a message in another chat."""
-    external = getattr(message, "external_reply", None)
-    venue = getattr(external, "venue", None)
+def _location_details(source: Any) -> dict[str, str]:
+    """Read only the supplied map, whether shared directly or embedded in a reply."""
+    venue = getattr(source, "venue", None)
     details: dict[str, str] = {}
     for field in ("title", "address"):
         value = getattr(venue, field, None)
         if isinstance(value, str) and value.strip():
             details[field] = value
-    location = getattr(venue, "location", None) or getattr(external, "location", None)
+    location = getattr(venue, "location", None) or getattr(source, "location", None)
     if coordinates := _location_coordinates(location):
         details["coordinates"] = coordinates
     return details
@@ -303,6 +298,19 @@ def _url_buttons(message: Any) -> list[dict[str, str | int]]:
     return links
 
 
+def _link_preview_settings(message: Any) -> dict[str, str | bool]:
+    """Report the sender's choices without inferring that a preview was shown."""
+    options = getattr(message, "link_preview_options", None)
+    settings: dict[str, str | bool] = {}
+    url = getattr(options, "url", None)
+    if isinstance(url, str) and url.strip():
+        settings["url"] = url
+    disabled = getattr(options, "is_disabled", None)
+    if isinstance(disabled, bool):
+        settings["is_disabled"] = disabled
+    return settings
+
+
 def _forward_details(origin: Any) -> dict[str, object]:
     kind = getattr(origin, "type", None)
     if kind not in ("user", "hidden_user", "chat", "channel"):
@@ -341,7 +349,12 @@ def _metadata_values(message: Any) -> Iterator[str]:
     """Check raw fields as JSON escape sequences can obscure a key's boundary."""
     for button in _url_buttons(message):
         yield from (value for value in button.values() if isinstance(value, str))
-    yield from _quoted_location(message).values()
+    preview_url = _link_preview_settings(message).get("url")
+    if isinstance(preview_url, str):
+        yield preview_url
+    if getattr(message, "venue", None) is not None:
+        yield from _location_details(message).values()
+    yield from _location_details(getattr(message, "external_reply", None)).values()
     groups = [getattr(message, field, None) for field in ("entities", "caption_entities")]
     poll = getattr(message, "poll", None)
     if getattr(poll, "type", None) == "quiz" and getattr(poll, "is_closed", None) is True:
@@ -367,11 +380,12 @@ def _metadata_values(message: Any) -> Iterator[str]:
 
 
 def _message_content(message: Any, text: str | None) -> str | None:
-    """Quote URL buttons and keep a forwarded message together with its origin."""
+    """Quote metadata and keep a forwarded message together with its origin."""
     origin = getattr(message, "forward_origin", None)
     links = _url_buttons(message)
-    location = _quoted_location(message)
-    if origin is None and not links and not location:
+    preview = _link_preview_settings(message)
+    location = _location_details(getattr(message, "external_reply", None))
+    if origin is None and not links and not location and not preview:
         return text
 
     from core.chat.wire_shaping import quote_external_value
@@ -382,6 +396,8 @@ def _message_content(message: Any, text: str | None) -> str | None:
             parts.append(f"[Telegram quoted location] {quote_external_value(location)}")
         if links:
             parts.append(f"[Telegram URL buttons] {quote_external_value(links)}")
+        if preview:
+            parts.append(f"[Telegram link preview settings] {quote_external_value(preview)}")
         return "\n".join(parts)
 
     details = _forward_details(origin)
@@ -391,6 +407,8 @@ def _message_content(message: Any, text: str | None) -> str | None:
         details["quoted_location"] = location
     if links:
         details["url_buttons"] = links
+    if preview:
+        details["link_preview_options"] = preview
     return f"[Telegram forward] {quote_external_value(details)}"
 
 

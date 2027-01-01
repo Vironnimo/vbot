@@ -539,7 +539,45 @@ async def test_external_map_is_quoted_separately_from_the_question(
     await adapter.stop()
 
 
-@pytest.mark.parametrize("source", ["button-label", "button-url", "inline-link", "quiz-link"])
+async def test_link_preview_choices_are_data_separate_from_the_visible_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter, _sessions, trigger, _bot = make_adapter(
+        tmp_path,
+        monkeypatch,
+        allowed_chat_ids=[-10001],
+        bot_username="MyBot",
+        bot_id=999,
+        trigger_run=AsyncMock(return_value=make_completed_run(output_text="ok")),
+    )
+    hidden = make_update(chat_id=-10001, message_id=700, text="Which map?")
+    hidden.effective_message.link_preview_options = telegram.LinkPreviewOptions(
+        url="https://map.invalid/@MyBot"
+    )
+    await adapter._handle_inbound_message(hidden, None)
+    await drain_chat_queue(adapter, -10001)
+    trigger.assert_not_awaited()
+    question = "@MyBot https://north.invalid https://south.invalid"
+    for index, settings in enumerate(
+        (
+            telegram.LinkPreviewOptions(url="https://south.invalid"),
+            telegram.LinkPreviewOptions(is_disabled=True),
+        ),
+        1,
+    ):
+        update = make_update(chat_id=-10001, text=question, message_id=700 + index)
+        update.effective_message.link_preview_options = settings
+        await adapter._handle_inbound_message(update, None)
+        await drain_chat_queue(adapter, -10001)
+        plain, preview = _run_texts(trigger)[-1].split("\n")
+        assert plain == question
+        assert json.loads(preview.split("] ", 1)[1]) == settings.to_dict()
+    await adapter.stop()
+
+
+@pytest.mark.parametrize(
+    "source", ["button-label", "button-url", "inline-link", "quiz-link", "preview"]
+)
 async def test_group_checks_link_metadata_before_quoting_or_observation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
@@ -567,6 +605,8 @@ async def test_group_checks_link_metadata_before_quoting_or_observation(
             explanation="Map",
             explanation_entities=[SimpleNamespace(type="text_link", offset=0, length=3, url=url)],
         )
+    elif source == "preview":
+        update.effective_message.link_preview_options = telegram.LinkPreviewOptions(url=url)
     elif source == "inline-link":
         update.effective_message.entities = [
             SimpleNamespace(type="text_link", offset=7, length=5, url=url)
@@ -795,13 +835,14 @@ def _quiz(*correct: int, closed: bool = True) -> telegram.Poll:
             # A venue also carries its location; the venue rendering wins.
             {
                 "venue": SimpleNamespace(
-                    title="Cafe",
-                    address="Main St 1",
+                    title="Cafe, West",
+                    address="Main St 1, Gate 2",
                     location=SimpleNamespace(latitude=52.5, longitude=13.4),
                 ),
                 "location": SimpleNamespace(latitude=52.5, longitude=13.4),
             },
-            "[location shared] Cafe, Main St 1 (latitude 52.5, longitude 13.4)",
+            '[location shared] {"title": "Cafe, West", "address": "Main St 1, Gate 2", '
+            '"coordinates": "latitude 52.5, longitude 13.4"}',
         ),
         (
             {

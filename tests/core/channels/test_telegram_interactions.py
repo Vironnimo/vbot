@@ -292,7 +292,7 @@ async def test_replacing_a_checklist_waits_for_an_inflight_tap_on_that_message(
     started, release = asyncio.Event(), asyncio.Event()
     visible: dict[int, Any] = {}
 
-    async def edit(*, message_id: int, reply_markup: Any, **kwargs: Any) -> None:
+    async def edit(*, message_id: int, reply_markup: Any, **kwargs: Any) -> bool:
         first = message_id == 777 and not started.is_set()
         if first:
             started.set()
@@ -301,6 +301,7 @@ async def test_replacing_a_checklist_waits_for_an_inflight_tap_on_that_message(
         visible[message_id] = reply_markup
         if first and hold == "response":
             await release.wait()
+        return True
 
     bot.edit_message_reply_markup.side_effect = edit
     monday = make_callback_update(

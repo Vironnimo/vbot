@@ -228,12 +228,9 @@ class TelegramInboundBuffer:
             else None
         )
         forwarded = getattr(raw_message, "forward_origin", None) is not None
-        if (
-            forwarded
-            or getattr(raw_message, "reply_markup", None)
-            or getattr(raw_message, "external_reply", None)
-        ):
-            rendered = _message_content(raw_message, rendered or message_text)
+        rendered = _message_content(raw_message, rendered or message_text)
+        if rendered == message_text:
+            rendered = None
         if excerpt:
             rendered = f"{rendered or message_text}\n{excerpt}"
         if message_id is None:
