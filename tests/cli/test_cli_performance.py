@@ -718,6 +718,8 @@ SLOW_REQUEST = {
     "send_ms": None,
     "reply_ms": 1_600.0,
     "output_ms": 30_000.0,
+    "provider_total_ms": 34_000.0,
+    "provider_generating_ms": 21_000.0,
     "input_tokens": 90_000,
     "cache_read_tokens": 80_000,
     "trace_ids": ["abc123"],
@@ -789,12 +791,13 @@ def test_report_ranks_findings_in_units_and_points_to_the_worst_moment(
     ) in lines
     slow = next(index for index, line in enumerate(lines) if "openai/gpt-5.2" in line)
     assert lines[slow].endswith("32.0 s to the first output (usually 7.5 s)")
-    assert lines[slow + 1 : slow + 3] == [
+    assert lines[slow + 1 : slow + 4] == [
         "  preparing 400 ms, until the Provider's first reply 1.6 s, from then to the first "
         "output 30.0 s; 90000 input tokens, 80000 from cache; 2 attempts",
+        "  the Provider reports 34.0 s for the whole answer, 21.0 s of it generating",
         "  Run run-1, Model step 3, debug trace abc123",
     ]
-    assert lines[slow + 3].endswith("failed after 32.0 s without output")
+    assert lines[slow + 4].endswith("failed after 32.0 s without output")
     assert "Operations by total time (5 of 7):" in lines
     operation = next(line for line in lines if line.startswith("- sqlite.sessions.read"))
     assert "4.0 h total" in operation and "mean 1.8 ms (before 1.0 ms)" in operation

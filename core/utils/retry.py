@@ -60,6 +60,8 @@ type TransportPhase = Literal[
     "http_prepare_upload", "http_upload", "http_wait_headers", "websocket_send", "websocket_wait"
 ]
 type TransportObserver = Callable[[TransportPhase, float, float], None]
+# Milliseconds the Provider itself reports for its answer: ``total_ms`` and ``generating_ms``.
+type ProviderTimesObserver = Callable[[dict[str, float]], None]
 type PayloadObserver = Callable[[dict[str, int | str]], TransportObserver | None]
 
 
@@ -72,6 +74,7 @@ class _RetryOwner:
     on_packet: Callable[[], None] | None
     on_payload: PayloadObserver | None
     on_response_start: Callable[[], None] | None
+    on_provider_times: ProviderTimesObserver | None
     active: bool = True
 
 
@@ -104,6 +107,17 @@ def stream_response_started() -> None:
         started()
 
 
+def provider_times_reported(times: dict[str, float]) -> None:
+    """Report how long the Provider says it worked on its answer."""
+    scope = _retry_owner.get()
+    if (
+        scope is not None
+        and scope.on_provider_times is not None
+        and scope.task is asyncio.current_task()
+    ):
+        scope.on_provider_times(times)
+
+
 def request_payload_dispatched(
     *,
     transport: Literal["http", "websocket"],
@@ -134,6 +148,7 @@ def caller_owns_retries(
     on_packet: Callable[[], None] | None = None,
     on_payload: PayloadObserver | None = None,
     on_response_start: Callable[[], None] | None = None,
+    on_provider_times: ProviderTimesObserver | None = None,
 ) -> Iterator[None]:
     """Use one operation attempt when the caller owns end-to-end recovery.
 
@@ -142,12 +157,13 @@ def caller_owns_retries(
     """
     scope = _RetryOwner(
         asyncio.current_task()
-        if on_restart or on_packet or on_payload or on_response_start
+        if on_restart or on_packet or on_payload or on_response_start or on_provider_times
         else None,
         on_restart,
         on_packet,
         on_payload,
         on_response_start,
+        on_provider_times,
     )
     with _retry_owner.set(scope):
         try:
@@ -156,6 +172,7 @@ def caller_owns_retries(
             scope.active = False
             scope.on_payload = None
             scope.on_response_start = None
+            scope.on_provider_times = None
             scope.on_packet = None
             scope.on_restart = None
             scope.task = None

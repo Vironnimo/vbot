@@ -55,6 +55,7 @@ class RequestTimeline:
         self._payload: dict[str, int | str] = {}
         self._uploaded: float | None = None
         self._replied: float | None = None
+        self._provider_times: dict[str, float] = {}
 
     @contextmanager
     def sending(self, *, has_images: bool) -> Iterator[None]:
@@ -83,6 +84,7 @@ class RequestTimeline:
         self._attempts += 1
         self._timer = OutputTimer()
         self._uploaded = self._replied = None
+        self._provider_times = {}
         return self._timer
 
     def dispatched(self, payload: dict[str, int | str]) -> TransportObserver:
@@ -107,6 +109,10 @@ class RequestTimeline:
 
         return observe
 
+    def provider_times(self, times: dict[str, float]) -> None:
+        """Keep what the Provider reports about its own work on the whole answer."""
+        self._provider_times = times
+
     def finish(self, tokens: Mapping[str, int]) -> None:
         """Report the wait; ``tokens`` are the answer's measured input counters."""
         timer = self._timer
@@ -116,6 +122,17 @@ class RequestTimeline:
         first_output = timer.first_output_at
         ended = perf_counter() if first_output is None else first_output
         waited_ms = (ended - self._started) * 1000.0
+        if first_output is not None and timer.sent_at is not None:
+            # The same wait as ``first_token_ms`` in the answer's Usage.
+            record_span(
+                "provider.first_output",
+                timer.sent_at,
+                ended=first_output,
+                track=self._track,
+                name="first output",
+                args=self._args,
+                source=self._model,
+            )
 
         def describe() -> dict[str, Any]:
             return {
@@ -128,6 +145,7 @@ class RequestTimeline:
                 "attempts": max(self._attempts, self._dispatches),
                 **self._phases(timer.sent_at, ended),
                 **self._payload,
+                **{f"provider_{name}": ms for name, ms in self._provider_times.items()},
                 **tokens,
                 "trace_ids": self._keep_traces(round(waited_ms)),
             }

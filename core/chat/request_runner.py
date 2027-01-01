@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
@@ -22,7 +21,6 @@ from core.chat._stream_response import ToolPreviewSink as ToolPreviewSink
 from core.chat._stream_response import (
     _check_empty_response,
     _needs_visible_answer_recovery,
-    _record_first_token,
     _StreamRestartNeeded,
     consume_stream_response,
 )
@@ -432,6 +430,7 @@ class WireRequestRunner:
                         on_packet=timer.packet_received,
                         on_payload=None if timeline is None else timeline.dispatched,
                         on_response_start=release_upload if uploading else None,
+                        on_provider_times=None if timeline is None else timeline.provider_times,
                     ):
                         if use_streaming:
                             (
@@ -581,7 +580,6 @@ class WireRequestRunner:
         timer: OutputTimer,
     ) -> tuple[_AssistantStep, str | None]:
         """Ask for a completed response: only after the Provider refused to stream."""
-        send_started = time.perf_counter()
         recorder = self._dependencies.usage_recorder
         messages, tools, call_id = await prepare_attempt()
         normalized: JsonObject | None = None
@@ -598,8 +596,6 @@ class WireRequestRunner:
                 **request_context,
             )
             timer.finish()
-            # Without streaming, the first output arrives with the whole response.
-            _record_first_token(run, send_started, response_model)
             # A buffered response may arrive while the Adapter handles Stop.
             # Extract its Usage but never accept the late answer or Tool Calls.
             normalized = await _finish_visible_boundary(

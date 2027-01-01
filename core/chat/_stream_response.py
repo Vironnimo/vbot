@@ -44,7 +44,6 @@ from core.chat.streaming import (
 from core.chat.wire_shaping import (
     _assistant_message_from_response,
 )
-from core.performance import record_span, session_track
 from core.providers.adapter import (
     TERMINAL_OUTCOME_OUTPUT_TRUNCATED,
     TERMINAL_OUTCOME_STOP,
@@ -82,18 +81,6 @@ ToolPreviewSink = Callable[[str, str, JsonObject], None]
 def measured_model(reference: str) -> str:
     """Return the Provider and Model of an exact reference, without its Connection."""
     return reference.partition("::")[0]
-
-
-def _record_first_token(run: Run, started: float, reference: str) -> None:
-    """Measure one request attempt until its first Model output (``provider.first_token``)."""
-    record_span(
-        "provider.first_token",
-        started,
-        track=session_track(run.agent_id, run.session_id, run.project_id),
-        name="first token",
-        args={"run_id": run.id, "iteration": run.iteration_count + 1},
-        source=measured_model(reference),
-    )
 
 
 def _needs_visible_answer_recovery(
@@ -162,8 +149,6 @@ async def consume_stream_response(
     on_tool_preview: ToolPreviewSink | None = None,
 ) -> _AssistantStep:
     delta_emitter = _StreamingRunDeltaEmitter(run)
-    attempt_started = time.perf_counter()
-    awaiting_first_delta = True
     provider_retry_pending = False
     accumulator.request_sent()
     if isinstance(adapter, ProviderAdapter):
@@ -239,9 +224,6 @@ async def consume_stream_response(
                     run.emit(
                         PROVIDER_REQUEST_STATUS_EVENT, {"state": "waiting", "model": response_model}
                     )
-                if awaiting_first_delta:
-                    awaiting_first_delta = False
-                    _record_first_token(run, attempt_started, response_model)
                 last_model_delta_at = time.monotonic()
                 visible_deltas = accumulator.add_delta(delta)
                 for visible_delta in visible_deltas:

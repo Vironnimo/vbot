@@ -17,7 +17,7 @@ from core.performance import PerformanceService, _slow_requests
 from core.performance.performance import reset_for_tests
 from core.providers.errors import ProviderRateLimitError
 from core.tools import ToolRegistry, tool_success
-from core.utils.retry import request_payload_dispatched
+from core.utils.retry import provider_times_reported, request_payload_dispatched
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
@@ -92,7 +92,7 @@ async def test_run_phases_are_measured_on_the_session_track(
     assert spans["run"] == 1
     assert spans["request build"] == 2
     assert spans["provider response"] == 2
-    assert spans["first token"] == 2
+    assert spans["first output"] == 2
     assert spans["persist assistant"] == 2
     assert spans["tool round"] == 1
     assert spans["persist tool results"] == 1
@@ -102,7 +102,7 @@ async def test_run_phases_are_measured_on_the_session_track(
         "chat.run",
         "chat.request_build",
         "provider.response",
-        "provider.first_token",
+        "provider.first_output",
         "chat.persist",
         "chat.tool_round",
         "tool.probe",
@@ -110,7 +110,7 @@ async def test_run_phases_are_measured_on_the_session_track(
         assert metric in metrics, metric
     (history_file,) = (tmp_path / "performance" / "history").glob("*.jsonl")
     sources = json.loads(history_file.read_text("utf-8"))["sources"]
-    for metric in ("provider.response", "provider.first_token"):
+    for metric in ("provider.response", "provider.first_output"):
         assert {name: row["count"] for name, row in sources[metric].items()} == {
             "openai/gpt-5.2": 2
         }
@@ -136,6 +136,10 @@ class DispatchingAdapter(StubAdapter):
         observe("http_wait_headers", now + 0.01, now + 0.02)
         time.sleep(0.03)  # The phases above are over when the first output arrives.
         async for delta in super().stream(messages, model_id=model_id, **kwargs):
+            if delta["type"] == "content_delta":
+                time.sleep(0.03)  # Until now the Model only announced its output.
+            elif delta["type"] == "finish":
+                provider_times_reported({"total_ms": 70.0, "generating_ms": 40.0})
             yield delta
 
     @override
@@ -157,6 +161,7 @@ async def test_a_slow_first_output_is_kept_with_its_phases_and_debug_traces(
         [
             ProviderRateLimitError("busy"),
             [
+                {"type": "model_progress"},
                 {"type": "content_delta", "text": "private answer"},
                 {"type": "usage", **usage},
                 {"type": "finish", "reason": "stop"},
@@ -171,7 +176,8 @@ async def test_a_slow_first_output_is_kept_with_its_phases_and_debug_traces(
     await performance.aclose()
 
     (history_file,) = (tmp_path / "performance" / "history").glob("*.jsonl")
-    (slow,) = json.loads(history_file.read_text("utf-8"))["slow_requests"]
+    window = json.loads(history_file.read_text("utf-8"))
+    (slow,) = window["slow_requests"]
     assert (slow["model"], slow["session"], slow["iteration"]) == (
         "openai/gpt-5.2",
         SESSION_TRACK,
@@ -184,5 +190,9 @@ async def test_a_slow_first_output_is_kept_with_its_phases_and_debug_traces(
     # The failed attempt belongs to the retries; the last one is split by its transport.
     assert phases[1] >= 30 and phases[2] >= 10
     assert phases[3] == pytest.approx(10, abs=0.2)
+    assert (slow["provider_total_ms"], slow["provider_generating_ms"]) == (70.0, 40.0)
+    # The measured wait lasts until readable output, not until the first sign of the Model.
+    first_output = window["metrics"]["provider.first_output"]
+    assert first_output["count"] == 1 and first_output["min_ms"] >= 60
     assert [context.run_id for context in adapter.kept] == [slow["run_id"]]
     assert "private" not in json.dumps(slow)
