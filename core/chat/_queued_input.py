@@ -231,6 +231,7 @@ async def persist_steering_input(
                 ),
             ),
             context.session_snapshot.active_messages,
+            context.session_snapshot.prefix,
         ),
         input_origin=request.input_origin,
         sender=request.sender,

@@ -22,7 +22,9 @@ An empty synchronous or asynchronous append still checks the handle's generation
 
 ## Read cursors
 
-`ChatSession.load_run_history_async` takes the current view, its cursor and the Session's own-audit Usage from one generation-checked read snapshot. It skips decoding superseded audit entries. Chat continues a warm snapshot through the standard cursor deltas and adds Usage from the new audit messages.
+`ChatSession.load_run_history_async` reads a Run's Messages, canonical sequences, cursor and own-audit Usage in one generation-checked snapshot. Without a Compaction checkpoint, or with `full=True` for an edit, it reads the complete current view. Otherwise it loads the latest checkpoint and later entries. Earlier entries are retained only for Tool replay, fresh User messages after the last Assistant (including programmatic Assistants) and Context Usage. A checkpoint without a size can require the tail from an earlier measurement.
+
+`RunHistoryPrefix` summarizes the omitted entries for checkpoint numbering, image counts and reference allocation, the last successful Project load and imported history sources and transition. These facts come from the same current view, including inherited entries. Neither the complete `load_active` view nor the own audit changes. Chat advances a cached snapshot with standard cursor deltas and adds Usage from the new audit Messages (`chat/run-execution.md`).
 
 For a delta, the current view before the fork point comes from lineage, including materialized copies. From the fork point on, `message_rows_since` reads the own audit once and uses `own_current` to select the visible subset. When the views coincide, they share one decoded tuple. Single-view loads release raw payloads while decoding.
 

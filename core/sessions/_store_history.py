@@ -27,11 +27,15 @@ from core.sessions import (
 )
 from core.sessions._store_compression import decode_payload
 from core.sessions._types import (
+    IMPORT_REMINDER_PREFIX,
+    PROJECT_TOOL_MESSAGE_NAME,
     SKILL_CONTEXT_NOTE_PREFIX,
     SKILL_TOOL_MESSAGE_NAME,
     JsonObject,
+    RunHistoryPrefix,
     SessionReadBatch,
     SessionReadCursor,
+    SessionRunHistory,
     SessionToolResultText,
 )
 from core.utils.surrogates import replace_lone_surrogates
@@ -49,6 +53,20 @@ TEXT_PREFIX = (
 )
 RESULT_OF_TOOL = (
     "EXISTS (SELECT 1 FROM tool_calls AS c WHERE c.result_entry_key = e.entry_key AND c.name = ?)"
+)
+USAGE_ASSISTANT = (
+    "e.role = 'assistant' AND EXISTS (SELECT 1 FROM assistant_entries AS a "
+    "WHERE a.entry_key = e.entry_key AND a.usage_present = 1)"
+)
+_CONTEXT_CHECKPOINT = (
+    "e.role = 'compaction_checkpoint' AND EXISTS (SELECT 1 FROM checkpoint_entries AS k "
+    "WHERE k.entry_key = e.entry_key AND k.context_tokens_after IS NOT NULL)"
+)
+_WINDOW_ASSISTANT = (
+    "e.role = 'assistant' AND EXISTS (SELECT 1 FROM assistant_entries AS a "
+    "WHERE a.entry_key = e.entry_key AND a.usage_present = 1 "
+    "AND json_type(a.usage_extra_json, '$.context_usage.context_window') = 'integer' "
+    "AND json_extract(a.usage_extra_json, '$.context_usage.context_window') > 0)"
 )
 
 
@@ -135,6 +153,21 @@ def _own_audit(connection: sqlite3.Connection, state: sqlite3.Row, lower: int) -
 # -- Usage -------------------------------------------------------------------
 
 
+def context_anchors(
+    connection: sqlite3.Connection, ranges: Sequence[ViewRange]
+) -> tuple[int | None, int | None]:
+    """Seek the latest measured Assistant and any later sized checkpoint independently."""
+    assistant = view_seq(connection, ranges, where=USAGE_ASSISTANT, role_index=True)
+    checkpoint = view_seq(
+        connection,
+        ranges,
+        where=_CONTEXT_CHECKPOINT,
+        lower=0 if assistant is None else assistant + 1,
+        role_index=True,
+    )
+    return assistant, checkpoint
+
+
 def session_usage(connection: sqlite3.Connection, state: sqlite3.Row) -> JsonObject:
     """Read own spend including superseded turns, excluding any inherited prefix."""
     row = connection.execute(
@@ -203,13 +236,170 @@ def run_history(
     connection: sqlite3.Connection,
     address: SessionAddress,
     expected_generation_id: str | None,
-) -> Callable[[], tuple[list[ChatMessage], SessionReadCursor, JsonObject]]:
-    """Read the active lineage, its cursor and own-audit Usage from one snapshot."""
+    *,
+    full: bool = False,
+) -> Callable[[], SessionRunHistory]:
+    """Read one generation's Run inputs, cursor and own-audit spend atomically."""
     state, ranges = current_view(connection, address, expected_generation_id=expected_generation_id)
-    batch = view_batch(connection, ranges)
+    checkpoint = (
+        None
+        if full
+        else view_seq(connection, ranges, where="e.role = 'compaction_checkpoint'", role_index=True)
+    )
+    if checkpoint is not None and checkpoint > 0:
+        batch, prefix = _run_window(connection, ranges, checkpoint)
+    else:
+        batch, prefix = view_batch(connection, ranges), RunHistoryPrefix()
+    sequences = tuple(int(row["seq"]) for row in batch.rows)
     cursor = _cursor_of(state)
     usage = session_usage(connection, state)
-    return lambda: (batch.consume_messages(), cursor, usage)
+    return lambda: SessionRunHistory(batch.consume_messages(), sequences, cursor, usage, prefix)
+
+
+def _run_window(
+    connection: sqlite3.Connection, ranges: Sequence[ViewRange], checkpoint: int
+) -> tuple[_store_decode.EntryBatch, RunHistoryPrefix]:
+    """Select the same entries Chat keeps when trimming a live Run after Compaction."""
+    measured, sized = context_anchors(connection, ranges)
+    anchor = measured if sized is None else sized
+    # Older checkpoints can lack a size. Usage needs every entry after its anchor.
+    lower = min(anchor, checkpoint) if anchor is not None else checkpoint
+    # Tool replay starts at the last ordinary Assistant. Steering counts all
+    # Assistants, including programmatic ones. Either can precede several checkpoints.
+    carrier = view_seq(
+        connection,
+        ranges,
+        where="e.role = 'assistant' AND e.programmatic = 0",
+        upper=checkpoint,
+        role_index=True,
+    )
+    assistant = view_seq(
+        connection, ranges, where="e.role = 'assistant'", upper=checkpoint, role_index=True
+    )
+    # Preserve the order of successful Project loads across programmatic calls.
+    # A null ordinary Assistant makes the Tool branch false, leaving all earlier
+    # Project loads in the prefix.
+    rows = _store_lineage.ordered_rows(
+        connection,
+        ranges,
+        columns=_store_decode.ENTRY_COLUMNS,
+        lower=carrier if carrier is not None else assistant or 0,
+        upper=lower,
+        where=(
+            "e.seq IN (?, ?) OR (e.role = 'user' AND e.seq > ?) "
+            f"OR (e.role = 'tool' AND e.seq > ? AND (e.programmatic = 0 OR {RESULT_OF_TOOL}))"
+        ),
+        params=(
+            carrier,
+            assistant,
+            assistant if assistant is not None else -1,
+            carrier,
+            PROJECT_TOOL_MESSAGE_NAME,
+        ),
+    )
+    window = view_seq(connection, ranges, where=_WINDOW_ASSISTANT, role_index=True)
+    if window is not None and window < lower and window not in (carrier, assistant):
+        rows.extend(
+            _store_lineage.ordered_rows(
+                connection,
+                ranges,
+                columns=_store_decode.ENTRY_COLUMNS,
+                lower=window,
+                upper=window + 1,
+            )
+        )
+        rows.sort(key=lambda row: row["seq"])
+    prefix = _run_prefix(connection, _store_lineage.clip(ranges, 0, lower), rows)
+    rows.extend(
+        _store_lineage.ordered_rows(
+            connection, ranges, columns=_store_decode.ENTRY_COLUMNS, lower=lower
+        )
+    )
+    return _store_decode.select_batch(connection, rows), prefix
+
+
+def _run_prefix(
+    connection: sqlite3.Connection,
+    earlier: Sequence[ViewRange],
+    retained: Sequence[sqlite3.Row],
+) -> RunHistoryPrefix:
+    """Collect facts from the omitted entries without hydrating their Message bodies."""
+    predicate = _store_lineage.range_predicate()
+    transition = view_seq(
+        connection,
+        earlier,
+        where=f"e.role = 'note' AND {TEXT_PREFIX}",
+        params=(len(IMPORT_REMINDER_PREFIX), IMPORT_REMINDER_PREFIX),
+        role_index=True,
+    )
+    checkpoints = count = highest = 0
+    sources: set[str] = set()
+    kept = json.dumps([row["seq"] for row in retained])
+    for span in earlier:
+        params = _store_lineage.range_params(span)
+        checkpoints += connection.execute(
+            "SELECT COUNT(*) FROM entries AS e "
+            f"WHERE e.role = 'compaction_checkpoint' AND {predicate}",
+            params,
+        ).fetchone()[0]
+        # Imported records can only be Users or Assistants. Let SQLite extract
+        # the small source name, never passing the original record to Python.
+        sources.update(
+            row[0]
+            for row in connection.execute(
+                "SELECT DISTINCT json_extract(t.external_history_json, '$.source') "
+                "FROM entries AS e INDEXED BY entries_by_role "
+                "CROSS JOIN entry_text AS t ON t.entry_key = e.entry_key "
+                f"WHERE {predicate} AND e.role IN ('user', 'assistant') "
+                "AND t.external_history_json IS NOT NULL "
+                "AND e.seq NOT IN (SELECT value FROM json_each(?))",
+                (*params, kept),
+            )
+        )
+        # Keep the number as JSON text. SQLite numeric extraction rounds
+        # references above the signed 64-bit range to floating point.
+        for (reference,) in connection.execute(
+            "SELECT NULLIF(b.value -> '$.image_reference', 'null') "
+            "FROM entries AS e INDEXED BY entries_by_role "
+            "CROSS JOIN entry_text AS t ON t.entry_key = e.entry_key "
+            "CROSS JOIN json_each(t.blocks_json) AS b "
+            f"WHERE {predicate} AND e.role = 'user' AND t.blocks_json IS NOT NULL "
+            "AND e.seq NOT IN (SELECT value FROM json_each(?)) "
+            "AND json_extract(b.value, '$.type') = 'media' "
+            "AND json_extract(b.value, '$.media_type') GLOB 'image/*'",
+            (*params, kept),
+        ):
+            count += 1
+            highest = max(highest, int(reference or 0))
+    return RunHistoryPrefix(
+        checkpoints=checkpoints,
+        image_count=count,
+        highest_image_reference=highest,
+        project_id=_prefix_project(connection, earlier, kept),
+        import_sources=frozenset(sources),
+        transition_seen=transition is not None,
+    )
+
+
+def _prefix_project(
+    connection: sqlite3.Connection, ranges: Sequence[ViewRange], kept: str
+) -> str | None:
+    """Look backwards through Project results only, skipping failed or unrelated calls."""
+    from core.sessions.history import project_id_from_tool_result
+
+    for span in reversed(ranges):
+        for row in connection.execute(
+            "SELECT t.content, t.content_zstd FROM entries AS e INDEXED BY entries_by_role "
+            "CROSS JOIN tool_calls AS c ON c.result_entry_key = e.entry_key "
+            "CROSS JOIN entry_text AS t ON t.entry_key = e.entry_key "
+            f"WHERE {_store_lineage.range_predicate()} AND e.role = 'tool' "
+            "AND c.name = ? AND e.seq NOT IN (SELECT value FROM json_each(?)) ORDER BY e.seq DESC",
+            (*_store_lineage.range_params(span), PROJECT_TOOL_MESSAGE_NAME, kept),
+        ):
+            content = decode_payload(row["content"], row["content_zstd"])
+            if content and (project := project_id_from_tool_result(content)):
+                return project
+    return None
 
 
 def active_user_message_count(

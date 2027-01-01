@@ -1,4 +1,4 @@
-"""Chat history primitives: checkpoint ordinals, checkpoint guidance, compaction overlays,
+"""Chat history primitives: checkpoint guidance, compaction overlays,
 reply-surface state and Session image references."""
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ import pytest
 
 from core.chat import ChatMessage, ReplySurface, ToolCall
 from core.chat._message_history import (
-    checkpoint_ordinal,
     effective_compaction_messages,
     finalize_checkpoint_guidance,
     reply_surface_from_note,
@@ -18,6 +17,7 @@ from core.chat._message_history import (
 from core.chat._request_history import _assign_session_image_references
 from core.chat.content_blocks import ContentBlock, MediaBlock, TextBlock
 from core.chat.messages import COMPACTION_CHECKPOINT_GUIDANCE, COMPACTION_SUMMARY_END_MARKER
+from core.sessions import RunHistoryPrefix
 
 
 def _checkpoint(
@@ -41,7 +41,7 @@ def _tool_batch(
 
 
 @pytest.mark.parametrize("reused_id", [False, True])
-def test_ordinals_derive_from_append_order(reused_id: bool) -> None:
+def test_checkpoint_replay_uses_the_last_checkpoint_in_append_order(reused_id: bool) -> None:
     first = _checkpoint("First")
     second = _checkpoint("Second")
     if reused_id:
@@ -50,9 +50,6 @@ def test_ordinals_derive_from_append_order(reused_id: bool) -> None:
     messages = [*without_checkpoint, first, ChatMessage.user("between"), second]
 
     assert effective_compaction_messages(without_checkpoint) == without_checkpoint
-    assert checkpoint_ordinal(messages, first.id) == (2 if reused_id else 1)
-    assert checkpoint_ordinal(messages, second.id) == 2
-    assert checkpoint_ordinal(messages, "missing") is None
     after = ChatMessage.user("after")
     assert effective_compaction_messages([*messages, after]) == [
         *[ChatMessage.from_dict(entry) for entry in second.projection or []],
@@ -191,7 +188,17 @@ def _image(attachment_id: str, reference: int | None = None) -> MediaBlock:
     )
 
 
-def test_new_images_continue_the_sessions_image_references() -> None:
+@pytest.mark.parametrize(
+    ("prefix", "next_number"),
+    [
+        (RunHistoryPrefix(), 2),
+        (RunHistoryPrefix(image_count=4, highest_image_reference=2), 6),
+        (RunHistoryPrefix(image_count=1, highest_image_reference=8), 9),
+    ],
+)
+def test_new_images_continue_the_sessions_image_references(
+    prefix: RunHistoryPrefix, next_number: int
+) -> None:
     earlier = ChatMessage.user([_image("image-one", 1)])
     content: list[ContentBlock] = [
         TextBlock(type="text", text="Compare these."),
@@ -199,8 +206,8 @@ def test_new_images_continue_the_sessions_image_references() -> None:
         _image("image-three"),
     ]
 
-    assert _assign_session_image_references(content, [earlier]) == [
+    assert _assign_session_image_references(content, [earlier], prefix) == [
         TextBlock(type="text", text="Compare these."),
-        _image("image-two", 2),
-        _image("image-three", 3),
+        _image("image-two", next_number),
+        _image("image-three", next_number + 1),
     ]

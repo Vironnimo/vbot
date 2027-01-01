@@ -25,16 +25,6 @@ if TYPE_CHECKING:
     from core.sessions._types import SessionAddress
 
 
-_USAGE_ASSISTANT = (
-    "e.role = 'assistant' AND EXISTS (SELECT 1 FROM assistant_entries AS a "
-    "WHERE a.entry_key = e.entry_key AND a.usage_present = 1)"
-)
-_CONTEXT_CHECKPOINT = (
-    "e.role = 'compaction_checkpoint' AND EXISTS (SELECT 1 FROM checkpoint_entries AS k "
-    "WHERE k.entry_key = e.entry_key AND k.context_tokens_after IS NOT NULL)"
-)
-
-
 def context_batch(
     connection: sqlite3.Connection, ranges: Sequence[ViewRange]
 ) -> _store_decode.EntryBatch:
@@ -44,16 +34,7 @@ def context_batch(
     with a post-Compaction size. A checkpoint anchor keeps the newest Assistant
     step with Usage before it, which records the window its Context fills.
     """
-    # Each role can seek independently in entries_by_role. A combined OR
-    # walks unrelated entries to find the newest match.
-    assistant = _store_history.view_seq(connection, ranges, where=_USAGE_ASSISTANT, role_index=True)
-    checkpoint = _store_history.view_seq(
-        connection,
-        ranges,
-        where=_CONTEXT_CHECKPOINT,
-        lower=0 if assistant is None else assistant + 1,
-        role_index=True,
-    )
+    assistant, checkpoint = _store_history.context_anchors(connection, ranges)
     anchor = assistant if checkpoint is None else checkpoint
     if anchor is None:
         return _store_decode.EntryBatch([])
@@ -91,7 +72,7 @@ def status_snapshot(
         for view_range in ranges
     )
     latest = _store_history.view_batch(
-        connection, ranges, where=_USAGE_ASSISTANT, descending=True, limit=1
+        connection, ranges, where=_store_history.USAGE_ASSISTANT, descending=True, limit=1
     )
     usage = _store_history.session_usage(connection, state)
     context = context_batch(connection, ranges)

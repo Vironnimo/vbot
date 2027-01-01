@@ -8,6 +8,7 @@ Read when changing how a command process starts, is tracked, read, cleaned, logg
 - The manager checks the directory again before opening a log or starting a process.
 - A cancelled caller waits for its shielded launch, then stops the command before the cancellation propagates; only this cleanup uses `finish_despite_cancel` (`runtime/workers.md`). A failed stop keeps the command listed for inspection and retry, without arming a new delivery, although the caller never got its id.
 - Agent rename and Session move wait for matching admitted launches before they transfer commands with their delivery ownership.
+- Only the foreground progress task owns `on_output`. Release settled tasks from the record, since even a cancelled task's traceback can keep the ToolContext and the entire Run history alive throughout command retention.
 
 ## Transport
 

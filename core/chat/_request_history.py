@@ -40,6 +40,8 @@ from core.chat.wire_shaping import (
 )
 from core.providers.adapter import TOOL_RESULT_CONTENT_BLOCKS_FIELD
 from core.providers.reasoning import ReasoningReplayPolicy
+from core.sessions import RunHistoryPrefix
+from core.sessions.history import image_reference_stats
 from core.tools import READ_MEDIA_ARTIFACT_KIND
 from core.tools.on_demand import CALL_TOOL_NAME
 
@@ -188,24 +190,15 @@ def _request_content_resolution_inputs(
 def _assign_session_image_references(
     content: str | list[ContentBlock],
     session_messages: Sequence[ChatMessage],
+    prefix: RunHistoryPrefix,
 ) -> str | list[ContentBlock]:
     """Give incoming images their next durable, Session-local reference number."""
 
     if isinstance(content, str):
         return content
 
-    existing_images = 0
-    highest_reference = 0
-    for message in session_messages:
-        if not isinstance(message.content, list):
-            continue
-        for block in message.content:
-            if not isinstance(block, MediaBlock) or not block.media_type.startswith("image/"):
-                continue
-            existing_images += 1
-            highest_reference = max(highest_reference, block.image_reference or 0)
-
-    next_reference = max(existing_images, highest_reference) + 1
+    count, highest = image_reference_stats(session_messages)
+    next_reference = max(prefix.image_count + count, prefix.highest_image_reference, highest) + 1
     assigned: list[ContentBlock] = []
     for block in content:
         if isinstance(block, MediaBlock) and block.media_type.startswith("image/"):

@@ -276,6 +276,7 @@ SKILL_TOOL_LOADED_STATUS = "loaded"
 PROJECT_TOOL_MESSAGE_NAME = "project"
 PROJECT_TOOL_LOADED_STATUS = "loaded"
 CHANNEL_MESSAGE_NOTE_PREFIX = "[channel-message] "
+IMPORT_REMINDER_PREFIX = "[imported-conversation] "
 SKILL_AVAILABLE_NOTE_PREFIX = "[skill-available] "
 # A Tool that became available, was removed or changed after the Session pinned
 # its Tool definitions; the JSON payload follows the prefix (``core.chat._tool_epoch``).
@@ -517,6 +518,29 @@ class SessionReadCursor:
     history_revision: int
     next_seq: int
     last_message_id: str | None
+
+
+@dataclass(frozen=True)
+class RunHistoryPrefix:
+    """Session-wide facts from current entries omitted at a Compaction boundary."""
+
+    checkpoints: int = 0
+    image_count: int = 0
+    highest_image_reference: int = 0
+    project_id: str | None = None
+    import_sources: frozenset[str] = frozenset()
+    transition_seen: bool = False
+
+
+@dataclass(frozen=True)
+class SessionRunHistory:
+    """The current entries a Run needs, their canonical positions and own-audit spend."""
+
+    messages: list[ChatMessage]
+    sequences: tuple[int, ...]
+    cursor: SessionReadCursor
+    usage: JsonObject
+    prefix: RunHistoryPrefix
 
 
 @dataclass(frozen=True)

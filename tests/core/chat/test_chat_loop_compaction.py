@@ -12,6 +12,7 @@ import pytest
 
 from core.chat import ChatMessage
 from core.chat.messages import COMPACTION_CHECKPOINT_GUIDANCE
+from core.chat.usage import aggregate_session_usage
 from core.compaction import MIN_AUTO_COMPACTION_RECLAIM_TOKENS, CompactionService
 from core.compaction.compaction import (
     COMPACTION_CONTINUATION_REFERENCE_PREFIX,
@@ -196,27 +197,65 @@ async def test_automatic_compaction_boundaries_never_reload_complete_history(
         tmp_path, adapter=adapter, tools=_probe_tools(), context_window=1_000_000
     )
     session = runtime.chat_sessions.create("coder", session_id="session-one")
-    session.append(ChatMessage.user("Earlier context"))
+    previous = ChatMessage.compaction_checkpoint(
+        summary="Earlier checkpoint",
+        projection=[],
+        compacted_token_count=100,
+        context_tokens_before=200,
+        context_tokens_after=100,
+    )
+    session.append_many(
+        [
+            ChatMessage.user("Earlier context"),
+            ChatMessage.assistant(
+                model="openai/gpt-5.2", content="Old answer", usage={"input_tokens": 1234}
+            ),
+            # Reused public ids still count as two checkpoints in append order.
+            previous,
+            previous,
+        ]
+    )
     service = _RecordingCompactionService()
     store = runtime.chat_sessions._store
     reads = store.run_history
-    complete_reads: list[Any] = []
+    snapshot_reads: list[Any] = []
 
-    def recording_run_history(address: Any, generation: Any) -> Any:
-        complete_reads.append(address)
-        return reads(address, generation)
+    def recording_run_history(address: Any, generation: Any, *, full: bool = False) -> Any:
+        assert not full
+        snapshot_reads.append(address)
+        return reads(address, generation, full=full)
 
     store.run_history = recording_run_history
     affinity_before = runtime.chat_sessions.prompt_cache_affinity_id(session.address)
 
     loop = build_chat_loop(runtime, compaction_service=cast(Any, service))
-    await (await loop.start_run("coder", "Go", session_id="session-one")).wait()
+    run = await loop.start_run("coder", "Go", session_id=session.id)
+    await run.wait()
 
     # Each needed Model request compacted, yet only the Run-start snapshot
-    # read the complete history. The final answer triggers no further work.
+    # read history. The final answer triggers no further work.
     assert len(service.compacted_contents) == 2
-    assert complete_reads == [session.address]
-    assert persisted_roles(session.load_active()).count("compaction_checkpoint") == 2
+    assert snapshot_reads == [session.address]
+    manual = await loop.start_compaction_run("coder", session.id)
+    await manual.wait()
+    assert snapshot_reads == [session.address, session.address]
+    assert service.compacted_contents[0].count(previous.content) == 1
+    assert previous.content not in service.compacted_contents[-1]
+    assert manual.terminal_payload_extras["session_usage"] == aggregate_session_usage(
+        session.load()
+    )
+    # All three checkpoints follow the two already in History, including
+    # the one outside the Run snapshot. Guidance and live events must agree.
+    completed = [
+        event.payload
+        for attempt in (run, manual)
+        for event in await runtime.timelines.events(attempt)
+        if event.type == COMPACTION_COMPLETED_EVENT
+    ]
+    assert [event["checkpoint"] for event in completed] == [3, 4, 5]
+    for event in completed:
+        guidance = COMPACTION_CHECKPOINT_GUIDANCE.format(ordinal=event["checkpoint"])
+        assert guidance in event["message"]["projection"][0]["content"]
     # Every request carries the Session's one prompt-cache affinity across checkpoints.
     affinities = [
         affinity_before,
@@ -240,6 +279,9 @@ async def test_edit_run_compacts_only_its_edited_lineage(tmp_path: Path) -> None
         [
             original,
             ChatMessage.assistant(model="openai/gpt-5.2", content="old answer"),
+            ChatMessage.compaction_checkpoint(
+                summary="Superseded", projection=[], compacted_token_count=123
+            ),
             ChatMessage.user("later request"),
         ]
     )
@@ -936,6 +978,7 @@ async def test_compaction_checkpoint_records_active_work_snapshot_and_replaces_i
         raw_cp,
         [ChatMessage.user("Start server")],
         cast(Any, SimpleNamespace(address=session.address, run_id=None)),
+        ordinal=1,
     )
     assert finalized.projection is not None
     active_notes = [

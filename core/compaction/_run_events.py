@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
-from core.chat import checkpoint_ordinal
 from core.chat.messages import JsonObject
 from core.chat.usage import checkpoint_context_usage, latest_context_window
 from core.compaction.errors import CompactionError
@@ -69,6 +68,7 @@ def emit_compaction_completed(
     session_messages: list[ChatMessage],
     checkpoint: ChatMessage,
     *,
+    ordinal: int,
     trigger: str,
     reason: str,
     input_tokens: int,
@@ -81,7 +81,7 @@ def emit_compaction_completed(
         run.terminal_payload_extras["context_usage"] = context_usage
     payload: JsonObject = {
         "message": checkpoint.to_dict(),
-        "checkpoint": checkpoint_ordinal(session_messages, checkpoint.id),
+        "checkpoint": ordinal,
         "checkpoint_id": checkpoint.id,
         "context_tokens_before": checkpoint_usage.get("context_tokens_before"),
         "context_tokens_after": checkpoint_usage.get("context_tokens_after"),

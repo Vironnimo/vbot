@@ -121,7 +121,6 @@ class CommandRecord:
         origin_run_id: str,
         execution_owner: RunExecutionOwner | None,
         formatter: CommandReportFormatter,
-        on_output: OutputCallback | None,
         output: CommandOutput,
         log_path: Path | None,
         services: CommandServices,
@@ -140,7 +139,6 @@ class CommandRecord:
         self._description = description
         self._workdir = workdir
         self._ssh_host = ssh_host
-        self._on_output = on_output
         self._output = output
         self._log_path = log_path
         self._services = services
@@ -286,11 +284,11 @@ class CommandRecord:
 
     # Lifecycle
 
-    def start(self) -> None:
+    def start(self, *, on_output: OutputCallback | None) -> None:
         self._reader_task = self.start_task(self._read(), "reader")
         self._supervisor_task = self.start_task(self._supervise(), "supervisor")
-        if self._on_output is not None:
-            self._progress_task = self.start_task(self._publish_progress(), "progress")
+        if on_output is not None:
+            self._progress_task = self.start_task(self._publish_progress(on_output), "progress")
 
     async def wait(self, seconds: float | None, *, check_idle: bool = False) -> CommandWaitOutcome:
         if seconds is None:
@@ -592,12 +590,11 @@ class CommandRecord:
         if not self._background:
             self._progress.set()
 
-    async def _publish_progress(self) -> None:
-        callback = self._on_output
-        if callback is None:
-            return
+    async def _publish_progress(self, callback: OutputCallback) -> None:
         try:
-            while not self.ended:
+            # A callback that moves its own command to the background isn't
+            # cancelled by _cancel. It must not wait for another update.
+            while not self.ended and not self._background:
                 await self._progress.wait()
                 self._progress.clear()
                 if self.ended or self._background:
@@ -928,6 +925,16 @@ class CommandRecord:
         return task
 
     def _task_done(self, task: asyncio.Task[None]) -> None:
+        # Retained reports outlive the Run. Even a cancelled progress Task can
+        # hold its callback (and the Run's history) through its traceback.
+        if task is self._progress_task:
+            self._progress_task = None
+        elif task is self._reader_task:
+            self._reader_task = None
+        elif task is self._supervisor_task:
+            self._supervisor_task = None
+        elif task is self._delivery.task:
+            self._delivery.task = None
         if not task.cancelled() and task.exception() is not None:
             _LOGGER.error("Command task %s failed", task.get_name(), exc_info=task.exception())
 

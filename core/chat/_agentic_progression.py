@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from core.chat._request_builder import RequestBuilder
     from core.chat._run_state import ChatLoopDependencies, _ModelTarget, _RunExecutionContext
     from core.chat.request_runner import WireRequestRunner
+    from core.chat.wire_shaping import RequestImageBudget
     from core.compaction import CompactionService
     from core.compaction.run_coordination import CompactionRunCoordinator
 
@@ -77,12 +78,12 @@ def _exclude_unsent_request(response: Measurement) -> Iterator[None]:
 
 
 def _reduce_image_upload(
-    context: _RunExecutionContext,
+    budget: RequestImageBudget,
     messages: list[JsonObject],
     size: int,
     image_sizes: tuple[int, ...],
 ) -> None:
-    smaller = context.image_budget.reduce_upload(
+    smaller = budget.reduce_upload(
         messages, size_bytes=size, target_bytes=_IMAGE_UPLOAD_TARGET, image_sizes=image_sizes
     )
     if smaller is not None:
@@ -432,7 +433,7 @@ class AgenticProgression:
                     upload = target.adapter.image_upload_check(
                         target.model_id,
                         min(soft_limit, _IMAGE_UPLOAD_LIMIT) if soft_limit else _IMAGE_UPLOAD_LIMIT,
-                        partial(_reduce_image_upload, context, messages_for_request),
+                        partial(_reduce_image_upload, context.image_budget, messages_for_request),
                     )
                 try:
                     with (

@@ -279,24 +279,41 @@ def classify_http_status(
             idempotency-aware ``is_retryable_status`` policy plus any
             ``extra_retryable`` codes.
     """
-    if not detail:
-        detail = str(status_code)
+    if status_code >= 400:
+        # Construct in a separate frame. A local reference here would link
+        # the exception to its own traceback and retain the entire request.
+        raise _http_status_error(
+            status_code,
+            idempotent=idempotent,
+            extra_retryable=extra_retryable,
+            detail=detail or str(status_code),
+            response_headers=response_headers,
+        )
 
+
+def _http_status_error(
+    status_code: int,
+    *,
+    idempotent: bool,
+    extra_retryable: set[int] | None,
+    detail: str,
+    response_headers: httpx.Headers | None,
+) -> ProviderError:
     if status_code in _AUTH_ERROR_STATUS_CODES:
         auth_error = ProviderAuthError(f"Authentication error: {detail}")
         auth_error.status_code = status_code
-        raise auth_error
+        return auth_error
 
     if status_code == 413:
         too_large = ProviderRequestTooLargeError(detail=detail)
         too_large.status_code = status_code
-        raise too_large
+        return too_large
 
     if status_code in {400, 422}:
         rejection = http_request_rejection(detail)
         if rejection is not None:
             rejection.status_code = status_code
-            raise rejection
+            return rejection
 
     retry_after: float | None = None
     if response_headers is not None:
@@ -310,18 +327,17 @@ def classify_http_status(
         rate_limit_error = ProviderRateLimitError(f"Rate limited: {detail}")
         rate_limit_error.status_code = status_code
         rate_limit_error.retry_after = retry_after
-        raise rate_limit_error
-    if status_code >= 400:
-        retryable = is_retryable_status(
-            status_code,
-            idempotent=idempotent,
-            extra=extra_retryable,
-        )
-        provider_error = ProviderError(f"Provider error: {detail}", retryable=retryable)
-        provider_error.status_code = status_code
-        if retryable:
-            provider_error.retry_after = retry_after
-        raise provider_error
+        return rate_limit_error
+    retryable = is_retryable_status(
+        status_code,
+        idempotent=idempotent,
+        extra=extra_retryable,
+    )
+    provider_error = ProviderError(f"Provider error: {detail}", retryable=retryable)
+    provider_error.status_code = status_code
+    if retryable:
+        provider_error.retry_after = retry_after
+    return provider_error
 
 
 # ---------------------------------------------------------------------------
