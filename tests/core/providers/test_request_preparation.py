@@ -8,10 +8,14 @@ bytes, and an established stream releases them.
 from __future__ import annotations
 
 import asyncio
+import gc
 import gzip
 import json
 import threading
+from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Any, override
+from weakref import ref
 
 import httpx
 import httpx._content
@@ -20,12 +24,17 @@ import respx
 
 from core.attachments.images import PixelExactImageData
 from core.providers import http
-from core.providers.adapter import request_input_budget, resolve_request_input_budget
+from core.providers.adapter import (
+    request_body_recovery,
+    request_input_budget,
+    resolve_request_input_budget,
+)
 from core.providers.errors import ProviderError, ProviderRequestTooLargeError
 from core.providers.http import PreparedRequest
 from core.providers.openai_compatible import OpenAICompatibleAdapter
 from core.providers.providers import RequestInput
 from core.providers.wire_profile import RequestRules
+from core.utils.retry import caller_owns_retries
 
 from . import anthropic_test_support as anthropic
 from . import ollama_test_support as ollama
@@ -325,6 +334,44 @@ async def test_retries_resend_bytes_encoded_off_loop_once_per_payload_revision(
         f"Bearer {token}" for token in tokens.issued
     ]
     assert tokens.refreshes == (1 if recovery == "oauth" else 0)
+
+
+@_MODES
+@pytest.mark.parametrize(
+    ("repair", "status"),
+    [(False, 400), (True, 200), (True, 429)],
+    ids=["refused", "repaired", "rate-limited-after-repair"],
+)
+@pytest.mark.asyncio
+async def test_request_plans_and_rejections_release_the_image_check_without_cyclic_gc(
+    monkeypatch: pytest.MonkeyPatch, streaming: bool, repair: bool, status: int
+) -> None:
+    # A worker can still hold its arguments briefly after waking the caller.
+    async def inline(function: Callable[..., Any], *args: Any) -> Any:
+        return function(*args)
+
+    monkeypatch.setattr(http._REQUEST_BODY_WORKERS, "run", inline)
+    replies = [_reply(streaming) if status == 200 else httpx.Response(status, text="Refused")]
+    if repair:
+        replies.insert(0, httpx.Response(400, text="Unsupported parameter: 'temperature'"))
+    async with make_adapter() as adapter:
+        with respx.mock as router, caller_owns_retries():
+            route = router.post(OPENAI_URL).mock(side_effect=replies)
+            upload = adapter.image_upload_check(MODEL_ID, 32 * 1024**2, lambda *_: None)
+            assert upload is not None
+            retained = ref(upload)
+            enabled = gc.isenabled()
+            gc.disable()
+            try:
+                with request_body_recovery(MODEL_ID, None, upload=upload):
+                    del upload
+                    with nullcontext() if status == 200 else pytest.raises(ProviderError):
+                        await _invoke(adapter, streaming)
+                assert route.call_count == len(replies)
+                assert retained() is None
+            finally:
+                if enabled:
+                    gc.enable()
 
 
 @_MODES

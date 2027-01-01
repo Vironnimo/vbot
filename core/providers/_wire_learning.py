@@ -203,7 +203,8 @@ async def _wire_attempts(
     plan: RequestPlan, *, wire: WireBinding, model_id: str, provider_label: str
 ) -> AsyncGenerator[PreparedRequest]:
     """Yield wire attempts. Throw a rejection back, advance to accept, close to abandon."""
-    original_build = plan.build
+    upload = current_image_upload()
+    compact_reads = upload is not None
     profile = wire.profile(model_id)
     changes = cached_shapes(wire, model_id, profile.protocol)
     pending: dict[str, int] = {}
@@ -216,14 +217,14 @@ async def _wire_attempts(
 
     def build() -> dict[str, Any]:
         nonlocal configured, floor, repacked_png, substituted_webp
-        original = original_build()
+        original = plan.build()
         payload, substituted_webp = apply_shape(
             original,
             profile.protocol,
             changes,
             profile.media,
             repack_png=plan.repack_png,
-            compact_reads=plan.image_upload is not None,
+            compact_reads=compact_reads,
         )
         repacked_png = plan.repack_png and payload is not original
         corrections.apply(payload, profile.protocol)
@@ -250,9 +251,11 @@ async def _wire_attempts(
         if soft_limit and plan.body_limit
         else soft_limit or plan.body_limit
     )
-    plan = replace(plan, build=build, body_limit=body_limit, image_upload=current_image_upload())
+    # Keep build's original plan separate. Capturing its own replacement would
+    # keep the upload callback and request payload alive until cyclic GC.
+    attempt_plan = replace(plan, build=build, body_limit=body_limit, image_upload=upload)
 
-    request = await prepare_request(plan)
+    request = await prepare_request(attempt_plan)
     for attempt in range(_MAX_LESSONS + 1):
         if attempt:
             request_attempt_restarted()
@@ -286,7 +289,7 @@ async def _wire_attempts(
                 if candidate >= current:
                     raise
                 reduced_window = candidate
-                request = await prepare_request(plan)
+                request = await prepare_request(attempt_plan)
                 continue
             shape = rejected_shape(
                 error,
@@ -305,7 +308,7 @@ async def _wire_attempts(
                 if name != THINKING_PREFIX_MISMATCH:
                     pending[name] = value
                 revised = await revise_request(
-                    plan, partial(repaired_shape, name, profile.protocol, request.payload)
+                    attempt_plan, partial(repaired_shape, name, profile.protocol, request.payload)
                 )
                 if revised is None:
                     raise
@@ -324,7 +327,7 @@ async def _wire_attempts(
             if lesson is None:
                 raise
             try:
-                revised = await revise_request(plan, partial(ne, request.payload))
+                revised = await revise_request(attempt_plan, partial(ne, request.payload))
             except ProviderError as rebuild_error:
                 # A learned smaller window may refuse this unchanged input
                 # locally. Preserve the remote rejection that proved it too

@@ -236,8 +236,6 @@ async def retry_async[T](
     """
     if (owner := _retry_owner.get()) is not None and owner.active:
         max_retries = 0
-    last_error: Exception | None = None
-
     for attempt in range(max_retries + 1):
         try:
             return await async_fn(*args, **kwargs)
@@ -246,7 +244,6 @@ async def retry_async[T](
                 error.attempts_made = attempt + 1
             if not getattr(error, "retryable", False):
                 raise
-            last_error = error
             if attempt < max_retries:
                 retry_after = getattr(error, "retry_after", None)
                 if not isinstance(retry_after, (int, float)):
@@ -263,14 +260,16 @@ async def retry_async[T](
                     " (honoring the server's requested wait)" if honored_retry_after else "",
                 )
                 await _sleep(delay)
+                continue
 
-    # Should be unreachable when max_retries >= 0, but satisfies type checkers.
-    assert last_error is not None
-    if max_retries > 0:
-        # A single attempt retried nothing; its caller logs what it catches.
-        _LOGGER.warning(
-            "Retries exhausted after %d attempts (%s)",
-            max_retries + 1,
-            _failure_label(last_error),
-        )
-    raise last_error
+            if max_retries > 0:
+                # A single attempt retried nothing; its caller logs what it catches.
+                _LOGGER.warning(
+                    "Retries exhausted after %d attempts (%s)",
+                    max_retries + 1,
+                    _failure_label(error),
+                )
+            # Don't keep a separate reference to the failure in its own traceback.
+            raise
+
+    raise AssertionError("max_retries must be non-negative")
