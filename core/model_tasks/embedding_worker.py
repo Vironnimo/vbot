@@ -75,6 +75,10 @@ class Model:
         self._session = runtime.InferenceSession(
             spec["graph"], options, providers=["CPUExecutionProvider"]
         )
+        # Keep the Model loaded without pinning the largest text's temporary
+        # attention buffers. The CPU arena still reuses storage during a run.
+        self._run_options = runtime.RunOptions()
+        self._run_options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
         self._inputs = {item.name for item in self._session.get_inputs()}
         tokenizer = tokenizers.Tokenizer.from_file(spec["tokenizer"])
         # A model's own configuration may truncate or pad; vBot reports
@@ -104,7 +108,9 @@ class Model:
             if "token_type_ids" in self._inputs:
                 feeds["token_type_ids"] = np.zeros_like(ids)
             output = self._session.run(
-                [self._output], {k: v for k, v in feeds.items() if k in self._inputs}
+                [self._output],
+                {k: v for k, v in feeds.items() if k in self._inputs},
+                self._run_options,
             )
             values = np.asarray(output[0], dtype=np.float32)
             vector = values[0, 0, :] if self._pooling == "cls" else values[0]
