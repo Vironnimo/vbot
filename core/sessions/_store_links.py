@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
+from core.database import read_rows_at_once
 from core.runs.run import FORWARDED_RUN_KINDS
 from core.sessions import _store_values
 from core.sessions._types import (
@@ -27,15 +29,36 @@ _SUBAGENT_LATEST_RUN_JOIN = f"""
         ORDER BY r.start_seq DESC, r.run_key DESC
         LIMIT 1)
 """
+_PARENT_LINK_COLUMNS = """
+    s.project_id, s.agent_id, s.session_id, s.subagent_parent_id, s.subagent_parent_project_id,
+    s.subagent_parent_agent_id, s.subagent_parent_session_id
+"""
 # What a link carries, not the Session's metadata: one tree can have hundreds of
 # Sub-Agents, and the Session panel reads it after every change.
 _SUBAGENT_LINK_COLUMNS = f"""
-    s.project_id, s.agent_id, s.session_id, s.generation_id, s.title, s.auto_title,
-    s.subagent_parent_id, s.subagent_parent_project_id, s.subagent_parent_agent_id,
-    s.subagent_parent_session_id, s.subagent_parent_generation_id,
+    {_PARENT_LINK_COLUMNS}, s.subagent_parent_generation_id, s.generation_id, s.title, s.auto_title,
     s.metadata_json ->> '{SUBAGENT_REPLY_TARGET_META_KEY}' AS reply_target,
     latest_turn.status AS latest_turn_status, latest_turn.completion_reason AS latest_turn_reason
 """
+_PARENT_LINK_NAMES = (
+    "project_id",
+    "agent_id",
+    "session_id",
+    "subagent_parent_id",
+    "subagent_parent_project_id",
+    "subagent_parent_agent_id",
+    "subagent_parent_session_id",
+)
+_SUBAGENT_LINK_NAMES = (
+    *_PARENT_LINK_NAMES,
+    "subagent_parent_generation_id",
+    "generation_id",
+    "title",
+    "auto_title",
+    "reply_target",
+    "latest_turn_status",
+    "latest_turn_reason",
+)
 _SUBAGENT_LIVE_PARENT = """
     (COALESCE(s.subagent_parent_generation_id, '') = ''
      OR s.subagent_parent_generation_id = (
@@ -88,10 +111,10 @@ def subagent_link_metadata(
         raise SessionNotFoundError(f"session does not exist: {address.session_id}")
     if row["subagent_parent_session_id"] is None or not row["parent_is_live"]:
         return None
-    return _subagent_link_snapshot(row)
+    return _subagent_link_snapshot(dict(row))
 
 
-def _subagent_link_snapshot(row: sqlite3.Row) -> SubagentLinkSnapshot:
+def _subagent_link_snapshot(row: Mapping[str, Any]) -> SubagentLinkSnapshot:
     generation = row["subagent_parent_generation_id"]
     return SubagentLinkSnapshot(
         subagent_id=row["subagent_parent_id"] or "",
@@ -105,7 +128,7 @@ def _subagent_link_snapshot(row: sqlite3.Row) -> SubagentLinkSnapshot:
     )
 
 
-def _linked_parent(row: sqlite3.Row) -> SessionAddress:
+def _linked_parent(row: Mapping[str, Any]) -> SessionAddress:
     return SessionAddress(
         row["subagent_parent_project_id"],
         row["subagent_parent_agent_id"],
@@ -134,7 +157,9 @@ def subagent_child_links(
 ) -> dict[SessionAddress, dict[SessionAddress, SubagentLinkSnapshot]]:
     """Read one breadth-first level, keeping oldest-first order for each Parent."""
     result: dict[SessionAddress, dict[SessionAddress, SubagentLinkSnapshot]] = {}
-    for row in connection.execute(
+    for row in read_rows_at_once(
+        connection,
+        _SUBAGENT_LINK_NAMES,
         # CROSS JOIN keeps the wanted Parents as the outer loop.
         f"SELECT {_SUBAGENT_LINK_COLUMNS} FROM json_each(?) AS wanted CROSS JOIN sessions AS s "
         f"{_SUBAGENT_LATEST_RUN_JOIN} "
@@ -156,18 +181,13 @@ def subagent_child_links(
 
 def _subagent_link_rows(
     connection: sqlite3.Connection, addresses: Sequence[SessionAddress], *, metadata: bool
-) -> Iterator[sqlite3.Row]:
+) -> list[dict[str, Any]]:
     """Share the live Parent generation check between both link projections."""
-    columns = (
-        _SUBAGENT_LINK_COLUMNS
-        if metadata
-        else (
-            "s.project_id, s.agent_id, s.session_id, s.subagent_parent_id, s.subagent_parent_project_id, "
-            "s.subagent_parent_agent_id, s.subagent_parent_session_id"
-        )
-    )
+    columns = _SUBAGENT_LINK_COLUMNS if metadata else _PARENT_LINK_COLUMNS
     joins = _SUBAGENT_LATEST_RUN_JOIN if metadata else ""
-    yield from connection.execute(
+    return read_rows_at_once(
+        connection,
+        _SUBAGENT_LINK_NAMES if metadata else _PARENT_LINK_NAMES,
         f"SELECT {columns} FROM sessions AS s {joins} "
         "WHERE s.state = 'live' AND s.subagent_parent_session_id IS NOT NULL "
         "AND (s.project_id, s.agent_id, s.session_id) IN "

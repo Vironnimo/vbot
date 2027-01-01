@@ -10,6 +10,7 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal
 
 from core.chat.errors import ChatSessionError
+from core.database import read_rows_at_once
 from core.sessions import _store_metadata, _store_values, _store_visibility
 from core.sessions._metadata import _completion_activity_from_state
 from core.sessions._store_catalog import ARCHIVED_WORKING_PROJECT
@@ -633,7 +634,9 @@ def list_completion_activity(
     normalized = tuple((project_id or "", agent_id) for project_id, agent_id in result)
     for chunk in batched(normalized, _COMPLETION_ACTIVITY_SCOPE_BATCH_SIZE, strict=False):
         values = ", ".join("(?, ?)" for _scope in chunk)
-        for state in connection.execute(
+        for state in read_rows_at_once(
+            connection,
+            ("project_id", "agent_id", "session_id", *_store_visibility.COMPLETION_ACTIVITY_NAMES),
             f"WITH scopes(project_id, agent_id) AS (VALUES {values}) "
             "SELECT s.project_id, s.agent_id, s.session_id, "
             f"{_store_visibility._COMPLETION_ACTIVITY_COLUMNS} "
@@ -644,7 +647,7 @@ def list_completion_activity(
             f"AND {_store_visibility._NON_EPHEMERAL_SESSION_SQL} "
             "ORDER BY s.project_id, s.agent_id, s.session_id",
             [value for scope in chunk for value in scope],
-        ).fetchall():
+        ):
             result[(state["project_id"] or None, state["agent_id"])].append(
                 {"id": state["session_id"], **_completion_activity_from_state(state)}
             )

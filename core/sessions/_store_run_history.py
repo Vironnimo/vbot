@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import fields
 from itertools import chain, groupby
 from typing import TYPE_CHECKING
 
 from core.chat.errors import ChatSessionError
+from core.database import read_rows_at_once
 from core.sessions import (
     _store_decode,
     _store_lineage,
@@ -295,18 +297,17 @@ def run_result(
     )
 
 
-_RUN_RECORD_FIELDS = (
-    "r.run_id, r.run_kind, r.status, r.started_at, r.completed_at, r.duration_ms, "
-    "r.timing_started_at, r.completion_reason, r.iteration_count, r.changed_files, "
-    "r.lines_added, r.lines_removed"
-)
+_RUN_RECORD_NAMES = tuple(field.name for field in fields(SessionRunRecord))
+_RUN_RECORD_FIELDS = ", ".join(f"r.{name}" for name in _RUN_RECORD_NAMES)
 
 
 def latest_finished_run_records(
     connection: sqlite3.Connection, generation_ids: Sequence[str]
 ) -> dict[str, SessionRunRecord]:
     """Match run_result's default selection without loading answers or summary payloads."""
-    rows = connection.execute(
+    rows = read_rows_at_once(
+        connection,
+        ("generation_id", *_RUN_RECORD_NAMES),
         f"SELECT s.generation_id, {_RUN_RECORD_FIELDS} FROM sessions AS s "
         "JOIN runs AS r ON r.run_key = ("
         "SELECT r.run_key FROM runs AS r WHERE r.session_key = s.session_key "
@@ -314,7 +315,7 @@ def latest_finished_run_records(
         "WHERE s.state = 'live' AND s.generation_id IN (SELECT value FROM json_each(?))",
         (_store_values._json_list(generation_ids),),
     )
-    return {row[0]: SessionRunRecord(*row[1:]) for row in rows}
+    return {row.pop("generation_id"): SessionRunRecord(**row) for row in rows}
 
 
 def running_run_records(
