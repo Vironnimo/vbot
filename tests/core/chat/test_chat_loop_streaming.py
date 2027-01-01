@@ -345,7 +345,7 @@ async def test_transport_error_after_a_finish_delta_keeps_the_completed_step(
 
     ticks = count()
     monkeypatch.setattr(
-        _output_speed, "time", SimpleNamespace(monotonic=lambda: float(next(ticks)))
+        _output_speed, "time", SimpleNamespace(perf_counter=lambda: float(next(ticks)))
     )
     late_error = NetworkError("missing transport terminator")
     adapter = StubAdapter(

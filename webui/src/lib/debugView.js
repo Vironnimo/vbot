@@ -182,6 +182,7 @@ function normalizeTraceEntry(trace) {
     url: asText(trace?.url),
     status_code: resolveNullableInteger(trace?.status_code),
     duration_ms: resolveNullableInteger(trace?.duration_ms),
+    slow_ms: resolveNullableInteger(trace?.slow_ms),
     type: asOptionalText(trace?.type),
   };
 }
@@ -422,7 +423,12 @@ export function filterTraces(
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return traces.filter((trace) => {
     if (provider && trace.provider_id !== provider) return false;
-    if (status !== 'all' && traceStatusTone(trace.status_code) !== status)
+    if (status === 'slow') {
+      if (trace.slow_ms == null) return false;
+    } else if (
+      status !== 'all' &&
+      traceStatusTone(trace.status_code) !== status
+    )
       return false;
     const haystack = [
       trace.trace_id,

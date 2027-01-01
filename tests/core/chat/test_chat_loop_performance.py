@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 import pytest_asyncio
 
-from core.performance import PerformanceService
+from core.debug import DebugContext
+from core.performance import PerformanceService, _slow_requests
 from core.performance.performance import reset_for_tests
+from core.providers.errors import ProviderRateLimitError
 from core.tools import ToolRegistry, tool_success
+from core.utils.retry import request_payload_dispatched
 from tests.core.chat.chat_loop_support import (
     StubAdapter,
     StubAgent,
@@ -112,3 +116,73 @@ async def test_run_phases_are_measured_on_the_session_track(
         }
     # A Tool name the Model invented never becomes a metric.
     assert not any(name.startswith("tool.invented") for name in metrics)
+
+
+class DispatchingAdapter(StubAdapter):
+    """Reports each request like the HTTP transport, 10 ms per transport phase."""
+
+    def __init__(self, stream_responses: list[Any]) -> None:
+        super().__init__([], stream_responses=stream_responses)
+        self.kept: list[DebugContext] = []
+
+    @override
+    async def stream(self, messages: list[Any], *, model_id: str, **kwargs: Any) -> Any:
+        observe = request_payload_dispatched(
+            transport="http", encoding="identity", json_bytes=9, payload_bytes=9
+        )
+        assert observe is not None
+        now = time.perf_counter()
+        observe("http_upload", now, now + 0.01)
+        observe("http_wait_headers", now + 0.01, now + 0.02)
+        time.sleep(0.03)  # The phases above are over when the first output arrives.
+        async for delta in super().stream(messages, model_id=model_id, **kwargs):
+            yield delta
+
+    @override
+    def keep_slow_debug_traces(self, ctx: DebugContext, waited_ms: int) -> list[str]:
+        self.kept.append(ctx)
+        return ["trace-one"]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_first_output_is_kept_with_its_phases_and_debug_traces(
+    tmp_path: Path,
+    performance: PerformanceService,
+    monkeypatch: pytest.MonkeyPatch,
+    recovery_waits: list[float],
+) -> None:
+    monkeypatch.setattr(_slow_requests, "MIN_SLOW_MS", 0.0)
+    usage = {"input_tokens": 50, "output_tokens": 5, "cache_read_tokens": 40}
+    adapter = DispatchingAdapter(
+        [
+            ProviderRateLimitError("busy"),
+            [
+                {"type": "content_delta", "text": "private answer"},
+                {"type": "usage", **usage},
+                {"type": "finish", "reason": "stop"},
+            ],
+        ]
+    )
+    agent = StubAgent(id="coder", model="openai/gpt-5.2")
+    runtime: Any = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter)
+
+    performance.start()
+    await build_chat_loop(runtime).send("coder", "private question", session_id="session-one")
+    await performance.aclose()
+
+    (history_file,) = (tmp_path / "performance" / "history").glob("*.jsonl")
+    (slow,) = json.loads(history_file.read_text("utf-8"))["slow_requests"]
+    assert (slow["model"], slow["session"], slow["iteration"]) == (
+        "openai/gpt-5.2",
+        SESSION_TRACK,
+        1,
+    )
+    assert (slow["answered"], slow["attempts"], slow["trace_ids"]) == (True, 2, ["trace-one"])
+    assert (slow["transport"], slow["input_tokens"]) == ("http", 50)
+    phases = [slow[name] for name in ("prepare_ms", "retry_ms", "send_ms", "reply_ms", "output_ms")]
+    assert sum(phases) == pytest.approx(slow["waited_ms"], abs=1)
+    # The failed attempt belongs to the retries; the last one is split by its transport.
+    assert phases[1] >= 30 and phases[2] >= 10
+    assert phases[3] == pytest.approx(10, abs=0.2)
+    assert [context.run_id for context in adapter.kept] == [slow["run_id"]]
+    assert "private" not in json.dumps(slow)

@@ -29,6 +29,7 @@
     { value: 'ok', label: t('debug.statusOk') },
     { value: 'error', label: t('debug.statusErrors') },
     { value: 'unknown', label: t('debug.statusOther') },
+    { value: 'slow', label: t('debug.slowFirstOutput') },
   ]);
   let providerOptions = $derived([
     { value: '', label: t('debug.allProviders') },
@@ -132,6 +133,13 @@
             ><time datetime={trace.timestamp}>{timestamp(trace.timestamp)}</time
             ><span>{duration(trace.duration_ms)}</span></span
           >
+          {#if trace.slow_ms != null}
+            <span class="trace-slow"
+              >{t('debug.firstOutputAfter', {
+                duration: duration(trace.slow_ms),
+              })}</span
+            >
+          {/if}
         </button>
       </div>
     {:else}
@@ -268,6 +276,10 @@
   }
   .trace-bottom {
     font-variant-numeric: tabular-nums;
+  }
+  .trace-slow {
+    color: var(--amber);
+    font-size: var(--fs-label-sm);
   }
   .trace-status {
     color: var(--text-med);

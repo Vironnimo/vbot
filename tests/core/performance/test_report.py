@@ -37,6 +37,18 @@ def _stall(started_at: datetime, duration_ms: float, **fields: Any) -> dict[str,
     }
 
 
+def _slow_request(waited_ms: float, **fields: Any) -> dict[str, Any]:
+    return {
+        "waited_ms": waited_ms,
+        "prepare_ms": 1000.0,
+        "retry_ms": 0.0,
+        "send_ms": None,
+        "reply_ms": None,
+        "output_ms": waited_ms - 1000.0,
+        **fields,
+    }
+
+
 class _Store:
     """Writes windows of one server process that started a day before ``now``."""
 
@@ -78,6 +90,8 @@ async def test_report_ranks_what_stands_out(tmp_path: Path, store: _Store) -> No
         gauges={"memory.server.uss_mb": 700.0},
         gauges_max={"memory.server.uss_mb": 900.0, "memory.total.uss_mb": 1000.0},
         stalls_dropped=2,
+        slow_requests=[_slow_request(12_000.0), _slow_request(50_000.0)],
+        slow_requests_dropped=1,
         stalls=[
             _stall(at, 900, gc_ms=800.0),
             _stall(at, 400, loop_cpu_ms=390.0, samples=[{"count": 1, "stack": frames}]),
@@ -138,6 +152,10 @@ async def test_report_ranks_what_stands_out(tmp_path: Path, store: _Store) -> No
     assert [(row["name"], row["longest_queue"]) for row in report["queues"]] == [
         ("worker_pool.images.wait", 7.0)
     ]
+    slow = report["slow_requests"]
+    assert (period["slow_requests"], slow["count"]) == (3, 3)
+    assert [row["waited_ms"] for row in slow["requests"]] == [50_000.0, 12_000.0]
+    assert (slow["phases"]["prepare_ms"], slow["phases"]["output_ms"]) == (2_000.0, 60_000.0)
     memory = report["memory"]
     assert (memory["peak"]["mb"], memory["peak"]["groups"]) == (1900.0, {"server": 1400.0})
     assert [(row["from_mb"], row["to_mb"], row["runs"]) for row in memory["jumps"]] == [
@@ -165,6 +183,8 @@ async def test_report_compares_with_the_period_before_or_a_build(
     report = await service.report(hours=hours, compare=compare)
 
     await service.aclose()
+    # These windows come from before slow requests were kept: unknown, not none.
+    assert report["baseline"]["slow_requests"] is None
     (operation,) = [row for row in report["operations"] if row["name"] == "rpc.op"]
     assert operation["before"]["mean_ms"] == before_mean
     assert operation["before"]["p99_ms"] == pytest.approx(before_mean, rel=0.1)

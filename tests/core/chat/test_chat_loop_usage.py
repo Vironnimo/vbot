@@ -368,7 +368,7 @@ async def test_wire_repair_times_the_answering_stream_and_excludes_its_entire_fi
     )
 
     now = [0.0]
-    monkeypatch.setattr(_output_speed, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(_output_speed, "time", SimpleNamespace(perf_counter=lambda: now[0]))
 
     async def respond(request: httpx.Request) -> httpx.Response:
         if b'"temperature"' in request.content:

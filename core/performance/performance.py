@@ -91,6 +91,7 @@ from core.performance._recording import (
     write_recording,
 )
 from core.performance._report import Period, build_report, matches_build
+from core.performance._slow_requests import SlowRequests
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogates
 from core.utils.timestamps import parse_timestamp
@@ -127,6 +128,7 @@ class _Sink:
             self.window_started = self.started_perf
             self.metrics = MetricRegistry(max_names=MAX_METRIC_NAMES)
             self.sources = SourceTotals()
+            self.slow_requests = SlowRequests()
             self.recording: Recording | None = None
             self.gauge_tracks: dict[str, str] = {}
             self.dropped = 0
@@ -294,6 +296,19 @@ def record_source(
     ``source`` to :func:`measure` or :func:`record_span` for a timed operation.
     """
     _SINK.sources.add(metric, source, ms, count=count, max_ms=max_ms)
+
+
+def record_request_wait(
+    model: str, waited_ms: float, *, answered: bool, describe: Callable[[], Mapping[str, Any]]
+) -> None:
+    """Report how long one Model request waited for its first output.
+
+    A wait over 10 seconds and over three times the usual for ``model`` enters
+    the History Window with what ``describe`` returns: ids, sizes and durations,
+    never content. ``describe`` runs only then. ``answered`` is false when the
+    wait ended without output.
+    """
+    _SINK.slow_requests.observe(model, waited_ms, answered=answered, describe=describe)
 
 
 @dataclass(frozen=True, slots=True)
@@ -839,6 +854,7 @@ class PerformanceService:
             _SINK.window_started = perf_counter()
             metrics.take_window_gauges()
             _SINK.sources.take()
+            _SINK.slow_requests.take()
             counters = metrics.counters()
         return WindowStart(started_at, metrics.histograms(), counters)
 
@@ -861,6 +877,7 @@ class PerformanceService:
                 _SINK.window_started = perf_counter()
                 gauges, gauges_max = metrics.take_window_gauges()
                 sources = _SINK.sources.take()
+                slow_requests, slow_dropped = _SINK.slow_requests.take()
             with self._stall_lock:
                 stalls, self._window_stalls = self._window_stalls, []
                 dropped, self._window_stalls_dropped = self._window_stalls_dropped, 0
@@ -878,6 +895,8 @@ class PerformanceService:
                 gauges_max=gauges_max,
                 stalls=stalls,
                 stalls_dropped=dropped,
+                slow_requests=slow_requests,
+                slow_requests_dropped=slow_dropped,
                 sources=sources,
                 build=self._build,
             )
@@ -891,6 +910,7 @@ class PerformanceService:
                 return None
             metrics = _SINK.metrics
             gauges, gauges_max = metrics.window_gauges()
+            slow_requests, slow_dropped = _SINK.slow_requests.current()
             with self._stall_lock:
                 stalls = list(self._window_stalls)
                 dropped = self._window_stalls_dropped
@@ -905,6 +925,8 @@ class PerformanceService:
                 gauges_max=gauges_max,
                 stalls=stalls,
                 stalls_dropped=dropped,
+                slow_requests=slow_requests,
+                slow_requests_dropped=slow_dropped,
                 sources=_SINK.sources.current(),
                 build=self._build,
             )

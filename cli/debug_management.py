@@ -315,6 +315,8 @@ def _format_trace_row(trace: object) -> str:
     duration_ms = _value_text(trace.get("duration_ms"))
     provider_id = _string_or_default(trace.get("provider_id"), "-")
     model_id = _string_or_default(trace.get("model_id"), "-")
+    slow_ms = trace.get("slow_ms")
+    slow = f" slow_first_output_ms={_value_text(slow_ms)}" if slow_ms is not None else ""
     return (
         f"- id={trace_id}"
         f" type={trace_type}"
@@ -322,4 +324,5 @@ def _format_trace_row(trace: object) -> str:
         f" duration_ms={duration_ms}"
         f" provider={provider_id}"
         f" model={model_id}"
+        f"{slow}"
     )

@@ -46,6 +46,7 @@ _WAITS = (
 _SOURCE_FOLDERS = ("core/", "server/", "cli/", "resources/")
 _FIRST_TOKEN = "provider.first_token"
 _THREAD_CPU = "process.cpu"
+SLOW_REQUEST_PHASES = ("prepare_ms", "retry_ms", "send_ms", "reply_ms", "output_ms")
 _MEMORY_GROUPS = ("server", "embedding", "mcp", "shell", "other")
 
 CAUSE_STARTUP = "startup"
@@ -96,6 +97,10 @@ class Period:
     _memory_jumps: list[dict[str, Any]] = field(default_factory=list)
     _memory_levels: tuple[str, dict[str, float]] = ("", {})
     _idle: dict[str, list[tuple[str, float]]] = field(default_factory=dict)
+    # None until a window counts them; older vBot versions did not.
+    _slow_requests: int | None = None
+    _slow_phases: dict[str, float] = field(default_factory=dict)
+    _slowest_requests: list[dict[str, Any]] = field(default_factory=list)
 
     def add(self, window: Mapping[str, Any]) -> None:
         """Add one window record; raise for a record this module cannot read."""
@@ -123,6 +128,7 @@ class Period:
         for stall in window["stalls"]:
             self._add_stall(stall, process)
         self._stalls_dropped += window["stalls_dropped"]
+        self._add_slow_requests(window)
         if seconds >= _STORM_WINDOW_SECONDS:
             self._add_storms(window, seconds)
         self._add_memory(window, process)
@@ -151,6 +157,20 @@ class Period:
         group.last_at = stall["started_at"]
         if duration > group.max_ms:
             group.max_ms, group.longest_at = duration, stall["started_at"]
+
+    def _add_slow_requests(self, window: Mapping[str, Any]) -> None:
+        if "slow_requests" not in window:
+            return
+        requests = window["slow_requests"]
+        self._slow_requests = (
+            (self._slow_requests or 0) + len(requests) + window["slow_requests_dropped"]
+        )
+        for request in requests:
+            for name in SLOW_REQUEST_PHASES:
+                self._slow_phases[name] = self._slow_phases.get(name, 0.0) + (request[name] or 0.0)
+        self._slowest_requests.extend(requests)
+        self._slowest_requests.sort(key=lambda request: -request["waited_ms"])
+        del self._slowest_requests[MAX_REPORT_ROWS:]
 
     def _add_storms(self, window: Mapping[str, Any], seconds: float) -> None:
         for prefix, limit in _STORM_RATES:
@@ -226,6 +246,7 @@ class Period:
             "stalls_without_detail": self._stalls_dropped,
             "stalled_ms": round(stalled, 1),
             "longest_stall_ms": max((g.max_ms for g in self._stalls.values()), default=0.0),
+            "slow_requests": self._slow_requests,
             "memory_total_mb": self._peaks.get("memory.total.uss_mb"),
             "memory_rss_mb": self._peaks.get("process.rss_mb"),
         }
@@ -286,6 +307,14 @@ class Period:
             }
             for (cause, thread, place), group in ordered[:MAX_REPORT_ROWS]
         ]
+
+    def slow_requests(self) -> dict[str, Any]:
+        return {
+            "count": self._slow_requests or 0,
+            # Where the detailed requests spent their wait, all together.
+            "phases": {name: round(total, 1) for name, total in self._slow_phases.items()},
+            "requests": self._slowest_requests,
+        }
 
     def storms(self) -> list[dict[str, Any]]:
         ordered = sorted(self._storms.items(), key=lambda item: -item[1].count)
@@ -356,6 +385,7 @@ def build_report(period: Period, baseline: Period | None) -> dict[str, Any]:
         "slower": _changes(compared, slower=True),
         "faster": _changes(compared, slower=False),
         "stalls": period.stalls(),
+        "slow_requests": period.slow_requests(),
         "operations": frequent,
         "slowest": slowest[:MAX_REPORT_ROWS],
         "storms": period.storms(),

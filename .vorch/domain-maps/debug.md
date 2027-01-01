@@ -14,7 +14,7 @@ Both stores use one process-wide `debug-traces` ordered worker. Automatic Provid
 - Runtime reads Debug Mode when constructing an Adapter or a participating Task client. Enabling or disabling capture affects the next construction. Active transports keep their recorder. The store checks the current retention limit at publication.
 - Use `core/providers/http.py`'s `build_async_client` for all Adapter HTTP traffic. It installs capture at the transport with a recorder. A bare HTTP client silently escapes tracing. Other transports such as Responses WebSocket must feed the same recorder at the exchange boundary. Model Probe uses a separate raw client and stores its own redacted trace without changing the Model catalog.
 - Each attempt has its own capture. A trace represents one request and one response, including aggregate streaming text. Keep the nested shape in `debug/provider-traces.md` for both readers and writers. The store indexes metadata only.
-- `debug.trace_limit` caps the number of traces. Chat bodies are retained in full. Task clients trace requests made with Run context and cap each body separately.
+- `debug.trace_limit` caps the number of traces. Traces of Slow requests (`performance.md` -> Terms) stay in addition to it (`debug/trace-store.md` -> Slow requests). Chat bodies are retained in full. Task clients trace requests made with Run context and cap each body separately.
 
 ## Privacy and access
 

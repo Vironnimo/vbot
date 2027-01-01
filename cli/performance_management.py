@@ -23,6 +23,14 @@ _RECENT_STALLS = 5
 _STALL_FRAMES = 3
 _STALL_THREADS = 2
 _MEMORY_GROUPS = ("total", "server", "embedding", "mcp", "shell", "other")
+# The phases of a slow Model request in their order; together they are its wait.
+_SLOW_PHASES = {
+    "prepare_ms": "preparing",
+    "retry_ms": "earlier attempts",
+    "send_ms": "sending",
+    "reply_ms": "until the Provider's first reply",
+    "output_ms": "from then to the first output",
+}
 _KEY_GAUGES = (
     "event_loop.utilization",
     "process.cpu_percent",
@@ -526,6 +534,7 @@ def _window_details(window: Mapping[str, Any]) -> list[str]:
     stalls = _sequence(window.get("stalls"))
     dropped = window.get("stalls_dropped")
     extra = f", {dropped} more not stored" if isinstance(dropped, int) and dropped else ""
+    slow = [row for row in _sequence(window.get("slow_requests")) if isinstance(row, dict)]
     return [
         f"window {_window_span(window)} reason={_string_or_default(window.get('reason'), '-')}",
         _gauge_line(gauges_max, "gauges max"),
@@ -535,6 +544,7 @@ def _window_details(window: Mapping[str, Any]) -> list[str]:
         *_metric_section("top metrics by total time", metrics, "sum_ms", _TOP_METRICS),
         *_counter_section(_mapping(window.get("counters"))),
         *_stall_section(stalls, f"stalls (newest first, {len(stalls)} stored{extra}):"),
+        *(["unusually slow Model requests:", *map(_slow_request_row, slow)] if slow else []),
     ]
 
 
@@ -767,3 +777,68 @@ def _sequence(value: object) -> Sequence[Any]:
 def _count(sample: Mapping[str, Any]) -> int:
     count = sample.get("count")
     return count if isinstance(count, int) else 0
+
+
+def _slow_request_row(request: Mapping[str, Any]) -> str:
+    """One Model request's wait for its first output, split into its known phases."""
+    waited = _duration(request.get("waited_ms"))
+    if request.get("answered"):
+        wait = f"{waited} to the first output"
+    else:
+        ended = "stopped" if request.get("cancelled") else "failed"
+        wait = f"{ended} after {waited} without output"
+    usual = request.get("usual_ms")
+    known = f" (usually {_duration(usual)})" if usual is not None else ""
+    phases = ", ".join(
+        f"{label} {_duration(request[name])}"
+        for name, label in _SLOW_PHASES.items()
+        if request.get(name)
+    )
+    sizes = []
+    if request.get("input_tokens") is not None:
+        cached = _whole(request.get("cache_read_tokens") or 0)
+        sizes.append(f"{_whole(request['input_tokens'])} input tokens, {cached} from cache")
+    attempts = request.get("attempts")
+    if isinstance(attempts, int) and attempts > 1:
+        sizes.append(f"{attempts} attempts")
+    lines = [
+        f"- {_time(request.get('started_at'))} {inline_text(request.get('model'))}: {wait}{known}",
+        f"  {'; '.join([phases, *sizes])}",
+        f"  Run {inline_text(request.get('run_id'))}, Model step {request.get('iteration')}",
+    ]
+    traces = [inline_text(trace) for trace in _sequence(request.get("trace_ids"))]
+    if traces:
+        lines[-1] += f", debug trace {', '.join(traces)}"
+    return "\n".join(lines)
+
+
+def _duration(value: object) -> str:
+    if not isinstance(value, int | float):
+        return "-"
+    if value < 1000:
+        return f"{_number(value)} ms"
+    seconds = value / 1000
+    if seconds < 120:
+        return f"{_number(seconds)} s"
+    return f"{_number(seconds / 60)} min" if seconds < 7200 else f"{_number(seconds / 3600)} h"
+
+
+def _number(value: object) -> str:
+    if not isinstance(value, int | float):
+        return "-"
+    if value >= 100:
+        return str(round(value))
+    return f"{value:.1f}" if value >= 1 or value == 0 else f"{value:.2g}"
+
+
+def _whole(value: object) -> str:
+    return str(round(value)) if isinstance(value, int | float) else "-"
+
+
+def _time(value: object) -> str:
+    moment = _local_datetime(value)
+    if moment is None:
+        return "?"
+    # Rounded to whole seconds, which is how precisely a reader looks things up.
+    moment = (moment + timedelta(milliseconds=500)).replace(microsecond=0)
+    return moment.isoformat(sep=" ")

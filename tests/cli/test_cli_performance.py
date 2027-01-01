@@ -703,6 +703,25 @@ OPERATION = {
     ],
     "before": {"count": 1, "mean_ms": 1.011, "p99_ms": 17.0},
 }
+SLOW_REQUEST = {
+    "model": "openai/gpt-5.2",
+    "waited_ms": 32_000.0,
+    "usual_ms": 7_500.0,
+    "answered": True,
+    "cancelled": False,
+    "started_at": "2026-09-29T10:00:00+00:00",
+    "run_id": "run-1",
+    "iteration": 3,
+    "attempts": 2,
+    "prepare_ms": 400.0,
+    "retry_ms": 0.0,
+    "send_ms": None,
+    "reply_ms": 1_600.0,
+    "output_ms": 30_000.0,
+    "input_tokens": 90_000,
+    "cache_read_tokens": 80_000,
+    "trace_ids": ["abc123"],
+}
 REPORT: dict[str, Any] = {
     "hours": 48,
     "compare": None,
@@ -716,6 +735,7 @@ REPORT: dict[str, Any] = {
         "runs": 12,
         "stalls": 40,
         "longest_stall_ms": 6_861.3,
+        "slow_requests": 3,
     },
     "baseline": None,
     "slower": [],
@@ -730,6 +750,14 @@ REPORT: dict[str, Any] = {
             "longest_at": "2026-09-29T10:00:00+00:00",
         }
     ],
+    "slow_requests": {
+        "count": 3,
+        "phases": {"prepare_ms": 800.0, "retry_ms": 0.0, "output_ms": 60_000.0},
+        "requests": [
+            SLOW_REQUEST,
+            {**SLOW_REQUEST, "answered": False, "usual_ms": None, "trace_ids": []},
+        ],
+    },
     "operations": [OPERATION] * 7,
     "memory": {"peak": None, "jumps": [], "idle_growth": []},
     "evidence": [],
@@ -755,6 +783,18 @@ def test_report_ranks_findings_in_units_and_points_to_the_worst_moment(
     lines = out.splitlines()
     assert lines[0].startswith("Performance report for the last 48 hours: 20.0 hours measured")
     assert "Event Loop stalls: 40 (2.0 per hour), longest 6.9 s" in lines
+    assert (
+        "Unusually slow Model requests: 3. Their waits together: preparing 800 ms, "
+        "from then to the first output 60.0 s"
+    ) in lines
+    slow = next(index for index, line in enumerate(lines) if "openai/gpt-5.2" in line)
+    assert lines[slow].endswith("32.0 s to the first output (usually 7.5 s)")
+    assert lines[slow + 1 : slow + 3] == [
+        "  preparing 400 ms, until the Provider's first reply 1.6 s, from then to the first "
+        "output 30.0 s; 90000 input tokens, 80000 from cache; 2 attempts",
+        "  Run run-1, Model step 3, debug trace abc123",
+    ]
+    assert lines[slow + 3].endswith("failed after 32.0 s without output")
     assert "Operations by total time (5 of 7):" in lines
     operation = next(line for line in lines if line.startswith("- sqlite.sessions.read"))
     assert "4.0 h total" in operation and "mean 1.8 ms (before 1.0 ms)" in operation
@@ -780,6 +820,7 @@ def test_report_fits_one_page_with_long_names(rpc: FakeRpc, run_cli: RunCli) -> 
             "storms": [long] * 20,
             "slower": [long] * 20,
             "faster": [long] * 20,
+            "slow_requests": {"requests": [{**SLOW_REQUEST, "model": "m" * 300}] * 20},
         },
     )
 

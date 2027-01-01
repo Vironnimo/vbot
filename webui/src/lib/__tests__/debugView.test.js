@@ -76,6 +76,7 @@ describe('debugView trace state', () => {
         url: '',
         status_code: null,
         duration_ms: null,
+        slow_ms: null,
         type: null,
       },
       expect.objectContaining({
@@ -209,6 +210,7 @@ describe('debugView trace list projections', () => {
         provider_id: 'openai',
         model_id: 'gpt',
         status_code: 429,
+        slow_ms: 31000,
         url: '/responses',
       },
       {
@@ -222,6 +224,7 @@ describe('debugView trace list projections', () => {
       traces[1],
     ]);
     expect(filterTraces(traces, '', 'unknown')).toEqual([traces[2]]);
+    expect(filterTraces(traces, '', 'slow')).toEqual([traces[1]]);
     expect(filterTraces(traces)).toEqual(traces);
   });
   it('names traces by Model, Model Probe or request path', () => {
@@ -507,6 +510,7 @@ function traceEntry(traceId) {
     url: 'https://api.openai.com/v1/responses',
     status_code: 200,
     duration_ms: 100,
+    slow_ms: 31000,
     type: 'provider_request',
   };
 }
