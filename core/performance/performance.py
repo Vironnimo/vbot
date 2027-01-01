@@ -26,6 +26,7 @@ from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Self
@@ -66,6 +67,7 @@ from core.performance._metrics import (
     UNDERFLOW_BUCKET,
     HistogramData,
     MetricRegistry,
+    SourceTotals,
     bucket_bounds,
     bucket_index,
 )
@@ -84,10 +86,12 @@ from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogat
 _LOGGER = get_logger("performance")
 
 MAX_METRIC_NAMES = 1000
+# CPU time of this process; its sources are the kinds of threads.
+THREAD_CPU = "process.cpu"
 RUNTIME_TRACK = "runtime"
 MAX_RECORDING_EVENTS = 500_000
 RETAINED_STALLS = 50
-HISTORY_MAX_BYTES = 64 * 1024 * 1024
+HISTORY_MAX_BYTES = 96 * 1024 * 1024
 EVENT_LOOP_LAG_METRIC = "event_loop.lag"
 _STALL_WARNING_MS = 1000.0
 _STALL_WARNING_INTERVAL_S = 30.0
@@ -109,15 +113,20 @@ class _Sink:
             self.started_perf = perf_counter()
             self.window_started = self.started_perf
             self.metrics = MetricRegistry(max_names=MAX_METRIC_NAMES)
+            self.sources = SourceTotals()
             self.recording: Recording | None = None
             self.gauge_tracks: dict[str, str] = {}
             self.dropped = 0
             self.drop_warned = False
 
-    def observe(self, metric: str, ms: float, started: float | None = None) -> bool:
+    def observe(
+        self, metric: str, ms: float, started: float | None = None, source: str | None = None
+    ) -> bool:
         if not self.metrics.observe(metric, ms):
             self.drop()
             return False
+        if source is not None:
+            self.sources.add(metric, source, ms)
         recording = self.recording
         if recording is not None and (started is None or started >= recording.started_perf):
             recording.observe(metric, ms)
@@ -203,7 +212,7 @@ _SINK = _Sink()
 class Measurement:
     """Context manager returned by :func:`measure`; usable across awaits."""
 
-    __slots__ = ("_args", "_keep", "_metric", "_name", "_span", "_started", "_track")
+    __slots__ = ("_args", "_keep", "_metric", "_name", "_source", "_span", "_started", "_track")
 
     def __init__(
         self,
@@ -211,8 +220,10 @@ class Measurement:
         track: str | None,
         name: str | None,
         args: dict[str, Any] | None,
+        source: str | None = None,
     ) -> None:
         self._metric = metric
+        self._source = source
         self._track = track
         self._name = name
         self._args = args
@@ -232,7 +243,7 @@ class Measurement:
     def __exit__(self, *_exc_info: object) -> None:
         ended = perf_counter()
         accepted = self._keep and _SINK.observe(
-            self._metric, (ended - self._started) * 1000.0, self._started
+            self._metric, (ended - self._started) * 1000.0, self._started, self._source
         )
         span = self._span
         if span is not None:
@@ -259,6 +270,17 @@ class Measurement:
 def record_duration(metric: str, ms: float) -> None:
     """Add one duration in milliseconds to the ``metric`` histogram."""
     _SINK.observe(metric, ms)
+
+
+def record_source(
+    metric: str, source: str, ms: float, *, count: int = 1, max_ms: float | None = None
+) -> None:
+    """Attribute ``ms`` milliseconds of ``metric`` to ``source`` without a histogram.
+
+    For time that is only known as a sum, such as CPU per thread. Pass
+    ``source`` to :func:`measure` or :func:`record_span` for a timed operation.
+    """
+    _SINK.sources.add(metric, source, ms, count=count, max_ms=max_ms)
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,13 +387,16 @@ def measure(
     track: str | None = None,
     name: str | None = None,
     args: dict[str, Any] | None = None,
+    source: str | None = None,
 ) -> Measurement:
     """Measure the wall-clock duration of a ``with`` block into ``metric``.
 
     The histogram is always updated. With ``track`` and an active recording,
     the block also becomes a span named ``name`` (default: the metric).
+    ``source`` names what caused the block, from the same kind of fixed names
+    as metrics: History Windows then show which sources the metric's time came from.
     """
-    return Measurement(metric, track, name, args)
+    return Measurement(metric, track, name, args, source)
 
 
 def record_span(
@@ -383,15 +408,17 @@ def record_span(
     name: str | None = None,
     args: dict[str, Any] | None = None,
     min_span_ms: float = 0.0,
+    source: str | None = None,
 ) -> None:
     """Record a duration that began at ``started`` (a ``time.perf_counter()`` value).
 
     The histogram is always updated. A span is emitted only with ``track``, an
     active recording that began before ``started``, and at least ``min_span_ms``.
+    ``source`` works as for :func:`measure`.
     """
     end = perf_counter() if ended is None else ended
     ms = (end - started) * 1000.0
-    if not _SINK.observe(metric, ms, started) or track is None or ms < min_span_ms:
+    if not _SINK.observe(metric, ms, started, source) or track is None or ms < min_span_ms:
         return
     recording = _SINK.recording
     if recording is not None:
@@ -433,7 +460,9 @@ class PerformanceService:
         history_interval_s: float | None = HISTORY_INTERVAL_SECONDS,
         history_retention_days: int = HISTORY_RETENTION_DAYS,
         history_max_bytes: int = HISTORY_MAX_BYTES,
+        build: Mapping[str, Any] | None = None,
     ) -> None:
+        self._build = None if build is None else dict(build)
         self._recordings_dir = recordings_dir
         self._history_dir = recordings_dir / HISTORY_DIRECTORY
         self._history_interval_s = history_interval_s
@@ -454,6 +483,7 @@ class PerformanceService:
             on_sample=lambda values: self._memory.schedule(
                 values, recording=self._recording is not None
             ),
+            record_cpu=partial(record_source, THREAD_CPU),
         )
         # Worker pools record their own metrics through this module, so the pool
         # type is imported only once a service exists, never at module import.
@@ -726,6 +756,7 @@ class PerformanceService:
         with _SINK.lock:
             _SINK.window_started = perf_counter()
             metrics.take_window_gauges()
+            _SINK.sources.take()
             counters = metrics.counters()
         return WindowStart(started_at, metrics.histograms(), counters)
 
@@ -743,9 +774,11 @@ class PerformanceService:
             metrics = _SINK.metrics
             histograms = metrics.histograms()
             with _SINK.lock:
+                # The next window counts from exactly these readings.
                 counters = metrics.counters()
                 _SINK.window_started = perf_counter()
                 gauges, gauges_max = metrics.take_window_gauges()
+                sources = _SINK.sources.take()
             with self._stall_lock:
                 stalls, self._window_stalls = self._window_stalls, []
                 dropped, self._window_stalls_dropped = self._window_stalls_dropped, 0
@@ -763,6 +796,8 @@ class PerformanceService:
                 gauges_max=gauges_max,
                 stalls=stalls,
                 stalls_dropped=dropped,
+                sources=sources,
+                build=self._build,
             )
             self._append_pending_window()
 

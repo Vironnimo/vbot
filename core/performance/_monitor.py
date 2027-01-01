@@ -2,7 +2,8 @@
 
 The monitor is a task on the observed loop: each tick sleeps one interval,
 records how late it woke, and publishes its next deadline. About once per
-second it samples loop utilization, process resources and injected gauges.
+second it samples loop utilization, process resources, the CPU time of each
+kind of thread and injected gauges.
 
 The watchdog is a daemon thread. When the published deadline is overdue by
 more than the stall threshold, it samples the loop thread's Python stack on
@@ -28,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 import sys
 import sysconfig
 import threading
@@ -56,6 +58,8 @@ _MAX_STALL_THREADS = 5
 # Other threads are named in a stall from this share of its CPU window on.
 _STALL_THREAD_CPU_SHARE = 0.1
 _MEGABYTE = 1024 * 1024
+OTHER_THREADS = "native or ended threads"
+_THREAD_NUMBER = re.compile(r"[-_]\d+(?= \(|$)")
 
 
 Samples = tuple[tuple[int, tuple[str, ...]], ...]
@@ -158,6 +162,7 @@ class LoopMonitor:
         record_gc: Callable[[int, float, float], None],
         on_stall: Callable[[StallRecord], None],
         on_sample: Callable[[dict[str, float]], None] | None = None,
+        record_cpu: Callable[[str, float], None] | None = None,
     ) -> None:
         self._interval_s = interval_s
         self._sample_interval_s = sample_interval_s
@@ -169,6 +174,10 @@ class LoopMonitor:
         self._record_gc = record_gc
         self._on_stall = on_stall
         self._on_sample = on_sample
+        self._record_cpu = record_cpu
+        # CPU seconds at the last sample: per thread, and of the whole process.
+        self._thread_cpu: dict[tuple[int, int], float] = {}
+        self._process_cpu: float | None = None
         self._gc = GcObserver()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
@@ -292,11 +301,48 @@ class LoopMonitor:
             with process.oneshot():
                 cpu_percent = process.cpu_percent(None)
                 rss_mb = process.memory_info().rss / _MEGABYTE
+                times = process.cpu_times()
         except psutil.Error, OSError:
             self._sampler_failed("process")
             return
         self._record_gauge("process.cpu_percent", round(cpu_percent, 1))
         self._record_gauge("process.rss_mb", round(rss_mb, 1))
+        self._sample_cpu(times.user + times.system)
+
+    def _sample_cpu(self, process_s: float) -> None:
+        """Report the CPU time since the last sample by kind of thread.
+
+        What no current Python thread used belongs to native threads and to
+        threads that ended in between.
+        """
+        read_cpu, record = self._read_cpu, self._record_cpu
+        if read_cpu is None or record is None:
+            return
+        current: dict[tuple[int, int], float] = {}
+        used: dict[str, float] = {}
+        for thread in threading.enumerate():
+            ident, native_id = thread.ident, thread.native_id
+            if ident is None or native_id is None:
+                continue
+            cpu = read_cpu(native_id)
+            if cpu is None:
+                continue
+            key = (ident, native_id)
+            current[key] = cpu
+            # A thread first seen now started after the last sample.
+            change = cpu - self._thread_cpu.get(key, 0.0)
+            if change > 0:
+                group = thread_group(thread.name)
+                used[group] = used.get(group, 0.0) + change
+        previous, self._process_cpu = self._process_cpu, process_s
+        self._thread_cpu = current
+        if previous is None:
+            return
+        rest = process_s - previous - sum(used.values())
+        if rest > 0:
+            used[OTHER_THREADS] = rest
+        for group, seconds in used.items():
+            record(group, seconds * 1000.0)
 
     def _sample_injected(self) -> None:
         values = self._read_samplers(self._samplers)
@@ -432,6 +478,11 @@ class LoopMonitor:
                 _count_stack(state.stacks, _raw_stack(frame), _MAX_THREAD_STACKS)
 
 
+def thread_group(name: str) -> str:
+    """Return what a thread is for: its name without the number that tells it apart."""
+    return _THREAD_NUMBER.sub("", name) or name
+
+
 def _count_stack(stacks: dict[_RawStack, int], stack: _RawStack, limit: int) -> None:
     if stack in stacks:
         stacks[stack] += 1
@@ -513,17 +564,25 @@ _PATH_CACHE_LIMIT = 4096
 _PATH_CACHE: dict[str, str] = {}
 # Rendered paths of vBot's own files, collected as frames are rendered.
 _PROJECT_PATHS: set[str] = set()
-_LIBRARY_ROOTS = tuple(
-    sorted(
-        {
-            Path(path).resolve()
-            for key in ("stdlib", "platstdlib", "purelib", "platlib")
-            if (path := sysconfig.get_paths().get(key))
-        },
-        key=lambda path: len(path.parts),
-        reverse=True,
-    )
-)
+
+
+def _library_roots() -> tuple[Path, ...]:
+    """Return the Python library folders, deepest first.
+
+    The installed application's launcher sets Python's search path itself, which
+    leaves ``sys.base_prefix`` and with it the ``sysconfig`` paths unusable. The
+    folders that modules were actually loaded from are right everywhere.
+    """
+    configured = sysconfig.get_paths()
+    roots = [configured.get(key) for key in ("stdlib", "platstdlib", "purelib", "platlib")]
+    for module in (asyncio, psutil):
+        if module.__file__:
+            roots.append(str(Path(module.__file__).parents[1]))
+    resolved = {Path(path).resolve() for path in roots if path}
+    return tuple(sorted(resolved, key=lambda path: len(path.parts), reverse=True))
+
+
+_LIBRARY_ROOTS = _library_roots()
 
 
 def code_path(filename: str) -> str:

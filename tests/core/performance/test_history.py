@@ -13,7 +13,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.performance import PerformanceService, count, record_duration, set_gauge
+from core.performance import (
+    PerformanceService,
+    count,
+    measure,
+    record_duration,
+    record_source,
+    set_gauge,
+)
 from core.performance import performance as performance_module
 from core.performance._history import append_window
 from core.performance._monitor import StallRecord, StallThread
@@ -55,13 +62,17 @@ def _append(directory: Path, window: dict[str, Any], **limits: int) -> None:
 async def test_windows_hold_only_their_own_changes_and_outlive_the_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_failure: str | None
 ) -> None:
-    service = _service(tmp_path)
+    build = {"version": "1.2.3", "revision": "a" * 40, "branch": None, "release": True}
+    service = _service(tmp_path, build=build)
     set_gauge("test.before", 60)
     set_gauge("test.before", 3)
     service.start()
     set_gauge("test.before", 2)
     record_duration("test.op", 100.0)
     record_duration("test.op", 1.0)
+    with measure("test.caused", source="core.x.f"):
+        pass
+    record_source("test.cpu", "pool", 30.0, count=2, max_ms=20.0)
     count("test.events", 3)
     set_gauge("test.level", 7)
     set_gauge("test.level", 2)
@@ -106,6 +117,12 @@ async def test_windows_hold_only_their_own_changes_and_outlive_the_process(
     assert first["process_started_at"] == second["process_started_at"]
     assert first["metrics"]["test.op"]["count"] == 2
     assert first["metrics"]["test.op"]["max_ms"] == 100.0
+    assert "buckets" not in first["metrics"]["test.op"]
+    assert first["build"] == build
+    # Sources belong to one window only.
+    assert first["sources"]["test.caused"]["core.x.f"]["count"] == 1
+    assert first["sources"]["test.cpu"] == {"pool": {"count": 2, "sum_ms": 30.0, "max_ms": 20.0}}
+    assert not {"test.caused", "test.cpu"} & second["sources"].keys()
     assert first["counters"]["test.events"] == 3
     assert (first["gauges"]["test.level"], first["gauges_max"]["test.level"]) == (2, 7)
     assert (first["gauges"]["test.before"], first["gauges_max"]["test.before"]) == (2, 3)

@@ -78,9 +78,11 @@ async def test_run_phases_are_measured_on_the_session_track(
     )
     runtime: Any = StubRuntime(data_dir=tmp_path, agent=agent, adapter=adapter, tools=_registry())
 
+    performance.start()
     performance.start_recording()
     await build_chat_loop(runtime).send("coder", "measure me", session_id="session-one")
     result = await performance.stop_recording()
+    await performance.aclose()
 
     spans = _spans_by_track(result)[SESSION_TRACK]
     assert spans["run"] == 1
@@ -102,5 +104,11 @@ async def test_run_phases_are_measured_on_the_session_track(
         "tool.probe",
     ):
         assert metric in metrics, metric
+    (history_file,) = (tmp_path / "performance" / "history").glob("*.jsonl")
+    sources = json.loads(history_file.read_text("utf-8"))["sources"]
+    for metric in ("provider.response", "provider.first_token"):
+        assert {name: row["count"] for name, row in sources[metric].items()} == {
+            "openai/gpt-5.2": 2
+        }
     # A Tool name the Model invented never becomes a metric.
     assert not any(name.startswith("tool.invented") for name in metrics)

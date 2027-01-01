@@ -262,7 +262,7 @@ class BoundedWorkerPool:
         # Measured in the worker thread: the callable's own time, without the
         # Event Loop's delay in taking the result back, which a busy loop
         # stretches far beyond the work (``event_loop.lag`` shows that delay).
-        with measure(self._run_metric, track=self._track, name=name):
+        with measure(self._run_metric, track=self._track, name=name, source=name):
             return function(*arguments, **keyword_arguments)
 
     def _semaphore(self) -> asyncio.Semaphore:
@@ -377,7 +377,8 @@ class OrderedWorker:
         return _submit_worker(self._executor, partial(self._run_measured, operation))
 
     def _run_measured[OrderedResult](self, operation: Callable[[], OrderedResult]) -> OrderedResult:
-        with measure(self._run_metric, track=self._track, name=worker_call_name(operation)):
+        name = worker_call_name(operation)
+        with measure(self._run_metric, track=self._track, name=name, source=name):
             return operation()
 
     def _settle_hand_off(self) -> None:

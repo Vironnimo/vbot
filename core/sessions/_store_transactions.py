@@ -23,6 +23,8 @@ from core.sessions._store_health import SessionHealth
 from core.sessions._store_schema import session_database_spec
 
 WRITE_PATIENCE_S = 20.0
+# Performance measurements name this module's callers as the cause of a transaction.
+__forwards_database_calls__ = True
 
 
 class _StoreTransactions:

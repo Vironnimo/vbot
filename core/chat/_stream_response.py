@@ -79,7 +79,12 @@ ToolPreviewSink = Callable[[str, str, JsonObject], None]
 """Receives complete normalized Tool Calls while the Model streams."""
 
 
-def _record_first_token(run: Run, started: float) -> None:
+def measured_model(reference: str) -> str:
+    """Return the Provider and Model of an exact reference, without its Connection."""
+    return reference.partition("::")[0]
+
+
+def _record_first_token(run: Run, started: float, reference: str) -> None:
     """Measure one request attempt until its first Model output (``provider.first_token``)."""
     record_span(
         "provider.first_token",
@@ -87,6 +92,7 @@ def _record_first_token(run: Run, started: float) -> None:
         track=session_track(run.agent_id, run.session_id, run.project_id),
         name="first token",
         args={"run_id": run.id, "iteration": run.iteration_count + 1},
+        source=measured_model(reference),
     )
 
 
@@ -235,7 +241,7 @@ async def consume_stream_response(
                     )
                 if awaiting_first_delta:
                     awaiting_first_delta = False
-                    _record_first_token(run, attempt_started)
+                    _record_first_token(run, attempt_started, response_model)
                 last_model_delta_at = time.monotonic()
                 visible_deltas = accumulator.add_delta(delta)
                 for visible_delta in visible_deltas:

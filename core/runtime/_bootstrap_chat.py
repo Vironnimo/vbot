@@ -157,7 +157,9 @@ def bootstrap_chat(
     runtime.chat_runs = runtime._chat_run_manager
     runtime._scratch_areas = _build_scratch_areas(runtime)
     runtime._recall.observe_runs(runtime._chat_run_manager)
-    runtime._performance = _build_performance_service(storage, runtime._chat_run_manager)
+    runtime._performance = _build_performance_service(
+        storage, runtime._chat_run_manager, runtime._build
+    )
     if runtime._attachment_store is None:
         raise RuntimeError("Attachment store not available")
     resolver = ContentBlockResolver(runtime._attachment_store, transcriber=runtime._speech)

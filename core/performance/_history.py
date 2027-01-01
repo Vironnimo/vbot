@@ -3,8 +3,8 @@
 At the end of every window (10 minutes by default) and at shutdown, the
 service appends one JSON line to the file of the window's UTC end date: what
 the histograms and counters gained during the window, the gauges' last and
-highest values, and the window's stalls. Earlier processes thus stay
-inspectable next to their log files.
+highest values, the window's stalls and the build that ran. Earlier processes
+thus stay inspectable next to their log files.
 
 The files are diagnostic artifacts like logs, not durable state: lines are
 only appended, a line torn by a crash is skipped on read, and whole days are
@@ -36,7 +36,9 @@ MAX_WINDOW_STALLS = 20
 _FILE_SUFFIX = ".jsonl"
 _STALL_SAMPLES = 3
 _STALL_THREAD_SAMPLES = 1
-_FILTERED_SECTIONS = ("metrics", "counters", "gauges", "gauges_max")
+# The key of a stored metric's buckets; history readers do not receive it.
+DISTRIBUTION = "buckets"
+_FILTERED_SECTIONS = ("metrics", "sources", "counters", "gauges", "gauges_max")
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,9 +62,11 @@ def window_record(
     gauges_max: Mapping[str, float],
     stalls: Sequence[Mapping[str, Any]],
     stalls_dropped: int,
+    sources: Mapping[str, Mapping[str, Any]] | None = None,
+    build: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return one window line: the changes since ``start`` and the window's stalls."""
-    metrics: dict[str, dict[str, float | int]] = {}
+    metrics: dict[str, dict[str, Any]] = {}
     for name in sorted(histograms):
         current = histograms[name]
         earlier = start.histograms.get(name)
@@ -72,7 +76,8 @@ def window_record(
         else:
             window = current.since(earlier)
         if window.count > 0:
-            metrics[name] = window.summary()
+            # Percentiles of several windows can only be combined from buckets.
+            metrics[name] = {**window.summary(), DISTRIBUTION: window.distribution()}
     counter_changes: dict[str, int] = {}
     for name in sorted(counters):
         value = counters[name]
@@ -84,7 +89,9 @@ def window_record(
         **_bounds(start.started_at, ended_at),
         "reason": reason,
         "process_started_at": process_started_at.isoformat(),
+        "build": None if build is None else dict(build),
         "metrics": metrics,
+        "sources": dict(sources or {}),
         "counters": counter_changes,
         "gauges": dict(gauges),
         "gauges_max": dict(gauges_max),
@@ -165,10 +172,12 @@ def read_history(
     until: datetime | None,
     limit: int,
     names: Collection[str] | None,
+    distributions: bool = False,
 ) -> dict[str, Any]:
     """Return the newest ``limit`` windows that overlap ``since``..``until``, oldest first.
 
-    With ``names``, each window keeps only those metrics, counters and gauges.
+    With ``names``, each window keeps only those metrics, sources, counters and
+    gauges. ``distributions`` keeps the metrics' buckets for combining windows.
     """
     windows: list[dict[str, Any]] = []
     since_day = None if since is None else since.astimezone(UTC).date()
@@ -201,7 +210,10 @@ def read_history(
                 continue
             if until is not None and started_at > until:
                 continue
-            candidate = (ended_at, position, _filtered(record, names))
+            record = _filtered(record, names)
+            if not distributions:
+                _drop_distributions(record)
+            candidate = (ended_at, position, record)
             if len(newest) < remaining:
                 heapq.heappush(newest, candidate)
             else:
@@ -214,6 +226,12 @@ def read_history(
         "complete": not incomplete_days,
         "incomplete_days": sorted(incomplete_days),
     }
+
+
+def _drop_distributions(window: dict[str, Any]) -> None:
+    for metric in window["metrics"].values():
+        if isinstance(metric, dict):
+            metric.pop(DISTRIBUTION, None)
 
 
 def _day_files(directory: Path) -> list[tuple[date, Path]]:

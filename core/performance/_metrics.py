@@ -21,6 +21,9 @@ _LOG_FACTOR = math.log(BUCKET_FACTOR)
 BUCKET_COUNT = math.ceil(math.log(MAX_BUCKET_MS / MIN_BUCKET_MS) / _LOG_FACTOR)
 UNDERFLOW_BUCKET = 0
 OVERFLOW_BUCKET = BUCKET_COUNT + 1
+# The source of everything beyond a metric's largest sources.
+OTHER_SOURCE = "other"
+_KEPT_SOURCES = 15
 _PERCENTILES = (("p50_ms", 0.50), ("p90_ms", 0.90), ("p99_ms", 0.99))
 _MIDPOINT_FACTOR = math.sqrt(BUCKET_FACTOR)
 
@@ -122,6 +125,10 @@ class HistogramData:
             result[key] = _rounded(self._percentile(ordered, quantile))
         return result
 
+    def distribution(self) -> list[int]:
+        """Return the occupied buckets as a flat ``[index, count, ...]`` list."""
+        return [value for item in sorted(self.buckets.items()) for value in item]
+
     def _percentile(self, ordered: list[tuple[int, int]], quantile: float) -> float:
         if self.count == 0:
             return 0.0
@@ -144,6 +151,84 @@ class HistogramData:
 
 def _rounded(value: float) -> float:
     return round(value, 3)
+
+
+class SourceTotals:
+    """Which source a metric's time came from, counted until the next window.
+
+    A source is a code-defined or configured name behind one observation, such
+    as the function that read a database or the Model that answered. It gets a
+    count, a sum and a maximum instead of a histogram, so many sources stay
+    cheap. Beyond the caps an observation counts under ``OTHER_SOURCE``.
+    """
+
+    def __init__(self, *, max_metrics: int = 100, max_sources: int = 200) -> None:
+        self._max_metrics = max_metrics
+        self._max_sources = max_sources
+        self._lock = threading.Lock()
+        self._totals: dict[str, dict[str, list[float]]] = {}
+
+    def add(
+        self, metric: str, source: str, ms: float, *, count: int = 1, max_ms: float | None = None
+    ) -> None:
+        """Add ``count`` observations of together ``ms`` milliseconds."""
+        longest = ms if max_ms is None else max_ms
+        if not (0.0 <= ms < math.inf and 0.0 <= longest < math.inf):
+            ms = longest = 0.0
+        with self._lock:
+            sources = self._totals.get(metric)
+            if sources is None:
+                if len(self._totals) >= self._max_metrics:
+                    return
+                sources = self._totals[metric] = {}
+            total = sources.get(source)
+            if total is None:
+                if len(sources) >= self._max_sources:
+                    source = OTHER_SOURCE
+                total = sources.setdefault(source, [0, 0.0, 0.0])
+            total[0] += count
+            total[1] += ms
+            if longest > total[2]:
+                total[2] = longest
+
+    def current(self) -> dict[str, dict[str, dict[str, float]]]:
+        """Return the totals so far, each metric's largest sources by time."""
+        with self._lock:
+            copies = {
+                metric: {source: total.copy() for source, total in sources.items()}
+                for metric, sources in self._totals.items()
+            }
+        return _largest_sources(copies)
+
+    def take(self) -> dict[str, dict[str, dict[str, float]]]:
+        """Return the totals and start the next window empty."""
+        with self._lock:
+            taken, self._totals = self._totals, {}
+        return _largest_sources(taken)
+
+
+def _largest_sources(
+    totals: dict[str, dict[str, list[float]]],
+) -> dict[str, dict[str, dict[str, float]]]:
+    result: dict[str, dict[str, dict[str, float]]] = {}
+    for metric in sorted(totals):
+        sources = totals[metric]
+        rest = sources.pop(OTHER_SOURCE, None) or [0, 0.0, 0.0]
+        ordered = sorted(sources.items(), key=lambda item: (-item[1][1], item[0]))
+        for _source, (count, total_ms, max_ms) in ordered[_KEPT_SOURCES:]:
+            rest = [rest[0] + count, rest[1] + total_ms, max(rest[2], max_ms)]
+        rows = ordered[:_KEPT_SOURCES]
+        if rest[0]:
+            rows.append((OTHER_SOURCE, rest))
+        result[metric] = {
+            source: {
+                "count": int(count),
+                "sum_ms": _rounded(total_ms),
+                "max_ms": _rounded(max_ms),
+            }
+            for source, (count, total_ms, max_ms) in rows
+        }
+    return result
 
 
 class MetricRegistry:
@@ -239,6 +324,13 @@ class MetricRegistry:
             values.update(self._window_only)
             self._window_only.clear()
             peaks, self._peaks = self._peaks, levels
+        return dict(sorted(values.items())), dict(sorted(peaks.items()))
+
+    def window_gauges(self) -> tuple[dict[str, float], dict[str, float]]:
+        """Return the open window's values and peaks without ending it."""
+        with self._lock:
+            values = {**self._gauges, **self._window_only}
+            peaks = dict(self._peaks)
         return dict(sorted(values.items())), dict(sorted(peaks.items()))
 
     def raise_gauge(self, name: str, value: float) -> bool:

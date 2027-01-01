@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Literal
 
+from core.database._callers import transaction_source
 from core.database._connections import (
     BUSY_TIMEOUT_MS,
     apply_wal_with_fallback,
@@ -84,7 +85,8 @@ class ConnectionRuntime:
     ``execute_read`` retries a complete read callback within its budget.
     Each write attempt is measured as ``sqlite.<name>.write`` after
     ``sqlite.<name>.write_wait`` for the connection lock; each read transaction,
-    including the caller's work, as ``sqlite.<name>.read``.
+    including the caller's work, as ``sqlite.<name>.read``. Both name the
+    calling function as their source.
     """
 
     def __init__(
@@ -213,6 +215,7 @@ class ConnectionRuntime:
         constraint errors, API misuse and the operation's own exceptions reach
         the caller unchanged after the rollback.
         """
+        source = transaction_source(operation)
         deadline = time.monotonic() + patience_s
         while True:
             committed = False
@@ -228,7 +231,10 @@ class ConnectionRuntime:
                     )
                     connection = self._ready_writer()
                     with measure(
-                        self._write_metric, track=PERFORMANCE_TRACK, name=f"{self.name} write"
+                        self._write_metric,
+                        track=PERFORMANCE_TRACK,
+                        name=f"{self.name} write",
+                        source=source,
                     ):
                         connection.execute("BEGIN IMMEDIATE")
                         try:
@@ -274,10 +280,11 @@ class ConnectionRuntime:
         patience_s: float = WRITE_PATIENCE_S,
     ) -> Result:
         """Retry a side-effect-free read callback within one contention budget."""
+        source = transaction_source(operation)
         deadline = time.monotonic() + patience_s
         while True:
             try:
-                with self.read_ctx() as connection:
+                with self.read_ctx(source=source) as connection:
                     return operation(connection)
             except _ReadBusyError:
                 if not self._sleep_before_retry(deadline, patience_s):
@@ -298,7 +305,11 @@ class ConnectionRuntime:
 
     @contextlib.contextmanager
     def read_ctx(
-        self, *, attachment: tuple[str, Path] | None = None, admission_patience_s: float = 0.0
+        self,
+        *,
+        attachment: tuple[str, Path] | None = None,
+        admission_patience_s: float = 0.0,
+        source: str | None = None,
     ) -> Iterator[sqlite3.Connection]:
         """Yield one read connection, optionally waiting for admission on a worker.
 
@@ -307,7 +318,12 @@ class ConnectionRuntime:
         """
         try:
             with (
-                measure(self._read_metric, track=PERFORMANCE_TRACK, name=f"{self.name} read"),
+                measure(
+                    self._read_metric,
+                    track=PERFORMANCE_TRACK,
+                    name=f"{self.name} read",
+                    source=source or transaction_source(),
+                ),
                 self._read_transaction(
                     attachment=attachment, admission_patience_s=admission_patience_s
                 ) as connection,

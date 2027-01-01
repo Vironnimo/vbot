@@ -598,7 +598,7 @@ class WireRequestRunner:
             )
             timer.finish()
             # Without streaming, the first output arrives with the whole response.
-            _record_first_token(run, send_started)
+            _record_first_token(run, send_started, response_model)
             # A buffered response may arrive while the Adapter handles Stop.
             # Extract its Usage but never accept the late answer or Tool Calls.
             normalized = await _finish_visible_boundary(

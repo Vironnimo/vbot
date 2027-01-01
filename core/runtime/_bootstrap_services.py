@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from core.computers.ssh import SshDirectory
     from core.projects import ProjectStore
     from core.runtime.runtime import Runtime
+    from core.utils.version import BuildIdentity
 
 _LOGGER = get_logger("core")
 
@@ -285,7 +286,7 @@ def _build_scratch_areas(runtime: Runtime) -> ScratchAreas:
 
 
 def _build_performance_service(
-    storage: StorageManager, run_manager: ChatRunManager
+    storage: StorageManager, run_manager: ChatRunManager, build: BuildIdentity | None
 ) -> PerformanceService:
     """Build the process measurement owner with the Run gauges it samples."""
     return PerformanceService(
@@ -294,6 +295,7 @@ def _build_performance_service(
             "runs.active": lambda: len(run_manager.active_runs()),
             "runs.queued": lambda: len(run_manager.all_queued()),
         },
+        build=None if build is None else build.to_payload(),
     )
 
 
