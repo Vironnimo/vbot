@@ -542,7 +542,7 @@ def create_app(
                     frames,
                     file_delivery=file_delivery,
                     file_actor=_file_actor(websocket.scope),
-                    shared_bus=event_bus,
+                    shared=True,
                 )
         except ServerReplayGapError:
             await websocket.close(code=1013, reason="Replay gap; reconnect")

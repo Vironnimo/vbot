@@ -180,7 +180,9 @@ async def _wait_for_subscriber(bus: ServerEventBus) -> None:
 async def test_subscribe_replays_events_after_the_cursor_then_follows_live_ones() -> None:
     bus = ServerEventBus()
     bus.publish(RUN_STARTED_SERVER_EVENT, {"id": "a"})
-    bus.publish(RUN_OUTPUT_SERVER_EVENT, {"id": "a"})
+    payload = {"items": ["original"]}
+    bus.publish(RUN_OUTPUT_SERVER_EVENT, payload)
+    payload["items"].clear()
     bus.publish(RUN_COMPLETED_SERVER_EVENT, {"id": "a"})
 
     async with (
@@ -189,6 +191,7 @@ async def test_subscribe_replays_events_after_the_cursor_then_follows_live_ones(
         aclosing(bus.subscribe(after_sequence=4)) as ahead,
     ):
         replayed_all = [await anext(everything) for _ in range(3)]
+        replayed_all[1]["payload"]["items"].append("local")
         replayed_newer = [await anext(newer) for _ in range(2)]
         # A cursor ahead of the bus replays nothing and waits live.
         first_ahead = asyncio.ensure_future(anext(ahead))
@@ -198,6 +201,7 @@ async def test_subscribe_replays_events_after_the_cursor_then_follows_live_ones(
         live = [await anext(everything), await anext(newer), await first_ahead]
 
     assert [event["sequence"] for event in replayed_all] == [1, 2, 3]
+    assert replayed_newer[0]["payload"] == {"items": ["original"]}
     assert [(event["sequence"], event["type"]) for event in replayed_newer] == [
         (2, RUN_OUTPUT_SERVER_EVENT),
         (3, RUN_COMPLETED_SERVER_EVENT),
@@ -337,8 +341,11 @@ async def test_a_worker_thread_publish_wakes_the_waiting_subscriber_promptly() -
 
 
 @pytest.mark.asyncio
-async def test_concurrent_thread_and_loop_publishes_get_unique_contiguous_sequences() -> None:
-    bus = ServerEventBus()
+@pytest.mark.parametrize("before_first_subscription", [True, False])
+async def test_concurrent_thread_and_loop_publishes_get_unique_contiguous_sequences(
+    before_first_subscription: bool,
+) -> None:
+    bus = await asyncio.to_thread(ServerEventBus) if before_first_subscription else ServerEventBus()
     workers, per_worker, on_loop = 6, 40, 40
     total = workers * per_worker + on_loop
     barrier = threading.Barrier(workers)
@@ -350,14 +357,18 @@ async def test_concurrent_thread_and_loop_publishes_get_unique_contiguous_sequen
 
     with _foreign_loop_calls(asyncio.get_running_loop()) as foreign_calls:
         async with aclosing(bus.subscribe()) as events:
-            consumer = asyncio.ensure_future(_collect(events, total))
-            await _wait_for_subscriber(bus)
+            consumer = None
+            if not before_first_subscription:
+                consumer = asyncio.ensure_future(_collect(events, total))
+                await _wait_for_subscriber(bus)
             threads, errors = _run_threads(
                 [lambda worker=worker: publish_batch(worker) for worker in range(workers)]
             )
             for index in range(on_loop):
                 bus.publish(RUN_OUTPUT_SERVER_EVENT, {"worker": "loop", "index": index})
                 await asyncio.sleep(0)
+            if consumer is None:
+                consumer = asyncio.ensure_future(_collect(events, total))
             done, _pending = await asyncio.wait({consumer}, timeout=10)
             for thread in threads:
                 thread.join()
