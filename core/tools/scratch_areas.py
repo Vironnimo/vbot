@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import chain
 from pathlib import Path
 from threading import Event, Lock, RLock
 from weakref import WeakValueDictionary
@@ -676,10 +677,12 @@ class ScratchAreas:
             return 0
         removed = 0
         visited: set[str] = set()
+        deferred: list[str] = []
         cutoff = self._clock() - SCRATCH_RETENTION.total_seconds()
-        for name in names:
+        for index, name in enumerate(chain(names, deferred)):
             if stopping is not None and stopping.is_set():
                 break
+            retry = index >= len(names)
             try:
                 candidate = self.root / name
                 if _TRASH.fullmatch(name):
@@ -687,11 +690,19 @@ class ScratchAreas:
                     removed += 1
                     continue
                 area_name = name.removeprefix(_RETIRE_PREFIX)
-                if not is_safe_id(area_name) or area_name in visited:
+                if not is_safe_id(area_name) or (not retry and area_name in visited):
                     continue
                 visited.add(area_name)
                 candidate = self.root / area_name
-                root_id = self._root_for_area(area_name)
+                try:
+                    root_id = self._root_for_area(area_name)
+                except BlockingIOError as error:
+                    # Let the cold inventory progress while other areas are swept.
+                    # Retry only the lookup, never a partially completed removal.
+                    if retry or error.errno != errno.EAGAIN:
+                        raise
+                    deferred.append(name)
+                    continue
                 with self._area_lock(root_id):
                     if self._pending_retirement(candidate):
                         trash = self._retire_archived(candidate)
