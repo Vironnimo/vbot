@@ -225,7 +225,7 @@ def compaction_user_quote_text(fields: JsonObject) -> str:
     return COMPACTION_USER_QUOTE_PREFIX + quoted.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True, weakref_slot=True)
 class ChatMessage:
     """Canonical message persisted in the Session database."""
 
