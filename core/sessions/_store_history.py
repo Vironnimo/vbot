@@ -247,18 +247,23 @@ def run_history(
         else view_seq(connection, ranges, where="e.role = 'compaction_checkpoint'", role_index=True)
     )
     if checkpoint is not None and checkpoint > 0:
-        batch, prefix = _run_window(connection, ranges, checkpoint)
+        batch, decode_prefix = _run_window(connection, ranges, checkpoint)
     else:
-        batch, prefix = view_batch(connection, ranges), RunHistoryPrefix()
+        batch, decode_prefix = view_batch(connection, ranges), RunHistoryPrefix
     sequences = tuple(int(row["seq"]) for row in batch.rows)
     cursor = _cursor_of(state)
     usage = session_usage(connection, state)
-    return lambda: SessionRunHistory(batch.consume_messages(), sequences, cursor, usage, prefix)
+
+    def decode() -> SessionRunHistory:
+        prefix = decode_prefix()
+        return SessionRunHistory(batch.consume_messages(), sequences, cursor, usage, prefix)
+
+    return decode
 
 
 def _run_window(
     connection: sqlite3.Connection, ranges: Sequence[ViewRange], checkpoint: int
-) -> tuple[_store_decode.EntryBatch, RunHistoryPrefix]:
+) -> tuple[_store_decode.EntryBatch, Callable[[], RunHistoryPrefix]]:
     """Select the same entries Chat keeps when trimming a live Run after Compaction."""
     measured, sized = context_anchors(connection, ranges)
     anchor = measured if sized is None else sized
@@ -309,20 +314,20 @@ def _run_window(
             )
         )
         rows.sort(key=lambda row: row["seq"])
-    prefix = _run_prefix(connection, _store_lineage.clip(ranges, 0, lower), rows)
+    decode_prefix = _run_prefix(connection, _store_lineage.clip(ranges, 0, lower), rows)
     rows.extend(
         _store_lineage.ordered_rows(
             connection, ranges, columns=_store_decode.ENTRY_COLUMNS, lower=lower
         )
     )
-    return _store_decode.select_batch(connection, rows), prefix
+    return _store_decode.select_batch(connection, rows), decode_prefix
 
 
 def _run_prefix(
     connection: sqlite3.Connection,
     earlier: Sequence[ViewRange],
     retained: Sequence[sqlite3.Row],
-) -> RunHistoryPrefix:
+) -> Callable[[], RunHistoryPrefix]:
     """Collect facts from the omitted entries without hydrating their Message bodies."""
     predicate = _store_lineage.range_predicate()
     transition = view_seq(
@@ -334,6 +339,7 @@ def _run_prefix(
     )
     checkpoints = count = highest = 0
     sources: set[str] = set()
+    projects: list[sqlite3.Row] = []
     kept = json.dumps([row["seq"] for row in retained])
     for span in earlier:
         params = _store_lineage.range_params(span)
@@ -371,35 +377,38 @@ def _run_prefix(
         ):
             count += 1
             highest = max(highest, int(reference or 0))
-    return RunHistoryPrefix(
-        checkpoints=checkpoints,
-        image_count=count,
-        highest_image_reference=highest,
-        project_id=_prefix_project(connection, earlier, kept),
-        import_sources=frozenset(sources),
-        transition_seen=transition is not None,
-    )
+        projects.extend(
+            connection.execute(
+                "SELECT t.content, t.content_zstd FROM entries AS e INDEXED BY entries_by_role "
+                "CROSS JOIN tool_calls AS c ON c.result_entry_key = e.entry_key "
+                "CROSS JOIN entry_text AS t ON t.entry_key = e.entry_key "
+                f"WHERE {predicate} AND e.role = 'tool' AND c.name = ? "
+                "AND e.seq NOT IN (SELECT value FROM json_each(?)) ORDER BY e.seq",
+                (*params, PROJECT_TOOL_MESSAGE_NAME, kept),
+            )
+        )
 
+    def decode() -> RunHistoryPrefix:
+        from core.sessions.history import project_id_from_tool_result
 
-def _prefix_project(
-    connection: sqlite3.Connection, ranges: Sequence[ViewRange], kept: str
-) -> str | None:
-    """Look backwards through Project results only, skipping failed or unrelated calls."""
-    from core.sessions.history import project_id_from_tool_result
-
-    for span in reversed(ranges):
-        for row in connection.execute(
-            "SELECT t.content, t.content_zstd FROM entries AS e INDEXED BY entries_by_role "
-            "CROSS JOIN tool_calls AS c ON c.result_entry_key = e.entry_key "
-            "CROSS JOIN entry_text AS t ON t.entry_key = e.entry_key "
-            f"WHERE {_store_lineage.range_predicate()} AND e.role = 'tool' "
-            "AND c.name = ? AND e.seq NOT IN (SELECT value FROM json_each(?)) ORDER BY e.seq DESC",
-            (*_store_lineage.range_params(span), PROJECT_TOOL_MESSAGE_NAME, kept),
-        ):
+        # Only decompress and parse candidates after releasing the database reader.
+        project = None
+        while projects:
+            row = projects.pop()
             content = decode_payload(row["content"], row["content_zstd"])
             if content and (project := project_id_from_tool_result(content)):
-                return project
-    return None
+                break
+        projects.clear()
+        return RunHistoryPrefix(
+            checkpoints=checkpoints,
+            image_count=count,
+            highest_image_reference=highest,
+            project_id=project,
+            import_sources=frozenset(sources),
+            transition_seen=transition is not None,
+        )
+
+    return decode
 
 
 def active_user_message_count(
