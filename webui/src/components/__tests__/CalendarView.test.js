@@ -1248,6 +1248,22 @@ describe('CalendarView', () => {
         // A renamed Agent can have its old id reassigned while the target
         // picker is open or while the user temporarily disables delivery.
         const backend = rpcMock.getMockImplementation();
+        if (kind === 'reminder') {
+          rpcMock.mockImplementation((method, params) =>
+            method === 'agent.list'
+              ? Promise.resolve({ agents: [{ id: 'other' }], complete: false })
+              : backend(method, params),
+          );
+          props.agentsRefreshToken += 1;
+          await waitForCondition(() =>
+            document.body.textContent.includes(
+              t('calendar.jobs.targetsPartial'),
+            ),
+          );
+          expect(
+            document.getElementById('calendar-reminder-target').textContent,
+          ).toContain('main');
+        }
         rpcMock.mockImplementation((method, params) =>
           method === 'agent.list'
             ? Promise.resolve({
@@ -1265,6 +1281,9 @@ describe('CalendarView', () => {
           document
             .getElementById('calendar-reminder-target')
             ?.textContent.includes('Renamed'),
+        );
+        expect(document.body.textContent).not.toContain(
+          t('calendar.jobs.targetsPartial'),
         );
         button(
           kind === 'reminder'

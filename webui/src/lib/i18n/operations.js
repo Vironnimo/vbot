@@ -275,8 +275,7 @@ export default Object.freeze({
   'calendar.jobs.incomplete':
     'Some Agent jobs may be missing. Check Automation storage on the server.',
   'calendar.jobs.unavailableAgent': '{agent} (unavailable)',
-  'calendar.jobs.targetsPartial':
-    'Some Project Agent targets could not be loaded.',
+  'calendar.jobs.targetsPartial': 'Some Agent targets could not be loaded.',
   'calendar.jobs.next': 'Next: {time}',
   'calendar.jobs.noNext': 'No upcoming Run',
   'calendar.jobs.last': 'Last: {outcome}',

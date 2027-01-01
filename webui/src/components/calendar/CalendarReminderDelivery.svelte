@@ -30,7 +30,9 @@
       options = buildAgentTargetOptions(result.agents, result.projectTeams);
       if (!disabled && !values.target) onTarget(options[0]?.value ?? '');
       loadError =
-        result.agentError || result.projectError || result.failedProjects.length
+        result.agentsIncomplete ||
+        result.projectError ||
+        result.failedProjects.length
           ? t('calendar.jobs.targetsPartial')
           : '';
     });
