@@ -85,7 +85,12 @@ COMMAND_PATHS: dict[str, dict[str, tuple[str, ...]]] = {
         "targets": ("target", "list"),
     },
     "skill": {"write-file": ("file", "write"), "remove-file": ("file", "remove")},
-    "performance": {"record-start": ("record", "start"), "record-stop": ("record", "stop")},
+    "performance": {
+        "record-start": ("record", "start"),
+        "record-stop": ("record", "stop"),
+        "allocations-start": ("allocations", "start"),
+        "allocations-stop": ("allocations", "stop"),
+    },
     "statistics": {
         "period-show": ("period", "show"),
         "period-start": ("period", "start"),
@@ -495,6 +500,12 @@ PERFORMANCE_HELP = {
     "record-start": "Start recording a performance timeline",
     "record-stop": "Stop the active recording and write its trace file",
     "recordings": "List stored performance recordings, newest first",
+    "memory": "Measure private RAM by process group on the server",
+    "allocations-start": (
+        "Sample server RAM growth alongside Python code activity. "
+        "Samples cannot assign exact bytes to a line"
+    ),
+    "allocations-stop": ("Stop sampling or read the last automatic result and show memory growth"),
     "heap": "Count the objects the garbage collector tracks, by type and module",
     "history": "Show stored 10-minute summaries, also from earlier server processes",
 }
@@ -723,6 +734,7 @@ GROUP_HELP = {
     ("task-model", "option"): "Show, set or unset the options of a task target",
     ("skill", "file"): "Write or remove supporting files of an editable Skill",
     ("performance", "record"): "Start and stop recording a performance timeline",
+    ("performance", "allocations"): "Investigate memory growth on the server",
 }
 
 

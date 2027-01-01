@@ -157,6 +157,7 @@ class LoopMonitor:
         record_gauge: Callable[[str, float], None],
         record_gc: Callable[[int, float, float], None],
         on_stall: Callable[[StallRecord], None],
+        on_sample: Callable[[dict[str, float]], None] | None = None,
     ) -> None:
         self._interval_s = interval_s
         self._sample_interval_s = sample_interval_s
@@ -167,6 +168,7 @@ class LoopMonitor:
         self._record_gauge = record_gauge
         self._record_gc = record_gc
         self._on_stall = on_stall
+        self._on_sample = on_sample
         self._gc = GcObserver()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
@@ -297,14 +299,30 @@ class LoopMonitor:
         self._record_gauge("process.rss_mb", round(rss_mb, 1))
 
     def _sample_injected(self) -> None:
-        for name, sampler in self._samplers.items():
+        values = self._read_samplers(self._samplers)
+        for name, value in values.items():
+            self._record_gauge(name, value)
+        if self._on_sample is not None:
+            self._on_sample(values)
+
+    def run_counts(self) -> dict[str, float]:
+        """Read current Run counts on the Event Loop, independently of monitor ticks."""
+        return self._read_samplers(("runs.active", "runs.queued"))
+
+    def _read_samplers(self, names: Iterable[str]) -> dict[str, float]:
+        values: dict[str, float] = {}
+        for name in names:
+            sampler = self._samplers.get(name)
+            if sampler is None:
+                continue
             try:
                 value = sampler()
                 if not math.isfinite(value):
                     raise ValueError("Gauge sample was not finite")
-                self._record_gauge(name, value)
+                values[name] = value
             except Exception:
                 self._sampler_failed(name)
+        return values
 
     def _sampler_failed(self, name: str) -> None:
         if name in self._failed_samplers:
@@ -368,14 +386,19 @@ class LoopMonitor:
 
     def _sample(self, capture: _StallCapture, loop: asyncio.AbstractEventLoop) -> None:
         frames = sys._current_frames()  # noqa: SLF001 - sampling profiler access.
-        thread_id = self._loop_thread_id
-        frame = frames.get(thread_id) if thread_id is not None else None
-        if frame is not None:
-            _count_stack(capture.stacks, _raw_stack(frame), _MAX_DISTINCT_STACKS)
-        if capture.awaited_by is None:
-            capture.awaited_by = _awaiter_stack(loop)
-        if self._read_cpu is not None:
-            self._sample_threads(capture, frames)
+        # This dictionary includes our own frame, and another profiler can
+        # simultaneously hold ours. Release all stacks before returning.
+        frames.pop(threading.get_ident(), None)
+        try:
+            thread_id = self._loop_thread_id
+            if thread_id is not None and thread_id in frames:
+                _count_stack(capture.stacks, _raw_stack(frames[thread_id]), _MAX_DISTINCT_STACKS)
+            if capture.awaited_by is None:
+                capture.awaited_by = _awaiter_stack(loop)
+            if self._read_cpu is not None:
+                self._sample_threads(capture, frames)
+        finally:
+            frames.clear()
 
     def _sample_threads(
         self, capture: _StallCapture, frames: Mapping[int, FrameType] | None

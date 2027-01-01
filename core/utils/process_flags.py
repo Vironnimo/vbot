@@ -4,7 +4,7 @@ import ctypes
 import os
 import subprocess
 import sys
-from functools import cache
+from functools import cache, lru_cache
 from typing import Any, cast
 
 _JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
@@ -156,33 +156,40 @@ def _windows_explicit_breakaway_allowed() -> bool:
 
 def windows_immediate_job() -> tuple[frozenset[int], int] | None:
     """Return the member pids and limit flags of this process's immediate Job."""
-    from ctypes import wintypes
-
     flags = _immediate_limit_flags()
     if flags is None:
         return None
+    return windows_job_members(None), flags
+
+
+@lru_cache(maxsize=16)
+def windows_job_pid_list_type(capacity: int) -> type[ctypes.Structure]:
+    class ProcessIdList(ctypes.Structure):
+        _fields_ = [
+            ("NumberOfAssignedProcesses", ctypes.c_uint32),
+            ("NumberOfProcessIdsInList", ctypes.c_uint32),
+            ("ProcessIdList", ctypes.c_size_t * capacity),
+        ]
+
+    return ProcessIdList
+
+
+def windows_job_members(handle: int | None) -> frozenset[int]:
+    """Read all members of a given Job, or the immediate one for a null handle."""
     windows_ctypes = cast(Any, ctypes)
     kernel32, _ = _immediate_job_api()
     capacity = 256
     while True:
-
-        class ProcessIdList(ctypes.Structure):
-            _fields_ = [
-                ("NumberOfAssignedProcesses", wintypes.DWORD),
-                ("NumberOfProcessIdsInList", wintypes.DWORD),
-                ("ProcessIdList", ctypes.c_size_t * capacity),
-            ]
-
-        listed = ProcessIdList()
+        listed = windows_job_pid_list_type(capacity)()
         if kernel32.QueryInformationJobObject(
-            None,
+            handle,
             _JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS,
             ctypes.byref(listed),
             ctypes.sizeof(listed),
             None,
         ):
             count = int(listed.NumberOfProcessIdsInList)
-            return frozenset(int(pid) for pid in listed.ProcessIdList[:count]), flags
+            return frozenset(int(pid) for pid in listed.ProcessIdList[:count])
         error = windows_ctypes.get_last_error()
         if error != _ERROR_MORE_DATA or capacity >= 65536:
             raise windows_ctypes.WinError(error)

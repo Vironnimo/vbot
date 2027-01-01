@@ -74,6 +74,7 @@ from core.utils.processes import (
     GuardedChildExit,
     create_subprocess_exec,
     guarded_process_launch,
+    record_shell_process,
     subprocess_creation_flags,
     wait_for_exit,
 )
@@ -384,6 +385,7 @@ async def launch_pipe_process(
     trees: list[ProcessTree] = []
 
     def created(pid: int) -> None:
+        record_shell_process(pid)
         tree = tracker(pid)
         try:
             if sys.platform == "win32":

@@ -48,6 +48,8 @@ class LoadConfig:
     history_tokens: int = 0
     run_timeout_seconds: float = 300.0
     recording_max_seconds: int = 1800
+    memory_cycles: int = 0
+    memory_allocations: bool = False
     snapshot_interval_seconds: float = DEFAULT_SNAPSHOT_INTERVAL_SECONDS
     profile: bool = False
     profile_gil: bool = False
@@ -72,6 +74,12 @@ class LoadConfig:
         duration = self.duration_seconds
         if duration is not None and (not math.isfinite(duration) or duration <= 0):
             raise ValueError("--duration must be finite and positive")
+        if self.memory_cycles < 0:
+            raise ValueError("--memory-cycles must not be negative")
+        if self.memory_allocations and not self.memory_cycles:
+            raise ValueError("--memory-allocations requires --memory-cycles greater than zero")
+        if self.memory_cycles and (duration is not None or self.scenario != "sessions"):
+            raise ValueError("--memory-cycles needs the sessions scenario with fixed turns")
         if not math.isfinite(self.snapshot_interval_seconds) or self.snapshot_interval_seconds <= 0:
             raise ValueError("--snapshot-interval must be finite and positive")
         if not math.isfinite(self.run_timeout_seconds) or self.run_timeout_seconds <= 0:

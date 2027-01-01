@@ -8,12 +8,22 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from core.performance._errors import (
+        AllocationsActiveError,
+        AllocationsInactiveError,
+        AllocationsUnavailableError,
+        PerformanceError,
+        RecordingActiveError,
+        RecordingInactiveError,
+    )
     from core.performance._limits import (
+        DEFAULT_ALLOCATION_SECONDS,
         DEFAULT_HEAP_TOP,
         DEFAULT_HISTORY_WINDOWS,
         DEFAULT_RECORDING_SECONDS,
         HISTORY_INTERVAL_SECONDS,
         HISTORY_RETENTION_DAYS,
+        MAX_ALLOCATION_SECONDS,
         MAX_HEAP_TOP,
         MAX_HISTORY_NAMES,
         MAX_HISTORY_WINDOWS,
@@ -21,13 +31,11 @@ if TYPE_CHECKING:
         MAX_RECORDING_SECONDS,
         RETAINED_RECORDINGS,
     )
+    from core.performance._process_roles import process_descendant_recorder, record_process
     from core.performance.performance import (
         ExternalHistogram,
         Measurement,
-        PerformanceError,
         PerformanceService,
-        RecordingActiveError,
-        RecordingInactiveError,
         count,
         measure,
         merge_histogram,
@@ -39,6 +47,11 @@ if TYPE_CHECKING:
 
 
 _EXPORT_MODULES = {
+    "DEFAULT_ALLOCATION_SECONDS": "core.performance._limits",
+    "MAX_ALLOCATION_SECONDS": "core.performance._limits",
+    "AllocationsActiveError": "core.performance._errors",
+    "AllocationsInactiveError": "core.performance._errors",
+    "AllocationsUnavailableError": "core.performance._errors",
     "DEFAULT_HEAP_TOP": "core.performance._limits",
     "DEFAULT_HISTORY_WINDOWS": "core.performance._limits",
     "DEFAULT_RECORDING_SECONDS": "core.performance._limits",
@@ -52,14 +65,16 @@ _EXPORT_MODULES = {
     "RETAINED_RECORDINGS": "core.performance._limits",
     "ExternalHistogram": "core.performance.performance",
     "Measurement": "core.performance.performance",
-    "PerformanceError": "core.performance.performance",
+    "PerformanceError": "core.performance._errors",
     "PerformanceService": "core.performance.performance",
-    "RecordingActiveError": "core.performance.performance",
-    "RecordingInactiveError": "core.performance.performance",
+    "RecordingActiveError": "core.performance._errors",
+    "RecordingInactiveError": "core.performance._errors",
     "count": "core.performance.performance",
     "measure": "core.performance.performance",
     "merge_histogram": "core.performance.performance",
     "record_duration": "core.performance.performance",
+    "process_descendant_recorder": "core.performance._process_roles",
+    "record_process": "core.performance._process_roles",
     "record_span": "core.performance.performance",
     "session_track": "core.performance.performance",
     "set_gauge": "core.performance.performance",
@@ -77,17 +92,22 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "DEFAULT_ALLOCATION_SECONDS",
     "DEFAULT_HEAP_TOP",
     "DEFAULT_HISTORY_WINDOWS",
     "DEFAULT_RECORDING_SECONDS",
     "HISTORY_INTERVAL_SECONDS",
     "HISTORY_RETENTION_DAYS",
+    "MAX_ALLOCATION_SECONDS",
     "MAX_HEAP_TOP",
     "MAX_HISTORY_NAMES",
     "MAX_HISTORY_WINDOWS",
     "MAX_LABEL_LENGTH",
     "MAX_RECORDING_SECONDS",
     "RETAINED_RECORDINGS",
+    "AllocationsActiveError",
+    "AllocationsInactiveError",
+    "AllocationsUnavailableError",
     "ExternalHistogram",
     "Measurement",
     "PerformanceError",
@@ -98,6 +118,8 @@ __all__ = [
     "measure",
     "merge_histogram",
     "record_duration",
+    "process_descendant_recorder",
+    "record_process",
     "record_span",
     "session_track",
     "set_gauge",

@@ -31,6 +31,10 @@ What is measured:
 
 ```bash
 vbot performance status                      # slowest operations since start, gauges, recent stalls
+vbot performance memory                      # fresh private RAM by group and process counts
+vbot performance allocations start --max-seconds 60
+# Reproduce the growth on this server.
+vbot performance allocations stop            # also retrieves an automatic result once
 vbot performance record start --label slow-ui --max-seconds 300
 vbot performance record stop                 # prints the trace path and the window's slowest operations
 vbot performance recordings                  # stored recordings (newest 20 are kept)
@@ -48,12 +52,17 @@ A **recording** is the tool for "it is slow right now": start it, let the slowne
 
 A **heap census** answers "what fills the heap" when `gc.gen2` pauses grow: it counts the objects the garbage collector tracks per generation and by type (`core.runs.RunEvent`, `builtins.dict`, ...) and by module. Run it twice some minutes apart under load; the second run lists which types grew. A census blocks the Event Loop for up to about 100 ms on a heap of 5 million objects, so do not run it in a loop.
 
+**Private RAM** covers the local server, embedding worker, MCP stdio, Shell and other child processes. `memory.total.uss_mb` is a simultaneous total in MiB. A partial measurement omits unknown values. `process.rss_mb` includes shared pages and covers just the server. Check `vbot perf history --metric memory.idle.uss_mb --metric memory.active.uss_mb` for the last and peak complete samples with and without active or queued Runs per window. The server samples about every 10 seconds, at observed changes in Run activity and about once a second during a Recording. Independent group peaks cannot be added together.
+
+**Allocation sampling** takes a pair of private RAM readings and Heap Censuses, and samples active code during increases in server RSS. The result includes object count and shallow container size changes. Several locations can coincide with the same increase. It adds overhead and cannot assign bytes to lines. A capture ends after 60 seconds by default (maximum 300). Fetch the result before starting another capture or shutting down. Use the disposable load profile below for exact sites of traced Python allocations.
+
 ## Load test
 
 ```bash
 python scripts/perf_load.py --quick                      # smoke run: 1 and 5 Agents, 1 turn
 python scripts/perf_load.py                              # baseline: 1, 10, 20, 30 Agents, 3 turns each
 python scripts/perf_load.py --agents 1,10 --history-tokens 40000   # long histories
+python scripts/perf_load.py --agents 5 --turns 4 --memory-cycles 5 --rate 0 --think-ms 0 # 100 more Runs after warm-up
 python scripts/perf_load.py --profile                    # + py-spy flamegraph at the highest level
 python scripts/perf_load.py --ui                         # + headless browser watching one streaming Session
 python scripts/perf_load.py --scenario swarm --agents 3 --turns 2 --ui   # one Swarm, 3 participants, Swarm page open
@@ -85,6 +94,8 @@ Because the fake Provider's own timing is known, the report can separate vBot's 
 | Delta latency | Provider emits a chunk → the client receives it over SSE (includes the deliberate ~40 ms delta batching) |
 | Run duration / ideal | Measured Run time against the scripted Provider time. The first token follows `think_ms` immediately, so N tokens take N−1 intervals at the configured rate. Unpaced output adds no intervals. |
 | Server-side rows | Event Loop lag/utilization, stalls, SQLite, request build, persist, Tool rounds, worker pools — from the recording |
+| Tree / server USS | Private resident RAM before load, highest sample during the Recording and idle after publication (MiB) |
+| USS idle change / warm growth | Idle minus before in the recorded pass, then total change across the additional cycles |
 
 Output: `perf-results/load-<UTC>/` with `report.md`, `result.json` and one `level-NN/` folder per level (`runs.json`, `provider-requests.json`, `recording-summary.json`, the Perfetto trace, server logs, the server's `performance-history/` windows, and depending on the options `participants.json`, `heap.json`, `flamegraph.svg` / `ui-probe.log` / `ui-profile.cpuprofile`).
 
@@ -97,6 +108,30 @@ The report also lists the recording's **counters** (`events.*`, `webui.*`, top 2
 The rows *UI task / script ms*, *UI layout / style ms* and *UI layouts / style recalcs* are the browser's own counters over the load phase (Chromium DevTools `Performance.getMetrics` deltas of `TaskDuration`, `ScriptDuration`, `LayoutDuration`, `RecalcStyleDuration`, `LayoutCount`, `RecalcStyleCount`): all main-thread work, not only the tasks above 50 ms. *UI DOM nodes / layout objects / JS heap MB* are read at the end of the phase after a forced garbage collection, so they show what the page retains. The counters include the probe's own small share (its frame loop and DOM observer).
 
 `--ui-profile` does the same and also samples the WebUI page's JavaScript while the load runs. The V8 CPU profile lands in the level folder as `ui-profile.cpuprofile`; open it in the DevTools Performance panel (*Load profile*) or in [speedscope](https://www.speedscope.app) to see which functions the Long Tasks spend their time in. The regular build is minified, so build the WebUI with `npx vite build --minify false` (in `webui/`) first for readable function names, and rebuild it normally afterwards. Sampling adds overhead of its own: compare Long Task counts only between runs without `--ui-profile`.
+
+### Private RAM and repeated load
+
+Each level measures the server and its local descendants by group (server, embedding, MCP, Shell, other). The fake Provider, load driver and browser are separate processes outside that tree. The disposable server only exercises the groups it actually starts. The total is sampled across the tree at once. Individual groups can peak at different times, so adding their peaks overstates load.
+
+Before load and after the Recording is written, the harness waits one second and requests a fresh `performance.memory` reading. It tries up to five times for a complete process tree with no active or queued Runs. Missing measurements appear as notes. The peak includes the Recording buffer, with fresh readings at the start, periodically and just before stop. Brief spikes between readings can be missed. An early Recording stop limits the peak to the recorded interval. The long-run timeline also includes the latest sampled total and server USS.
+
+`--memory-cycles N` repeats the scripted work N more times on the same warmed server and Sessions after the timed pass (fixed-turn Sessions only). Each cycle runs `agents × turns` additional Runs with the same Tools and pacing. The Recording, UI probe and profiler have stopped. Each cycle needs a complete idle reading and successful Runs and Tool results. The level table shows the change since the preceding idle reading by group. The first reference is the idle reading after the timed pass. Raw readings, process counts and timestamps are in `result.json` under each level's `memory`. The normal timing and Run totals cover only the timed pass.
+
+Compare the same workload and cycle count with `--compare` or `perf_load.py compare`. The comparison skips private RAM rows for different load settings or failed levels, and warm growth for unequal cycle counts. Incomplete samples or an early Recording stop exclude peaks from comparison while preserving valid idle readings. A duration run can fit a different number of Runs in the same time. The comparison calls this out because the Sessions accumulate History. Repeated growth warrants investigation. A newly started worker or a warm cache can cause a one-time increase.
+
+### Exact Python allocation sites
+
+```bash
+python scripts/perf_load.py --agents 3 --turns 1 --memory-cycles 2 --memory-allocations
+```
+
+Use this separate diagnostic run to locate Python allocations on the warmed server. The load harness starts `tracemalloc` after the timed pass, takes a fresh idle baseline with tracing active and captures the remaining allocations after the final idle reading. The extra cycles together have a 300-second tracing limit. For larger workloads, shorten the scripted waits with `--rate 0 --think-ms 0`. A level that outlasts tracing fails.
+
+`report.md` and `levels[].memory.allocations` in `result.json` show the largest source locations by live bytes, their block counts, the total and peak traced bytes and the tracer's bookkeeping cost at stop. Only relative Python file names under the checkout or Python installation and line numbers are reported. Unrecognized sites still count toward the total. Live blocks include caches and objects waiting for garbage collection. Old blocks freed during tracing, untraced native buffers and child process allocations are outside this measurement.
+
+The profile also shows the same sites and process totals after one full garbage collection. The second snapshot can include allocations made by finalizers, concurrent work and the first snapshot. Treat the two readings as separate observations. Objects still alive can be intentionally retained. Collection happens only after all idle measurements and only in this diagnostic server.
+
+The diagnostic server runs only in the harness's temporary data directory. On CPython 3.14 a traced subinterpreter can crash the process at shutdown. This launcher uses the existing in-process Shell output cleaner and Terminal renderer for the whole level and blocks subinterpreter creation. Tracing also costs CPU and RAM. Comparison skips these profiles. Run the same workload without `--memory-allocations` to verify a fix's effect on timings and idle RAM.
 
 ### Long chat timeline
 

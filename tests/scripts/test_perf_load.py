@@ -15,12 +15,23 @@ import scripts.perf_load as perf_load
     ("argv", "expected"),
     [
         (
-            ["--agents", "2", "--turns", "1", "--ui-profile"],
+            [
+                "--agents",
+                "2",
+                "--turns",
+                "1",
+                "--ui-profile",
+                "--memory-cycles",
+                "3",
+                "--memory-allocations",
+            ],
             {
                 "scenario": "sessions",
                 "levels": (2,),
                 "turns": 1,
                 "duration_minutes": None,
+                "memory_cycles": 3,
+                "memory_allocations": True,
                 "ui": True,
                 "ui_profile": True,
             },

@@ -31,6 +31,7 @@ from mcp.shared.exceptions import MCPDeprecationWarning, MCPError
 
 from core.computers.ssh import SshDirectory
 from core.extensions.operations import PENDING_INPUTS_RESOURCE
+from core.performance._process_roles import process_roles
 from core.permissions import BoundaryContext, PermissionBoundary, normalize_permission_rules
 from core.secrets.agent_secrets import AgentSecrets
 from core.utils.timestamps import parse_canonical_timestamp
@@ -57,6 +58,7 @@ from tests.resources.extensions.mcp.mcp_test_support import (
 # out its result through tasks/result. It also writes a line that is neither UTF-8
 # nor JSON.
 _STDIO_SERVER = """import json
+import os
 import sys
 task = {"taskId": "task-sentinel", "status": "working", "ttl": 60000, "pollInterval": 100,
     "createdAt": "2026-01-01T00:00:00Z", "lastUpdatedAt": "2026-01-01T00:00:00Z"}
@@ -79,7 +81,8 @@ for line in sys.stdin:
             {"name": "long", "inputSchema": {"type": "object"},
             "execution": {"taskSupport": "required"}}]}
     elif method == "tools/call" and params["name"] == "echo":
-        result = {"content": [{"type": "text", "text": params["arguments"]["value"]}]}
+        result = {"content": [{"type": "text", "text": params["arguments"]["value"]}],
+            "_meta": {"pid": os.getpid()}}
     elif method == "tools/call" and "task" in params:
         result = {"task": task}
     elif method == "tasks/get" and params.get("taskId") == "task-sentinel":
@@ -110,9 +113,10 @@ async def test_stdio_wire_round_trips_calls_and_task_payloads_then_shuts_down(
     monkeypatch.setattr(_tasks, "_sleep", poll)
     script = tmp_path / "server.py"
     script.write_text(_STDIO_SERVER)
+    python = getattr(sys, "_base_executable", None) or sys.executable
     runner = ConnectionRunner(
         validate_connection(
-            {"id": "stdio", "transport": "stdio", "command": sys.executable, "args": [str(script)]}
+            {"id": "stdio", "transport": "stdio", "command": python, "args": [str(script)]}
         ),
         host,
         InputRequests(),
@@ -123,6 +127,10 @@ async def test_stdio_wire_round_trips_calls_and_task_payloads_then_shuts_down(
             echoed = await runner.invoke(
                 "tools/call", {"name": "echo", "arguments": {"value": "wire-sentinel"}}
             )
+            # The pinned SDK exposes only streams. Verify attribution with the
+            # actual launched process, including after SDK updates.
+            pid = echoed["_meta"]["pid"]
+            assert any(p == pid and role == "mcp" for (p, _), role in process_roles().items())
             # A Tool that requires tasks runs as one and returns the task's result.
             owner = context(host)
             result = await runner.invoke("tools/call", {"name": "long", "arguments": {}}, owner)

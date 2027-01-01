@@ -154,6 +154,8 @@ class MetricRegistry:
         self._lock = threading.Lock()
         self._histograms: dict[str, HistogramData] = {}
         self._gauges: dict[str, float] = {}
+        self._sampled: set[str] = set()
+        self._window_only: dict[str, float] = {}
         # Highest value of each gauge since the last window boundary.
         self._peaks: dict[str, float] = {}
         self._counters: dict[str, int] = {}
@@ -203,6 +205,27 @@ class MetricRegistry:
                 self._peaks[name] = value
         return True
 
+    def replace_sample(self, values: dict[str, float], phase: str | None) -> bool:
+        """Publish one coherent process-tree sample, dropping unavailable readings.
+
+        Unlike levels, sampled peaks must never carry over to the next window.
+        Keep the last complete reading in each workload phase for this window.
+        """
+        with self._lock:
+            ordinary = len(self._gauges) - int(DROPPED_METRICS_GAUGE in self._gauges)
+            for name in self._sampled:
+                self._gauges.pop(name, None)
+            if ordinary - len(self._sampled) + len(values) > self._max_names:
+                self._sampled.clear()
+                return False
+            self._sampled = set(values)
+            self._gauges.update(values)
+            if phase is not None:
+                self._window_only[phase] = values[phase]
+            for name, value in values.items():
+                self._peaks[name] = max(value, self._peaks.get(name, value))
+        return True
+
     def take_window_gauges(self) -> tuple[dict[str, float], dict[str, float]]:
         """Sample the final values and peaks at the same window boundary.
 
@@ -210,8 +233,12 @@ class MetricRegistry:
         not change still reports its level.
         """
         with self._lock:
-            values = dict(self._gauges)
-            peaks, self._peaks = self._peaks, values.copy()
+            levels = {k: v for k, v in self._gauges.items() if k not in self._sampled}
+            values = levels.copy()
+            values.update((k, self._gauges[k]) for k in self._sampled if k in self._peaks)
+            values.update(self._window_only)
+            self._window_only.clear()
+            peaks, self._peaks = self._peaks, levels
         return dict(sorted(values.items())), dict(sorted(peaks.items()))
 
     def raise_gauge(self, name: str, value: float) -> bool:

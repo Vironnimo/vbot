@@ -16,6 +16,7 @@ this module, never values.
 from __future__ import annotations
 
 import gc
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -39,9 +40,10 @@ class HeapCensus:
     collections: tuple[dict[str, int], ...]
     types: dict[str, int]
     modules: dict[str, int]
+    container_bytes: dict[str, int]
 
 
-def take_census() -> HeapCensus:
+def take_census(*, size_containers: bool = False) -> HeapCensus:
     """Count the tracked objects of every generation; call off the Event Loop."""
     taken_at = datetime.now(UTC)
     started = perf_counter()
@@ -51,9 +53,12 @@ def take_census() -> HeapCensus:
     # Keep each class alive until its identity has been resolved to a name.
     custom: dict[int, type] = {}
     by_type: defaultdict[type | int, int] = defaultdict(int)
+    sizes: Counter[type] = Counter()
     while listed:
         objects = listed.pop(0)
         for chunk in batched(objects, _COUNT_SLICE, strict=False):
+            if size_containers:
+                _size_containers(chunk, sizes)
             for kind in map(type, chunk):
                 key: type | int = kind
                 if type(kind) is not type:
@@ -66,11 +71,12 @@ def take_census() -> HeapCensus:
     modules: Counter[str] = Counter()
     for key, count in by_type.items():
         kind = custom[key] if isinstance(key, int) else key
-        # Read type metadata directly without running a custom metaclass's
-        # attribute hooks. A qualified name may itself contain several dots.
-        module = vars(type)["__module__"].__get__(kind)
-        qualname = vars(type)["__qualname__"].__get__(kind)
-        if isinstance(module, str) and module:
+        # Bypass both metaclass attributes and string subclasses' hooks.
+        # Even isinstance() can call a user-defined __class__ property.
+        raw_module = vars(type)["__module__"].__get__(kind)
+        module = str.__str__(raw_module) if issubclass(type(raw_module), str) else None
+        qualname = str.__str__(vars(type)["__qualname__"].__get__(kind))
+        if module:
             types[f"{module}.{qualname}"] += count
             modules[".".join(module.split(".")[:_MODULE_SEGMENTS])] += count
         else:
@@ -84,7 +90,16 @@ def take_census() -> HeapCensus:
         collections=tuple(dict(stats) for stats in gc.get_stats()),
         types=dict(types),
         modules=dict(modules),
+        container_bytes={f"builtins.{kind.__name__}": size for kind, size in sizes.items()},
     )
+
+
+def _size_containers(objects: tuple[Any, ...], sizes: Counter[type]) -> None:
+    """Count shallow storage only. Never invoke a user-defined __sizeof__ or metaclass."""
+    for item in objects:
+        kind = type(item)
+        if kind is list or kind is tuple or kind is dict or kind is set or kind is frozenset:
+            sizes[kind] += sys.getsizeof(item)
 
 
 def _list_generations() -> list[list[Any]]:

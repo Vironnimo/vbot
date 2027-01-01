@@ -304,8 +304,10 @@ class VbotServer:
         log_dir: Path,
         provider_api_base_url: str,
         compaction_trigger_tokens: int | None = None,
+        memory_allocations: bool = False,
     ) -> None:
         self.data_dir = data_dir
+        self._memory_allocations = memory_allocations
         self._compaction_trigger_tokens = compaction_trigger_tokens
         self.port = free_port()
         self.base_url = f"http://{LOOPBACK}:{self.port}"
@@ -341,7 +343,9 @@ class VbotServer:
         argv = [
             sys.executable,
             "-m",
-            "server.main",
+            "scripts.perf_load_suite.allocation_server"
+            if self._memory_allocations
+            else "server.main",
             "--host",
             LOOPBACK,
             "--port",

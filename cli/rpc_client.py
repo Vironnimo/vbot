@@ -37,6 +37,8 @@ _LONG_RUNNING_METHODS: frozenset[str] = frozenset(
         "provider.connection_status",
         "connection.set_enabled",
         "performance.recording_stop",
+        "performance.allocations_start",
+        "performance.allocations_stop",
         "performance.heap",
         "data_store.snapshot_create",
         "skill.install",

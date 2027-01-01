@@ -8,7 +8,7 @@ For manual measurements outside the server, test suites and CI, read `scripts/RE
 
 `core/performance/` owns process-wide duration histograms, gauges and counters. Each domain chooses its own measurement points. Instrumentation must never decide behavior. The process-wide sink is the exception to constructor injection documented in `.vorch/PROJECT.md` -> Conventions.
 
-The Runtime's `PerformanceService` owns the Event Loop monitor, stall watchdog, History Windows, Recordings, their files and retention, and Heap Censuses. Inspect them through `performance.*` RPCs (`server/rpc/performance_methods.py`) and `vbot performance` (alias `perf`, `cli/performance_management.py`). The WebUI reports its own `webui.*` measurements to the same sink via `performance.client_report` (`webui/src/lib/clientMetrics.js`). It has no performance view.
+The Runtime's `PerformanceService` owns the Event Loop monitor, stall watchdog, History Windows, Recordings, their files and retention, process-tree RAM samples, bounded allocation captures and Heap Censuses. Inspect them through `performance.*` RPCs (`server/rpc/performance_methods.py`) and `vbot performance` (alias `perf`, `cli/performance_management.py`). The WebUI reports its own `webui.*` measurements to the same sink via `performance.client_report` (`webui/src/lib/clientMetrics.js`). It has no performance view.
 
 ## Terms
 
@@ -37,6 +37,7 @@ Use the module-level functions in `core.performance` from any thread. Measure at
 - `measure` times a block across awaits, including failures. It records a histogram observation and, with a Track during a Recording, a span named after the metric unless overridden. Use `annotate` to add span arguments and `discard` to drop both the observation and the span.
 - `record_span` takes `time.perf_counter()` timestamps. Use `min_span_ms` to leave frequent short waits in the histogram only. A span needs a Track and must start and be reported within one Recording. The process histogram still includes durations spanning Recordings.
 - `record_duration` accepts milliseconds. `merge_histogram` incorporates external bucketed measurements without spans. `set_gauge` records a latest value. Use `count` for occurrences, which also create instant events with a Track during recording. Use `session_track` for Session addresses.
+- Use `record_process(pid, role)` at local child launch to associate an embedding, MCP or Shell process with its descendants. Supply only the PID and a fixed role. Attribution is best effort and never controls the process. See `performance/diagnosis.md` for scope and costs.
 - Keep RPC field names stable for both the CLI and the external load-test harness. See `performance/rpc-and-files.md` for payloads, errors and files.
 
 ## Constraints & Gotchas
@@ -55,5 +56,5 @@ Python loads package initializers even for leaf imports. Keep the CLI's access t
 - Changing package exports, startup imports, schema registration cost or first-use loading -> `performance/import-cost.md`
 - Changing `performance.*` RPCs, the CLI, Recording or History Window lifecycle, files or trace events -> `performance/rpc-and-files.md`
 - Adding, renaming or interpreting a metric, or changing WebUI client measurement -> `performance/metric-catalog.md`
-- Diagnosing stalls, Event Loop lag or garbage collection pauses, or changing samplers, the watchdog, GC observer or Heap Census -> `performance/diagnosis.md`
+- Diagnosing RAM growth, stalls, Event Loop lag or garbage collection pauses, or changing samplers, the watchdog, GC observer or Heap Census -> `performance/diagnosis.md`
 - Changing worker pools whose `worker_pool.*` metrics the catalog lists -> `runtime/workers.md`

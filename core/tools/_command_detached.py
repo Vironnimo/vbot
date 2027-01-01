@@ -16,7 +16,11 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from core.utils.processes import outside_service_unit, subprocess_creation_flags
+from core.utils.processes import (
+    outside_service_unit,
+    record_shell_process,
+    subprocess_creation_flags,
+)
 
 from ._command_launch import _write_and_close
 from ._command_types import CommandLaunchError, NotRunReason
@@ -127,6 +131,7 @@ if sys.platform == "win32":
                 try:
                     process, pid = _spawn(start, cwd, reader)
                     handles.callback(_winapi.CloseHandle, process)
+                    record_shell_process(pid)
                 finally:
                     os.close(reader)
                 # PowerShell cannot execute the command before we send its

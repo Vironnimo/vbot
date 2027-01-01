@@ -18,15 +18,25 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from core.performance import PerformanceService, measure
+from core.performance import (
+    AllocationsActiveError,
+    AllocationsInactiveError,
+    AllocationsUnavailableError,
+    PerformanceService,
+    measure,
+)
 from core.performance._metrics import bucket_index
 from core.performance.performance import reset_for_tests
 from server.rpc import performance_methods
 from server.rpc.errors import (
     RPC_ERROR_INVALID_REQUEST,
+    RPC_ERROR_PERFORMANCE_ALLOCATIONS_ACTIVE,
+    RPC_ERROR_PERFORMANCE_ALLOCATIONS_INACTIVE,
+    RPC_ERROR_PERFORMANCE_ALLOCATIONS_UNAVAILABLE,
     RPC_ERROR_PERFORMANCE_RECORDING_ACTIVE,
     RPC_ERROR_PERFORMANCE_RECORDING_INACTIVE,
 )
@@ -172,6 +182,46 @@ async def test_recording_start_stop_and_list_follow_the_contract(
     assert set(listed) == {"recordings"}
     assert [entry["recording_id"] for entry in listed["recordings"]] == [status["recording_id"]]
     assert set(listed["recordings"][0]) == LIST_KEYS
+
+
+@pytest.mark.asyncio
+async def test_memory_and_allocations_delegate_to_the_runtime(
+    service: PerformanceService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sample = {"taken_at": "2026-09-24T10:00:00+00:00", "gauges": {"memory.complete": 0}}
+    status = {"state": "active", "max_seconds": 60}
+    result = {"before": sample, "stopped_reason": "max_seconds"}
+    start = AsyncMock(return_value=status)
+    monkeypatch.setattr(service, "memory", AsyncMock(return_value=sample))
+    monkeypatch.setattr(service, "start_allocations", start)
+    monkeypatch.setattr(service, "stop_allocations", AsyncMock(return_value=result))
+
+    assert await _result(service, "performance.memory") == sample
+    assert await _result(service, "performance.allocations_start") == status
+    start.assert_awaited_once_with(max_seconds=60)
+    assert await _result(service, "performance.allocations_stop") == result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "error", "code"),
+    [
+        ("start", AllocationsActiveError, RPC_ERROR_PERFORMANCE_ALLOCATIONS_ACTIVE),
+        ("stop", AllocationsInactiveError, RPC_ERROR_PERFORMANCE_ALLOCATIONS_INACTIVE),
+        ("start", AllocationsUnavailableError, RPC_ERROR_PERFORMANCE_ALLOCATIONS_UNAVAILABLE),
+    ],
+)
+async def test_allocation_error_codes(
+    service: PerformanceService,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    error: type[Exception],
+    code: str,
+) -> None:
+    operation = AsyncMock(side_effect=error("allocation probe"))
+    monkeypatch.setattr(service, f"{action}_allocations", operation)
+    response = await _call(service, f"performance.allocations_{action}")
+    assert response["error"]["code"] == code
 
 
 @pytest.mark.asyncio
@@ -328,6 +378,12 @@ async def test_recording_start_while_active_and_stop_while_idle_are_rejected(
         ("performance.recording_stop", {"force": True}),
         ("performance.recording_list", {"limit": 0}),
         ("performance.recording_list", {"limit": 101}),
+        ("performance.memory", {"pid": 123}),
+        ("performance.allocations_start", {"max_seconds": 0}),
+        ("performance.allocations_start", {"max_seconds": 301}),
+        ("performance.allocations_start", {"max_seconds": True}),
+        ("performance.allocations_start", {"max_seconds": None}),
+        ("performance.allocations_stop", {"force": True}),
         ("performance.heap", {"top": 0}),
         ("performance.heap", {"top": 101}),
         ("performance.heap", {"depth": 2}),

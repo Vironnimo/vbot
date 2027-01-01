@@ -25,9 +25,11 @@ from cli._parser_common import (
 )
 from cli.device_pairing import PAIR_WAIT_SECONDS
 from core.performance import (
+    DEFAULT_ALLOCATION_SECONDS,
     DEFAULT_HEAP_TOP,
     DEFAULT_RECORDING_SECONDS,
     HISTORY_RETENTION_DAYS,
+    MAX_ALLOCATION_SECONDS,
     MAX_HEAP_TOP,
     MAX_LABEL_LENGTH,
     MAX_RECORDING_SECONDS,
@@ -945,6 +947,34 @@ def _add_performance_parsers(
         default=20,
         metavar="<count>",
         help="Maximum recordings to list (1-100, default: 20)",
+    )
+    _add_command_parser(
+        performance_subparsers,
+        "memory",
+        PERFORMANCE_HELP["memory"],
+        example="performance memory",
+    )
+    allocations_parser = _add_command_parser(
+        performance_subparsers,
+        "allocations-start",
+        PERFORMANCE_HELP["allocations-start"],
+        example="performance allocations-start --max-seconds 30",
+    )
+    allocations_parser.add_argument(
+        "--max-seconds",
+        type=int,
+        default=DEFAULT_ALLOCATION_SECONDS,
+        metavar="<seconds>",
+        help=(
+            "Stop sampling automatically after this many seconds "
+            f"(1-{MAX_ALLOCATION_SECONDS}, default: {DEFAULT_ALLOCATION_SECONDS})"
+        ),
+    )
+    _add_command_parser(
+        performance_subparsers,
+        "allocations-stop",
+        PERFORMANCE_HELP["allocations-stop"],
+        example="performance allocations-stop",
     )
     heap_parser = _add_command_parser(
         performance_subparsers,

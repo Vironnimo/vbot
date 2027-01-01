@@ -66,8 +66,11 @@ from cli.memory_management import (
     memory_show,
 )
 from cli.performance_management import (
+    performance_allocations_start,
+    performance_allocations_stop,
     performance_heap,
     performance_history,
+    performance_memory,
     performance_record_start,
     performance_record_stop,
     performance_recordings,
@@ -780,6 +783,12 @@ def dispatch_performance_command(
         return performance_record_stop(instance)
     if args.command == "recordings":
         return performance_recordings(instance, args.limit)
+    if args.command == "memory":
+        return performance_memory(instance)
+    if args.command == "allocations-start":
+        return performance_allocations_start(instance, args.max_seconds)
+    if args.command == "allocations-stop":
+        return performance_allocations_stop(instance)
     if args.command == "heap":
         return performance_heap(instance, args.top)
     if args.command == "history":

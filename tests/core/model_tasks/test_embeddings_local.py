@@ -581,7 +581,10 @@ def test_worker_wire_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     # The parent decodes exactly these frames; failures name no private detail.
     sent = io.BytesIO()
     process = SimpleNamespace(
-        stdin=sent, stdout=io.BytesIO(("\n".join(replies[1:]) + "\n").encode()), poll=lambda: 0
+        pid=0,
+        stdin=sent,
+        stdout=io.BytesIO(("\n".join(replies[1:]) + "\n").encode()),
+        poll=lambda: 0,
     )
     popen = Mock(return_value=process)
     monkeypatch.setattr(_worker_process.subprocess, "Popen", popen)

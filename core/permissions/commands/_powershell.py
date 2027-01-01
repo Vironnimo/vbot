@@ -309,6 +309,7 @@ def process_launcher(executable: Path) -> HelperLauncher:
         from core.utils.processes import (
             create_subprocess_exec,
             guarded_process_launch,
+            record_shell_process,
             subprocess_creation_flags,
         )
 
@@ -333,6 +334,7 @@ def process_launcher(executable: Path) -> HelperLauncher:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             limit=_LINE_LIMIT,
+            on_created=record_shell_process,
             **options,
         )
         channel = _ProcessChannel(process)

@@ -4,6 +4,8 @@
 Event Loop stalls and the active recording. ``performance.recording_start`` /
 ``performance.recording_stop`` control the single trace recording, and
 ``performance.recording_list`` reads the retained recordings.
+``performance.memory`` reads the process tree's private memory. The
+``performance.allocations_*`` handlers control Python allocation sampling.
 ``performance.heap`` counts the objects the garbage collector tracks, and
 ``performance.history`` reads the stored window summaries. File and census
 work runs inside the Runtime-owned performance service, off the Event Loop.
@@ -22,9 +24,11 @@ from datetime import datetime
 from typing import Any, cast
 
 from core.performance import (
+    DEFAULT_ALLOCATION_SECONDS,
     DEFAULT_HEAP_TOP,
     DEFAULT_HISTORY_WINDOWS,
     DEFAULT_RECORDING_SECONDS,
+    MAX_ALLOCATION_SECONDS,
     MAX_HEAP_TOP,
     MAX_HISTORY_NAMES,
     MAX_HISTORY_WINDOWS,
@@ -117,6 +121,34 @@ async def _recording_list(state: Any, params: JsonObject) -> JsonObject:
         limit=RETAINED_RECORDINGS if limit is None else limit
     )
     return {"recordings": recordings}
+
+
+async def _memory(state: Any, params: JsonObject) -> JsonObject:
+    _reject_unsupported(params, rpc_request_fields("performance.memory"), "performance.memory")
+    return await _performance(state).memory()
+
+
+async def _allocations_start(state: Any, params: JsonObject) -> JsonObject:
+    method = "performance.allocations_start"
+    _reject_unsupported(params, rpc_request_fields(method), method)
+    seconds = _optional_positive_integer(params, "max_seconds", max_value=MAX_ALLOCATION_SECONDS)
+    if seconds is None and "max_seconds" in params:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, "params.max_seconds must be a positive integer")
+    try:
+        return await _performance(state).start_allocations(
+            max_seconds=DEFAULT_ALLOCATION_SECONDS if seconds is None else seconds
+        )
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
+
+
+async def _allocations_stop(state: Any, params: JsonObject) -> JsonObject:
+    method = "performance.allocations_stop"
+    _reject_unsupported(params, rpc_request_fields(method), method)
+    try:
+        return await _performance(state).stop_allocations()
+    except Exception as exc:
+        raise _map_expected_error(exc) from exc
 
 
 async def _heap(state: Any, params: JsonObject) -> JsonObject:
@@ -322,6 +354,9 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "performance.recording_start": _recording_start,
         "performance.recording_stop": _recording_stop,
         "performance.recording_list": _recording_list,
+        "performance.memory": _memory,
+        "performance.allocations_start": _allocations_start,
+        "performance.allocations_stop": _allocations_stop,
         "performance.heap": _heap,
         "performance.history": _history,
         "performance.client_report": _client_report,

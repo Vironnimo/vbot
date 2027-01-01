@@ -34,7 +34,13 @@ from core.computers.ssh import SshError
 from core.database import DatabaseError, IncidentConflictError
 from core.extensions.extensions import SessionCapabilityExpiredError
 from core.model_tasks import TaskModelError, TaskModelValidationError
-from core.performance import RecordingActiveError, RecordingInactiveError
+from core.performance import (
+    AllocationsActiveError,
+    AllocationsInactiveError,
+    AllocationsUnavailableError,
+    RecordingActiveError,
+    RecordingInactiveError,
+)
 from core.projects import (
     AgentResolutionError,
     InvalidProjectOrderError,
@@ -84,6 +90,9 @@ from server.rpc.errors import (
     RPC_ERROR_DOMAIN,
     RPC_ERROR_INPUT_CONFLICT,
     RPC_ERROR_INVALID_REQUEST,
+    RPC_ERROR_PERFORMANCE_ALLOCATIONS_ACTIVE,
+    RPC_ERROR_PERFORMANCE_ALLOCATIONS_INACTIVE,
+    RPC_ERROR_PERFORMANCE_ALLOCATIONS_UNAVAILABLE,
     RPC_ERROR_PERFORMANCE_RECORDING_ACTIVE,
     RPC_ERROR_PERFORMANCE_RECORDING_INACTIVE,
     RPC_ERROR_PROJECT_ALREADY_EXISTS,
@@ -250,6 +259,12 @@ def _map_expected_error(error: Exception) -> RpcError:
         ),
     ):
         return RpcError(RPC_ERROR_INVALID_REQUEST, str(error))
+    if isinstance(error, AllocationsActiveError):
+        return RpcError(RPC_ERROR_PERFORMANCE_ALLOCATIONS_ACTIVE, str(error))
+    if isinstance(error, AllocationsInactiveError):
+        return RpcError(RPC_ERROR_PERFORMANCE_ALLOCATIONS_INACTIVE, str(error))
+    if isinstance(error, AllocationsUnavailableError):
+        return RpcError(RPC_ERROR_PERFORMANCE_ALLOCATIONS_UNAVAILABLE, str(error))
     if isinstance(error, RecordingActiveError):
         return RpcError(RPC_ERROR_PERFORMANCE_RECORDING_ACTIVE, str(error))
     if isinstance(error, RecordingInactiveError):

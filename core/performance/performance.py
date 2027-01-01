@@ -30,6 +30,8 @@ from pathlib import Path
 from time import perf_counter
 from typing import Any, Self
 
+from core.performance._allocation_session import AllocationSession
+from core.performance._errors import PerformanceError, RecordingActiveError, RecordingInactiveError
 from core.performance._heap import HeapCensus, census_result, take_census
 from core.performance._history import (
     HISTORY_DIRECTORY,
@@ -42,6 +44,7 @@ from core.performance._history import (
     window_record,
 )
 from core.performance._limits import (
+    DEFAULT_ALLOCATION_SECONDS,
     DEFAULT_HEAP_TOP,
     DEFAULT_HISTORY_WINDOWS,
     DEFAULT_RECORDING_SECONDS,
@@ -54,6 +57,7 @@ from core.performance._limits import (
     MAX_RECORDING_SECONDS,
     RETAINED_RECORDINGS,
 )
+from core.performance._memory_monitor import MemoryMonitor
 from core.performance._metrics import (
     DROPPED_METRICS_GAUGE,
     MAX_BUCKET_MS,
@@ -74,7 +78,6 @@ from core.performance._recording import (
     new_recording_id,
     write_recording,
 )
-from core.utils.errors import VBotError
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogates
 
@@ -93,18 +96,6 @@ _STALL_WARNING_PROJECT_FRAMES = 3
 _GC_SPAN_MIN_MS = 1.0
 
 
-class PerformanceError(VBotError):
-    """Base error of the performance measurement domain."""
-
-
-class RecordingActiveError(PerformanceError):
-    """Raised when a recording is started while another one is active."""
-
-
-class RecordingInactiveError(PerformanceError):
-    """Raised when a recording is stopped while none is active."""
-
-
 class _Sink:
     """Process-wide histograms, gauges and the active recording."""
 
@@ -116,6 +107,7 @@ class _Sink:
         with self.lock:
             self.started_at = datetime.now(UTC)
             self.started_perf = perf_counter()
+            self.window_started = self.started_perf
             self.metrics = MetricRegistry(max_names=MAX_METRIC_NAMES)
             self.recording: Recording | None = None
             self.gauge_tracks: dict[str, str] = {}
@@ -156,6 +148,30 @@ class _Sink:
             if self._set_gauge_locked(name, value, track):
                 return
         self.drop()
+
+    def memory(self, values: dict[str, float], phase: str | None, started: float) -> None:
+        """A read can span a History boundary while wholly inside a Recording."""
+        with self.lock:
+            in_window = started >= self.window_started
+            accepted = not in_window or self.metrics.replace_sample(values, phase)
+            recording = self.recording
+            if recording is not None and started < recording.started_perf:
+                recording = None
+            if accepted:
+                now = perf_counter()
+                if recording is not None:
+                    for name, value in values.items():
+                        recording.gauge(name, value, RUNTIME_TRACK, now)
+                counters = ["memory.samples"]
+                if not values["memory.complete"]:
+                    counters.append("memory.incomplete")
+                for counter in counters:
+                    if in_window and not self.metrics.add(counter, 1):
+                        accepted = False
+                    elif recording is not None:
+                        recording.count(counter, 1, None, now, category="memory", args=None)
+        if not accepted:
+            self.drop()
 
     def _set_gauge_locked(self, name: str, value: float, track: str | None) -> bool:
         if not self.metrics.set_gauge(name, value):
@@ -435,12 +451,16 @@ class PerformanceService:
             record_gauge=self._record_gauge,
             record_gc=self._record_gc,
             on_stall=self._record_stall,
+            on_sample=lambda values: self._memory.schedule(
+                values, recording=self._recording is not None
+            ),
         )
         # Worker pools record their own metrics through this module, so the pool
         # type is imported only once a service exists, never at module import.
         from core.utils.workers import BoundedWorkerPool
 
         self._workers = BoundedWorkerPool(name="performance", max_workers=2)
+        self._memory = MemoryMonitor(self._workers, self._monitor.run_counts, _SINK.memory)
         self._stall_lock = threading.Lock()
         self._stalls: deque[dict[str, Any]] = deque(maxlen=RETAINED_STALLS)
         self._last_stall_warning: float | None = None
@@ -452,6 +472,7 @@ class PerformanceService:
         self._newer_saved = 0
         self._recording_write_lock = asyncio.Lock()
         self._census_lock = asyncio.Lock()
+        self._allocations = AllocationSession(self._workers, self._census_lock, self.memory)
         self._last_census: HeapCensus | None = None
         self._window_lock = threading.Lock()
         self._window: WindowStart | None = None
@@ -478,9 +499,12 @@ class PerformanceService:
 
     def stop(self) -> None:
         """Discard the active recording, write the last history window and stop monitoring."""
+        self._allocations.close()
         self._discard_recording()
         self._monitor.stop()
-        self._cancel_history_task()
+        self._cancel_task(self._memory.close())
+        self._cancel_task(self._history_task)
+        self._history_task = None
         try:
             self._close_window(REASON_SHUTDOWN)
         except Exception:
@@ -497,7 +521,9 @@ class PerformanceService:
         from core.utils.workers import cancel_and_wait
 
         self._discard_recording()
+        await self._allocations.aclose()
         await self._monitor.aclose()
+        await self._memory.aclose()
         task, self._history_task = self._history_task, None
         if task is not None:
             await cancel_and_wait(task)
@@ -513,6 +539,8 @@ class PerformanceService:
         # Capture both the active recording and the outstanding writes on the
         # Event Loop, where stops and write completions change ownership.
         snapshot["recording"] = self.recording_status()
+        if (status := self._allocations.status()) is not None:
+            snapshot["allocations"] = status
         writes = [
             {"recording_id": recording_id, "state": "writing"}
             for task, recording_id in self._finishing.items()
@@ -526,6 +554,20 @@ class PerformanceService:
         if writes:
             snapshot["recording_writes"] = writes
         return snapshot
+
+    async def start_allocations(
+        self, *, max_seconds: int = DEFAULT_ALLOCATION_SECONDS
+    ) -> dict[str, Any]:
+        """Start bounded, opt-in memory growth diagnosis."""
+        return await self._allocations.start(max_seconds)
+
+    async def stop_allocations(self) -> dict[str, Any]:
+        """Finish sampling or retrieve the last automatic result once."""
+        return await self._allocations.stop()
+
+    async def memory(self) -> dict[str, Any]:
+        """Return a fresh private RAM sample, sharing concurrent requests."""
+        return await self._memory.read()
 
     async def heap_census(self, *, top: int = DEFAULT_HEAP_TOP) -> dict[str, Any]:
         """Count tracked objects by generation, type and module, off the Event Loop.
@@ -608,10 +650,16 @@ class PerformanceService:
             )
             _SINK.recording = recording
             for gauge, value in _SINK.metrics.gauges().items():
+                # A previous process-tree sample can include processes that have
+                # already exited. Its peak does not belong to this Recording.
+                if gauge.startswith("memory."):
+                    continue
                 recording.gauge(
                     gauge, value, _SINK.gauge_tracks.get(gauge, RUNTIME_TRACK), started_perf
                 )
         self._recording = recording
+        if self.monitoring:
+            self._memory.schedule(self._monitor.run_counts(), recording=True, start=True)
         self._auto_stop = loop.call_later(max_seconds, self._stop_at_limit, recording)
         _LOGGER.info(
             "Performance recording started (recording=%s max_seconds=%d)",
@@ -655,8 +703,8 @@ class PerformanceService:
                 "Writing a performance history window failed (reason=%s)", reason, exc_info=True
             )
 
-    def _cancel_history_task(self) -> None:
-        task, self._history_task = self._history_task, None
+    @staticmethod
+    def _cancel_task(task: asyncio.Task[None] | None) -> None:
         if task is None or task.done():
             return
         loop = task.get_loop()
@@ -675,8 +723,11 @@ class PerformanceService:
     def _window_start(started_at: datetime) -> WindowStart:
         metrics = _SINK.metrics
         # Seed the first window with current levels, excluding pre-start peaks.
-        metrics.take_window_gauges()
-        return WindowStart(started_at, metrics.histograms(), metrics.counters())
+        with _SINK.lock:
+            _SINK.window_started = perf_counter()
+            metrics.take_window_gauges()
+            counters = metrics.counters()
+        return WindowStart(started_at, metrics.histograms(), counters)
 
     def _close_window(self, reason: str) -> None:
         """Append the window ending now; a shutdown window ends the history."""
@@ -691,8 +742,10 @@ class PerformanceService:
             ended_at = datetime.now(UTC)
             metrics = _SINK.metrics
             histograms = metrics.histograms()
-            counters = metrics.counters()
-            gauges, gauges_max = metrics.take_window_gauges()
+            with _SINK.lock:
+                counters = metrics.counters()
+                _SINK.window_started = perf_counter()
+                gauges, gauges_max = metrics.take_window_gauges()
             with self._stall_lock:
                 stalls, self._window_stalls = self._window_stalls, []
                 dropped, self._window_stalls_dropped = self._window_stalls_dropped, 0
