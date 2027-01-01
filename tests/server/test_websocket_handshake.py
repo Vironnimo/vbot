@@ -438,7 +438,6 @@ async def test_shared_socket_reuses_replay_encoding_but_scopes_capabilities(
     bus = ServerEventBus()
     delivery = FileDelivery(secret=b"shared-socket-test")
     widget = delivery.widget_url("payload")
-    bus.publish(APP_ERROR_EVENT, {"message": "Grüße" + chr(0xD800), "widget": widget})
     rendered = server_events.encode_socket_json
     encoded_sequences: list[int] = []
 
@@ -448,6 +447,7 @@ async def test_shared_socket_reuses_replay_encoding_but_scopes_capabilities(
         return rendered(frame)
 
     monkeypatch.setattr(server_events, "encode_socket_json", encode)
+    bus.publish(APP_ERROR_EVENT, {"message": "Grüße" + chr(0xD800), "widget": widget})
 
     async def deliver(actor: str) -> dict[str, Any]:
         sent = asyncio.Event()
@@ -471,7 +471,7 @@ async def test_shared_socket_reuses_replay_encoding_but_scopes_capabilities(
                 frames,
                 file_delivery=delivery,
                 file_actor=actor,
-                shared_bus=bus,
+                shared=True,
             )
         (frame,) = observed
         assert bus.subscriber_count == 0
@@ -505,14 +505,14 @@ async def test_shared_socket_closes_subscription_immediately(
     monkeypatch.setattr(server_app, "_active_runs_snapshot", lambda _state: [])
     monkeypatch.setattr(server_app, "_queues_snapshot", lambda _state: [])
     held_streams: list[Any] = []
-    original_subscribe = bus.subscribe
+    original_subscribe = bus.subscribe_frames
 
     def subscribe(**kwargs: Any) -> Any:
         stream = original_subscribe(**kwargs)
         held_streams.append(stream)  # Prevent GC from concealing a missing aclose.
         return stream
 
-    monkeypatch.setattr(bus, "subscribe", subscribe)
+    monkeypatch.setattr(bus, "subscribe_frames", subscribe)
 
     async def accept() -> None:
         pass

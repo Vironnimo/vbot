@@ -7,14 +7,15 @@ import copy
 import json
 import logging
 import sys
+import threading
 import uuid
-from collections import OrderedDict
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, overload
+from typing import Any, cast, overload
 
-from core.event_stream import ReplayEventStream, retained_event_size
+from core.event_stream import ReplayEventStream
 from core.performance import count
 from core.utils.surrogates import replace_lone_surrogates
 from server.file_delivery import may_contain_encoded_capability
@@ -23,8 +24,6 @@ JsonObject = dict[str, Any]
 DEFAULT_SERVER_EVENT_RETENTION_LIMIT = 4096
 DEFAULT_SERVER_EVENT_SUBSCRIBER_QUEUE_LIMIT = 1024
 DEFAULT_SERVER_EVENT_BYTE_LIMIT = 32 * 1024 * 1024
-_ENCODED_EVENT_LIMIT = 256
-_ENCODED_EVENT_BYTE_LIMIT = 4 * 1024 * 1024
 _LOGGER = logging.getLogger("vbot.server.events")
 EVENTS_TRACK = "events"
 
@@ -155,6 +154,21 @@ ALLOWED_RESOURCE_KINDS = frozenset(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class ServerEventFrame:
+    """One unbound WebSocket message shared by replay and live queues."""
+
+    sequence: int
+    text: str
+    possible_capability: bool
+
+    def decode(self) -> JsonObject:
+        return cast(JsonObject, json.loads(self.text))
+
+    def retained_size(self) -> int:
+        return sys.getsizeof(self) + sys.getsizeof(self.sequence) + sys.getsizeof(self.text)
+
+
 class ServerEventBus:
     """Replayable in-memory event bus for server lifecycle events.
 
@@ -171,22 +185,21 @@ class ServerEventBus:
         subscriber_queue_limit: int = DEFAULT_SERVER_EVENT_SUBSCRIBER_QUEUE_LIMIT,
         byte_limit: int = DEFAULT_SERVER_EVENT_BYTE_LIMIT,
     ) -> None:
-        self._event_stream = ReplayEventStream[JsonObject](
+        self._event_stream = ReplayEventStream[ServerEventFrame](
             event_retention_limit=event_retention_limit,
             subscriber_queue_limit=subscriber_queue_limit,
-            sequence_of=_event_sequence,
+            sequence_of=lambda frame: frame.sequence,
             byte_limit=byte_limit,
-            size_of=retained_event_size,
+            size_of=ServerEventFrame.retained_size,
             on_lagged=lambda: _LOGGER.warning("Evicted lagging server event subscriber"),
         )
         self._next_sequence = 1
-        self._encoded_events: OrderedDict[int, tuple[str, bool]] = OrderedDict()
-        self._encoded_event_bytes = 0
         # Generation identifier used by /ws clients to detect a server restart
         # (bus restarts at sequence 1, so a sequence regression on its own is
         # ambiguous — the epoch is the authoritative "new server" signal).
         self._epoch = uuid.uuid4().hex
         self._loop = _running_loop()
+        self._bind_lock = threading.Lock()
 
     @property
     def epoch(self) -> str:
@@ -205,7 +218,7 @@ class ServerEventBus:
     @property
     def events(self) -> list[JsonObject]:
         """Return the currently retained replay window."""
-        return self._event_stream.events
+        return [frame.decode() for frame in self._event_stream.events]
 
     def publish(self, event_type: str, payload: JsonObject | None = None) -> None:
         """Publish one provider-agnostic server event to active subscribers.
@@ -218,28 +231,40 @@ class ServerEventBus:
         """
         if event_type not in ALLOWED_SERVER_EVENT_TYPES:
             raise ValueError(f"unsupported server event type: {event_type}")
-        # Snapshot nested values before handing off to the loop. Publishers
-        # may reuse them while replay and cached frames still refer to this event.
-        payload = copy.deepcopy(payload) if payload else {}
+        payload = payload or {}
         loop = self._loop
-        if loop is None or _running_loop() is loop:
+        if loop is None:
+            # Before the first subscription there is no loop to serialize
+            # concurrent publishers or the handoff to the first subscriber.
+            with self._bind_lock:
+                loop = self._loop
+                if loop is None:
+                    self._publish_on_loop(event_type, payload)
+                    return
+        if _running_loop() is loop:
             self._publish_on_loop(event_type, payload)
             return
+        # On-loop encoding snapshots nested values immediately. A worker can
+        # reuse those values before the loop processes the handoff.
+        snapshot = copy.deepcopy(payload)
         try:
-            loop.call_soon_threadsafe(self._publish_on_loop, event_type, payload)
+            loop.call_soon_threadsafe(self._publish_on_loop, event_type, snapshot)
         except RuntimeError:
             _LOGGER.debug("Discarded %s server event after the Event Loop closed", event_type)
 
     def _publish_on_loop(self, event_type: str, payload: JsonObject) -> None:
+        sequence = self._next_sequence
         event = {
-            "sequence": self._next_sequence,
+            "sequence": sequence,
             "epoch": self._epoch,
             "type": event_type,
             "payload": payload,
             "timestamp": datetime.now(UTC).isoformat(),
         }
+        text = encode_socket_json(event)
+        frame = ServerEventFrame(sequence, text, may_contain_encoded_capability(text))
         self._next_sequence += 1
-        self._event_stream.publish(event)
+        self._event_stream.publish(frame)
         # Invalidations become instant events in a Recording, so the RPC burst
         # that clients send in reply shows up right after its cause.
         count(f"events.{event_type}")
@@ -263,50 +288,33 @@ class ServerEventBus:
         self, *, after_sequence: int = 0, idle_interval_seconds: float | None = None
     ) -> AsyncGenerator[JsonObject | None]:
         """Follow retained and live events, optionally yielding None during idle periods."""
+        source = self.subscribe_frames(
+            after_sequence=after_sequence, idle_interval_seconds=idle_interval_seconds
+        )
+        async with aclosing(source) as events:
+            async for frame in events:
+                yield frame.decode() if frame is not None else None
+
+    def subscribe_frames(
+        self, *, after_sequence: int = 0, idle_interval_seconds: float | None = None
+    ) -> AsyncGenerator[ServerEventFrame | None]:
+        """Read unbound frames directly for WebSocket delivery."""
         if self._loop is None:
-            self._loop = asyncio.get_running_loop()
-        source = (
+            with self._bind_lock:
+                if self._loop is None:
+                    self._loop = asyncio.get_running_loop()
+        return (
             self._event_stream.subscribe(
                 after_sequence=after_sequence, idle_interval_seconds=idle_interval_seconds
             )
             if idle_interval_seconds is not None
             else self._event_stream.subscribe(after_sequence=after_sequence)
         )
-        async with aclosing(source) as events:
-            async for event in events:
-                yield event
-
-    def encoded_event(self, event: JsonObject) -> tuple[str, bool]:
-        """Reuse only unbound encodings of events from this bus, never connection hellos."""
-        sequence = _event_sequence(event)
-        if sequence:
-            cached = self._encoded_events.get(sequence)
-            if cached is not None:
-                self._encoded_events.move_to_end(sequence)
-                return cached
-        text = encode_socket_json(event)
-        encoded = text, may_contain_encoded_capability(text)
-        size = sys.getsizeof(text)
-        if sequence and size <= _ENCODED_EVENT_BYTE_LIMIT:
-            self._encoded_events[sequence] = encoded
-            self._encoded_event_bytes += size
-            while (
-                len(self._encoded_events) > _ENCODED_EVENT_LIMIT
-                or self._encoded_event_bytes > _ENCODED_EVENT_BYTE_LIMIT
-            ):
-                _, (old_text, _) = self._encoded_events.popitem(last=False)
-                self._encoded_event_bytes -= sys.getsizeof(old_text)
-        return encoded
 
     @property
     def subscriber_count(self) -> int:
         """Return active subscriber count for leak-focused tests."""
         return self._event_stream.subscriber_count
-
-
-def _event_sequence(event: JsonObject) -> int:
-    sequence = event.get("sequence", 0)
-    return sequence if isinstance(sequence, int) else 0
 
 
 def encode_socket_json(payload: Any) -> str:

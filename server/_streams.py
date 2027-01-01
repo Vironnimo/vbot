@@ -30,6 +30,7 @@ from server.clients import ClientEntry, ClientRegistry
 from server.events import (
     RESOURCE_KIND_CLIENTS,
     ServerEventBus,
+    ServerEventFrame,
     encode_socket_json,
 )
 from server.file_delivery import FileDelivery
@@ -61,13 +62,14 @@ async def _shared_socket_frames(
     """Send the hello, then reject a missing replay head before partial replay."""
     yield hello
     del hello
-    if _server_replay_gap(event_bus, after_sequence):
-        raise ServerReplayGapError
     async with aclosing(
-        event_bus.subscribe(
+        event_bus.subscribe_frames(
             after_sequence=after_sequence, idle_interval_seconds=WS_HEARTBEAT_INTERVAL_SECONDS
         )
     ) as stream:
+        # Binding a previously loopless bus can finish a concurrent publish.
+        if _server_replay_gap(event_bus, after_sequence):
+            raise ServerReplayGapError
         async for event in stream:
             yield _WS_IDLE if event is None else event
 
@@ -148,7 +150,7 @@ async def _stream_websocket_events(
     on_text: Callable[[str], None] | None = None,
     file_delivery: FileDelivery | None = None,
     file_actor: str | None = None,
-    shared_bus: ServerEventBus | None = None,
+    shared: bool = False,
 ) -> bool:
     """Push *stream* items to the socket: ``bytes`` as binary frames, others as JSON.
 
@@ -173,24 +175,33 @@ async def _stream_websocket_events(
             if on_text is not None and isinstance(text, str):
                 on_text(text)
 
-    def encode_event(event: JsonObject) -> str:
-        if shared_bus is not None:
-            text, possible_capability = shared_bus.encoded_event(event)
-            if possible_capability and file_delivery is not None:
-                bound = file_delivery.bind_payload(event, file_actor)
-                if bound is not event:
-                    return encode_socket_json(bound)
-            return text
+    def encode_event(event: JsonObject | ServerEventFrame) -> str:
+        if isinstance(event, ServerEventFrame):
+            if (
+                not event.possible_capability
+                or file_delivery is None
+                or file_actor in (None, "open")
+            ):
+                return event.text
+            payload = event.decode()
+            bound = file_delivery.bind_payload(payload, file_actor)
+            return event.text if bound is payload else encode_socket_json(bound)
+        if shared and file_delivery is not None:
+            # The connection's hello can contain large snapshots. Check its
+            # encoding before walking the entire object for capabilities.
+            text = encode_socket_json(event)
+            bound = file_delivery.bind_payload(event, file_actor, encoded=text)
+            return text if bound is event else encode_socket_json(bound)
         if file_delivery is not None:
             event = file_delivery.bind_payload(event, file_actor)
         return encode_socket_json(event)
 
     async def send() -> None:
-        frames = stream if shared_bus is not None else _websocket_heartbeat_frames(stream)
+        frames = stream if shared else _websocket_heartbeat_frames(stream)
         buffered = 0
         async with aclosing(frames):
             async for event in frames:
-                if shared_bus is not None and buffered >= _WS_BUFFERED_BURST:
+                if shared and buffered >= _WS_BUFFERED_BURST:
                     await asyncio.sleep(0)
                     buffered = 0
                 if event is _WS_IDLE:

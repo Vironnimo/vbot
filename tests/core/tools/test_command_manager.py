@@ -25,6 +25,7 @@ from core.tools.command_manager import (
     CommandManagerError,
     CommandNotFoundError,
     CommandNotStartedError,
+    CommandReport,
     CommandStopError,
 )
 from core.tools.process_tree import (
@@ -500,6 +501,63 @@ async def test_posix_stop_interrupts_first_and_kills_after_the_grace(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_agent_stop_cancelled_at_finish_still_delivers_the_result(
+    harness: Harness, interrupt: bool
+) -> None:
+    command_id, process = await harness.launch()
+    harness.manager.to_background(command_id, deliver=True)
+    process.interruptible = process.exits_on_interrupt = interrupt
+
+    def cancel_at_finish(changed_id: str) -> None:
+        # The supervisor has finished, but the stop has not resumed yet.
+        if harness.manager.report(changed_id).finished:
+            stopping.cancel()
+
+    stopping = asyncio.create_task(harness.manager.stop(command_id, "agent"))
+    harness.manager.add_changed_callback(cancel_at_finish)
+    report = await harness.finish(command_id)
+    assert stopping.cancelled()
+    assert (report.status, report.stop_reason) == ("stopped", "agent")
+    assert harness.sink.bodies == [format_report(report)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize("cancel_both", [False, True])
+async def test_repeated_agent_stops_deliver_only_if_no_caller_saw_the_result(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, retry: bool, cancel_both: bool
+) -> None:
+    command_id, process = await harness.launch()
+    harness.manager.to_background(command_id, deliver=True)
+    # Confirm the kill before the supervisor receives the exit.
+    monkeypatch.setattr(process.tree, "terminate", process.tree.running.clear)
+
+    async def stop() -> asyncio.Task[CommandReport]:
+        stopping = asyncio.create_task(harness.manager.stop(command_id, "agent"))
+        await turns()
+        return stopping
+
+    first = await stop()
+    if not retry:
+        second = await stop()
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    assert first.cancelled()
+    if retry:
+        second = await stop()
+    if cancel_both:
+        second.cancel()
+        await asyncio.gather(second, return_exceptions=True)
+        assert second.cancelled()
+    process.exit(1)
+    report = await harness.finish(command_id)
+    if not cancel_both:
+        assert (await second).finished
+    assert harness.sink.bodies == ([format_report(report)] if cancel_both else [])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("failure", "then"),
     [
@@ -634,13 +692,16 @@ async def test_process_handles_stay_open_until_a_kill_is_confirmed(
 
     async with command_harness(tmp_path, run_blocking=run_blocking) as harness:
         command_id, process = await harness.launch()
-        stopping = asyncio.create_task(harness.manager.stop(command_id, "user"))
+        harness.manager.to_background(command_id, deliver=True)
+        stopping = asyncio.create_task(harness.manager.stop(command_id, "agent"))
         try:
             await confirming.wait()
+            report = await harness.finish(command_id)
             if cancel_stop:
+                # The supervisor already saw the end. A cancelled Agent stop
+                # must still deliver the result it would have shown itself.
                 stopping.cancel()
                 await asyncio.gather(stopping, return_exceptions=True)
-            await harness.finish(command_id)
             assert not process.tree.closed and not process.released
         finally:
             confirm.set()
@@ -648,6 +709,7 @@ async def test_process_handles_stay_open_until_a_kill_is_confirmed(
             assert (await stopping).status == "stopped"
         await turns()
         assert process.tree.closed and process.released
+        assert harness.sink.bodies == ([format_report(report)] if cancel_stop else [])
 
 
 @pytest.mark.asyncio

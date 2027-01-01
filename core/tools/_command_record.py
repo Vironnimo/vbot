@@ -151,9 +151,10 @@ class CommandRecord:
         self._background = False
         self._exit_code: int | None = None
         self._stop_reason: StopReason | None = None
-        # An ``agent`` stop failed once its kill was sent: its call showed no
-        # end, so the end the kill causes is delivered.
-        self._stop_unreported = False
+        # Suppress the result while an Agent stop can still show it, or once
+        # one succeeded. Multiple callers may race or retry the same stop.
+        self._active_agent_stops = 0
+        self._agent_stop_reported = False
         # Failed children recorded before vBot stopped the command; later ones
         # ended because of the stop and are no failures of the command.
         self._exits_before_stop: int | None = None
@@ -222,8 +223,11 @@ class CommandRecord:
     def delivery_pending(self) -> bool:
         """Whether the end delivers the result: armed, and the Agent did not
         stop the command, since its stop call shows the outcome - unless that
-        call failed or was cancelled once its kill was sent."""
-        return self._delivery.armed and (self._stop_reason != "agent" or self._stop_unreported)
+        call failed or was cancelled after sending the kill or seeing the end."""
+        return self._delivery.armed and (
+            self._stop_reason != "agent"
+            or (not self._active_agent_stops and not self._agent_stop_reported)
+        )
 
     @property
     def awaits_wake(self) -> bool:
@@ -381,15 +385,16 @@ class CommandRecord:
         the kill causes reads ``stopped``. Such an ``agent`` stop showed no
         end, so that end is delivered.
         """
-        if reason == "agent":
-            # This call shows the end, unless it fails as well.
-            self._stop_unreported = False
         claimed = self._request_stop(reason)
         if reason == "scope":
             self.withdraw_delivery()
         froze = False
         # Once the kill began it counts as sent, until it turns out refused.
         kill_sent = False
+        # A result already submitted belongs to its delivery until acknowledged.
+        can_report = reason == "agent" and self._delivery.body is None
+        if can_report:
+            self._active_agent_stops += 1
         try:
             async with self._stop_lock:
                 # A stop before this one that sent no kill gave its reason back.
@@ -411,6 +416,11 @@ class CommandRecord:
                         # This kill ended the command: when every stop before
                         # it gave its reason back, the reason is this one's.
                         claimed = self._request_stop(reason) or claimed
+            # Cancellation can still prevent the Agent seeing the result while
+            # the supervisor drains the output of a confirmed kill.
+            await self._finished.wait()
+            if can_report:
+                self._agent_stop_reported = True
         except BaseException:
             if not kill_sent and not self.ended:
                 # The command runs on; what it does from now on is its own.
@@ -418,17 +428,18 @@ class CommandRecord:
                     self._stop_reason = None
                 if froze:
                     self._exits_before_stop = None
-            elif kill_sent and self._stop_reason == "agent" and not self._stop_unreported:
-                self._stop_unreported = True
-                # An end recorded meanwhile delivered nothing yet.
-                if self.ended and self._background and self.delivery_pending:
+            raise
+        finally:
+            if can_report:
+                self._active_agent_stops -= 1
+                # The end may have been suppressed while these calls waited.
+                if self.ended and self._stop_reason == "agent" and self.delivery_pending:
                     self._delivery.submit_result(self)
+                self._release_finished_formatter()
             if not self.finished:
                 # A failed stop can outlive the foreground caller, especially
                 # when a cancelled launch never returned its command id.
                 self.to_background(deliver=False)
-            raise
-        await self._finished.wait()
         return claimed
 
     def acknowledge(self) -> None:
@@ -505,6 +516,7 @@ class CommandRecord:
     def _abandon(self) -> None:
         """Stop following the command and release it: no process runs any
         longer, or vBot gives up on them (Runtime stop)."""
+        self._delivery.release_formatter()
         for task in (
             self._reader_task,
             self._supervisor_task,
@@ -792,7 +804,14 @@ class CommandRecord:
         self._release()
         self._finished_at = self._services.monotonic()
         self._finished.set()
+        self._release_finished_formatter()
         self._changed()
+
+    def _release_finished_formatter(self) -> None:
+        # A failed or cancelled Agent stop can still need to submit the
+        # suppressed result, even after the supervisor signals the finish.
+        if self.finished and not self._active_agent_stops:
+            self._delivery.release_formatter()
 
     def _release(self) -> None:
         # The supervisor can observe exit before a worker confirms its kill.

@@ -36,7 +36,7 @@ class CommandDelivery:
         self._notice_id = f"command:{command_id}"
         self._generation_id = generation_id
         self._ssh_host = ssh_host
-        self._formatter = formatter
+        self._formatter: CommandReportFormatter | None = formatter
         self._services = services
         self.armed = False
         self.body: str | None = None
@@ -65,9 +65,13 @@ class CommandDelivery:
         ):
             self._submit(record, sink, body)
 
+    def release_formatter(self) -> None:
+        # Retries and Session moves use the body, not the Run's Permission Boundary.
+        self._formatter = None
+
     def submit_result(self, record: CommandRecord) -> None:
         sink = self._services.trigger_service
-        if sink is None:
+        if sink is None or self._formatter is None:
             return
         try:
             body = self._formatter(record.report())

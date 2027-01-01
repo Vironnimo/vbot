@@ -9,6 +9,7 @@ Read when changing how a command process starts, is tracked, read, cleaned, logg
 - A cancelled caller waits for its shielded launch, then stops the command before the cancellation propagates; only this cleanup uses `finish_despite_cancel` (`runtime/workers.md`). A failed stop keeps the command listed for inspection and retry, without arming a new delivery, although the caller never got its id.
 - Agent rename and Session move wait for matching admitted launches before they transfer commands with their delivery ownership.
 - Only the foreground progress task owns `on_output`. Release settled tasks from the record, since even a cancelled task's traceback can keep the ToolContext and the entire Run history alive throughout command retention.
+- Release the delivery formatter and its captured Permission Boundary once the command finishes and all pending Agent stops settle. A failed Agent stop can still need to submit the result after the last process exits. Retries and Session moves use the formatted body.
 - Once the last admitted kill has settled, release the finished process and tree, keeping the final PowerShell error signal for the report. The transcript drops the successfully closed log and its write and close Tasks. A log failure still supplies the loss details.
 - `ShellHandoff` owns the foreground wait and the Steer grace timer. The Run's background offer uses a bound method so settling both waits can release the ToolContext without waiting for cyclic garbage collection.
 
@@ -78,7 +79,7 @@ If only recognized helpers remain after the shell's exit, the manager terminates
 - Every stop fixes the count of failed child exits before its interrupt or kill, so exits the kill causes never count as the command's failures.
 - A stop that sent no kill (refused by the operating system, or cancelled or failed before it) gives its reason back, unless the interrupt already ended the command: the command runs on as if not stopped and delivers its own end. A `scope` stop's withdrawal of the delivery stays.
 - A stop whose kill was sent keeps its reason, also when the kill is unconfirmed (`KillNotConfirmedError`, `CommandStopError.kill_sent`) or the caller was cancelled: a later end is the kill's and reads `stopped`.
-- An `agent` stop suppresses the delivery only while it holds the reason.
+- An `agent` stop suppresses delivery while any Agent stop can still show the result or once one did. If all failed or were cancelled after sending the kill or after the command ended on interrupt, deliver the result once.
 
 ## Shutdown
 
