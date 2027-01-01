@@ -14,11 +14,11 @@ import {
 
 const MAX_PAGE_SIZE = 100; // session.list RPC limit, not a display limit
 
-// The Main menu's Recent Sessions: the conversations of the Session list's
-// All agents roster, newest activity first. It lives while the menu shows
+// The Main menu's Recent Sessions: the pinned Sessions of the Session list's
+// All agents roster, then its conversations, newest activity first. It lives while the menu shows
 // them, reading on start, when the roster changes, and on the same reloads
 // and invalidations as the Session list. `context` supplies `limit` (how
-// many rows to show), `roster` ({address, name}), `reloadToken`,
+// many rows to show after the pinned ones), `roster` ({address, name}), `reloadToken`,
 // `invalidations`, `liveActivity` and `sessionActivity`, as the Session list
 // receives them.
 export function createRecentSessions(context) {
@@ -34,12 +34,15 @@ export function createRecentSessions(context) {
   );
   const addressKey = $derived(addresses.join('|'));
 
+  // `rows` lead with every pin; only the rows after them count to the limit.
+  const pinCount = $derived(rows.filter((row) => row.pinned_at).length);
+
   const sessions = $derived.by(() => {
     const names = Object.fromEntries(
       (context.roster ?? []).map((entry) => [entry.address, entry.name]),
     );
     return overlayLiveSessionActivity(
-      rows.slice(0, Math.min(readLimit, context.limit)),
+      rows.slice(0, pinCount + Math.min(readLimit, context.limit)),
       context.liveActivity,
       null,
       context.sessionActivity,
@@ -71,12 +74,14 @@ export function createRecentSessions(context) {
           collected.set(sessionActivityKey(row.agent_address, row.id), row);
         }
       };
+      const unpinnedCount = () =>
+        [...collected.values()].filter((row) => !row.pinned_at).length;
       if (cursor) add(rows);
       do {
         const result = await listSessions(listed, {
-          limit: Math.min(MAX_PAGE_SIZE, limit - collected.size),
+          limit: Math.min(MAX_PAGE_SIZE, limit - unpinnedCount()),
           cursor,
-          splitPinned: false,
+          splitPinned: true,
           includeSubagents: false,
           includeMemoryReflections: false,
           includeSkillReflections: false,
@@ -93,7 +98,7 @@ export function createRecentSessions(context) {
           limit,
           untrack(() => context.limit),
         );
-      } while (cursor && collected.size < limit);
+      } while (cursor && unpinnedCount() < limit);
       readLimit = limit;
       rows = recentSessions([...collected.values()], limit);
       nextCursor = cursor;
@@ -167,7 +172,7 @@ export function createRecentSessions(context) {
     },
     get hasMore() {
       return (
-        rows.length > context.limit ||
+        rows.length - pinCount > context.limit ||
         (readLimit >= context.limit && nextCursor !== null)
       );
     },

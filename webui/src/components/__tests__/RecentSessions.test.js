@@ -71,9 +71,9 @@ async function mountRecents(overrides = {}) {
 const rows = () => [...document.querySelectorAll('.sidebar-sessions__row')];
 
 describe('RecentSessions', () => {
-  it("lists the roster's conversations newest first and marks status and the shown one", async () => {
+  it("lists the roster's pins, then its conversations newest first, and marks status and the shown one", async () => {
     api.listSessions.mockResolvedValue({
-      sessions: [
+      pinned: [
         {
           id: 'a-1',
           agent_address: 'alpha',
@@ -86,6 +86,8 @@ describe('RecentSessions', () => {
             completed_at: '2026-12-05T10:00:00Z',
           },
         },
+      ],
+      sessions: [
         {
           id: 'b-1',
           agent_address: 'project:p1/beta',
@@ -104,29 +106,32 @@ describe('RecentSessions', () => {
     expect(api.listSessions).toHaveBeenCalledWith(
       ['alpha', 'project:p1/beta'],
       expect.objectContaining({
-        splitPinned: false,
+        splitPinned: true,
         includeSubagents: false,
         includeCron: false,
         includeChannels: false,
       }),
     );
     expect(rows().map((row) => row.textContent.trim())).toEqual([
-      'Newer topic',
       'Older topic',
+      'Newer topic',
     ]);
-    expect(rows()[0].querySelector('.tab-indicator--unread')).not.toBeNull();
-    expect(rows()[1].querySelector('.tab-indicator')).toBeNull();
-    expect(rows()[1].getAttribute('aria-current')).toBe('page');
+    expect(
+      rows().map((row) => row.querySelector('[aria-label="Pinned"]') !== null),
+    ).toEqual([true, false]);
+    expect(rows()[1].querySelector('.tab-indicator--unread')).not.toBeNull();
+    expect(rows()[0].querySelector('.tab-indicator')).toBeNull();
+    expect(rows()[0].getAttribute('aria-current')).toBe('page');
 
-    rows()[0].click();
+    rows()[1].click();
     expect(props.onOpenSession).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'b-1', agent_address: 'project:p1/beta' }),
     );
 
     props.chatShown = false;
     flushSync();
-    expect(rows()[1].hasAttribute('aria-current')).toBe(false);
-    expect(rows()[1].querySelector('.tab-indicator--unread')).not.toBeNull();
+    expect(rows()[0].hasAttribute('aria-current')).toBe(false);
+    expect(rows()[0].querySelector('.tab-indicator--unread')).not.toBeNull();
 
     props.source.liveActivity = [
       {
@@ -137,8 +142,8 @@ describe('RecentSessions', () => {
       },
     ];
     flushSync();
-    expect(rows()[1].querySelector('.tab-indicator--unread')).toBeNull();
-    expect(rows()[0].querySelector('.tab-indicator--unread')).not.toBeNull();
+    expect(rows()[0].querySelector('.tab-indicator--unread')).toBeNull();
+    expect(rows()[1].querySelector('.tab-indicator--unread')).not.toBeNull();
   });
 
   it('offers Session actions by keyboard and archives the addressed row without selecting it', async () => {
@@ -202,6 +207,7 @@ describe('RecentSessions', () => {
         Date.UTC(2026, 11, 1, 0, 30 - index),
       ).toISOString(),
     }));
+    const pinned = [];
     api.listSessions.mockImplementation(
       async (_addresses, { limit, cursor }) => {
         if (limit > 100) throw new Error('session.list limit exceeded');
@@ -210,6 +216,7 @@ describe('RecentSessions', () => {
           : 0;
         const sessions = listed.slice(start, start + limit);
         return {
+          pinned: cursor ? [] : pinned,
           sessions,
           next_cursor:
             start + limit < listed.length
@@ -285,6 +292,18 @@ describe('RecentSessions', () => {
     });
     expect(rows()).toHaveLength(20);
     expect(named(t('navigation.recentSessionsMore'))).not.toBeUndefined();
+
+    // Pins show on top of the Sessions, not in place of them.
+    pinned.push({
+      id: 'pin',
+      agent_address: 'alpha',
+      title: 'Kept',
+      pinned_at: '2026-11-01T00:00:00Z',
+    });
+    props.source = { ...props.source, reloadToken: 3 };
+    await settle();
+    expect(rows()).toHaveLength(21);
+    expect(rows()[0].textContent.trim()).toBe('Kept');
 
     api.listSessions.mockRejectedValueOnce(new Error('roster unavailable'));
     props.source = { ...props.source, roster: [ROSTER[1]] };

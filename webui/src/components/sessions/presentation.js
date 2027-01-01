@@ -22,7 +22,8 @@ export const autofocusRename = (node) => {
 // was active and created, its Channel and the Session it descends from. A
 // parent or fork source leads with its name when the loaded list knows it,
 // otherwise with its Agent, followed by its id. `agents` is the roster
-// ({address, name}) used to name Agents; `sessions` the loaded Session list.
+// ({address, name}) used to name Agents; `sessions` the loaded Session list;
+// `projectName` the Project of a pinned row shown outside its Project's group.
 // A by-Project group's card: its full name and how many Sessions it holds
 // under the current filters, which the "Show more" button leaves out.
 export function projectGroupHoverDetails(group) {
@@ -42,6 +43,7 @@ export function sessionHoverDetails(
   session,
   {
     ownerName = session.owner_name,
+    projectName = '',
     sessions = [],
     agents = [],
     nowMs = Date.now(),
@@ -57,6 +59,9 @@ export function sessionHoverDetails(
   const rows = [
     ...(ownerName
       ? [{ label: t('sessions.details.agent'), value: ownerName }]
+      : []),
+    ...(projectName
+      ? [{ label: t('sessions.details.project'), value: projectName }]
       : []),
     {
       label: t('sessions.last_active'),

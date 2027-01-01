@@ -983,86 +983,91 @@ describe('SessionListDrawer by Project', () => {
       (item) => item.textContent.trim(),
     );
 
-  it.each([
-    ['one pin', 1, 4],
-    ['two pins', 2, 3],
-    ['more pins than the group starts with', 6, 3],
-  ])(
-    'shows every pin of a group and at least three other rows: %s',
-    async (_name, pinCount, unpinnedShown) => {
-      const pinned = Array.from({ length: pinCount }, (_, index) =>
-        session(`pin-${index}`, {
+  it('lifts the pins of every group above the groups, newest pin first', async () => {
+    const pin = (id, day, overrides = {}) =>
+      session(id, {
+        agent_address: 'alpha',
+        pinned_at: `2026-05-${day}T00:00:00+00:00`,
+        ...overrides,
+      });
+    const page = (from, length) =>
+      Array.from({ length }, (_, index) =>
+        session(`open-${from + index}`, {
           agent_address: 'alpha',
-          pinned_at: `2026-05-1${index}T00:00:00+00:00`,
+          last_active_at: `2026-05-0${9 - from - index}T00:00:00+00:00`,
         }),
-      ).reverse();
-      const olderPins =
-        pinCount > 5
-          ? [
-              session('older-pin', {
-                agent_address: 'alpha',
-                pinned_at: '2026-05-01T00:00:00+00:00',
-              }),
-            ]
-          : [];
-      const page = (from, length) =>
-        Array.from({ length }, (_, index) =>
-          session(`open-${from + index}`, {
-            agent_address: 'alpha',
-            last_active_at: `2026-05-0${9 - from - index}T00:00:00+00:00`,
-          }),
-        );
-      api.listSessionProjectGroups.mockResolvedValue({
-        groups: [
-          {
-            project_id: 'vbot',
-            pinned,
-            sessions: page(0, 5),
-            next_cursor: vbotCursor,
-            total_count: pinCount + olderPins.length + 7,
-          },
-        ],
-      });
-      api.listProjectSessions.mockResolvedValue({
-        pinned: olderPins,
-        sessions: page(5, 2),
-        next_cursor: null,
-        total_count: pinCount + olderPins.length + 7,
-      });
-      drawer.mount({
-        agents: roster,
-        projects,
-        projectTeams,
-        initialFilters: { view: 'projects' },
-      });
-      await waitForCondition(() => groupNames().length === 1);
-      const expected = (shown, morePins = []) => [
-        ...[...pinned, ...morePins].map((row) => row.id),
-        ...page(0, 7)
-          .slice(0, shown)
-          .map((row) => row.id),
-      ];
-
-      expect(groupRows('vBot')).toEqual(expected(unpinnedShown));
-      expect(group('vBot').querySelector('.session-group__less')).toBeNull();
-      expect(
-        group('vBot').querySelectorAll(
-          '.session-row--pinned [role="img"][aria-label="Pinned"]',
-        ),
-      ).toHaveLength(pinCount);
-
-      buttonByText(t('sessions.projects.showMore')).click();
-      flushSync();
-      await waitForCondition(
-        () =>
-          groupRows('vBot').length ===
-          pinCount + olderPins.length + Math.min(unpinnedShown + 5, 7),
       );
-      buttonByText(t('sessions.projects.less')).click();
-      flushSync();
-      expect(groupRows('vBot')).toEqual(expected(unpinnedShown, olderPins));
-    },
-  );
+    const ids = (rows) => rows.map((row) => row.id);
+    api.listSessionProjectGroups.mockResolvedValue({
+      groups: [
+        {
+          project_id: 'vbot',
+          pinned: [pin('vbot-new', 13), pin('vbot-old', 11)],
+          sessions: page(0, 5),
+          next_cursor: vbotCursor,
+          total_count: 10,
+        },
+        {
+          project_id: null,
+          pinned: [pin('other', 12)],
+          sessions: [],
+          next_cursor: null,
+          total_count: 1,
+        },
+      ],
+    });
+    api.listProjectSessions.mockResolvedValue({
+      pinned: [pin('vbot-older', 10)],
+      sessions: page(5, 2),
+      next_cursor: null,
+      total_count: 10,
+    });
+    drawer.mount({
+      agents: roster,
+      projects,
+      projectTeams,
+      initialFilters: { view: 'projects', collapsedProjects: ['vbot'] },
+    });
+    await waitForCondition(() => groupNames().length === 2);
+    const pinnedList = () =>
+      document.querySelector('.session-drawer__groups > .session-drawer__list');
+    const pinnedRows = () =>
+      [...pinnedList().querySelectorAll('.session-row__name')].map((row) =>
+        row.textContent.trim(),
+      );
+
+    // A collapsed group does not hide its pins.
+    expect(pinnedRows()).toEqual(['vbot-new', 'other', 'vbot-old']);
+    expect(
+      pinnedList().querySelectorAll('[role="img"][aria-label="Pinned"]'),
+    ).toHaveLength(3);
+    expect(
+      pinnedList().compareDocumentPosition(group('vBot')) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(groupRows(t('sessions.projects.other'))).toEqual([]);
+    expect(group(t('sessions.projects.other')).textContent).toContain(
+      t('sessions.projects.onlyPinned'),
+    );
+
+    group('vBot').querySelector('.session-group__toggle').click();
+    flushSync();
+    expect(groupRows('vBot')).toEqual(ids(page(0, 5)));
+    expect(group('vBot').querySelector('.session-group__less')).toBeNull();
+
+    buttonByText(t('sessions.projects.showMore')).click();
+    flushSync();
+    await waitForCondition(() => groupRows('vBot').length === 7);
+    expect(pinnedRows()).toEqual([
+      'vbot-new',
+      'other',
+      'vbot-old',
+      'vbot-older',
+    ]);
+    buttonByText(t('sessions.projects.less')).click();
+    flushSync();
+    expect(groupRows('vBot')).toEqual(ids(page(0, 5)));
+  });
 
   it('groups every Agent’s Sessions by Project and adjusts visible rows in steps of five', async () => {
     serveGroups(

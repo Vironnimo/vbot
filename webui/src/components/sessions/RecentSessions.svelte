@@ -14,6 +14,7 @@
   import ContextMenu from '../ui/ContextMenu.svelte';
   import { isContextMenuKey } from '../ui/contextMenu.js';
   import LazyContent from '../ui/LazyContent.svelte';
+  import SessionPinIcon from './SessionPinIcon.svelte';
   import SessionRename from './SessionRename.svelte';
   import { createSessionRowMenu } from './menus.svelte.js';
   import {
@@ -178,6 +179,9 @@
                 ></span>
               {/if}
               <span class="sidebar-sessions__name">{session.display_name}</span>
+              {#if session.pinned_at}
+                <SessionPinIcon />
+              {/if}
             </button>
           {/if}
         </li>

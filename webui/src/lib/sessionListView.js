@@ -362,12 +362,18 @@ export function visibleSessionsForSelection(
   );
 }
 
-// Recents use the server's personal chats in activity order, without lifting pins.
+// Recents lead with every pinned Session, whatever its kind, then the `limit`
+// newest personal chats.
 export function recentSessions(sessions, limit) {
-  return normalizeSessions(sessions)
-    .filter((session) => !isSessionHiddenByDefault(session))
-    .sort(compareActivity)
-    .slice(0, Math.max(0, limit));
+  const rows = normalizeSessions(sessions);
+  return [
+    ...rows.filter((session) => session.pinned_at),
+    ...rows
+      .filter(
+        (session) => !session.pinned_at && !isSessionHiddenByDefault(session),
+      )
+      .slice(0, Math.max(0, limit)),
+  ];
 }
 
 export function isSessionHiddenByDefault(session) {
@@ -413,9 +419,13 @@ function normalizeSessions(sessions) {
     .map((session) => normalizeSession(session))
     .filter((session) => session !== null);
 
-  normalizedSessions.sort(compareSessions);
+  return sortSessions(normalizedSessions);
+}
 
-  return normalizedSessions;
+// A sorted copy: pinned Sessions first, the newest pin leading, then the
+// others by activity.
+export function sortSessions(sessions) {
+  return [...sessions].sort(compareSessions);
 }
 
 function normalizeSession(session) {

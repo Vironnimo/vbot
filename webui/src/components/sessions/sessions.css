@@ -404,8 +404,8 @@
      on the shared selection surface.
 
    The title takes the whole row. Its end fades out instead of an ellipsis;
-   one kind marker sits at the end of the title line and gives way to the
-   row's "..." button while the row is hovered or focused, and the title's
+   one kind marker and a pinned row's pin sit at the end of the title line
+   and give way to the row's "..." button while the row is hovered or focused, and the title's
    fade moves back to make room for whichever of them shows. */
 .session-row {
   --session-row-fade: linear-gradient(
@@ -424,8 +424,13 @@
     box-shadow 120ms ease;
 }
 
-.session-row--marked {
+.session-row--marked,
+.session-row--pinned {
   --session-row-trail: 14px;
+}
+
+.session-row--marked.session-row--pinned {
+  --session-row-trail: 28px;
 }
 
 /* The line between the pinned rows of a list and the rows after them. */
@@ -442,6 +447,26 @@
   top: -5px;
   right: 8px;
   left: 8px;
+  height: 1px;
+  background: var(--border);
+  content: '';
+}
+
+/* By Project the pinned rows stand above all groups, set apart by the same
+   line. They are not indented under a group name. */
+.session-drawer__pinned {
+  position: relative;
+  margin-bottom: 4px;
+  padding-top: 0;
+  padding-bottom: 5px;
+  overflow: visible;
+}
+
+.session-drawer__pinned::after {
+  position: absolute;
+  right: 12px;
+  bottom: 0;
+  left: 12px;
   height: 1px;
   background: var(--border);
   content: '';
@@ -479,8 +504,9 @@
   outline: none;
 }
 
-/* The kind marker and the "..." button share the end of the title line. */
-.session-row__marker,
+/* The marks (the kind marker, then the pin) and the "..." button share the
+   end of the title line. */
+.session-row__marks,
 .session-row__menu-trigger {
   position: absolute;
   top: 0;
@@ -488,13 +514,19 @@
   height: 24px;
 }
 
-.session-row__marker {
+.session-row__marks {
+  right: 7px;
   display: inline-flex;
-  width: 20px;
   align-items: center;
-  justify-content: center;
+  gap: 2px;
   color: var(--text-lo);
   transition: opacity 120ms ease;
+}
+
+.session-row__marker,
+.session-pin {
+  display: inline-flex;
+  flex: none;
 }
 
 .session-row__marker > svg {
@@ -502,33 +534,38 @@
   height: 12px;
 }
 
-/* With a pointer that hovers, the "..." button replaces the marker while
+/* With a pointer that hovers, the "..." button replaces the marks while
    the row is hovered, keyboard-focused or has its menu open. A row merely
-   clicked keeps its marker. */
+   clicked keeps its marks. */
 @media (hover: hover) {
   .session-row:is(:hover, :has(:focus-visible), .session-row--menu-open) {
     --session-row-trail: 20px;
   }
 
   .session-row:is(:hover, :has(:focus-visible), .session-row--menu-open)
-    .session-row__marker {
+    .session-row__marks {
     opacity: 0;
   }
 }
 
-/* Without hover the "..." button stays visible and the marker sits before
+/* Without hover the "..." button stays visible and the marks sit before
    it. */
 @media (hover: none) {
   .session-row {
     --session-row-trail: 20px;
   }
 
-  .session-row--marked {
+  .session-row--marked,
+  .session-row--pinned {
     --session-row-trail: 40px;
   }
 
-  .session-row__marker {
-    right: 27px;
+  .session-row--marked.session-row--pinned {
+    --session-row-trail: 54px;
+  }
+
+  .session-row__marks {
+    right: 31px;
   }
 }
 
@@ -542,19 +579,6 @@
   gap: 6px;
   padding-right: var(--session-row-trail);
   transition: padding-right 120ms ease;
-}
-
-.session-row__pin {
-  display: inline-flex;
-  flex: none;
-  width: 12px;
-  height: 12px;
-  color: var(--text-lo);
-}
-
-.session-row__pin > svg {
-  width: 100%;
-  height: 100%;
 }
 
 .session-row__name {
@@ -581,7 +605,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .session-row__heading,
-  .session-row__marker {
+  .session-row__marks {
     transition: none;
   }
 }

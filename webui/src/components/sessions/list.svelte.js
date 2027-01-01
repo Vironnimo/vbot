@@ -25,15 +25,9 @@ import {
 const SESSION_INITIAL_DISPLAY_LIMIT = 35;
 const SESSION_DISPLAY_INCREMENT = 20;
 // The rows a Project group starts with, and the step for More/Less. Its pinned
-// Sessions always show and take the place of newest Sessions, down to a floor.
+// Sessions show above all groups instead.
 const PROJECT_GROUP_PAGE_SIZE = 5;
-const PROJECT_GROUP_MIN_UNPINNED = 3;
 
-const initialGroupDisplayCount = (group) =>
-  Math.max(
-    PROJECT_GROUP_MIN_UNPINNED,
-    PROJECT_GROUP_PAGE_SIZE - group.pinned.length,
-  );
 const shownGroupSessions = (group) =>
   Math.min(group.displayCount, group.sessions.length);
 
@@ -72,14 +66,10 @@ export function createSessionList(context) {
     ...projectState,
     groups: projectState.groups.map((group) => ({
       ...group,
-      sessions: [
-        ...group.pinned,
-        ...group.sessions.slice(0, group.displayCount),
-      ],
-      shownUnpinned: shownGroupSessions(group),
+      sessions: group.sessions.slice(0, group.displayCount),
       hasMore:
         group.sessions.length > group.displayCount || group.nextCursor !== null,
-      hasLess: shownGroupSessions(group) > initialGroupDisplayCount(group),
+      hasLess: shownGroupSessions(group) > PROJECT_GROUP_PAGE_SIZE,
     })),
   });
   let loadingMoreGroup = $state(false);
@@ -425,7 +415,7 @@ export function createSessionList(context) {
       projectState = {
         groups: applyProjectGroups(result).map((group) => ({
           ...group,
-          displayCount: initialGroupDisplayCount(group),
+          displayCount: PROJECT_GROUP_PAGE_SIZE,
         })),
         loading: false,
         error: null,
@@ -460,8 +450,8 @@ export function createSessionList(context) {
     setGroupDisplayCount(
       group.projectId,
       Math.max(
-        initialGroupDisplayCount(group),
-        group.shownUnpinned - PROJECT_GROUP_PAGE_SIZE,
+        PROJECT_GROUP_PAGE_SIZE,
+        group.sessions.length - PROJECT_GROUP_PAGE_SIZE,
       ),
     );
   };

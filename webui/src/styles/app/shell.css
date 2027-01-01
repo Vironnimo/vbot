@@ -290,6 +290,12 @@
   mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
 }
 
+.sidebar-sessions__row .session-pin {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-lo);
+}
+
 .sidebar-sessions__paging {
   display: flex;
   gap: 12px;

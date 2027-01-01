@@ -17,6 +17,7 @@
   import { sessionKindIcon } from './kindIcons.js';
   import SessionRename from './SessionRename.svelte';
   import SessionKindIcon from './SessionKindIcon.svelte';
+  import SessionPinIcon from './SessionPinIcon.svelte';
 
   let {
     session,
@@ -68,6 +69,7 @@
               ? agentNames[session.agent_address] ||
                 parseAgentAddress(session.agent_address).agentId
               : undefined,
+            projectName: session.project_name,
             sessions: rowSessions,
             agents: rosterAgents,
           })}
@@ -115,36 +117,25 @@
               ></span>
             </span>
           {/if}
-          {#if session.pinned_at}
-            <span
-              class="session-row__pin"
-              role="img"
-              aria-label={t('sessions.pinned')}
-            >
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <path
-                  d="M6 2.5h4M6.75 2.5l-.5 4.25L4 9.5h8L9.75 6.75l-.5-4.25M8 9.5v4"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            </span>
-          {/if}
           <p class="session-row__name">
             {label}
           </p>
         </div>
-        {#if marker}
-          <span
-            class="session-row__marker"
-            role="img"
-            aria-label={marker.label}
-            data-session-marker={marker.kind}
-          >
-            <SessionKindIcon icon={sessionKindIcon(marker)} />
+        {#if marker || session.pinned_at}
+          <span class="session-row__marks">
+            {#if marker}
+              <span
+                class="session-row__marker"
+                role="img"
+                aria-label={marker.label}
+                data-session-marker={marker.kind}
+              >
+                <SessionKindIcon icon={sessionKindIcon(marker)} />
+              </span>
+            {/if}
+            {#if session.pinned_at}
+              <SessionPinIcon />
+            {/if}
           </span>
         {/if}
         {#if session.agent_name}

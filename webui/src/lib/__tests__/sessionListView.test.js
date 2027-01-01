@@ -471,11 +471,12 @@ describe('sessionListView helpers', () => {
     expect(sessionDisplayName(session)).toBe(name());
   });
 
-  it('lists recent conversations by activity alone, without pins or hidden kinds', () => {
+  it('leads recent conversations with every pin, then the newest without hidden kinds', () => {
     const rows = [
       {
         id: 'pinned-old',
-        run_kinds: ['user'],
+        is_personal_chat: false,
+        run_kinds: ['cron'],
         pinned_at: '2026-12-07T12:00:00Z',
         last_active_at: '2026-12-01T10:00:00Z',
       },
@@ -520,13 +521,13 @@ describe('sessionListView helpers', () => {
     ];
 
     expect(recentSessions(rows, 10).map((session) => session.id)).toEqual([
-      'newest',
-      'middle',
       'pinned-old',
-    ]);
-    expect(recentSessions(rows, 2).map((session) => session.id)).toEqual([
       'newest',
       'middle',
+    ]);
+    expect(recentSessions(rows, 1).map((session) => session.id)).toEqual([
+      'pinned-old',
+      'newest',
     ]);
   });
 

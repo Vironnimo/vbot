@@ -4,6 +4,7 @@
   import {
     projectGroupKey,
     overlayLiveSessionActivity,
+    sortSessions,
   } from '$lib/sessionListView.js';
   import { useNavigation } from '$lib/navigation.svelte.js';
   import Banner from '../ui/Banner.svelte';
@@ -56,6 +57,25 @@
     ),
   );
 
+  const projectName = (projectId) => projectNames[projectId] || projectId;
+
+  // Every group's pinned Sessions, lifted above the groups. Each keeps the
+  // name of its Project for its details card.
+  let pinnedRows = $derived(
+    sortSessions(
+      list.projectState.groups.flatMap((group) =>
+        group.pinned.map((session) => ({
+          ...session,
+          project_name:
+            group.projectId === null ? '' : projectName(group.projectId),
+        })),
+      ),
+    ),
+  );
+  let pinnedSessions = $derived(
+    overlayLiveSessionActivity(pinnedRows, liveActivity, null, sessionActivity),
+  );
+
   let displayedGroups = $derived(
     list.projectState.groups.map((group) => {
       const sessions = overlayLiveSessionActivity(
@@ -70,7 +90,7 @@
         name:
           group.projectId === null
             ? t('sessions.projects.other')
-            : projectNames[group.projectId] || group.projectId,
+            : projectName(group.projectId),
         sessions,
       };
     }),
@@ -219,6 +239,14 @@
   </p>
 {:else}
   <div class="session-drawer__groups">
+    {#if pinnedSessions.length > 0}
+      <ul
+        class="session-drawer__list session-drawer__pinned"
+        aria-label={t('sessions.pinned')}
+      >
+        {@render rows(pinnedSessions, agentNames)}
+      </ul>
+    {/if}
     <SortableList
       tag="div"
       itemTag="div"
@@ -315,7 +343,9 @@
           </ul>
         {:else}
           <p class="session-group__empty">
-            {t('sessions.projects.empty')}
+            {group.pinned.length > 0
+              ? t('sessions.projects.onlyPinned')
+              : t('sessions.projects.empty')}
           </p>
         {/if}
         {#if group.hasMore || group.hasLess}
