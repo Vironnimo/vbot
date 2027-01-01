@@ -18,7 +18,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfoNotFoundError
 
 from core.statistics._projection import MICROSECONDS_PER_HOUR, datetime_instant, hour_sql
-from core.utils.timestamps import format_canonical_timestamp, named_timezone
+from core.utils.timestamps import civil_date_edge, format_canonical_timestamp, named_timezone
 
 JsonObject = dict[str, object]
 
@@ -201,6 +201,15 @@ class LocalCalendar:
         return cached
 
 
+def local_day_exists(ordinal: int, zone: tzinfo) -> bool:
+    """A midnight gap can skip part of a day or the entire local date."""
+    midnight = datetime.fromordinal(ordinal)
+    if zone.utcoffset(midnight) == zone.utcoffset(midnight.replace(fold=1)):
+        return True
+    first, _ = civil_date_edge(midnight, zone, end=False)
+    return first.astimezone(zone).toordinal() == ordinal
+
+
 class SeriesBuckets:
     """The points of one report's time series: hours of a short window, else local days.
 
@@ -214,6 +223,7 @@ class SeriesBuckets:
         self._calendar = calendar
         self._hourly = window.bucket == "hour"
         self._keys: dict[int, str] = {}
+        self._skipped: dict[range, frozenset[int]] = {}
         self.field = "hour_start" if self._hourly else "date"
 
     def instant_sql(self, column: str) -> str:
@@ -225,12 +235,32 @@ class SeriesBuckets:
 
     def keys(self, active: Collection[int]) -> list[str]:
         """Every bucket key around the active buckets, in order."""
-        return [self.key(bucket) for bucket in self._range(active)]
-
-    def span(self, active: Collection[int]) -> tuple[str, int] | None:
-        """A series' first key and bucket count without enumerating its gaps."""
         buckets = self._range(active)
-        return (self.key(buckets.start), len(buckets)) if buckets else None
+        skipped = self._skipped_dates(buckets)
+        return [self.key(bucket) for bucket in buckets if bucket not in skipped]
+
+    def span(self, active: Collection[int]) -> tuple[str, int, list[str]] | None:
+        """Describe empty buckets without materializing their rows."""
+        buckets = self._range(active)
+        if not buckets:
+            return None
+        skipped = self._skipped_dates(buckets)
+        return (
+            self.key(buckets.start),
+            len(buckets) - len(skipped),
+            [self.key(day) for day in sorted(skipped)],
+        )
+
+    def _skipped_dates(self, buckets: range) -> frozenset[int]:
+        zone = self._window.zone
+        if self._hourly or zone is UTC:
+            return frozenset()
+        if buckets not in self._skipped:
+            # The endpoints are observed instants, possibly at datetime's limits.
+            self._skipped[buckets] = frozenset(
+                day for day in buckets[1:-1] if not local_day_exists(day, zone)
+            )
+        return self._skipped[buckets]
 
     def _from_instant(self, instant: int) -> int:
         if self._hourly:

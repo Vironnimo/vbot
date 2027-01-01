@@ -250,7 +250,7 @@ async def test_activity_counts_local_days_streaks_habits_and_records(
     assert updated["streaks"] == activity["streaks"]
 
 
-def test_activity_streak_skips_dates_that_never_occurred(
+def test_activity_streak_and_daily_series_skip_dates_that_never_occurred(
     manager: ChatSessionManager, statistics: StatisticsFactory
 ) -> None:
     zone = ZoneInfo("Pacific/Apia")
@@ -274,6 +274,26 @@ def test_activity_streak_skips_dates_that_never_occurred(
     assert streaks() == (3, 3)
     now += timedelta(days=2)
     assert streaks() == (0, 3)
+    report = service.report(timezone=zone.key, sections=["overview", "usage", "runs"])
+    for series in (
+        report["overview"]["series"],
+        report["usage"]["series"],
+        report["runs"]["daily"],
+    ):
+        assert [(row["date"], row["runs"]) for row in series] == [
+            ("2011-12-28", 1),
+            ("2011-12-29", 1),
+            ("2011-12-31", 1),
+            ("2012-01-01", 0),
+            ("2012-01-02", 0),
+        ]
+    compact = service.report(timezone=zone.key, sections=["usage"], sparse_usage_series=True)
+    extent = compact["usage"]["series_range"]
+    assert (extent["first"], extent["count"], extent["skipped_dates"]) == (
+        "2011-12-28",
+        5,
+        ["2011-12-30"],
+    )
 
 
 # -- Windows and time ---------------------------------------------------------

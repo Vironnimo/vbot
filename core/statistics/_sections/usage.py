@@ -185,13 +185,14 @@ def _series(context: ReportContext, *, sparse: bool) -> JsonObject:
     active = usage.keys() | run_counts.keys()
     extra: JsonObject = {}
     if sparse and (span := buckets.span(active)) is not None:
-        first, bucket_count = span
+        first, bucket_count, skipped = span
         keys = sorted({buckets.key(bucket) for bucket in active})
         if bucket_count - len(keys) >= 2:
             # One empty row would cost less than the template and its bounds.
             extra["series_range"] = {
                 "first": first,
                 "count": bucket_count,
+                **({"skipped_dates": skipped} if skipped else {}),
                 "empty": {**Totals().json(), "runs": 0},
             }
         elif bucket_count != len(keys):

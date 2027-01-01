@@ -10,7 +10,7 @@ Usage keeps the local date of its aggregated UTC hour.
 from __future__ import annotations
 
 from collections import Counter
-from datetime import date, datetime, time, timedelta, tzinfo
+from datetime import date, timedelta, tzinfo
 from typing import NamedTuple
 
 from core.statistics._sections.common import (
@@ -19,7 +19,7 @@ from core.statistics._sections.common import (
     Totals,
     grouped_totals,
 )
-from core.utils.timestamps import civil_date_edge
+from core.statistics._sections.window import local_day_exists
 
 # Run origins that are the user's own conversations.
 YOUR_ORIGINS = ("user", "channel")
@@ -147,8 +147,7 @@ def _consecutive(previous: date, day: date, zone: tzinfo) -> bool:
     if day == following:
         return True
     # A date-line change can remove the entire intervening local date.
-    first, _ = civil_date_edge(datetime.combine(following, time.min), zone, end=False)
-    return first.astimezone(zone).date() == day
+    return not local_day_exists(following.toordinal(), zone)
 
 
 def _streaks(active: list[str], today: date, zone: tzinfo) -> JsonObject:
