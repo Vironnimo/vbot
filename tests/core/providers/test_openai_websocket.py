@@ -1895,8 +1895,17 @@ async def test_codex_websocket_messages_arrive_deflated_from_the_request_worker(
     if not takeover:
         params.append(("client_no_context_takeover", None))
 
+    timing = {
+        "type": "responsesapi.websocket_timing",
+        "timing_metrics": {
+            "server_timing_total_ms": 950.04,
+            "critical_path": {"sampling_and_stream_total_ms": 700.0},
+        },
+    }
+    unknown = {"type": "responsesapi.websocket_timing", "timing_metrics": {"critical_path": None}}
+    first, second = _tool_call_turn("resp_1"), _final_turn("resp_2")
     websocket = FakeCodexWebSocket(
-        [_tool_call_turn("resp_1"), _final_turn("resp_2")],
+        [[*first[:-1], timing, first[-1]], [*second[:-1], unknown, second[-1]]],
         deflate_params=params,
     )
     connector = FakeCodexWebSocketConnector([websocket])
@@ -1909,11 +1918,13 @@ async def test_codex_websocket_messages_arrive_deflated_from_the_request_worker(
         payloads.append(payload)
         return lambda phase, start, end: phases.append(phase)
 
-    with caller_owns_retries(on_payload=dispatched):
+    times: list[dict[str, float]] = []
+    with caller_owns_retries(on_payload=dispatched, on_provider_times=times.append):
         turn = await _send(adapter, tools=CODEX_TOOLS)
         await _send(adapter, _messages_with_tool_result(turn), tools=CODEX_TOOLS)
 
     assert phases == ["websocket_send", "websocket_wait"] * 2
+    assert times == [{"total_ms": 950.0, "generating_ms": 700.0}, {}]
     [(_url, connect_kwargs)] = connector.calls
     assert connect_kwargs["compression"] is None
     [offer] = connect_kwargs["extensions"]

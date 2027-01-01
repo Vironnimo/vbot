@@ -77,6 +77,7 @@ from core.providers._responses_wire import (
 from core.providers.errors import NetworkError, ProviderError
 from core.providers.http import _REQUEST_BODY_WORKERS, ImageUploadCheck, parse_sse_json_data
 from core.utils.retry import (
+    provider_times_reported,
     request_attempt_restarted,
     request_payload_dispatched,
     stream_packet_received,
@@ -89,6 +90,7 @@ if TYPE_CHECKING:
 _FRESH_SOCKET_CODES = frozenset(
     {"previous_response_not_found", "websocket_connection_limit_reached"}
 )
+_TIMING_EVENT = "responsesapi.websocket_timing"
 _GO_FRAME_LIMIT = 32 * 1024 * 1024
 _AUTH_HANDSHAKE_STATUSES = frozenset({401, 403})
 _UPGRADE_REQUIRED_STATUS = 426
@@ -217,6 +219,29 @@ def _socket_rejection_code(event: Mapping[str, Any]) -> str | None:
             return code
     code = event.get("code")
     return code if isinstance(code, str) and code else None
+
+
+def _provider_times(event: Mapping[str, Any]) -> dict[str, float]:
+    """Read the durations the ChatGPT backend reports just before it completes a response.
+
+    The event is undocumented, so a field that is missing or no number is left out.
+    """
+    metrics = event.get("timing_metrics")
+    if not isinstance(metrics, Mapping):
+        return {}
+    path = metrics.get("critical_path")
+    reported = {
+        "total_ms": metrics.get("server_timing_total_ms"),
+        # Producing tokens, including hidden Reasoning and Tool arguments held back.
+        "generating_ms": path.get("sampling_and_stream_total_ms")
+        if isinstance(path, Mapping)
+        else None,
+    }
+    return {
+        name: round(float(value), 1)
+        for name, value in reported.items()
+        if isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value < 1e9
+    }
 
 
 def _handshake_fingerprint(url: str, headers: Mapping[str, str]) -> str:
@@ -570,6 +595,8 @@ class ResponsesWebSocket:
                 event_data = dict(event)
                 event_type = event_data.get("type")
                 event_name = event_type if isinstance(event_type, str) else ""
+                if event_name == _TIMING_EVENT:
+                    provider_times_reported(_provider_times(event_data))
                 code = _socket_rejection_code(event_data)
                 if (
                     code in _FRESH_SOCKET_CODES

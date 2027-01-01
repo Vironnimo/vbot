@@ -806,6 +806,10 @@ def _slow_request_row(request: Mapping[str, Any]) -> str:
         f"  {'; '.join([phases, *sizes])}",
         f"  Run {inline_text(request.get('run_id'))}, Model step {request.get('iteration')}",
     ]
+    if (total := request.get("provider_total_ms")) is not None:
+        generating = request.get("provider_generating_ms")
+        part = f", {_duration(generating)} of it generating" if generating is not None else ""
+        lines.insert(2, f"  the Provider reports {_duration(total)} for the whole answer{part}")
     traces = [inline_text(trace) for trace in _sequence(request.get("trace_ids"))]
     if traces:
         lines[-1] += f", debug trace {', '.join(traces)}"

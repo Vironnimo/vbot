@@ -115,14 +115,14 @@ async def test_image_recording_correlates_preparation_transport_latency_and_cach
     [tool] = [e for e in events if e["name"] == "prepare Tool media"]
     dispatches = [e for e in events if e["name"] == "provider.image_request"]
     responses = [e for e in events if e["name"] == "provider response"]
-    first_tokens = [e for e in events if e["name"] == "first token"]
+    first_outputs = [e for e in events if e["name"] == "first output"]
     assert len(route.calls) == 2
     for phase in ("http_prepare_upload", "http_upload", "http_wait_headers"):
         spans = [e for e in events if e["name"] == f"provider.{phase}"]
         assert [e["args"]["iteration"] for e in spans] == [1, 2]
         assert all(e["pid"] == prepare["pid"] and e["dur"] >= 0 for e in spans)
     for call, dispatch, response, first in zip(
-        route.calls, dispatches, responses, first_tokens, strict=True
+        route.calls, dispatches, responses, first_outputs, strict=True
     ):
         assert prepare["pid"] == tool["pid"] == dispatch["pid"] == response["pid"] == first["pid"]
         args = response["args"]

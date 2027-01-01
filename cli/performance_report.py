@@ -116,7 +116,7 @@ def _report_lines(report: Mapping[str, Any], limit: int, instance: ServerInstanc
     section("Further operations by longest call", report.get("slowest"), _operation)
     section("Waits for a free worker or writer, by total time", report.get("queues"), _queue)
     section("What the WebUI measured", report.get("waits"), _operation)
-    section("Time to the first token, by total time", report.get("models"), _source)
+    section("Time to the first readable output, by total time", report.get("models"), _source)
     section("CPU time by thread", report.get("cpu"), _cpu)
     peak = _mapping(memory.get("peak"))
     if peak:

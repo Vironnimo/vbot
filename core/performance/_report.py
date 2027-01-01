@@ -44,7 +44,7 @@ _WAITS = (
 )
 # Stored frames name their file relative to the source tree that ran.
 _SOURCE_FOLDERS = ("core/", "server/", "cli/", "resources/")
-_FIRST_TOKEN = "provider.first_token"
+_FIRST_OUTPUT = "provider.first_output"
 _THREAD_CPU = "process.cpu"
 SLOW_REQUEST_PHASES = ("prepare_ms", "retry_ms", "send_ms", "reply_ms", "output_ms")
 _MEMORY_GROUPS = ("server", "embedding", "mcp", "shell", "other")
@@ -377,8 +377,8 @@ def build_report(period: Period, baseline: Period | None) -> dict[str, Any]:
         row for row in sorted(operations, key=lambda r: -r["max_ms"]) if row["name"] not in named
     ]
     waits = [row for name in _WAITS if (row := period.row(name, baseline)) is not None]
-    first_token = period.row(_FIRST_TOKEN, baseline)
-    compared = [*operations, *waits, *([first_token] if first_token else [])]
+    first_output = period.row(_FIRST_OUTPUT, baseline)
+    compared = [*operations, *waits, *([first_output] if first_output else [])]
     return {
         "period": period.describe(),
         "baseline": None if baseline is None else baseline.describe(),
@@ -392,8 +392,8 @@ def build_report(period: Period, baseline: Period | None) -> dict[str, Any]:
         "memory": period.memory(),
         "queues": period.queues(baseline),
         "waits": waits,
-        "first_token": first_token,
-        "models": period.sources(_FIRST_TOKEN)[:MAX_REPORT_ROWS],
+        "first_output": first_output,
+        "models": period.sources(_FIRST_OUTPUT)[:MAX_REPORT_ROWS],
         "cpu": period.sources(_THREAD_CPU)[:MAX_REPORT_ROWS],
     }
 
