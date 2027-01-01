@@ -20,22 +20,24 @@ from core.providers.http import ProviderHTTPTransports, ProviderHTTPTransportSco
 
 
 @cache
-def sample_mp4() -> bytes:
-    """One small, silent, decodable video frame."""
+def sample_mp4(*, broken_first_track: bool = False) -> bytes:
+    """One decodable video frame, optionally after a damaged auxiliary track."""
     import av
 
     output = io.BytesIO()
     with av.open(output, "w", format="mp4") as target:
-        stream = target.add_stream("mpeg4", rate=1)
-        stream.width = stream.height = 32
-        stream.pix_fmt = "yuv420p"
+        tracks = [target.add_stream("mpeg4", rate=1) for _ in range(2 if broken_first_track else 1)]
+        for stream in tracks:
+            stream.width = stream.height = 32
+            stream.pix_fmt = "yuv420p"
         frame = av.VideoFrame(32, 32, format="yuv420p")
         for plane in frame.planes:
             plane.update(bytes(plane.buffer_size))
-        for packet in stream.encode(frame):
-            target.mux(packet)
-        for packet in stream.encode(None):
-            target.mux(packet)
+        for stream in tracks:
+            for packet in stream.encode(frame) + stream.encode(None):
+                if broken_first_track and stream.index == 0:
+                    packet.update(bytes(packet.size))
+                target.mux(packet)
     return output.getvalue()
 
 

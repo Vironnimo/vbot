@@ -522,10 +522,25 @@ def _has_video_frame(data: bytes, media_type: str) -> bool:
                 if track.codec_context is not None
                 and not track.disposition & Disposition.attached_pic
             ]
+            if not tracks:
+                return False
             for track in tracks:
                 track.codec_context.thread_count = 1
                 track.codec_context.options["max_pixels"] = options["max_pixels"]
-            return bool(tracks) and next(source.decode(*tracks), None) is not None
+            # Demux once, including delayed frames. A bad auxiliary stream
+            # must not prevent a different decoder from producing a frame.
+            failed: set[int] = set()
+            for packet in source.demux(*tracks):
+                if packet.stream_index in failed:
+                    continue
+                try:
+                    if packet.decode():
+                        return True
+                except av.error.FFmpegError, ValueError, OverflowError:
+                    failed.add(packet.stream_index)
+                    if len(failed) == len(tracks):
+                        break
+            return False
     except av.error.FFmpegError, ValueError, OverflowError:
         return False
 
